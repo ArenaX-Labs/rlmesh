@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A session host no longer turns away participants that join it at the same moment in large numbers. A host handshook with at most 100 new links at once and kept at most 1,000 open (250 participants), and closed the rest without an answer; those participants then failed with "listens but refused this participant's link", the wrong-key error, although their key was right. A host now keeps 8,192 links open and handshakes with as many at once, and it raises its process's open-file limit (often 1,024) to 10,240, as far as the hard limit allows, so it has the sockets for them. These are the host's limits, so a served model or env gets them when its image is rebuilt on this release.
+
 ## [0.2.0-alpha.3] - 2026-11-27
 
 A served model answers many sessions in one call even without a `spec`, a Python model can overlap its predicts, every step that ends an episode carries its final observation, and on macOS the CLI is one signed binary whose Keychain approval sticks. This release is wire revision 2, as 0.2.0-alpha.2 is: the two talk to each other, and images built on 0.2.0-alpha.2 need no rebuild.

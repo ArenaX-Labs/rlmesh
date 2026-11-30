@@ -330,6 +330,35 @@ impl TransportConfig {
 /// keep Zenoh's 2.
 pub const REALTIME_QUEUE_BATCHES: usize = 16;
 
+/// The links a listener keeps open at once, where Zenoh's default is 1,000:
+/// a participant holds one per traffic class, and a lockstep driver one more.
+/// It handshakes with as many at once, where Zenoh's default is 100: a link
+/// counts as handshaking until the listener has admitted it, by when its
+/// participant is dialing the next, and one that arrives beyond the limit is
+/// closed without an answer, which a participant cannot tell from a refused
+/// key.
+const LISTENER_LINKS: usize = 8192;
+
+/// Raises this process's open-file limit, 1,024 by default on Linux, to the
+/// sockets of a listener's links and a quarter as many again; macOS allows a
+/// process as few as 10,240.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub(crate) fn allow_listener_files() {
+    let wanted = (LISTENER_LINKS + LISTENER_LINKS / 4) as libc::rlim_t;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit` for both calls.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) == 0 && limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted.min(limit.rlim_max);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit);
+        }
+    }
+}
+
 fn queue_name(priority: Priority) -> &'static str {
     match priority {
         Priority::RealTime => "real_time",
@@ -369,6 +398,15 @@ pub fn zenoh_config(
     set(&mut config, "scouting/multicast/enabled", "false".into())?;
     set(&mut config, "listen/endpoints", listen)?;
     set(&mut config, "connect/endpoints", list(&endpoints.connect))?;
+    if !tuning.client && !endpoints.listen.is_empty() {
+        for limit in ["max_sessions", "accept_pending"] {
+            set(
+                &mut config,
+                &format!("transport/unicast/{limit}"),
+                LISTENER_LINKS.to_string(),
+            )?;
+        }
+    }
     if let (true, Some(timeout)) = (tuning.client, tuning.connect_timeout) {
         let timeout_ms = u64::try_from(timeout.as_millis())
             .unwrap_or(u64::MAX)
