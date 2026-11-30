@@ -524,6 +524,8 @@ pub async fn open_listener_with(
     password: Option<&zeroize::Zeroizing<String>>,
     tuning: TransportTuning,
 ) -> Result<(Transport, SocketAddr), SessionError> {
+    #[cfg(unix)]
+    crate::transport::allow_listener_files();
     let dictionary = password.map(dictionary).transpose()?;
     let tuning = TransportTuning {
         link: password

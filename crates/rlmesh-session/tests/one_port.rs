@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rlmesh_session::address::{Address, HostingOptions, host_at_with, write_private};
+use rlmesh_session::address::{
+    Address, HostingOptions, SessionAddress, host_at_with, launch_identity, open_listener,
+    write_private,
+};
 use rlmesh_session::host::BoardData;
 use rlmesh_session::wire::{PriorityClass, Role};
 
@@ -151,4 +154,35 @@ async fn a_host_listens_on_one_port_and_a_participant_joins_through_it_alone() {
     drop(child.stdin.take());
     let status = child.wait().expect("wait");
     assert!(status.success(), "the host child: {status}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crowd_joining_a_host_at_the_same_moment_all_link() {
+    const CROWD: usize = 500;
+    let (_, key) = launch_identity().expect("identity");
+    let password = key.link_password();
+    let base = rlmesh_session::transport::free_local_base(Ipv4Addr::LOCALHOST.into())
+        .expect("a free port");
+    let address = SessionAddress {
+        key: Some(key),
+        ..SessionAddress::new(base, "crowd").expect("address")
+    };
+    let wait = Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + wait;
+    let waiting: Vec<_> = (0..CROWD)
+        .map(|_| {
+            let address = address.clone();
+            tokio::spawn(async move { address.link(deadline, wait).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (host, _) = open_listener(base, Some(&password)).await.expect("listen");
+    let mut linked = Vec::with_capacity(CROWD);
+    for link in waiting {
+        linked.push(link.await.expect("link task").expect("links"));
+    }
+    host.close().await.expect("close");
+    for transport in linked {
+        transport.close().await.expect("close");
+    }
 }
