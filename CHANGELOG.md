@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.2.0-alpha.4] - 2026-11-30
+
+A session host takes hundreds of participants joining it at the same moment. This release is wire revision 2, as 0.2.0-alpha.2 and 0.2.0-alpha.3 are: the three talk to each other, and an image built on either keeps working and gets the new limits when it is rebuilt.
+
 ### Fixed
 
 - A session host no longer turns away participants that join it at the same moment in large numbers. A host handshook with at most 100 new links at once and kept at most 1,000 open (250 participants), and closed the rest without an answer; those participants then failed with "listens but refused this participant's link", the wrong-key error, although their key was right. A host now keeps 8,192 links open and handshakes with as many at once, and it raises its process's open-file limit (often 1,024) to 10,240, as far as the hard limit allows, so it has the sockets for them. These are the host's limits, so a served model or env gets them when its image is rebuilt on this release.
@@ -463,7 +467,8 @@ RLMesh connects models to environments across process, dependency, and machine b
 - The describe envelope's `runtime` block advertises the edition handshake under the wire's names: `protocol_generation`, `supported_workflow_editions`, and `preferred_workflow_edition`, and `rlmesh.build_info().supported_workflow_editions` lists the editions a build can drive.
 - `python -m rlmesh.serve` warns at startup when the served model declares no `spec`: automated input synthesis requires a `ModelSpec`.
 
-[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.3...HEAD
+[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.4...HEAD
+[0.2.0-alpha.4]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.4
 [0.2.0-alpha.3]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.3
 [0.2.0-alpha.2]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.2
 [0.2.0-alpha.1]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.1
