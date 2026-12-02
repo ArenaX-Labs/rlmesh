@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Final, Protocol, TypeVar, cast
+from typing import Any, Final, Protocol, TypeVar, cast
 
 from ._rlmesh import Tensor
 from .specs import SpaceSpec
@@ -255,12 +255,14 @@ def encode_framework_array_batch(
     space: SpaceSpec,
     num_envs: int,
 ) -> object:
-    """Encode a single framework array batch into per-env Value leaves.
+    """Encode a single framework array batch for the native batched codec.
 
     Vector environment APIs commonly pass one array shaped
-    ``(num_envs, *action_shape)`` for leaf array spaces. Splitting here keeps
-    that backend policy with the value conversion system instead of each client
-    guessing how to identify and encode framework batches.
+    ``(num_envs, *action_shape)`` for leaf array spaces. A batch whose lanes
+    are arrays encodes once, as one Tensor the native codec splits on its
+    leading axis; a batch of scalar lanes becomes the list of Python scalars
+    each lane's ``item()`` gives. Either way the lanes match encoding each
+    one on its own, which is what an array batch of any other kind still does.
 
     Non-array batches, composite spaces, text spaces, identity/native values, and
     count mismatches pass through unchanged so the native batched codec remains
@@ -273,13 +275,22 @@ def encode_framework_array_batch(
         return value
     if not _is_framework_array_batch(value):
         return value
+    batch = cast("Any", value)
     try:
-        per_env = list(cast(Iterable[object], value))
+        count = len(batch)
     except TypeError:
         return value
-    if len(per_env) != num_envs:
+    if count != num_envs:
         return value
-    return [active_bridge.encode(item) for item in per_env]
+    ndim = getattr(batch, "ndim", None)
+    # An object array's lanes may hold nested arrays or containers that encode leaf by leaf.
+    if ndim == 1 and str(getattr(batch, "dtype", "object")) != "object":
+        return batch.tolist()
+    if isinstance(ndim, int) and ndim > 1:
+        encoded = active_bridge.encode(value)
+        if isinstance(encoded, Tensor):
+            return encoded
+    return [active_bridge.encode(item) for item in cast(Iterable[object], value)]
 
 
 def _is_framework_array_batch(value: object) -> bool:

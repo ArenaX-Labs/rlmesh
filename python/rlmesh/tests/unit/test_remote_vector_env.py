@@ -17,7 +17,7 @@ def _make_numpy_vector_env(*, action_kind: str, num_envs: int) -> Any:
     return env
 
 
-def test_encode_actions_splits_numpy_batch_into_tensors() -> None:
+def test_encode_actions_encodes_numpy_batch_once() -> None:
     np = pytest.importorskip("numpy")
     from rlmesh._rlmesh import Tensor
 
@@ -26,9 +26,16 @@ def test_encode_actions_splits_numpy_batch_into_tensors() -> None:
 
     encoded = env._encode_actions(actions)
 
-    assert isinstance(encoded, list)
-    assert len(encoded) == 3
-    assert all(isinstance(item, Tensor) for item in encoded)
+    assert isinstance(encoded, Tensor)
+    assert encoded.shape == [3, 4]
+
+
+def test_encode_actions_turns_scalar_lanes_into_python_scalars() -> None:
+    np = pytest.importorskip("numpy")
+
+    env = _make_numpy_vector_env(action_kind="discrete", num_envs=3)
+
+    assert env._encode_actions(np.array([2, 0, 1])) == [2, 0, 1]
 
 
 def test_encode_actions_passes_through_dict_action_space() -> None:
