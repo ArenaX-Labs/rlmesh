@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import gymnasium as gym
@@ -84,8 +85,10 @@ def test_batched_actions_reach_the_env_as_per_lane_encoding_does(name: str) -> N
             client.reset(seed=0)
             batch = batch_space(space, LANES)
             batch.seed(7)
-            for _ in range(2):
-                actions = _tree(batch.sample(), framework_array)
+            for _, layout in itertools.product(
+                range(2), (np.ascontiguousarray, np.asfortranarray)
+            ):
+                actions = _tree(_tree(batch.sample(), layout), framework_array)
                 per_lane = (
                     actions
                     if isinstance(actions, (dict, tuple))

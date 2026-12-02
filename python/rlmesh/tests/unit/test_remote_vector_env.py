@@ -38,6 +38,21 @@ def test_encode_actions_turns_scalar_lanes_into_python_scalars() -> None:
     assert env._encode_actions(np.array([2, 0, 1])) == [2, 0, 1]
 
 
+def test_encode_actions_encodes_object_array_lanes_one_by_one() -> None:
+    np = pytest.importorskip("numpy")
+    from rlmesh._rlmesh import Tensor
+
+    env = _make_numpy_vector_env(action_kind="box", num_envs=3)
+    actions = np.empty(3, dtype=object)
+    for lane in range(3):
+        actions[lane] = np.full(4, lane, np.float32)
+
+    encoded = env._encode_actions(actions)
+
+    assert isinstance(encoded, list)
+    assert [item.shape for item in encoded if isinstance(item, Tensor)] == [[4]] * 3
+
+
 def test_encode_actions_passes_through_dict_action_space() -> None:
     np = pytest.importorskip("numpy")
 
