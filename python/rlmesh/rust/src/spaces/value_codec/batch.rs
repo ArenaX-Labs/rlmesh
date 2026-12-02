@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
-use rlmesh_spaces::{Conformance, SpaceValue, conform};
+use rlmesh_spaces::{Conformance, SpaceValue, Tensor, conform};
 
 use super::ValueBackend;
 use super::codec::{
@@ -234,6 +234,18 @@ fn batched_leaf_neutral<'py>(
     space: &SpaceSpec,
 ) -> PyResult<Bound<'py, PyAny>> {
     match space.spec.as_ref() {
+        Some(SpaceKind::Box(_)) if !values.is_empty() => {
+            let lanes = values
+                .iter()
+                .map(|value| match value {
+                    SpaceValue::Box(tensor) => Ok(tensor.clone()),
+                    _ => Err(batch_kind_err("Box")),
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let stacked = Tensor::stack(&lanes)
+                .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?;
+            wrap_native_tensor(py, stacked)
+        }
         Some(SpaceKind::Box(_)) => batch_array_bytes(py, values, space, |value| match value {
             SpaceValue::Box(value) => Ok(value.to_contiguous_bytes().into_owned()),
             _ => Err(batch_kind_err("Box")),
@@ -360,10 +372,11 @@ fn batched_items<'py>(
 #[cfg(test)]
 mod tests {
     use super::{
-        batched_space_values_to_py_with_backend, py_any_to_batched_space_values_with_backend,
+        batched_space_values_to_py_neutral, batched_space_values_to_py_with_backend,
+        py_any_to_batched_space_values_with_backend,
     };
     use crate::spaces::ValueBackend;
-    use crate::spaces::tensor::wrap_native_tensor;
+    use crate::spaces::tensor::{extract_tensor, wrap_native_tensor};
     use pyo3::Python;
     use rlmesh_spaces::spaces::BoxSpaceBuilder;
     use rlmesh_spaces::{DType, SpaceValue, Tensor};
@@ -407,6 +420,36 @@ mod tests {
                 )
                 .is_err()
             );
+        });
+    }
+
+    #[test]
+    fn received_box_lanes_stack_into_one_tensor() {
+        Python::attach(|py| {
+            let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
+                .dtype(DType::Uint8)
+                .build()
+                .unwrap();
+            let lane = |bytes: &[u8]| {
+                SpaceValue::Box(Tensor::from_slice(bytes, &[2], DType::Uint8).unwrap())
+            };
+            for (lanes, shape, bytes) in [
+                (
+                    vec![lane(&[1, 2]), lane(&[3, 4])],
+                    vec![2, 2],
+                    vec![1u8, 2, 3, 4],
+                ),
+                (vec![], vec![0, 2], vec![]),
+            ] {
+                let batch = batched_space_values_to_py_neutral(py, &lanes, &space).unwrap();
+                let tensor = extract_tensor(&batch).unwrap().unwrap();
+                assert_eq!(tensor.inner.shape(), shape.as_slice());
+                assert_eq!(tensor.inner.dtype(), DType::Uint8);
+                assert_eq!(
+                    tensor.inner.to_contiguous_bytes().as_ref(),
+                    bytes.as_slice()
+                );
+            }
         });
     }
 
