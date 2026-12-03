@@ -49,20 +49,25 @@ int main() {
     const char* what;
     bool ok;
   } cases[] = {
-      {"a gripper without a safe behaviour", valid(rlmesh::Gripper{.hz = 20})},
+      {"a gripper without a safe behaviour",
+       valid(rlmesh::Gripper{.hz = 20, .safe = std::nullopt})},
       {"commanded joints without a safe behaviour",
-       valid(rlmesh::Joints<1>{.names = {"a"}, .hz = 50, .command = Command::Velocity})},
+       valid(rlmesh::Joints<1>{
+           .names = {"a"}, .hz = 50, .command = Command::Velocity, .safe = std::nullopt})},
       {"a commanded custom part without a safe behaviour",
-       valid(rlmesh::Custom<float>{.kind = "k", .field = "f", .hz = 10, .command = "set"})},
-      {"a missing joint name", valid(rlmesh::Joints<2>{.names = {"a"}, .hz = 50})},
-      {"a missing custom kind", valid(rlmesh::Custom<float>{.field = "f", .hz = 10})},
+       valid(rlmesh::Custom<float>{
+           .kind = "k", .field = "f", .hz = 10, .command = "set", .safe = std::nullopt})},
+      {"a missing joint name",
+       valid(rlmesh::Joints<2>{.names = {"a"}, .hz = 50, .safe = Safe::Hold})},
+      {"a missing custom kind",
+       valid(rlmesh::Custom<float>{.kind = nullptr, .field = "f", .hz = 10, .safe = Safe::Hold})},
       {"limits for only some joints", valid(rlmesh::Joints<2>{.names = {"a", "b"},
                                                               .hz = 50,
                                                               .command = Command::Position,
                                                               .safe = Safe::Hold,
                                                               .limits = {{-1, 1}}})},
       {"limits on joints without a command",
-       valid(rlmesh::Joints<1>{.names = {"a"}, .hz = 50, .limits = {{-1, 1}}})},
+       valid(rlmesh::Joints<1>{.names = {"a"}, .hz = 50, .safe = Safe::Hold, .limits = {{-1, 1}}})},
       {"a rate that is not a number", valid(rlmesh::Gripper{.hz = NAN, .safe = Safe::Hold})},
   };
   for (const auto& c : cases) {
