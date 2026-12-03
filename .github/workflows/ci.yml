@@ -179,6 +179,8 @@ jobs:
 
       - name: Install board toolchains when affected
         if: steps.changes.outputs.esp32 == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: mise run --skip-tools setup:esp32
 
       - name: Build ESP32, ESP32-S3 and ESP32-C6 libraries and examples
