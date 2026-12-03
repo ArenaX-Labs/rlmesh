@@ -1126,15 +1126,16 @@ class ModelBase(Generic[ObsT, ActT]):
         leaves carry the leading batch axis (e.g. ``array[N, action_dim]``); the
         runtime splits it back per lane. Text cannot stack, so a text leaf arrives
         as a ``list`` of N strings and is returned as one. The engine prefers this corner for a
-        vectorized route; the default raises and the route is driven per-lane through
-        :meth:`predict`.
+        vectorized route. The default raises; without it a spec'd model gets one lane per
+        :meth:`predict` call and a spec-less model's :meth:`predict` gets the whole batch.
 
         (The dependency-free ``rlmesh.Model`` over raw ``Value`` trees can't fuse
         opaque tensors, so it instead receives the per-lane ``list`` and returns one.)
         """
         raise NotImplementedError(
-            "this model does not define a batched predict_batch(); it is driven "
-            "one lane at a time through predict()."
+            "this model does not define predict_batch(): a model with a spec gets one "
+            "lane per predict() call, and a model with no spec on a vector env gets "
+            "the whole batch in predict() and returns one action per lane"
         )
 
     def predict_chunk_batch(self, observations: ObsT) -> ActT:

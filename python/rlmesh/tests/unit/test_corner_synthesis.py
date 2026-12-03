@@ -239,3 +239,15 @@ def test_first_frame_rejects_empty_chunk() -> None:
         _first_frame([])
     with pytest.raises(ValueError, match="empty chunk"):
         _first_frame(np.zeros((0, 2)))
+
+
+def test_the_default_predict_batch_says_how_predict_meets_a_vector_env() -> None:
+    class M(rlmesh.numpy.Model):
+        def predict(self, observation):
+            return observation
+
+    with pytest.raises(
+        NotImplementedError,
+        match=r"spec gets one lane per predict.*no spec on a vector env gets the whole batch",
+    ):
+        M().predict_batch(np.zeros((4, 3)))
