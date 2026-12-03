@@ -9,8 +9,11 @@ use crate::render::Style;
 
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
+use std::io::Read;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const DESCRIBE_MODULE: &str = "rlmesh._describe";
 
@@ -157,48 +160,122 @@ pub(crate) fn docker_inspect(image: &str) -> Result<ImageConfig> {
         .map_err(anyhow::Error::msg)
 }
 
-/// The describe envelope of the local `image`: its baked describe label, else
-/// what `python -m rlmesh._describe` prints in it for the class its
-/// `python -m rlmesh.serve` command serves.
-pub(crate) fn describe_in_image(image: &str, config: &ImageConfig) -> Result<String> {
-    if let Some(raw) = config.labels.get(DESCRIBE_LABEL) {
-        return Ok(raw.clone());
-    }
+/// How long describing an image may take: it runs the class's `prepare()` and
+/// `make()`.
+const DESCRIBE_DEADLINE: Duration = Duration::from_secs(600);
+
+/// The `docker run` arguments (after `run`) that describe what the local
+/// `image` serves, as `python -m rlmesh.serve` resolves it: the `--env` target,
+/// else `RLMESH_SERVE_TARGET`, else the model positional.
+pub(crate) fn describe_run_args(
+    image: &str,
+    config: &ImageConfig,
+    platform: Option<&str>,
+) -> Result<Vec<String>> {
     let command = image_check::parse_serve_command(config);
-    let (Some(serve), Some(target)) = (command.serve, command.target) else {
+    let target = match (command.serve, command.env) {
+        (None, _) => None,
+        (Some(_), true) => command.target.clone(),
+        (Some(_), false) => config
+            .env_value("RLMESH_SERVE_TARGET")
+            .filter(|target| !target.is_empty())
+            .map(str::to_owned)
+            .or_else(|| command.target.clone()),
+    };
+    let (Some(serve), Some(target)) = (command.serve, target) else {
         bail!(
             "its command does not run `python -m rlmesh.serve MODULE:CLASS`, so nothing names \
              the class to describe: serve it that way, or bake the {DESCRIBE_LABEL} label into \
              the image"
         );
     };
-    let python = serve
-        .checked_sub(2)
-        .and_then(|at| command.argv.get(at))
+    let python = command.argv[..serve - 1]
+        .iter()
+        .rev()
+        .find(|word| !word.starts_with('-'))
         .map_or("python", String::as_str);
-    let output = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--entrypoint",
-            python,
-            image,
-        ])
-        .args(["-m", DESCRIBE_MODULE, &target])
+    let mut args: Vec<String> = ["--rm", "--network", "none"].map(str::to_owned).into();
+    if let Some(platform) = platform {
+        args.extend(["--platform".to_owned(), platform.to_owned()]);
+    }
+    args.extend(["--entrypoint", python, image, "-m", DESCRIBE_MODULE].map(str::to_owned));
+    args.push(if command.env { "--env" } else { "--model" }.to_owned());
+    args.push(target);
+    Ok(args)
+}
+
+/// Run `docker run ARGS` and return what it printed, removing the container if
+/// it outlives [`DESCRIBE_DEADLINE`].
+pub(crate) fn run_describe(args: &[String]) -> Result<String> {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let name = format!(
+        "rlmesh-describe-{}-{}",
+        std::process::id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut command = Command::new("docker");
+    command.args(["run", "--name", &name]).args(args);
+    run_bounded(command, DESCRIBE_DEADLINE, || {
+        let _ = Command::new("docker")
+            .args(["rm", "--force", &name])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    })
+}
+
+fn run_bounded(mut command: Command, deadline: Duration, stop: impl FnOnce()) -> Result<String> {
+    let mut child = command
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("running docker run")?;
-    if !output.status.success() {
-        let text = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = text.lines().rev().take(8).collect();
+    let (mut out, mut err) = (
+        child.stdout.take().context("docker run without stdout")?,
+        child.stderr.take().context("docker run without stderr")?,
+    );
+    let stdout = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = err.read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if started.elapsed() >= deadline {
+            stop();
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+    let Some(status) = status else {
         bail!(
-            "describing {target} failed:\n{}",
+            "{DESCRIBE_MODULE} did not finish within {}s; bake the {DESCRIBE_LABEL} label into \
+             the image instead",
+            deadline.as_secs()
+        );
+    };
+    if !status.success() {
+        let tail: Vec<&str> = stderr.lines().rev().take(8).collect();
+        bail!(
+            "{DESCRIBE_MODULE} failed:\n{}",
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         );
     }
-    Ok(String::from_utf8(output.stdout)
+    Ok(String::from_utf8(stdout)
         .context("rlmesh._describe printed no UTF-8")?
         .trim()
         .to_owned())
@@ -336,27 +413,6 @@ fn render(
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_image_is_described_by_its_baked_label_else_only_through_its_serve_command() {
-        let mut config = ImageConfig {
-            entrypoint: vec!["python".into(), "entrypoint.py".into()],
-            ..ImageConfig::default()
-        };
-        let error = describe_in_image("img", &config).unwrap_err().to_string();
-        assert!(error.contains("python -m rlmesh.serve"), "{error}");
-        assert!(
-            error.contains("bake the dev.rlmesh.describe label"),
-            "{error}"
-        );
-        config
-            .labels
-            .insert(DESCRIBE_LABEL.to_owned(), r#"{"kind":"env"}"#.to_owned());
-        assert_eq!(
-            describe_in_image("img", &config).unwrap(),
-            r#"{"kind":"env"}"#
-        );
-    }
-
     #[cfg(unix)]
     fn fake_python(dir: &tempfile::TempDir, body: &str) -> Command {
         use std::os::unix::fs::PermissionsExt;
@@ -364,6 +420,106 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         Command::new(path)
+    }
+
+    fn serving(entrypoint: &[&str], env: &[&str]) -> ImageConfig {
+        ImageConfig {
+            entrypoint: entrypoint.iter().map(|word| (*word).to_owned()).collect(),
+            env: env.iter().map(|entry| (*entry).to_owned()).collect(),
+            ..ImageConfig::default()
+        }
+    }
+
+    fn described(config: &ImageConfig) -> String {
+        let args = describe_run_args("img", config, Some("linux/amd64")).unwrap();
+        let at = args.iter().position(|arg| arg == "--entrypoint").unwrap();
+        args[at + 1..].join(" ")
+    }
+
+    #[test]
+    fn an_image_is_described_as_its_serve_command_resolves_it() {
+        assert_eq!(
+            described(&serving(
+                &["python", "-m", "rlmesh.serve", "--env", "mods:make_env"],
+                &[]
+            )),
+            "python img -m rlmesh._describe --env mods:make_env"
+        );
+        assert_eq!(
+            described(&serving(
+                &[
+                    "/opt/venv/bin/python",
+                    "-u",
+                    "-m",
+                    "rlmesh.serve",
+                    "pkg:Policy"
+                ],
+                &[]
+            )),
+            "/opt/venv/bin/python img -m rlmesh._describe --model pkg:Policy"
+        );
+        assert_eq!(
+            described(&serving(
+                &["python", "-m", "rlmesh.serve", "pkg:Policy"],
+                &["RLMESH_SERVE_TARGET=pkg:Other"]
+            )),
+            "python img -m rlmesh._describe --model pkg:Other"
+        );
+        assert_eq!(
+            described(&serving(
+                &["python", "-m", "rlmesh.serve"],
+                &["RLMESH_SERVE_TARGET=pkg:Policy"]
+            )),
+            "python img -m rlmesh._describe --model pkg:Policy"
+        );
+        assert_eq!(
+            described(&serving(
+                &["python", "-m", "rlmesh.serve", "--env", "sim:Env"],
+                &["RLMESH_SERVE_TARGET=pkg:Policy"]
+            )),
+            "python img -m rlmesh._describe --env sim:Env"
+        );
+        let args = describe_run_args(
+            "img",
+            &serving(&["python", "-m", "rlmesh.serve", "pkg:Policy"], &[]),
+            Some("linux/amd64"),
+        )
+        .unwrap();
+        assert_eq!(
+            args[..5],
+            ["--rm", "--network", "none", "--platform", "linux/amd64"]
+        );
+    }
+
+    #[test]
+    fn a_custom_entrypoint_names_no_class_to_describe() {
+        let error = describe_run_args("img", &serving(&["python", "entrypoint.py"], &[]), None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("python -m rlmesh.serve"), "{error}");
+        assert!(
+            error.contains("bake the dev.rlmesh.describe label"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_describe_that_outlives_its_deadline_is_stopped() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let stopped = std::cell::Cell::new(false);
+        let started = Instant::now();
+        let error = run_bounded(command, Duration::from_millis(200), || stopped.set(true))
+            .unwrap_err()
+            .to_string();
+        assert!(stopped.get());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(error.contains("did not finish within"), "{error}");
+        assert!(
+            error.contains("bake the dev.rlmesh.describe label"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ use rlmesh::binding::plan::{self, EvalRequest, ImageEntry, Images, Plan, Workloa
 use rlmesh::binding::report::{EvalReport, read_bundles};
 use serde_json::{Value, json};
 
-use crate::check::{describe_in_image, docker_inspect, python_command};
+use crate::check::{describe_run_args, docker_inspect, python_command, run_describe};
 use crate::cli::EvalRunArgs;
 use crate::image_check::{DESCRIBE_LABEL, ImageConfig, PACKAGE_LABEL};
 
@@ -396,10 +396,14 @@ fn package_label(image: &str, config: &ImageConfig) -> Result<Value> {
 }
 
 fn describe(image: &str, id: &str, config: &ImageConfig, stderr: &mut impl Write) -> Result<Value> {
-    if !config.labels.contains_key(DESCRIBE_LABEL) {
-        writeln!(stderr, "eval run: describing {image}")?;
-    }
-    let raw = describe_in_image(id, config).with_context(|| image.to_owned())?;
+    let raw = match config.labels.get(DESCRIBE_LABEL) {
+        Some(raw) => raw.clone(),
+        None => {
+            let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
+            writeln!(stderr, "eval run: describing {image}")?;
+            run_describe(&args).with_context(|| image.to_owned())?
+        }
+    };
     serde_json::from_str(&raw)
         .with_context(|| format!("{image}: its describe envelope is not JSON"))
 }

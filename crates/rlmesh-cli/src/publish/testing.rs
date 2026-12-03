@@ -392,31 +392,47 @@ pub(super) fn version_json(dir: &tempfile::TempDir, raw: &str) -> std::path::Pat
     path
 }
 
+/// Describes the variant ENVELOPE in describe-label JSON.
+pub(super) const ENVELOPE: &str = r#"{"schema_version":1,"kind":"model"}"#;
+
 /// Builds nothing: answers each build with the digest seeded for its variant
-/// key (read off the label argument) and each local build with a describe
-/// envelope naming its image, recording the arguments.
+/// key (read off the label argument) and each local build with the envelope
+/// seeded for its key (else [`ENVELOPE`]), recording the arguments.
 #[derive(Default)]
 pub(super) struct FakeBuilder {
     pub(super) digests: BTreeMap<String, char>,
+    pub(super) envelopes: BTreeMap<String, String>,
     pub(super) builds: RefCell<Vec<Vec<String>>>,
     pub(super) loads: RefCell<Vec<Vec<String>>>,
 }
 
+fn variant_key(args: &[String]) -> Result<String> {
+    let label = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix(&format!("{PACKAGE_LABEL}=")))
+        .ok_or_else(|| anyhow!("no label argument"))?;
+    let label: Value = serde_json::from_str(label)?;
+    Ok(label["variant"]["key"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned())
+}
+
 impl Builder for FakeBuilder {
-    fn describe(&self, args: &[String], image: &str) -> Result<String> {
+    fn describe(&self, args: &[String], _image: &str) -> Result<String> {
         self.loads.borrow_mut().push(args.to_vec());
-        Ok(format!(r#"{{"described":"{image}"}}"#))
+        let key = variant_key(args)?;
+        Ok(self
+            .envelopes
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| ENVELOPE.to_owned()))
     }
 
     fn build(&self, args: &[String]) -> Result<String> {
         self.builds.borrow_mut().push(args.to_vec());
-        let label = args
-            .iter()
-            .find_map(|arg| arg.strip_prefix(&format!("{PACKAGE_LABEL}=")))
-            .ok_or_else(|| anyhow!("no label argument"))?;
-        let label: Value = serde_json::from_str(label)?;
-        let key = label["variant"]["key"].as_str().unwrap_or_default();
-        match self.digests.get(key) {
+        let key = variant_key(args)?;
+        match self.digests.get(&key) {
             Some(seed) => Ok(digest(*seed)),
             None => Err(anyhow!("ERROR: failed to build {key}")),
         }

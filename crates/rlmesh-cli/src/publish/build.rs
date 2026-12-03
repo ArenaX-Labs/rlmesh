@@ -5,24 +5,49 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Map, Value};
 
-use crate::check::{describe_in_image, docker_inspect};
-use crate::image_check::{DESCRIBE_LABEL, PACKAGE_LABEL};
+use crate::check::{describe_run_args, docker_inspect, run_describe};
+use crate::image_check::{DESCRIBE_LABEL, PACKAGE_LABEL, parse_describe_label};
 use crate::manifest::VariantBuild;
 
 /// Builds variants; a test hands in a fake.
 pub(crate) trait Builder {
     /// Builds and pushes by digest, returning the pushed digest.
     fn build(&self, args: &[String]) -> Result<String>;
-    /// Builds into the local image store as `image`, returning its describe
-    /// envelope.
+    /// Builds into the local image store as the scratch `image`, returning its
+    /// describe envelope; the scratch image is removed either way.
     fn describe(&self, args: &[String], image: &str) -> Result<String>;
 }
 
+/// The local tag a variant is built under to be described.
+pub(crate) fn scratch_tag(key: &str) -> String {
+    format!("rlmesh-publish-{}:describe-{key}", std::process::id())
+}
+
+/// `raw` if it is a describe envelope fit to label a build: a JSON object
+/// whose `env_spec` and `model_spec` carry no error badge.
+pub(crate) fn checked_envelope(raw: &str) -> Result<&str> {
+    let envelope: Map<String, Value> = serde_json::from_str(raw).map_err(|_| {
+        let start: String = raw.chars().take(80).collect();
+        anyhow!("its describe envelope is not a JSON object (it starts {start:?})")
+    })?;
+    parse_describe_label(raw).map_err(anyhow::Error::msg)?;
+    for key in ["env_spec", "model_spec"] {
+        if let Some(badge) = envelope.get(key).and_then(|spec| spec.get("error")) {
+            bail!(
+                "its describe envelope's {key} carries an error ({badge}): the class could not be \
+                 built while it was described, without network, in the image; bake the \
+                 {DESCRIBE_LABEL} label into the image from a describe run where it builds"
+            );
+        }
+    }
+    Ok(raw)
+}
+
 /// The `docker buildx build` arguments that load `variant` into the local image
-/// store as `name`, to be described before it is pushed.
+/// store as `name`, to be described before anything is pushed.
 pub(crate) fn load_args(variant: &VariantBuild, name: &str) -> Vec<String> {
     let mut args = variant_args(variant);
     args.push("--output".to_owned());
@@ -91,9 +116,20 @@ impl Builder for DockerBuilder {
     }
 
     fn describe(&self, args: &[String], image: &str) -> Result<String> {
-        buildx(args)?;
-        describe_in_image(image, &docker_inspect(image)?)
-            .with_context(|| format!("describing {image}"))
+        let described = buildx(args).and_then(|()| {
+            let config = docker_inspect(image)?;
+            match config.labels.get(DESCRIBE_LABEL) {
+                Some(raw) => Ok(raw.clone()),
+                None => run_describe(&describe_run_args(image, &config, Some("linux/amd64"))?),
+            }
+        });
+        let _ = Command::new("docker")
+            .args(["image", "rm", "--force", image])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        described
     }
 }
 

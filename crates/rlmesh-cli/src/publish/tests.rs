@@ -267,6 +267,12 @@ dockerfile = "Dockerfile.cpu"
 "#;
 
 fn manifest_setup() -> (tempfile::TempDir, FakeRegistry, FakeBuilder, PublishArgs) {
+    manifest_setup_with(true)
+}
+
+fn manifest_setup_with(
+    described: bool,
+) -> (tempfile::TempDir, FakeRegistry, FakeBuilder, PublishArgs) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rlmesh.toml");
     std::fs::write(&path, MANIFEST).unwrap();
@@ -276,11 +282,20 @@ fn manifest_setup() -> (tempfile::TempDir, FakeRegistry, FakeBuilder, PublishArg
         (&manifest.variants[0], 'c', &["CUDA_VERSION=12.4.1"][..]),
         (&manifest.variants[1], 'p', &[][..]),
     ] {
+        let mut config: Value = serde_json::from_str(&oci_config(
+            env,
+            MODEL,
+            Some(Value::Object(variant.label.clone())),
+        ))
+        .unwrap();
+        if described {
+            config["config"]["Labels"][DESCRIBE_LABEL] = Value::from(ENVELOPE);
+        }
         registry.add(
             &format!("reg.example/ns/pi0:built-{}", variant.key),
             None,
             seed,
-            oci_config(env, MODEL, Some(Value::Object(variant.label.clone()))),
+            config.to_string(),
         );
     }
     let builder = FakeBuilder {
@@ -358,7 +373,9 @@ fn a_manifest_builds_each_variant_then_publishes_them_as_one_version() {
 
 #[test]
 fn a_manifest_build_is_described_in_its_loaded_image_and_pushed_with_the_describe_label() {
-    let (dir, registry, builder, args) = manifest_setup();
+    let (dir, registry, mut builder, args) = manifest_setup();
+    let cpu = r#"{"schema_version":1,"kind":"model","target":{"entrypoint":"pi0:Cpu"}}"#;
+    builder.envelopes.insert("cpu".to_owned(), cpu.to_owned());
     let (result, out) = run_with(&registry, &builder, &args);
     assert_eq!(result.unwrap(), 0, "{out}");
 
@@ -369,7 +386,7 @@ fn a_manifest_build_is_described_in_its_loaded_image_and_pushed_with_the_describ
         |argv: &[String]| argv[argv.iter().position(|a| a == "--output").unwrap() + 1].clone();
     assert_eq!(
         output(&loads[0]),
-        "type=docker,name=reg.example/ns/pi0:v3-cuda12"
+        format!("type=docker,name={}", build::scratch_tag("cuda12"))
     );
     assert_eq!(loads[0].last().unwrap(), &dir.path().display().to_string());
     assert_eq!(
@@ -378,11 +395,58 @@ fn a_manifest_build_is_described_in_its_loaded_image_and_pushed_with_the_describ
         "the push build repeats the described one"
     );
     assert!(
-        builds[1].contains(
-            &r#"dev.rlmesh.describe={"described":"reg.example/ns/pi0:v3-cpu"}"#.to_owned()
-        ),
+        builds[1].contains(&format!("dev.rlmesh.describe={cpu}")),
         "{:?}",
         builds[1]
+    );
+}
+
+#[test]
+fn every_variant_is_described_before_any_is_pushed() {
+    let (_dir, registry, mut builder, args) = manifest_setup();
+    builder.envelopes.insert(
+        "cpu".to_owned(),
+        r#"{"schema_version":1,"kind":"model","model_spec":{"error":"no GPU"}}"#.to_owned(),
+    );
+    let (result, out) = run_with(&registry, &builder, &args);
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("describing variant cpu of"), "{error}");
+    assert_eq!(builder.loads.borrow().len(), 2, "{out}");
+    assert!(builder.builds.borrow().is_empty(), "nothing pushed");
+    assert!(registry.created.borrow().is_empty());
+}
+
+#[test]
+fn a_describe_envelope_labels_a_build_only_when_it_is_a_clean_json_object() {
+    let valid = r#"{"schema_version":1,"kind":"env","env_spec":{"action_space":{}}}"#;
+    assert_eq!(build::checked_envelope(valid).unwrap(), valid);
+    for (raw, needle) in [
+        ("", "not a JSON object"),
+        (
+            "RLMesh shim v1\n{\"schema_version\":1}",
+            "not a JSON object",
+        ),
+        ("[1]", "not a JSON object"),
+        (r#"{"schema_version":2,"kind":"env"}"#, "schema_version"),
+        (
+            r#"{"schema_version":1,"kind":"env","env_spec":{"error":"no display","error_type":"OSError"}}"#,
+            "env_spec carries an error",
+        ),
+        (
+            r#"{"schema_version":1,"kind":"model","model_spec":{"error":"bad spec"}}"#,
+            "model_spec carries an error",
+        ),
+    ] {
+        let error = build::checked_envelope(raw).unwrap_err().to_string();
+        assert!(error.contains(needle), "{raw:?}: {error}");
+    }
+    let error =
+        build::checked_envelope(r#"{"schema_version":1,"kind":"env","env_spec":{"error":"x"}}"#)
+            .unwrap_err()
+            .to_string();
+    assert!(
+        error.contains("bake the dev.rlmesh.describe label"),
+        "{error}"
     );
 }
 
@@ -407,9 +471,13 @@ fn a_manifest_dry_run_builds_nothing_and_shows_the_plan() {
         out.contains("--label dev.rlmesh.package=<cuda12 label>"),
         "{out}"
     );
+    let describe = out.rfind("  describe ").unwrap();
+    let push = out
+        .find("--label dev.rlmesh.describe=<its describe envelope>")
+        .unwrap();
     assert!(
-        out.contains("--label dev.rlmesh.describe=<its describe envelope>"),
-        "{out}"
+        describe < push,
+        "every describe precedes every push:\n{out}"
     );
 }
 
@@ -543,6 +611,23 @@ fn a_manifest_publish_stopped_after_target_finishes_on_a_rerun_without_rebuildin
     let (result, out) = run_with(&registry, &builder, &publish);
     assert_eq!(result.unwrap(), 0, "{out}");
     assert_eq!(builder.builds.borrow().len(), 4);
+}
+
+#[test]
+fn builds_without_a_describe_label_do_not_finish_a_publish() {
+    let (_dir, registry, builder, publish) = manifest_setup_with(false);
+    let target = "reg.example/ns/pi0:v3";
+    let (result, out) = run_with(&registry, &builder, &publish);
+    assert_eq!(result.unwrap(), 0, "{out}");
+    land_builds(&registry, target);
+
+    let (result, out) = run_with(&registry, &builder, &publish);
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(
+        error.contains(&format!("{target} already holds a version")),
+        "{error}\n{out}"
+    );
+    assert_eq!(builder.builds.borrow().len(), 2, "nothing rebuilt");
 }
 
 #[test]
