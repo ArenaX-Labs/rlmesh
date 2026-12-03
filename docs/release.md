@@ -1,6 +1,6 @@
 # Release Process
 
-RLMesh is versioned, gated, and tagged from a maintainer's machine; pushing the tag hands off to CI (`.github/workflows/release.yml`), which builds the wheel matrix on Linux and macOS runners and publishes the Python wheels to PyPI, the Rust crates to crates.io and, when switched on, the npm packages to npm. SemVer is the source of truth (`Cargo.toml [workspace.package].version`); the PEP 440 spelling for PyPI is derived from it. The version contract is in [versioning](versioning.md).
+RLMesh is versioned, gated, and tagged from a maintainer's machine; pushing the tag hands off to CI (`.github/workflows/release.yml`), which builds the wheel matrix on Linux and macOS runners and publishes the Python wheels to PyPI and, when switched on, the Rust crates to crates.io and the npm packages to npm. SemVer is the source of truth (`Cargo.toml [workspace.package].version`); the PEP 440 spelling for PyPI is derived from it. The version rules are in [versions and channels](#versions-and-channels).
 
 The mechanical steps are scripted. You still own the changelog prose and the version number. The one irreversible action, pushing the tag, never runs without you asking.
 
@@ -17,7 +17,7 @@ The gate is `mise run release:check`. Among its steps, `test:sandbox:docker --re
 
 `release.py` refuses to proceed if the working tree is dirty, the `vX.Y.Z` tag already exists, the changelog still has `<!-- DRAFT -->` markers, or there is no `## [X.Y.Z]` changelog section.
 
-The tag push triggers the release workflow: Linux/Windows wheels build on a Linux runner and macOS wheels on a macOS runner (each system-tested against the built artifacts), then a publish job validates the assembled 14-wheel matrix and publishes to crates.io and PyPI through trusted publishing, then creates the GitHub Release with the curated release notes. When npm is switched on, its own jobs build, pack and smoke-test the npm packages beside the wheels and publish them after that (see [npm](#npm)). Retry failed jobs only, preserving successful builder artifacts (see GitHub Releases below). Registry pushes skip existing package versions. In 0.2 the GitHub Release has no native distribution assets.
+The tag push triggers the release workflow: Linux/Windows wheels build on a Linux runner and macOS wheels on a macOS runner (each system-tested against the built artifacts), then a publish job validates the assembled 14-wheel matrix and publishes to PyPI (and to crates.io when switched on, see [publish order](#publish-order)) through trusted publishing, then creates the GitHub Release with the curated release notes. When npm is switched on, its own jobs build, pack and smoke-test the npm packages beside the wheels and publish them after that (see [npm](#npm)). Retry failed jobs only, preserving successful builder artifacts (see GitHub Releases below). Registry pushes skip existing package versions. In 0.2 the GitHub Release has no native distribution assets.
 
 ## Prerequisites
 
@@ -35,7 +35,21 @@ The changelog is hand-written. `git-cliff` is gone.
 2. Rewrite each bullet in your own words, drop internal-only changes, and group them under the Keep a Changelog sections. **Delete every `<!-- DRAFT -->` marker** — the release driver refuses to ship while any remain.
 3. Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a fresh empty `## [Unreleased]` above it, and add the `[X.Y.Z]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/vX.Y.Z` link reference at the bottom.
 
-A breaking change to a stable symbol gets a `### Breaking` entry with a before/after migration note (see [versioning](versioning.md)).
+A breaking change to a stable symbol gets a `### Breaking` entry with a before/after migration note (see [versions and channels](#versions-and-channels)).
+
+## Versions and channels
+
+RLMesh follows SemVer. Before 1.0, a minor release (`0.1` to `0.2`) may break a Stable API, and a patch release never does. Every breaking change to a Stable symbol gets a migration note in the changelog. The stability labels are described in [API surface tests](testing.md#api-surface-tests).
+
+| Channel | What it allows                                                                        |
+| ------- | ------------------------------------------------------------------------------------- |
+| alpha   | Any change, the session wire included.                                                |
+| beta    | No session wire change. Every later build of the minor speaks the same wire revision. |
+| rc      | Fixes only.                                                                           |
+
+Core artifacts release together. A patch release may cover only the artifact it fixes.
+
+Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mise.toml`, and `policy:check` fails when they differ. The minimum Rust version moves with that toolchain.
 
 ## Bump the version
 

@@ -66,7 +66,7 @@ protected:
 
 Throw `rlmesh::RecoverableEnvironmentException` from `ResetEnv` or `StepEnv` to fail one request while the client keeps its session; any other exception ends the session. The component catches every RLMesh exception at the Unreal boundary and logs it under `LogRLMesh`.
 
-See the [C++ guide](../../../crates/rlmesh-capi/README-cpp.md) for spaces, values and the rest of the API.
+See the [C++ guide](https://rlmesh.dev/docs/languages/cpp/) for spaces, values and the rest of the API.
 
 ## Layout
 

@@ -24,7 +24,6 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-(?:alpha|beta|rc)\.\d+)?$")
 SEMVER_PARTS = re.compile(r"^\d+\.\d+\.\d+(?:-(?P<channel>alpha|beta|rc)\.\d+)?$")
-HISTORY_DOCS = {"docs/changelog.md", "docs/compatibility.md", "docs/versioning.md"}
 WORKFLOW_EDITION_BLOCK = re.compile(
     r'^\[workflow\.editions\."(?P<edition>[^"]+)"\]\n.*?(?=^\[[^\]]+\]|\Z)',
     re.DOTALL | re.MULTILINE,
@@ -123,16 +122,15 @@ def current_version() -> str:
 
 def prose_version_files(root: Path) -> list[Path]:
     """Prose whose literal version mentions track the current release: docs
-    (except the history docs and the version-stamped edition specs), example
-    READMEs and the Python package's README (its PyPI page). The top-level
+    (except the version-stamped edition specs), example READMEs and the Python
+    package's README (its PyPI page). The top-level
     README is version-neutral by design; crate READMEs carry precise Cargo
     install snippets bumped separately.
     """
     files = [
         md
         for md in sorted((root / "docs").rglob("*.md"))
-        if md.relative_to(root).as_posix() not in HISTORY_DOCS
-        and not md.relative_to(root).as_posix().startswith("docs/editions/")
+        if not md.relative_to(root).as_posix().startswith("docs/editions/")
     ]
     files += sorted((root / "examples").rglob("README.md"))
     files.append(root / "python/rlmesh/README.md")
@@ -270,9 +268,8 @@ def selfcheck() -> None:
     assert not SEMVER.match("0.1") and not SEMVER.match("0.1.0b3")
 
     prose = {path.relative_to(ROOT).as_posix() for path in prose_version_files(ROOT)}
-    assert not (prose & HISTORY_DOCS), sorted(prose & HISTORY_DOCS)
     assert not any(name.startswith("docs/editions/") for name in prose)
-    assert "docs/installation.md" in prose
+    assert "docs/release.md" in prose
     assert "python/rlmesh/README.md" in prose
     members = {path.relative_to(ROOT).as_posix() for path in member_manifests(ROOT)}
     assert "crates/rlmesh-device/Cargo.toml" in members

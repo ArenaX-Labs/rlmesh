@@ -125,6 +125,18 @@ mise run test:python:api-surface
 
 Run these when changing public Python modules, generated native stubs, or package exports.
 
+Every public Python symbol carries a stability label: Stable, Experimental, Bridge (a Python-only conversion helper) or Internal (binding plumbing). The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`, and the snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. `[api_surface]` in `rlmesh.toml` names these files and gives the Rust, C and C++ surfaces their labels (Preview or Experimental). `policy:check` checks that manifest.
+
+## Dependency Floors
+
+The optional framework extras declare the lowest versions they support, in `python/rlmesh/pyproject.toml`. This task builds a `cp310` wheel and runs the framework tests on Python 3.10 against those floors (NumPy 1.22.4, Torch 1.13.1, JAX 0.4.24):
+
+```bash
+mise run test:python:floors
+```
+
+It runs weekly in the `Dependency Floors` workflow and in `release:check`, so a release cannot ship with untested floors. It installs Torch 1.13.1, not the declared 1.11, because Torch wheels older than 1.13 fail to load on glibc 2.41 and newer.
+
 ## System Harness Tests
 
 The system harness tests validate the runner and private fixture package without building or installing a wheel:
@@ -207,6 +219,17 @@ It prints the join times it measured. Every container and image it creates
 carries the label `rlmesh.test.run=<run>`, and only those are removed at the
 end; base images and build cache are kept. It uses a scratch
 `RLMESH_STATE_DIR`, and Docker picks every published port.
+
+## Embedded Runner Contract
+
+A program that embeds the runtime to drive served envs and models itself uses hidden plumbing: `rlmesh::binding::runtime` (`RuntimeEnv`, `RuntimeDriver`, `RuntimeHooks`, `episode_seed`), `rlmesh::binding::model` (`ModelHandler`, `LockstepEnv`, `ConnectedEnv`) and `rlmesh::lockstep::ServedModel`. None of it carries a stability promise, even across patch releases, so such a runner pins an exact `rlmesh` version. `crates/rlmesh/tests/embedded_runner.rs` drives a run through these types the way such a runner does. A change that breaks that path fails there first.
+
+A runner relies on these rules:
+
+- `LockstepEnv::connect(address, options)` makes the checks `Model.run` makes before it drives an env. `LockstepEnv::new` over a bare `lockstep::connect` skips them.
+- The driver takes its model by value. With `close_model_on_end` set in the session spec, the driver closes the model when the run ends. Leave it unset for a model that other runs share.
+- `rlmesh::ext::ErrorExt::is_transient` says whether retrying a failed call can succeed. `Error::is_recoverable` says whether the session stays usable after a failure. A `ModelHandler` signals a failure worth retrying with `Error::model_recoverable`.
+- The driver sends the groups waiting for a prediction to the model as one `predict_grouped` call, and applies the results when that call returns. A handler that serves groups concurrently does so inside `predict_grouped`, and reports how many lanes rode its forward with `ModelHandler::take_group_size`.
 
 ## Release Check
 

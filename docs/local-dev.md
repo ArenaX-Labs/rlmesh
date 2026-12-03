@@ -104,13 +104,23 @@ Build the linux-glibc wheel pair consumed by container images (skips when the wh
 mise run build:python:docker
 ```
 
+### Install From Source
+
+To install the latest code on `main` into another environment, build it with pip. The build needs a Rust toolchain and `protoc` (`apt install protobuf-compiler` or `brew install protobuf`):
+
+```bash
+RLMESH_RELEASE_BUILD=1 pip install "rlmesh[gymnasium,numpy] @ git+https://github.com/ArenaX-Labs/rlmesh@main#subdirectory=python/rlmesh"
+```
+
+Without `RLMESH_RELEASE_BUILD=1`, the result is a [dev build](#dev-builds). Two builds talk only when their session wire revisions match, so install the same build in every process and container that takes part.
+
 ### Dev Builds
 
 A build from this checkout is a **dev build**: `crates/rlmesh-proto/build.rs` stamps it with its 12-character HEAD commit, which `rlmesh.build_info()` reports as `git`, with `build_source == "git"`. `RLMESH_RELEASE_BUILD=1` makes a release build instead. `rlmesh --version` says which kind you have: `rlmesh 0.2.0-alpha.4 (dev build of 1a2b3c4d5e6f) · edition 2026.10 · session wire 2`. Every build reports the same bare workflow edition, and any two builds talk when their session wire revisions match, whatever their kind or commit.
 
 ## Docs
 
-The user docs and the Python API reference are published at [rlmesh.dev/docs](https://rlmesh.dev/docs/). Generate an API reference from this checkout with `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>`. This `docs/` directory keeps the maintainer docs and the specs the tooling reads: the workflow editions, compatibility and versioning policy, and the describe envelope.
+The user docs and the Python API reference are published at [rlmesh.dev/docs](https://rlmesh.dev/docs/). Generate an API reference from this checkout with `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>`. This `docs/` directory keeps the maintainer docs and the specs the tooling reads: the workflow editions and the describe envelope.
 
 ## Release Gate
 
