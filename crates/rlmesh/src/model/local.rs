@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::data::env_contract_to_proto;
+use crate::env::client::CLOSE_GRACE;
 use crate::run::runtime::{
     EnvResetRequest, EnvStepRequest, RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep,
     RuntimeError, RuntimeHooks, RuntimeReport, RuntimeSessionSpec,
@@ -150,16 +151,23 @@ where
     if let Some(start) = start {
         start.arrival.arrive(&cancellation).await;
     }
-    RuntimeDriver::new(spec, DrivenEnv::Lockstep(env), handler, env_contract, hooks)
+    let client = env.client().clone();
+    let report = RuntimeDriver::new(spec, DrivenEnv::Lockstep(env), handler, env_contract, hooks)
         .with_history(wants_history)
         .with_prefetch(options.prefetch_lead)
         .run_with_cancellation_reason(cancellation, "interrupted by the host (signal)")
         .await
-        .map(|report| RuntimeReport {
-            advisories,
-            ..report
-        })
-        .map_err(run_error)
+        .map_err(run_error)?;
+    if tokio::time::timeout(CLOSE_GRACE, client.close())
+        .await
+        .is_err()
+    {
+        tracing::debug!("lockstep detach did not complete within {CLOSE_GRACE:?}");
+    }
+    Ok(RuntimeReport {
+        advisories,
+        ..report
+    })
 }
 
 /// A lockstep env connected for the runtime driver

@@ -185,7 +185,9 @@ On a lockstep robot:
   robot last published it, and is never skipped. `obs.age_ms(name)` is
   session time: the steps since the robot published that input.
 - **Arming and the lease are taken care of.** The robot arms itself when it
-  serves, and the policy takes its lease when it binds. `mode=RunMode.SHADOW`
+  serves, and re-arms itself when it joins a session that is already armed,
+  as a second env on one session does; the policy takes its lease when it
+  binds. `mode=RunMode.SHADOW`
   and `resume=` raise `ValueError`, as do `acquire()`, `release()`, `send()`
   and the other wall-clock verbs (`SessionException`).
 - **One lockstep robot per policy.** A policy whose binding names several

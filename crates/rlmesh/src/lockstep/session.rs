@@ -487,13 +487,19 @@ async fn serve_robot(
         .filter(|p| p.command.is_some())
         .map(|p| p.channel)
         .collect();
-    let snapshot = match participant.arm().await {
+    let mut snapshot = match participant.arm().await {
         Ok(snapshot) => snapshot,
         Err(err) => {
             warn!(%err, "lockstep robot: arm refused; serving the current mode");
             participant.fetch_authority().await?
         }
     };
+    if snapshot.held.iter().any(|h| h.robot == address.robot) {
+        match participant.rearm(&address.robot).await {
+            Ok(rearmed) => snapshot = rearmed,
+            Err(err) => warn!(%err, "lockstep robot: re-arm refused; serving held"),
+        }
+    }
     let gate = Gate::closed();
     gate.observe(&snapshot, &address.robot, &commands);
     let watcher = {
@@ -811,7 +817,7 @@ impl Attached {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Err(SessionError::Rejected(err))
-                    if err.status == CtlStatus::LeaseBusy
+                    if matches!(err.status, CtlStatus::LeaseBusy | CtlStatus::NotReady)
                         && tokio::time::Instant::now() < busy_until =>
                 {
                     tokio::time::sleep(Duration::from_millis(20)).await;

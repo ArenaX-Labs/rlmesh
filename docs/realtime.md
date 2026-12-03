@@ -543,7 +543,8 @@ host, when:
 - a tethered board's link watchdog fires (`DEVICE_WATCHDOG`).
 
 In an armed session a robot is held the same way when it restarts, comes
-back after it was lost, or declares commandable parts.
+back after it was lost, or declares commandable parts. A lockstep robot
+re-arms itself when it starts serving.
 
 This is deliberate. The robot cannot tell a controller that crashed from
 one that hung, lost its link or fell behind: all it sees is that its

@@ -188,7 +188,7 @@ pub use single::RemoteEnv;
 pub use vector::RemoteVectorEnv;
 pub(crate) use vector::reset_lanes_in;
 
-const CLOSE_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
 const RUNTIME_INFO_KEYS: [&str; 2] = ["episode_ids", "completed_episodes"];
 

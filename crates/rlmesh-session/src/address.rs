@@ -744,7 +744,7 @@ impl SessionAddress {
 
     fn hosted_here(&self) -> Option<Transport> {
         match &self.key {
-            Some(key) => local_host_keyed(key),
+            Some(key) => local_host_keyed(self.base, key),
             None => local_host(self.base),
         }
     }

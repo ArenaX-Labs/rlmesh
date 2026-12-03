@@ -57,6 +57,20 @@ LOCAL_RUN = textwrap.dedent(
     """
 )
 
+RUN_THEN_SHUTDOWN = textwrap.dedent(
+    """
+    import rlmesh.numpy
+    from served import StepEnv
+
+    for _ in range(5):
+        server = rlmesh.EnvServer(StepEnv(), ":0/env")
+        server.start()
+        rlmesh.numpy.Model(lambda observation: 0).run(server.address, episodes=1)
+        server.shutdown()
+    print("DONE", flush=True)
+    """
+)
+
 DRIVER = textwrap.dedent(
     """
     import sys
@@ -102,6 +116,9 @@ def project(tmp_path: Path) -> Path:
     _ = (tmp_path / "served.py").write_text(SERVED, encoding="utf-8")
     _ = (tmp_path / "local_run.py").write_text(LOCAL_RUN, encoding="utf-8")
     _ = (tmp_path / "driver.py").write_text(DRIVER, encoding="utf-8")
+    _ = (tmp_path / "run_then_shutdown.py").write_text(
+        RUN_THEN_SHUTDOWN, encoding="utf-8"
+    )
     return tmp_path
 
 
@@ -117,6 +134,23 @@ def test_a_local_run_is_quiet(project: Path) -> None:
     )
     output = done.stdout + done.stderr
     assert done.returncode == 0 and "DONE 2" in output, output
+    _quiet(output)
+
+
+def test_shutting_down_an_env_right_after_a_run_on_it_is_quiet(
+    project: Path,
+) -> None:
+    done = subprocess.run(
+        [sys.executable, "run_then_shutdown.py"],
+        cwd=project,
+        env=_environment(project),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    output = done.stdout + done.stderr
+    assert done.returncode == 0 and "DONE" in output, output
     _quiet(output)
 
 
