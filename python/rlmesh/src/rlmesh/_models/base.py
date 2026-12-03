@@ -1910,9 +1910,8 @@ class ModelBase(Generic[ObsT, ActT]):
         With ``RLMESH_READY_FILE`` set, the model writes that file once it can
         answer and removes it when it stops.
 
-        A session checks no endpoint token yet, so a set
-        ``RLMESH_MODEL_ENDPOINT_TOKEN`` is refused: keep the session on a
-        private network.
+        A session checks no endpoint token, and ``RLMESH_MODEL_ENDPOINT_TOKEN``
+        is not read. Keep the session on a private network.
 
         The model declares its workflow edition in the session's roster:
         :attr:`workflow_edition`, else the current edition.

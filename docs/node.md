@@ -128,7 +128,7 @@ These parts of `rlmesh.realtime` have no Node counterpart yet:
 ## Lockstep robots
 
 A policy follows its robot's clock, as in Python ([one policy on both
-clocks](clocks.md#one-policy-on-both-clocks)): `bind` learns it from what the
+clocks](https://rlmesh.dev/docs/robots/clocks/)): `bind` learns it from what the
 robot declared on joining (`policy.clock`, `'wall'` or `'lockstep'`), and
 `run` follows it. A lockstep robot (a Gym env served with Python's
 `rlmesh.EnvServer`, or a Python `Robot(..., clock=Clock.LOCKSTEP)`) runs by

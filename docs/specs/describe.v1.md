@@ -22,9 +22,12 @@ implementing this contract exactly.
   only**: new optional fields with defaults. A breaking restructure ships under a
   new key (`rlmesh.describe.v2`) and bumps `schema_version`; a v2 reader keeps
   reading v1.
-- Serialization is canonical: the builder serializes the whole tree through one
-  `serde_json` pass, and object keys sort (`BTreeMap`), so the bytes do not
-  depend on the producer's language or JSON formatting.
+- Serialization is canonical. The builder serializes the whole tree through one
+  `serde_json` pass. The top-level fields come in a fixed order:
+  `schema_version`, `kind`, `generated_at`, `target`, the kind's own fields,
+  then `params`, `variants` and `runtime`. Keys inside nested objects sort
+  (`BTreeMap`). So the bytes do not depend on the producer's language or JSON
+  formatting.
 
 ## Layers: who produces what
 
@@ -46,8 +49,8 @@ _format_ is shared.
 {
   "schema_version": 1,
   "kind": "env",
-  "target": { "entrypoint": "mypkg.envs:Libero" | null, "qualname": "mypkg.envs:Libero" },
   "generated_at": "2026-06-28T19:30:00Z",
+  "target": { "entrypoint": "mypkg.envs:Libero" | null, "qualname": "mypkg.envs:Libero" },
   "env_spec": {
     "observation_space": { ... },
     "action_space": { ... },

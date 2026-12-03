@@ -1,64 +1,48 @@
 # RLMesh
 
-RLMesh is a Python SDK that connects models to environments and robots. It serves Gymnasium-style environments and drives them from another process, runs real-time sessions between robots and policies on a network (`rlmesh.realtime`, Experimental), and adapts values for plain Python, NumPy, Torch, and JAX users.
+RLMesh connects models to environments and robots, on one machine or over the network. You serve a Gymnasium environment in one process and drive it from another with the same `reset` and `step` calls.
 
-> **0.2 is an alpha.** It replaces the 0.1 gRPC protocol with real-time sessions; 0.1 and 0.2 do not talk to each other, and anything may change before 0.2.0. Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a4`. A plain `pip install rlmesh` gives 0.1. Moving a 0.1 project? See [upgrading from 0.1](https://github.com/ArenaX-Labs/rlmesh/blob/main/docs/upgrading.md).
+> **0.2 is a pre-release.** Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a4`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
 
 ## Quickstart
-
-Install RLMesh with Gymnasium support and the NumPy client adapter:
 
 ```bash
 pip install --pre "rlmesh[gymnasium,numpy]"
 ```
 
-In one process, serve any Gymnasium-compatible environment and print its address:
+Serve an environment in one process:
 
 ```python
 import gymnasium as gym
-from rlmesh import EnvServer
+import rlmesh
 
-server = EnvServer(gym.make("CartPole-v1"), "127.0.0.1:5555/cartpole")
-print(server.address)  # 127.0.0.1:5555#<key>/cartpole
-server.serve()
+rlmesh.EnvServer(gym.make("CartPole-v1"), "127.0.0.1:5555/cartpole").serve()
 ```
 
-In another process, connect to the address it printed:
+Drive it from another process on the same machine:
 
 ```python
 from rlmesh.numpy import RemoteEnv
 
-env = RemoteEnv("127.0.0.1:5555#<key>/cartpole")  # paste the printed address
-observation, info = env.reset(seed=0)
+env = RemoteEnv("127.0.0.1:5555/cartpole")
+obs, info = env.reset(seed=0)
 
-terminated = truncated = False
-while not (terminated or truncated):
-    action = env.action_space.sample()
-    observation, reward, terminated, truncated, info = env.step(action)
+done = False
+while not done:
+    obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+    done = terminated or truncated
 
 env.close()
 ```
 
-The part after `#` is a key the server makes when it starts; another process needs it to connect, so copy the whole address each time you start the server. The last segment names the env in the session; leave it off and it is `env`: `EnvServer(env, "127.0.0.1:5555")` serves at `127.0.0.1:5555/env`, and `RemoteEnv("127.0.0.1:5555")` reaches it.
-
-## Installation
-
-Install only the extras you need (`--pre` picks the 0.2 alpha):
-
-```bash
-pip install --pre rlmesh
-pip install --pre "rlmesh[numpy]"
-pip install --pre "rlmesh[gymnasium]"
-pip install --pre "rlmesh[torch]"
-pip install --pre "rlmesh[jax]"
-```
+From another machine or a container, use the full address that `EnvServer.address` reports. It carries a key after `#` that the server makes when it starts. The [install page](https://rlmesh.dev/docs/start/install/) lists the other extras.
 
 ## Links
 
-- Homepage: https://rlmesh.dev
 - Documentation: https://rlmesh.dev/docs/
+- Robots and real-time sessions: https://rlmesh.dev/docs/robots/realtime/
+- Examples: https://rlmesh.dev/docs/examples/
 - Repository: https://github.com/ArenaX-Labs/rlmesh
-- Examples: https://github.com/ArenaX-Labs/rlmesh/tree/main/examples/python
 - Issues: https://github.com/ArenaX-Labs/rlmesh/issues
 - Default contact: research@competesai.com
 

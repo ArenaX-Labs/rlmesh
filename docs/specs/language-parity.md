@@ -14,7 +14,7 @@ explains is a bug.
 
 Python's Stable surface
 (`python/rlmesh/tests/api_surface/snapshots/api_surface.json`, labels in
-[compatibility](../compatibility.md)) defines the nouns, verbs, defaults and
+[compatibility](https://rlmesh.dev/docs/releases/compatibility/)) defines the nouns, verbs, defaults and
 field names. The wire contract (`crates/rlmesh-proto/proto/`) is frozen and
 this spec does not change it.
 
@@ -106,7 +106,7 @@ has a Stable surface.
 - **Enforcement.** None of E-1 to E-3 reads it. Its own gates are the
   browser checks (`mise run test:js`, `check:sans-io`) and the CI `browser`
   job; a JS column joins this spec when the v2 surfaces get their parity
-  mapping. It joins [compatibility](../compatibility.md)'s list when it is
+  mapping. It joins [compatibility](https://rlmesh.dev/docs/releases/compatibility/)'s list when it is
   published.
 
 The Node binding (R-30) is the same package's other half: in Node 22+ and

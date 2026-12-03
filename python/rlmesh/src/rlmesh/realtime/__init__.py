@@ -1382,8 +1382,8 @@ class Policy:
         episodes (default 1), each from the robot's reset, until it ends or
         :meth:`stop`. ``seed`` is a base seed: each episode's reset seed is
         derived from it, the robot and the episode's number exactly as
-        ``Model.run(..., seed=)`` derives it, so the same seed runs the same
-        episodes through either. An env that declared the ``trial_index``
+        ``Model.run_routes(..., base_seed=)`` derives it, so the same seed
+        runs the same episodes through either. An env that declared the ``trial_index``
         reset option gets each episode's 0-based ordinal in it, as
         ``Model.run`` sends it. One ``predict`` per chunk: a chunk of H
         actions is H steps, their rewards summed. The policy's action rate

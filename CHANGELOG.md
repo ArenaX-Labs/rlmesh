@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to RLMesh are documented here. This changelog tracks the `rlmesh` Python package on PyPI, the `rlmesh` Rust facade crate, the C API (`rlmesh.h`) and the C++ header (`rlmesh.hpp`), and the CLI. The other Rust crates are internal implementation detail with no stability promise. Each surface's stability label is in [compatibility](docs/compatibility.md).
+All notable changes to RLMesh are documented here. This changelog tracks the `rlmesh` Python package on PyPI, the `rlmesh` Rust facade crate, the C API (`rlmesh.h`) and the C++ header (`rlmesh.hpp`), and the CLI. The other Rust crates are internal implementation detail with no stability promise. Each surface's stability label is in [compatibility](https://rlmesh.dev/docs/releases/compatibility/).
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
@@ -91,7 +91,7 @@ Workflow editions become a local declaration, and the session wire revision is t
 
 0.2 rebuilds RLMesh on real-time sessions: one protocol (`rlmesh-realtime-v1`, provisional until 0.2.0) carries robots and policies on a network and steps environments in lockstep. It is an alpha line, and anything may change before 0.2.0.
 
-**Upgrading from 0.1.** 0.1 and 0.2 do not talk to each other: the gRPC transport is gone, addresses changed, and images built for 0.1 need rebuilding. Stay on 0.1.x (maintained on the `release/0.1` branch for security fixes) until you can move both sides. Most names 0.1 exported and 0.2 dropped raise an error naming their replacement. [Upgrading from 0.1](docs/upgrading.md) walks through each change with before-and-after code.
+**Upgrading from 0.1.** 0.1 and 0.2 do not talk to each other: the gRPC transport is gone, addresses changed, and images built for 0.1 need rebuilding. Stay on 0.1.x (maintained on the `release/0.1` branch for security fixes) until you can move both sides. Most names 0.1 exported and 0.2 dropped raise an error naming their replacement. [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/) walks through each change with before-and-after code.
 
 **What 0.2 publishes.** The Python package. The Rust crates follow in a later 0.2 pre-release. The C and C++ API, C#, Unity, Unreal, the npm package and the ESP32 board library are built and tested in this repository but not published; their entries below describe development APIs, and the C ABI generation is fixed only when they ship.
 
@@ -172,7 +172,7 @@ Workflow editions become a local declaration, and the session wire revision is t
 
 #### Real-time sessions (Python, Experimental)
 
-- `rlmesh.realtime` runs robots and policies on one network; `pip install --pre "rlmesh[robot]"` adds the NumPy it needs. See [real-time sessions](docs/realtime.md).
+- `rlmesh.realtime` runs robots and policies on one network; `pip install --pre "rlmesh[robot]"` adds the NumPy it needs. See [real-time sessions](https://rlmesh.dev/docs/robots/realtime/).
 - A `Robot` declares its parts with `rlmesh.realtime.parts` (`joints`, `gripper`, `camera`, `imu`, `switch`, `value` and more), publishes what it senses (`publish`, and `publish_jpeg` for frames already encoded) and plays the commands its edge says are due.
 - Every commanded part names its safe behaviour (`Safe.STOP`, `Safe.HOLD` or a named one), may stay latched while its lease is held (`latch=True`), and bounds the clock error it accepts with `max_clock_error_ms` (a quarter of `max_action_age_ms` by default, at least 5 ms).
 - A `Policy` declares what it needs by kind and path, binds to the robots that have it, and sends short timed action chunks; `bind()` with no robot drives every robot in the session.
@@ -185,8 +185,8 @@ Workflow editions become a local declaration, and the session wire revision is t
 - `Host.health()` gives each participant's link: round trip, heartbeats, the path a robot's realtime parts take (`data_path`), its chunk timing, both ends' datagram counters, the seconds on each path and the moves between them (`path_time`), and how long the host took to relay its chunks (`datagram_relay`).
 - `Robot.health()` and `Policy.health()` read the session's live link health from any participant.
 - `SessionRecorder` records a session as MCAP, `read_recording` reads one back, and `python -m rlmesh.realtime.lerobot` exports recordings as a LeRobot dataset.
-- `Robot(clock=Clock.LOCKSTEP)` and `Robot.serve` let a lockstep driver step a robot one `step(commands)` at a time (`serve_lockstep` is the same call), and `drive` binds and runs a policy in one call. See [choosing a clock](docs/clocks.md).
-- One `Policy` and one `predict` run on both clocks: `Policy.bind` learns the robot's clock from what it declared on joining (`Policy.clock`) and returns the policy, and `Policy.run` follows it. A lockstep robot, or a Gym env served with `EnvServer`, runs by `episodes=`, each from a reset seeded from `seed=` as a model run derives a base seed's episodes (and carrying the episode's `trial_index` to an env that declared it, as a model run numbers them), a chunk of H actions taking H steps with their rewards summed; each clock's settings raise `ValueError` on the other, a policy binding a lockstep robot among others raises `BindingRefused`, and the result carries a `clock` key (`results.LockstepStats` for lockstep). Rust has the same in `rlmesh::realtime` (`bind`, `BoundPolicy::run`). See [one policy on both clocks](docs/clocks.md#one-policy-on-both-clocks).
+- `Robot(clock=Clock.LOCKSTEP)` and `Robot.serve` let a lockstep driver step a robot one `step(commands)` at a time (`serve_lockstep` is the same call), and `drive` binds and runs a policy in one call. See [choosing a clock](https://rlmesh.dev/docs/robots/clocks/).
+- One `Policy` and one `predict` run on both clocks: `Policy.bind` learns the robot's clock from what it declared on joining (`Policy.clock`) and returns the policy, and `Policy.run` follows it. A lockstep robot, or a Gym env served with `EnvServer`, runs by `episodes=`, each from a reset seeded from `seed=` as a model run derives a base seed's episodes (and carrying the episode's `trial_index` to an env that declared it, as a model run numbers them), a chunk of H actions taking H steps with their rewards summed; each clock's settings raise `ValueError` on the other, a policy binding a lockstep robot among others raises `BindingRefused`, and the result carries a `clock` key (`results.LockstepStats` for lockstep). Rust has the same in `rlmesh::realtime` (`bind`, `BoundPolicy::run`). See [one policy on both clocks](https://rlmesh.dev/docs/robots/clocks/).
 - `rlmesh.realtime.inputs` and `rlmesh.realtime.actions` build a policy's entries, one function per kind (`inputs.camera("webcam:cam")`, `actions.joints("eye-1:eyes", command="position", chunk=4)`); each returns the plain dict it stands for, checks its arguments on the call, and a hand-written dict is still accepted.
 - `inputs.of(part, at=...)` reads a part declared with `rlmesh.realtime.parts`, its kind and fields copied from the declaration.
 - `parts.array(dtype, shape)` spells a field's `["float32", [17, 3]]` from a NumPy dtype, a Python type or a dtype's name.
