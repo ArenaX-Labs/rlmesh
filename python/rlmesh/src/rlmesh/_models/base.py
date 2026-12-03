@@ -803,6 +803,8 @@ class ModelBase(Generic[ObsT, ActT]):
         corners = {name: _overridden(name) for name in _CORNERS}
         #: A served model's participant address (``Model("lab:7447/openpi")``).
         self._served_address: str | None = None
+        #: The class name of a model with a spec that holds this one as an inner model.
+        self._held_by_spec: str | None = None
         #: Set for a model served in a sandbox container: a ``SandboxEnv`` it runs against joins
         #: that container's address on their shared Docker network.
         self._env_session: str | None = None
@@ -1072,9 +1074,21 @@ class ModelBase(Generic[ObsT, ActT]):
                     "predicts per env: run it, bind it to a target, serve it, or "
                     "call it from the predict of a model that holds it"
                 ) from None
+            owner = self._held_by_spec
+            if owner is not None:
+                raise NotImplementedError(
+                    f"{owner} has a spec, so its predict() receives the adapted model "
+                    "input, but an inner model predicts on the env's raw observation: "
+                    f"give {owner} no spec (or spec = NO_ADAPTER on a tagged env) and "
+                    "pass the observation it receives to the inner model's predict()"
+                ) from None
             raise NotImplementedError(
-                "Model subclasses must override predict(), or construct a Model by "
-                "wrapping a predict callable, e.g. Model(lambda obs: ...)."
+                f"{type(self).__name__}.predict() runs only as another model's inner "
+                "model, and no such predict is running: override predict() in a Model "
+                "subclass, or hold this model as an attribute of a model with no spec "
+                "(or spec = NO_ADAPTER on a tagged env) and call it from that model's "
+                "predict() while a run, bind or serve drives it on a single env, not a "
+                "vector env"
             ) from None
         return cast(ActT, self._bridge.decode(action))
 
@@ -1486,6 +1500,11 @@ class ModelBase(Generic[ObsT, ActT]):
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
         )
+        from ..adapters import ModelSpec
+
+        if isinstance(spec, ModelSpec):
+            for part in parts:
+                part._held_by_spec = type(self).__name__
         inners = [(id(part), part._install_worker()) for part in parts]
         if inners:
             worker.set_inner_models(inners)
