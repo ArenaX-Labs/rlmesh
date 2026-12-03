@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -257,7 +258,7 @@ def test_a_wrapper_predicts_through_a_local_inner_model() -> None:
 
 
 @pytest.mark.parametrize("served", [False, True])
-def test_an_inner_model_of_a_spec_d_wrapper_names_the_spec_rule(
+def test_a_wrapper_on_a_tagged_env_leaves_the_spec_to_its_inner_model(
     served: bool, session_port: int
 ) -> None:
     import gymnasium as gym
@@ -267,6 +268,10 @@ def test_an_inner_model_of_a_spec_d_wrapper_names_the_spec_rule(
 
     box = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
     action = adapt.Action(adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3))
+    model_spec = adapt.ModelSpec(adapt.State(adapt.EEF_POS), action)
+    tags = adapt.EnvTags(
+        observation={"eef_pos": adapt.StateTag(adapt.EEF_POS)}, action=action
+    )
 
     class ArmEnv:
         observation_space = gym.spaces.Dict({"eef_pos": box})
@@ -286,7 +291,7 @@ def test_an_inner_model_of_a_spec_d_wrapper_names_the_spec_rule(
             pass
 
     class Wrapper(rlmesh.numpy.Model):
-        spec = adapt.ModelSpec(adapt.State(adapt.EEF_POS), action)
+        spec = model_spec
 
         def __init__(self, inner: Any) -> None:
             self.inner = inner
@@ -294,20 +299,28 @@ def test_an_inner_model_of_a_spec_d_wrapper_names_the_spec_rule(
         def predict(self, observation: Any) -> Any:
             return self.inner.predict(observation)
 
-    tags = adapt.EnvTags(
-        observation={"eef_pos": adapt.StateTag(adapt.EEF_POS)}, action=action
-    )
-    env = adapt.tag(ArmEnv(), tags)
-    policy = rlmesh.numpy.Model(lambda observation: np.zeros(3, np.float32))
-    if served:
-        with _served(policy, session_port) as address:
-            with pytest.raises(TypeError, match=r"Wrapper has a spec.*NO_ADAPTER"):
-                Wrapper(rlmesh.numpy.Model(address)).run(env, episodes=1)
-    else:
-        with pytest.raises(
-            NotImplementedError, match=r"Wrapper has a spec.*NO_ADAPTER"
-        ):
-            Wrapper(policy).run(env, episodes=1)
+    class Unadapted(Wrapper):
+        spec = rlmesh.NO_ADAPTER
+
+    def answer(observation: Any) -> Any:
+        return np.full(3, 0.5, np.float32)
+
+    with contextlib.ExitStack() as stack:
+        address = None
+        if served:
+            policy = rlmesh.numpy.Model(answer, spec=model_spec)
+            address = stack.enter_context(_served(policy, session_port))
+
+        def inner() -> Any:
+            if address is not None:
+                return rlmesh.numpy.Model(address)
+            return rlmesh.numpy.Model(answer, spec=model_spec)
+
+        error = TypeError if served else NotImplementedError
+        with pytest.raises(error, match=r"no spec.*NO_ADAPTER"):
+            Wrapper(inner()).run(adapt.tag(ArmEnv(), tags), episodes=1)
+        result = Unadapted(inner()).run(adapt.tag(ArmEnv(), tags), episodes=1)
+    assert result.episodes[0].steps == 1
 
 
 @pytest.mark.parametrize("served", [False, True])

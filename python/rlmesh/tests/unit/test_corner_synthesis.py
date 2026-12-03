@@ -248,6 +248,6 @@ def test_the_default_predict_batch_says_how_predict_meets_a_vector_env() -> None
 
     with pytest.raises(
         NotImplementedError,
-        match=r"spec gets one lane per predict.*on a vector env gets the whole batch",
+        match=r"overlapping predicts.*one lane per predict.*whole batch in predict",
     ):
         M().predict_batch(np.zeros((4, 3)))

@@ -803,8 +803,6 @@ class ModelBase(Generic[ObsT, ActT]):
         corners = {name: _overridden(name) for name in _CORNERS}
         #: A served model's participant address (``Model("lab:7447/openpi")``).
         self._served_address: str | None = None
-        #: The class name of a model with a spec that holds this one as an inner model.
-        self._held_by_spec: str | None = None
         #: Set for a model served in a sandbox container: a ``SandboxEnv`` it runs against joins
         #: that container's address on their shared Docker network.
         self._env_session: str | None = None
@@ -1066,34 +1064,23 @@ class ModelBase(Generic[ObsT, ActT]):
                 id(self), self._bridge.encode(observation)
             )
         except LookupError:
-            owner = self._held_by_spec
-            if owner is not None:
-                error = (
-                    TypeError
-                    if self._served_address is not None
-                    else NotImplementedError
-                )
-                raise error(
-                    f"{owner} has a spec, so its predict() receives the adapted model "
-                    "input, but an inner model predicts on the env's raw observation: "
-                    f"give {owner} no spec (or spec = NO_ADAPTER on a tagged env) and "
-                    "pass the observation it receives to the inner model's predict()"
-                ) from None
             if self._served_address is not None:
                 from .._client._endpoint import redact_address
 
                 raise TypeError(
                     f"Model({redact_address(self._served_address)!r}) is served elsewhere and "
                     "predicts per env: run it, bind it to a target, serve it, or "
-                    "call it from the predict of a model that holds it"
+                    "call it from the predict of a model that holds it and has no spec "
+                    "(or spec = NO_ADAPTER on a tagged env)"
                 ) from None
             raise NotImplementedError(
                 f"{type(self).__name__}.predict() runs only as another model's inner "
                 "model, and no such predict is running: override predict() in a Model "
                 "subclass, or hold this model as an attribute of a model with no spec "
-                "(or spec = NO_ADAPTER on a tagged env) and call it from that model's "
-                "predict() while a run, bind or serve drives it on a single env, not a "
-                "vector env"
+                "and call it from that model's predict() while a run, bind or serve "
+                "drives it on a single env, not a vector env. On a tagged env the "
+                "holding model takes spec = NO_ADAPTER and this model carries the "
+                "ModelSpec (or NO_ADAPTER)"
             ) from None
         return cast(ActT, self._bridge.decode(action))
 
@@ -1145,16 +1132,19 @@ class ModelBase(Generic[ObsT, ActT]):
         leaves carry the leading batch axis (e.g. ``array[N, action_dim]``); the
         runtime splits it back per lane. Text cannot stack, so a text leaf arrives
         as a ``list`` of N strings and is returned as one. The engine prefers this corner for a
-        vectorized route. The default raises; without it a spec'd model gets one lane per
-        :meth:`predict` call and a spec-less model's :meth:`predict` gets the whole batch.
+        vectorized route. The default raises; without it, a model with a spec or with
+        overlapping predicts gets one lane per :meth:`predict` call, and any other model
+        without :meth:`predict_chunk_batch` gets the whole batch in :meth:`predict`.
 
         (The dependency-free ``rlmesh.Model`` over raw ``Value`` trees can't fuse
         opaque tensors, so it instead receives the per-lane ``list`` and returns one.)
         """
         raise NotImplementedError(
-            "this model does not define predict_batch(): a model with a spec gets one "
-            "lane per predict() call, and a model with no spec (or NO_ADAPTER) on a "
-            "vector env gets the whole batch in predict() and returns one action per lane"
+            "this model does not define predict_batch(): on a vector env, a model with "
+            "a spec or with overlapping predicts (async, or concurrency above 1) gets "
+            "one lane per predict() call, and any other model without "
+            "predict_chunk_batch() gets the whole batch in predict() and returns one "
+            "action per lane"
         )
 
     def predict_chunk_batch(self, observations: ObsT) -> ActT:
@@ -1505,11 +1495,6 @@ class ModelBase(Generic[ObsT, ActT]):
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
         )
-        from ..adapters import ModelSpec
-
-        if isinstance(spec, ModelSpec):
-            for part in parts:
-                part._held_by_spec = type(self).__name__
         inners = [(id(part), part._install_worker()) for part in parts]
         if inners:
             worker.set_inner_models(inners)
