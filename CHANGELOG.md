@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- A vector client steps a large batch faster. `RemoteVectorEnv.step` encoded the batched action one environment at a time and stacked received `Box` observations with three copies; it now encodes the action in one pass and stacks with one copy. Measured against 0.2.0-alpha.4 over TCP on one machine, a step of 1,024 environments takes 12 to 14% less time with 64x64 image observations and 65 to 75% less with state only; with 64 environments, 14 to 15% and 41 to 53%. A single environment is unchanged.
+
 ## [0.2.0-alpha.4] - 2026-11-30
 
 A session host takes hundreds of participants joining it at the same moment. This release is wire revision 2, as 0.2.0-alpha.2 and 0.2.0-alpha.3 are: the three talk to each other, and an image built on either keeps working and gets the new limits when it is rebuilt.
