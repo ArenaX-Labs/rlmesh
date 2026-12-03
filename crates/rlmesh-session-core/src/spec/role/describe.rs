@@ -189,8 +189,17 @@ fn describe_segment(segment: &ActionSegment) -> String {
         segment.model_axis_offset.as_deref(),
         segment.model_labels.as_deref(),
     );
+    if let Some(scale) = segment.model_scale {
+        model_affine.insert(0, format!("*{}", number(scale)));
+    }
     if let Some(offset) = segment.model_offset {
         model_affine.push(format!("+{}", number(offset)));
+    }
+    if segment.model_invert {
+        model_affine.push("invert".to_owned());
+    }
+    if let Some(threshold) = segment.model_threshold {
+        model_affine.push(format!("-{}", number(threshold)));
     }
     if !model_affine.is_empty() {
         let _ = write!(note, " (model {})", model_affine.join(" "));
@@ -219,6 +228,9 @@ fn describe_segment(segment: &ActionSegment) -> String {
     }
     if segment.binarize {
         note.push_str(" (sign)");
+    }
+    if let Some(clip) = segment.clip {
+        let _ = write!(note, " (clip to {})", quoted_range(clip));
     }
     write_geometry(&mut note, Attr::Frame, segment.frame.as_ref());
     write_geometry(&mut note, Attr::Reference, segment.reference.as_ref());

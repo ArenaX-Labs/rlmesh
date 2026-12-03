@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -254,6 +255,72 @@ def test_a_wrapper_predicts_through_a_local_inner_model() -> None:
     inner = rlmesh.numpy.Model(lambda observation: np.asarray(-observation, np.float32))
     actions = _perturbed_run(inner)
     assert actions == [[-0.5, -0.5], [-1.5, -1.5], [-2.5, -2.5]]
+
+
+@pytest.mark.parametrize("served", [False, True])
+def test_a_wrapper_on_a_tagged_env_leaves_the_spec_to_its_inner_model(
+    served: bool, session_port: int
+) -> None:
+    import gymnasium as gym
+    import numpy as np
+    import rlmesh
+    import rlmesh.adapters as adapt
+
+    box = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
+    action = adapt.Action(adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3))
+    model_spec = adapt.ModelSpec(adapt.State(adapt.EEF_POS), action)
+    tags = adapt.EnvTags(
+        observation={"eef_pos": adapt.StateTag(adapt.EEF_POS)}, action=action
+    )
+
+    class ArmEnv:
+        observation_space = gym.spaces.Dict({"eef_pos": box})
+        action_space = box
+
+        def reset(
+            self, *, seed: object = None, options: object = None
+        ) -> tuple[dict[str, Any], dict[str, Any]]:
+            return {"eef_pos": np.zeros(3, np.float32)}, {}
+
+        def step(
+            self, action: object
+        ) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
+            return {"eef_pos": np.zeros(3, np.float32)}, 0.0, True, False, {}
+
+        def close(self) -> None:
+            pass
+
+    class Wrapper(rlmesh.numpy.Model):
+        spec = model_spec
+
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        def predict(self, observation: Any) -> Any:
+            return self.inner.predict(observation)
+
+    class Unadapted(Wrapper):
+        spec = rlmesh.NO_ADAPTER
+
+    def answer(observation: Any) -> Any:
+        return np.full(3, 0.5, np.float32)
+
+    with contextlib.ExitStack() as stack:
+        address = None
+        if served:
+            policy = rlmesh.numpy.Model(answer, spec=model_spec)
+            address = stack.enter_context(_served(policy, session_port))
+
+        def inner() -> Any:
+            if address is not None:
+                return rlmesh.numpy.Model(address)
+            return rlmesh.numpy.Model(answer, spec=model_spec)
+
+        error = TypeError if served else NotImplementedError
+        with pytest.raises(error, match=r"no spec.*NO_ADAPTER"):
+            Wrapper(inner()).run(adapt.tag(ArmEnv(), tags), episodes=1)
+        result = Unadapted(inner()).run(adapt.tag(ArmEnv(), tags), episodes=1)
+    assert result.episodes[0].steps == 1
 
 
 @pytest.mark.parametrize("served", [False, True])

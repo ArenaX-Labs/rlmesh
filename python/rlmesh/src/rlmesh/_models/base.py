@@ -1070,11 +1070,17 @@ class ModelBase(Generic[ObsT, ActT]):
                 raise TypeError(
                     f"Model({redact_address(self._served_address)!r}) is served elsewhere and "
                     "predicts per env: run it, bind it to a target, serve it, or "
-                    "call it from the predict of a model that holds it"
+                    "call it from the predict of a model that holds it and has no spec "
+                    "(or spec = NO_ADAPTER on a tagged env)"
                 ) from None
             raise NotImplementedError(
-                "Model subclasses must override predict(), or construct a Model by "
-                "wrapping a predict callable, e.g. Model(lambda obs: ...)."
+                f"{type(self).__name__}.predict() runs only as another model's inner "
+                "model, and no such predict is running: override predict() in a Model "
+                "subclass, or hold this model as an attribute of a model with no spec "
+                "and call it from that model's predict() while a run, bind or serve "
+                "drives it on a single env, not a vector env. On a tagged env the "
+                "holding model takes spec = NO_ADAPTER and this model carries the "
+                "ModelSpec (or NO_ADAPTER)"
             ) from None
         return cast(ActT, self._bridge.decode(action))
 
@@ -1126,15 +1132,19 @@ class ModelBase(Generic[ObsT, ActT]):
         leaves carry the leading batch axis (e.g. ``array[N, action_dim]``); the
         runtime splits it back per lane. Text cannot stack, so a text leaf arrives
         as a ``list`` of N strings and is returned as one. The engine prefers this corner for a
-        vectorized route; the default raises and the route is driven per-lane through
-        :meth:`predict`.
+        vectorized route. The default raises; without it, a model with a spec or with
+        overlapping predicts gets one lane per :meth:`predict` call, and any other model
+        without :meth:`predict_chunk_batch` gets the whole batch in :meth:`predict`.
 
         (The dependency-free ``rlmesh.Model`` over raw ``Value`` trees can't fuse
         opaque tensors, so it instead receives the per-lane ``list`` and returns one.)
         """
         raise NotImplementedError(
-            "this model does not define a batched predict_batch(); it is driven "
-            "one lane at a time through predict()."
+            "this model does not define predict_batch(): on a vector env, a model with "
+            "a spec or with overlapping predicts (async, or concurrency above 1) gets "
+            "one lane per predict() call, and any other model without "
+            "predict_chunk_batch() gets the whole batch in predict() and returns one "
+            "action per lane"
         )
 
     def predict_chunk_batch(self, observations: ObsT) -> ActT:
