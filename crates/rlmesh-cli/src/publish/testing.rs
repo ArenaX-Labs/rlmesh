@@ -393,14 +393,21 @@ pub(super) fn version_json(dir: &tempfile::TempDir, raw: &str) -> std::path::Pat
 }
 
 /// Builds nothing: answers each build with the digest seeded for its variant
-/// key (read off the label argument), recording the arguments.
+/// key (read off the label argument) and each local build with a describe
+/// envelope naming its image, recording the arguments.
 #[derive(Default)]
 pub(super) struct FakeBuilder {
     pub(super) digests: BTreeMap<String, char>,
     pub(super) builds: RefCell<Vec<Vec<String>>>,
+    pub(super) loads: RefCell<Vec<Vec<String>>>,
 }
 
 impl Builder for FakeBuilder {
+    fn describe(&self, args: &[String], image: &str) -> Result<String> {
+        self.loads.borrow_mut().push(args.to_vec());
+        Ok(format!(r#"{{"described":"{image}"}}"#))
+    }
+
     fn build(&self, args: &[String]) -> Result<String> {
         self.builds.borrow_mut().push(args.to_vec());
         let label = args

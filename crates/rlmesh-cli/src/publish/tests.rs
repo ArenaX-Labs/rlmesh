@@ -357,6 +357,36 @@ fn a_manifest_builds_each_variant_then_publishes_them_as_one_version() {
 }
 
 #[test]
+fn a_manifest_build_is_described_in_its_loaded_image_and_pushed_with_the_describe_label() {
+    let (dir, registry, builder, args) = manifest_setup();
+    let (result, out) = run_with(&registry, &builder, &args);
+    assert_eq!(result.unwrap(), 0, "{out}");
+
+    let loads = builder.loads.borrow();
+    let builds = builder.builds.borrow();
+    assert_eq!(loads.len(), 2);
+    let output =
+        |argv: &[String]| argv[argv.iter().position(|a| a == "--output").unwrap() + 1].clone();
+    assert_eq!(
+        output(&loads[0]),
+        "type=docker,name=reg.example/ns/pi0:v3-cuda12"
+    );
+    assert_eq!(loads[0].last().unwrap(), &dir.path().display().to_string());
+    assert_eq!(
+        loads[0][..loads[0].len() - 3],
+        builds[0][..loads[0].len() - 3],
+        "the push build repeats the described one"
+    );
+    assert!(
+        builds[1].contains(
+            &r#"dev.rlmesh.describe={"described":"reg.example/ns/pi0:v3-cpu"}"#.to_owned()
+        ),
+        "{:?}",
+        builds[1]
+    );
+}
+
+#[test]
 fn a_manifest_dry_run_builds_nothing_and_shows_the_plan() {
     let (_dir, registry, builder, mut args) = manifest_setup();
     args.dry_run = true;
@@ -375,6 +405,10 @@ fn a_manifest_dry_run_builds_nothing_and_shows_the_plan() {
     assert!(row.contains("(inferred from the image)"), "{row}");
     assert!(
         out.contains("--label dev.rlmesh.package=<cuda12 label>"),
+        "{out}"
+    );
+    assert!(
+        out.contains("--label dev.rlmesh.describe=<its describe envelope>"),
         "{out}"
     );
 }

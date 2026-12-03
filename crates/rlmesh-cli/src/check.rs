@@ -157,6 +157,53 @@ pub(crate) fn docker_inspect(image: &str) -> Result<ImageConfig> {
         .map_err(anyhow::Error::msg)
 }
 
+/// The describe envelope of the local `image`: its baked describe label, else
+/// what `python -m rlmesh._describe` prints in it for the class its
+/// `python -m rlmesh.serve` command serves.
+pub(crate) fn describe_in_image(image: &str, config: &ImageConfig) -> Result<String> {
+    if let Some(raw) = config.labels.get(DESCRIBE_LABEL) {
+        return Ok(raw.clone());
+    }
+    let command = image_check::parse_serve_command(config);
+    let (Some(serve), Some(target)) = (command.serve, command.target) else {
+        bail!(
+            "its command does not run `python -m rlmesh.serve MODULE:CLASS`, so nothing names \
+             the class to describe: serve it that way, or bake the {DESCRIBE_LABEL} label into \
+             the image"
+        );
+    };
+    let python = serve
+        .checked_sub(2)
+        .and_then(|at| command.argv.get(at))
+        .map_or("python", String::as_str);
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            python,
+            image,
+        ])
+        .args(["-m", DESCRIBE_MODULE, &target])
+        .stdin(Stdio::null())
+        .output()
+        .context("running docker run")?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = text.lines().rev().take(8).collect();
+        bail!(
+            "describing {target} failed:\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
+    }
+    Ok(String::from_utf8(output.stdout)
+        .context("rlmesh._describe printed no UTF-8")?
+        .trim()
+        .to_owned())
+}
+
 fn run_python_report(args: &[&str], stdin: Option<&str>) -> Result<CheckReport> {
     run_python_report_with(python_command()?, args, stdin)
 }
@@ -288,6 +335,27 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_is_described_by_its_baked_label_else_only_through_its_serve_command() {
+        let mut config = ImageConfig {
+            entrypoint: vec!["python".into(), "entrypoint.py".into()],
+            ..ImageConfig::default()
+        };
+        let error = describe_in_image("img", &config).unwrap_err().to_string();
+        assert!(error.contains("python -m rlmesh.serve"), "{error}");
+        assert!(
+            error.contains("bake the dev.rlmesh.describe label"),
+            "{error}"
+        );
+        config
+            .labels
+            .insert(DESCRIBE_LABEL.to_owned(), r#"{"kind":"env"}"#.to_owned());
+        assert_eq!(
+            describe_in_image("img", &config).unwrap(),
+            r#"{"kind":"env"}"#
+        );
+    }
 
     #[cfg(unix)]
     fn fake_python(dir: &tempfile::TempDir, body: &str) -> Command {

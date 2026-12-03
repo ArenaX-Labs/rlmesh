@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Fixed
 
 - `Adapter.explain()` prints every action transform it applies: a model actuator's scalar `scale`, `invert` and `threshold`, and an env actuator's `clip`, were applied but left out. A model's `predict()` called as an inner model where none can run now says how to fix it (the holding model takes no spec, or `NO_ADAPTER` on a tagged env, and the inner model carries the `ModelSpec`), and the default `predict_batch()` error says which models get one lane per `predict()` call and which get the whole batch.
+- `rlmesh registry publish` builds from `rlmesh.toml` carry the `dev.rlmesh.describe` label. Each build is loaded locally and described in its own image, from the class its `python -m rlmesh.serve` command serves, before it is pushed; a label the Dockerfile bakes is kept. A build with a custom entrypoint and no baked label is refused before anything is pushed, since nothing names the class to describe.
 
 ### Changed
 

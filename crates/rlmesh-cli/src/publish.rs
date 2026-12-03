@@ -18,10 +18,10 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::cli::PublishArgs;
-use crate::image_check::PACKAGE_LABEL;
+use crate::image_check::{DESCRIBE_LABEL, PACKAGE_LABEL};
 use crate::manifest::{self, VariantBuild};
 use crate::render::Style;
-use build::{Builder, DockerBuilder, build_args};
+use build::{Builder, DockerBuilder, build_args, load_args};
 use imagetools::{DockerImagetools, Imagetools, existing_manifest};
 use source::{Child, attestation_errors, docker_list_error, resolve_source};
 use table::{write_build_table, write_table};
@@ -214,13 +214,38 @@ fn publish_manifest(
             style.muted("Builds (nothing built or pushed; --json prints each label):")
         )?;
         for (variant, name) in manifest.variants.iter().zip(&names) {
-            let mut argv = build_args(variant, name, &metadata(&variant.key));
-            for arg in &mut argv {
-                if arg.starts_with(&format!("{PACKAGE_LABEL}=")) {
-                    *arg = format!("{PACKAGE_LABEL}=<{} label>", variant.key);
-                }
-            }
-            writeln!(stdout, "  docker buildx {}", argv.join(" "))?;
+            let package = |argv: Vec<String>| {
+                argv.into_iter()
+                    .map(|arg| {
+                        if arg.starts_with(&format!("{PACKAGE_LABEL}=")) {
+                            format!("{PACKAGE_LABEL}=<{} label>", variant.key)
+                        } else {
+                            arg
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            writeln!(
+                stdout,
+                "  docker buildx {}",
+                package(load_args(variant, name))
+            )?;
+            writeln!(
+                stdout,
+                "  describe {name}: its {DESCRIBE_LABEL} label, else `python -m rlmesh._describe` \
+                 run in it on the class its `python -m rlmesh.serve` command serves"
+            )?;
+            writeln!(
+                stdout,
+                "  docker buildx {}",
+                package(build_args(
+                    variant,
+                    name,
+                    &metadata(&variant.key),
+                    "<its describe envelope>"
+                ))
+            )?;
         }
         return Ok(0);
     }
@@ -229,7 +254,15 @@ fn publish_manifest(
     let mut sources = Vec::new();
     for (variant, name) in manifest.variants.iter().zip(&names) {
         let digest = builder
-            .build(&build_args(variant, name, &metadata(&variant.key)))
+            .describe(&load_args(variant, name), name)
+            .and_then(|describe| {
+                builder.build(&build_args(
+                    variant,
+                    name,
+                    &metadata(&variant.key),
+                    &describe,
+                ))
+            })
             .with_context(|| format!("building variant {} of {origin}", variant.key))?;
         writeln!(stdout, "  {} {name} ({digest})", style.muted("built"))?;
         sources.push(format!("{repository}@{digest}"));
