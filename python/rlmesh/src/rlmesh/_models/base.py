@@ -1066,6 +1066,19 @@ class ModelBase(Generic[ObsT, ActT]):
                 id(self), self._bridge.encode(observation)
             )
         except LookupError:
+            owner = self._held_by_spec
+            if owner is not None:
+                error = (
+                    TypeError
+                    if self._served_address is not None
+                    else NotImplementedError
+                )
+                raise error(
+                    f"{owner} has a spec, so its predict() receives the adapted model "
+                    "input, but an inner model predicts on the env's raw observation: "
+                    f"give {owner} no spec (or spec = NO_ADAPTER on a tagged env) and "
+                    "pass the observation it receives to the inner model's predict()"
+                ) from None
             if self._served_address is not None:
                 from .._client._endpoint import redact_address
 
@@ -1073,14 +1086,6 @@ class ModelBase(Generic[ObsT, ActT]):
                     f"Model({redact_address(self._served_address)!r}) is served elsewhere and "
                     "predicts per env: run it, bind it to a target, serve it, or "
                     "call it from the predict of a model that holds it"
-                ) from None
-            owner = self._held_by_spec
-            if owner is not None:
-                raise NotImplementedError(
-                    f"{owner} has a spec, so its predict() receives the adapted model "
-                    "input, but an inner model predicts on the env's raw observation: "
-                    f"give {owner} no spec (or spec = NO_ADAPTER on a tagged env) and "
-                    "pass the observation it receives to the inner model's predict()"
                 ) from None
             raise NotImplementedError(
                 f"{type(self).__name__}.predict() runs only as another model's inner "
@@ -1148,8 +1153,8 @@ class ModelBase(Generic[ObsT, ActT]):
         """
         raise NotImplementedError(
             "this model does not define predict_batch(): a model with a spec gets one "
-            "lane per predict() call, and a model with no spec on a vector env gets "
-            "the whole batch in predict() and returns one action per lane"
+            "lane per predict() call, and a model with no spec (or NO_ADAPTER) on a "
+            "vector env gets the whole batch in predict() and returns one action per lane"
         )
 
     def predict_chunk_batch(self, observations: ObsT) -> ActT:

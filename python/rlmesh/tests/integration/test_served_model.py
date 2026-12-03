@@ -257,6 +257,60 @@ def test_a_wrapper_predicts_through_a_local_inner_model() -> None:
 
 
 @pytest.mark.parametrize("served", [False, True])
+def test_an_inner_model_of_a_spec_d_wrapper_names_the_spec_rule(
+    served: bool, session_port: int
+) -> None:
+    import gymnasium as gym
+    import numpy as np
+    import rlmesh
+    import rlmesh.adapters as adapt
+
+    box = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
+    action = adapt.Action(adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3))
+
+    class ArmEnv:
+        observation_space = gym.spaces.Dict({"eef_pos": box})
+        action_space = box
+
+        def reset(
+            self, *, seed: object = None, options: object = None
+        ) -> tuple[dict[str, Any], dict[str, Any]]:
+            return {"eef_pos": np.zeros(3, np.float32)}, {}
+
+        def step(
+            self, action: object
+        ) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
+            return {"eef_pos": np.zeros(3, np.float32)}, 0.0, True, False, {}
+
+        def close(self) -> None:
+            pass
+
+    class Wrapper(rlmesh.numpy.Model):
+        spec = adapt.ModelSpec(adapt.State(adapt.EEF_POS), action)
+
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        def predict(self, observation: Any) -> Any:
+            return self.inner.predict(observation)
+
+    tags = adapt.EnvTags(
+        observation={"eef_pos": adapt.StateTag(adapt.EEF_POS)}, action=action
+    )
+    env = adapt.tag(ArmEnv(), tags)
+    policy = rlmesh.numpy.Model(lambda observation: np.zeros(3, np.float32))
+    if served:
+        with _served(policy, session_port) as address:
+            with pytest.raises(TypeError, match=r"Wrapper has a spec.*NO_ADAPTER"):
+                Wrapper(rlmesh.numpy.Model(address)).run(env, episodes=1)
+    else:
+        with pytest.raises(
+            NotImplementedError, match=r"Wrapper has a spec.*NO_ADAPTER"
+        ):
+            Wrapper(policy).run(env, episodes=1)
+
+
+@pytest.mark.parametrize("served", [False, True])
 def test_reset_options_reach_each_episode_reset(
     served: bool, session_port: int
 ) -> None:
