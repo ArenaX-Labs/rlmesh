@@ -1420,6 +1420,26 @@ mod convention_tests {
     }
 
     #[test]
+    fn describe_shows_the_model_side_scale_invert_threshold_and_the_env_clip() {
+        let adapter = resolve_pair(
+            r#", "binary": true, "clip": true"#,
+            "",
+            "",
+            r#", "binary": true, "scale": 2.0, "invert": true, "threshold": 0.1"#,
+            r#", "scale": 0.5"#,
+            "",
+            "",
+        )
+        .expect("resolves");
+        let described = adapter.describe();
+        assert!(
+            described.contains(r#""action/delta_eef_pos" <- model[0:3] (model *0.5)"#)
+                && described.contains("(model *2.0 invert -0.1) (sign) (clip to (-1.0, 1.0))"),
+            "got:\n{described}"
+        );
+    }
+
+    #[test]
     fn a_reversed_gripper_command_is_refused_unless_flip_gripper_reflects_it() {
         let close = r#", "polarity": "close""#;
         let open = r#", "polarity": "open""#;
