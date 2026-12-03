@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 import rlmesh
 from rlmesh import spaces
@@ -47,6 +50,47 @@ def test_a_second_env_under_a_live_name_is_refused_at_construction() -> None:
             rlmesh.EnvServer(Env(), server.address)
     finally:
         server.shutdown()
+
+
+def test_a_second_env_in_an_armed_session_can_be_driven() -> None:
+    first = rlmesh.EnvServer(Env(), ":0/first")
+    first.start()
+    second = rlmesh.EnvServer(Env(), first.address.rsplit("/", 1)[0] + "/second")
+    second.start()
+    try:
+        for address in (first.address, second.address, first.address):
+            with rlmesh.RemoteEnv(address) as remote:
+                remote.reset(seed=0)
+                remote.step(0)
+    finally:
+        second.shutdown()
+        first.shutdown()
+
+
+def test_a_driver_waiting_for_a_second_env_drives_it_once_it_serves() -> None:
+    first = rlmesh.EnvServer(Env(), ":0/first")
+    first.start()
+    address = first.address.rsplit("/", 1)[0] + "/second"
+    outcome: list[object] = []
+
+    def drive() -> None:
+        try:
+            with rlmesh.RemoteEnv(address) as remote:
+                outcome.append(remote.reset(seed=0)[0])
+        except Exception as error:
+            outcome.append(error)
+
+    driver = threading.Thread(target=drive)
+    driver.start()
+    time.sleep(0.5)
+    second = rlmesh.EnvServer(Env(), address)
+    second.start()
+    try:
+        driver.join(30)
+        assert outcome == [0]
+    finally:
+        second.shutdown()
+        first.shutdown()
 
 
 @pytest.mark.parametrize(
