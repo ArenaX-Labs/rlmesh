@@ -10,8 +10,8 @@ use futures::stream::FuturesUnordered;
 use super::model_calls::predict_grouped;
 use super::telemetry::{SRC_PREDICT, leaf_bytes, observation_bytes, record_op};
 use super::{
-    EnvPhase, Group, PeerReport, PredictFuture, PredictOutcome, PredictState, RuntimeDriver,
-    RuntimeEnv, RuntimeError,
+    EnvPhase, Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState,
+    RuntimeDriver, RuntimeEnv, RuntimeError,
 };
 use crate::model::handler::ModelHandler;
 use crate::run::runtime::state::RouteState;
@@ -75,7 +75,16 @@ where
                 unreachable!("only waiting groups are planned")
             };
             step = step.max(state.snapshot_at(&groups[gid].positions).step);
-            state.mark_predicted(&groups[gid].positions);
+            if groups[gid].per_lane.is_empty() {
+                state.mark_predicted(&groups[gid].positions);
+            } else {
+                let positions: Vec<usize> = groups[gid]
+                    .predict_lanes
+                    .iter()
+                    .map(|&lane| groups[gid].positions[lane])
+                    .collect();
+                state.mark_predicted(&positions);
+            }
             metas.push((gid, observation_bytes(&msg)));
             requests.push(msg);
         }
@@ -152,28 +161,43 @@ where
                     state.model_component_id()
                 )));
             }
-            let frames = VecDeque::from(prediction.frames);
             let group = &mut groups[gid];
             group.pending_predict += rpc;
-            group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
-                PredictState::InFlight { stale: true } => {
-                    if group.phase == EnvPhase::Ready && group.replay.is_empty() {
-                        self.latest_request(group, telemetry)
-                            .map_or(PredictState::None, PredictState::Wanted)
-                    } else {
-                        PredictState::None
+            if !group.per_lane.is_empty() {
+                group.predict = PredictState::None;
+                let lanes = std::mem::take(&mut group.predict_lanes);
+                for frame in prediction.frames {
+                    let frame = Arc::new(frame);
+                    for (row, &lane) in lanes.iter().enumerate() {
+                        group.per_lane[lane].replay.push_back(LaneAction {
+                            frame: Arc::clone(&frame),
+                            rows: lanes.len(),
+                            row,
+                        });
                     }
                 }
-                PredictState::InFlight { stale: false } => {
-                    if group.replay.is_empty() {
-                        group.replay = frames;
-                        PredictState::None
-                    } else {
-                        PredictState::Ready(frames)
+            } else {
+                let frames = VecDeque::from(prediction.frames);
+                group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
+                    PredictState::InFlight { stale: true } => {
+                        if group.phase == EnvPhase::Ready && group.replay.is_empty() {
+                            self.latest_request(group, telemetry)
+                                .map_or(PredictState::None, PredictState::Wanted)
+                        } else {
+                            PredictState::None
+                        }
                     }
-                }
-                other => other,
-            };
+                    PredictState::InFlight { stale: false } => {
+                        if group.replay.is_empty() {
+                            group.replay = frames;
+                            PredictState::None
+                        } else {
+                            PredictState::Ready(frames)
+                        }
+                    }
+                    other => other,
+                };
+            }
             self.pending_evictions.extend(
                 self.held_evictions
                     .extract_if(.., |(held, _)| *held == gid)

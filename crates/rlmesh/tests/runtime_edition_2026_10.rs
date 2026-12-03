@@ -484,6 +484,13 @@ async fn scenario_06_chunk_replay() {
         .filter_map(|(_, entries)| entries.first().map(|(_, own)| own.1))
         .collect();
 
+    let lanes_env = EchoVectorEnv::new(0, vec![2, 3]);
+    let lanes_model = EchoModel {
+        chunk: 4,
+        ..Default::default()
+    };
+    echo_run(lanes_env.clone(), lanes_model.clone(), 4).await;
+
     let record = json!({
         "replay": {
             "report": report_record(&replay),
@@ -498,9 +505,13 @@ async fn scenario_06_chunk_replay() {
             "episodes_in_ledger": first_plans.len(),
             "first_plan_observation_per_episode": first_plans,
         },
-        "whole_batch_tripwire": {
+        "prefetching_whole_batch_tripwire": {
             "two_lanes": chunked_run_logs(vec![2, 3]).await.matches("chunk replay is whole-batch").count(),
             "one_lane": chunked_run_logs(vec![2]).await.matches("chunk replay is whole-batch").count(),
+        },
+        "lockstep_per_lane_replay": {
+            "predict_rows": lanes_model.rows.lock().expect("row recorder poisoned").clone(),
+            "played_per_lane": (0..2).map(|lane| lanes_env.lane_played(lane)).collect::<Vec<_>>(),
         },
     });
     assert_frozen("06-chunk-replay", &record);

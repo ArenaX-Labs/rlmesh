@@ -96,12 +96,12 @@ where
     let env_id = crate::mint_id();
     let session_id = format!("local-{}", std::process::id());
 
-    if num_envs > 1 && !subset_step && options.execution_horizon > 1 {
+    if num_envs > 1 && !subset_step && options.execution_horizon > 1 && options.prefetch_lead > 0 {
         return Err(Error::invalid_argument(format!(
-            "execution_horizon={} cannot be combined with a lockstep vector env (num_envs={num_envs}): \
-             chunk replay is whole-batch, so one lane's episode end discards every lane's \
-             buffered frames. Use num_envs=1, a lane endpoint, or execution_horizon=1.",
-            options.execution_horizon,
+            "prefetch_lead={} cannot be combined with execution_horizon={} on a lockstep vector \
+             env (num_envs={num_envs}): a prefetching vector replays chunks whole-batch. Use a \
+             lane endpoint, or turn prefetch off.",
+            options.prefetch_lead, options.execution_horizon,
         )));
     }
 

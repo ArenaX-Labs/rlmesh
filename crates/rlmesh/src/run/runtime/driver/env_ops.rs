@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use rlmesh_proto::env::v1::EpisodeMetadata;
 use tokio::task::JoinSet;
 
@@ -16,8 +17,8 @@ use super::telemetry::{
     record_transform,
 };
 use super::{
-    EnvOutcome, EnvPhase, EnvResetRequest, EnvStepRequest, Group, PeerReport, PredictState,
-    RuntimeDriver, RuntimeEnv, RuntimeEnvStep, RuntimeError,
+    EnvOutcome, EnvPhase, EnvResetRequest, EnvStepRequest, Group, LaneAction, PeerReport,
+    PredictState, RuntimeDriver, RuntimeEnv, RuntimeEnvStep, RuntimeError,
 };
 use crate::model::handler::ModelHandler;
 use crate::model::types::EpisodeInfo;
@@ -76,6 +77,11 @@ where
         group.replay.clear();
         group.history.clear();
         group.pending_roll.clear();
+        group.predict_lanes.clear();
+        for lane in &mut group.per_lane {
+            lane.replay.clear();
+            lane.history.clear();
+        }
         let reset_options = self.reset_options.clone();
         let mut request = EnvResetRequest {
             seeds,
@@ -135,25 +141,33 @@ where
             if groups[gid].phase != EnvPhase::Ready {
                 continue;
             }
-            if groups[gid].replay.is_empty() {
-                match std::mem::replace(&mut groups[gid].predict, PredictState::None) {
-                    PredictState::Ready(frames) => groups[gid].replay = frames,
-                    other => {
-                        groups[gid].predict = other;
-                        continue;
+            let model_action = if groups[gid].per_lane.is_empty() {
+                if groups[gid].replay.is_empty() {
+                    match std::mem::replace(&mut groups[gid].predict, PredictState::None) {
+                        PredictState::Ready(frames) => groups[gid].replay = frames,
+                        other => {
+                            groups[gid].predict = other;
+                            continue;
+                        }
                     }
                 }
-            }
-            let Some(model_action) = groups[gid].replay.pop_front() else {
-                continue;
+                let Some(model_action) = groups[gid].replay.pop_front() else {
+                    continue;
+                };
+                if self.prefetch_lead > 0
+                    && groups[gid].replay.len() <= self.prefetch_lead as usize
+                    && matches!(groups[gid].predict, PredictState::None)
+                    && let Some(msg) = self.latest_request(&mut groups[gid], telemetry)
+                {
+                    groups[gid].predict = PredictState::Wanted(msg);
+                }
+                model_action
+            } else {
+                let Some(model_action) = self.lane_action(&mut groups[gid])? else {
+                    continue;
+                };
+                model_action
             };
-            if self.prefetch_lead > 0
-                && groups[gid].replay.len() <= self.prefetch_lead as usize
-                && matches!(groups[gid].predict, PredictState::None)
-                && let Some(msg) = self.latest_request(&mut groups[gid], telemetry)
-            {
-                groups[gid].predict = PredictState::Wanted(msg);
-            }
 
             let group = &mut groups[gid];
             let snapshot = state.snapshot_at(&group.positions);
@@ -224,6 +238,56 @@ where
             });
         }
         Ok(())
+    }
+
+    fn lane_action(&self, group: &mut Group<E>) -> Result<Option<Vec<Bytes>>, RuntimeError> {
+        if group.per_lane.iter().any(|lane| lane.replay.is_empty()) {
+            return Ok(None);
+        }
+        let next: Vec<LaneAction> = group
+            .per_lane
+            .iter_mut()
+            .map(|lane| {
+                lane.replay
+                    .pop_front()
+                    .expect("every lane has a queued action")
+            })
+            .collect();
+        let aligned = next.iter().enumerate().all(|(lane, action)| {
+            action.row == lane
+                && action.rows == next.len()
+                && Arc::ptr_eq(&action.frame, &next[0].frame)
+        });
+        if aligned {
+            return Ok(Some(next[0].frame.as_ref().clone()));
+        }
+        let space = self.contract.action_space.as_ref().ok_or_else(|| {
+            RuntimeError::Protocol("the env contract has no action space".to_string())
+        })?;
+        let slab_error = |err: rlmesh_spaces::leaves::LeafError| {
+            RuntimeError::Protocol(format!("lane action rows: {err}"))
+        };
+        let mut decoded: Vec<(&Arc<Vec<Bytes>>, Vec<rlmesh_spaces::SpaceValue>)> = Vec::new();
+        let mut values = Vec::with_capacity(next.len());
+        for action in &next {
+            let index = match decoded
+                .iter()
+                .position(|(frame, _)| Arc::ptr_eq(frame, &action.frame))
+            {
+                Some(index) => index,
+                None => {
+                    let rows =
+                        rlmesh_spaces::leaves::decode_leaf_slab(&action.frame, space, action.rows)
+                            .map_err(slab_error)?;
+                    decoded.push((&action.frame, rows));
+                    decoded.len() - 1
+                }
+            };
+            values.push(decoded[index].1[action.row].clone());
+        }
+        rlmesh_spaces::leaves::encode_leaf_slab(&values, space)
+            .map(Some)
+            .map_err(slab_error)
     }
 
     pub(super) async fn on_env_outcome(
@@ -407,6 +471,7 @@ where
             let completions = std::mem::take(&mut groups[gid].pending_completed);
             self.fan_out_completions(completions).await;
             let pending_roll = std::mem::take(&mut groups[gid].pending_roll);
+            drop_lane_replays(&mut groups[gid], pending_roll.iter().copied());
             self.queue_evictions(gid, &groups[gid], state, pending_roll.iter().copied());
             let roll_ids = episode_ids_with_roll(
                 state.episode_ids_at(&positions),
@@ -449,21 +514,28 @@ where
 
         if !completed_episodes.is_empty() {
             let group = &mut groups[gid];
-            if !group.replay.is_empty() && group.width() > 1 && !self.vector_replay_warned {
-                self.vector_replay_warned = true;
-                tracing::warn!(
-                    num_envs = group.width(),
-                    discarded_frames = group.replay.len(),
-                    "a lane's episode ended mid-chunk on a lockstep vector group: chunk replay \
-                     is whole-batch, so every lane's buffered frames were discarded and the \
-                     group re-plans. Serve lanes, or use an execution horizon of 1.",
+            if group.per_lane.is_empty() {
+                if !group.replay.is_empty() && group.width() > 1 && !self.vector_replay_warned {
+                    self.vector_replay_warned = true;
+                    tracing::warn!(
+                        num_envs = group.width(),
+                        discarded_frames = group.replay.len(),
+                        "a lane's episode ended mid-chunk on a prefetching lockstep vector group: \
+                         its chunk replay is whole-batch, so every lane's buffered frames were \
+                         discarded and the group re-plans. Turn prefetch off to replay per lane.",
+                    );
+                }
+                group.replay.clear();
+                group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
+                    PredictState::InFlight { .. } => PredictState::InFlight { stale: true },
+                    _ => PredictState::None,
+                };
+            } else {
+                drop_lane_replays(
+                    group,
+                    completed_episodes.iter().map(|ended| ended.env_index),
                 );
             }
-            group.replay.clear();
-            group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
-                PredictState::InFlight { .. } => PredictState::InFlight { stale: true },
-                _ => PredictState::None,
-            };
             if !self.driver_owns_resets() {
                 group
                     .pending_roll
@@ -537,5 +609,15 @@ where
             false,
         )
         .await
+    }
+}
+
+fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Iterator<Item = u32>) {
+    for env_index in env_indices {
+        if let Some(index) = group.lanes.iter().position(|&lane| lane == env_index)
+            && let Some(lane) = group.per_lane.get_mut(index)
+        {
+            lane.replay.clear();
+        }
     }
 }

@@ -786,6 +786,7 @@ pub async fn chunked_run_logs(lanes: Vec<usize>) -> String {
         },
         Arc::new(RecordingHooks::default()),
     )
+    .with_prefetch(1)
     .run()
     .await
     .expect("the chunked run completes");
@@ -974,4 +975,174 @@ impl RuntimeEnv for EndlessEnv {
     async fn close(&mut self, _timeout: Duration) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// A lockstep vector env under `NEXT_STEP` autoreset whose observation byte mixes the lane, its
+/// step in the episode and the action it last acted on, so feeding a lane any other action changes
+/// what it observes next. `played` holds, per lane, the actions each episode acted on.
+#[derive(Clone)]
+pub struct EchoVectorEnv {
+    pub first_lane: u8,
+    pub terminal_after: Vec<usize>,
+    pub played: Arc<Mutex<Vec<Vec<Vec<u8>>>>>,
+    lanes: Arc<Mutex<Vec<(usize, u8, bool)>>>,
+}
+
+impl EchoVectorEnv {
+    pub fn new(first_lane: u8, terminal_after: Vec<usize>) -> Self {
+        Self {
+            first_lane,
+            played: Arc::new(Mutex::new(vec![Vec::new(); terminal_after.len()])),
+            lanes: Arc::new(Mutex::new(vec![(0, 0, false); terminal_after.len()])),
+            terminal_after,
+        }
+    }
+
+    pub fn lane_played(&self, lane: usize) -> Vec<Vec<u8>> {
+        self.played.lock().expect("played lock poisoned")[lane].clone()
+    }
+
+    fn observation(&self, lanes: &[(usize, u8, bool)]) -> Vec<Bytes> {
+        let bytes: Vec<u8> = lanes
+            .iter()
+            .enumerate()
+            .map(|(lane, &(step, last, _))| {
+                (self.first_lane + lane as u8)
+                    .wrapping_mul(50)
+                    .wrapping_add((step as u8).wrapping_mul(7))
+                    .wrapping_add(last)
+            })
+            .collect();
+        vec![Bytes::from(bytes)]
+    }
+}
+
+#[async_trait]
+impl RuntimeEnv for EchoVectorEnv {
+    async fn reset(&mut self, _request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        let mut lanes = self.lanes.lock().expect("lane lock poisoned");
+        lanes.iter_mut().for_each(|lane| *lane = (0, 0, false));
+        let mut played = self.played.lock().expect("played lock poisoned");
+        played
+            .iter_mut()
+            .for_each(|episodes| episodes.push(Vec::new()));
+        Ok(RuntimeEnvReset {
+            observation: self.observation(&lanes),
+            infos: None,
+            endpoint_total_ns: None,
+            phases: EndpointPhases::default(),
+        })
+    }
+
+    async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        let n = self.terminal_after.len();
+        let actions = request.action.first().expect("one action leaf");
+        assert_eq!(
+            actions.len(),
+            n,
+            "a lockstep step carries one action per lane"
+        );
+        let mut lanes = self.lanes.lock().expect("lane lock poisoned");
+        let mut played = self.played.lock().expect("played lock poisoned");
+        let mut terminated = vec![false; n];
+        for lane in 0..n {
+            let (step, last, rolling) = &mut lanes[lane];
+            if *rolling {
+                *rolling = false;
+                *step = 0;
+                *last = 0;
+                played[lane].push(Vec::new());
+                continue;
+            }
+            played[lane]
+                .last_mut()
+                .expect("an episode in progress")
+                .push(actions[lane]);
+            *last = actions[lane];
+            *step += 1;
+            if *step >= self.terminal_after[lane] {
+                terminated[lane] = true;
+                *rolling = true;
+            }
+        }
+        Ok(RuntimeEnvStep {
+            observation: self.observation(&lanes),
+            rewards: vec![1.0; n],
+            terminated,
+            truncated: vec![false; n],
+            infos: None,
+            endpoint_total_ns: None,
+            phases: EndpointPhases::default(),
+        })
+    }
+}
+
+/// Answers every row with a chunk derived from its own observation byte: frame `j` is
+/// `observation + j`. Records each predict's row count and, per episode, the steps it was shown.
+#[derive(Clone, Default)]
+pub struct EchoModel {
+    pub chunk: usize,
+    pub wants_history: bool,
+    pub rows: Arc<Mutex<Vec<usize>>>,
+    pub shown: Arc<Mutex<Vec<(String, i64)>>>,
+}
+
+#[async_trait]
+impl ModelHandler for EchoModel {
+    async fn predict(&mut self, observation: ModelObservation) -> rlmesh::Result<Vec<SpaceValue>> {
+        Ok(self.predict_chunked(observation).await?.actions)
+    }
+
+    async fn predict_chunked(
+        &mut self,
+        observation: ModelObservation,
+    ) -> rlmesh::Result<PredictFrames> {
+        self.rows
+            .lock()
+            .expect("row recorder poisoned")
+            .push(observation.num_envs);
+        let mut shown = self.shown.lock().expect("shown recorder poisoned");
+        for frame in &observation.history {
+            for episode in &frame.episodes {
+                shown.push((episode.episode_id.clone(), frame.step));
+            }
+        }
+        for episode in &observation.route.episodes {
+            shown.push((episode.episode_id.clone(), observation.step.unwrap_or(-1)));
+        }
+        let bytes = observation
+            .observation
+            .as_ref()
+            .and_then(|leaves| leaves.first())
+            .expect("an observation leaf")
+            .to_vec();
+        assert_eq!(bytes.len(), observation.num_envs, "one byte per row");
+        let frame = |offset: usize| -> Vec<SpaceValue> {
+            bytes
+                .iter()
+                .map(|byte| action(byte.wrapping_add(offset as u8)))
+                .collect()
+        };
+        Ok(PredictFrames {
+            actions: frame(0),
+            replay: (1..self.chunk).map(frame).collect(),
+        })
+    }
+}
+
+pub async fn echo_run(env: EchoVectorEnv, model: EchoModel, max_episodes: u64) {
+    let history = model.wants_history;
+    let spec = vector_spec(env.terminal_after.len(), max_episodes);
+    let contract = contract(&spec);
+    RuntimeDriver::new(
+        spec,
+        env,
+        model,
+        contract,
+        Arc::new(RecordingHooks::default()),
+    )
+    .with_history(history)
+    .run()
+    .await
+    .expect("the echo route completes");
 }

@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Changed
 
+- A chunked model runs on a lockstep vector env (`num_envs > 1`, no `subset_step`), which `Model.run` refused. Each lane replays its own chunk and predicts only when its own buffer drains or its episode ends, so one lane's episode end no longer discards every lane's buffered actions. A prefetch lead with `execution_horizon > 1` on such an env is still refused.
 - A vector client steps a large batch faster. `RemoteVectorEnv.step` encoded the batched action one environment at a time and stacked received `Box` observations with three copies; it now encodes the action in one pass and stacks with one copy. Measured against 0.2.0-alpha.4 over TCP on one machine, a step of 1,024 environments takes 12 to 14% less time with 64x64 image observations and 65 to 75% less with state only; with 64 environments, 14 to 15% and 41 to 53%. A single environment is unchanged.
 
 ## [0.2.0-alpha.4] - 2026-11-30
