@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+#### Boards
+
+- An ESP32 sketch describes its robot's parts as typed values with `robot.add()` (`Gripper`, `Joints<N>`, `Custom<T>`) instead of a hand-written JSON map, and drives each part through the handle `add()` returns (`due()`, `safe()`, `publish()`). A commanded part names its safe behaviour, and `robot.begin(provisioning)` returns false for a part it can't describe. `begin(provisioning, robotJson)` and the index-based `part()`, `tick()` and `publish()` remain.
+
 ### Fixed
 
 - `Adapter.explain()` prints every action transform it applies: a model actuator's scalar `scale`, `invert` and `threshold`, and an env actuator's `clip`, were applied but left out. A model's `predict()` called as an inner model where none can run now says how to fix it (the holding model takes no spec, or `NO_ADAPTER` on a tagged env, and the inner model carries the `ModelSpec`), and the default `predict_batch()` error says which models get one lane per `predict()` call and which get the whole batch.
