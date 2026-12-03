@@ -333,8 +333,9 @@ fn missing_describe_note(config: &ImageConfig) -> String {
         "labels: no {DESCRIBE_LABEL} label; a runner reads describe off the served \
          peer's handshake, which a native (C/C++) env publishes through the C ABI when it \
          binds (a native model publishes none). To describe the image before it runs, bake \
-         {DESCRIBE_LABEL} with the env's describe JSON (`rlmesh_env_describe_json`, C++ \
-         `EnvServer::describe_json()`)"
+         {DESCRIBE_LABEL}: for a Python class, what `rlmesh describe MODULE:CLASS --label` \
+         prints run in the image; for a native env, its describe JSON \
+         (`rlmesh_env_describe_json`, C++ `EnvServer::describe_json()`)"
     )
 }
 
