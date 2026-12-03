@@ -4,7 +4,8 @@
 //! A producer gathers the language-specific pieces (signature reflection,
 //! variants, spaces, runtime versions) into one JSON object;
 //! [`build_describe_envelope`] stamps the schema version, validates the wrapper
-//! and serializes the whole tree with sorted object keys, so identical logical
+//! and serializes the whole tree, the wrapper's fields in a fixed order and
+//! nested objects with sorted keys, so identical logical
 //! input gives identical bytes from any producer language. Sub-pieces are carried
 //! opaque: the envelope owns only the wrapper, the ordering and the serialization.
 
