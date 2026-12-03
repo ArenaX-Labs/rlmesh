@@ -10,9 +10,9 @@ use rlmesh::binding::plan::{self, EvalRequest, ImageEntry, Images, Plan, Workloa
 use rlmesh::binding::report::{EvalReport, read_bundles};
 use serde_json::{Value, json};
 
-use crate::check::{docker_inspect, python_command};
+use crate::check::{describe_run_args, docker_inspect, python_command, run_describe};
 use crate::cli::EvalRunArgs;
-use crate::image_check::{DESCRIBE_LABEL, ImageConfig, PACKAGE_LABEL, parse_serve_command};
+use crate::image_check::{DESCRIBE_LABEL, ImageConfig, PACKAGE_LABEL};
 
 const CATALOG_REGISTRY: &str = "registry.rlmesh.dev";
 const INDEX_SCHEMA: &str = "rlmesh.eval-run.v1";
@@ -396,43 +396,16 @@ fn package_label(image: &str, config: &ImageConfig) -> Result<Value> {
 }
 
 fn describe(image: &str, id: &str, config: &ImageConfig, stderr: &mut impl Write) -> Result<Value> {
-    if let Some(raw) = config.labels.get(DESCRIBE_LABEL) {
-        return serde_json::from_str(raw)
-            .with_context(|| format!("{image}: {DESCRIBE_LABEL} is not JSON"));
-    }
-    let command = parse_serve_command(config);
-    let (Some(serve), Some(target)) = (command.serve, command.target) else {
-        bail!("{image}: its command serves no rlmesh target, so its scenarios cannot be read");
+    let raw = match config.labels.get(DESCRIBE_LABEL) {
+        Some(raw) => raw.clone(),
+        None => {
+            let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
+            writeln!(stderr, "eval run: describing {image}")?;
+            run_describe(&args).with_context(|| image.to_owned())?
+        }
     };
-    let python = serve
-        .checked_sub(2)
-        .and_then(|at| command.argv.get(at))
-        .map_or("python", String::as_str);
-    writeln!(stderr, "eval run: describing {image}")?;
-    let output = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--entrypoint",
-            python,
-            id,
-        ])
-        .args(["-m", "rlmesh._describe", &target])
-        .stdin(Stdio::null())
-        .output()
-        .context("running docker run")?;
-    if !output.status.success() {
-        let text = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = text.lines().rev().take(8).collect();
-        bail!(
-            "{image}: describing {target} failed:\n{}",
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
-    }
-    serde_json::from_slice(&output.stdout)
-        .with_context(|| format!("{image}: rlmesh._describe printed no JSON"))
+    serde_json::from_str(&raw)
+        .with_context(|| format!("{image}: its describe envelope is not JSON"))
 }
 
 #[cfg(test)]

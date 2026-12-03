@@ -18,10 +18,10 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::cli::PublishArgs;
-use crate::image_check::PACKAGE_LABEL;
+use crate::image_check::{DESCRIBE_LABEL, PACKAGE_LABEL};
 use crate::manifest::{self, VariantBuild};
 use crate::render::Style;
-use build::{Builder, DockerBuilder, build_args};
+use build::{Builder, DockerBuilder, build_args, checked_envelope, load_args, scratch_tag};
 use imagetools::{DockerImagetools, Imagetools, existing_manifest};
 use source::{Child, attestation_errors, docker_list_error, resolve_source};
 use table::{write_build_table, write_table};
@@ -213,23 +213,71 @@ fn publish_manifest(
             "{}",
             style.muted("Builds (nothing built or pushed; --json prints each label):")
         )?;
+        let package = |variant: &VariantBuild, argv: Vec<String>| {
+            argv.into_iter()
+                .map(|arg| {
+                    if arg.starts_with(&format!("{PACKAGE_LABEL}=")) {
+                        format!("{PACKAGE_LABEL}=<{} label>", variant.key)
+                    } else {
+                        arg
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for variant in &manifest.variants {
+            let scratch = scratch_tag(&variant.key);
+            writeln!(
+                stdout,
+                "  docker buildx {}",
+                package(variant, load_args(variant, &scratch))
+            )?;
+            writeln!(
+                stdout,
+                "  describe {scratch}: its {DESCRIBE_LABEL} label, else `python -m \
+                 rlmesh._describe` run in it on what its `python -m rlmesh.serve` command serves; \
+                 then remove it"
+            )?;
+        }
         for (variant, name) in manifest.variants.iter().zip(&names) {
-            let mut argv = build_args(variant, name, &metadata(&variant.key));
-            for arg in &mut argv {
-                if arg.starts_with(&format!("{PACKAGE_LABEL}=")) {
-                    *arg = format!("{PACKAGE_LABEL}=<{} label>", variant.key);
-                }
-            }
-            writeln!(stdout, "  docker buildx {}", argv.join(" "))?;
+            writeln!(
+                stdout,
+                "  docker buildx {}",
+                package(
+                    variant,
+                    build_args(
+                        variant,
+                        name,
+                        &metadata(&variant.key),
+                        "<its describe envelope>"
+                    )
+                )
+            )?;
         }
         return Ok(0);
     }
 
     writeln!(stdout)?;
+    let mut envelopes = Vec::new();
+    for variant in &manifest.variants {
+        let envelope = builder
+            .describe(
+                &load_args(variant, &scratch_tag(&variant.key)),
+                &scratch_tag(&variant.key),
+            )
+            .and_then(|raw| checked_envelope(&raw).map(str::to_owned))
+            .with_context(|| format!("describing variant {} of {origin}", variant.key))?;
+        envelopes.push(envelope);
+    }
     let mut sources = Vec::new();
-    for (variant, name) in manifest.variants.iter().zip(&names) {
+    for ((variant, name), envelope) in manifest.variants.iter().zip(&names).zip(&envelopes) {
         let digest = builder
-            .build(&build_args(variant, name, &metadata(&variant.key)))
+            .build(&build_args(
+                variant,
+                name,
+                &metadata(&variant.key),
+                envelope,
+            ))
             .with_context(|| format!("building variant {} of {origin}", variant.key))?;
         writeln!(stdout, "  {} {name} ({digest})", style.muted("built"))?;
         sources.push(format!("{repository}@{digest}"));
@@ -288,7 +336,9 @@ fn manifest_plan(
         let children: Option<Vec<Child>> = builds
             .iter()
             .map(|build| match build {
-                Build::Ours(child) => Some((**child).clone()),
+                Build::Ours(child) if child.config.labels.contains_key(DESCRIBE_LABEL) => {
+                    Some((**child).clone())
+                }
                 _ => None,
             })
             .collect();

@@ -382,7 +382,7 @@ fn missing_describe_label_is_a_note_not_a_failure() {
 }
 
 #[test]
-fn missing_describe_label_on_a_custom_entrypoint_points_at_the_native_describe() {
+fn missing_describe_label_on_a_custom_entrypoint_points_at_the_python_and_native_describe() {
     let config = image(&["/usr/local/bin/chrono_env"], &["0.0.0.0:50051"], &[], &[]);
     let (report, label) = check_labels(&config);
     assert!(label.is_none());
@@ -391,6 +391,10 @@ fn missing_describe_label_on_a_custom_entrypoint_points_at_the_native_describe()
     assert!(!note.contains("rlmesh.serve"), "{note}");
     assert!(note.contains("C ABI"), "{note}");
     assert!(note.contains("rlmesh_env_describe_json"), "{note}");
+    assert!(
+        note.contains("rlmesh describe MODULE:CLASS --label"),
+        "{note}"
+    );
 }
 
 #[test]
