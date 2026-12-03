@@ -64,7 +64,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Iintegrations/esp32/transport \
   integrations/esp32/test/txq_test.c -o "$out/txq_test"
 "$out/txq_test"
 echo "==> the robot map a sketch's typed parts write"
-c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -I"$shim" -Iintegrations/esp32/src \
+c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -Iintegrations/esp32/test/arduino -Iintegrations/esp32/src \
   integrations/esp32/test/map_test.cpp -o "$out/map_test"
 "$out/map_test"
 echo "==> the board's loop"

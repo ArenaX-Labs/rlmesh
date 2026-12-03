@@ -8,10 +8,10 @@ class String {
  public:
   String() = default;
   String(const char* text) : s_(text) {}
-  String(unsigned value) : s_(std::to_string(value)) {}
-  String(float value, unsigned char decimals) {
+  explicit String(unsigned value) : s_(std::to_string(value)) {}
+  explicit String(float value, unsigned decimals) {
     char buf[48];
-    snprintf(buf, sizeof buf, "%.*f", decimals, static_cast<double>(value));
+    snprintf(buf, sizeof buf, "%.*f", static_cast<int>(decimals), static_cast<double>(value));
     s_ = buf;
   }
   String& operator+=(const String& other) {

@@ -17,8 +17,10 @@
 #include <WString.h>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <optional>
+#include <type_traits>
 
 namespace rlmesh {
 
@@ -27,7 +29,8 @@ class Robot;
 // How a part is commanded; None publishes only.
 enum class Command { None, Position, Velocity, Torque };
 
-// What a part does when nothing drives it: keep its last target, or stop.
+// What a part does when nothing drives it: keep its last target, or stop. A
+// commanded part names one.
 enum class Safe { Hold, Stop };
 
 // A lower and an upper bound.
@@ -40,7 +43,7 @@ struct Range {
 struct Gripper {
   using Value = float;
   float hz;
-  Safe safe = Safe::Hold;
+  std::optional<Safe> safe;
 };
 
 // N joints by name. It publishes each joint's position; a commanded set
@@ -51,30 +54,43 @@ struct Joints {
   std::array<const char*, N> names;
   float hz;
   Command command = Command::None;
-  Safe safe = Safe::Hold;
-  // One range per joint, enforced on the board whatever a policy sends.
+  std::optional<Safe> safe;
+  // Every joint's range or none, for a commanded set, in the command's
+  // quantity (position, velocity or torque): enforced on the board whatever a
+  // policy sends.
   Range limits[N] = {};
 };
+
+namespace detail {
+template <typename T>
+struct IsFloats : std::false_type {};
+template <>
+struct IsFloats<float> : std::true_type {};
+template <size_t N>
+struct IsFloats<std::array<float, N>> : std::true_type {};
+}  // namespace detail
 
 // A part of your own kind ("light/led"): one field of `T`, a float or a
 // std::array<float, N>. Naming a `command` makes it commandable.
 template <typename T>
 struct Custom {
+  static_assert(detail::IsFloats<T>::value, "Custom<T> takes a float or a std::array<float, N>");
   using Value = T;
   const char* kind;
   const char* field;
   float hz;
   const char* command = nullptr;
-  Safe safe = Safe::Hold;
+  std::optional<Safe> safe;
 };
 
 namespace detail {
 
-// The map as the host reads it, written part by part.
+// The map as the host reads it, written part by part. A part it can't write
+// (a missing name, safe behaviour or limit) leaves it invalid.
 class MapWriter {
  public:
   void open(const char* path, const char* kind) {
-    json_ += json_.length() == 0 ? "{" : "},";
+    json_ += parts_++ == 0 ? "{" : "},";
     quote(path);
     json_ += ":{\"kind\":";
     quote(kind);
@@ -86,15 +102,19 @@ class MapWriter {
   }
   void number(const char* name, float value) {
     key(name);
-    json_ += String(value, 4);
+    raw(value);
   }
   void text(const char* name, const char* value) {
     key(name);
     quote(value);
   }
   void raw(const char* text_) { json_ += text_; }
-  void raw(float value) { json_ += String(value, 4); }
+  void raw(float value) {
+    if (!std::isfinite(value)) fail();
+    json_ += String(value, 4);
+  }
   void quote(const char* text_) {
+    if (text_ == nullptr) return fail();
     json_ += '"';
     for (const char* c = text_; *c != '\0'; ++c) {
       if (*c == '"' || *c == '\\') json_ += '\\';
@@ -102,17 +122,23 @@ class MapWriter {
     }
     json_ += '"';
   }
-  void commanded(Command command, Safe safe) {
+  void commanded(Command command, std::optional<Safe> safe) {
     static const char* const kModes[] = {"", "position", "velocity", "torque"};
     if (command == Command::None) return;
     text("command", kModes[static_cast<int>(command)]);
-    text("safe", safe == Safe::Hold ? "hold" : "stop");
+    if (!safe) return fail();
+    text("safe", *safe == Safe::Hold ? "hold" : "stop");
   }
+  void fail() { ok_ = false; }
+  bool ok() const { return ok_; }
+  int parts() const { return parts_; }
   const String& written() const { return json_; }
-  String json() const { return json_.length() == 0 ? String("{}") : json_ + "}}"; }
+  String json() const { return parts_ == 0 ? String("{}") : json_ + "}}"; }
 
  private:
   String json_;
+  int parts_ = 0;
+  bool ok_ = true;
 };
 
 inline void write(MapWriter& out, const char* path, const Gripper& part) {
@@ -134,7 +160,12 @@ void write(MapWriter& out, const char* path, const Joints<N>& part) {
   out.number("hz", part.hz);
   out.commanded(part.command, part.safe);
   bool limited = false;
-  for (const Range& range : part.limits) limited = limited || range.lo != range.hi;
+  bool every = true;
+  for (const Range& range : part.limits) {
+    limited = limited || range.lo != range.hi;
+    every = every && range.lo < range.hi;
+  }
+  if (limited && (!every || part.command == Command::None)) out.fail();
   if (limited && part.command != Command::None) {
     const char* const kFields[] = {"", "pos", "vel", "effort"};
     out.key("limits");
@@ -160,6 +191,7 @@ void write(MapWriter& out, const char* path, const Custom<T>& part) {
   out.number("hz", part.hz);
   MapWriter field;
   field.quote(part.field);
+  if (!field.ok()) out.fail();
   schema += field.written();
   schema += ":[\"float32\",[";
   schema += String(static_cast<unsigned>(sizeof(T) / sizeof(float)));
@@ -170,7 +202,8 @@ void write(MapWriter& out, const char* path, const Custom<T>& part) {
     out.text("command", part.command);
     out.key("command_fields");
     out.raw(schema.c_str());
-    out.text("safe", part.safe == Safe::Hold ? "hold" : "stop");
+    if (!part.safe) return out.fail();
+    out.text("safe", *part.safe == Safe::Hold ? "hold" : "stop");
   }
 }
 
@@ -191,11 +224,9 @@ class Part {
 
  private:
   friend class Robot;
-  Part(Robot& robot, const char* path) : robot_(&robot), path_(path) {}
-  int index();
+  Part(Robot& robot, int index) : robot_(&robot), index_(index) {}
   Robot* robot_;
-  const char* path_;
-  int index_ = -1;
+  int index_;
   bool safe_ = false;
 };
 

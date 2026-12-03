@@ -88,8 +88,10 @@ void join() {
   bool latched = robot.estopLatched();
   bool ok = robot.begin(provisioning);
   if (latched) robot.estop("e-stop latched before a new home");
-  if (!ok) {
+  if (!provisioning.provisioned()) {
     Serial.println("not provisioned: rlmesh devices provision --port <this port> --name eye-3");
+  } else if (!ok) {
+    Serial.println("the robot did not start");
   }
 }
 

@@ -57,7 +57,9 @@ Keep `partitions.csv` when copying an example into another sketch folder.
 ## The sketch
 
 A sketch describes its parts with `robot.add()` before it begins: a
-`Gripper`, a `Joints<N>`, or a `Custom<T>` of your own kind. After Wi-Fi
+`Gripper`, a `Joints<N>`, or a `Custom<T>` of your own kind. A commanded
+part names its safe behaviour, and joint limits cover every joint or none;
+`robot.begin()` returns false for a part it can't describe. After Wi-Fi
 starts, call `provisioning.begin()` and then `robot.begin(provisioning)`. The
 stored record supplies the robot name; no name is compiled into the
 provisioned path.
