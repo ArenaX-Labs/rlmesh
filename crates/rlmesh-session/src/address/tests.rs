@@ -433,6 +433,74 @@ async fn a_participant_of_a_host_in_this_process_rides_its_sessions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_hosts_key_at_a_port_in_this_process_is_refused() {
+    let session = Address::session(":0").expect("parse");
+    let mut one = place(&session, Duration::from_secs(1)).await.expect("one");
+    let mut two = place(&session, Duration::from_secs(1)).await.expect("two");
+    let crossed = SessionAddress {
+        key: one.address.key.clone(),
+        ..two.address.clone()
+    };
+    let err = crossed
+        .join(
+            "p",
+            vec![Role::Observer],
+            PriorityClass::Scripted,
+            Duration::from_secs(5),
+        )
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(
+        err.refusal().map(|e| e.status),
+        Some(CtlStatus::Unauthenticated),
+        "{err}"
+    );
+    one.close().await.expect("close");
+    two.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosts_in_this_process_are_ridden_at_the_address_they_listen_at() {
+    let session = Address::session(":0").expect("parse");
+    let mut hosts = Vec::new();
+    for _ in 0..4 {
+        hosts.push(place(&session, Duration::from_secs(1)).await.expect("host"));
+    }
+    let own = hosts[1].address.key.clone().expect("keyed");
+    let shared = hosts[0].address.key.clone().expect("keyed");
+    for host in &hosts {
+        hosting::local_hosts()
+            .lock()
+            .expect("hosts")
+            .get_mut(&host.address.base)
+            .expect("registered")
+            .1 = shared.clone();
+    }
+    let zid = |transport: &Transport| transport.control().zid();
+    for host in &hosts {
+        let ridden = local_host_keyed(host.address.base, &shared).expect("rides");
+        assert_eq!(zid(&ridden), zid(&host.hosted.as_ref().expect("hosted").1));
+    }
+    hosting::local_hosts()
+        .lock()
+        .expect("hosts")
+        .get_mut(&hosts[1].address.base)
+        .expect("registered")
+        .1 = own.clone();
+    let alias = SocketAddr::new([127, 0, 0, 2].into(), hosts[1].address.base.port());
+    assert!(local_host_keyed(alias, &shared).is_none());
+    let ridden = local_host_keyed(alias, &own).expect("rides");
+    assert_eq!(
+        zid(&ridden),
+        zid(&hosts[1].hosted.as_ref().expect("hosted").1)
+    );
+    for mut host in hosts {
+        host.close().await.expect("close");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_host_serves_many_named_sessions_stops_empty_ones_and_refuses_fast_where_it_cannot() {
     let grace = Duration::from_millis(250);
     let mut host = place(&Address::session(":0").expect("parse"), grace)

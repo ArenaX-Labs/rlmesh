@@ -119,13 +119,26 @@ pub(super) fn local_host(base: SocketAddr) -> Option<Transport> {
         .map(|(transport, _)| Transport::ridden(transport))
 }
 
-pub(super) fn local_host_keyed(key: &AddressKey) -> Option<Transport> {
-    local_hosts()
+pub(super) fn local_host_keyed(base: SocketAddr, key: &AddressKey) -> Option<Transport> {
+    let hosts = local_hosts()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .values()
-        .find(|(_, hosted)| hosted == key)
-        .map(|(transport, _)| Transport::ridden(transport))
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A wildcard or loopback host answers at every loopback address of its port.
+    let listening = hosts.get(&base).or_else(|| {
+        hosts
+            .iter()
+            .find(|(at, _)| {
+                base.ip().is_loopback() && at.ip().is_loopback() && at.port() == base.port()
+            })
+            .map(|(_, host)| host)
+    });
+    match listening {
+        Some((transport, hosted)) => (hosted == key).then(|| Transport::ridden(transport)),
+        None => hosts
+            .values()
+            .find(|(_, hosted)| hosted == key)
+            .map(|(transport, _)| Transport::ridden(transport)),
+    }
 }
 
 fn forget_local_host(address: &SessionAddress) {
