@@ -66,6 +66,9 @@ where
         fan_out_event!(self, observation_emitted, event);
 
         let group = &mut groups[gid];
+        if !group.per_lane.is_empty() {
+            return self.observe_lanes(group, msg, state, telemetry);
+        }
         let replans = group.replay.is_empty() && matches!(group.predict, PredictState::None);
         if self.deliver_history {
             msg.step = Some(group.steps);
@@ -74,13 +77,7 @@ where
                 record_history_rows(telemetry, &msg);
             } else {
                 if group.history.len() >= HISTORY_BACKLOG_CAP {
-                    return Err(RuntimeError::Protocol(format!(
-                        "route {} buffered {} observation-history rows without a predict: the \
-                         model endpoint returned a chunk longer than any execution horizon \
-                         the runtime supports",
-                        state.env_id(),
-                        group.history.len()
-                    )));
+                    return Err(backlog_error(state, group.history.len()));
                 }
                 group.history.push(HistoryFrame {
                     observation: msg.observation.clone(),
@@ -95,6 +92,124 @@ where
             group.predict = PredictState::Wanted(msg);
         }
         Ok(())
+    }
+
+    fn observe_lanes(
+        &self,
+        group: &mut Group<E>,
+        mut msg: ModelObservation,
+        state: &RouteState,
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<(), RuntimeError> {
+        let waiting: Vec<usize> = (0..group.width())
+            .filter(|&lane| group.per_lane[lane].replay.is_empty())
+            .collect();
+        if self.deliver_history {
+            msg.step = Some(group.steps);
+        }
+        if self.deliver_history && waiting.len() < group.width() {
+            let frame = Arc::new(HistoryFrame {
+                observation: msg.observation.clone(),
+                episodes: msg.route.episodes.clone(),
+                step: group.steps,
+            });
+            for (index, lane) in group.per_lane.iter_mut().enumerate() {
+                if waiting.contains(&index) {
+                    continue;
+                }
+                if lane.history.len() >= HISTORY_BACKLOG_CAP {
+                    return Err(backlog_error(state, lane.history.len()));
+                }
+                lane.history.push(Arc::clone(&frame));
+            }
+        }
+        group.phase = EnvPhase::Ready;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let request = self.lane_request(group, msg, &waiting)?;
+        record_history_rows(telemetry, &request);
+        group.predict = PredictState::Wanted(request);
+        group.predict_lanes = waiting;
+        Ok(())
+    }
+
+    fn lane_request(
+        &self,
+        group: &mut Group<E>,
+        msg: ModelObservation,
+        lanes: &[usize],
+    ) -> Result<ModelObservation, RuntimeError> {
+        let width = group.width();
+        let pending: Vec<(usize, Arc<HistoryFrame>)> = lanes
+            .iter()
+            .flat_map(|&lane| {
+                std::mem::take(&mut group.per_lane[lane].history)
+                    .into_iter()
+                    .map(move |frame| (lane, frame))
+            })
+            .collect();
+        let mut steps: Vec<i64> = pending.iter().map(|(_, frame)| frame.step).collect();
+        steps.sort_unstable();
+        steps.dedup();
+        let history = steps
+            .into_iter()
+            .map(|step| {
+                let at_step = || pending.iter().filter(|(_, frame)| frame.step == step);
+                let rows: Vec<usize> = at_step().map(|(lane, _)| *lane).collect();
+                let (_, frame) = at_step().next().expect("a pending step has its frame");
+                if rows.len() == width {
+                    return Ok(HistoryFrame::clone(frame));
+                }
+                Ok(HistoryFrame {
+                    observation: frame
+                        .observation
+                        .as_deref()
+                        .map(|leaves| self.observation_rows(leaves, width, &rows))
+                        .transpose()?,
+                    episodes: rows
+                        .iter()
+                        .map(|&row| frame.episodes[row].clone())
+                        .collect(),
+                    step,
+                })
+            })
+            .collect::<Result<Vec<_>, RuntimeError>>()?;
+        let mut request = if lanes.len() == width {
+            msg
+        } else {
+            ModelObservation {
+                observation: msg
+                    .observation
+                    .as_deref()
+                    .map(|leaves| self.observation_rows(leaves, width, lanes))
+                    .transpose()?,
+                num_envs: lanes.len(),
+                route: crate::model::types::ModelRouteContext {
+                    episodes: lanes
+                        .iter()
+                        .map(|&lane| msg.route.episodes[lane].clone())
+                        .collect(),
+                    ..msg.route
+                },
+                ..msg
+            }
+        };
+        request.history = history;
+        Ok(request)
+    }
+
+    fn observation_rows(
+        &self,
+        leaves: &[Bytes],
+        width: usize,
+        rows: &[usize],
+    ) -> Result<Vec<Bytes>, RuntimeError> {
+        let space = self.contract.observation_space.as_ref().ok_or_else(|| {
+            RuntimeError::Protocol("the env contract has no observation space".to_string())
+        })?;
+        select_rows(leaves, space, width, rows)
+            .map_err(|err| RuntimeError::Protocol(format!("lane observation rows: {err}")))
     }
 
     pub(super) fn latest_request(
@@ -214,6 +329,27 @@ where
     }
 }
 
+fn backlog_error(state: &RouteState, rows: usize) -> RuntimeError {
+    RuntimeError::Protocol(format!(
+        "route {} buffered {rows} observation-history rows without a predict: the model \
+         endpoint returned a chunk longer than any execution horizon the runtime supports",
+        state.env_id(),
+    ))
+}
+
+pub(super) fn select_rows(
+    leaves: &[Bytes],
+    space: &rlmesh_spaces::SpaceSpec,
+    width: usize,
+    rows: &[usize],
+) -> Result<Vec<Bytes>, String> {
+    let values = rlmesh_spaces::leaves::decode_leaf_slab(leaves, space, width)
+        .map_err(|err| err.to_string())?;
+    let picked: Vec<rlmesh_spaces::SpaceValue> =
+        rows.iter().map(|&row| values[row].clone()).collect();
+    rlmesh_spaces::leaves::encode_leaf_slab(&picked, space).map_err(|err| err.to_string())
+}
+
 pub(super) fn transform_failed(hook: &str, err: HookError) -> RuntimeError {
     tracing::warn!("runtime hook {hook} failed: {err}");
     RuntimeError::Hook(HookError::Message(format!("{hook}: {err}")))
@@ -261,4 +397,65 @@ pub(super) fn instruction_leaf(
     let mut offset = 0;
     let found = walk(Some(tags.observation()), space, &mut offset)?;
     Some((offset, found.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
+    use rlmesh_spaces::spaces::BoxSpaceBuilder;
+    use rlmesh_spaces::{
+        DType, DictSpec, DiscreteSpec, SpaceKind, SpaceSpec, SpaceValue, Tensor, TextSpec,
+    };
+
+    use super::select_rows;
+
+    #[test]
+    fn select_rows_keeps_the_picked_lanes_of_a_dict_of_image_text_and_discrete() {
+        let image = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2, 2, 3])
+            .dtype(DType::Uint8)
+            .build()
+            .unwrap();
+        let space = SpaceSpec {
+            spec: Some(SpaceKind::Dict(DictSpec {
+                keys: vec!["image".into(), "instruction".into(), "task".into()],
+                spaces: vec![
+                    image,
+                    SpaceSpec {
+                        spec: Some(SpaceKind::Text(TextSpec::default())),
+                        ..Default::default()
+                    },
+                    SpaceSpec {
+                        dtype: DType::Int64,
+                        spec: Some(SpaceKind::Discrete(DiscreteSpec { n: 10, start: 0 })),
+                        ..Default::default()
+                    },
+                ],
+            })),
+            ..Default::default()
+        };
+        let lane = |i: u8| {
+            SpaceValue::Dict(BTreeMap::from([
+                (
+                    "image".to_string(),
+                    SpaceValue::Box(
+                        Tensor::from_vec(vec![i; 12], vec![2, 2, 3], DType::Uint8).unwrap(),
+                    ),
+                ),
+                (
+                    "instruction".to_string(),
+                    SpaceValue::Text("x".repeat(usize::from(i))),
+                ),
+                ("task".to_string(), SpaceValue::Discrete(i64::from(i))),
+            ]))
+        };
+        let lanes: Vec<SpaceValue> = (0..4).map(lane).collect();
+        let slab = encode_leaf_slab(&lanes, &space).unwrap();
+        let picked = select_rows(&slab, &space, 4, &[1, 3]).unwrap();
+        assert_eq!(
+            decode_leaf_slab(&picked, &space, 2).unwrap(),
+            vec![lane(1), lane(3)]
+        );
+    }
 }

@@ -3,6 +3,8 @@
 //! One driver drives one route. The route's lanes form groups: one per lane for a lane endpoint
 //! (the env advertised `subset_step`), one for the whole vector otherwise. Every group runs its own
 //! `reset -> predict -> step` loop, so a slow step or reset in one group never stalls another.
+//! A lockstep vector group replays chunks per lane: a lane predicts only when its own queue
+//! drains, and each step assembles one action from every lane's queue.
 //! Groups waiting for a prediction are planned by the [`PredictScheduler`] into one grouped
 //! predict (the handler serves one call at a time); env steps and resets stay concurrent across
 //! groups. Every state change fans out to the session's [`RuntimeHooks`].
@@ -168,6 +170,19 @@ enum EnvPhase {
 
 const HISTORY_BACKLOG_CAP: usize = 1023;
 
+#[derive(Clone)]
+struct LaneAction {
+    frame: Arc<Vec<Bytes>>,
+    rows: usize,
+    row: usize,
+}
+
+#[derive(Default)]
+struct Lane {
+    replay: VecDeque<LaneAction>,
+    history: Vec<Arc<HistoryFrame>>,
+}
+
 enum PredictState {
     None,
     Wanted(ModelObservation),
@@ -194,6 +209,8 @@ struct Group<E> {
     pending_predict: Duration,
     instruction_starts: Vec<EpisodeStartedEvent>,
     instructions: Vec<Option<(String, String)>>,
+    per_lane: Vec<Lane>,
+    predict_lanes: Vec<usize>,
 }
 
 impl<E> Group<E> {
@@ -336,9 +353,16 @@ where
             vec![(0..num_envs as u32).collect()]
         };
         let lane_group = self.spec.subset_step && num_envs > 1;
+        let per_lane = !lane_group && num_envs > 1 && self.prefetch_lead == 0;
         partitions
             .into_iter()
             .map(|lanes| Group {
+                per_lane: if per_lane {
+                    lanes.iter().map(|_| Lane::default()).collect()
+                } else {
+                    Vec::new()
+                },
+                predict_lanes: Vec::new(),
                 positions: lanes.iter().map(|&lane| lane as usize).collect(),
                 instructions: vec![None; lanes.len()],
                 whole: !lane_group,

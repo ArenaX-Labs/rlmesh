@@ -142,7 +142,7 @@ async fn the_budget_is_exact_on_driver_reset_lanes() {
 
 #[tokio::test]
 async fn chunking_does_not_break_autoreset_eviction() {
-    let env = VectorTestEnv::new(vec![2, 3]);
+    let env = EchoVectorEnv::new(0, vec![2, 3]);
     let model = TestModel {
         replay_frames: 4,
         ..Default::default()

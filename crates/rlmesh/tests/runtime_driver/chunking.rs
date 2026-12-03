@@ -146,6 +146,83 @@ async fn a_route_without_history_carries_no_rows_and_no_step() {
     }
 }
 
+fn played_alone(lane: u8, length: usize, chunk: usize) -> Vec<u8> {
+    let (mut played, mut step, mut last) = (Vec::new(), 0usize, 0u8);
+    while step < length {
+        let observed = lane
+            .wrapping_mul(50)
+            .wrapping_add((step as u8).wrapping_mul(7))
+            .wrapping_add(last);
+        for offset in 0..chunk.min(length - step) {
+            last = observed.wrapping_add(offset as u8);
+            played.push(last);
+            step += 1;
+        }
+    }
+    played
+}
+
+#[tokio::test]
+async fn a_lockstep_vector_lane_plays_what_it_would_play_alone() {
+    let lengths = [4, 7, 5];
+    let chunk = 3;
+    let env = EchoVectorEnv::new(0, lengths.to_vec());
+    let model = EchoModel {
+        chunk,
+        ..Default::default()
+    };
+    echo_run(env.clone(), model.clone(), 12).await;
+
+    for (lane, &length) in lengths.iter().enumerate() {
+        let complete: Vec<Vec<u8>> = env
+            .lane_played(lane)
+            .into_iter()
+            .filter(|episode| episode.len() == length)
+            .collect();
+        assert!(complete.len() >= 2, "lane {lane} rolled at least once");
+        let alone = played_alone(lane as u8, length, chunk);
+        for episode in complete {
+            assert_eq!(episode, alone, "lane {lane}");
+        }
+    }
+    let rows = model.rows.lock().unwrap().clone();
+    assert!(
+        rows.iter().any(|&rows| rows < lengths.len()),
+        "lanes that drift apart predict on their own: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_lockstep_vector_shows_each_episode_every_step_once_in_order() {
+    let model = EchoModel {
+        chunk: 3,
+        wants_history: true,
+        ..Default::default()
+    };
+    echo_run(EchoVectorEnv::new(0, vec![4, 7, 5]), model.clone(), 12).await;
+
+    let shown = model.shown.lock().unwrap().clone();
+    let mut episodes: Vec<(String, Vec<i64>)> = Vec::new();
+    for (episode, step, byte) in shown {
+        match episodes.iter_mut().find(|(id, _)| *id == episode) {
+            Some((_, steps)) => steps.push(step),
+            None => {
+                assert!(
+                    [0, 50, 100].contains(&byte),
+                    "episode {episode} is first shown its reset observation, got {byte}"
+                );
+                episodes.push((episode, vec![step]));
+            }
+        }
+    }
+    assert!(episodes.len() >= 6);
+    for (episode, steps) in episodes {
+        let first = steps[0];
+        let consecutive: Vec<i64> = (first..first + steps.len() as i64).collect();
+        assert_eq!(steps, consecutive, "episode {episode}");
+    }
+}
+
 #[tokio::test]
 async fn a_vector_route_losing_a_chunk_mid_episode_trips_the_wire_once() {
     let logs = chunked_run_logs(vec![2, 3]).await;

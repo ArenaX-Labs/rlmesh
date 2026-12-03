@@ -1,4 +1,45 @@
 {
+  "lockstep_per_lane_replay": {
+    "played_per_lane": [
+      [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          0
+        ]
+      ],
+      [
+        [
+          50,
+          51,
+          52
+        ],
+        [
+          50,
+          51,
+          52
+        ]
+      ]
+    ],
+    "predict_rows": [
+      2,
+      1,
+      2,
+      1,
+      1,
+      1
+    ]
+  },
+  "prefetching_whole_batch_tripwire": {
+    "one_lane": 0,
+    "two_lanes": 1
+  },
   "replay": {
     "actions_received": 6,
     "env_steps": 6,
@@ -72,9 +113,5 @@
       "total_episodes": 2,
       "total_steps": 6
     }
-  },
-  "whole_batch_tripwire": {
-    "one_lane": 0,
-    "two_lanes": 1
   }
 }
