@@ -106,6 +106,8 @@ where
             .collect();
         if self.deliver_history {
             msg.step = Some(group.steps);
+        }
+        if self.deliver_history && waiting.len() < group.width() {
             let frame = Arc::new(HistoryFrame {
                 observation: msg.observation.clone(),
                 episodes: msg.route.episodes.clone(),
@@ -395,4 +397,65 @@ pub(super) fn instruction_leaf(
     let mut offset = 0;
     let found = walk(Some(tags.observation()), space, &mut offset)?;
     Some((offset, found.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
+    use rlmesh_spaces::spaces::BoxSpaceBuilder;
+    use rlmesh_spaces::{
+        DType, DictSpec, DiscreteSpec, SpaceKind, SpaceSpec, SpaceValue, Tensor, TextSpec,
+    };
+
+    use super::select_rows;
+
+    #[test]
+    fn select_rows_keeps_the_picked_lanes_of_a_dict_of_image_text_and_discrete() {
+        let image = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2, 2, 3])
+            .dtype(DType::Uint8)
+            .build()
+            .unwrap();
+        let space = SpaceSpec {
+            spec: Some(SpaceKind::Dict(DictSpec {
+                keys: vec!["image".into(), "instruction".into(), "task".into()],
+                spaces: vec![
+                    image,
+                    SpaceSpec {
+                        spec: Some(SpaceKind::Text(TextSpec::default())),
+                        ..Default::default()
+                    },
+                    SpaceSpec {
+                        dtype: DType::Int64,
+                        spec: Some(SpaceKind::Discrete(DiscreteSpec { n: 10, start: 0 })),
+                        ..Default::default()
+                    },
+                ],
+            })),
+            ..Default::default()
+        };
+        let lane = |i: u8| {
+            SpaceValue::Dict(BTreeMap::from([
+                (
+                    "image".to_string(),
+                    SpaceValue::Box(
+                        Tensor::from_vec(vec![i; 12], vec![2, 2, 3], DType::Uint8).unwrap(),
+                    ),
+                ),
+                (
+                    "instruction".to_string(),
+                    SpaceValue::Text("x".repeat(usize::from(i))),
+                ),
+                ("task".to_string(), SpaceValue::Discrete(i64::from(i))),
+            ]))
+        };
+        let lanes: Vec<SpaceValue> = (0..4).map(lane).collect();
+        let slab = encode_leaf_slab(&lanes, &space).unwrap();
+        let picked = select_rows(&slab, &space, 4, &[1, 3]).unwrap();
+        assert_eq!(
+            decode_leaf_slab(&picked, &space, 2).unwrap(),
+            vec![lane(1), lane(3)]
+        );
+    }
 }

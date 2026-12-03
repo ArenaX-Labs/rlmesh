@@ -203,10 +203,16 @@ async fn a_lockstep_vector_shows_each_episode_every_step_once_in_order() {
 
     let shown = model.shown.lock().unwrap().clone();
     let mut episodes: Vec<(String, Vec<i64>)> = Vec::new();
-    for (episode, step) in shown {
+    for (episode, step, byte) in shown {
         match episodes.iter_mut().find(|(id, _)| *id == episode) {
             Some((_, steps)) => steps.push(step),
-            None => episodes.push((episode, vec![step])),
+            None => {
+                assert!(
+                    [0, 50, 100].contains(&byte),
+                    "episode {episode} is first shown its reset observation, got {byte}"
+                );
+                episodes.push((episode, vec![step]));
+            }
         }
     }
     assert!(episodes.len() >= 6);

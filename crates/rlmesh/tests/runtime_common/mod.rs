@@ -1084,7 +1084,7 @@ pub struct EchoModel {
     pub chunk: usize,
     pub wants_history: bool,
     pub rows: Arc<Mutex<Vec<usize>>>,
-    pub shown: Arc<Mutex<Vec<(String, i64)>>>,
+    pub shown: Arc<Mutex<Vec<(String, i64, u8)>>>,
 }
 
 #[async_trait]
@@ -1101,21 +1101,27 @@ impl ModelHandler for EchoModel {
             .lock()
             .expect("row recorder poisoned")
             .push(observation.num_envs);
+        let first_leaf = |leaves: Option<&Vec<Bytes>>| {
+            leaves
+                .and_then(|leaves| leaves.first())
+                .expect("an observation leaf")
+                .to_vec()
+        };
         let mut shown = self.shown.lock().expect("shown recorder poisoned");
         for frame in &observation.history {
-            for episode in &frame.episodes {
-                shown.push((episode.episode_id.clone(), frame.step));
+            let rows = first_leaf(frame.observation.as_ref());
+            for (episode, byte) in frame.episodes.iter().zip(rows) {
+                shown.push((episode.episode_id.clone(), frame.step, byte));
             }
         }
-        for episode in &observation.route.episodes {
-            shown.push((episode.episode_id.clone(), observation.step.unwrap_or(-1)));
+        let bytes = first_leaf(observation.observation.as_ref());
+        for (episode, &byte) in observation.route.episodes.iter().zip(&bytes) {
+            shown.push((
+                episode.episode_id.clone(),
+                observation.step.unwrap_or(-1),
+                byte,
+            ));
         }
-        let bytes = observation
-            .observation
-            .as_ref()
-            .and_then(|leaves| leaves.first())
-            .expect("an observation leaf")
-            .to_vec();
         assert_eq!(bytes.len(), observation.num_envs, "one byte per row");
         let frame = |offset: usize| -> Vec<SpaceValue> {
             bytes
