@@ -4,11 +4,11 @@
 //! ```toml
 //! [scene]
 //! format = 1
-//! name = "eyeball-rig"
+//! name = "gimbal-rig"
 //!
-//! [members.eye-l]
+//! [members.gimbal-1]
 //! role = "robot"
-//! place = { at = "eyes/left", pose = { xyz = [0.035, 0, 0.30], quat_xyzw = [0, 0, 0, 1] } }
+//! place = { at = "gimbals/left", pose = { xyz = [0.035, 0, 0.30], quat_xyzw = [0, 0, 0, 1] } }
 //!
 //! [members.tracker]
 //! role = "controller"
@@ -25,10 +25,10 @@
 //! binder's:
 //!
 //! ```text
-//! scene refused: eyeball-rig (1 problem)
+//! scene refused: gimbal-rig (1 problem)
 //!
-//!   [INVALID_REQUEST] line 12, members.skull.max_priority: a robot leases nothing
-//!     fix: remove max_priority from [members.skull]
+//!   [INVALID_REQUEST] line 12, members.gimbal-2.max_priority: a robot leases nothing
+//!     fix: remove max_priority from [members.gimbal-2]
 //! ```
 
 use std::collections::BTreeMap;
@@ -392,8 +392,7 @@ impl Reader<'_> {
     }
 
     fn place(&mut self, table: &str, robot: &ParticipantId, value: &Value) -> Option<Place> {
-        let fix =
-            "place = { at = \"eyes/left\", pose = { xyz = [0, 0, 0], quat_xyzw = [0, 0, 0, 1] } }";
+        let fix = "place = { at = \"gimbals/left\", pose = { xyz = [0, 0, 0], quat_xyzw = [0, 0, 0, 1] } }";
         let Value::Table(t) = value else {
             self.invalid(table, "place", "is not a table", fix);
             return None;
