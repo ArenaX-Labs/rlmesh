@@ -1,37 +1,46 @@
 """Real-time sessions: robots, controllers and the edge (Experimental).
 
 The physical-AI API, beside the evaluation API (Gym envs, model servers)
-of the top-level package. A robot is a flat map ``path -> part``; a controller
-declares what it wants by kind and path, binds to a robot, and sends timed
-action chunks that the robot's edge plays, holds, or replaces with its safe
-behaviour::
+of the top-level package. A robot is a set of parts by path, each a value
+from :mod:`~rlmesh.realtime.parts`. A controller declares what it wants by
+kind and path, binds to a robot, and sends timed action chunks that the
+robot's edge plays, holds, or replaces with its safe behaviour::
 
     from rlmesh import realtime
-    from rlmesh.realtime import actions, inputs, parts
-
-    ARM = {"arm": parts.joints(NAMES, hz=500, command="position", safe=parts.Safe.HOLD)}
+    from rlmesh.realtime import Command, Safe, actions, inputs, parts
 
     with realtime.Host() as host:
-        robot = realtime.Robot("ur10e", ARM, session=host)
+        robot = realtime.Robot("gimbal-1", session=host)
+        servos = robot.add(
+            "servos",
+            parts.Joints(
+                names=["pan", "tilt"], hz=50, command=Command.POSITION, safe=Safe.HOLD
+            ),
+        )
+        robot.connect()
         robot.arm()
         controller = realtime.Controller(
-            hz=50,
-            inputs={"q": inputs.joints("ur10e:arm", fields=["pos"])},
-            actions={"arm": actions.joints("ur10e:arm", command="position", chunk=10)},
+            hz=10,
+            inputs={"q": inputs.joints("gimbal-1:servos", fields=["pos"])},
+            actions={
+                "servos": actions.joints(
+                    "gimbal-1:servos", command=Command.POSITION, chunk=5
+                )
+            },
             session=host,
         )
-        controller.bind("ur10e")
+        controller.bind("gimbal-1")
         print(controller.binding)  # the binding table
-        # robot loop: robot.publish("arm", pos=q, vel=dq); q = robot.command("arm")
-        controller.run(lambda obs: {"arm": obs["q"][None]}, duration=5.0)
+        # robot loop: servos.publish(read_servos()); target = servos.due()
+        controller.run(lambda obs: {"servos": obs["q"][None]}, duration=5.0)
 
-:mod:`~rlmesh.realtime.parts`, :mod:`~rlmesh.realtime.inputs` and
-:mod:`~rlmesh.realtime.actions` each return the plain dict they stand for
-(``inputs.joints("ur10e:arm")`` is ``{"kind": "joints", "at":
-"ur10e:arm"}``), and a dict written by hand is accepted wherever one is.
+:mod:`~rlmesh.realtime.inputs` and :mod:`~rlmesh.realtime.actions` each
+return the plain dict they stand for (``inputs.joints("gimbal-1:servos")``
+is ``{"kind": "joints", "at": "gimbal-1:servos"}``), and a dict written by
+hand is accepted wherever one is.
 
 A robot can also run in lockstep (``Robot(..., clock=Clock.LOCKSTEP)``):
-each step is one call of its ``step(commands)``. The same :class:`Controller`
+each step is one call of its ``step()``. The same :class:`Controller`
 and the same ``predict`` run it, by episodes
 (``controller.bind("sim").run(predict, episodes=20)``), and so they run a Gym
 env served with ``rlmesh.EnvServer``; ``RemoteEnv`` at its participant
@@ -83,6 +92,7 @@ from . import actions as actions
 from . import inputs as inputs
 from . import parts as parts
 from . import results as results
+from ._command import Command, Safe
 from ._entries import Conversion
 from .results import (
     EdgeStats,
@@ -108,22 +118,24 @@ __all__ = [
     "BindingTable",
     "BoardData",
     "Clock",
+    "Command",
     "Controller",
-    "Due",
     "Host",
     "Meta",
     "Observation",
+    "Part",
     "Rate",
     "Resume",
     "Robot",
-    "RobotPart",
     "RunMode",
+    "Safe",
     "SessionException",
     "SessionLost",
     "SessionRecorder",
     "SessionRefused",
     "StartSkipped",
     "Step",
+    "Tick",
     "actions",
     "drive",
     "inputs",
@@ -220,7 +232,7 @@ class Host:
         ``"tcp"`` or ``"udp"``), ``chunks_accepted``, ``chunk_timing`` (per
         commanded part, by ``robot:path``: ``received``, ``accepted``,
         ``lost``, ``late_ms``, ``late_max_ms``, ``gap_max_ms``, as in
-        :meth:`Robot.edge_stats`), ``datagram_board`` / ``datagram_host``
+        :meth:`Part.edge_stats`), ``datagram_board`` / ``datagram_host``
         (each end of a board's datagram path, or ``None``), ``path_time``
         (a robot offered the datagram path: ``udp_s`` and ``tcp_s`` its
         realtime parts rode each path since it attached, and the host's
@@ -314,10 +326,14 @@ def _value(value: object) -> object:
 
 
 def _plain(value: Any) -> Any:
-    """A NumPy value or a ``Safe`` as plain JSON data (``json.dumps``'s default)."""
+    """A NumPy value, a part, a ``Command`` or a ``Safe`` as plain JSON data (``json.dumps``'s default)."""
     if isinstance(value, np.ndarray | np.generic):
         return cast("Any", value).tolist()
-    if isinstance(value, parts.Safe):
+    if isinstance(value, parts._Part):  # pyright: ignore[reportPrivateUsage]
+        return value._map()  # pyright: ignore[reportPrivateUsage]
+    if isinstance(value, Command):
+        return value.value
+    if isinstance(value, Safe):
         return value.name
     raise TypeError(f"{type(value).__name__} is not JSON serializable")
 
@@ -351,13 +367,13 @@ def _actions(actions: Mapping[str, Any]) -> dict[str, object]:
     return packed
 
 
-class Due:
-    """What the robot does on this control tick (returned by :meth:`Robot.due`).
+class Tick:
+    """One control tick of a commanded part: :attr:`Part.tick`, set by :meth:`Part.due`.
 
     ``mode`` is ``driving``, ``hold``, ``safe``, ``estop`` or ``idle``.
-    ``value`` is the command to dispatch to ``path`` (one array, or a dict
+    ``value`` is the command to apply to ``path`` (one array, or a dict
     for a multi-field command), after the edge's validation and clamping;
-    ``None`` when nothing is dispatched. ``safe`` names the declared safe
+    ``None`` when nothing is applied. ``safe`` names the declared safe
     behaviour to run now. ``handover`` is ``(group, from_path, to_path)`` on
     the tick a command-group handover starts. ``lease_token``,
     ``chunk_seq`` and ``index`` name the chunk and action the command came
@@ -402,7 +418,7 @@ class Due:
             self.value = {name: _array(t) for name, t in fields.items()}
 
     def __repr__(self) -> str:
-        return f"Due(path={self.path!r}, mode={self.mode!r}, value={self.value!r}, safe={self.safe!r})"
+        return f"Tick(path={self.path!r}, mode={self.mode!r}, value={self.value!r}, safe={self.safe!r})"
 
 
 def _sample(
@@ -426,7 +442,7 @@ def _sample(
         if len(declared) != 1:
             names = ", ".join(f.name for f in declared)
             raise TypeError(
-                f"{path} has fields {names}: publish({path!r}, {declared[0].name}=...)"
+                f"{path} has fields {names}: one keyword per field ({declared[0].name}=...)"
             )
         values = {declared[0].name: value}
     else:
@@ -462,7 +478,7 @@ class Clock(enum.Enum):
     #: it measures and plays what its edge says is due, at its own rate. A
     #: :class:`Controller` drives it for a ``duration``. The default.
     WALL = "wall"
-    #: Time advances one step per call of the robot's ``step(commands)``,
+    #: Time advances one step per call of the robot's ``step()``,
     #: and waits for it: :meth:`Robot.serve` serves the steps. A
     #: :class:`Controller` runs it by ``episodes``, and ``RemoteEnv`` at
     #: :attr:`Robot.address` drives it as a Gymnasium env.
@@ -470,20 +486,41 @@ class Clock(enum.Enum):
 
 
 class Robot:
-    """One robot: its map declared, its parts published, its commands served.
+    """One robot: its parts declared, published and commanded.
 
-    ``parts`` is the robot map: ``{path: part}``, each part built with
-    :mod:`~rlmesh.realtime.parts` or written as its dict. The host
-    normalises it; every commandable part gets an edge. The robot's control
-    loop publishes its sensors and asks :meth:`due` what to dispatch on each
-    control tick; :meth:`part` gives a handle that does the same for one
-    part. ``on_handover(group, from_path, to_path)`` runs when a command
-    group's lease moves between members (switch the device's control mode
-    there); the group dispatches nothing until it returns.
+    :meth:`add` declares each part, a value from
+    :mod:`~rlmesh.realtime.parts`, and returns its :class:`Part` handle.
+    :meth:`connect` joins the session::
+
+        robot = realtime.Robot("gimbal-1", session=host)
+        servos = robot.add(
+            "servos",
+            parts.Joints(
+                names=["pan", "tilt"],
+                hz=50,
+                command=Command.POSITION,
+                safe=Safe.HOLD,
+            ),
+        )
+        with robot.connect():
+            robot.arm()
+            rate = realtime.Rate(50)
+            while running:
+                target = servos.due()
+                if target is not None:
+                    write_servos(target)
+                elif servos.safe:
+                    hold_servos()
+                servos.publish(read_servos())
+                rate.sleep()
+
+    The host normalises the parts, and every commandable part gets an edge.
+    ``on_handover(group, from_path, to_path)`` runs when a command group's
+    lease moves between members (switch the device's control mode there);
+    the group dispatches nothing until it returns.
 
     ``clock`` is a :class:`Clock` (or its value, ``"wall"`` or
-    ``"lockstep"``). A lockstep robot publishes inside its ``step`` and is
-    served with :meth:`serve`.
+    ``"lockstep"``). A lockstep robot is served with :meth:`serve`.
 
     When the host drops the robot (a network gap past its presence grace)
     it joins again on its own; meanwhile its edge holds, then goes safe.
@@ -493,7 +530,6 @@ class Robot:
     def __init__(
         self,
         name: str,
-        parts: Mapping[str, Any],
         *,
         session: Host | str = "",
         timeout: float = 10.0,
@@ -501,25 +537,79 @@ class Robot:
         clock: Clock | Literal["wall", "lockstep"] = Clock.WALL,
     ) -> None:
         try:
-            clock = Clock(clock)
+            self._clock = Clock(clock)
         except ValueError:
             raise ValueError(f"clock={clock!r}: Clock.WALL or Clock.LOCKSTEP") from None
+        self._name = name
+        self._address = _address(session)
         self._timeout = timeout
-        self._lockstep: V2LockstepRobot | None = None
-        if clock is Clock.LOCKSTEP:
-            self._lockstep = V2LockstepRobot(_address(session), name, _json(parts))
-            self._native = cast("V2Robot", self._lockstep)
-        else:
-            self._native = V2Robot(_address(session), name, _json(parts), timeout)
-        self._adopt(on_handover)
-
-    def _adopt(self, on_handover: Callable[[str, str, str], None] | None) -> None:
         self._on_handover = on_handover
+        self._map: dict[str, dict[str, Any]] = {}
+        self._native: V2Robot | None = None
+        self._lockstep: V2LockstepRobot | None = None
+        self._step: dict[str, Any] | None = None
         self._fields: dict[str, tuple[_Field, ...]] = {}
         self._kinds: dict[str, str] = {}
         self._commanded: set[str] = set()
         self._jpeg: set[str] = set()
-        for part in self._native.parts():
+
+    def add(self, path: str, part: Any) -> Part:
+        """Declare the part at ``path`` and return its handle, before :meth:`connect`.
+
+        ``part`` is a value from :mod:`~rlmesh.realtime.parts`, or a mapping
+        in the host's format (a map loaded from JSON). A commanded part on
+        a wall-clock robot names its ``safe`` behaviour. A lockstep robot
+        never runs one, and takes ``Safe.STOP`` when none is named.
+        """
+        if self._native is not None:
+            raise SessionException(
+                f"robot {self._name} is connected: add its parts before connect()"
+            )
+        if path in self._map:
+            raise ValueError(f"{self._name} already has a part {path!r}")
+        if isinstance(part, parts._Part):  # pyright: ignore[reportPrivateUsage]
+            entry = part._map()  # pyright: ignore[reportPrivateUsage]
+        elif isinstance(part, Mapping):
+            entry = dict(cast("Mapping[str, Any]", part))
+        else:
+            raise TypeError(
+                f"{path}: a part from rlmesh.realtime.parts or a mapping, not {part!r}"
+            )
+        if entry.get("command") is not None and entry.get("safe") is None:
+            if self._clock is not Clock.LOCKSTEP:
+                raise ValueError(
+                    f"{path} takes commands: name its safe behaviour "
+                    "(safe=Safe.STOP, Safe.HOLD or Safe.custom(...))"
+                )
+            entry["safe"] = "stop"
+        self._map[path] = entry
+        self._kinds[path] = str(entry.get("kind", ""))
+        if entry.get("command") is not None:
+            self._commanded.add(path)
+        return Part(self, path)
+
+    def connect(self) -> Self:
+        """Declare the parts and join the session. Returns the robot, so ``with robot.connect():`` closes it."""
+        if self._native is not None:
+            raise SessionException(f"robot {self._name} is already connected")
+        if self._clock is Clock.LOCKSTEP:
+            self._lockstep = V2LockstepRobot(
+                self._address, self._name, _json(self._map)
+            )
+            self._native = cast("V2Robot", self._lockstep)
+        else:
+            self._native = V2Robot(
+                self._address, self._name, _json(self._map), self._timeout
+            )
+        self._adopt()
+        return self
+
+    def _adopt(self) -> None:
+        self._fields = {}
+        self._kinds = {}
+        self._commanded = set()
+        self._jpeg = set()
+        for part in self._live.parts():
             path = cast("str", part["path"])
             self._kinds[path] = cast("str", part["kind"])
             self._fields[path] = _fields(
@@ -531,21 +621,31 @@ class Robot:
                 self._jpeg.add(path)
 
     @property
+    def _live(self) -> V2Robot:
+        if self._native is None:
+            raise SessionException(
+                f"robot {self._name} is not connected: call connect() first"
+            )
+        return self._native
+
+    @property
     def name(self) -> str:
         """The robot's participant id."""
-        return self._native.name
+        return self._name
 
     @property
     def address(self) -> str:
-        """The robot's participant address, with its host's real port.
+        """The robot's participant address, with its host's real port (after :meth:`connect`).
 
         It carries its session's key: a credential, as :attr:`Host.address`
         says.
         """
-        return self._native.address
+        return self._live.address
 
     def __repr__(self) -> str:
-        return f"Robot({self.name!r}, address={redact_address(self.address)!r})"
+        if self._native is None:
+            return f"Robot({self._name!r}, not connected)"
+        return f"Robot({self._name!r}, address={redact_address(self.address)!r})"
 
     @property
     def parts(self) -> dict[str, str]:
@@ -555,100 +655,44 @@ class Robot:
     @property
     def mode(self) -> str:
         """The session mode (``disarmed``, ``armed``, ``active``, ``safe``, ``estop``)."""
-        return self._native.mode
+        return self._live.mode
 
     @property
     def mode_reason(self) -> str:
         """Why the mode is what it is (``robot_lost``, ``estop_local``, ...; ``unspecified`` before any change)."""
-        return self._native.mode_reason
+        return self._live.mode_reason
 
     @property
     def held(self) -> list[Held]:
         """Every robot held until re-armed by name: ``robot``, ``reason``, ``detail``, ``at_ns``, ``message``."""
-        return cast("list[Held]", self._native.held)
-
-    def part(self, path: str) -> RobotPart:
-        """A handle on the part at ``path``: its own :meth:`~RobotPart.publish`, :meth:`~RobotPart.due` and :meth:`~RobotPart.edge_stats`.
-
-        Raises ``ValueError`` at once for a path the robot does not have.
-        """
-        if path not in self._kinds:
-            raise ValueError(
-                f"{self.name} has no part {path!r} (its parts: {', '.join(self._kinds)})"
-            )
-        return RobotPart(self, path)
-
-    def publish(
-        self,
-        path: str,
-        value: object = None,
-        /,
-        *,
-        capture_ns: int | None = None,
-        **fields: object,
-    ) -> int | None:
-        """Publish one sample of ``path``; never blocks on the network.
-
-        A single-field part takes the value itself (``publish("wrist/cam",
-        frame)``, ``publish("task", "pick")``); a multi-field part takes one
-        keyword per field (``publish("arm", pos=q, vel=dq)``) or a dict.
-        Values are cast to the declared dtype when the cast is same-kind
-        (``float64`` to ``float32``) and must have the declared element
-        count. ``capture_ns`` is ``time.monotonic_ns()`` at capture (now by
-        default). Returns the sample's seq, or ``None`` when it was
-        coalesced or handed to the image encoder.
-        """
-        buffers = _sample(self.name, self._fields, path, value, fields)
-        if self._lockstep is not None:
-            self._lockstep.publish(path, buffers)
-            return None
-        return self._native.publish(path, buffers, capture_ns)
-
-    def publish_jpeg(
-        self,
-        path: str,
-        jpeg: bytes | bytearray | memoryview,
-        /,
-        *,
-        capture_ns: int | None = None,
-    ) -> None:
-        """Publish one camera frame already encoded as JPEG, sent as it is.
-
-        For a camera that hands out JPEG (a Pi camera, a USB webcam in MJPEG
-        mode): no decode, no re-encode. ``path`` is a camera declared
-        ``encoding="jpeg"``; the frame's header must give its declared width
-        and height. The same rate ceiling and bitrate budget apply as to
-        :meth:`publish`; never blocks on the network.
-        """
-        if self._lockstep is not None:
-            raise TypeError("publish_jpeg is for a wall-clock robot")
-        self._native.publish_jpeg(path, jpeg, capture_ns)
+        return cast("list[Held]", self._live.held)
 
     def serve(
         self,
-        step: Callable[[dict[str, Any]], Any],
+        step: Callable[[], Any],
         reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None,
         *,
         background: bool = False,
         timeout: float = 10.0,
     ) -> None:
-        """Serve a lockstep robot's steps: one ``step(commands)`` per step.
+        """Serve a lockstep robot's steps: one ``step()`` per step.
 
-        ``commands`` maps each commanded part to its command (the array of a
-        single-field command, else a dict of fields), validated and clamped
-        to the part's ``limits`` as a wall-clock edge would; a step with an
-        invalid command (a NaN) is refused before ``step`` sees it. Inside ``step`` and
-        ``reset(seed, options)`` the robot :meth:`publish`es its parts; each
-        returns ``None`` or ``(reward, terminated, truncated[, info])``
-        (``reset`` may return just ``info``). Declares and arms first; with
-        ``background``, returns once serving (stop with :meth:`close`).
-        Whoever drives it (a :class:`Controller`, or ``RemoteEnv`` at
-        :attr:`address`) owns its time.
+        Inside ``step`` each commanded part's :meth:`Part.due` is that
+        step's command, validated and clamped to the part's ``limits`` as a
+        wall-clock edge would (``None``: not commanded this step); a step
+        with an invalid command (a NaN) is refused before ``step`` runs.
+        Inside ``step`` and ``reset(seed, options)`` the robot publishes its
+        parts; each returns ``None`` or ``(reward, terminated, truncated[,
+        info])`` (``reset`` may return just ``info``). Declares and arms
+        first; with ``background``, returns once serving (stop with
+        :meth:`close`). Whoever drives it (a :class:`Controller`, or
+        ``RemoteEnv`` at :attr:`address`) owns its time.
         """
-        if self._lockstep is None:
+        if self._clock is not Clock.LOCKSTEP:
             raise RuntimeError(
                 f"{self.name} runs on the wall clock: Robot(..., clock=Clock.LOCKSTEP)"
             )
+        lockstep = cast("V2LockstepRobot", self._live)
 
         def outcome(result: Any) -> tuple[float, bool, bool, str]:
             if result is None:
@@ -665,9 +709,11 @@ class Robot:
             )
 
         def on_step(commands: dict[str, Any]) -> tuple[float, bool, bool, str]:
-            return outcome(
-                step({path: _value(value) for path, value in commands.items()})
-            )
+            self._step = {path: _value(value) for path, value in commands.items()}
+            try:
+                return outcome(step())
+            finally:
+                self._step = None
 
         def on_reset(
             seed: int | None, options_json: str
@@ -675,53 +721,14 @@ class Robot:
             options = json.loads(options_json) if options_json else None
             return outcome(reset(seed, options) if reset is not None else None)
 
-        self._lockstep.serve(on_step, on_reset, background, timeout)
-
-    def serve_lockstep(
-        self,
-        step: Callable[[dict[str, Any]], Any],
-        reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None,
-        *,
-        background: bool = False,
-        timeout: float = 10.0,
-    ) -> None:
-        """:meth:`serve`'s former name: the same call."""
-        self.serve(step, reset, background=background, timeout=timeout)
-
-    def due(self, path: str) -> Due | None:
-        """Tick the edge serving ``path`` (and its command group): what to dispatch now.
-
-        Call it once per control tick per command group, at the part's
-        control rate: the call is the edge's tick, so its lateness is the
-        robot's. ``None`` when there is nothing to do.
-        """
-        native = self._native.due(path)
-        if native is None:
-            return None
-        due = Due(native)
-        if due.handover is not None:
-            if self._on_handover is not None:
-                self._on_handover(*due.handover)
-            self._native.handover_done(path)
-        return due
-
-    def command(self, path: str) -> Array | dict[str, Array] | None:
-        """Tick the edge serving ``path``, as :meth:`due` does: the command to apply now.
-
-        The validated, clamped value (one array, or a dict for a
-        multi-field command); ``None`` when nothing is due or what is due
-        carries no value (hold, safe, idle). :meth:`due` gives the mode and
-        timing beside it.
-        """
-        due = self.due(path)
-        return None if due is None else due.value
+        lockstep.serve(on_step, on_reset, background, timeout)
 
     def arm(self) -> None:
         """DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already armed.
 
         It clears no robot's hold: see :meth:`rearm`.
         """
-        self._native.arm()
+        self._live.arm()
 
     def rearm(self, robot: str) -> None:
         """Let ``robot``, stopped on its own, take leases again.
@@ -731,11 +738,11 @@ class Robot:
         session must already be armed; a robot that is not held is left as
         it is.
         """
-        self._native.rearm(robot)
+        self._live.rearm(robot)
 
     def disarm(self) -> None:
         """Back to DISARMED."""
-        self._native.disarm()
+        self._live.disarm()
 
     def keep(self, label: str = "keep") -> None:
         """Ask the host to keep its recording of the last minutes as an incident named ``label``.
@@ -743,61 +750,47 @@ class Robot:
         Kept out of the rolling purge's reach, like the cockpit's Keep. At
         most every 5 s; a host that records nothing refuses it.
         """
-        self._native.keep(label)
+        self._live.keep(label)
 
     def estop(self, reason: str = "estop") -> None:
         """Emergency stop, latched here with no network (any thread, a button handler too).
 
-        The next :meth:`due` purges every queue and returns ``estop``, and
-        the host is told in the background. Latched until
-        :meth:`clear_estop`, then disarm and arm.
+        The next :meth:`Part.due` purges every queue and asks for the safe
+        behaviour (mode ``estop``), and the host is told in the background.
+        Latched until :meth:`clear_estop`, then disarm and arm.
         """
-        self._native.estop(reason)
+        self._live.estop(reason)
 
     def clear_estop(self) -> None:
         """Clear the local e-stop latch and tell the host (after any unsent e-stop); then disarm and arm."""
-        self._native.clear_estop()
+        self._live.clear_estop()
 
     def report_safe(self, reason: str) -> None:
         """Tell the host the robot fell back on its own (a device watchdog fired)."""
-        self._native.report_safe(reason)
+        self._live.report_safe(reason)
 
     def now_ns(self) -> int:
         """This robot's clock: ``time.monotonic_ns()``."""
-        return self._native.now_ns()
+        return self._live.now_ns()
 
     def health(self, *, wait: bool = False, timeout: float | None = None) -> Health:
         """The session's live link health, as the host last published it (once a second).
 
         The same as :meth:`Controller.health`, read through this robot's link.
         """
-        if self._lockstep is not None:
+        if self._clock is Clock.LOCKSTEP:
             raise SessionException(
                 f"robot {self.name} runs lockstep: its session has no live link health"
             )
         return cast(
             "Health",
-            self._native.health(wait, self._timeout if timeout is None else timeout),
+            self._live.health(wait, self._timeout if timeout is None else timeout),
         )
 
-    def edge_stats(self, path: str) -> EdgeStats:
-        """The counters of the edge serving ``path``.
-
-        Accepted, rejected (and ``rejected_by`` reason), mode ticks, and
-        ``clock_refused``: while its clock error refuses chunks, a dict of
-        ``part``, ``participant``, ``error_ms``, ``bound_ms`` and ``message``.
-        How ``path``'s chunks arrived: ``received`` (any outcome), ``lost``
-        (gaps in their seqs under one lease), ``late_ms`` (accepted chunks
-        by lateness on arrival against their first slot, in buckets of
-        ``[0, 1)``, ``[1, 2)``, ``[2, 4)`` ... ``[64, inf)`` ms),
-        ``late_max_ms`` and ``gap_max_ms`` (the longest time between two
-        accepted chunks).
-        """
-        return cast("EdgeStats", self._native.edge_stats(path))
-
     def close(self) -> None:
-        """Detach from the session."""
-        self._native.close()
+        """Detach from the session. Before :meth:`connect` it does nothing."""
+        if self._native is not None:
+            self._native.close()
 
     def __enter__(self) -> Self:
         return self
@@ -811,25 +804,32 @@ class Robot:
         _close_leaving(self.close, exc)
 
 
-class RobotPart:
-    """One part of a :class:`Robot`, by path (:meth:`Robot.part`).
+class Part:
+    """One part of a :class:`Robot`: what :meth:`Robot.add` returns.
 
-    The robot's per-part calls without the path::
+    Its calls work once the robot is connected::
 
-        servos = robot.part("servos")
-        servos.publish(pos=q)
-        target = servos.command()  # None when there is nothing to apply
+        target = servos.due()  # this tick's command, or None
+        if target is not None:
+            write_servos(target)
+        elif servos.safe:
+            hold_servos()
+        servos.publish(read_servos())
 
-    A call the part cannot take (``command`` on a part that takes no commands,
-    ``publish_jpeg`` on one that is not a JPEG camera) raises ``TypeError``.
+    A call the part cannot take (:meth:`due` on a part that takes no
+    commands, :meth:`publish_jpeg` on one that is not a JPEG camera) raises
+    ``TypeError``.
     """
 
-    __slots__ = ("_robot", "path")
+    __slots__ = ("_robot", "path", "tick")
 
     def __init__(self, robot: Robot, path: str) -> None:
         self._robot = robot
         #: The part's path in its robot's map.
         self.path: str = path
+        #: The last :meth:`due` call's tick, on a wall-clock robot (``None``:
+        #: nothing to do, or no call yet).
+        self.tick: Tick | None = None
 
     @property
     def kind(self) -> str:
@@ -841,6 +841,51 @@ class RobotPart:
         """Whether the part takes commands (it declared a ``command`` mode)."""
         return self.path in self._robot._commanded  # pyright: ignore[reportPrivateUsage]
 
+    @property
+    def safe(self) -> bool:
+        """Whether the last :meth:`due` asked for the part's safe behaviour.
+
+        The session is disarmed or e-stopped, or nothing has driven the
+        part for too long. Always false on a lockstep robot.
+        """
+        return self.tick is not None and self.tick.safe is not None
+
+    def due(self) -> Array | dict[str, Array] | None:
+        """Tick the part's edge: the command to apply now, or ``None``.
+
+        One array, or a dict for a multi-field command, after the edge's
+        validation and clamping. Call it once per control tick, at the
+        part's control rate: the call is the edge's tick, so its lateness is
+        the robot's. With ``None``, :attr:`safe` says whether to run the safe
+        behaviour. :attr:`tick` has the mode and timing. Inside a lockstep
+        robot's ``step()`` it is that step's command.
+
+        Parts in one command ``group`` share an edge: call it on one of them
+        per control tick. A command for another member comes back as
+        ``None`` here, and :attr:`tick` names that member (``tick.path``)
+        and holds its ``value``.
+        """
+        robot = self._robot
+        native = robot._live  # pyright: ignore[reportPrivateUsage]
+        self._commands("due")
+        if robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
+            step = robot._step  # pyright: ignore[reportPrivateUsage]
+            if step is None:
+                raise SessionException(
+                    f"{self.path}: a lockstep robot reads due() inside its step()"
+                )
+            return step.get(self.path)
+        due = native.due(self.path)
+        self.tick = None if due is None else Tick(due)
+        if self.tick is None:
+            return None
+        if self.tick.handover is not None:
+            on_handover = robot._on_handover  # pyright: ignore[reportPrivateUsage]
+            if on_handover is not None:
+                on_handover(*self.tick.handover)
+            native.handover_done(self.path)
+        return self.tick.value if self.tick.path == self.path else None
+
     def publish(
         self,
         value: object = None,
@@ -849,47 +894,79 @@ class RobotPart:
         capture_ns: int | None = None,
         **fields: object,
     ) -> int | None:
-        """Publish one sample, as :meth:`Robot.publish` does."""
-        return self._robot.publish(self.path, value, capture_ns=capture_ns, **fields)
+        """Publish one sample; never blocks on the network.
+
+        A single-field part takes the value itself (``camera.publish(frame)``,
+        ``task.publish("pick")``); a multi-field part takes one keyword per
+        field (``arm.publish(pos=q, vel=dq)``) or a dict. Values are cast to
+        the declared dtype when the cast is same-kind (``float64`` to
+        ``float32``) and must have the declared element count.
+        ``capture_ns`` is ``time.monotonic_ns()`` at capture (now by
+        default). Returns the sample's seq, or ``None`` when it was
+        coalesced, handed to the image encoder, or published in lockstep.
+        """
+        robot = self._robot
+        native = robot._live  # pyright: ignore[reportPrivateUsage]
+        buffers = _sample(
+            robot.name,
+            robot._fields,  # pyright: ignore[reportPrivateUsage]
+            self.path,
+            value,
+            fields,
+        )
+        if robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
+            robot._lockstep.publish(self.path, buffers)  # pyright: ignore[reportPrivateUsage]
+            return None
+        return native.publish(self.path, buffers, capture_ns)
 
     def publish_jpeg(
         self, jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None
     ) -> None:
-        """Publish one frame already encoded as JPEG, as :meth:`Robot.publish_jpeg` does."""
-        if self.path not in self._robot._jpeg:  # pyright: ignore[reportPrivateUsage]
+        """Publish one camera frame already encoded as JPEG, sent as it is.
+
+        For a camera that hands out JPEG (a Pi camera, a USB webcam in MJPEG
+        mode): no decode, no re-encode. The part is a camera declared
+        ``encoding="jpeg"``; the frame's header must give its declared width
+        and height. The same rate ceiling and bitrate budget apply as to
+        :meth:`publish`; never blocks on the network.
+        """
+        robot = self._robot
+        native = robot._live  # pyright: ignore[reportPrivateUsage]
+        if robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
+            raise TypeError("publish_jpeg is for a wall-clock robot")
+        if self.path not in robot._jpeg:  # pyright: ignore[reportPrivateUsage]
             raise TypeError(
                 f"{self.path} is not a camera declared encoding='jpeg': publish() its frames"
             )
-        self._robot.publish_jpeg(self.path, jpeg, capture_ns=capture_ns)
-
-    def due(self) -> Due | None:
-        """Tick this part's edge: what to dispatch now, as :meth:`Robot.due` does."""
-        self._commands("due")
-        return self._robot.due(self.path)
-
-    def command(self) -> Array | dict[str, Array] | None:
-        """Tick this part's edge: the value to apply now, or ``None``, as :meth:`Robot.command` gives it."""
-        self._commands("command")
-        return self._robot.command(self.path)
+        native.publish_jpeg(self.path, jpeg, capture_ns)
 
     def edge_stats(self) -> EdgeStats:
-        """The counters of this part's edge, as :meth:`Robot.edge_stats` gives them."""
+        """The counters of the part's edge.
+
+        Accepted, rejected (and ``rejected_by`` reason), mode ticks, and
+        ``clock_refused``: while its clock error refuses chunks, a dict of
+        ``part``, ``participant``, ``error_ms``, ``bound_ms`` and ``message``.
+        How the part's chunks arrived: ``received`` (any outcome), ``lost``
+        (gaps in their seqs under one lease), ``late_ms`` (accepted chunks
+        by lateness on arrival against their first slot, in buckets of
+        ``[0, 1)``, ``[1, 2)``, ``[2, 4)`` ... ``[64, inf)`` ms),
+        ``late_max_ms`` and ``gap_max_ms`` (the longest time between two
+        accepted chunks).
+        """
+        native = self._robot._live  # pyright: ignore[reportPrivateUsage]
         self._commands("edge_stats")
-        return self._robot.edge_stats(self.path)
+        if self._robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
+            raise TypeError(f"{self.path}: edge_stats() is for a wall-clock robot")
+        return cast("EdgeStats", native.edge_stats(self.path))
 
     def _commands(self, call: str) -> None:
         if not self.commanded:
             raise TypeError(
                 f"{self.path} takes no commands: {call}() is for a commanded part"
             )
-        if self._robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
-            raise TypeError(
-                f"{self.path}: {call}() is for a wall-clock robot; a lockstep robot "
-                "gets its commands in step()"
-            )
 
     def __repr__(self) -> str:
-        return f"RobotPart({self._robot.name}:{self.path}, {self.kind})"
+        return f"Part({self._robot.name}:{self.path}, {self.kind})"
 
 
 class Meta:
@@ -1101,7 +1178,9 @@ class Controller:
             hz=15,
             inputs={"cam": inputs.camera("webcam:cam")},
             actions={
-                "eye": actions.joints("eye-1:eyes", command="position", hz=50, chunk=4)
+                "servos": actions.joints(
+                    "gimbal-1:servos", command=Command.POSITION, hz=50, chunk=4
+                )
             },
             session="",
         )
@@ -1120,7 +1199,7 @@ class Controller:
     ``publishes`` declares parts of the controller's own to :meth:`publish`
     annotations on (a detector's boxes, a tracker's target), built with
     :mod:`~rlmesh.realtime.parts`, none commandable:
-    ``{"target": parts.custom("x/target", hz=30, fields={"xy":
+    ``{"target": parts.Custom(kind="x/target", hz=30, fields={"xy":
     parts.array("float32", 2)})}``. They appear under the controller's name
     (``tracker/target``): recorded, shown in the cockpit, readable by other
     controllers (:func:`rlmesh.realtime.inputs.of`), and never bound to this one.
@@ -1194,7 +1273,7 @@ class Controller:
 
         With no ``robot`` it binds the session's view of every robot, each
         under its name, so one controller drives several: its actions name
-        their robot (``"at": "eye-1:eyes"``).
+        their robot (``"at": "gimbal-1:servos"``).
         ``under`` scopes relative selectors, ``at`` overrides an entry's
         path, ``names={"entry": "positional"}`` binds joints by index,
         ``allow`` adds conversions for every entry, and keyword captures
@@ -1258,7 +1337,7 @@ class Controller:
     ) -> int | None:
         """Publish one sample of one of the controller's own parts (``publishes``), after :meth:`bind`.
 
-        Takes values the way :meth:`Robot.publish` does, and never blocks
+        Takes values the way :meth:`Part.publish` does, and never blocks
         on the network. Returns the sample's seq, or ``None`` when it was
         coalesced.
         """
@@ -1484,7 +1563,7 @@ class Controller:
         Returns ``epoch``, ``host_ns`` (the host's clock when it published)
         and ``links``: one dict per attached participant, keyed by its
         name, as the host measures it. Durations are in ms, as in
-        :meth:`Controller.stats` and :meth:`Robot.edge_stats`:
+        :meth:`Controller.stats` and :meth:`Part.edge_stats`:
 
         - ``heartbeats``, ``rtt_ms`` (the latest heartbeat round trip;
           ``None`` before one), ``jitter_ms``, ``heartbeat_gap_max_ms``,
@@ -1497,7 +1576,7 @@ class Controller:
         - robots: ``last_chunk_accepted`` and ``last_chunk_applied`` (the
           newest chunk seq, 0 for none), ``queue_depth``, ``rejected`` and
           ``rejected_by`` (chunks refused since it attached, by reason, as
-          :meth:`Robot.edge_stats` names them), ``clock_refused`` (one dict
+          :meth:`Part.edge_stats` names them), ``clock_refused`` (one dict
           per part refusing for a clock error: ``part``, ``participant``,
           ``error_ms``, ``bound_ms``);
         - ``published``: per part it publishes (``robot:path``), samples

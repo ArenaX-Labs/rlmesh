@@ -4056,22 +4056,24 @@
       "BindingTable",
       "BoardData",
       "Clock",
+      "Command",
       "Controller",
-      "Due",
       "Host",
       "Meta",
       "Observation",
+      "Part",
       "Rate",
       "Resume",
       "Robot",
-      "RobotPart",
       "RunMode",
+      "Safe",
       "SessionException",
       "SessionLost",
       "SessionRecorder",
       "SessionRefused",
       "StartSkipped",
       "Step",
+      "Tick",
       "actions",
       "drive",
       "inputs",
@@ -4146,6 +4148,40 @@
           "WALL": {
             "kind": "attribute",
             "signature": "WALL"
+          }
+        },
+        "stability": "Experimental"
+      },
+      "Command": {
+        "kind": "class",
+        "members": {
+          "ABSOLUTE": {
+            "kind": "attribute",
+            "signature": "ABSOLUTE"
+          },
+          "DELTA": {
+            "kind": "attribute",
+            "signature": "DELTA"
+          },
+          "POSITION": {
+            "kind": "attribute",
+            "signature": "POSITION"
+          },
+          "SET": {
+            "kind": "attribute",
+            "signature": "SET"
+          },
+          "TORQUE": {
+            "kind": "attribute",
+            "signature": "TORQUE"
+          },
+          "VELOCITY": {
+            "kind": "attribute",
+            "signature": "VELOCITY"
+          },
+          "WRENCH": {
+            "kind": "attribute",
+            "signature": "WRENCH"
           }
         },
         "stability": "Experimental"
@@ -4229,57 +4265,6 @@
         "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str, name: str = 'policy', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None)",
         "stability": "Experimental"
       },
-      "Due": {
-        "kind": "class",
-        "members": {
-          "based_on": {
-            "kind": "attribute",
-            "signature": "based_on: list[tuple[str, int, int]]"
-          },
-          "chunk_seq": {
-            "kind": "attribute",
-            "signature": "chunk_seq: int | None"
-          },
-          "handover": {
-            "kind": "attribute",
-            "signature": "handover: tuple[str, str, str] | None"
-          },
-          "index": {
-            "kind": "attribute",
-            "signature": "index: int | None"
-          },
-          "lease_token": {
-            "kind": "attribute",
-            "signature": "lease_token: int | None"
-          },
-          "mode": {
-            "kind": "attribute",
-            "signature": "mode: str"
-          },
-          "path": {
-            "kind": "attribute",
-            "signature": "path: str"
-          },
-          "received_ns": {
-            "kind": "attribute",
-            "signature": "received_ns: int | None"
-          },
-          "safe": {
-            "kind": "attribute",
-            "signature": "safe: str | None"
-          },
-          "slot_ns": {
-            "kind": "attribute",
-            "signature": "slot_ns: int | None"
-          },
-          "value": {
-            "kind": "attribute",
-            "signature": "value: Array | dict[str, Array] | None"
-          }
-        },
-        "signature": "Due(native: V2Due)",
-        "stability": "Experimental"
-      },
       "Host": {
         "kind": "class",
         "members": {
@@ -4353,6 +4338,49 @@
         "signature": "Observation(native: V2Observation)",
         "stability": "Experimental"
       },
+      "Part": {
+        "kind": "class",
+        "members": {
+          "commanded": {
+            "kind": "property",
+            "signature": "property commanded: bool"
+          },
+          "due": {
+            "kind": "function",
+            "signature": "due() -> Array | dict[str, Array] | None"
+          },
+          "edge_stats": {
+            "kind": "function",
+            "signature": "edge_stats() -> EdgeStats"
+          },
+          "kind": {
+            "kind": "property",
+            "signature": "property kind: str"
+          },
+          "path": {
+            "kind": "attribute",
+            "signature": "path: str"
+          },
+          "publish": {
+            "kind": "function",
+            "signature": "publish(value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
+          },
+          "publish_jpeg": {
+            "kind": "function",
+            "signature": "publish_jpeg(jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None) -> None"
+          },
+          "safe": {
+            "kind": "property",
+            "signature": "property safe: bool"
+          },
+          "tick": {
+            "kind": "attribute",
+            "signature": "tick: Tick | None"
+          }
+        },
+        "signature": "Part(robot: Robot, path: str)",
+        "stability": "Experimental"
+      },
       "Rate": {
         "kind": "class",
         "members": {
@@ -4385,6 +4413,10 @@
       "Robot": {
         "kind": "class",
         "members": {
+          "add": {
+            "kind": "function",
+            "signature": "add(path: str, part: Any) -> Part"
+          },
           "address": {
             "kind": "property",
             "signature": "property address: str"
@@ -4401,21 +4433,13 @@
             "kind": "function",
             "signature": "close() -> None"
           },
-          "command": {
+          "connect": {
             "kind": "function",
-            "signature": "command(path: str) -> Array | dict[str, Array] | None"
+            "signature": "connect() -> Self"
           },
           "disarm": {
             "kind": "function",
             "signature": "disarm() -> None"
-          },
-          "due": {
-            "kind": "function",
-            "signature": "due(path: str) -> Due | None"
-          },
-          "edge_stats": {
-            "kind": "function",
-            "signature": "edge_stats(path: str) -> EdgeStats"
           },
           "estop": {
             "kind": "function",
@@ -4449,21 +4473,9 @@
             "kind": "function",
             "signature": "now_ns() -> int"
           },
-          "part": {
-            "kind": "function",
-            "signature": "part(path: str) -> RobotPart"
-          },
           "parts": {
             "kind": "property",
             "signature": "property parts: dict[str, str]"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(path: str, value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "publish_jpeg": {
-            "kind": "function",
-            "signature": "publish_jpeg(path: str, jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None) -> None"
           },
           "rearm": {
             "kind": "function",
@@ -4475,53 +4487,10 @@
           },
           "serve": {
             "kind": "function",
-            "signature": "serve(step: Callable[[dict[str, Any]], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
-          },
-          "serve_lockstep": {
-            "kind": "function",
-            "signature": "serve_lockstep(step: Callable[[dict[str, Any]], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
+            "signature": "serve(step: Callable[[], Any], reset: Callable[[int | None, dict[str, Any] | None], Any] | None = None, *, background: bool = False, timeout: float = 10.0) -> None"
           }
         },
-        "signature": "Robot(name: str, parts: Mapping[str, Any], *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL)",
-        "stability": "Experimental"
-      },
-      "RobotPart": {
-        "kind": "class",
-        "members": {
-          "command": {
-            "kind": "function",
-            "signature": "command() -> Array | dict[str, Array] | None"
-          },
-          "commanded": {
-            "kind": "property",
-            "signature": "property commanded: bool"
-          },
-          "due": {
-            "kind": "function",
-            "signature": "due() -> Due | None"
-          },
-          "edge_stats": {
-            "kind": "function",
-            "signature": "edge_stats() -> EdgeStats"
-          },
-          "kind": {
-            "kind": "property",
-            "signature": "property kind: str"
-          },
-          "path": {
-            "kind": "attribute",
-            "signature": "path: str"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "publish_jpeg": {
-            "kind": "function",
-            "signature": "publish_jpeg(jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None) -> None"
-          }
-        },
-        "signature": "RobotPart(robot: Robot, path: str)",
+        "signature": "Robot(name: str, *, session: Host | str = '', timeout: float = 10.0, on_handover: Callable[[str, str, str], None] | None = None, clock: Clock | Literal['wall', 'lockstep'] = Clock.WALL)",
         "stability": "Experimental"
       },
       "RunMode": {
@@ -4536,6 +4505,29 @@
             "signature": "SHADOW"
           }
         },
+        "stability": "Experimental"
+      },
+      "Safe": {
+        "kind": "class",
+        "members": {
+          "HOLD": {
+            "kind": "attribute",
+            "signature": "HOLD: Safe"
+          },
+          "STOP": {
+            "kind": "attribute",
+            "signature": "STOP: Safe"
+          },
+          "custom": {
+            "kind": "function",
+            "signature": "custom(name: str) -> Safe"
+          },
+          "name": {
+            "kind": "attribute",
+            "signature": "name"
+          }
+        },
+        "signature": "Safe(name: str)",
         "stability": "Experimental"
       },
       "SessionException": {
@@ -4630,6 +4622,57 @@
         "signature": "Step(native: Mapping[str, Any])",
         "stability": "Experimental"
       },
+      "Tick": {
+        "kind": "class",
+        "members": {
+          "based_on": {
+            "kind": "attribute",
+            "signature": "based_on: list[tuple[str, int, int]]"
+          },
+          "chunk_seq": {
+            "kind": "attribute",
+            "signature": "chunk_seq: int | None"
+          },
+          "handover": {
+            "kind": "attribute",
+            "signature": "handover: tuple[str, str, str] | None"
+          },
+          "index": {
+            "kind": "attribute",
+            "signature": "index: int | None"
+          },
+          "lease_token": {
+            "kind": "attribute",
+            "signature": "lease_token: int | None"
+          },
+          "mode": {
+            "kind": "attribute",
+            "signature": "mode: str"
+          },
+          "path": {
+            "kind": "attribute",
+            "signature": "path: str"
+          },
+          "received_ns": {
+            "kind": "attribute",
+            "signature": "received_ns: int | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: str | None"
+          },
+          "slot_ns": {
+            "kind": "attribute",
+            "signature": "slot_ns: int | None"
+          },
+          "value": {
+            "kind": "attribute",
+            "signature": "value: Array | dict[str, Array] | None"
+          }
+        },
+        "signature": "Tick(native: V2Due)",
+        "stability": "Experimental"
+      },
       "actions": {
         "kind": "module",
         "stability": "Experimental"
@@ -4683,42 +4726,42 @@
       },
       "gripper": {
         "kind": "function",
-        "signature": "gripper(at: str | None = None, *, command: Literal['position'] | None = None, hz: float | None = None, chunk: int | None = None, open: float | None = None, closed: float | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "gripper(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, open: float | None = None, closed: float | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "hand": {
         "kind": "function",
-        "signature": "hand(at: str | None = None, *, command: JointCommand | None = None, hz: float | None = None, chunk: int | None = None, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "hand(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "joints": {
         "kind": "function",
-        "signature": "joints(at: str | None = None, *, command: JointCommand | None = None, hz: float | None = None, chunk: int | None = None, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "joints(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, names: Sequence[str] | Literal['positional'] | None = None, count: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "pose": {
         "kind": "function",
-        "signature": "pose(at: str | None = None, *, command: Literal['absolute', 'delta'] | None = None, reference: Literal['current', 'target'] | None = None, frame: str | None = None, child: str | None = None, rotation: Rotation | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "pose(at: str | None = None, *, command: Command | None = None, reference: Literal['current', 'target'] | None = None, frame: str | None = None, child: str | None = None, rotation: Rotation | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "switch": {
         "kind": "function",
-        "signature": "switch(at: str | None = None, *, command: Literal['set'] | None = None, hz: float | None = None, chunk: int | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "switch(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "value": {
         "kind": "function",
-        "signature": "value(at: str | None = None, *, command: Literal['set'] | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "value(at: str | None = None, *, command: Command | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "velocity": {
         "kind": "function",
-        "signature": "velocity(at: str | None = None, *, command: Literal['velocity'] | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "velocity(at: str | None = None, *, command: Command | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "wrench": {
         "kind": "function",
-        "signature": "wrench(at: str | None = None, *, command: Literal['wrench'] | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "wrench(at: str | None = None, *, command: Command | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       }
     }
@@ -4781,7 +4824,7 @@
       },
       "of": {
         "kind": "function",
-        "signature": "of(part: Mapping[str, Any], at: str | None = None, **options: Any) -> Entry",
+        "signature": "of(part: Any, at: str | None = None, **options: Any) -> Entry",
         "stability": "Experimental"
       },
       "pose": {
@@ -4833,132 +4876,1056 @@
   },
   "rlmesh.realtime.parts": {
     "exports": [
-      "Safe",
-      "array",
-      "camera",
-      "custom",
-      "depth",
-      "gripper",
-      "hand",
-      "imu",
-      "joints",
-      "pose",
-      "reward",
-      "success",
-      "switch",
-      "tactile",
-      "text",
-      "value",
-      "velocity",
-      "wrench"
+      "Camera",
+      "Custom",
+      "Depth",
+      "Gripper",
+      "Hand",
+      "Imu",
+      "Joints",
+      "Pose",
+      "Reward",
+      "Success",
+      "Switch",
+      "Tactile",
+      "Text",
+      "Value",
+      "Velocity",
+      "Wrench",
+      "array"
     ],
     "objects": {
-      "Safe": {
+      "Camera": {
         "kind": "class",
         "members": {
-          "HOLD": {
+          "doc": {
             "kind": "attribute",
-            "signature": "HOLD: Safe"
+            "signature": "doc: str | None"
           },
-          "STOP": {
+          "encoding": {
             "kind": "attribute",
-            "signature": "STOP: Safe"
+            "signature": "encoding: str | None"
           },
-          "custom": {
-            "kind": "function",
-            "signature": "custom(name: str) -> Safe"
-          },
-          "name": {
+          "format": {
             "kind": "attribute",
-            "signature": "name"
+            "signature": "format: str | None"
+          },
+          "fov_deg": {
+            "kind": "attribute",
+            "signature": "fov_deg: float | None"
+          },
+          "frame": {
+            "kind": "attribute",
+            "signature": "frame: str | None"
+          },
+          "height": {
+            "kind": "attribute",
+            "signature": "height: int"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "intrinsics": {
+            "kind": "attribute",
+            "signature": "intrinsics: Sequence[float] | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "mount": {
+            "kind": "attribute",
+            "signature": "mount: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "quality": {
+            "kind": "attribute",
+            "signature": "quality: int | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "width": {
+            "kind": "attribute",
+            "signature": "width: int"
           }
         },
-        "signature": "Safe(name: str)",
+        "signature": "Camera(*, hz: float, width: int, height: int, encoding: str | None = None, quality: int | None = None, format: str | None = None, frame: str | None = None, fov_deg: float | None = None, intrinsics: Sequence[float] | None = None, mount: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Custom": {
+        "kind": "class",
+        "members": {
+          "command": {
+            "kind": "attribute",
+            "signature": "command: str | None"
+          },
+          "command_fields": {
+            "kind": "attribute",
+            "signature": "command_fields: Mapping[str, Any] | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "fields": {
+            "kind": "attribute",
+            "signature": "fields: Mapping[str, Any]"
+          },
+          "frame": {
+            "kind": "attribute",
+            "signature": "frame: str | None"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "kind": {
+            "kind": "attribute",
+            "signature": "kind: str"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, Any] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Custom(*, kind: str, hz: float, command: str | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, fields: Mapping[str, Any], command_fields: Mapping[str, Any] | None = None, frame: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Depth": {
+        "kind": "class",
+        "members": {
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "fov_deg": {
+            "kind": "attribute",
+            "signature": "fov_deg: float | None"
+          },
+          "frame": {
+            "kind": "attribute",
+            "signature": "frame: str | None"
+          },
+          "height": {
+            "kind": "attribute",
+            "signature": "height: int"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "intrinsics": {
+            "kind": "attribute",
+            "signature": "intrinsics: Sequence[float] | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, tuple[float, float]] | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "width": {
+            "kind": "attribute",
+            "signature": "width: int"
+          }
+        },
+        "signature": "Depth(*, hz: float, width: int, height: int, dtype: str | None = None, range: Mapping[str, tuple[float, float]] | None = None, frame: str | None = None, fov_deg: float | None = None, intrinsics: Sequence[float] | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Gripper": {
+        "kind": "class",
+        "members": {
+          "binary": {
+            "kind": "attribute",
+            "signature": "binary: bool | None"
+          },
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "latch": {
+            "kind": "attribute",
+            "signature": "latch: bool | None"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, Any] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          },
+          "width_m": {
+            "kind": "attribute",
+            "signature": "width_m: tuple[float, float] | None"
+          }
+        },
+        "signature": "Gripper(*, hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, width_m: tuple[float, float] | None = None, binary: bool | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Hand": {
+        "kind": "class",
+        "members": {
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "fields": {
+            "kind": "attribute",
+            "signature": "fields: Sequence[str] | None"
+          },
+          "gains": {
+            "kind": "attribute",
+            "signature": "gains: Mapping[str, float] | None"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "latch": {
+            "kind": "attribute",
+            "signature": "latch: bool | None"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, tuple[float, float]] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "names": {
+            "kind": "attribute",
+            "signature": "names: Sequence[str]"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "prismatic": {
+            "kind": "attribute",
+            "signature": "prismatic: bool | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Hand(*, names: Sequence[str], hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, tuple[float, float]] | None = None, fields: Sequence[str] | None = None, prismatic: bool | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, gains: Mapping[str, float] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Imu": {
+        "kind": "class",
+        "members": {
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "fields": {
+            "kind": "attribute",
+            "signature": "fields: Sequence[str]"
+          },
+          "frame": {
+            "kind": "attribute",
+            "signature": "frame: str"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "rotation": {
+            "kind": "attribute",
+            "signature": "rotation: str | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Imu(*, hz: float, frame: str, fields: Sequence[str], rotation: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Joints": {
+        "kind": "class",
+        "members": {
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "count": {
+            "kind": "attribute",
+            "signature": "count: int | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "fields": {
+            "kind": "attribute",
+            "signature": "fields: Sequence[str] | None"
+          },
+          "gains": {
+            "kind": "attribute",
+            "signature": "gains: Mapping[str, float] | None"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "latch": {
+            "kind": "attribute",
+            "signature": "latch: bool | None"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, tuple[float, float]] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "names": {
+            "kind": "attribute",
+            "signature": "names: Sequence[str] | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "prismatic": {
+            "kind": "attribute",
+            "signature": "prismatic: bool | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Joints(*, names: Sequence[str] | None = None, hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, tuple[float, float]] | None = None, count: int | None = None, fields: Sequence[str] | None = None, prismatic: bool | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, gains: Mapping[str, float] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Pose": {
+        "kind": "class",
+        "members": {
+          "child": {
+            "kind": "attribute",
+            "signature": "child: str"
+          },
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "frame": {
+            "kind": "attribute",
+            "signature": "frame: str"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "latch": {
+            "kind": "attribute",
+            "signature": "latch: bool | None"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, Any] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "reference": {
+            "kind": "attribute",
+            "signature": "reference: str | None"
+          },
+          "rotation": {
+            "kind": "attribute",
+            "signature": "rotation: str | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Pose(*, hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, frame: str, child: str, rotation: str | None = None, reference: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Reward": {
+        "kind": "class",
+        "members": {
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          }
+        },
+        "signature": "Reward(*, priority: str | None = None, doc: str | None = None)",
+        "stability": "Experimental"
+      },
+      "Success": {
+        "kind": "class",
+        "members": {
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          }
+        },
+        "signature": "Success(*, priority: str | None = None, doc: str | None = None)",
+        "stability": "Experimental"
+      },
+      "Switch": {
+        "kind": "class",
+        "members": {
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "latch": {
+            "kind": "attribute",
+            "signature": "latch: bool | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          }
+        },
+        "signature": "Switch(*, hz: float, command: Command | None = None, safe: Safe | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Tactile": {
+        "kind": "class",
+        "members": {
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "layout": {
+            "kind": "attribute",
+            "signature": "layout: str | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "shape": {
+            "kind": "attribute",
+            "signature": "shape: Sequence[int]"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Tactile(*, hz: float, shape: Sequence[int], layout: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Text": {
+        "kind": "class",
+        "members": {
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          }
+        },
+        "signature": "Text(*, priority: str | None = None, doc: str | None = None)",
+        "stability": "Experimental"
+      },
+      "Value": {
+        "kind": "class",
+        "members": {
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "latch": {
+            "kind": "attribute",
+            "signature": "latch: bool | None"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, Any] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: tuple[float, float] | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "unit": {
+            "kind": "attribute",
+            "signature": "unit: str | None"
+          }
+        },
+        "signature": "Value(*, hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, unit: str | None = None, range: tuple[float, float] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Velocity": {
+        "kind": "class",
+        "members": {
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dof": {
+            "kind": "attribute",
+            "signature": "dof: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "frame": {
+            "kind": "attribute",
+            "signature": "frame: str"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, Any] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Velocity(*, hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, frame: str, dof: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "stability": "Experimental"
+      },
+      "Wrench": {
+        "kind": "class",
+        "members": {
+          "command": {
+            "kind": "attribute",
+            "signature": "command: Command | None"
+          },
+          "control_hz": {
+            "kind": "attribute",
+            "signature": "control_hz: float | None"
+          },
+          "doc": {
+            "kind": "attribute",
+            "signature": "doc: str | None"
+          },
+          "dtype": {
+            "kind": "attribute",
+            "signature": "dtype: str | None"
+          },
+          "frame": {
+            "kind": "attribute",
+            "signature": "frame: str"
+          },
+          "group": {
+            "kind": "attribute",
+            "signature": "group: str | None"
+          },
+          "hold_max_ms": {
+            "kind": "attribute",
+            "signature": "hold_max_ms: float | None"
+          },
+          "hz": {
+            "kind": "attribute",
+            "signature": "hz: float"
+          },
+          "limits": {
+            "kind": "attribute",
+            "signature": "limits: Mapping[str, Any] | None"
+          },
+          "max_action_age_ms": {
+            "kind": "attribute",
+            "signature": "max_action_age_ms: float | None"
+          },
+          "max_age_ms": {
+            "kind": "attribute",
+            "signature": "max_age_ms: float | None"
+          },
+          "max_clock_error_ms": {
+            "kind": "attribute",
+            "signature": "max_clock_error_ms: float | None"
+          },
+          "merge": {
+            "kind": "attribute",
+            "signature": "merge: str | None"
+          },
+          "point": {
+            "kind": "attribute",
+            "signature": "point: str | None"
+          },
+          "priority": {
+            "kind": "attribute",
+            "signature": "priority: str | None"
+          },
+          "range": {
+            "kind": "attribute",
+            "signature": "range: Mapping[str, Any] | None"
+          },
+          "safe": {
+            "kind": "attribute",
+            "signature": "safe: Safe | None"
+          },
+          "send": {
+            "kind": "attribute",
+            "signature": "send: str | None"
+          },
+          "units": {
+            "kind": "attribute",
+            "signature": "units: Mapping[str, str] | None"
+          }
+        },
+        "signature": "Wrench(*, hz: float, command: Command | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, frame: str, point: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
         "stability": "Experimental"
       },
       "array": {
         "kind": "function",
         "signature": "array(dtype: DType, shape: int | Sequence[int] = ()) -> list[Any]",
-        "stability": "Experimental"
-      },
-      "camera": {
-        "kind": "function",
-        "signature": "camera(width: int, height: int, *, hz: float, encoding: str | None = None, quality: int | None = None, format: str | None = None, frame: str | None = None, fov_deg: float | None = None, intrinsics: Sequence[float] | None = None, mount: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "custom": {
-        "kind": "function",
-        "signature": "custom(kind: str, *, hz: float, fields: Mapping[str, Any], command: str | None = None, command_fields: Mapping[str, Any] | None = None, frame: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "depth": {
-        "kind": "function",
-        "signature": "depth(width: int, height: int, *, hz: float, dtype: str | None = None, range: Sequence[float] | None = None, frame: str | None = None, fov_deg: float | None = None, intrinsics: Sequence[float] | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "gripper": {
-        "kind": "function",
-        "signature": "gripper(*, hz: float, command: str | None = None, width_m: Sequence[float] | None = None, binary: bool | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "hand": {
-        "kind": "function",
-        "signature": "hand(names: Sequence[str], *, hz: float, fields: Sequence[str] | None = None, command: str | None = None, prismatic: bool | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, gains: Mapping[str, float] | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "imu": {
-        "kind": "function",
-        "signature": "imu(*, frame: str, hz: float, fields: Sequence[str], rotation: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "joints": {
-        "kind": "function",
-        "signature": "joints(names: Sequence[str] | None = None, *, hz: float, count: int | None = None, fields: Sequence[str] | None = None, command: str | None = None, prismatic: bool | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, gains: Mapping[str, float] | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "pose": {
-        "kind": "function",
-        "signature": "pose(*, frame: str, child: str, hz: float, rotation: str | None = None, reference: str | None = None, command: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "reward": {
-        "kind": "function",
-        "signature": "reward(*, priority: str | None = None, doc: str | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "success": {
-        "kind": "function",
-        "signature": "success(*, priority: str | None = None, doc: str | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "switch": {
-        "kind": "function",
-        "signature": "switch(*, hz: float, command: str | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "tactile": {
-        "kind": "function",
-        "signature": "tactile(shape: Sequence[int], *, hz: float, layout: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "text": {
-        "kind": "function",
-        "signature": "text(*, priority: str | None = None, doc: str | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "value": {
-        "kind": "function",
-        "signature": "value(*, hz: float, unit: str | None = None, range: Sequence[float] | None = None, command: str | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, latch: bool | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "velocity": {
-        "kind": "function",
-        "signature": "velocity(*, frame: str, hz: float, dof: str | None = None, command: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
-        "stability": "Experimental"
-      },
-      "wrench": {
-        "kind": "function",
-        "signature": "wrench(*, frame: str, hz: float, point: Sequence[float] | None = None, command: str | None = None, dtype: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, safe: Safe | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, limits: Limits | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None) -> Part",
         "stability": "Experimental"
       }
     }

@@ -203,7 +203,7 @@ class EdgeClockRefusal(TypedDict):
 
 
 class EdgeStats(TypedDict):
-    """The counters of the edge serving one commanded part (:meth:`Robot.edge_stats`)."""
+    """The counters of the edge serving one commanded part (:meth:`Part.edge_stats`)."""
 
     accepted: int
     rejected: int

@@ -10,21 +10,19 @@ import rlmesh
 import rlmesh.numpy
 import rlmesh.realtime as v2
 from rlmesh._rlmesh import episode_seed
-from rlmesh.realtime import actions, inputs, parts, results
+from rlmesh.realtime import Command, Safe, actions, inputs, parts, results
 from typed_results import check
 
-ARM = {
-    "arm": parts.joints(
-        ["a", "b"], hz=100, fields=["pos"], command="position", safe=parts.Safe.STOP
-    )
-}
+ARM = parts.Joints(names=["a", "b"], hz=100, command=Command.POSITION, safe=Safe.STOP)
 
 
 def reach(session: v2.Host | str, name: str = "reach") -> v2.Controller:
     return v2.Controller(
         hz=25,
         inputs={"q": inputs.joints("arm", fields=["pos"])},
-        actions={"arm": actions.joints("arm", command="position", hz=100, chunk=4)},
+        actions={
+            "arm": actions.joints("arm", command=Command.POSITION, hz=100, chunk=4)
+        },
         session=session,
         name=name,
     )
@@ -37,7 +35,9 @@ def predict(obs: v2.Observation) -> dict[str, Any]:
 
 class Sim:
     def __init__(self, host: v2.Host, name: str = "sim", length: int = 10) -> None:
-        self.robot = v2.Robot(name, ARM, session=host, clock=v2.Clock.LOCKSTEP)
+        self.robot = v2.Robot(name, session=host, clock=v2.Clock.LOCKSTEP)
+        self.arm = self.robot.add("arm", ARM)
+        self.robot.connect()
         self.length = length
         self.q = np.zeros(2, np.float32)
         self.t = 0
@@ -48,11 +48,11 @@ class Sim:
     def serve(self) -> None:
         self.robot.serve(self.step, self.reset, background=True)
 
-    def step(self, commands: dict[str, Any]) -> Any:
-        self.q = self.q + 0.5 * (commands["arm"] - self.q)
+    def step(self) -> Any:
+        self.q = self.q + 0.5 * (self.arm.due() - self.q)
         self.t += 1
         self.steps += 1
-        self.robot.publish("arm", pos=self.q)
+        self.arm.publish(pos=self.q)
         reward = -float(np.abs(1 - self.q).sum())
         self.rewards.append(reward)
         return reward, False, self.t >= self.length
@@ -61,12 +61,14 @@ class Sim:
         self.seeds.append(seed)
         self.q = np.full(2, 0.0 if seed is None else (seed % 7) / 10, np.float32)
         self.t = 0
-        self.robot.publish("arm", pos=self.q)
+        self.arm.publish(pos=self.q)
 
 
 class Arm:
     def __init__(self, host: v2.Host, name: str = "ur10e") -> None:
-        self.robot = v2.Robot(name, ARM, session=host)
+        self.robot = v2.Robot(name, session=host)
+        self.arm = self.robot.add("arm", ARM)
+        self.robot.connect()
         self.played = 0
         self._stop = threading.Event()
         self._loop = threading.Thread(target=self._run, daemon=True)
@@ -76,8 +78,8 @@ class Arm:
         q = np.zeros(2, np.float32)
         rate = v2.Rate(100)
         while not self._stop.is_set():
-            self.robot.publish("arm", pos=q)
-            target = self.robot.command("arm")
+            self.arm.publish(pos=q)
+            target = self.arm.due()
             if target is not None:
                 self.played += 1
                 q = np.asarray(target, np.float32)
@@ -272,20 +274,19 @@ def test_a_chunk_of_four_is_four_steps_with_its_rewards_summed() -> None:
 
 
 def test_input_ages_are_session_time_and_never_stale() -> None:
-    cam = {
-        "cam": parts.camera(4, 4, hz=50),
-        "arm": ARM["arm"],
-    }
     with v2.Host() as host:
-        robot = v2.Robot("eye", cam, session=host, clock=v2.Clock.LOCKSTEP)
+        robot = v2.Robot("eye", session=host, clock=v2.Clock.LOCKSTEP)
+        cam = robot.add("cam", parts.Camera(hz=50, width=4, height=4))
+        arm = robot.add("arm", ARM)
+        robot.connect()
         t = 0
 
         def publish() -> None:
-            robot.publish("arm", pos=np.zeros(2, np.float32))
+            arm.publish(pos=np.zeros(2, np.float32))
             if t % 4 == 0:
-                robot.publish("cam", np.zeros((4, 4, 3), np.uint8))
+                cam.publish(np.zeros((4, 4, 3), np.uint8))
 
-        def step(commands: dict[str, Any]) -> Any:
+        def step() -> Any:
             nonlocal t
             t += 1
             publish()
@@ -309,7 +310,9 @@ def test_input_ages_are_session_time_and_never_stale() -> None:
             with v2.Controller(
                 hz=100,
                 inputs={"cam": inputs.camera("cam", max_age_ms=25)},
-                actions={"arm": actions.joints("arm", command="position", chunk=1)},
+                actions={
+                    "arm": actions.joints("arm", command=Command.POSITION, chunk=1)
+                },
                 session=host,
             ) as controller:
                 controller.bind("eye").run(look)
@@ -363,7 +366,9 @@ def test_a_controller_binding_a_lockstep_robot_among_others_is_refused() -> None
     with v2.Host() as host:
         sim = Sim(host)
         sim.serve()
-        board = v2.Robot("board", ARM, session=host)
+        board = v2.Robot("board", session=host)
+        board.add("arm", ARM)
+        board.connect()
         try:
             both = v2.Controller(
                 hz=25,

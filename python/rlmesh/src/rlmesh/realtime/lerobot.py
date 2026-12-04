@@ -19,7 +19,7 @@ frame's time:
   the robots the recorded actions drive, flattened and concatenated in
   topic order. Another robot's streams (a leader arm's) are left out unless
   named in ``state``, which replaces the selection. Left out when there are
-  none: a robot with no state stream (an eye's servos, driven open loop)
+  none: a robot with no state stream (a gimbal's servos, driven open loop)
   still exports.
 - ``action``: every ``_applied`` stream, what the edges dispatched. An edge
   that holds dispatches nothing; its last action carries over, so one idle
@@ -32,7 +32,7 @@ read, one segment held at a time. The dataset is written through the
 ``lerobot`` package (``pip install lerobot``), in the format that package
 writes::
 
-    python -m rlmesh.realtime.lerobot RECORDING OUT --repo-id me/eyes --task "track faces"
+    python -m rlmesh.realtime.lerobot RECORDING OUT --repo-id me/gimbal --task "track faces"
     python -m rlmesh.realtime.lerobot COLLECTED_DIR OUT --repo-id me/ur10e-sweeps --fps 30
 """
 
