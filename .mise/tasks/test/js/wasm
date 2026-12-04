@@ -6,4 +6,4 @@
 set -euo pipefail
 PATH="$(mise -C javascript bin-paths | paste -sd: -):$PATH"
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
-cargo test -p rlmesh-wasm --target wasm32-unknown-unknown
+cargo test --manifest-path javascript/Cargo.toml -p rlmesh-wasm --target wasm32-unknown-unknown

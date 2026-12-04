@@ -1,7 +1,6 @@
 //! The browser framing: one tag byte, then the v2 message the session peer
 //! sent (or will receive), unchanged. The `rlmesh-wasm` crate defines the
-//! same tags (its `frame` module documents the table); this crate's tests
-//! check that they agree.
+//! same tags (its `frame` module documents the table).
 
 /// An authority snapshot (host → browser).
 pub const STATE: u8 = 0x01;
@@ -57,22 +56,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tags_match_the_browser_binding() {
-        use rlmesh_wasm::frame as browser;
-        assert_eq!(
-            [STATE, ECHO, REPLY, REQUEST, HEARTBEAT, CHUNK, SAMPLE],
-            [
-                browser::STATE,
-                browser::ECHO,
-                browser::REPLY,
-                browser::REQUEST,
-                browser::HEARTBEAT,
-                browser::CHUNK,
-                browser::SAMPLE
-            ]
-        );
+    fn frames_carry_their_tag_and_id() {
         assert_eq!(sample(7, &[9]), [SAMPLE, 7, 0, 0, 0, 0, 9]);
-        assert_eq!(sample(7, &[]).len(), browser::SAMPLE_HEADER);
         assert_eq!(read_id(&with_id(REPLY, 513, &[])), Some(513));
         assert_eq!(read_id(&[REPLY, 1]), None);
     }

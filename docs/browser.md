@@ -1,5 +1,7 @@
 # The browser binding and its gateway
 
+This binding is not built in CI and lags the Python API.
+
 Status: Experimental (protocol v2). The `rlmesh` npm package
 (`javascript/rlmesh`) is fenced for 0.2: CI builds and tests it, but the release
 workflow does not publish npm packages. Build from source to experiment; the API

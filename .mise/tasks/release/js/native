@@ -26,9 +26,9 @@ else
 fi
 export ZIG_GLOBAL_CACHE_DIR="$PWD/target/zig-cache"
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
-"${build[@]}" --profile node -p rlmesh-node
+"${build[@]}" --manifest-path javascript/Cargo.toml --profile node -p rlmesh-node
 
-target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+target_dir="$(cargo metadata --manifest-path javascript/Cargo.toml --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 out="target/npm-native/rlmesh.$platform.node"
 mkdir -p target/npm-native
 cp "$target_dir/$triple/node/$lib" "$out"

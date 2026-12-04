@@ -162,7 +162,11 @@ def bump(old: str, new: str) -> None:
     o, op = re.escape(old), re.escape(old_pep)
     print(f"bump {old} -> {new}  (PEP 440 {old_pep} -> {new_pep})")
 
-    for manifest in [ROOT / "Cargo.toml", *member_manifests(ROOT)]:
+    for manifest in [
+        ROOT / "Cargo.toml",
+        ROOT / "javascript/Cargo.toml",
+        *member_manifests(ROOT),
+    ]:
         sub_file(manifest, [(rf'version = "(=?){o}"', rf'version = "\g<1>{new}"')])
 
     sub_file(

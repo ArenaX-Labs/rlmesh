@@ -48,34 +48,19 @@ Run only what a change can affect (changed crates since `origin/main`, their dep
 mise run test:affected
 ```
 
-Locally, C# tests run only for direct changes under `csharp/`,
-`integrations/unity/`, `tools/rlmesh_csharp_surface/` or `crates/rlmesh-capi/`
-(including `rlmesh.h`), changes to `scripts/dev/affected.py`, or changes to the
-`csharp` Python dependency group in `pyproject.toml` / `uv.lock`. The group
-comparison includes resolved transitive dependencies and selected extras;
-unrelated Python dependency edits do not require dotnet. Transitive Rust core
-changes still select the affected Rust and Python tests, without installing
-dotnet locally. Use `mise run test:csharp` to request the managed suite directly.
+C# and Unity are not part of `test:affected` or of CI. Use `mise run test:csharp`
+to run the managed suite directly.
 
-CI invokes the planner with `--ci` and deliberately selects C# more broadly:
-any crate reaching `rlmesh-capi`, workspace build inputs, either Python manifest
-or lockfile, `python/rlmesh/**` (the interoperability client), the C/C++ package
-task, the planner and `.github/workflows/ci.yml` all select it. The existing
-Linux job installs the scoped C# toolchain only when selected, then runs interop
-staleness, managed tests, NativeAOT and package checks. `test:ci` itself does not
-install dotnet.
-
-The Windows wheel and Node addon are cross-built only at release, so the same
-planner selects `check:windows` for any change reaching the extension crate or
-the addon crate (and for workspace inputs, the task, `scripts/xwin-env.sh`,
-`python/rlmesh/pyproject.toml` and the CI workflow). It type-checks both crates
-for `x86_64-pc-windows-msvc` with cargo-xwin, the release's cross toolchain, and
-runs their build scripts, so C dependencies compile and archive as they do at
+The Windows wheel is cross-built only at release, so the same planner selects
+`check:windows` for any change reaching the extension crate (and for workspace
+inputs, the task, `scripts/xwin-env.sh`, `python/rlmesh/pyproject.toml` and the
+CI workflow). It type-checks the crate for `x86_64-pc-windows-msvc` with cargo-xwin, the release's cross toolchain, and
+runs its build scripts, so C dependencies compile and archive as they do at
 release. It needs `clang` on `PATH`; `scripts/xwin-env.sh` adds the Rust
 toolchain's `llvm-tools` component for the archiver (`llvm-lib`) and its
 `rust-lld` for the linker (`lld-link`). The first run downloads the MSVC CRT and
-SDK into `~/.cache/cargo-xwin`. A check does not link, so the addon's link and
-static CRT are first exercised by the release build.
+SDK into `~/.cache/cargo-xwin`. A check does not link, so the wheel's link is
+first exercised by the release build.
 
 Rust tests run under [cargo-nextest](https://nexte.st) (configured in `.config/nextest.toml`); doctests still run through `cargo test --doc`.
 

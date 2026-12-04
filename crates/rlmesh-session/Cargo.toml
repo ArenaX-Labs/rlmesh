@@ -61,7 +61,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 clap = { workspace = true, features = ["derive"] }
 rcgen = { workspace = true }
-rlmesh-wasm = { path = "../../javascript/rlmesh/wasm" }
 serde_json = { workspace = true }
 socket2 = { workspace = true, features = ["all"] }
 tempfile = { workspace = true }

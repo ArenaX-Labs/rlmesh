@@ -38,9 +38,8 @@ or its local lifecycle controls. Session call cancellation and request timeout
 abandon the caller's wait while the session owns completion of an in-flight op.
 The env close waits up to request_timeout, or a five-second grace when unset.
 
-Native stubs, the Python API snapshot, header extraction, generated C# interop,
-and behavioural parity fixtures check these mappings. C, C++ and C# remain
-fenced; the C ABI will be released later as ABI 7.
+Native stubs, the Python API snapshot, header extraction, and behavioural parity fixtures check these mappings. C and C++
+remain fenced; the C ABI will be released later as ABI 7.
 
 ## Decisions
 
@@ -69,6 +68,3 @@ fenced; the C ABI will be released later as ABI 7.
 | RMT-21 | Retired: no request deadlines travel on a v1 wire.                                          |
 | RMT-22 | Retired: gRPC API keys and TLS CA options are removed.                                      |
 | RMT-23 | A served model can drive a local env.                                                       |
-| RMT-24 | C# construction follows RMT-1; async construction uses a factory method.                    |
-| RMT-25 | Cached accessor values follow native ownership rules.                                       |
-| RMT-26 | Retired: only the platform HTTP client uses RLMESH_API_KEY.                                 |

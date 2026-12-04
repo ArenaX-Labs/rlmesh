@@ -11,7 +11,7 @@ default-members = [
   "crates/rlmesh-spaces",
   "python/rlmesh/rust",
 ]
-members = ["crates/*", "javascript/rlmesh/native", "javascript/rlmesh/wasm", "python/rlmesh/rust"]
+members = ["crates/*", "python/rlmesh/rust"]
 resolver = "3"
 
 [workspace.package]
@@ -37,7 +37,6 @@ rlmesh-session = { version = "=0.2.0-alpha.4", path = "crates/rlmesh-session", d
 rlmesh-session-core = { version = "=0.2.0-alpha.4", path = "crates/rlmesh-session-core" }
 rlmesh-spaces = { version = "=0.2.0-alpha.4", path = "crates/rlmesh-spaces" }
 rlmesh-tether = { version = "=0.2.0-alpha.4", path = "crates/rlmesh-tether" }
-rlmesh-wasm = { version = "=0.2.0-alpha.4", path = "javascript/rlmesh/wasm" }
 
 rayon = "1.10"
 prost = "0.14"
@@ -131,20 +130,6 @@ unimplemented = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
 double_must_use = "allow"
-
-[profile.wasm]
-inherits = "release"
-opt-level = "z"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
-
-[profile.node]
-inherits = "release"
-lto = true
-codegen-units = 1
-strip = true
 
 [profile.device]
 inherits = "release"
