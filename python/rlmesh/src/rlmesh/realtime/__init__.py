@@ -180,7 +180,8 @@ class Host:
     It listens on loopback only: an address on another interface is refused
     unless ``insecure=True`` (sessions other machines join are ``rlmesh host``'s).
     On loopback every link presents the password the address's key derives;
-    a host bound beyond it gates no link, and only the handshake admits.
+    a host bound beyond it gates no link, and only the handshake admits; it
+    encrypts every sample and command.
 
     ``board_data`` is how a session hosted here carries boards' realtime
     parts (:class:`BoardData` or its value, ``"tcp"``); ``None`` takes
@@ -1572,7 +1573,8 @@ class SessionRecorder:
 
     Records every robot's streams (``/{robot}/{path}``, with the edge's
     ``/{robot}/{path}/_applied``), every action chunk sent to an edge
-    (``/{robot}/{path}/_chunks``), the authority and binding changes
+    (``/{robot}/{path}/_chunks``; not where the session encrypts them, as a
+    host beyond loopback does), the authority and binding changes
     (``/_session/authority``, ``/_session/bindings``) and the host's health
     (``/_session/health``: every link, edge refusal and observer report),
     each envelope as it travelled. It declares no delivery contract: a stream a policy reads at

@@ -14,6 +14,7 @@ use crate::address::{
     Address, Placement, SessionAddress, TENANT, joinable, launched_identity, resolve, session_id,
     well_known_port,
 };
+use crate::authority::SealPolicy;
 use crate::clock::SystemMonotonicClock;
 use crate::error::SessionError;
 use crate::host::{BoardData, HostConfig};
@@ -365,9 +366,10 @@ async fn join_client(
 ///
 /// It listens on loopback only, unless `insecure` or a launcher passed its keys. On loopback,
 /// and when launched on any interface, every link must present the password the key derives;
-/// an `insecure` host beyond loopback gates no link, and the handshake alone admits. Boards
-/// are offered the datagram path as [`BOARD_DATA_VAR`](crate::host::BOARD_DATA_VAR) says, else
-/// as [`BoardData::default`] does, on UDP at `base`'s port number.
+/// an `insecure` host beyond loopback gates no link, and the handshake alone admits. Beyond
+/// loopback every part is encrypted; on loopback it is signed only. Boards are offered the
+/// datagram path as [`BOARD_DATA_VAR`](crate::host::BOARD_DATA_VAR) says, else as
+/// [`BoardData::default`] does, on UDP at `base`'s port number.
 pub async fn host_at(
     base: SocketAddr,
     name: &str,
@@ -494,6 +496,9 @@ async fn serve_at(
     config.clock = SystemMonotonicClock.shared();
     config.lease_grace = lease_grace.max(Duration::from_millis(1));
     config.health_log = None;
+    if !base.ip().is_loopback() {
+        config.seal = SealPolicy::All;
+    }
     let key = AddressKey::of(&config.identity);
     address.key = Some(key.clone());
     #[cfg(feature = "record")]
@@ -833,6 +838,64 @@ mod tests {
             "{text}"
         );
         text
+    }
+
+    async fn sample_is_encrypted(ip: Ipv4Addr) -> bool {
+        use crate::crypto::sealed::Header;
+        use crate::wire::{PriorityClass, Role};
+        let wait = Duration::from_secs(10);
+        let mut host = host_at(
+            SocketAddr::from((ip, 0)),
+            "seal",
+            Duration::from_millis(250),
+            true,
+        )
+        .await
+        .expect("host");
+        let robot = host
+            .address
+            .join("arm", vec![Role::Embodiment], PriorityClass::Scripted, wait)
+            .await
+            .expect("join");
+        robot
+            .declare_parts(
+                r#"{"ft": {"kind": "x/ft", "hz": 100, "fields": {"f": ["float32", [1]]}}}"#,
+            )
+            .await
+            .expect("declare");
+        let samples = host
+            .hosted
+            .as_ref()
+            .expect("hosted here")
+            .1
+            .control()
+            .declare_subscriber(robot.keys().data(robot.id(), "ft"))
+            .await
+            .expect("subscribe");
+        let publisher = robot.publisher("ft").await.expect("publisher");
+        let message = tokio::time::timeout(wait, async {
+            loop {
+                publisher
+                    .publish(1, bytes::Bytes::from_static(&[0; 8]))
+                    .expect("publish");
+                tokio::select! {
+                    sample = samples.recv_async() => break sample.expect("a sample"),
+                    () = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+        })
+        .await
+        .expect("a sample in time");
+        let header = Header::parse(&message.payload().to_bytes()).expect("a sealed header");
+        robot.close().await;
+        host.close().await.expect("close");
+        header.encrypted
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_embedded_host_encrypts_beyond_loopback() {
+        assert!(sample_is_encrypted(Ipv4Addr::UNSPECIFIED).await);
+        assert!(!sample_is_encrypted(Ipv4Addr::LOCALHOST).await);
     }
 
     const KEYLESS_CHILD: &str = "RLMESH_TEST_KEYLESS_CHILD";
