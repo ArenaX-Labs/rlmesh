@@ -24,18 +24,18 @@ or `-DZENOH_*` flags are needed.
    closed, provision it once over USB:
 
    ```sh
-   rlmesh devices provision --port /dev/ttyUSB0 --name eye-3
+   rlmesh devices provision --port /dev/ttyUSB0 --name gimbal-3
    ```
 
 4. The board remembers its device key and home in NVS and joins the host's
    session with its own key after every reboot. Run your policy on the PC
-   (`Controller.bind()` with no robot drives every eye at once); `Robot` applies
+   (`Controller.bind()` with no robot drives every mount at once); `Robot` applies
    pan/tilt targets at 50 Hz.
 
-[Real-time sessions](https://rlmesh.dev/docs/robots/realtime/) walks through the whole setup: the host, two eyes, a camera and one policy driving both.
+[Real-time sessions](https://rlmesh.dev/docs/robots/realtime/) walks through the whole setup: the host, two pan-tilt mounts, a camera and one policy driving both.
 
-Every eye runs the same firmware. USB provisioning assigns its robot name
-(`eye-3`, `eye-4`, …), stored with the home's key, id and addresses in NVS.
+Every mount runs the same firmware. USB provisioning assigns its robot name
+(`gimbal-3`, `gimbal-4`, …), stored with the home's key, id and addresses in NVS.
 Names are 1–128 bytes of `[A-Za-z0-9._-]`; the whole record must fit 252 bytes.
 Provision again with a new `--name` to rename a board: it keeps its device key,
 and the host moves its pin if the board still owns the old name.
@@ -68,19 +68,19 @@ provisioned path.
 #include <RLMesh.h>
 
 rlmesh::Robot robot;
-auto eyes = robot.add("eyes", rlmesh::Joints<2>{
-                                  .names = {"pan", "tilt"},
-                                  .hz = 50,
-                                  .command = rlmesh::Command::Position,
-                                  .safe = rlmesh::Safe::Hold,
-                                  .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
-                              });
+auto servos = robot.add("servos", rlmesh::Joints<2>{
+                                      .names = {"pan", "tilt"},
+                                      .hz = 50,
+                                      .command = rlmesh::Command::Position,
+                                      .safe = rlmesh::Safe::Hold,
+                                      .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
+                                  });
 // After Wi-Fi starts, begin provisioning and the robot as in examples/Robot.
 // Call robot.poll() every loop; at the part's control rate:
 void controlTick(std::array<float, 2>& target) {
-  if (auto command = eyes.due()) target = *command;
-  // eyes.safe(): run the declared safe behaviour; "hold" keeps the target.
-  eyes.publish(target);
+  if (auto command = servos.due()) target = *command;
+  // servos.safe(): run the declared safe behaviour; "hold" keeps the target.
+  servos.publish(target);
 }
 ```
 

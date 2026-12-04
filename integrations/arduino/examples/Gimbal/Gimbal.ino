@@ -1,15 +1,15 @@
 #include <RLMeshTether.h>
 #include <Servo.h>
 
-#include "eyes_map.h"
+#include "gimbal_map.h"
 
 Servo pan, tilt;
-RLMeshTether<EyesMap> tether(Serial);
+RLMeshTether<GimbalMap> tether(Serial);
 float last[2] = {0, 0};
 
 int toDeg(float rad) { return 90 + int(rad * 57.2958f); }
 
-void onEyes(const EyesCmd& cmd, bool hold) {
+void onServos(const ServosCmd& cmd, bool hold) {
   (void)hold;
   pan.write(toDeg(cmd.pos[0]));
   tilt.write(toDeg(cmd.pos[1]));
@@ -27,11 +27,11 @@ void setup() {
   pan.attach(9);
   tilt.attach(10);
   Serial.begin(115200);
-  tether.onCommand(EYES, onEyes);
+  tether.onCommand(SERVOS, onServos);
   tether.begin(onSafe, 250);
 }
 
 void loop() {
   tether.poll();
-  tether.every(20, [] { tether.publish(EYES, EyesState{{last[0], last[1]}}); });
+  tether.every(20, [] { tether.publish(SERVOS, ServosState{{last[0], last[1]}}); });
 }

@@ -9,7 +9,7 @@
 //! parts = ["ur10e/**"]        # default ["**"]
 //! verbs = ["arm", "disarm"]   # default: both from operator up
 //!
-//! [robots.eye-1]
+//! [robots.gimbal-1]
 //! device = "laptop-josh"      # "local": this machine
 //! board_id = "0011223344556677"
 //! ```

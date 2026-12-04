@@ -59,9 +59,10 @@ pub fn check_place(place: &Place) -> Result<(), String> {
 }
 
 /// The view of a plain session's robots, when it has no places: each robot
-/// at its own name (`eye-1` at `eye_1`: a path segment is
+/// at its own name (`gimbal-1` at `gimbal_1`: a path segment is
 /// `[a-z][a-z0-9_]*`), its root placed, at the origin. Selectors name the
-/// robot (`eye-1:gaze`); two names that read alike get a numbered suffix.
+/// robot (`gimbal-1:servos`); two names that read alike get a numbered
+/// suffix.
 pub fn each_at_its_name(robots: &[&ParticipantId]) -> Vec<Place> {
     let mut places: Vec<Place> = Vec::with_capacity(robots.len());
     for robot in robots {
