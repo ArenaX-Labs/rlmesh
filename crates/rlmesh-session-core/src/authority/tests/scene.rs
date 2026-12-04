@@ -16,7 +16,7 @@ fn closing_a_scene_disarms_ends_every_lease_and_reaches_the_device_view() {
         rejoin_ns: 0,
     });
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("lease");
+    f.grant("controller", "cmd1", 0).expect("lease");
     let revision = f.auth.revision();
     f.auth
         .close_scene(ReasonCode::SceneEnded, "cli.1a2b3c4d", "", 5);
@@ -43,7 +43,7 @@ fn closing_a_scene_disarms_ends_every_lease_and_reaches_the_device_view() {
         Fixture::status(f.run("operator", Command::Arm, 6)),
         CtlStatus::InvalidTransition
     );
-    let refused = f.grant("policy", "cmd1", 6).expect_err("closing");
+    let refused = f.grant("controller", "cmd1", 6).expect_err("closing");
     assert!(refused.message.contains("closing"), "{}", refused.message);
     assert_eq!(
         Fixture::status(f.run(
@@ -87,13 +87,13 @@ fn a_lost_scene_member_is_waited_for_and_back_only_with_its_map_and_an_explicit_
                     may_pin: vec![crate::auth::LOCAL_DEVICE.into()],
                 },
             ),
-            (pid("policy"), member("local")),
+            (pid("controller"), member("local")),
         ]
         .into(),
         rejoin_ns: 60,
     });
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("lease");
+    f.grant("controller", "cmd1", 0).expect("lease");
     f.auth.participant_lost(&pid("robot"), 10);
     let window = |f: &Fixture| {
         f.auth
@@ -162,7 +162,7 @@ fn a_lost_scene_member_is_waited_for_and_back_only_with_its_map_and_an_explicit_
             .expect("explicit arm");
     };
     f.run("operator", Command::Arm, 33).expect("arm");
-    f.grant("policy", "cmd1", 34).expect("lease");
+    f.grant("controller", "cmd1", 34).expect("lease");
     assert_eq!(f.auth.mode(), Mode::Active);
     restart(&mut f, 1, 40);
     assert_eq!(f.auth.mode(), Mode::Armed);
@@ -182,7 +182,7 @@ fn a_scene_stops_for_a_lost_holder_it_counts_as_a_member() {
             rejoin_until_ns: None,
         },
         members: [(
-            pid("policy"),
+            pid("controller"),
             crate::authority::Member::Controller {
                 device: crate::auth::LOCAL_DEVICE.into(),
                 max_priority: PriorityClass::Operator,
@@ -192,9 +192,9 @@ fn a_scene_stops_for_a_lost_holder_it_counts_as_a_member() {
         rejoin_ns: 60,
     });
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("lease");
+    f.grant("controller", "cmd1", 0).expect("lease");
     f.grant("script", "cmd2", 0).expect("lease");
-    f.auth.participant_lost(&pid("policy"), 10);
+    f.auth.participant_lost(&pid("controller"), 10);
     assert_eq!(f.auth.mode(), Mode::Safe);
     assert_eq!(f.auth.lease_count(), 0);
 }
@@ -220,7 +220,7 @@ fn a_held_robot_in_a_run_is_refused_with_the_runs_command() {
         code: ReasonCode::DeviceWatchdog,
     };
     f.run("robot", fault, 1).expect("fault");
-    let refused = f.grant("policy", "cmd1", 2).expect_err("held");
+    let refused = f.grant("controller", "cmd1", 2).expect_err("held");
     assert!(
         refused
             .message

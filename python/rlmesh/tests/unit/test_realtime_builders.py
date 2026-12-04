@@ -611,15 +611,15 @@ def test_of_copies_a_core_parts_fields_and_takes_its_builders_options() -> None:
         inputs.of(cast("Any", "joints"))
 
 
-def test_a_policy_takes_its_map_by_keyword() -> None:
-    by_keyword = realtime.Policy(
+def test_a_controller_takes_its_map_by_keyword() -> None:
+    by_keyword = realtime.Controller(
         hz=30,
         inputs={"cam": inputs.camera("front-cam:cam")},
         actions={"left": actions.joints("gimbal-left:servos", command="position")},
         allow=["resize"],
         session=":0",
     )
-    one_dict = realtime.Policy(
+    one_dict = realtime.Controller(
         {
             "hz": 30,
             "inputs": {"cam": {"kind": "camera", "at": "front-cam:cam"}},
@@ -634,9 +634,9 @@ def test_a_policy_takes_its_map_by_keyword() -> None:
         },
         session=":0",
     )
-    policy_json = "_policy_json"
-    assert json.loads(getattr(by_keyword, policy_json)) == json.loads(
-        getattr(one_dict, policy_json)
+    spec_json = "_spec_json"
+    assert json.loads(getattr(by_keyword, spec_json)) == json.loads(
+        getattr(one_dict, spec_json)
     )
 
 
@@ -644,23 +644,23 @@ def test_a_policy_takes_its_map_by_keyword() -> None:
     ("build", "message"),
     [
         (
-            lambda: realtime.Policy({"hz": 1, "inputs": {}}, hz=2, session=":0"),
+            lambda: realtime.Controller({"hz": 1, "inputs": {}}, hz=2, session=":0"),
             "not both: drop hz= or the dict",
         ),
         (
-            lambda: realtime.Policy(
+            lambda: realtime.Controller(
                 {"hz": 1}, inputs={"t": inputs.text()}, allow=["blank"], session=":0"
             ),
             "drop inputs=, allow= or the dict",
         ),
         (
-            lambda: realtime.Policy(inputs={"t": inputs.text()}, session=":0"),
+            lambda: realtime.Controller(inputs={"t": inputs.text()}, session=":0"),
             "needs hz=",
         ),
-        (lambda: realtime.Policy(hz=10, session=":0"), "inputs=, actions= or both"),
+        (lambda: realtime.Controller(hz=10, session=":0"), "inputs=, actions= or both"),
     ],
 )
-def test_a_policy_refuses_a_dict_and_keywords_together(
+def test_a_controller_refuses_a_dict_and_keywords_together(
     build: Callable[[], object], message: str
 ) -> None:
     with pytest.raises(TypeError, match=message):
@@ -680,8 +680,8 @@ def one(obs: object) -> object:
     return obs
 
 
-def two(obs: object, policy: object) -> object:
-    return obs, policy
+def two(obs: object, controller: object) -> object:
+    return obs, controller
 
 
 def with_default(obs: object, temperature: float = 0.5) -> object:
@@ -689,8 +689,8 @@ def with_default(obs: object, temperature: float = 0.5) -> object:
 
 
 class Model:
-    def __call__(self, obs: object, policy: object) -> object:
-        return obs, policy
+    def __call__(self, obs: object, controller: object) -> object:
+        return obs, controller
 
     def predict(self, obs: object) -> object:
         return obs
@@ -703,15 +703,15 @@ class Model:
         (two, 2),
         (with_default, 1),
         (lambda obs: obs, 1),
-        (lambda obs, policy: obs, 2),
+        (lambda obs, controller: obs, 2),
         (lambda *args: args, 1),
         (Model(), 2),
         (Model().predict, 1),
-        (functools.partial(two, policy=None), 1),
+        (functools.partial(two, controller=None), 1),
         (print, 1),
     ],
 )
-def test_predict_takes_the_policy_when_it_has_two_required_arguments(
+def test_predict_takes_the_controller_when_it_has_two_required_arguments(
     predict: Callable[..., Any], arity: int
 ) -> None:
     assert _arity(predict) == arity

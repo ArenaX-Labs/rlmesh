@@ -20,8 +20,8 @@ ARM = {
 }
 
 
-def reach(session: v2.Host | str, name: str = "reach") -> v2.Policy:
-    return v2.Policy(
+def reach(session: v2.Host | str, name: str = "reach") -> v2.Controller:
+    return v2.Controller(
         hz=25,
         inputs={"q": inputs.joints("arm", fields=["pos"])},
         actions={"arm": actions.joints("arm", command="position", hz=100, chunk=4)},
@@ -96,10 +96,14 @@ def test_one_predict_runs_a_lockstep_robot_and_a_wall_clock_robot() -> None:
         arm = Arm(host)
         arm.robot.rearm("ur10e")
         try:
-            with reach(host) as policy:
-                stats = policy.bind("sim").run(predict, episodes=2, seed=3)
-                assert policy.clock is v2.Clock.LOCKSTEP
-                assert policy.holds and policy.events() == [] and policy.held == []
+            with reach(host) as controller:
+                stats = controller.bind("sim").run(predict, episodes=2, seed=3)
+                assert controller.clock is v2.Clock.LOCKSTEP
+                assert (
+                    controller.holds
+                    and controller.events() == []
+                    and controller.held == []
+                )
             assert stats["clock"] == "lockstep"
             check(stats, results.LockstepStats, "run()")
             assert [e["steps"] for e in stats["episodes"]] == [10, 10]
@@ -111,11 +115,11 @@ def test_one_predict_runs_a_lockstep_robot_and_a_wall_clock_robot() -> None:
                 e["truncated"] and not e["terminated"] for e in stats["episodes"]
             )
 
-            with reach(host, "reach-wall") as policy:
-                stats = policy.bind("ur10e").run(predict, duration=1.5)
-                assert policy.clock is v2.Clock.WALL
+            with reach(host, "reach-wall") as controller:
+                stats = controller.bind("ur10e").run(predict, duration=1.5)
+                assert controller.clock is v2.Clock.WALL
             assert stats["clock"] == "wall"
-            check(stats, results.PolicyStats, "run()")
+            check(stats, results.ControllerStats, "run()")
             assert stats["completions"] > 0
             assert arm.played > 0, "the arm played the chunks"
         finally:
@@ -128,17 +132,17 @@ def test_a_seed_runs_the_same_episodes_again() -> None:
         sim = Sim(host)
         sim.serve()
         try:
-            with reach(host) as policy:
-                policy.bind("sim")
-                first = policy.run(predict, episodes=3, seed=11)
+            with reach(host) as controller:
+                controller.bind("sim")
+                first = controller.run(predict, episodes=3, seed=11)
                 first_seeds, sim.seeds = sim.seeds, []
-                again = policy.run(predict, episodes=3, seed=11)
+                again = controller.run(predict, episodes=3, seed=11)
                 assert again == first
                 assert sim.seeds == first_seeds
                 assert first_seeds == [episode_seed(11, "sim", i) for i in range(3)]
                 assert len(set(first_seeds)) == 3
                 sim.seeds = []
-                policy.run(predict)
+                controller.run(predict)
                 assert sim.seeds == [None]
         finally:
             sim.robot.close()
@@ -170,22 +174,22 @@ def test_a_seed_draws_the_episodes_a_model_run_draws(session_port: int) -> None:
     server.start()
     try:
         box = {"kind": "gym/box", "fields": {"value": ["float32", [2]]}}
-        with v2.Policy(
+        with v2.Controller(
             hz=10,
             inputs={"x": {**box, "at": "obs"}},
             actions={"a": {**box, "at": "action"}},
             session=base,
             name="p",
-        ) as policy:
-            policy.bind("seeded").run(
+        ) as controller:
+            controller.bind("seeded").run(
                 lambda obs: {"a": np.zeros((1, 2), np.float32)}, episodes=3, seed=5
             )
-        by_policy, env.seeds = env.seeds, []
+        by_controller, env.seeds = env.seeds, []
         model = rlmesh.numpy.Model(lambda obs: np.zeros(2, np.float32))
         [result] = model.run_routes([server], episodes=3, base_seed=5)
         assert not isinstance(result, Exception), result
-        assert env.seeds == by_policy
-        assert len(set(by_policy)) == 3
+        assert env.seeds == by_controller
+        assert len(set(by_controller)) == 3
     finally:
         server.shutdown()
 
@@ -223,22 +227,22 @@ def test_an_env_declaring_trial_index_gets_the_ordinals_a_model_run_sends(
     server.start()
     try:
         box = {"kind": "gym/box", "fields": {"value": ["float32", [2]]}}
-        with v2.Policy(
+        with v2.Controller(
             hz=10,
             inputs={"x": {**box, "at": "obs"}},
             actions={"a": {**box, "at": "action"}},
             session=base,
             name="p",
-        ) as policy:
-            policy.bind("trials").run(
+        ) as controller:
+            controller.bind("trials").run(
                 lambda obs: {"a": np.zeros((1, 2), np.float32)}, episodes=3, seed=5
             )
-        by_policy, env.trials = env.trials, []
-        assert by_policy == [0, 1, 2]
+        by_controller, env.trials = env.trials, []
+        assert by_controller == [0, 1, 2]
         model = rlmesh.numpy.Model(lambda obs: np.zeros(2, np.float32))
         [result] = model.run_routes([server], episodes=3, base_seed=5)
         assert not isinstance(result, Exception), result
-        assert env.trials == by_policy
+        assert env.trials == by_controller
     finally:
         server.shutdown()
 
@@ -249,8 +253,8 @@ def test_a_chunk_of_four_is_four_steps_with_its_rewards_summed() -> None:
         sim.serve()
         played: list[tuple[int, ...]] = []
         try:
-            with reach(host) as policy:
-                stats = policy.bind("sim").run(
+            with reach(host) as controller:
+                stats = controller.bind("sim").run(
                     predict,
                     on_step=lambda step: played.append(
                         step.actions["arm"]["pos"].shape
@@ -302,13 +306,13 @@ def test_input_ages_are_session_time_and_never_stale() -> None:
             return {"arm": np.zeros((1, 2), np.float32)}
 
         try:
-            with v2.Policy(
+            with v2.Controller(
                 hz=100,
                 inputs={"cam": inputs.camera("cam", max_age_ms=25)},
                 actions={"arm": actions.joints("arm", command="position", chunk=1)},
                 session=host,
-            ) as policy:
-                policy.bind("eye").run(look)
+            ) as controller:
+                controller.bind("eye").run(look)
             assert ages == [0.0, 10.0, 20.0, 30.0] * 2
             assert all(not s for s in stale)
         finally:
@@ -322,8 +326,8 @@ def test_each_clock_refuses_the_other_s_settings_at_once() -> None:
         arm = Arm(host)
         arm.robot.rearm("ur10e")
         try:
-            with reach(host) as policy:
-                policy.bind("sim")
+            with reach(host) as controller:
+                controller.bind("sim")
                 for given, says in [
                     ({"duration": 1.0}, "duration= is for a wall-clock robot"),
                     (
@@ -335,33 +339,33 @@ def test_each_clock_refuses_the_other_s_settings_at_once() -> None:
                 ]:
                     started = time.monotonic()
                     with pytest.raises(ValueError, match=says):
-                        policy.run(predict, **given)
+                        controller.run(predict, **given)
                     assert time.monotonic() - started < 1
                 assert sim.steps == 0, "nothing was stepped"
-            with reach(host, "reach-wall") as policy:
-                policy.bind("ur10e")
+            with reach(host, "reach-wall") as controller:
+                controller.bind("ur10e")
                 for given, says in [
                     ({"episodes": 2}, "episodes= is for a lockstep robot"),
                     ({"seed": 1}, "seed= is for a lockstep robot"),
                 ]:
                     with pytest.raises(ValueError, match=says):
-                        policy.run(predict, **given)
-            with reach(host, "reach-calls") as policy:
-                policy.bind("sim")
+                        controller.run(predict, **given)
+            with reach(host, "reach-calls") as controller:
+                controller.bind("sim")
                 with pytest.raises(v2.SessionException, match="runs in lockstep"):
-                    policy.acquire()
+                    controller.acquire()
         finally:
             arm.close()
             sim.robot.close()
 
 
-def test_a_policy_binding_a_lockstep_robot_among_others_is_refused() -> None:
+def test_a_controller_binding_a_lockstep_robot_among_others_is_refused() -> None:
     with v2.Host() as host:
         sim = Sim(host)
         sim.serve()
         board = v2.Robot("board", ARM, session=host)
         try:
-            both = v2.Policy(
+            both = v2.Controller(
                 hz=25,
                 inputs={
                     "sim": inputs.joints("sim:arm", fields=["pos"]),
@@ -380,30 +384,32 @@ def test_a_policy_binding_a_lockstep_robot_among_others_is_refused() -> None:
 def test_a_lockstep_robot_is_known_by_its_declaration_before_it_serves() -> None:
     with v2.Host() as host:
         sim = Sim(host)
-        bound: list[v2.Policy] = []
-        policy = reach(host)
-        binder = threading.Thread(target=lambda: bound.append(policy.bind("sim")))
+        bound: list[v2.Controller] = []
+        controller = reach(host)
+        binder = threading.Thread(target=lambda: bound.append(controller.bind("sim")))
         binder.start()
         time.sleep(0.3)
         assert not bound, "waiting for the robot's parts"
         sim.serve()
         binder.join(10)
         try:
-            assert bound and policy.clock is v2.Clock.LOCKSTEP
-            stats = policy.run(predict)
+            assert bound and controller.clock is v2.Clock.LOCKSTEP
+            stats = controller.run(predict)
             assert stats["clock"] == "lockstep" and len(stats["episodes"]) == 1
         finally:
-            policy.close()
+            controller.close()
             sim.robot.close()
 
 
-def test_a_served_gym_env_is_run_by_a_policy_binding_by_kind(session_port: int) -> None:
+def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind(
+    session_port: int,
+) -> None:
     gym = pytest.importorskip("gymnasium")
     base = f"127.0.0.1:{session_port}"
     server = rlmesh.EnvServer(gym.make("CartPole-v1"), f"{base}/cartpole")
     server.start()
     try:
-        balance = v2.Policy(
+        balance = v2.Controller(
             hz=50,
             inputs={"x": {"kind": "gym/box", "fields": {"value": ["float32", [4]]}}},
             actions={
@@ -425,7 +431,7 @@ def test_a_served_gym_env_is_run_by_a_policy_binding_by_kind(session_port: int) 
             assert episode["terminated"] or episode["truncated"]
             assert episode["return"] == episode["steps"] > 0
         with (
-            v2.Policy(
+            v2.Controller(
                 hz=10,
                 inputs={
                     "x": {"kind": "gym/box", "fields": {"value": ["float32", [4]]}}

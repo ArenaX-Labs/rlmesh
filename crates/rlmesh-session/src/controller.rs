@@ -1,8 +1,8 @@
-//! The controller runtime: a bound policy's inputs, leases, chunks and run
+//! The controller runtime: a bound controller's inputs, leases, chunks and run
 //! loop. Language bindings wrap it; users write
 //! `predict` and nothing else.
 //!
-//! - [`Controller::bind`] waits for the robot's parts, binds the policy (refuse-and-explain),
+//! - [`Controller::bind`] waits for the robot's parts, binds the controller (refuse-and-explain),
 //!   declares the binding and opens its inputs ([`Inputs`]).
 //! - **Leases.** A background keeper holds the binding's leases while they are wanted, as one
 //!   [`LeaseGroup`]: it requests them, re-requests them after a lapse, a disarm or a re-arm (each
@@ -20,7 +20,7 @@
 //!   commanded part: `t0` at the snapshot (or at send, `t0: "send"`), the binding's action grid,
 //!   `valid_until = t0 + min(chunk × dt, ttl)`, `replace_from = t0` and the snapshot's
 //!   `based_on`.
-//! - [`Controller::run`] runs the policy loop: starts on the replan grid, one inference in
+//! - [`Controller::run`] runs the controller loop: starts on the replan grid, one inference in
 //!   flight, skipped starts with their reasons, leases requested only once a first snapshot of
 //!   the required inputs is complete, window gaps recovered from the host's history store, and
 //!   reporting through [`StartSchedule`]. On the wall clock the grid is phased just after one
@@ -35,10 +35,10 @@
 //!   inputs were read with a lease held ([`RunEvent::Shadowing`], [`RunEvent::Commanding`]), and
 //!   [`Predictor::step`] sees every start's actions, marked shadow or sent.
 //! - **Rebinding.** When a robot the binding uses comes back, restarts, redeclares its parts or
-//!   appears, the controller binds the policy again against the current parts and reopens the
+//!   appears, the controller binds the controller again against the current parts and reopens the
 //!   inputs. A gone publisher reports [`RunEvent::InputLost`] once and its skipped starts count
 //!   as `publisher_gone`; its return reports [`RunEvent::Rebound`]. If a part comes back as
-//!   something the policy cannot bind to, the run stops with [`RunError::Rebind`].
+//!   something the controller cannot bind to, the run stops with [`RunError::Rebind`].
 //!
 //! [`Controller::run`] and [`Controller::send`] block: call them from a plain thread, not from
 //! inside the async runtime.
@@ -49,9 +49,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::spec::apply::{ApplyError, Value, unpack_actions};
-use crate::spec::policy::ChunkStart;
+use crate::spec::controller::ChunkStart;
 use crate::spec::selector::Selector;
-use crate::spec::{BindError, Binding, Policy, RunOptions};
+use crate::spec::{BindError, Binding, ControllerSpec, RunOptions};
 use crate::wire::version::LEASE_HANDBACK;
 use crate::wire::{
     AuthoritySnapshot, ChannelId, ClockMode, Command, CtlError, CtlReply, CtlStatus, FieldSpec,
@@ -80,7 +80,7 @@ const REQUEST_GAP: Duration = Duration::from_millis(50);
 const BIND_NOTICE_AFTER: Duration = Duration::from_secs(3);
 
 struct BindWait<'p> {
-    policy: &'p ParticipantId,
+    controller: &'p ParticipantId,
     notice_at: tokio::time::Instant,
     said: Option<String>,
 }
@@ -100,9 +100,9 @@ impl WaitEnd {
 }
 
 impl<'p> BindWait<'p> {
-    fn new(policy: &'p ParticipantId) -> Self {
+    fn new(controller: &'p ParticipantId) -> Self {
         Self {
-            policy,
+            controller,
             notice_at: tokio::time::Instant::now() + BIND_NOTICE_AFTER,
             said: None,
         }
@@ -117,7 +117,7 @@ impl<'p> BindWait<'p> {
         loop {
             let due = tokio::time::Instant::now() >= self.notice_at;
             if due && self.said.as_deref() != Some(waiting) {
-                warn!(policy = %self.policy, "waiting for {waiting}");
+                warn!(controller = %self.controller, "waiting for {waiting}");
                 self.said = Some(waiting.to_string());
             }
             let until = if due {
@@ -177,7 +177,7 @@ pub enum ControllerError {
     /// controller (`rlmesh::realtime::bind` does).
     #[error(
         "robot {0} runs in lockstep: it steps only when driven, so this controller \
-         cannot run it (rlmesh::realtime::bind runs a policy on either clock)"
+         cannot run it (rlmesh::realtime::bind runs a controller on either clock)"
     )]
     Lockstep(ParticipantId),
 }
@@ -215,7 +215,7 @@ pub enum Sent {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RunMode {
     /// The start is skipped (`no_lease`): `predict` runs only while the
-    /// policy can command.
+    /// controller can command.
     #[default]
     Command,
     /// `predict` runs, and its actions are packed and checked as for
@@ -335,17 +335,17 @@ impl Parked {
     /// What happened, and the call that resumes it.
     pub fn message(&self) -> String {
         format!(
-            "{} was taken by {} at {:?}; this policy stays stopped until policy.resume()",
+            "{} was taken by {} at {:?}; this controller stays stopped until controller.resume()",
             self.part, self.by, self.priority
         )
     }
 }
 
-/// Parts [`Controller::release_to`] handed back to the policy its leases
+/// Parts [`Controller::release_to`] handed back to the controller its leases
 /// took them from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandBack {
-    /// That policy.
+    /// That controller.
     pub to: ParticipantId,
     /// The parts, `robot:path`.
     pub parts: Vec<String>,
@@ -441,7 +441,7 @@ pub enum RunError<E> {
     /// (`ROBOT_LOST`) or the host's liveliness went away (`HOST_LOST`).
     #[error("the session was lost: {0}")]
     Lost(Reason),
-    /// A part the binding uses came back as something the policy cannot
+    /// A part the binding uses came back as something the controller cannot
     /// bind to (another kind, shape or rate): the part, what changed and
     /// the binder's refusal. The leases were released.
     #[error("{0}")]
@@ -610,7 +610,7 @@ impl Leases {
                     part: parked.part.clone(),
                     by: parked.by.to_string(),
                     message: format!(
-                        "{} was handed back by {}; this policy takes it again",
+                        "{} was handed back by {}; this controller takes it again",
                         parked.part, parked.by
                     ),
                 },
@@ -982,7 +982,7 @@ impl Leases {
                 format!(
                     "the session host does not support {LEASE_HANDBACK}: it would take a \
                      hand-back as a plain release, so none was sent; release plainly and call \
-                     resume() in the {class} policy's process"
+                     resume() in the {class} controller's process"
                 ),
             );
         }
@@ -1004,8 +1004,8 @@ impl Leases {
                         return refuse(
                             CtlStatus::InvalidRequest,
                             format!(
-                                "cannot hand {part} back to a {class} policy: this policy took it \
-                                 from {}, a {} policy",
+                                "cannot hand {part} back to a {class} controller: this controller took it \
+                                 from {}, a {} controller",
                                 t.holder,
                                 class_name(t.priority)
                             ),
@@ -1015,7 +1015,7 @@ impl Leases {
                         return refuse(
                             CtlStatus::InvalidRequest,
                             format!(
-                                "cannot hand {part} back to a {class} policy: this policy took it \
+                                "cannot hand {part} back to a {class} controller: this controller took it \
                                  from nobody, so none is parked on it"
                             ),
                         );
@@ -1062,7 +1062,7 @@ impl Leases {
                 return Err(SessionError::Rejected(CtlError::new(
                     CtlStatus::InvalidRequest,
                     format!(
-                        "{err}; {} went back already, and this policy still holds the rest",
+                        "{err}; {} went back already, and this controller still holds the rest",
                         parts.join(", ")
                     ),
                 )));
@@ -1253,7 +1253,7 @@ struct Sources {
 }
 
 struct Rebinder {
-    policy: Policy,
+    spec: ControllerSpec,
     options: RunOptions,
     bound: Mutex<Arc<Bound>>,
     sources: Mutex<Sources>,
@@ -1284,11 +1284,11 @@ impl Rebinder {
             .chain(binding.actions.iter().filter_map(|r| r.part.as_ref()));
         robots.extend(parts.map(|p| p.owner.clone()));
         let entries = self
-            .policy
+            .spec
             .inputs
             .iter()
             .map(|i| &i.entry)
-            .chain(self.policy.actions.iter().map(|a| &a.entry));
+            .chain(self.spec.actions.iter().map(|a| &a.entry));
         for entry in entries {
             let selector = match self.options.at.get(&entry.name) {
                 Some(path) => Some(Selector::literal(path)),
@@ -1422,7 +1422,7 @@ impl Rebinder {
         changed: &[ParticipantId],
     ) -> Result<Option<RunEvent>, Failed> {
         let old = &bound.binding;
-        let next = match participant.bind(&self.policy, &self.options) {
+        let next = match participant.bind(&self.spec, &self.options) {
             Ok(next) => next,
             Err(err) if err.waiting_for().is_some() => return Ok(None),
             Err(_)
@@ -1435,7 +1435,7 @@ impl Rebinder {
             Err(err) => {
                 let uses = rows(old).any(|(_, part)| changed.contains(&part.owner));
                 if !uses {
-                    warn!(participant = %participant.id(), %err, "a robot the policy names cannot be bound");
+                    warn!(participant = %participant.id(), %err, "a robot the controller names cannot be bound");
                     return Ok(None);
                 }
                 let changes = participant.authority_view().with(|view| {
@@ -1443,7 +1443,7 @@ impl Rebinder {
                         .unwrap_or_default()
                 });
                 return Err(Failed::Stands(format!(
-                    "{changes}: policy {} no longer binds, so its run stopped.\n{err}",
+                    "{changes}: controller {} no longer binds, so its run stopped.\n{err}",
                     self.options.name
                 )));
             }
@@ -1471,7 +1471,7 @@ impl Rebinder {
                 .await
                 .map_err(|err| match err {
                     SessionError::Rejected(refusal) => Failed::Stands(format!(
-                        "the session refused policy {}'s binding again: {}",
+                        "the session refused controller {}'s binding again: {}",
                         self.options.name, refusal.message
                     )),
                     other => Failed::Transient(other),
@@ -1665,9 +1665,13 @@ fn rebound_message(
         }
     }
     if said.is_empty() {
-        return format!("policy {} bound again", next.policy);
+        return format!("controller {} bound again", next.controller);
     }
-    format!("policy {} bound again: {}", next.policy, said.join("; "))
+    format!(
+        "controller {} bound again: {}",
+        next.controller,
+        said.join("; ")
+    )
 }
 
 async fn watch_sources(
@@ -1759,7 +1763,7 @@ fn lockstep_robot(
                     .join(", ")
             };
             Err(BindError::Options(format!(
-                "the policy binds robots {}, and {} runs in lockstep: a policy runs one \
+                "the controller binds robots {}, and {} runs in lockstep: a controller runs one \
                  lockstep robot at a time, alone; bind it to that robot only",
                 names(robots.iter().copied().collect()),
                 names(lockstep),
@@ -1768,7 +1772,7 @@ fn lockstep_robot(
     }
 }
 
-/// A bound policy: see the module docs.
+/// A bound controller: see the module docs.
 pub struct Controller {
     participant: Arc<Participant>,
     rebinder: Arc<Rebinder>,
@@ -1785,7 +1789,7 @@ pub struct Controller {
 }
 
 impl Controller {
-    /// Waits for `robot`'s parts, binds `policy` to them, declares the
+    /// Waits for `robot`'s parts, binds `spec` to them, declares the
     /// binding and opens its inputs. Call it on a Tokio runtime: the
     /// controller's background tasks run there.
     ///
@@ -1796,17 +1800,17 @@ impl Controller {
     /// refusal returns at once.
     pub async fn bind(
         participant: Arc<Participant>,
-        policy: &Policy,
+        spec: &ControllerSpec,
         options: &RunOptions,
         config: ControllerConfig,
     ) -> Result<Self, ControllerError> {
-        crate::spec::bind::refuse_regardless(policy, options)?;
+        crate::spec::bind::refuse_regardless(spec, options)?;
         let robot: Option<ParticipantId> = options.robot.clone();
         let me = participant.id().clone();
         let deadline = crate::clock::deadline_after(config.bind_timeout);
         let first = match &robot {
             Some(r) => format!("robot {r} to declare its parts"),
-            None => crate::spec::bind::waiting_before_any(policy, options)
+            None => crate::spec::bind::waiting_before_any(spec, options)
                 .unwrap_or_else(|| "a robot to declare its parts".to_string()),
         };
         let mut view = participant.watch();
@@ -1831,7 +1835,7 @@ impl Controller {
             return Err(ControllerError::Lockstep(lockstep));
         }
         let binding = loop {
-            match participant.bind(policy, options) {
+            match participant.bind(spec, options) {
                 Ok(binding) => break binding,
                 Err(err) => {
                     let Some(waiting) = err.waiting_for() else {
@@ -1860,7 +1864,7 @@ impl Controller {
         participant.declare_bound(&binding).await?;
         let inputs = Inputs::open(&participant, &binding).await?;
         let rebinder = Arc::new(Rebinder {
-            policy: policy.clone(),
+            spec: spec.clone(),
             options: options.clone(),
             bound: Mutex::new(Arc::new(Bound {
                 binding: Arc::new(binding.clone()),
@@ -1962,7 +1966,7 @@ impl Controller {
         self.participant.health(timeout).await
     }
 
-    /// A policy start now: the snapshot (session time), each input through
+    /// A controller start now: the snapshot (session time), each input through
     /// its plan, and the session time it was taken at.
     pub fn observe(&self) -> Result<(Observation, i64), ObserveError> {
         let now = self.participant.session_now_ns();
@@ -2011,7 +2015,7 @@ impl Controller {
 
     /// What this controller waits for before it can command, when the
     /// session is not armed: its mode in words. `None` while armed or
-    /// active, and for a policy that commands nothing.
+    /// active, and for a controller that commands nothing.
     pub fn waiting(&self) -> Option<String> {
         if self.binding().channels().is_empty() {
             return None;
@@ -2024,13 +2028,13 @@ impl Controller {
         match mode {
             Mode::Armed | Mode::Active => None,
             Mode::Disarmed => Some(format!(
-                "the session is DISARMED: this policy commands nothing until it is armed ({arm})"
+                "the session is DISARMED: this controller commands nothing until it is armed ({arm})"
             )),
             Mode::Safe => Some(format!(
-                "the session is SAFE: this policy commands nothing until it is armed again ({arm})"
+                "the session is SAFE: this controller commands nothing until it is armed again ({arm})"
             )),
             Mode::Estop => Some(
-                "the session is in ESTOP: this policy commands nothing until the e-stop is \
+                "the session is in ESTOP: this controller commands nothing until the e-stop is \
                  cleared and the session disarmed and armed again"
                     .into(),
             ),
@@ -2180,8 +2184,8 @@ impl Controller {
         self.leases.release(&self.participant).await
     }
 
-    /// Gives the leases back to the `to`-class policy they took the parts from,
-    /// and stops the keeper from re-requesting them. That policy resumes those
+    /// Gives the leases back to the `to`-class controller they took the parts from,
+    /// and stops the keeper from re-requesting them. That controller resumes those
     /// parts as by its own [`Self::resume`], with a [`RunEvent::HandedBack`]; a
     /// plain [`Self::release`] leaves it parked. Waits, up to the wait timeout,
     /// for it to hold them again ([`HandBack::taken`]).
@@ -2189,7 +2193,7 @@ impl Controller {
     /// # Errors
     ///
     /// Refused, with nothing released, when a lease took its part from nobody or
-    /// from another class, when the robot is held, or when that policy or the
+    /// from another class, when the robot is held, or when that controller or the
     /// host does not support `lease.handback`.
     pub async fn release_to(&self, to: PriorityClass) -> Result<Vec<HandBack>, SessionError> {
         let handed = self.leases.hand_back(&self.participant, to).await?;
@@ -2250,7 +2254,7 @@ impl Controller {
             .find(|(entry, _)| binding.action(entry).is_none())
         {
             return Err(SendError::Value(format!(
-                "{entry:?} is not an action of this policy (its actions: {})",
+                "{entry:?} is not an action of this controller (its actions: {})",
                 action_names(&binding)
             )));
         }
@@ -2332,7 +2336,7 @@ impl Controller {
         Ok(sent)
     }
 
-    /// Runs the policy loop until [`Self::stop`], the run's duration, or a
+    /// Runs the controller loop until [`Self::stop`], the run's duration, or a
     /// failure, then gives the leases back. Blocks the calling thread,
     /// which is where `predict` runs.
     pub fn run<P: Predictor>(

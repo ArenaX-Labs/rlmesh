@@ -7,8 +7,8 @@ use core::fmt;
 use crate::wire::ParticipantId;
 use crate::wire::part::PartSpec;
 
+use crate::spec::controller::{Allow, Allows, Entry, RunOptions};
 use crate::spec::kinds::Kind;
-use crate::spec::policy::{Allow, Allows, Entry, RunOptions};
 
 /// A binder diagnostic code (lowercase; wire statuses are uppercase and
 /// never share a name).
@@ -77,8 +77,8 @@ pub struct Problem {
 /// A refused binding: every problem found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refusal {
-    /// The policy.
-    pub policy: String,
+    /// The controller.
+    pub controller: String,
     /// The robot.
     pub robot: ParticipantId,
     /// The scope.
@@ -93,7 +93,7 @@ pub struct Refusal {
 /// Why nothing was bound.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BindError {
-    /// The run options do not fit the session or the policy.
+    /// The run options do not fit the session or the controller.
     Options(String),
     /// Bound and refused, with every problem.
     Refused(Box<Refusal>),
@@ -146,7 +146,7 @@ impl BindError {
     }
 }
 
-const BIND_CALL: &str = "policy.bind";
+const BIND_CALL: &str = "controller.bind";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RunCall {
@@ -262,7 +262,7 @@ pub(super) fn problem(code: Code, slot: &Slot<'_>, head: String, body: Vec<Strin
 impl<'a> Binder<'a> {
     pub(super) fn refusal(&mut self) -> BindError {
         BindError::Refused(Box::new(Refusal {
-            policy: self.options.name.clone(),
+            controller: self.options.name.clone(),
             robot: self.robot.clone(),
             under: self.options.under.as_ref().map(ToString::to_string),
             captures: self
@@ -311,7 +311,7 @@ impl<'a> Binder<'a> {
             (
                 format!("{}: {} has no {kind} part.", slot.subject(), slot.robot),
                 vec![format!(
-                    "    fix: this policy needs {need}; it cannot run on {}.",
+                    "    fix: this controller needs {need}; it cannot run on {}.",
                     slot.robot
                 )],
             )

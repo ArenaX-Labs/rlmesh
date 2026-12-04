@@ -1,6 +1,6 @@
-"""Typed constructors for a policy's inputs (Experimental).
+"""Typed constructors for a controller's inputs (Experimental).
 
-Each returns the plain dict the policy map takes, with only the keys given,
+Each returns the plain dict the controller spec takes, with only the keys given,
 so a map can mix them with dicts and the host still checks every rule::
 
     from rlmesh.realtime import inputs
@@ -14,10 +14,10 @@ a segment may be ``*`` or a ``{capture}``. Leave it out to bind any part of
 the kind.
 
 Keyword arguments every input takes: ``optional`` (may stay unbound, read
-as blank; it needs ``"blank"`` in ``allow``, the entry's, the policy's or
-the bind call's, or the binding is refused), ``max_age_ms`` (the oldest sample the policy accepts
+as blank; it needs ``"blank"`` in ``allow``, the entry's, the controller's or
+the bind call's, or the binding is refused), ``max_age_ms`` (the oldest sample the controller accepts
 at a start) and ``allow`` (the conversions this entry may use, beside the
-policy's own). ``"hold"`` hands the policy a sample older than
+controller's own). ``"hold"`` hands the controller a sample older than
 ``max_age_ms``, flagged, instead of skipping the start, while its publisher
 is still in the session; once the publisher leaves, an optional input
 allowed ``"blank"`` reads blank until it is back, ``"hold"`` or not. A streamed kind also takes ``history`` (a window of that many
@@ -631,7 +631,7 @@ _BUILDERS: dict[str, Any] = {
 def of(part: Mapping[str, Any], at: str | None = None, **options: Any) -> Entry:
     """An input that reads ``part``, declared with :mod:`rlmesh.realtime.parts`: its kind and fields copied.
 
-    For a part a policy publishes, declare it once and read it by pointing
+    For a part a controller publishes, declare it once and read it by pointing
     at that declaration::
 
         POSE = parts.custom(

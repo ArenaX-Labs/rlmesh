@@ -6,11 +6,11 @@ use crate::prelude::*;
 use crate::wire::part::{DType, Encoding, FieldSpec, PartSpec};
 
 use crate::spec::contract;
+use crate::spec::controller::{Allow, ImageFormat, ImageLayout, Input, Names, Source};
 use crate::spec::convert;
 use crate::spec::explain::{hz, num};
 use crate::spec::kinds::{Kind, quantity};
 use crate::spec::plan::{Delivered, Delivery, Order, Plan, Step};
-use crate::spec::policy::{Allow, ImageFormat, ImageLayout, Input, Names, Source};
 use crate::spec::rotation::Rotation;
 use crate::spec::units::Quantity;
 

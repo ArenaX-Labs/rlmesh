@@ -1,6 +1,6 @@
 //! Cross-robot geometry: each place's pose is data, the
 //! static pose of one of its robot's frames in the scene frame `world`
-//! (REP-103, z up). The binder never transforms a value; a policy
+//! (REP-103, z up). The binder never transforms a value; a controller
 //! that needs another robot's frame composes two poses with [`between`].
 
 #[allow(unused_imports)]

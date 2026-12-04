@@ -8,7 +8,7 @@
 //!   [ambiguous] input "image" (kind camera, at "*/cam") matches 2 parts:
 //!       wrist/cam   camera 640x480 @30 Hz
 //!       scene/cam   camera 1280x720 @15 Hz
-//!     fix: policy.bind(at={"image": "scene/cam"})
+//!     fix: controller.bind(at={"image": "scene/cam"})
 //! ```
 //!
 //! A binding table has one row per entry (direction, part, status, plan and
@@ -96,12 +96,12 @@ fn columns(rows: &[Vec<String>], indent: &str) -> Vec<String> {
 }
 
 fn header(
-    policy: &str,
+    controller: &str,
     robot: &str,
     under: Option<&String>,
     captures: &[(String, String)],
 ) -> String {
-    let mut text = format!("{policy} on {robot}");
+    let mut text = format!("{controller} on {robot}");
     if let Some(under) = under {
         text.push_str(&format!(" under {under:?}"));
     }
@@ -164,7 +164,7 @@ impl fmt::Display for Refusal {
             f,
             "binding refused: {} ({n} problem{})",
             header(
-                &self.policy,
+                &self.controller,
                 self.robot.as_str(),
                 self.under.as_ref(),
                 &self.captures
@@ -228,7 +228,7 @@ impl Binding {
         let mut out = format!(
             "binding {}: {}, {}, fingerprint {}\nreplan {} Hz\n\n",
             header(
-                &self.policy,
+                &self.controller,
                 self.robot.as_str(),
                 self.under.as_ref(),
                 &self.captures

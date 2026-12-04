@@ -62,8 +62,8 @@ def bench() -> Iterator[tuple[realtime.Host, realtime.Robot]]:
         yield host, robot
 
 
-def binds(host: realtime.Host, name: str, **policy: Any) -> realtime.BindingTable:
-    with realtime.Policy(**policy, session=host, name=name) as bound:
+def binds(host: realtime.Host, name: str, **controller: Any) -> realtime.BindingTable:
+    with realtime.Controller(**controller, session=host, name=name) as bound:
         return bound.bind("bench").binding
 
 
@@ -374,12 +374,14 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-@pytest.mark.parametrize(("name", "policy"), OPTIONS, ids=[name for name, _ in OPTIONS])
+@pytest.mark.parametrize(
+    ("name", "controller"), OPTIONS, ids=[name for name, _ in OPTIONS]
+)
 def test_every_builder_with_its_options_binds(
-    bench: tuple[realtime.Host, realtime.Robot], name: str, policy: dict[str, Any]
+    bench: tuple[realtime.Host, realtime.Robot], name: str, controller: dict[str, Any]
 ) -> None:
     host, _ = bench
-    table = binds(host, name, hz=10, **policy)
+    table = binds(host, name, hz=10, **controller)
     assert table.warnings == [] or all(isinstance(w, str) for w in table.warnings)
 
 
@@ -394,7 +396,7 @@ def test_a_hand_written_dict_and_a_builder_bind_alike(
         inputs={"q": inputs.joints("bench:arm", fields=["pos"])},
         actions={"arm": actions.joints("bench:arm", command="position", chunk=4)},
     )
-    with realtime.Policy(
+    with realtime.Controller(
         {
             "hz": 10,
             "inputs": {"q": {"kind": "joints", "at": "bench:arm", "fields": ["pos"]}},
@@ -426,7 +428,7 @@ GIMBAL = {
 AIM = {"aim": parts.custom("x/aim", hz=20, fields={"xy": parts.array("float32", 2)})}
 
 
-def test_a_keyword_policy_drives_a_robot_through_its_part_handles() -> None:
+def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
     with (
         realtime.Host(lease_grace_ms=1000) as host,
         realtime.Robot("gimbal", GIMBAL, session=host) as robot,
@@ -469,19 +471,19 @@ def test_a_keyword_policy_drives_a_robot_through_its_part_handles() -> None:
         ticker = threading.Thread(target=loop, daemon=True)
         ticker.start()
         ages: list[float | None] = []
-        seen: list[realtime.Policy] = []
+        seen: list[realtime.Controller] = []
 
         def predict(
-            obs: realtime.Observation, policy: realtime.Policy
+            obs: realtime.Observation, controller: realtime.Controller
         ) -> dict[str, Any]:
             ages.append(obs.age_ms("q"))
-            seen.append(policy)
-            policy.publish("aim", xy=np.array([0.25, 0.5], np.float32))
+            seen.append(controller)
+            controller.publish("aim", xy=np.array([0.25, 0.5], np.float32))
             return {"servos": np.full((4, 2), 0.3, np.float32)}
 
         try:
             with (
-                realtime.Policy(
+                realtime.Controller(
                     hz=20,
                     inputs={"q": inputs.joints("gimbal:servos", fields=["pos"])},
                     actions={
@@ -493,7 +495,7 @@ def test_a_keyword_policy_drives_a_robot_through_its_part_handles() -> None:
                     name="tracker",
                     publishes=AIM,
                 ) as tracker,
-                realtime.Policy(
+                realtime.Controller(
                     hz=20,
                     inputs={"aim": inputs.of(AIM["aim"], at="tracker:aim")},
                     session=host,
@@ -511,7 +513,7 @@ def test_a_keyword_policy_drives_a_robot_through_its_part_handles() -> None:
                     "the servos driven",
                     lambda: bool(applied) and abs(applied[-1] - 0.3) < 1e-6,
                 )
-                assert seen and all(policy is tracker for policy in seen)
+                assert seen and all(controller is tracker for controller in seen)
                 assert ages and all(age is not None and age >= 0.0 for age in ages)
 
                 viewer.bind()
@@ -535,8 +537,8 @@ def test_a_keyword_policy_drives_a_robot_through_its_part_handles() -> None:
                 ):
                     obs.age_ms("cam")
 
-                check(tracker.stats(), results.PolicyStats, "stats()")
-                check(tracker.health(), results.Health, "Policy.health()")
+                check(tracker.stats(), results.ControllerStats, "stats()")
+                check(tracker.health(), results.Health, "Controller.health()")
                 check(robot.health(), results.Health, "Robot.health()")
                 check(robot.edge_stats("servos"), results.EdgeStats, "edge_stats()")
                 check(servos.edge_stats(), results.EdgeStats, "RobotPart.edge_stats()")
@@ -548,7 +550,9 @@ def test_a_keyword_policy_drives_a_robot_through_its_part_handles() -> None:
                     return link is not None and link["run"] is not None
 
                 wait_until("the tracker's run in the host's health", reported)
-                check(tracker.health(), results.Health, "Policy.health() with a run")
+                check(
+                    tracker.health(), results.Health, "Controller.health() with a run"
+                )
                 wait_until(
                     "the host's own rows",
                     lambda: any(r["chunks_accepted"] > 0 for r in host.health()),
@@ -557,16 +561,16 @@ def test_a_keyword_policy_drives_a_robot_through_its_part_handles() -> None:
                 tracker.stop()
                 thread.join(WAIT)
                 [stats] = running
-                check(stats, results.PolicyStats, "run()")
+                check(stats, results.ControllerStats, "run()")
                 check(tracker.events(), list[results.Event], "events()")
         finally:
             stop.set()
             ticker.join(WAIT)
 
 
-def test_a_policy_without_a_timeout_waits_for_a_late_robot() -> None:
+def test_a_controller_without_a_timeout_waits_for_a_late_robot() -> None:
     with realtime.Host() as host:
-        policy = realtime.Policy(
+        controller = realtime.Controller(
             hz=10,
             inputs={"q": inputs.joints("late:servos")},
             session=host,
@@ -575,22 +579,22 @@ def test_a_policy_without_a_timeout_waits_for_a_late_robot() -> None:
         )
         bound: list[object] = []
         thread = threading.Thread(
-            target=lambda: bound.append(policy.bind("late")), daemon=True
+            target=lambda: bound.append(controller.bind("late")), daemon=True
         )
         thread.start()
         time.sleep(1.5)
         assert thread.is_alive() and not bound
         with realtime.Robot("late", GIMBAL, session=host):
             thread.join(WAIT)
-            assert bound[0] is policy and isinstance(
-                policy.binding, realtime.BindingTable
+            assert bound[0] is controller and isinstance(
+                controller.binding, realtime.BindingTable
             )
-        policy.close()
+        controller.close()
 
 
 def test_a_long_bind_says_what_it_waits_for(capfd: pytest.CaptureFixture[str]) -> None:
     with realtime.Host() as host:
-        quick = realtime.Policy(
+        quick = realtime.Controller(
             hz=10,
             inputs={"q": inputs.joints("near:servos")},
             session=host,
@@ -600,14 +604,14 @@ def test_a_long_bind_says_what_it_waits_for(capfd: pytest.CaptureFixture[str]) -
             quick.bind("near")
             quick.close()
         assert "waiting for" not in capfd.readouterr().err
-        policy = realtime.Policy(
+        controller = realtime.Controller(
             hz=10,
             inputs={"q": inputs.joints("late:servos")},
             session=host,
             name="patient",
             timeout=None,
         )
-        thread = threading.Thread(target=lambda: policy.bind("late"), daemon=True)
+        thread = threading.Thread(target=lambda: controller.bind("late"), daemon=True)
         thread.start()
         time.sleep(1.0)
         assert "waiting for" not in capfd.readouterr().err
@@ -617,12 +621,12 @@ def test_a_long_bind_says_what_it_waits_for(capfd: pytest.CaptureFixture[str]) -
         with realtime.Robot("late", GIMBAL, session=host):
             thread.join(WAIT)
             assert not thread.is_alive()
-        policy.close()
+        controller.close()
 
 
-def test_bind_overrides_the_timeout_of_its_policy() -> None:
+def test_bind_overrides_the_timeout_of_its_controller() -> None:
     with realtime.Host() as host:
-        policy = realtime.Policy(
+        controller = realtime.Controller(
             hz=10,
             inputs={"q": inputs.joints("absent:servos")},
             session=host,
@@ -631,16 +635,16 @@ def test_bind_overrides_the_timeout_of_its_policy() -> None:
         )
         started = time.monotonic()
         with pytest.raises(TimeoutError, match="absent"):
-            policy.bind("absent", timeout=0.3)
+            controller.bind("absent", timeout=0.3)
         assert time.monotonic() - started < 5.0
-        with pytest.raises(ValueError, match='"policy"'):
-            policy.bind("absent", timeout="later")  # pyright: ignore[reportArgumentType]
-        policy.close()
+        with pytest.raises(ValueError, match='"controller"'):
+            controller.bind("absent", timeout="later")  # pyright: ignore[reportArgumentType]
+        controller.close()
 
 
-def test_bind_takes_the_policy_timeout_by_name() -> None:
+def test_bind_takes_the_controller_timeout_by_name() -> None:
     with realtime.Host() as host:
-        policy = realtime.Policy(
+        controller = realtime.Controller(
             hz=10,
             inputs={"q": inputs.joints("absent:servos")},
             session=host,
@@ -648,13 +652,13 @@ def test_bind_takes_the_policy_timeout_by_name() -> None:
             timeout=0.3,
         )
         with pytest.raises(TimeoutError, match="absent"):
-            policy.bind("absent", timeout="policy")
-        policy.close()
+            controller.bind("absent", timeout="controller")
+        controller.close()
 
 
 def test_an_optional_input_that_may_not_go_blank_is_refused_at_once() -> None:
     with realtime.Host() as host:
-        policy = realtime.Policy(
+        controller = realtime.Controller(
             hz=10,
             inputs={
                 "left": inputs.joints(
@@ -667,14 +671,14 @@ def test_an_optional_input_that_may_not_go_blank_is_refused_at_once() -> None:
         )
         started = time.monotonic()
         with pytest.raises(realtime.BindingRefused, match=r'allow=\["blank"\]'):
-            policy.bind()
+            controller.bind()
         assert time.monotonic() - started < 5.0
-        policy.close()
+        controller.close()
 
 
 def test_a_wait_without_a_timeout_stops_on_ctrl_c() -> None:
     with realtime.Host() as host:
-        policy = realtime.Policy(
+        controller = realtime.Controller(
             hz=10,
             inputs={"q": inputs.joints("absent:servos")},
             session=host,
@@ -685,10 +689,10 @@ def test_a_wait_without_a_timeout_stops_on_ctrl_c() -> None:
         timer.start()
         try:
             with pytest.raises(KeyboardInterrupt):
-                policy.bind("absent")
+                controller.bind("absent")
         finally:
             timer.cancel()
-            policy.close()
+            controller.close()
 
 
 SERVOS = {"servos": GIMBAL["servos"]}

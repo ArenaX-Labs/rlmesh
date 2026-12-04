@@ -91,15 +91,15 @@ fn declared_and_measured_rates_stay_separate_and_name_their_clocks() {
     assert!(close(arm.capture_hz, 500.0, 5.0), "{:?}", arm.capture_hz);
     assert_eq!(
         arm.admitted,
-        [("policy".to_string(), "latest@50".to_string())]
+        [("controller".to_string(), "latest@50".to_string())]
     );
     assert_eq!(arm.admitted_hz, Some(50.0));
     assert_eq!(arm.plan, "latest@53");
     let (who, rate) = &arm.heard[0];
-    assert_eq!(who, "policy");
+    assert_eq!(who, "controller");
     assert!(
         close(*rate, 500.0, 5.0),
-        "the policy's seq advance: {rate:?}"
+        "the controller's seq advance: {rate:?}"
     );
     assert!(arm.drift.is_none());
 
@@ -110,24 +110,32 @@ fn declared_and_measured_rates_stay_separate_and_name_their_clocks() {
     assert!(close(cam.received_hz, 20.0, 1.0), "{:?}", cam.received_hz);
     assert!(cam.drift.is_none(), "produced matches declared");
 
-    let policy = view
+    let controller = view
         .controllers
         .iter()
-        .find(|c| c.id == "policy")
-        .expect("policy");
-    assert!(!policy.manual);
-    assert_eq!(policy.replan_hz, Some(50.0));
-    assert!(close(policy.starts_hz, 50.0, 1.0), "{:?}", policy.starts_hz);
-    assert!(close(policy.completions_hz, 50.0, 1.0));
-    assert!(close(policy.chunks_hz, 50.0, 2.0), "{:?}", policy.chunks_hz);
-    let (age, max) = policy.chunk_age_ms.expect("chunk ages");
+        .find(|c| c.id == "controller")
+        .expect("controller");
+    assert!(!controller.manual);
+    assert_eq!(controller.replan_hz, Some(50.0));
+    assert!(
+        close(controller.starts_hz, 50.0, 1.0),
+        "{:?}",
+        controller.starts_hz
+    );
+    assert!(close(controller.completions_hz, 50.0, 1.0));
+    assert!(
+        close(controller.chunks_hz, 50.0, 2.0),
+        "{:?}",
+        controller.chunks_hz
+    );
+    let (age, max) = controller.chunk_age_ms.expect("chunk ages");
     assert!(
         (age - 2.0).abs() < 1e-6 && (max - 2.0).abs() < 1e-6,
         "{age} {max}"
     );
-    let coverage = policy.coverage_ms.expect("coverage");
+    let coverage = controller.coverage_ms.expect("coverage");
     assert!(coverage > 15.0 && coverage <= 40.0, "{coverage}");
-    assert_eq!(policy.leases, ["ur10e/arm"]);
+    assert_eq!(controller.leases, ["ur10e/arm"]);
     let operator = view
         .controllers
         .iter()
@@ -143,17 +151,17 @@ fn declared_and_measured_rates_stay_separate_and_name_their_clocks() {
     assert!(
         edge.holder
             .as_deref()
-            .is_some_and(|h| h.starts_with("policy (model)"))
+            .is_some_and(|h| h.starts_with("controller (model)"))
     );
     assert!(
         edge.last_chunk
             .as_deref()
-            .is_some_and(|c| c.starts_with("policy t"))
+            .is_some_and(|c| c.starts_with("controller t"))
     );
 }
 
 #[test]
-fn a_slow_policy_and_a_stalled_edge_show_as_drift_skips_and_deadline_misses() {
+fn a_slow_controller_and_a_stalled_edge_show_as_drift_skips_and_deadline_misses() {
     let mut w = World::ur10e();
     w.run(1_000);
     w.stall_until = w.now + 20 * MS;
@@ -181,14 +189,14 @@ fn a_slow_policy_and_a_stalled_edge_show_as_drift_skips_and_deadline_misses() {
     w.run.drifting = true;
     w.run(500);
     let view = w.model.view(w.now);
-    let policy = view
+    let controller = view
         .controllers
         .iter()
-        .find(|c| c.id == "policy")
-        .expect("policy");
-    assert_eq!(policy.busy_skips, 40);
-    assert!(policy.drifting);
-    assert!(close(policy.pending_ms, 2_000.0, 1e-6));
+        .find(|c| c.id == "controller")
+        .expect("controller");
+    assert_eq!(controller.busy_skips, 40);
+    assert!(controller.drifting);
+    assert!(close(controller.pending_ms, 2_000.0, 1e-6));
 
     w.edge_mode = EdgeMode::Hold;
     w.run(50);
@@ -298,7 +306,7 @@ fn the_timeline_follows_leases_epochs_preemption_and_estop() {
     w.grant("operator");
     w.run(300);
     let stale = LeaseToken(1);
-    w.chunk("policy", stale);
+    w.chunk("controller", stale);
     w.verb(
         "cockpit",
         Command::Estop {
@@ -320,14 +328,14 @@ fn the_timeline_follows_leases_epochs_preemption_and_estop() {
         .collect();
     let has = |kind: &str, text: &str| events.iter().any(|(k, t)| *k == kind && t.contains(text));
     assert!(has("mode", "attached: DISARMED in epoch 1"), "{events:#?}");
-    assert!(has("binding", "policy bound"));
+    assert!(has("binding", "controller bound"));
     assert!(has("mode", "epoch 1 -> 2"));
     assert!(has("mode", "DISARMED -> ARMED"));
-    assert!(has("lease", "ur10e/arm granted to policy (model"));
+    assert!(has("lease", "ur10e/arm granted to controller (model"));
     assert!(has("mode", "ARMED -> ACTIVE"));
     assert!(has(
         "lease",
-        "ur10e/arm preempted: operator (operator) took it from policy (model)"
+        "ur10e/arm preempted: operator (operator) took it from controller (model)"
     ));
     assert!(has("mode", "ACTIVE -> ESTOP"));
     assert!(has("estop", "e-stop latched"));
@@ -343,7 +351,7 @@ fn the_timeline_follows_leases_epochs_preemption_and_estop() {
     assert_eq!(holders.len(), 4, "{holders:?}");
     assert!(
         holders[0] == "free"
-            && holders[1].starts_with("policy")
+            && holders[1].starts_with("controller")
             && holders[2].starts_with("operator")
             && holders[3] == "free"
     );
@@ -389,8 +397,8 @@ fn the_binding_table_follows_the_spec_layout() {
     let b = view
         .bindings
         .iter()
-        .find(|b| b.subtitle.starts_with("policy"))
-        .expect("policy");
+        .find(|b| b.subtitle.starts_with("controller"))
+        .expect("controller");
     assert!(
         b.title
             .starts_with("binding reach on ur10e: 2 inputs, 1 actions, fingerprint "),

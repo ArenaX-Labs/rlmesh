@@ -12,8 +12,8 @@ use crate::prelude::*;
 
 use serde::{Deserialize, Serialize};
 
+use crate::spec::controller::{ImageLayout, Resample};
 use crate::spec::plan::Fit;
-use crate::spec::policy::{ImageLayout, Resample};
 use crate::spec::projection::Projection;
 use crate::spec::role::Advisory;
 use crate::spec::role::frames::{FrameRef, Provenance};

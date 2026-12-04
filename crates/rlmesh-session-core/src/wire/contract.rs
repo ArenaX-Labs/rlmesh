@@ -42,7 +42,7 @@ pub struct StreamContract {
     /// The effective freshness bound after precedence; `None` for
     /// events, which are never stale.
     pub max_age: Option<Duration>,
-    /// Whether the bound was declared (policy or robot) rather than
+    /// Whether the bound was declared (controller or robot) rather than
     /// derived. An explicit bound the contract cannot meet is refused.
     pub max_age_explicit: bool,
 }

@@ -6,7 +6,7 @@ fn a_chunk_without_dt_takes_the_bindings_action_grid() {
     let cmd = f.ch("cmd");
     Fixture::run(
         &mut f.auth,
-        "policy",
+        "controller",
         Command::DeclareBinding {
             fingerprint: Fingerprint::from(7),
             revision: 2,
@@ -21,9 +21,9 @@ fn a_chunk_without_dt_takes_the_bindings_action_grid() {
             }],
         },
     );
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    let mut chunk = f.chunk("policy", &lease, 1, 0, 5);
+    let mut chunk = f.chunk("controller", &lease, 1, 0, 5);
     chunk.dt_ns = 0;
     f.accept(chunk, 0).expect("accept");
     let first = f.tick(9 * MS).action.expect("due");
@@ -32,7 +32,7 @@ fn a_chunk_without_dt_takes_the_bindings_action_grid() {
 
     Fixture::run(
         &mut f.auth,
-        "policy",
+        "controller",
         Command::DeclareBinding {
             fingerprint: Fingerprint::from(8),
             revision: 3,
@@ -43,9 +43,9 @@ fn a_chunk_without_dt_takes_the_bindings_action_grid() {
             grids: Vec::new(),
         },
     );
-    let lease = f.grant("policy", 11 * MS);
+    let lease = f.grant("controller", 11 * MS);
     f.publish(11 * MS);
-    let mut chunk = f.chunk("policy", &lease, 1, 11 * MS, 5);
+    let mut chunk = f.chunk("controller", &lease, 1, 11 * MS, 5);
     chunk.dt_ns = 0;
     f.accept(chunk, 11 * MS).expect("accept");
     assert_eq!(f.tick(12 * MS).action.expect("due").dt_ns, MS);
@@ -55,10 +55,10 @@ fn a_chunk_without_dt_takes_the_bindings_action_grid() {
 fn clock_conversion_never_extends_a_deadline_and_transit_is_checked() {
     let mut f = Fixture::new();
     let session_now = 1_000 * MS;
-    let lease = f.grant("policy", session_now);
+    let lease = f.grant("controller", session_now);
     f.mapping = Some((1_000 * MS, 2 * MS as u64));
     f.publish(session_now);
-    let mut chunk = f.chunk("policy", &lease, 1, session_now, 100);
+    let mut chunk = f.chunk("controller", &lease, 1, session_now, 100);
     chunk.valid_until_ns = session_now + 30 * MS;
     chunk.publish_ns = 0;
     f.accept(chunk, 0).expect("accept");
@@ -70,34 +70,34 @@ fn clock_conversion_never_extends_a_deadline_and_transit_is_checked() {
         "void after the conservative deadline"
     );
 
-    let mut stale = f.chunk("policy", &lease, 2, session_now, 10);
+    let mut stale = f.chunk("controller", &lease, 2, session_now, 10);
     stale.publish_ns = -197 * MS;
     assert_eq!(
         f.accept(stale, 0),
         Err(Rejection::TooOld),
         "197 + 2 + 2 > 200"
     );
-    let mut fresh = f.chunk("policy", &lease, 3, session_now, 10);
+    let mut fresh = f.chunk("controller", &lease, 3, session_now, 10);
     fresh.publish_ns = -195 * MS;
     f.accept(fresh, 0).expect("195 + 4 <= 200");
 
     assert_eq!(
-        f.accept(f.chunk("policy", &lease, 4, session_now, 10), 99 * MS),
+        f.accept(f.chunk("controller", &lease, 4, session_now, 10), 99 * MS),
         Err(Rejection::LeaseExpired)
     );
 
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.mapping = Some((0, 51 * MS as u64));
     f.publish(0);
     assert_eq!(
-        f.accept(f.chunk("policy", &lease, 1, 0, 10), 0),
+        f.accept(f.chunk("controller", &lease, 1, 0, 10), 0),
         Err(Rejection::ClockUncertain)
     );
     f.mapping = None;
     f.publish(0);
     assert_eq!(
-        f.accept(f.chunk("policy", &lease, 2, 0, 10), 0),
+        f.accept(f.chunk("controller", &lease, 2, 0, 10), 0),
         Err(Rejection::NoClockMapping)
     );
     assert_eq!(
@@ -109,10 +109,10 @@ fn clock_conversion_never_extends_a_deadline_and_transit_is_checked() {
 
 fn at_error(path: &str, error_ms: u64) -> (Fixture, Result<SpliceOutcome, Rejection>) {
     let mut f = Fixture::with(EdgeConfig::default(), true, &[path], None);
-    let lease = f.grant_with("policy", path, &[], 0);
+    let lease = f.grant_with("controller", path, &[], 0);
     f.mapping = Some((0, error_ms * MS as u64));
     f.publish(0);
-    let chunk = f.chunk_for(path, "policy", &lease, 1, 0, 10, 0.0);
+    let chunk = f.chunk_for(path, "controller", &lease, 1, 0, 10, 0.0);
     let outcome = f.accept(chunk, 0);
     (f, outcome)
 }
@@ -141,15 +141,15 @@ fn a_group_takes_its_strictest_members_clock_bound() {
         &["mixed", "mixed/strict"],
         None,
     );
-    let lease = f.grant_with("policy", "mixed", &[], 0);
+    let lease = f.grant_with("controller", "mixed", &[], 0);
     f.mapping = Some((0, 20 * MS as u64));
     f.publish(0);
-    let chunk = f.chunk_for("mixed", "policy", &lease, 1, 0, 10, 0.0);
+    let chunk = f.chunk_for("mixed", "controller", &lease, 1, 0, 10, 0.0);
     assert_eq!(f.accept(chunk, 0), Err(Rejection::ClockUncertain));
     let snapshot = f.snapshot.as_ref().expect("published");
     let channel = lease.channel;
     assert_eq!(
-        snapshot.clock_refusal(channel, &pid("policy")).as_ref(),
+        snapshot.clock_refusal(channel, &pid("controller")).as_ref(),
         f.edge.clock_refused(),
         "the authority state judges as the edge does"
     );
@@ -162,7 +162,7 @@ fn a_passing_judgement_clears_the_refusal() {
     let lease = f.snapshot.as_ref().expect("published").leases[0].clone();
     f.mapping = Some((0, MS as u64));
     f.publish(0);
-    let chunk = f.chunk_for("tight", "policy", &lease, 2, 0, 10, 0.0);
+    let chunk = f.chunk_for("tight", "controller", &lease, 2, 0, 10, 0.0);
     f.accept(chunk, 0).expect("back within the bound");
     assert_eq!(f.edge.clock_refused(), None);
 }
@@ -170,30 +170,30 @@ fn a_passing_judgement_clears_the_refusal() {
 #[test]
 fn a_chunks_life_is_shortened_by_both_clocks_error() {
     let mut f = Fixture::with(EdgeConfig::default(), true, &["short"], None);
-    let lease = f.grant_with("policy", "short", &[], 0);
+    let lease = f.grant_with("controller", "short", &[], 0);
     f.mapping = Some((0, 5 * MS as u64));
     f.publish(0);
-    let mut chunk = f.chunk_for("short", "policy", &lease, 1, 0, 60, 0.0);
+    let mut chunk = f.chunk_for("short", "controller", &lease, 1, 0, 60, 0.0);
     chunk.valid_until_ns = 90 * MS;
     f.accept(chunk, 0).expect("accept");
     assert_eq!(f.tick(29 * MS).mode, EdgeMode::Driving);
     assert_eq!(f.tick(31 * MS).mode, EdgeMode::Hold);
 
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.mapping = Some((0, 10 * MS as u64));
     f.publish(0);
-    let mut chunk = f.chunk("policy", &lease, 1, 0, 100);
+    let mut chunk = f.chunk("controller", &lease, 1, 0, 100);
     chunk.valid_until_ns = 50 * MS;
     f.accept(chunk, 0).expect("accept");
     assert_eq!(f.tick(29 * MS).mode, EdgeMode::Driving);
     assert_eq!(f.tick(31 * MS).mode, EdgeMode::Hold, "50 − 10 − 10");
 
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.mapping = Some((0, 40 * MS as u64));
     f.publish(0);
-    let mut chunk = f.chunk("policy", &lease, 1, 0, 10);
+    let mut chunk = f.chunk("controller", &lease, 1, 0, 10);
     chunk.publish_ns = -121 * MS;
     assert_eq!(f.accept(chunk, 0), Err(Rejection::TooOld));
 }
@@ -201,13 +201,13 @@ fn a_chunks_life_is_shortened_by_both_clocks_error() {
 #[test]
 fn a_holder_lost_before_the_host_noticed_parks_its_part_unreported() {
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &lease, 1, 0, 5), 0)
+    f.accept(f.chunk("controller", &lease, 1, 0, 5), 0)
         .expect("accept");
     let ticks: Vec<EdgeTick> = (0..20).map(|t| f.tick(t * MS)).collect();
     assert_eq!(ticks.last().map(|t| t.mode), Some(EdgeMode::Safe));
-    f.auth.participant_lost(&pid("policy"), 25 * MS);
+    f.auth.participant_lost(&pid("controller"), 25 * MS);
     f.publish(25 * MS);
     let tick = f.tick(26 * MS);
     assert_eq!(tick.mode, EdgeMode::Safe);
@@ -224,12 +224,12 @@ fn a_holder_lost_before_the_host_noticed_parks_its_part_unreported() {
 #[test]
 fn a_holder_the_host_lost_first_parks_its_part_as_a_release() {
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &lease, 1, 0, 5), 0)
+    f.accept(f.chunk("controller", &lease, 1, 0, 5), 0)
         .expect("accept");
     assert_eq!(f.tick(0).mode, EdgeMode::Driving);
-    f.auth.participant_lost(&pid("policy"), MS);
+    f.auth.participant_lost(&pid("controller"), MS);
     f.publish(MS);
     let ticks: Vec<EdgeTick> = (1..20).map(|t| f.tick(t * MS)).collect();
     let last = ticks.last().expect("ticks");
@@ -242,9 +242,9 @@ fn a_holder_the_host_lost_first_parks_its_part_as_a_release() {
 #[test]
 fn a_dry_queue_holds_then_goes_safe_and_estop_is_immediate() {
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &lease, 1, 0, 5), 0)
+    f.accept(f.chunk("controller", &lease, 1, 0, 5), 0)
         .expect("accept");
     let ticks: Vec<EdgeTick> = (0..20).map(|t| f.tick(t * MS)).collect();
     let count = |m| ticks.iter().filter(|t| t.mode == m).count();
@@ -253,19 +253,19 @@ fn a_dry_queue_holds_then_goes_safe_and_estop_is_immediate() {
     assert_eq!(count(EdgeMode::Safe), 5);
     assert!(ticks.iter().all(|t| t.report.is_none()), "not judged yet");
     let epoch = f.auth.epoch();
-    f.auth.heartbeat(&pid("policy"), epoch, 10 * MS);
+    f.auth.heartbeat(&pid("controller"), epoch, 10 * MS);
     f.publish(16 * MS);
     assert!(f.tick(20 * MS).report.is_none(), "from before the fall");
-    f.auth.heartbeat(&pid("policy"), epoch, 21 * MS);
+    f.auth.heartbeat(&pid("controller"), epoch, 21 * MS);
     f.publish(21 * MS);
     assert_eq!(f.tick(22 * MS).report, Some((epoch, SafeCause::QueueDry)));
     assert_eq!(f.edge.stats().safe_reports, 1);
     assert!(f.tick(23 * MS).report.is_none(), "reported once");
 
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &lease, 1, 0, 50), 0)
+    f.accept(f.chunk("controller", &lease, 1, 0, 50), 0)
         .expect("accept");
     assert_eq!(f.tick(0).mode, EdgeMode::Driving);
     Fixture::run(
@@ -285,19 +285,19 @@ fn a_dry_queue_holds_then_goes_safe_and_estop_is_immediate() {
     assert_eq!(tick.applied[0].applied.reason, ReasonCode::EstopRemote);
     assert!(tick.report.is_none(), "the host already knows");
     assert_eq!(
-        f.accept(f.chunk("policy", &lease, 2, MS, 50), MS),
+        f.accept(f.chunk("controller", &lease, 2, MS, 50), MS),
         Err(Rejection::Estop)
     );
 
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &lease, 1, 0, 50), 0)
+    f.accept(f.chunk("controller", &lease, 1, 0, 50), 0)
         .expect("accept");
     assert_eq!(f.tick(0).mode, EdgeMode::Driving);
     f.edge.set_local_estop(Some(ReasonCode::EstopLocal));
     assert_eq!(
-        f.accept(f.chunk("policy", &lease, 2, MS, 50), MS),
+        f.accept(f.chunk("controller", &lease, 2, MS, 50), MS),
         Err(Rejection::Estop)
     );
     let tick = f.tick(MS);
@@ -313,7 +313,7 @@ fn a_dry_queue_holds_then_goes_safe_and_estop_is_immediate() {
 #[test]
 fn the_applied_stream_shows_what_was_dispatched_each_tick() {
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
     let applied_id = f
         .auth
@@ -324,7 +324,7 @@ fn the_applied_stream_shows_what_was_dispatched_each_tick() {
     assert_eq!(tick.applied.len(), 1);
     assert_eq!(tick.applied[0].stream, applied_id);
     assert_eq!(tick.applied[0].applied, Applied::absent(EdgeMode::Idle));
-    f.accept(f.chunk_for("cmd", "policy", &lease, 7, MS, 2, 0.5), MS)
+    f.accept(f.chunk_for("cmd", "controller", &lease, 7, MS, 2, 0.5), MS)
         .expect("accept");
     let tick = f.tick(2 * MS);
     let sample = &tick.applied[0];
@@ -357,9 +357,9 @@ fn the_applied_stream_shows_what_was_dispatched_each_tick() {
 #[test]
 fn limits_and_the_binary_snap_apply_before_queueing() {
     let mut f = Fixture::with(EdgeConfig::default(), true, &["grip"], None);
-    let lease = f.grant_with("policy", "grip", &[], 0);
+    let lease = f.grant_with("controller", "grip", &[], 0);
     f.publish(0);
-    f.accept(f.chunk_for("grip", "policy", &lease, 1, 0, 2, 0.8), 0)
+    f.accept(f.chunk_for("grip", "controller", &lease, 1, 0, 2, 0.8), 0)
         .expect("accept");
     let tick = f.tick(0);
     assert_eq!(
@@ -378,10 +378,10 @@ fn a_virtual_session_runs_the_edge_on_session_ticks() {
         &["cmd"],
         Some(VirtualConfig::default()),
     );
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.mapping = None;
     f.publish(0);
-    let mut chunk = f.chunk("policy", &lease, 1, 1_000 * MS, 5);
+    let mut chunk = f.chunk("controller", &lease, 1, 1_000 * MS, 5);
     chunk.publish_ns = -10_000 * MS;
     f.accept(chunk, 1_000 * MS).expect("accept");
     assert_eq!(f.tick(1_002 * MS).mode, EdgeMode::Driving);
@@ -389,14 +389,17 @@ fn a_virtual_session_runs_the_edge_on_session_ticks() {
 
 fn latched_for_two_seconds() -> (Fixture, Lease) {
     let mut f = Fixture::with(EdgeConfig::default(), true, &["latched"], None);
-    let lease = f.grant_with("policy", "latched", &[], 0);
+    let lease = f.grant_with("controller", "latched", &[], 0);
     f.publish(0);
-    f.accept(f.chunk_for("latched", "policy", &lease, 1, 0, 1, 0.5), 0)
-        .expect("accept");
+    f.accept(
+        f.chunk_for("latched", "controller", &lease, 1, 0, 1, 0.5),
+        0,
+    )
+    .expect("accept");
     assert_eq!(f.tick(0).mode, EdgeMode::Driving);
     for t in (50..=2_000).step_by(50) {
         let now = t * MS;
-        let renewed = f.grant_with("policy", "latched", &[], now);
+        let renewed = f.grant_with("controller", "latched", &[], now);
         assert_eq!(renewed.token, lease.token);
         f.publish(now);
         let tick = f.tick(now);
@@ -422,7 +425,7 @@ fn a_latched_part_goes_safe_when_its_lease_is_released() {
     let channel = f.ch("latched");
     Fixture::run(
         &mut f.auth,
-        "policy",
+        "controller",
         Command::ReleaseLease {
             channels: vec![channel],
             token: lease.token,
@@ -453,10 +456,10 @@ fn a_latched_part_goes_safe_when_its_lease_lapses() {
 #[test]
 fn a_chunk_the_heap_has_no_room_for_counts_its_actions_as_no_memory() {
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
     let n = 1000;
-    let chunk = f.chunk("policy", &lease, 1, 0, n);
+    let chunk = f.chunk("controller", &lease, 1, 0, n);
     let room = n as usize * core::mem::size_of::<Bytes>();
     let outcome = crate::test_alloc::failing_from(room, || f.accept(chunk, 0)).expect("dropped");
     assert_eq!(
@@ -467,7 +470,7 @@ fn a_chunk_the_heap_has_no_room_for_counts_its_actions_as_no_memory() {
         }
     );
     assert!(f.tick(MS).action.is_none(), "nothing queued");
-    let chunk = f.chunk("policy", &lease, 2, 0, n);
+    let chunk = f.chunk("controller", &lease, 2, 0, n);
     let outcome = f.accept(chunk, 0).expect("accepted");
     assert_eq!(outcome.no_memory, 0);
     assert!(f.tick(MS).action.is_some());

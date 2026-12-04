@@ -7,8 +7,8 @@ use crate::wire::{ActionGrid, ChannelId, Fingerprint, ParticipantId, Place, Stre
 use serde_json::{Value, json};
 
 use crate::spec::canonical;
+use crate::spec::controller::ChunkStart;
 use crate::spec::plan::{Delivery, Plan};
-use crate::spec::policy::ChunkStart;
 
 /// An entry's direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,7 +39,7 @@ impl Dir {
 /// A row's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// Bound by the policy's own selector.
+    /// Bound by the controller's own selector.
     Bound,
     /// Bound through a run-time override (`at=`, `names=`).
     Override,
@@ -84,7 +84,7 @@ pub struct InputRow {
     pub history: u32,
     /// The source rate S.
     pub source_hz: f64,
-    /// The freshness bound at the policy tick (`None`: events and blanks).
+    /// The freshness bound at the controller tick (`None`: events and blanks).
     pub max_age: Option<Duration>,
     /// Whether it was declared rather than derived.
     pub max_age_explicit: bool,
@@ -128,8 +128,8 @@ pub struct ActionRow {
 /// A binding table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
-    /// The policy.
-    pub policy: String,
+    /// The controller.
+    pub controller: String,
     /// The robot its actions target, or the view (`scene`).
     pub robot: ParticipantId,
     /// The place table of the view it bound against (empty: one robot).
@@ -140,9 +140,9 @@ pub struct Binding {
     pub captures: Vec<(String, String)>,
     /// The replan rate R.
     pub replan_hz: f64,
-    /// Inputs, in policy order.
+    /// Inputs, in controller order.
     pub inputs: Vec<InputRow>,
-    /// Actions, in policy order.
+    /// Actions, in controller order.
     pub actions: Vec<ActionRow>,
     /// One delivery contract per bound input stream.
     pub contracts: Vec<StreamContract>,
@@ -250,7 +250,7 @@ fn table_value(b: &Binding) -> Value {
         })
         .collect();
     json!({
-        "policy": b.policy,
+        "policy": b.controller,
         "robot": b.robot.as_str(),
         "under": b.under,
         "captures": b.captures.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect::<serde_json::Map<_, _>>(),

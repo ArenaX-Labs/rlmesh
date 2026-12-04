@@ -3,7 +3,7 @@
 //!
 //! [`InputCache`] is sans-IO: one slot per bound stream plus a ring as deep as
 //! the deepest window on it, fed sample by sample and snapshotted at each
-//! policy start.
+//! controller start.
 //!
 //! - **Snapshot.** Every input's newest sample, its seq and its conservative
 //!   age `now − capture + ε_pub + ε_self`, each capture time exposed.
@@ -29,7 +29,7 @@
 //! [`Inputs`] is the network end: one subscription per bound stream, feeding
 //! the cache from the transport callback (which keeps draining while `predict`
 //! runs; windows and event streams warm from the host's history store on
-//! attach). [`Inputs::observe`] is a policy start: the snapshot, each sample it
+//! attach). [`Inputs::observe`] is a controller start: the snapshot, each sample it
 //! uses decoded and each entry's plan applied, so the values are what
 //! `predict` receives. [`Inputs::stats`] counts each input's samples received
 //! and lost, and a snapshot warns, at most once per input every
@@ -74,11 +74,11 @@ impl LossWarning {
     }
 }
 
-/// A policy start: each input as `predict` receives it, and the snapshot it
+/// A controller start: each input as `predict` receives it, and the snapshot it
 /// came from (ages, staleness, padding, provenance: `obs.meta`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Observation {
-    /// The values, by entry, in policy order.
+    /// The values, by entry, in controller order.
     pub values: Vec<(String, Value)>,
     /// The snapshot.
     pub meta: Snapshot,
@@ -207,7 +207,7 @@ impl Inputs {
         })
     }
 
-    /// A policy start now: the snapshot, decoded and through each entry's
+    /// A controller start now: the snapshot, decoded and through each entry's
     /// plan.
     pub fn observe(&self, now_session_ns: i64) -> Result<Observation, ObserveError> {
         let meta = self
@@ -262,7 +262,7 @@ impl Inputs {
         Ok(Observation { values, meta })
     }
 
-    /// Each input bound to a part, in policy order: the samples its
+    /// Each input bound to a part, in controller order: the samples its
     /// subscription received and lost.
     pub fn stats(&self) -> Vec<InputStats> {
         self.binding
@@ -295,7 +295,7 @@ impl Inputs {
             if let Some(lost) = loss.due(stream.stats().lost, now_session_ns) {
                 let part = stream.spec().qualified();
                 warn!(
-                    policy = %self.me,
+                    controller = %self.me,
                     %part,
                     lost,
                     "{part}: {lost} samples never arrived (seq gaps); \
@@ -305,7 +305,7 @@ impl Inputs {
         }
     }
 
-    /// The snapshot at a policy start now (session time, this controller's
+    /// The snapshot at a controller start now (session time, this controller's
     /// clock mapping).
     pub fn snapshot(&self, now_session_ns: i64) -> Result<Snapshot, Skip> {
         self.warn_losses(now_session_ns);

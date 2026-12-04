@@ -40,11 +40,11 @@ def test_reprs_leave_the_key_out() -> None:
         assert key
         session = address.rpartition("/")[0]
         info = SandboxInfo("gym:CartPole-v1", "gym:CartPole-v1", address, "c")
-        policy = rlmesh.realtime.Policy({"hz": 10}, session=session, name="p")
+        controller = rlmesh.realtime.Controller({"hz": 10}, session=session, name="p")
         shown = {
             "EnvServer": repr(server),
             "SandboxInfo": repr(info),
-            "Policy": repr(policy),
+            "Controller": repr(controller),
         }
         with rlmesh.RemoteEnv(address) as env:
             shown["RemoteEnv"] = repr(env)

@@ -983,8 +983,8 @@ is dropped natively.
   Experimental `RunHooks` pair to the run, and `RunHooks::artifacts` with
   `RecorderCaptureOptions::record`, which carry Python's Experimental
   `Recorder.record` artifact tree; C and C++ have no counterpart in v0.2.
-  `rlmesh::realtime` (Experimental) runs a real-time policy on either clock,
-  as Python's Experimental `rlmesh.realtime.Policy` does; it is recorded under
+  `rlmesh::realtime` (Experimental) runs a real-time controller on either clock,
+  as Python's Experimental `rlmesh.realtime.Controller` does; it is recorded under
   `binding`, semver-exempt, and C and C++ have no real-time surface. Python's
   `BatchOptions` is Experimental too: Rust's `BatchOptions`
   (`ModelServeOptions::batching`) is recorded under `binding`, semver-exempt,

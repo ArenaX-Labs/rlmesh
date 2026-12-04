@@ -6,7 +6,7 @@
 //!    tick k, then sends `Ready{k, watermarks}`. Nothing advances before an epoch's first
 //!    `Ready`.
 //! 2. **Observe.** Once every embodiment is ready, the host publishes
-//!    `TickState{k, watermarks, due}`; `due` lists the controllers whose policy period falls
+//!    `TickState{k, watermarks, due}`; `due` lists the controllers whose period falls
 //!    on k.
 //! 3. **Decide.** Each due controller waits for its inputs to reach the watermarks, sends its
 //!    chunks and `Decided{k, chunks}`. The decision is scheduled at tick k + d, d the
@@ -275,7 +275,7 @@ mod tests {
     fn who(period: u64) -> Participants {
         Participants {
             embodiments: [pid("robot")].into(),
-            controllers: vec![(pid("policy"), period)],
+            controllers: vec![(pid("controller"), period)],
         }
     }
 
@@ -314,7 +314,7 @@ mod tests {
         };
         assert_eq!(state.watermarks, wm);
         let out = clock
-            .on_decided(&pid("policy"), 0, &[chunk(1)], &who, 1)
+            .on_decided(&pid("controller"), 0, &[chunk(1)], &who, 1)
             .expect("decided");
         assert_eq!(kinds(&out), ["step0:1"]);
         let out = clock
@@ -335,12 +335,14 @@ mod tests {
             Err(CtlStatus::InvalidTransition)
         );
         assert!(
-            clock.on_decided(&pid("policy"), 1, &[], &who, 3).is_err(),
+            clock
+                .on_decided(&pid("controller"), 1, &[], &who, 3)
+                .is_err(),
             "not due at 1"
         );
         assert_eq!(
             clock
-                .on_ready(&pid("policy"), 2, &[], &who, 3)
+                .on_ready(&pid("controller"), 2, &[], &who, 3)
                 .map_err(|e| e.status),
             Err(CtlStatus::Forbidden)
         );
@@ -362,7 +364,7 @@ mod tests {
             steps.extend(kinds(&out));
             if k == 1 {
                 let out = clock
-                    .on_decided(&pid("policy"), 0, &[chunk(7)], &who, 0)
+                    .on_decided(&pid("controller"), 0, &[chunk(7)], &who, 0)
                     .expect("decided");
                 assert!(out.is_empty(), "the barrier waits on tick 2's ready");
             }
@@ -387,7 +389,7 @@ mod tests {
             "tick 0's decision lands at 2; tick 4's decision holds step 6, not 4 or 5"
         );
         let out = clock
-            .on_decided(&pid("policy"), 4, &[chunk(8)], &who, 0)
+            .on_decided(&pid("controller"), 4, &[chunk(8)], &who, 0)
             .expect("decided");
         assert_eq!(kinds(&out), ["step6:1"]);
     }
@@ -406,7 +408,7 @@ mod tests {
             .expect("ready");
         assert_eq!(kinds(&out), ["observe01"]);
         who.controllers.clear();
-        let out = clock.on_gone(&pid("policy"), &who, 10);
+        let out = clock.on_gone(&pid("controller"), &who, 10);
         assert_eq!(kinds(&out), ["step0:0"]);
         assert_eq!(clock.check_timeout(50), None);
         assert_eq!(clock.check_timeout(200), Some(1));

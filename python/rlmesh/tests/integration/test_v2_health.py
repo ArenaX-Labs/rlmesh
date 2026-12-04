@@ -111,9 +111,9 @@ def test_a_viewer_reads_every_link_and_each_robots_refusals(host: rlmesh.Host) -
 
     with (
         Eyes(host) as rig,
-        rlmesh.Policy(TRACKER, session=host, name="tracker") as tracker,
-        rlmesh.Policy(VIEWER, session=host, name="viewer") as viewer,
-        rlmesh.Policy(
+        rlmesh.Controller(TRACKER, session=host, name="tracker") as tracker,
+        rlmesh.Controller(VIEWER, session=host, name="viewer") as viewer,
+        rlmesh.Controller(
             PROBE, session=host, name="prober", priority="operator"
         ) as prober,
     ):

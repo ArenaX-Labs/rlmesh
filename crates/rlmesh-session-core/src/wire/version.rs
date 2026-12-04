@@ -93,7 +93,7 @@ pub const VIEW_DEVICE_LEAN: &str = "view.device.lean";
 pub const LINK_DATAGRAM: &str = "link.datagram";
 
 /// A host listing it may carry a scene's places in its authority state, and
-/// policies that name no robot bind against their view ([`crate::spec::view`]).
+/// controllers that name no robot bind against their view ([`crate::spec::view`]).
 /// A binder that lacks it refuses to bind in a session whose state carries
 /// places unless given `robot=`.
 pub const SCENE_PLACES: &str = "scene.places";

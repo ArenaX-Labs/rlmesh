@@ -1,5 +1,5 @@
 {
-  "about": "Each policy-map builder, its arguments, and the entry it must give. Python (tests/unit/test_realtime_builders.py) and Rust (rlmesh-session-core tests/builders.rs) each build every case. Arguments use the map's names: size is one side or [height, width], dtype and every closed set by name, fields as {name: [dtype, shape]}, max_age_ms and ttl_ms in ms.",
+  "about": "Each controller spec builder, its arguments, and the entry it must give. Python (tests/unit/test_realtime_builders.py) and Rust (rlmesh-session-core tests/builders.rs) each build every case. Arguments use the map's names: size is one side or [height, width], dtype and every closed set by name, fields as {name: [dtype, shape]}, max_age_ms and ttl_ms in ms.",
   "cases": [
     {
       "builder": "inputs.camera",

@@ -29,7 +29,7 @@ or `-DZENOH_*` flags are needed.
 
 4. The board remembers its device key and home in NVS and joins the host's
    session with its own key after every reboot. Run your policy on the PC
-   (`Policy.bind()` with no robot drives every eye at once); `Robot` applies
+   (`Controller.bind()` with no robot drives every eye at once); `Robot` applies
    pan/tilt targets at 50 Hz.
 
 [Real-time sessions](https://rlmesh.dev/docs/robots/realtime/) walks through the whole setup: the host, two eyes, a camera and one policy driving both.

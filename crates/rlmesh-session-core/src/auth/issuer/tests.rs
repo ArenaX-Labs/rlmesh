@@ -49,7 +49,7 @@ fn a_robots_new_generation_rotates_its_streams_and_retires_the_old_version() {
     let mut rng = TestRng::new(5);
     let mut issuer = KeyIssuer::default();
     let mut rings = BTreeMap::new();
-    for (who, generation) in [("arm", 1), ("policy", 2)] {
+    for (who, generation) in [("arm", 1), ("controller", 2)] {
         issuer
             .attach(
                 &mut rng,
@@ -73,7 +73,7 @@ fn a_robots_new_generation_rotates_its_streams_and_retires_the_old_version() {
     }
     assert!(issuer.pending().is_empty(), "version 1 is in place");
     assert!(rings[&pid("arm")].sends_stream(ChannelId(1)));
-    let v1: Vec<u32> = rings[&pid("policy")]
+    let v1: Vec<u32> = rings[&pid("controller")]
         .scopes()
         .map(|(s, _)| s.key_id)
         .collect();
@@ -99,11 +99,15 @@ fn a_robots_new_generation_rotates_its_streams_and_retires_the_old_version() {
     let arm = &rings[&pid("arm")];
     let sending: Vec<(u32, bool)> = arm.scopes().map(|(s, tx)| (s.version, tx)).collect();
     assert_eq!(sending, vec![(2, true)]);
-    let policy: Vec<u32> = rings[&pid("policy")]
+    let controller: Vec<u32> = rings[&pid("controller")]
         .scopes()
         .map(|(s, _)| s.version)
         .collect();
-    assert_eq!(policy, vec![2], "retire_through dropped version 1 ({v1:?})");
+    assert_eq!(
+        controller,
+        vec![2],
+        "retire_through dropped version 1 ({v1:?})"
+    );
     assert!(
         v1.iter().all(|id| !issuer.keys.contains_key(id)),
         "the host forgot version 1's key"
@@ -133,7 +137,7 @@ fn a_device_losing_read_permission_rotates_the_stream_past_its_readers() {
     for (who, generation, device) in [
         ("arm", 1, "local"),
         ("eye", 2, "laptop"),
-        ("policy", 3, "local"),
+        ("controller", 3, "local"),
     ] {
         issuer
             .attach(
@@ -179,7 +183,7 @@ fn a_device_losing_read_permission_rotates_the_stream_past_its_readers() {
         ring.open_sample("d/arm/j", msg, &pid("arm"), false).is_ok()
     };
     let first = sealed(&mut rings, 1);
-    assert!(read(&mut rings, "eye", first.clone()) && read(&mut rings, "policy", first));
+    assert!(read(&mut rings, "eye", first.clone()) && read(&mut rings, "controller", first));
 
     let mut narrowed = DeviceAccess::new(Some(PriorityClass::Model));
     narrowed.parts = vec!["ur10e/**".into()];
@@ -196,7 +200,7 @@ fn a_device_losing_read_permission_rotates_the_stream_past_its_readers() {
         issuer.slots.values().next().expect("slot").versions[&2]
     );
     assert!(!read(&mut rings, "eye", next.clone()), "the old reader");
-    assert!(read(&mut rings, "policy", next));
+    assert!(read(&mut rings, "controller", next));
     assert!(
         issuer
             .get_keys(&pid("eye"), 2, &access)
@@ -210,7 +214,7 @@ fn a_missed_ack_leaves_the_retire_pending_and_never_detaches() {
     let mut rng = TestRng::new(6);
     let mut issuer = KeyIssuer::default();
     let mut rings = BTreeMap::new();
-    for (who, generation) in [("arm", 1), ("policy", 2), ("board", 3)] {
+    for (who, generation) in [("arm", 1), ("controller", 2), ("board", 3)] {
         issuer
             .attach(
                 &mut rng,
@@ -349,10 +353,10 @@ fn a_generation_that_ends_takes_back_its_undelivered_estop_key() {
     let mut rng = TestRng::new(10);
     let mut issuer = KeyIssuer::default();
     join(&mut issuer, &mut rng, "arm", 1, true);
-    join(&mut issuer, &mut rng, "policy", 2, false);
-    let estop = issuer.estop_key(&pid("policy"), 2).expect("key").key_id;
+    join(&mut issuer, &mut rng, "controller", 2, false);
+    let estop = issuer.estop_key(&pid("controller"), 2).expect("key").key_id;
     assert!(issuer.outbox[&pid("arm")].installing(estop), "on its way");
-    issuer.detach(&pid("policy"));
+    issuer.detach(&pid("controller"));
     for (who, delivery) in issuer.deliveries(0) {
         assert!(
             delivery.keys.iter().all(|k| k.key_id != estop),
@@ -416,7 +420,7 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
     let mut rng = TestRng::new(13);
     let mut issuer = KeyIssuer::default();
     let mut rings = BTreeMap::new();
-    for (who, robot) in [("arm", true), ("policy", false), ("viewer", false)] {
+    for (who, robot) in [("arm", true), ("controller", false), ("viewer", false)] {
         join(&mut issuer, &mut rng, who, 1, robot);
         rings.insert(pid(who), Keyring::new(Some(pid(who)), 1));
     }
@@ -441,7 +445,7 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
     };
     let access = Access::default();
     let id = issuer
-        .prepare_grant(&mut rng, request("policy", 7, vec![pid("arm")]), 0)
+        .prepare_grant(&mut rng, request("controller", 7, vec![pid("arm")]), 0)
         .expect("prepared")
         .id;
     assert!(
@@ -449,7 +453,7 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
         "the robot has not installed"
     );
     assert!(
-        lease_keys(&issuer.get_keys(&pid("policy"), 1, &access), 7).is_empty(),
+        lease_keys(&issuer.get_keys(&pid("controller"), 1, &access), 7).is_empty(),
         "nothing for the holder before the commit"
     );
     for t in 0..4 {
@@ -488,7 +492,7 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
     let holder = lease_keys(&committed.keys, 7);
     let flipped: Vec<(u32, bool)> = holder.iter().map(|(id, send)| (*id, !send)).collect();
     assert_eq!(
-        lease_keys(&issuer.get_keys(&pid("policy"), 1, &access), 7),
+        lease_keys(&issuer.get_keys(&pid("controller"), 1, &access), 7),
         holder
     );
     assert_eq!(
@@ -506,7 +510,7 @@ fn a_committed_grant_hands_its_holder_the_keys_until_its_token_ends() {
         estops,
         [
             (Some(pid("arm")), true),
-            (Some(pid("policy")), false),
+            (Some(pid("controller")), false),
             (Some(pid("viewer")), false)
         ]
     );
@@ -529,7 +533,7 @@ fn syncing_the_same_streams_again_sends_nothing() {
     let mut rng = TestRng::new(14);
     let mut issuer = KeyIssuer::default();
     let mut rings = BTreeMap::new();
-    for (who, generation) in [("arm", 1), ("policy", 2)] {
+    for (who, generation) in [("arm", 1), ("controller", 2)] {
         join(&mut issuer, &mut rng, who, generation, false);
         rings.insert(pid(who), Keyring::new(Some(pid(who)), generation));
     }

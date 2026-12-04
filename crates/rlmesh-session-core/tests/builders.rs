@@ -5,12 +5,12 @@ use rlmesh_session_core::spec::actions::{
     self, ChunkStart, GripperCommand, JointCommand, PoseCommand, Reference, SetCommand,
     VelocityCommand, WrenchCommand,
 };
+use rlmesh_session_core::spec::controller::{ActionEntry, InputEntry};
 use rlmesh_session_core::spec::inputs::{
     self, Allow, Array, DType, ImageFormat, ImageLayout, ImageSize, ImuField, JointField,
     PerElement, PoseField, Resample, Rotation, Source, VelocityField, WrenchField,
 };
-use rlmesh_session_core::spec::policy::{ActionEntry, InputEntry};
-use rlmesh_session_core::spec::{Policy, PolicyBuilder};
+use rlmesh_session_core::spec::{ControllerSpec, ControllerSpecBuilder};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -298,24 +298,24 @@ struct Seen {
     set: BTreeSet<String>,
 }
 
-fn input_case(b: impl Serialize + Into<InputEntry>, entry: &Value) -> (Value, Policy) {
+fn input_case(b: impl Serialize + Into<InputEntry>, entry: &Value) -> (Value, ControllerSpec) {
     let json = serde_json::to_value(&b).expect("serialise");
-    let built = Policy::builder().hz(10).input("x", b).build();
-    let parsed = Policy::parse(&json!({"hz": 10, "inputs": {"x": entry}}).to_string());
+    let built = ControllerSpec::builder().hz(10).input("x", b).build();
+    let parsed = ControllerSpec::parse(&json!({"hz": 10, "inputs": {"x": entry}}).to_string());
     assert_eq!(built, parsed, "{entry}");
     (json, built.unwrap_or_else(|err| panic!("{entry}: {err}")))
 }
 
-fn action_case(b: impl Serialize + Into<ActionEntry>, entry: &Value) -> (Value, Policy) {
+fn action_case(b: impl Serialize + Into<ActionEntry>, entry: &Value) -> (Value, ControllerSpec) {
     let json = serde_json::to_value(&b).expect("serialise");
-    let built = Policy::builder().hz(10).action("x", b).build();
-    let parsed = Policy::parse(&json!({"hz": 10, "actions": {"x": entry}}).to_string());
+    let built = ControllerSpec::builder().hz(10).action("x", b).build();
+    let parsed = ControllerSpec::parse(&json!({"hz": 10, "actions": {"x": entry}}).to_string());
     assert_eq!(built, parsed, "{entry}");
     (json, built.unwrap_or_else(|err| panic!("{entry}: {err}")))
 }
 
 #[test]
-fn every_shared_case_gives_its_entry_and_its_policy() {
+fn every_shared_case_gives_its_entry_and_its_controller() {
     let fixture: Value = serde_json::from_str(CASES).expect("fixture");
     let mut seen = Seen::default();
     let cases = list(&fixture["cases"]);
@@ -577,8 +577,8 @@ fn every_shared_case_gives_its_entry_and_its_policy() {
 }
 
 #[test]
-fn builders_and_json_mix_in_one_policy() {
-    let mixed = Policy::builder()
+fn builders_and_json_mix_in_one_controller() {
+    let mixed = ControllerSpec::builder()
         .hz(30)
         .input("cam", inputs::camera().at("front-cam:cam").size(224))
         .input("task", json!("text"))
@@ -602,9 +602,9 @@ fn builders_and_json_mix_in_one_policy() {
                              "command": "position", "hz": 50, "chunk": 4},
                     "right": {"kind": "joints", "at": "gimbal-right:servos", "chunk": 4}},
         "allow": ["resize"]}"#;
-    assert_eq!(mixed.build(), Policy::parse(json));
-    let policy = mixed.build().expect("build");
-    let names: Vec<_> = policy
+    assert_eq!(mixed.build(), ControllerSpec::parse(json));
+    let controller = mixed.build().expect("build");
+    let names: Vec<_> = controller
         .inputs
         .iter()
         .map(|i| i.entry.name.as_str())
@@ -618,54 +618,58 @@ fn builders_and_json_mix_in_one_policy() {
 }
 
 #[test]
-fn a_built_policy_is_refused_as_its_json_is() {
-    let refused = |b: PolicyBuilder, json: &dyn ToString, needle: &str| {
+fn a_built_controller_is_refused_as_its_json_is() {
+    let refused = |b: ControllerSpecBuilder, json: &dyn ToString, needle: &str| {
         let err = b.build().expect_err(needle);
         assert_eq!(
             Err(err.clone()),
-            Policy::parse(&json.to_string()),
+            ControllerSpec::parse(&json.to_string()),
             "{needle}"
         );
         assert!(err.contains(needle), "{err}");
     };
     refused(
-        Policy::builder().input("x", inputs::camera().size(0)),
+        ControllerSpec::builder().input("x", inputs::camera().size(0)),
         &json!({"inputs": {"x": {"kind": "camera", "size": [0, 0]}}}),
         "missing field `hz`",
     );
     refused(
-        Policy::builder().hz(1).input("x", inputs::camera().size(0)),
+        ControllerSpec::builder()
+            .hz(1)
+            .input("x", inputs::camera().size(0)),
         &json!({"hz": 1, "inputs": {"x": {"kind": "camera", "size": [0, 0]}}}),
         "input \"x\": image sides are 1 to 8192",
     );
     refused(
-        Policy::builder()
+        ControllerSpec::builder()
             .hz(1)
             .action("x", actions::joints().chunk(0)),
         &json!({"hz": 1, "actions": {"x": {"kind": "joints", "chunk": 0}}}),
         "action \"x\": chunk is 1 to",
     );
     refused(
-        Policy::builder()
+        ControllerSpec::builder()
             .hz(1)
             .input("x", inputs::joints().names(["a", "a"])),
         &json!({"hz": 1, "inputs": {"x": {"kind": "joints", "names": ["a", "a"]}}}),
         "repeated",
     );
     refused(
-        Policy::builder()
+        ControllerSpec::builder()
             .hz(1)
             .input("x", inputs::custom("rlmesh/x")),
         &json!({"hz": 1, "inputs": {"x": {"kind": "rlmesh/x"}}}),
         "reserved",
     );
     refused(
-        Policy::builder().hz(1).input("x", inputs::custom("x/y")),
+        ControllerSpec::builder()
+            .hz(1)
+            .input("x", inputs::custom("x/y")),
         &json!({"hz": 1, "inputs": {"x": {"kind": "x/y"}}}),
         "explicit fields schema",
     );
     refused(
-        Policy::builder()
+        ControllerSpec::builder()
             .hz(1)
             .input("x", inputs::text())
             .input("x", inputs::text()),
@@ -673,21 +677,21 @@ fn a_built_policy_is_refused_as_its_json_is() {
         "duplicate key",
     );
     refused(
-        Policy::builder()
+        ControllerSpec::builder()
             .hz(1)
             .input("x", inputs::camera().dtype(DType::Utf8)),
         &json!({"hz": 1, "inputs": {"x": {"kind": "camera", "dtype": "utf8"}}}),
         "dtype \"utf8\"",
     );
     refused(
-        Policy::builder()
+        ControllerSpec::builder()
             .hz(1)
             .input("x", inputs::camera().resample(Resample::Nearest)),
         &json!({"hz": 1, "inputs": {"x": {"kind": "camera", "resample": "nearest"}}}),
         "resample \"nearest\"",
     );
     refused(
-        Policy::builder().hz(1),
+        ControllerSpec::builder().hz(1),
         &json!({"hz": 1}),
         "no inputs and no actions",
     );
@@ -697,47 +701,49 @@ fn a_built_policy_is_refused_as_its_json_is() {
 fn a_non_finite_number_is_refused_in_the_normalisers_words() {
     for (b, expected) in [
         (
-            Policy::builder().hz(f64::NAN).input("x", inputs::text()),
-            "policy: hz NaN is not in (0, 10000]",
+            ControllerSpec::builder()
+                .hz(f64::NAN)
+                .input("x", inputs::text()),
+            "controller: hz NaN is not in (0, 10000]",
         ),
         (
-            Policy::builder()
+            ControllerSpec::builder()
                 .hz(1)
                 .action("x", actions::joints().hz(f64::INFINITY)),
             "action \"x\": hz inf is not in (0, 10000]",
         ),
         (
-            Policy::builder()
+            ControllerSpec::builder()
                 .hz(1)
                 .input("x", inputs::camera().history(2).history_hz(f64::NAN)),
             "input \"x\": history_hz NaN is not in (0, 10000]",
         ),
         (
-            Policy::builder()
+            ControllerSpec::builder()
                 .hz(1)
                 .input("x", inputs::camera().crop(f64::NAN)),
             "input \"x\": crop is a side fraction in (0, 1]",
         ),
         (
-            Policy::builder()
+            ControllerSpec::builder()
                 .hz(1)
                 .input("x", inputs::value().range(0, f64::NAN)),
             "input \"x\": range is two finite, different numbers",
         ),
         (
-            Policy::builder()
+            ControllerSpec::builder()
                 .hz(1)
                 .input("x", inputs::joints().scale([1.0, f64::NAN])),
             "input \"x\": scale must be finite numbers",
         ),
         (
-            Policy::builder()
+            ControllerSpec::builder()
                 .hz(1)
                 .action("x", actions::joints().offset(f64::NEG_INFINITY)),
             "action \"x\": offset must be finite numbers",
         ),
         (
-            Policy::builder()
+            ControllerSpec::builder()
                 .hz(1)
                 .action("x", actions::gripper().open(f64::NAN)),
             "action \"x\": open must be finite",
@@ -746,8 +752,11 @@ fn a_non_finite_number_is_refused_in_the_normalisers_words() {
         assert_eq!(b.build(), Err(expected.to_string()));
     }
     assert_eq!(
-        Policy::builder().hz(0).input("x", inputs::text()).build(),
-        Err("policy: hz 0 is not in (0, 10000]".into())
+        ControllerSpec::builder()
+            .hz(0)
+            .input("x", inputs::text())
+            .build(),
+        Err("controller: hz 0 is not in (0, 10000]".into())
     );
     let err = serde_json::to_value(inputs::camera().crop(f64::NAN)).expect_err("NaN");
     assert!(err.to_string().contains("crop is a side fraction"), "{err}");
@@ -757,13 +766,13 @@ fn a_non_finite_number_is_refused_in_the_normalisers_words() {
 fn of_refuses_what_the_parts_kind_does_not_take() {
     let eyes = json!({"kind": "joints", "names": ["pan", "tilt"], "hz": 50, "fields": ["pos"]});
     assert_eq!(
-        Policy::builder()
+        ControllerSpec::builder()
             .hz(1)
             .input("x", inputs::of(&eyes).size(4))
             .build(),
         Err("input \"x\": a joints input takes no size".into())
     );
-    let err = Policy::builder()
+    let err = ControllerSpec::builder()
         .hz(1)
         .input("x", inputs::of(&json!("joints")))
         .build()

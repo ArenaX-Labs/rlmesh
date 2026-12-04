@@ -27,7 +27,7 @@ pub struct HistoryConfig {
     /// Keep bulk streams (cameras) too. Off by default: a raw camera ring is
     /// large, and windows on bulk streams are rare.
     pub bulk: bool,
-    /// Samples kept per stream: the policy-side history cap.
+    /// Samples kept per stream: the controller-side history cap.
     pub depth: usize,
 }
 

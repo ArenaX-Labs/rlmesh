@@ -17,9 +17,9 @@
 //!   `Signed`, replay windows, the IK handshake and pairing), with the caller's
 //!   randomness.
 //! - [`cache`]: a controller's input cache and history windows.
-//! - [`schedule`]: policy starts, slowdown reporting and start-grid phase
+//! - [`schedule`]: controller starts, slowdown reporting and start-grid phase
 //!   alignment.
-//! - [`spec`]: the physical-AI layer: kinds, robot and policy maps, binding and
+//! - [`spec`]: the physical-AI layer: kinds, robot maps and controller specs, binding and
 //!   delivery contracts.
 //! - [`stream`]: a subscriber's receive rules: epochs, seq gaps as losses,
 //!   layout checks and freshness against `max_age`.

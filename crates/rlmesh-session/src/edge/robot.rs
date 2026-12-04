@@ -61,8 +61,8 @@ pub struct Due {
 }
 
 /// A participant's declared parts and a publisher for each: what a robot
-/// publishes through, and a policy its annotations
-/// (`rlmesh.realtime.Policy(publishes=...)`).
+/// publishes through, and a controller its annotations
+/// (`rlmesh.realtime.Controller(publishes=...)`).
 pub struct Published {
     owner: crate::wire::ParticipantId,
     parts: Vec<PartSpec>,

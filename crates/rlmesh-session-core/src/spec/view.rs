@@ -1,5 +1,5 @@
 //! A scene's view: its placed robots' parts in one path
-//! tree, which a policy binds against when the session carries places and
+//! tree, which a controller binds against when the session carries places and
 //! the run names no robot.
 //!
 //! - A place puts robot R's parts at or below `from` (default its root) at

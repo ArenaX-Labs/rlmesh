@@ -4,10 +4,10 @@ The Rust ``session_bench`` (``crates/rlmesh-session/examples``) on the same
 shape, with Python on both sides: an embodiment process (the session host,
 a Python robot publishing force/torque at 1 kHz and an optional 640x480 raw
 camera at 20 Hz, ticking its edge every 1 ms) and a controller process (a
-Python policy replanning every 10 ms with chunks of 1 ms actions, through
-``Policy.run``). Every timestamp is ``CLOCK_MONOTONIC``, shared by both
+Python controller replanning every 10 ms with chunks of 1 ms actions, through
+``Controller.run``). Every timestamp is ``CLOCK_MONOTONIC``, shared by both
 processes. Its Rust baseline is ``session_bench both --controller bound``,
-the same bound policy with a Rust predictor and a Rust robot.
+the same bound controller with a Rust predictor and a Rust robot.
 
     python examples/python/v2/session_bench.py both --camera raw --duration-s 30
 
@@ -17,12 +17,12 @@ The result is one JSON object:
   and ticks not Driving, in the measurement window;
 - ``chunk_age_ms``: chunk receipt at the edge minus the capture of the
   newest ft sample it was computed from (p50/p99/p99.9/max), split into
-  ``snapshot_age_ms`` (that sample's age at the policy's snapshot: the
+  ``snapshot_age_ms`` (that sample's age at the controller's snapshot: the
   contract's sampling) and ``transit_ms`` (snapshot to receipt: inference,
   packing and the link);
 - ``tick_work_us``: the robot's Python work per tick (publish + due);
 - ``late_ticks_over_1ms``, ``missed_periods``: robot loop jitter;
-- ``controller``: the policy's run counters.
+- ``controller``: the controller's run counters.
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ def robot_map(args: argparse.Namespace) -> dict[str, Any]:
     return robot
 
 
-def policy_inputs(args: argparse.Namespace) -> dict[str, Any]:
+def controller_inputs(args: argparse.Namespace) -> dict[str, Any]:
     reads: dict[str, Any] = {"ft": inputs.custom("ft", kind="x/ft", fields=FT)}
     if args.camera == "raw":
         reads["camera"] = inputs.camera("camera")
@@ -209,9 +209,9 @@ def controller(args: argparse.Namespace) -> dict[str, Any]:
     def predict(obs: realtime.Observation) -> dict[str, Any]:
         return {"cmd": np.broadcast_to(obs["ft"][:6], (chunk, 6))}
 
-    with realtime.Policy(
+    with realtime.Controller(
         hz=1000 / args.replan_ms,
-        inputs=policy_inputs(args),
+        inputs=controller_inputs(args),
         actions={
             "cmd": actions.custom(
                 "cmd",
@@ -223,11 +223,11 @@ def controller(args: argparse.Namespace) -> dict[str, Any]:
             )
         },
         session=args.address,
-        name="policy",
-    ) as policy:
-        policy.bind(ROBOT)
-        stats = policy.run(predict, duration=args.warmup_s + args.duration_s + 2.0)
-        return {"run": stats, "events": policy.events()}
+        name="controller",
+    ) as controller:
+        controller.bind(ROBOT)
+        stats = controller.run(predict, duration=args.warmup_s + args.duration_s + 2.0)
+        return {"run": stats, "events": controller.events()}
 
 
 def main() -> None:

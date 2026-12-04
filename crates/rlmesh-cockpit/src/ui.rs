@@ -202,7 +202,7 @@ fn episode_controls(
                     .hint_text("task")
                     .desired_width(260.0),
             )
-            .on_hover_text("The episode's task, as a policy is told it");
+            .on_hover_text("The episode's task, as a controller is told it");
             if ui
                 .add_enabled(bar.local, Button::new("Start episode"))
                 .on_hover_text("Collect from now until Success, Fail or Discard")

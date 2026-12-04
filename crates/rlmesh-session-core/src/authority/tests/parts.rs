@@ -67,14 +67,14 @@ fn the_host_assigns_part_ids_and_never_reuses_them() {
         r#""cmd1": {"kind": "joints", "hz": 500"#,
         r#""cmd1": {"kind": "joints", "hz": 250"#,
     );
-    let lease = f.grant("policy", "cmd1", 3).expect("lease");
+    let lease = f.grant("controller", "cmd1", 3).expect("lease");
     assert_eq!(
         Fixture::status(f.run("robot", declare(&changed), 3)),
         CtlStatus::InvalidTransition,
         "a commandable part is not re-declared while it is leased"
     );
     f.run(
-        "policy",
+        "controller",
         Command::ReleaseLease {
             channels: vec![lease.channel],
             token: lease.token,
@@ -105,7 +105,7 @@ fn the_host_assigns_part_ids_and_never_reuses_them() {
 fn a_detaching_owner_takes_its_parts_and_their_leases_along() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("lease");
+    f.grant("controller", "cmd1", 0).expect("lease");
     let applied = f.run("robot", Command::Detach, 1).expect("detach");
     assert!(applied.events.iter().any(|e| matches!(
         e,
@@ -114,8 +114,8 @@ fn a_detaching_owner_takes_its_parts_and_their_leases_along() {
     assert_eq!(f.auth.parts().count(), 0);
     assert!(f.auth.snapshot(Vec::new(), 1).contract.is_empty());
     assert_eq!(f.auth.mode(), Mode::Armed);
-    f.run("policy", Command::Detach, 2).expect("detach");
-    assert!(f.auth.binding(&pid("policy")).is_none());
+    f.run("controller", Command::Detach, 2).expect("detach");
+    assert!(f.auth.binding(&pid("controller")).is_none());
 }
 
 #[test]

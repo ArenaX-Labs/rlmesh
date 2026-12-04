@@ -1,7 +1,7 @@
-"""Real-time sessions: robots, policies and the edge (Experimental).
+"""Real-time sessions: robots, controllers and the edge (Experimental).
 
 The physical-AI API, beside the evaluation API (Gym envs, model servers)
-of the top-level package. A robot is a flat map ``path -> part``; a policy
+of the top-level package. A robot is a flat map ``path -> part``; a controller
 declares what it wants by kind and path, binds to a robot, and sends timed
 action chunks that the robot's edge plays, holds, or replaces with its safe
 behaviour::
@@ -14,16 +14,16 @@ behaviour::
     with realtime.Host() as host:
         robot = realtime.Robot("ur10e", ARM, session=host)
         robot.arm()
-        policy = realtime.Policy(
+        controller = realtime.Controller(
             hz=50,
             inputs={"q": inputs.joints("ur10e:arm", fields=["pos"])},
             actions={"arm": actions.joints("ur10e:arm", command="position", chunk=10)},
             session=host,
         )
-        policy.bind("ur10e")
-        print(policy.binding)  # the binding table
+        controller.bind("ur10e")
+        print(controller.binding)  # the binding table
         # robot loop: robot.publish("arm", pos=q, vel=dq); q = robot.command("arm")
-        policy.run(lambda obs: {"arm": obs["q"][None]}, duration=5.0)
+        controller.run(lambda obs: {"arm": obs["q"][None]}, duration=5.0)
 
 :mod:`~rlmesh.realtime.parts`, :mod:`~rlmesh.realtime.inputs` and
 :mod:`~rlmesh.realtime.actions` each return the plain dict they stand for
@@ -31,9 +31,9 @@ behaviour::
 "ur10e:arm"}``), and a dict written by hand is accepted wherever one is.
 
 A robot can also run in lockstep (``Robot(..., clock=Clock.LOCKSTEP)``):
-each step is one call of its ``step(commands)``. The same :class:`Policy`
+each step is one call of its ``step(commands)``. The same :class:`Controller`
 and the same ``predict`` run it, by episodes
-(``policy.bind("sim").run(predict, episodes=20)``), and so they run a Gym
+(``controller.bind("sim").run(predict, episodes=20)``), and so they run a Gym
 env served with ``rlmesh.EnvServer``; ``RemoteEnv`` at its participant
 address (``robot.address``) drives it as a Gymnasium env. Existing Gym envs
 and v1 models reach lockstep through their own servers and runs, unchanged.
@@ -108,11 +108,11 @@ __all__ = [
     "BindingTable",
     "BoardData",
     "Clock",
+    "Controller",
     "Due",
     "Host",
     "Meta",
     "Observation",
-    "Policy",
     "Rate",
     "Resume",
     "Robot",
@@ -134,11 +134,11 @@ __all__ = [
 ]
 
 #: A predict function: an observation in (and, when it takes a second
-#: argument, the :class:`Policy` running it), one ``[chunk, ...]`` array (or a
+#: argument, the :class:`Controller` running it), one ``[chunk, ...]`` array (or a
 #: dict of arrays) per action entry out.
 Predict = (
     Callable[["Observation"], Mapping[str, Any]]
-    | Callable[["Observation", "Policy"], Mapping[str, Any]]
+    | Callable[["Observation", "Controller"], Mapping[str, Any]]
 )
 
 _log = logging.getLogger(__name__)
@@ -174,7 +174,7 @@ class Host:
     ``":0"``, the default, hosts a session in this process on an OS-assigned
     port; an address without a host joins the local host on port 7447, or
     hosts the session here when nothing listens there. Participants
-    (robots, policies, operators) connect to its ``address``, in this
+    (robots, controllers, operators) connect to its ``address``, in this
     process or another. Use it as a context manager, or ``close()``.
 
     It listens on loopback only: an address on another interface is refused
@@ -454,17 +454,17 @@ class Clock(enum.Enum):
     """Who owns a robot's time: the world, or whoever steps it.
 
     The robot chooses, where it is declared, and says so when it joins the
-    session; a policy or env learns it from what it binds to
-    (:attr:`Policy.clock`).
+    session; a controller or env learns it from what it binds to
+    (:attr:`Controller.clock`).
     """
 
     #: The world runs whether anyone acts or not: the robot publishes what
     #: it measures and plays what its edge says is due, at its own rate. A
-    #: :class:`Policy` drives it for a ``duration``. The default.
+    #: :class:`Controller` drives it for a ``duration``. The default.
     WALL = "wall"
     #: Time advances one step per call of the robot's ``step(commands)``,
     #: and waits for it: :meth:`Robot.serve` serves the steps. A
-    #: :class:`Policy` runs it by ``episodes``, and ``RemoteEnv`` at
+    #: :class:`Controller` runs it by ``episodes``, and ``RemoteEnv`` at
     #: :attr:`Robot.address` drives it as a Gymnasium env.
     LOCKSTEP = "lockstep"
 
@@ -642,7 +642,7 @@ class Robot:
         returns ``None`` or ``(reward, terminated, truncated[, info])``
         (``reset`` may return just ``info``). Declares and arms first; with
         ``background``, returns once serving (stop with :meth:`close`).
-        Whoever drives it (a :class:`Policy`, or ``RemoteEnv`` at
+        Whoever drives it (a :class:`Controller`, or ``RemoteEnv`` at
         :attr:`address`) owns its time.
         """
         if self._lockstep is None:
@@ -769,7 +769,7 @@ class Robot:
     def health(self, *, wait: bool = False, timeout: float | None = None) -> Health:
         """The session's live link health, as the host last published it (once a second).
 
-        The same as :meth:`Policy.health`, read through this robot's link.
+        The same as :meth:`Controller.health`, read through this robot's link.
         """
         if self._lockstep is not None:
             raise SessionException(
@@ -923,7 +923,7 @@ class Meta:
         #: The newest capture minus the oldest, across inputs.
         self.skew_ns: int = native.skew_ns
         #: Per stream, ``(stream id, seq_first, seq_last)``: the chunk's
-        #: ``based_on``, by the ids of the binding in force (:attr:`Policy.binding`).
+        #: ``based_on``, by the ids of the binding in force (:attr:`Controller.binding`).
         self.based_on: list[tuple[int, int, int]] = native.based_on
         #: The session time the snapshot was taken at.
         self.time_ns: int = native.time_ns
@@ -960,7 +960,7 @@ class Observation(Mapping[str, Any]):
         The conservative age :attr:`Meta.ages_ns` holds, in milliseconds. On
         a lockstep robot it is session time: the steps since the robot last
         published it, one action period each.
-        Raises ``KeyError`` for a name the policy has no input for.
+        Raises ``KeyError`` for a name the controller has no input for.
         """
         ages = self.meta.ages_ns
         if name not in ages:
@@ -975,14 +975,14 @@ class Observation(Mapping[str, Any]):
 
 
 class RunMode(enum.Enum):
-    """What :meth:`Policy.run` does with a start it cannot command.
+    """What :meth:`Controller.run` does with a start it cannot command.
 
-    A start cannot command while the policy holds none of its leases: the
+    A start cannot command while the controller holds none of its leases: the
     session is not armed, a higher class preempted it, or its robot is held.
     """
 
     #: The start is skipped (``no_lease``): ``predict`` runs only while the
-    #: policy can command. The default.
+    #: controller can command. The default.
     COMMAND = "command"
     #: ``predict`` runs on the same rate and inputs, and its actions are
     #: converted and checked as for sending, then dropped: nothing reaches a
@@ -992,16 +992,16 @@ class RunMode(enum.Enum):
 
 
 class Resume(enum.Enum):
-    """What :meth:`Policy.run` does once a higher class took a part from it and let go.
+    """What :meth:`Controller.run` does once a higher class took a part from it and let go.
 
     A part is taken when a participant of a higher priority class preempts
-    the policy (an operator jumping in). Losing a lease for any other reason
+    the controller (an operator jumping in). Losing a lease for any other reason
     (its own lapse, a disarm, its robot held or restarting) never parks it:
     it is asked for again as soon as it can be.
     """
 
-    #: The part stays parked: the policy does not take it back when the
-    #: holder releases it, detaches or dies, until :meth:`Policy.resume`,
+    #: The part stays parked: the controller does not take it back when the
+    #: holder releases it, detaches or dies, until :meth:`Controller.resume`,
     #: or until the holder hands it back (``release(to="model")``). The
     #: robot's part goes to its safe behaviour meanwhile. The default.
     MANUAL = "manual"
@@ -1012,7 +1012,7 @@ class Resume(enum.Enum):
 
 
 class Step:
-    """A completed start, as ``on_step`` receives it (:meth:`Policy.run`)."""
+    """A completed start, as ``on_step`` receives it (:meth:`Controller.run`)."""
 
     __slots__ = ("actions", "parts", "seqs", "shadow", "time_ns")
 
@@ -1064,7 +1064,7 @@ class BindingTable:
 
 
 def _arity(predict: Callable[..., Any]) -> int:
-    """2 for ``predict(obs, policy)``: two required positional parameters; else 1."""
+    """2 for ``predict(obs, controller)``: two required positional parameters; else 1."""
     try:
         params = list(inspect.signature(predict).parameters.values())
     except (TypeError, ValueError):
@@ -1078,7 +1078,7 @@ def _arity(predict: Callable[..., Any]) -> int:
     if len(required) > 2:
         raise TypeError(
             f"predict takes {len(required)} arguments: def predict(obs) or "
-            "def predict(obs, policy)"
+            "def predict(obs, controller)"
         )
     if len(required) == 2:
         return 2
@@ -1086,18 +1086,18 @@ def _arity(predict: Callable[..., Any]) -> int:
         p.kind is inspect.Parameter.VAR_POSITIONAL for p in params
     ):
         raise TypeError(
-            "predict takes no argument: def predict(obs) or def predict(obs, policy)"
+            "predict takes no argument: def predict(obs) or def predict(obs, controller)"
         )
     return 1
 
 
-class Policy:
-    """A policy map and, once bound, the controller that runs it.
+class Controller:
+    """A controller: its spec and, once bound, the loop that runs it.
 
-    The map is given by keyword, its entries built with
+    The spec is given by keyword, its entries built with
     :mod:`~rlmesh.realtime.inputs` and :mod:`~rlmesh.realtime.actions`::
 
-        tracker = realtime.Policy(
+        tracker = realtime.Controller(
             hz=15,
             inputs={"cam": inputs.camera("webcam:cam")},
             actions={
@@ -1117,14 +1117,14 @@ class Policy:
     :meth:`acquire` and a hand-back wait for what they need; ``None`` waits
     for as long as it takes (Ctrl-C interrupts it).
 
-    ``publishes`` declares parts of the policy's own to :meth:`publish`
+    ``publishes`` declares parts of the controller's own to :meth:`publish`
     annotations on (a detector's boxes, a tracker's target), built with
     :mod:`~rlmesh.realtime.parts`, none commandable:
     ``{"target": parts.custom("x/target", hz=30, fields={"xy":
-    parts.array("float32", 2)})}``. They appear under the policy's name
+    parts.array("float32", 2)})}``. They appear under the controller's name
     (``tracker/target``): recorded, shown in the cockpit, readable by other
-    policies (:func:`rlmesh.realtime.inputs.of`), and never bound to this one.
-    A policy that publishes runs on the wall clock only.
+    controllers (:func:`rlmesh.realtime.inputs.of`), and never bound to this one.
+    A controller that publishes runs on the wall clock only.
 
     The robot it binds to decides the clock (:attr:`clock`), and
     :meth:`run` follows it, so one ``predict`` runs either::
@@ -1135,7 +1135,7 @@ class Policy:
 
     def __init__(
         self,
-        policy: Mapping[str, Any] | None = None,
+        spec: Mapping[str, Any] | None = None,
         *,
         hz: float | None = None,
         inputs: Mapping[str, Any] | None = None,
@@ -1149,22 +1149,20 @@ class Policy:
     ) -> None:
         keywords = {"hz": hz, "inputs": inputs, "actions": actions, "allow": allow}
         given = [key for key, value in keywords.items() if value is not None]
-        if policy is not None and given:
+        if spec is not None and given:
             raise TypeError(
-                "Policy takes the policy map as one dict or as keywords, not both: "
+                "Controller takes the controller spec as one dict or as keywords, not both: "
                 f"drop {'=, '.join(given)}= or the dict"
             )
-        if policy is None:
+        if spec is None:
             if hz is None:
                 raise TypeError(
-                    "Policy needs hz= with inputs= or actions= (or the map as one dict)"
+                    "Controller needs hz= with inputs= or actions= (or the spec as one dict)"
                 )
             if inputs is None and actions is None:
-                raise TypeError("Policy needs inputs=, actions= or both")
-            policy = {
-                key: value for key, value in keywords.items() if value is not None
-            }
-        self._policy_json = _json(policy)
+                raise TypeError("Controller needs inputs=, actions= or both")
+            spec = {key: value for key, value in keywords.items() if value is not None}
+        self._spec_json = _json(spec)
         self._publishes_json = _json(publishes) if publishes else None
         self._address = _address(session)
         self._name = name
@@ -1175,11 +1173,11 @@ class Policy:
 
     @property
     def name(self) -> str:
-        """The policy's participant id."""
+        """The controller's participant id."""
         return self._name
 
     def __repr__(self) -> str:
-        return f"Policy({self._name!r}, session={redact_address(self._address)!r})"
+        return f"Controller({self._name!r}, session={redact_address(self._address)!r})"
 
     def bind(
         self,
@@ -1189,13 +1187,13 @@ class Policy:
         at: Mapping[str, str] | None = None,
         names: Mapping[str, str] | None = None,
         allow: Sequence[Conversion] | None = None,
-        timeout: float | None | Literal["policy"] = "policy",
+        timeout: float | None | Literal["controller"] = "controller",
         **captures: str,
     ) -> Self:
-        """Attach, bind to ``robot``'s parts and declare the binding; returns the policy, to :meth:`run`.
+        """Attach, bind to ``robot``'s parts and declare the binding; returns the controller, to :meth:`run`.
 
         With no ``robot`` it binds the session's view of every robot, each
-        under its name, so one policy drives several: its actions name
+        under its name, so one controller drives several: its actions name
         their robot (``"at": "eye-1:eyes"``).
         ``under`` scopes relative selectors, ``at`` overrides an entry's
         path, ``names={"entry": "positional"}`` binds joints by index,
@@ -1203,33 +1201,33 @@ class Policy:
         fill ``{name}`` segments. Raises :class:`BindingRefused` with the
         binder's explanation, at once; a robot that has not appeared yet is
         waited for, up to ``timeout`` (then ``TimeoutError``, naming it):
-        ``"policy"`` (default) is the policy's, a number overrides it for
-        this bind alone (:meth:`acquire` and a hand-back keep the policy's),
+        ``"controller"`` (default) is the controller's, a number overrides it for
+        this bind alone (:meth:`acquire` and a hand-back keep the controller's),
         ``None`` waits for as long as it takes.
 
-        The robot's clock, as it declared it on joining, is the policy's
+        The robot's clock, as it declared it on joining, is the controller's
         (:attr:`clock`): a lockstep robot is bound alone, and a binding that
         names several robots, any of them lockstep, raises
         :class:`BindingRefused`. :attr:`binding` is the table bound.
         """
         if self._native is not None:
-            raise SessionException(f"policy {self._name} is already bound")
-        if isinstance(timeout, str) and timeout != "policy":
+            raise SessionException(f"controller {self._name} is already bound")
+        if isinstance(timeout, str) and timeout != "controller":
             raise ValueError(
-                f'timeout={timeout!r}: give seconds, None or "policy" (its own)'
+                f'timeout={timeout!r}: give seconds, None or "controller" (its own)'
             )
         positional: list[str] = []
         for entry, mode in (names or {}).items():
             if mode != "positional":
                 raise ValueError(
                     f'names={{{entry!r}: {mode!r}}}: only "positional" is an override; '
-                    "joint name lists belong in the policy map"
+                    "joint name lists belong in the controller spec"
                 )
             positional.append(entry)
         self._native = V2Controller(
             self._address,
             self._name,
-            self._policy_json,
+            self._spec_json,
             robot,
             priority=self._priority,
             under=under,
@@ -1237,7 +1235,7 @@ class Policy:
             positional=positional,
             allow=list(allow or ()),
             captures=dict(captures),
-            timeout_s=self._timeout if timeout == "policy" else timeout,
+            timeout_s=self._timeout if timeout == "controller" else timeout,
             wait_timeout_s=self._timeout,
             publishes_json=self._publishes_json,
         )
@@ -1258,7 +1256,7 @@ class Policy:
         capture_ns: int | None = None,
         **fields: object,
     ) -> int | None:
-        """Publish one sample of one of the policy's own parts (``publishes``), after :meth:`bind`.
+        """Publish one sample of one of the controller's own parts (``publishes``), after :meth:`bind`.
 
         Takes values the way :meth:`Robot.publish` does, and never blocks
         on the network. Returns the sample's seq, or ``None`` when it was
@@ -1266,14 +1264,16 @@ class Policy:
         """
         native = self._bound()
         if not self._fields:
-            raise ValueError(f"policy {self._name} publishes nothing: pass publishes=")
+            raise ValueError(
+                f"controller {self._name} publishes nothing: pass publishes="
+            )
         buffers = _sample(self._name, self._fields, path, value, fields)
         return native.publish(path, buffers, capture_ns)
 
     def _bound(self) -> V2Controller:
         if self._native is None:
             raise SessionException(
-                f"policy {self._name} is not bound: call bind() first"
+                f"controller {self._name} is not bound: call bind() first"
             )
         return self._native
 
@@ -1288,7 +1288,7 @@ class Policy:
         return Clock(self._bound().clock)
 
     def observe(self) -> Observation:
-        """A policy start now; raises :class:`StartSkipped` when one is skipped."""
+        """A controller start now; raises :class:`StartSkipped` when one is skipped."""
         return Observation(self._bound().observe())
 
     def send(
@@ -1298,7 +1298,7 @@ class Policy:
 
         ``actions`` maps each action entry to its ``[chunk, ...]`` array
         (or a dict of arrays). Returns each entry's chunk seq, or ``None``
-        when this policy does not hold the part's lease.
+        when this controller does not hold the part's lease.
         """
         native = observation._native  # pyright: ignore[reportPrivateUsage]
         return self._bound().send(_actions(actions), native)
@@ -1306,7 +1306,7 @@ class Policy:
     def acquire(self) -> dict[str, int]:
         """Take the binding's leases now (preempting a lower class), then keep them.
 
-        Waits, up to the policy's ``timeout``, for the host to measure the
+        Waits, up to the controller's ``timeout``, for the host to measure the
         clocks an edge needs, so a chunk sent right after is not rejected
         (``TimeoutError`` naming whose is missing). Returns the lease token
         per part, keyed ``robot:path`` (``{"ur10e:arm": token}``); raises :class:`SessionRefused` (``status`` ``LEASE_BUSY``,
@@ -1317,13 +1317,13 @@ class Policy:
     def release(self, *, to: str | None = None) -> list[HandBack] | None:
         """Give the leases back; they are not re-requested until acquire() or run().
 
-        ``to="model"`` hands them back to the model this policy took the
+        ``to="model"`` hands them back to the model this controller took the
         parts from (an operator letting go of a robot it took over by
-        :meth:`acquire`): that policy resumes those parts, and only those,
+        :meth:`acquire`): that controller resumes those parts, and only those,
         as if its own :meth:`resume` had been called, and reports a
         ``handed_back`` event. A plain release leaves it parked. The hand-back
-        waits, up to the policy's ``timeout``, for the model to hold the parts
-        again, and returns one dict per policy handed back to: ``to`` (its
+        waits, up to the controller's ``timeout``, for the model to hold the parts
+        again, and returns one dict per controller handed back to: ``to`` (its
         name), ``parts`` (``robot:path``) and ``taken`` (whether it held them
         again in time).
 
@@ -1336,7 +1336,7 @@ class Policy:
         from nobody (no model is parked on it) or from another class, when
         its robot is held (a hand-back never clears a hold), when the model's
         process or the session host is too old to resume on a hand-back
-        (``status`` ``INCOMPATIBLE``), or when this policy holds nothing.
+        (``status`` ``INCOMPATIBLE``), or when this controller holds nothing.
         """
         native = self._bound()
         if to is None:
@@ -1346,7 +1346,7 @@ class Policy:
 
     @property
     def holds(self) -> bool:
-        """Whether this policy holds every lease its binding commands."""
+        """Whether this controller holds every lease its binding commands."""
         return self._bound().holds()
 
     def run(
@@ -1360,14 +1360,14 @@ class Policy:
         episodes: int | None = None,
         seed: int | None = None,
     ) -> RunStats:
-        """Run the policy on this thread, on its robot's clock; returns the run's counters (:meth:`stats`).
+        """Run the controller on this thread, on its robot's clock; returns the run's counters (:meth:`stats`).
 
         ``predict(obs)`` gets each start's observation and returns one
         ``[chunk, ...]`` array (or a dict of arrays) per action entry. A
         ``predict`` with two required positional parameters is called as
-        ``predict(obs, policy)``, with this policy (to :meth:`publish` from
+        ``predict(obs, controller)``, with this controller (to :meth:`publish` from
         inside it); any other with one. The choice is made once, when the
-        run starts. If ``predict`` raises, the policy stops commanding,
+        run starts. If ``predict`` raises, the controller stops commanding,
         releases its leases and the exception propagates. ``on_step(step)``,
         if given, is called after each completed start with a :class:`Step`:
         the actions as the robot receives them, marked ``shadow`` or with
@@ -1386,7 +1386,7 @@ class Policy:
         runs the same episodes through either. An env that declared the ``trial_index``
         reset option gets each episode's 0-based ordinal in it, as
         ``Model.run`` sends it. One ``predict`` per chunk: a chunk of H
-        actions is H steps, their rewards summed. The policy's action rate
+        actions is H steps, their rewards summed. The controller's action rate
         sets the session time a step stands for, so ``obs.age_ms`` and
         history windows keep their meaning; nothing waits on real time, and
         no input is ever stale or missing. Arming and the lease are taken
@@ -1402,8 +1402,8 @@ class Policy:
         the run returns. Stops after ``duration`` seconds or on
         :meth:`stop`; ``episodes`` and ``seed`` raise.
 
-        A part a higher class takes (an operator preempting the policy) is
-        parked: the policy does not take it back when the operator releases
+        A part a higher class takes (an operator preempting the controller) is
+        parked: the controller does not take it back when the operator releases
         it or their process dies; the robot's part goes to its safe
         behaviour. A ``parked`` event names the part and who took it, starts
         are skipped as ``parked``, and :meth:`stats` lists it under
@@ -1420,9 +1420,9 @@ class Policy:
 
         When an input's publisher goes away (an ``input_lost`` event) the
         starts that need it are skipped as ``publisher_gone``; when it comes
-        back, restarts or declares its parts again, the policy binds again on
+        back, restarts or declares its parts again, the controller binds again on
         its own (a ``rebound`` event) and keeps the leases it holds. A part
-        that comes back as something the policy cannot read raises
+        that comes back as something the controller cannot read raises
         :class:`BindingRefused`, naming it and what changed.
 
         With ``mode=RunMode.SHADOW`` a start that cannot command (the session
@@ -1440,7 +1440,9 @@ class Policy:
             raise TypeError(f"resume must be a Resume, not {resume!r}")
 
         if _arity(predict) == 2:
-            two = cast("Callable[[Observation, Policy], Mapping[str, Any]]", predict)
+            two = cast(
+                "Callable[[Observation, Controller], Mapping[str, Any]]", predict
+            )
 
             def call(raw: V2Observation) -> dict[str, Any]:
                 return _actions(two(Observation(raw), self))
@@ -1482,7 +1484,7 @@ class Policy:
         Returns ``epoch``, ``host_ns`` (the host's clock when it published)
         and ``links``: one dict per attached participant, keyed by its
         name, as the host measures it. Durations are in ms, as in
-        :meth:`Policy.stats` and :meth:`Robot.edge_stats`:
+        :meth:`Controller.stats` and :meth:`Robot.edge_stats`:
 
         - ``heartbeats``, ``rtt_ms`` (the latest heartbeat round trip;
           ``None`` before one), ``jitter_ms``, ``heartbeat_gap_max_ms``,
@@ -1501,7 +1503,7 @@ class Policy:
         - ``published``: per part it publishes (``robot:path``), samples
           ``published`` and ``coalesced``; ``last_seq_seen``: the newest seq
           it received per part it reads;
-        - ``run``: a bound policy's counters from its latest report
+        - ``run``: a bound controller's counters from its latest report
           (``starts``, ``completions``, ``skipped`` by reason,
           ``chunks_sent``, ``pending_ms``, ``latency_p50_ms``,
           ``latency_p99_ms``, ``drifting``), else ``None``.
@@ -1510,10 +1512,10 @@ class Policy:
         return cast("Health", self._bound().health(wait, limit))
 
     def resume(self) -> list[str]:
-        """Hand the parts a higher class took back to this policy; returns them (``robot:path``).
+        """Hand the parts a higher class took back to this controller; returns them (``robot:path``).
 
         Safe to call from any thread while :meth:`run` is in progress on
-        another. The policy asks for them again: at once when they are free,
+        another. The controller asks for them again: at once when they are free,
         or once their holder lets go.
         """
         return self._bound().resume()
@@ -1527,15 +1529,15 @@ class Policy:
         ``aligned_to`` names the input whose publication the starts are
         phased just after (wall clock), ``phase_offset_ms`` how far.
         ``clock_refused`` says, per leased part whose edge refuses this
-        policy's chunks for its clock, the measured error and the bound.
-        ``waiting`` says what the policy waits for before it can command
+        controller's chunks for its clock, the measured error and the bound.
+        ``waiting`` says what the controller waits for before it can command
         (the session not armed), or is ``None``. ``shadow_predictions``
         counts the starts a shadow run predicted without a lease; they are
         not ``no_lease`` skips. ``parked`` lists the parts a higher class
-        took, ``robot:path``, kept from the policy until :meth:`resume` or a
+        took, ``robot:path``, kept from the controller until :meth:`resume` or a
         hand-back. ``inputs`` has one row per input bound to a part:
         ``entry``, ``part``, and the samples ``received`` and ``lost`` (seq
-        gaps: dropped on the way) since the policy was last bound. An input
+        gaps: dropped on the way) since the controller was last bound. An input
         that takes every sample (a window) also logs a warning when it
         loses some, at most every few seconds.
         """
@@ -1575,7 +1577,7 @@ class SessionRecorder:
     (``/{robot}/{path}/_chunks``), the authority and binding changes
     (``/_session/authority``, ``/_session/bindings``) and the host's health
     (``/_session/health``: every link, edge refusal and observer report),
-    each envelope as it travelled. It declares no delivery contract: a stream a policy reads at
+    each envelope as it travelled. It declares no delivery contract: a stream a controller reads at
     ``latest@R`` is recorded at the rate it is published. Use it as a
     context manager, or :meth:`close` to finish the file.
     """
@@ -1649,7 +1651,7 @@ class Rate:
 
 
 def drive(
-    policy: Mapping[str, Any],
+    spec: Mapping[str, Any],
     robot: str | None,
     predict: Predict,
     *,
@@ -1670,18 +1672,18 @@ def drive(
     seed: int | None = None,
     **captures: str,
 ) -> RunStats:
-    """Bind ``policy`` to ``robot`` (``None``: every robot's view) and drive it with ``predict`` on its clock.
+    """Bind a controller of ``spec`` to ``robot`` (``None``: every robot's view) and drive it with ``predict`` on its clock.
 
-    Shorthand for :class:`Policy` + :meth:`Policy.bind` + :meth:`Policy.run`;
-    ``predict`` may take the policy as its second argument, and the run
+    Shorthand for :class:`Controller` + :meth:`Controller.bind` + :meth:`Controller.run`;
+    ``predict`` may take the controller as its second argument, and the run
     takes ``duration`` on the wall clock or ``episodes`` and ``seed`` in
-    lockstep, as for :meth:`Policy.run`.
+    lockstep, as for :meth:`Controller.run`.
     It keeps no handle: a part a higher class took stays parked for the
-    rest of the run unless ``resume=Resume.AUTO``; use :class:`Policy` to
-    :meth:`Policy.resume` one.
+    rest of the run unless ``resume=Resume.AUTO``; use :class:`Controller` to
+    :meth:`Controller.resume` one.
     """
-    with Policy(
-        policy,
+    with Controller(
+        spec,
         session=session,
         name=name,
         priority=priority,

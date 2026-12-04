@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use rlmesh_cockpit::{Input, Model, ModelConfig};
 use rlmesh_session::edge::Rejection;
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::version::{PROTOCOL_MINOR, SPEC_VERSION};
 use rlmesh_session::wire::{
     ActionChunk, Applied, ChannelId, ClockMapping, ClockRefusal, Command, DType, EdgeMode, Epoch,
@@ -22,7 +22,7 @@ pub const ROBOT: &str = r#"{
     "wrist/cam": {"kind": "camera", "width": 64, "height": 48, "hz": 30, "frame": "wrist_cam_optical"}
 }"#;
 
-pub const POLICY: &str = r#"{
+pub const CONTROLLER: &str = r#"{
     "hz": 50,
     "inputs": {
         "q": {"kind": "joints", "at": "arm", "fields": ["pos"],
@@ -74,7 +74,7 @@ impl World {
         };
         for (id, role, priority) in [
             ("ur10e", Role::Embodiment, PriorityClass::Scripted),
-            ("policy", Role::Controller, PriorityClass::Model),
+            ("controller", Role::Controller, PriorityClass::Model),
             ("operator", Role::Controller, PriorityClass::Operator),
             ("cockpit", Role::Observer, PriorityClass::Operator),
         ] {
@@ -106,13 +106,13 @@ impl World {
         .expect("declare");
         let parts: Vec<_> = w.auth.parts().cloned().collect();
         let binding = rlmesh_session::spec::bind(
-            &Policy::parse(POLICY).expect("policy"),
+            &ControllerSpec::parse(CONTROLLER).expect("controller"),
             &parts,
             &RunOptions::named("reach"),
         )
         .expect("bound");
         w.verb(
-            "policy",
+            "controller",
             Command::DeclareBinding {
                 fingerprint: binding.fingerprint,
                 revision: 1,
@@ -152,7 +152,7 @@ impl World {
         w.publish_snapshot();
         w.verb("cockpit", Command::Arm).expect("arm");
         w.publish_snapshot();
-        w.grant("policy");
+        w.grant("controller");
         w
     }
 
@@ -211,7 +211,7 @@ impl World {
     }
 
     pub fn publish_snapshot(&mut self) {
-        let clocks = ["ur10e", "policy", "operator", "cockpit"]
+        let clocks = ["ur10e", "controller", "operator", "cockpit"]
             .iter()
             .map(|id| ClockMapping {
                 participant: pid(id),
@@ -383,9 +383,13 @@ impl World {
                 self.run.starts += 1;
                 self.run.completions += 1;
                 self.run.chunks_sent += 1;
-                if let Some(lease) = self.auth.lease(arm).filter(|l| l.holder == pid("policy")) {
+                if let Some(lease) = self
+                    .auth
+                    .lease(arm)
+                    .filter(|l| l.holder == pid("controller"))
+                {
                     let token = lease.token;
-                    self.chunk("policy", token);
+                    self.chunk("controller", token);
                 }
             }
             if t % 250 == 0 {
@@ -410,7 +414,12 @@ impl World {
                     run,
                 };
                 let links = vec![
-                    self.link("policy", seen, 0, report("policy", vec![], Some(self.run))),
+                    self.link(
+                        "controller",
+                        seen,
+                        0,
+                        report("controller", vec![], Some(self.run)),
+                    ),
                     LinkHealth {
                         rejected: self.rejected.clone(),
                         clock_refused: self.clock_refused.clone(),
@@ -431,7 +440,7 @@ impl World {
             }
             if t % 50 == 0 {
                 let epoch = self.auth.epoch();
-                for who in ["policy", "operator"] {
+                for who in ["controller", "operator"] {
                     self.auth.heartbeat(&pid(who), epoch, self.now);
                 }
                 self.publish_snapshot();

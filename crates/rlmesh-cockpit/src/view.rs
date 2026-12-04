@@ -306,7 +306,7 @@ pub struct LaneView {
 /// One controller's binding table.
 #[derive(Clone, Debug, Default)]
 pub struct BindingView {
-    /// The first line: `binding {policy} on {robot}: …, fingerprint …`.
+    /// The first line: `binding {controller} on {robot}: …, fingerprint …`.
     pub title: String,
     /// `replan R Hz`, the revision and whether it holds its leases.
     pub subtitle: String,

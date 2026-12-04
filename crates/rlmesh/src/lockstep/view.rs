@@ -2,15 +2,15 @@
 //!
 //! [`GymView`] presents a robot serving the lockstep exchange as a Gymnasium env:
 //!
-//! - the observation space is keyed by the policy's input names, or by part path (`/` → `.`)
-//!   without a policy; the action space by action names (`[chunk, ...]`, squeezed when the chunk
-//!   is 1), or by commandable part path without a policy;
+//! - the observation space is keyed by the controller's input names, or by part path (`/` → `.`)
+//!   without a controller; the action space by action names (`[chunk, ...]`, squeezed when the chunk
+//!   is 1), or by commandable part path without a controller;
 //! - one view step with chunk H is H lockstep steps (stopping at the end of the episode), rewards
 //!   summed;
 //! - `info` carries each input's age in session time, the stale inputs, each action's edge mode
 //!   (`driving` or `idle`), and how many of each action's commands the part's limits clamped.
 //!
-//! With a policy, the binder's plans run on the replies' payloads exactly as in wall mode; a
+//! With a controller, the binder's plans run on the replies' payloads exactly as in wall mode; a
 //! window shorter than its history is padded with its oldest sample. [`Frame`] is the robot
 //! side's helper that packs `publish`ed fields into the reply's part slabs.
 
@@ -26,7 +26,7 @@ use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::bind::{ActionRow, Binding, InputRow};
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::spec::plan::Delivery;
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::{
     ChannelId, DType, Epoch, FieldSpec, Layout, LeaseToken, LockstepReply, LockstepReset,
     LockstepStep, PartSpec, PartValues, ParticipantId,
@@ -319,16 +319,16 @@ impl Drop for GymView {
 
 impl GymView {
     /// A view of the robot whose `parts` are behind `link`, through
-    /// `policy` (`None`: every part, by path), in `epoch` under `token`.
+    /// `spec` (`None`: every part, by path), in `epoch` under `token`.
     pub fn new(
         link: Arc<dyn LockstepLink>,
         parts: &[PartSpec],
-        policy: Option<(&Policy, RunOptions)>,
+        spec: Option<(&ControllerSpec, RunOptions)>,
         epoch: Epoch,
         token: LeaseToken,
         keep: Option<Box<dyn Keep>>,
     ) -> Result<Self, GymError> {
-        let (inputs, outputs, binding, depth): (Vec<Input>, Vec<Output>, _, _) = match policy {
+        let (inputs, outputs, binding, depth): (Vec<Input>, Vec<Output>, _, _) = match spec {
             None => {
                 let inputs = parts
                     .iter()
@@ -347,8 +347,8 @@ impl GymView {
                     .collect();
                 (inputs, outputs, None, BTreeMap::new())
             }
-            Some((policy, options)) => {
-                let binding = rlmesh_session::spec::bind(policy, parts, &options)
+            Some((spec, options)) => {
+                let binding = rlmesh_session::spec::bind(spec, parts, &options)
                     .map_err(|e| GymError::Map(e.to_string()))?;
                 let mut depth = BTreeMap::new();
                 for row in &binding.inputs {
@@ -408,12 +408,12 @@ impl GymView {
         }
     }
 
-    /// The binding table (with a policy).
+    /// The binding table (with a controller).
     pub fn table(&self) -> Option<String> {
         self.binding.as_deref().map(Binding::table_text)
     }
 
-    /// The binding (with a policy).
+    /// The binding (with a controller).
     pub fn binding(&self) -> Option<&Binding> {
         self.binding.as_deref()
     }
@@ -489,7 +489,7 @@ impl GymView {
 
     /// The observation and action spaces, keyed by entry: an array entry
     /// a `Box` spanning its dtype (a float's unbounded), a text entry a
-    /// `Text`, a multi-field entry a `Dict` of its fields. Without a policy, a
+    /// `Text`, a multi-field entry a `Dict` of its fields. Without a controller, a
     /// float action field's `Box` is its declared limits and a float
     /// observation field's its part's declared `range`.
     pub fn spaces(&self) -> (SpaceSpec, SpaceSpec) {
@@ -562,7 +562,7 @@ impl GymView {
         self.play(actions, false).await
     }
 
-    /// [`Self::step`] with every bound action as a policy returns it:
+    /// [`Self::step`] with every bound action as a controller returns it:
     pub async fn step_chunks(&self, actions: &[(String, Value)]) -> Result<ViewStep, GymError> {
         self.play(actions, true).await
     }

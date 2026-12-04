@@ -127,7 +127,7 @@ fn stage(state: &RunState, name: &str) -> MemberStage {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_lobby_robot_is_assigned_armed_once_its_policy_bound_claimed_and_returned() {
+async fn a_lobby_robot_is_assigned_armed_once_its_controller_bound_claimed_and_returned() {
     let dir = tempfile::tempdir().expect("dir");
     let (server, lobby) = home(dir.path()).await;
     let robot = tokio::spawn(robot(lobby.clone()));
@@ -152,7 +152,7 @@ async fn a_lobby_robot_is_assigned_armed_once_its_policy_bound_claimed_and_retur
         other => panic!("{other}"),
     }
 
-    let pilot = sdk::bind_policy(
+    let pilot = sdk::bind_controller(
         &address,
         "pilot",
         PILOT,
@@ -414,7 +414,7 @@ async fn a_lost_robot_rejoins_with_its_map_and_the_run_rearms_only_when_asked() 
         .expect("credential")
         .expect("hosted");
     let pilot = Arc::new(
-        sdk::bind_policy(
+        sdk::bind_controller(
             &address,
             "pilot",
             PILOT,
@@ -538,7 +538,7 @@ async fn a_lost_robot_that_misses_the_rejoin_window_fails_the_run() {
         .expect("credential")
         .expect("hosted");
     let pilot = Arc::new(
-        sdk::bind_policy(
+        sdk::bind_controller(
             &address,
             "pilot",
             PILOT,
@@ -710,7 +710,7 @@ async fn a_scene_hosted_on_a_satellite_runs_there_until_a_members_device_changes
     let address = run_address(&lobby, &state)
         .expect("credential")
         .expect("hosted");
-    let pilot = sdk::bind_policy(
+    let pilot = sdk::bind_controller(
         &address,
         "pilot",
         PILOT,

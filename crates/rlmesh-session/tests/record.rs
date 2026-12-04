@@ -11,7 +11,7 @@ use rlmesh_session::record::{
     collect, decode_samples, keep, read, samples as samples_of, summarize,
 };
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::{DType, PriorityClass, Role, SessionId, TenantId};
 use rlmesh_session::{
@@ -28,7 +28,7 @@ const ROBOT: &str = r#"{
     "wrist/ft": {"kind": "wrench", "frame": "tool0", "hz": 500}
 }"#;
 
-const POLICY: &str = r#"{
+const CONTROLLER: &str = r#"{
     "hz": 50,
     "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]}},
     "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position",
@@ -89,7 +89,7 @@ impl World {
         Arc::new(
             Controller::bind(
                 Arc::new(p),
-                &Policy::parse(POLICY).expect("policy"),
+                &ControllerSpec::parse(CONTROLLER).expect("controller"),
                 &options,
                 ControllerConfig::default(),
             )

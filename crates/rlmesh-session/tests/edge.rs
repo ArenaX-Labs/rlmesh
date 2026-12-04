@@ -221,43 +221,43 @@ fn chunk(p: &Participant, n: usize, tag: u8, valid_for: Duration) -> ChunkDraft 
 async fn the_edge_fences_a_preempted_controller_and_drops_expired_chunks() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.controller("policy", PriorityClass::Model).await;
+    let controller = world.controller("controller", PriorityClass::Model).await;
     let operator = world.controller("operator", PriorityClass::Operator).await;
-    let cmd = channel(&policy, "cmd");
+    let cmd = channel(&controller, "cmd");
     let edge = Edge::attach(&robot, "cmd", EdgeConfig::default(), None)
         .await
         .expect("edge");
-    for p in [&robot, &policy, &operator] {
+    for p in [&robot, &controller, &operator] {
         mapped(p).await;
     }
 
     let armed = operator.arm().await.expect("arm");
-    policy
+    controller
         .wait_for("armed", WAIT, |s| s.epoch == armed.epoch)
         .await
         .expect("view");
-    let model = policy.grant_lease(cmd, None).await.expect("lease");
+    let model = controller.grant_lease(cmd, None).await.expect("lease");
     robot
         .wait_for("robot sees the model lease", WAIT, |s| {
             s.lease(cmd).is_some_and(|l| l.token == model.token)
         })
         .await
         .expect("view");
-    let model_tx = policy.chunk_publisher(&model).await.expect("publisher");
+    let model_tx = controller.chunk_publisher(&model).await.expect("publisher");
     tokio::time::sleep(Duration::from_millis(200)).await;
     model_tx
-        .send(chunk(&policy, 1000, 1, Duration::from_secs(2)))
+        .send(chunk(&controller, 1000, 1, Duration::from_secs(2)))
         .expect("send");
     wait_until("model chunk accepted", || edge.stats().accepted == 1).await;
     tokio::time::sleep(Duration::from_millis(2)).await;
     assert_eq!(
         edge.tick().action.expect("due").chunk.source,
-        *policy.id(),
+        *controller.id(),
         "the model drives"
     );
 
     model_tx
-        .send(chunk(&policy, 50, 1, Duration::ZERO))
+        .send(chunk(&controller, 50, 1, Duration::ZERO))
         .expect("send");
     wait_until("expired chunk rejected", || {
         edge.stats().rejected(Rejection::Expired) == 1
@@ -278,13 +278,13 @@ async fn the_edge_fences_a_preempted_controller_and_drops_expired_chunks() {
         "the fenced queue is not acted on"
     );
     assert!(tick.action.is_none() && tick.safe_behavior.is_some());
-    policy
+    controller
         .wait_for("the model sees the preemption", WAIT, |s| {
             s.lease(cmd).is_some_and(|l| l.token == human.token)
         })
         .await
         .expect("view");
-    let late = model_tx.send(chunk(&policy, 50, 1, Duration::from_millis(100)));
+    let late = model_tx.send(chunk(&controller, 50, 1, Duration::from_millis(100)));
     assert!(matches!(late, Err(SessionError::Key(_))), "{late:?}");
     let now = operator.session_now_ns();
     let forged = ActionChunk {
@@ -313,7 +313,7 @@ async fn the_edge_fences_a_preempted_controller_and_drops_expired_chunks() {
     let key = robot.keys().commands(robot.id(), "cmd");
     let body = codec::encode_chunk(&forged).expect("encode").to_vec();
     let sealed = forger.seal(Kind::ActionChunk, &key, &body).expect("seal");
-    policy
+    controller
         .transport()
         .control()
         .put(&key, sealed)
@@ -341,30 +341,30 @@ async fn the_edge_fences_a_preempted_controller_and_drops_expired_chunks() {
 async fn chunks_stream_through_a_preemption_mid_chunk_and_the_old_queue_is_fenced() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.controller("policy", PriorityClass::Model).await;
+    let controller = world.controller("controller", PriorityClass::Model).await;
     let operator = world.controller("operator", PriorityClass::Operator).await;
-    let cmd = channel(&policy, "cmd");
+    let cmd = channel(&controller, "cmd");
     let edge = Arc::new(
         Edge::attach(&robot, "cmd", EdgeConfig::default(), None)
             .await
             .expect("edge"),
     );
-    for p in [&robot, &policy, &operator] {
+    for p in [&robot, &controller, &operator] {
         mapped(p).await;
     }
     let armed = operator.arm().await.expect("arm");
-    policy
+    controller
         .wait_for("armed", WAIT, |s| s.epoch == armed.epoch)
         .await
         .expect("view");
-    let model = policy.grant_lease(cmd, None).await.expect("lease");
+    let model = controller.grant_lease(cmd, None).await.expect("lease");
     robot
         .wait_for("robot sees the model lease", WAIT, |s| {
             s.lease(cmd).is_some()
         })
         .await
         .expect("view");
-    let model_tx = policy.chunk_publisher(&model).await.expect("publisher");
+    let model_tx = controller.chunk_publisher(&model).await.expect("publisher");
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -375,10 +375,10 @@ async fn chunks_stream_through_a_preemption_mid_chunk_and_the_old_queue_is_fence
         let streaming = streaming.clone();
         async move {
             while streaming.load(Ordering::Relaxed) {
-                let _ = model_tx.send(chunk(&policy, 50, 1, Duration::from_millis(150)));
+                let _ = model_tx.send(chunk(&controller, 50, 1, Duration::from_millis(150)));
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            policy
+            controller
         }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -395,7 +395,7 @@ async fn chunks_stream_through_a_preemption_mid_chunk_and_the_old_queue_is_fence
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     streaming.store(false, Ordering::Relaxed);
-    let _policy = model_loop.await.expect("model loop");
+    let _controller = model_loop.await.expect("model loop");
     stop.store(true, Ordering::Relaxed);
     ticker.join().expect("ticker");
 
@@ -433,26 +433,26 @@ async fn chunks_stream_through_a_preemption_mid_chunk_and_the_old_queue_is_fence
 async fn a_controller_that_stops_sending_holds_then_the_edge_goes_safe_and_ends_its_lease() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.controller("policy", PriorityClass::Model).await;
-    let cmd = channel(&policy, "cmd");
+    let controller = world.controller("controller", PriorityClass::Model).await;
+    let cmd = channel(&controller, "cmd");
     let edge = Arc::new(
         Edge::attach(&robot, "cmd", EdgeConfig::default(), None)
             .await
             .expect("edge"),
     );
     mapped(&robot).await;
-    mapped(&policy).await;
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(cmd, None).await.expect("lease");
+    mapped(&controller).await;
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(cmd, None).await.expect("lease");
     robot
         .wait_for("robot sees the lease", WAIT, |s| s.lease(cmd).is_some())
         .await
         .expect("view");
-    let tx = policy.chunk_publisher(&lease).await.expect("publisher");
+    let tx = controller.chunk_publisher(&lease).await.expect("publisher");
     tokio::time::sleep(Duration::from_millis(200)).await;
     let stop = Arc::new(AtomicBool::new(false));
     let ticker = tick_at_1khz(edge.clone(), stop.clone(), None);
-    tx.send(chunk(&policy, 20, 1, Duration::from_millis(150)))
+    tx.send(chunk(&controller, 20, 1, Duration::from_millis(150)))
         .expect("send");
     let snapshot = robot
         .wait_for("the edge's EnterSafe reaches the host", WAIT, |s| {
@@ -585,14 +585,14 @@ async fn a_vanished_holder_leaves_the_other_driving(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_policies_on_two_parts_of_one_robot_lose_one_and_the_other_drives() {
+async fn two_controllers_on_two_parts_of_one_robot_lose_one_and_the_other_drives() {
     let world = World::start().await;
     let robot = world.robot().await;
     a_vanished_holder_leaves_the_other_driving(&world, (&robot, "cmd"), (&robot, "arm")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_policies_on_two_robots_lose_one_and_the_other_drives() {
+async fn two_controllers_on_two_robots_lose_one_and_the_other_drives() {
     let world = World::start().await;
     let robot = world.robot().await;
     let other = world
@@ -606,24 +606,24 @@ async fn two_policies_on_two_robots_lose_one_and_the_other_drives() {
 async fn with_the_host_gone_the_edge_falls_back_on_its_own_clock() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.controller("policy", PriorityClass::Model).await;
-    let cmd = channel(&policy, "cmd");
+    let controller = world.controller("controller", PriorityClass::Model).await;
+    let cmd = channel(&controller, "cmd");
     let edge = Arc::new(
         Edge::attach(&robot, "cmd", EdgeConfig::default(), None)
             .await
             .expect("edge"),
     );
     mapped(&robot).await;
-    mapped(&policy).await;
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(cmd, None).await.expect("lease");
+    mapped(&controller).await;
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(cmd, None).await.expect("lease");
     robot
         .wait_for("robot sees the lease", WAIT, |s| s.lease(cmd).is_some())
         .await
         .expect("view");
-    let tx = policy.chunk_publisher(&lease).await.expect("publisher");
+    let tx = controller.chunk_publisher(&lease).await.expect("publisher");
     tokio::time::sleep(Duration::from_millis(200)).await;
-    tx.send(chunk(&policy, 1024, 1, Duration::from_secs(2)))
+    tx.send(chunk(&controller, 1024, 1, Duration::from_secs(2)))
         .expect("send");
     wait_until("chunk accepted", || edge.stats().accepted == 1).await;
     let stop = Arc::new(AtomicBool::new(false));
@@ -735,71 +735,71 @@ async fn child_process() {
         observer.close().await;
         std::process::exit(0);
     }
-    let policy = join(
+    let controller = join(
         base,
         &tenant,
         session,
         &key,
-        "remote-policy",
+        "remote-controller",
         vec![Role::Controller],
         PriorityClass::Model,
     )
     .await;
-    bind(&policy, Fingerprint::from(70)).await;
-    let armed = policy
+    bind(&controller, Fingerprint::from(70)).await;
+    let armed = controller
         .wait_for("armed", WAIT, |s| s.mode == Mode::Armed)
         .await
         .expect("armed");
     let cmd = armed.part_at(&robot_id(), "cmd").expect("cmd").channel;
     match scenario.as_str() {
         "crash" => {
-            let lease = policy.grant_lease(cmd, None).await.expect("lease");
-            stream(&policy, &lease, 7, Duration::from_millis(600), WARMUP).await;
+            let lease = controller.grant_lease(cmd, None).await.expect("lease");
+            stream(&controller, &lease, 7, Duration::from_millis(600), WARMUP).await;
             std::process::exit(0);
         }
         "rebind" => {
-            let lease = policy.grant_lease(cmd, None).await.expect("lease");
-            stream(&policy, &lease, 7, Duration::from_millis(400), WARMUP).await;
-            let view = policy
+            let lease = controller.grant_lease(cmd, None).await.expect("lease");
+            stream(&controller, &lease, 7, Duration::from_millis(400), WARMUP).await;
+            let view = controller
                 .declare_binding(Fingerprint::from(71), r#"{"rev": 2}"#, vec![cmd], 0.0)
                 .await
                 .expect("rebind");
             let rebound = view.lease(cmd).expect("rebound").clone();
             assert!(rebound.token > lease.token);
             stream(
-                &policy,
+                &controller,
                 &rebound,
                 8,
                 Duration::from_millis(400),
                 Duration::ZERO,
             )
             .await;
-            policy.release_lease(&rebound).await.expect("release");
+            controller.release_lease(&rebound).await.expect("release");
         }
         "handover" => {
             let (arm, tcp) = (
                 armed.part_at(&robot_id(), "arm").expect("arm").channel,
                 armed.part_at(&robot_id(), "arm/tcp").expect("tcp").channel,
             );
-            let joint = policy.grant_lease(arm, None).await.expect("arm");
-            stream(&policy, &joint, 1, Duration::from_millis(400), WARMUP).await;
-            let leases = policy
+            let joint = controller.grant_lease(arm, None).await.expect("arm");
+            stream(&controller, &joint, 1, Duration::from_millis(400), WARMUP).await;
+            let leases = controller
                 .grant_leases(vec![tcp], vec![arm], None)
                 .await
                 .expect("switch");
             stream(
-                &policy,
+                &controller,
                 &leases[0],
                 2,
                 Duration::from_millis(400),
                 Duration::ZERO,
             )
             .await;
-            policy.release_lease(&leases[0]).await.expect("release");
+            controller.release_lease(&leases[0]).await.expect("release");
         }
         other => panic!("unknown scenario {other}"),
     }
-    policy.close().await;
+    controller.close().await;
     std::process::exit(0);
 }
 
@@ -847,7 +847,7 @@ async fn a_controller_in_another_process_drives_the_edge_and_its_crash_falls_bac
     let world = World::start().await;
     let mut driven = Driven::start(&world, "cmd").await;
     let mut child = world.child("crash", Stdio::null());
-    let remote = ParticipantId::new("remote-policy").expect("id");
+    let remote = ParticipantId::new("remote-controller").expect("id");
     wait_until("the remote controller's chunks drive the edge", || {
         driven.edge.stats().mode(EdgeMode::Driving).ticks > 100
     })
@@ -892,7 +892,7 @@ async fn a_controller_in_another_process_rebinds_and_its_old_token_is_fenced() {
     let mut child = world.child("rebind", Stdio::null());
     assert!(child.wait().expect("child").success());
     let ticks = driven.stop();
-    let remote = ParticipantId::new("remote-policy").expect("id");
+    let remote = ParticipantId::new("remote-controller").expect("id");
     assert_eq!(
         world
             .host
@@ -974,9 +974,9 @@ async fn a_group_hands_over_between_members_driven_from_another_process() {
 async fn the_applied_stream_reaches_an_observer_in_another_process() {
     let world = World::start().await;
     let mut driven = Driven::start(&world, "cmd").await;
-    let policy = world.controller("policy", PriorityClass::Model).await;
-    mapped(&policy).await;
-    let cmd = channel(&policy, "cmd");
+    let controller = world.controller("controller", PriorityClass::Model).await;
+    mapped(&controller).await;
+    let cmd = channel(&controller, "cmd");
     let mut child = world.child("observe-applied", Stdio::piped());
     let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
     let ready = tokio::task::spawn_blocking(move || {
@@ -989,11 +989,11 @@ async fn the_applied_stream_reaches_an_observer_in_another_process() {
     })
     .await
     .expect("ready");
-    policy
+    controller
         .wait_for("armed", WAIT, |s| s.mode == Mode::Armed)
         .await
         .expect("armed");
-    let lease = policy.grant_lease(cmd, None).await.expect("lease");
+    let lease = controller.grant_lease(cmd, None).await.expect("lease");
     let report = tokio::task::spawn_blocking(move || {
         for line in ready {
             let line = line.expect("line");
@@ -1003,11 +1003,11 @@ async fn the_applied_stream_reaches_an_observer_in_another_process() {
         }
         panic!("no report");
     });
-    let tx = policy.chunk_publisher(&lease).await.expect("publisher");
+    let tx = controller.chunk_publisher(&lease).await.expect("publisher");
     tokio::time::sleep(WARMUP).await;
     let stride = tx.stride();
     while !report.is_finished() {
-        let mut draft = chunk(&policy, 50, 5, Duration::from_millis(150));
+        let mut draft = chunk(&controller, 50, 5, Duration::from_millis(150));
         draft.actions = Bytes::from(vec![5; stride * 50]);
         tx.send(draft).expect("send");
         tokio::time::sleep(Duration::from_millis(10)).await;

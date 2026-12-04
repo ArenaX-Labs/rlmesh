@@ -148,7 +148,7 @@ start_host tcp soak
 "$out/soak_robot" "$address" 8 cut 2048
 stop_host
 budget=$((77 * 1024))
-echo "==> the board's heap under a policy's load on a link that stalls, within $budget bytes"
+echo "==> the board's heap under a controller's load on a link that stalls, within $budget bytes"
 start_host tcp soak
 SOAK_CAP=$budget "$out/soak_robot" "$address" 40 load "$budget"
 stop_host

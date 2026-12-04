@@ -956,20 +956,20 @@ async fn gym_client(
 }
 
 /// Connects a Gym view to the v2-native lockstep robot at
-/// `address`, through `policy` (a v2 policy map, JSON; `None`: every part
+/// `address`, through `spec` (a v2 controller spec, JSON; `None`: every part
 pub async fn connect_view(
     address: &str,
-    policy: Option<(&rlmesh_session::spec::Policy, &str)>,
+    spec: Option<(&rlmesh_session::spec::ControllerSpec, &str)>,
     options: ConnectOptions,
 ) -> Result<GymView, GymError> {
     let (attached, robot) = attach_robot(address, &options).await?;
-    let policy = policy.map(|(policy, name)| (policy, view::run_options(name, &robot)));
-    view_of(attached, robot, policy, options).await
+    let spec = spec.map(|(spec, name)| (spec, view::run_options(name, &robot)));
+    view_of(attached, robot, spec, options).await
 }
 
-/// A lockstep robot's view through a policy, and how a run of it resets
-/// the robot as a run of its env would ([`connect_policy_view`]).
-pub struct PolicyView {
+/// A lockstep robot's view through a controller, and how a run of it resets
+/// the robot as a run of its env would ([`connect_controller_view`]).
+pub struct ControllerView {
     /// The view.
     pub view: GymView,
     /// The key its episodes' seeds derive from: a Gym env's contract id,
@@ -980,14 +980,14 @@ pub struct PolicyView {
     pub trial_option: Option<String>,
 }
 
-/// [`connect_view`] through `policy` bound with `run` (its robot set to the
-/// one at `address`), with what its resets take ([`PolicyView`]).
-pub async fn connect_policy_view(
+/// [`connect_view`] through `spec` bound with `run` (its robot set to the
+/// one at `address`), with what its resets take ([`ControllerView`]).
+pub async fn connect_controller_view(
     address: &str,
-    policy: &rlmesh_session::spec::Policy,
+    spec: &rlmesh_session::spec::ControllerSpec,
     run: RunOptions,
     options: ConnectOptions,
-) -> Result<PolicyView, GymError> {
+) -> Result<ControllerView, GymError> {
     let (attached, robot) = attach_robot(address, &options).await?;
     let (seed_key, trial_option) = match gym_env_info(&attached.parts) {
         Some(info) => {
@@ -1002,8 +1002,8 @@ pub async fn connect_policy_view(
         lockstep: true,
         ..run
     };
-    let view = view_of(attached, robot, Some((policy, run)), options).await?;
-    Ok(PolicyView {
+    let view = view_of(attached, robot, Some((spec, run)), options).await?;
+    Ok(ControllerView {
         view,
         seed_key,
         trial_option,
@@ -1028,20 +1028,20 @@ fn gym_env_info(parts: &[PartSpec]) -> Option<Result<GymEnvInfo, GymError>> {
 async fn view_of(
     attached: Attached,
     robot: ParticipantId,
-    policy: Option<(&rlmesh_session::spec::Policy, RunOptions)>,
+    spec: Option<(&rlmesh_session::spec::ControllerSpec, RunOptions)>,
     options: ConnectOptions,
 ) -> Result<GymView, GymError> {
     let parts = attached.parts.clone();
-    if policy.is_none() && is_gym_env(&parts) {
+    if spec.is_none() && is_gym_env(&parts) {
         return Err(GymError::Config(format!(
             "robot {robot} serves a Gym env: drive it with RemoteEnv(\"{}\"), which keeps its \
-             original spaces, or give the view a policy",
+             original spaces, or give the view a controller",
             attached.address
         )));
     }
-    let (table, fingerprint, channels) = match &policy {
-        Some((policy, run)) => {
-            let binding = rlmesh_session::spec::bind(policy, &parts, run)
+    let (table, fingerprint, channels) = match &spec {
+        Some((spec, run)) => {
+            let binding = rlmesh_session::spec::bind(spec, &parts, run)
                 .map_err(|e| GymError::Map(e.to_string()))?;
             (
                 binding.table_text(),
@@ -1068,7 +1068,7 @@ async fn view_of(
             options.timeout,
         )
         .await?;
-    GymView::new(link, &parts, policy, epoch, token, Some(Box::new(held)))
+    GymView::new(link, &parts, spec, epoch, token, Some(Box::new(held)))
 }
 
 pub(crate) fn uuid_suffix() -> String {

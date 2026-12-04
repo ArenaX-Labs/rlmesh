@@ -1,8 +1,8 @@
 """What :mod:`inputs` and :mod:`actions` share: the closed sets and the checks.
 
-The checks repeat the policy map's own (``spec/policy.rs`` in the session
+The checks repeat the controller spec's own (``spec/controller.rs`` in the session
 core) so a wrong value fails on the line that builds the entry, naming the
-argument; the host still checks every rule when the policy binds.
+argument; the host still checks every rule when the controller binds.
 """
 
 from __future__ import annotations
@@ -20,10 +20,10 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-#: An input or action entry of a policy map, as the host takes it.
+#: An input or action entry of a controller spec, as the host takes it.
 Entry = dict[str, Any]
 
-#: A conversion a policy may allow, for one entry or for all of them.
+#: A conversion a controller may allow, for one entry or for all of them.
 Conversion = Literal[
     "resize",
     "upscale",
@@ -79,7 +79,7 @@ CONVERSIONS: tuple[str, ...] = get_args(Conversion)
 ROTATIONS: tuple[str, ...] = get_args(Rotation)
 DTYPES: tuple[str, ...] = get_args(DTypeName)
 
-#: The highest rate and the longest duration (ms) a policy declares.
+#: The highest rate and the longest duration (ms) a controller declares.
 MAX_HZ = 10_000.0
 MAX_MS = 60_000.0
 #: The largest image side, the longest window and the most actions per chunk.

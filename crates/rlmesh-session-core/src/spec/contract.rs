@@ -5,7 +5,7 @@
 //! - **Mode.** An input without `history` is `latest@D`; with `history`,
 //!   `history@D`; when D is at or above the source rate S (or the stream is
 //!   an event), `every`.
-//! - **Freshness.** The stricter of an explicit policy `max_age_ms` and an
+//! - **Freshness.** The stricter of an explicit controller `max_age_ms` and an
 //!   explicit robot `max_age_ms`; otherwise `max(3000 / min(S, D), 5)` ms.
 //! - **Admission.** A window needs every sample, so `history` is refused on a
 //!   part whose `send` ceiling decimates. An explicit bound below the
@@ -70,13 +70,13 @@ pub fn freshness(
     part: &PartSpec,
     applied: bool,
     delivery_hz: f64,
-    policy_max_age: Option<Duration>,
+    controller_max_age: Option<Duration>,
 ) -> (Option<Duration>, bool) {
     if part.event {
         return (None, false);
     }
     let robot = if applied { None } else { part.max_age };
-    match (policy_max_age, robot) {
+    match (controller_max_age, robot) {
         (Some(a), Some(b)) => (Some(a.min(b)), true),
         (Some(a), None) | (None, Some(a)) => (Some(a), true),
         (None, None) => {

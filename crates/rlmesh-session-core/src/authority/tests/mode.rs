@@ -10,7 +10,7 @@ fn arm_bumps_the_epoch_only_from_disarmed_or_safe() {
     let again = f.run("operator", Command::Arm, 2).expect("a no-op");
     assert!(again.events.is_empty());
     assert_eq!((f.auth.epoch(), f.auth.revision()), (Epoch(2), revision));
-    f.grant("policy", "cmd1", 2).expect("lease");
+    f.grant("controller", "cmd1", 2).expect("lease");
     f.run("operator", Command::Arm, 2).expect("ACTIVE too");
     assert_eq!(f.auth.mode(), Mode::Active);
     f.run("operator", Command::Disarm, 3).expect("disarm");
@@ -49,10 +49,10 @@ fn an_embodiments_fallback_stops_its_robot_alone_until_rearmed_and_estop_records
     );
     f.run("operator", rearm("robot"), 2).expect("re-arm");
     assert!(f.auth.held(&pid("robot")).is_none());
-    f.grant("policy", "cmd1", 2).expect("lease");
+    f.grant("controller", "cmd1", 2).expect("lease");
     f.grant("script", "cmd2", 2).expect("lease");
     assert_eq!(
-        Fixture::status(f.run("policy", safe(ReasonCode::QueueDry), 3)),
+        Fixture::status(f.run("controller", safe(ReasonCode::QueueDry), 3)),
         CtlStatus::Forbidden
     );
     let epoch = f.auth.epoch();
@@ -66,20 +66,20 @@ fn an_embodiments_fallback_stops_its_robot_alone_until_rearmed_and_estop_records
         Some((ReasonCode::VoidedBySafe, "robot"))
     );
     assert_eq!(
-        Fixture::status(f.grant("policy", "cmd1", 5)),
+        Fixture::status(f.grant("controller", "cmd1", 5)),
         CtlStatus::NotReady,
         "held until re-armed"
     );
     f.run("operator", Command::Arm, 6).expect("a no-op");
     assert_eq!(
-        Fixture::status(f.grant("policy", "cmd1", 6)),
+        Fixture::status(f.grant("controller", "cmd1", 6)),
         CtlStatus::NotReady,
         "an arm is not a re-arm"
     );
     f.run("operator", rearm("robot"), 6)
         .expect("re-arm the robot");
     assert_eq!(f.auth.epoch(), epoch);
-    f.grant("policy", "cmd1", 6).expect("leased again");
+    f.grant("controller", "cmd1", 6).expect("leased again");
     let estop = Command::Estop {
         reason: "button".into(),
         code: ReasonCode::Unspecified,
@@ -114,7 +114,7 @@ fn two_held_robots() -> Fixture {
     let map = r#"{"wheel": {"kind": "joints", "hz": 500, "count": 6, "fields": ["pos"],
                   "command": "position", "safe": "stop"}}"#;
     f.run("other", declare(map), 0).expect("declare");
-    f.bind("policy", 11, &["cmd1", "wheel"]).expect("bind");
+    f.bind("controller", 11, &["cmd1", "wheel"]).expect("bind");
     for robot in ["robot", "other"] {
         let fault = Command::EnterSafe {
             reason: "board link".into(),
@@ -140,7 +140,7 @@ fn a_rearm_clears_only_the_named_robot() {
         AuthorityEvent::RobotRearmed { robot, by }
             if robot == &pid("other") && by == &pid("operator")
     )));
-    f.grant("policy", "wheel", 3).expect("leased");
+    f.grant("controller", "wheel", 3).expect("leased");
     let revision = f.auth.revision();
     let again = f.run("operator", rearm("other"), 4).expect("a no-op");
     assert!(again.events.is_empty());
@@ -152,7 +152,7 @@ fn a_rearm_clears_only_the_named_robot() {
 fn a_refused_lease_names_the_exact_rearm() {
     let mut f = two_held_robots();
     f.run("operator", Command::Arm, 1).expect("arm");
-    let refused = f.grant("policy", "cmd1", 1).expect_err("held");
+    let refused = f.grant("controller", "cmd1", 1).expect_err("held");
     assert_eq!(refused.status, CtlStatus::NotReady);
     assert_eq!(
         refused.message,
@@ -167,7 +167,7 @@ fn a_rearm_needs_an_armed_session_a_known_robot_and_the_verb() {
         if mode == "SAFE" {
             f.run("operator", Command::Arm, 1).expect("arm");
             f.run("operator", rearm("robot"), 1).expect("re-arm");
-            f.grant("policy", "cmd1", 1).expect("lease");
+            f.grant("controller", "cmd1", 1).expect("lease");
             let why = f.auth.reason(ReasonCode::Unspecified, "test", "");
             f.auth.enter_safe(why, &mut Vec::new());
         }
@@ -179,7 +179,7 @@ fn a_rearm_needs_an_armed_session_a_known_robot_and_the_verb() {
         );
     }
     f.run("operator", Command::Arm, 3).expect("arm");
-    for stranger in ["ghost", "policy"] {
+    for stranger in ["ghost", "controller"] {
         let refused = f.run("operator", rearm(stranger), 3).expect_err("unknown");
         assert_eq!(refused.status, CtlStatus::InvalidRequest);
         assert!(refused.message.contains(stranger), "{}", refused.message);
@@ -231,7 +231,7 @@ fn a_hold_outlasts_a_session_wide_safe_and_a_disarm() {
     let mut f = two_held_robots();
     f.run("operator", Command::Arm, 1).expect("arm");
     f.run("operator", rearm("robot"), 1).expect("re-arm");
-    f.grant("policy", "cmd1", 1).expect("lease");
+    f.grant("controller", "cmd1", 1).expect("lease");
     let why = f.auth.reason(ReasonCode::Unspecified, "test", "");
     f.auth.enter_safe(why, &mut Vec::new());
     assert_eq!(f.auth.mode(), Mode::Safe);
@@ -241,11 +241,11 @@ fn a_hold_outlasts_a_session_wide_safe_and_a_disarm() {
     f.run("operator", Command::Arm, 4).expect("arm");
     assert!(f.auth.held(&pid("other")).is_some());
     assert_eq!(
-        Fixture::status(f.grant("policy", "wheel", 4)),
+        Fixture::status(f.grant("controller", "wheel", 4)),
         CtlStatus::NotReady
     );
     f.run("operator", rearm("other"), 5).expect("re-arm");
-    f.grant("policy", "wheel", 5).expect("leased");
+    f.grant("controller", "wheel", 5).expect("leased");
 }
 
 fn held_in(f: &Fixture, now: i64) -> Vec<(String, ReasonCode, String, i64)> {
@@ -292,7 +292,7 @@ fn the_snapshot_lists_a_held_robot_from_its_fault_until_its_rearm() {
             2
         )]
     );
-    let refused = f.grant("policy", "cmd1", 3).expect_err("held");
+    let refused = f.grant("controller", "cmd1", 3).expect_err("held");
     assert_eq!(
         f.auth.snapshot(Vec::new(), 3).held_refusal(&pid("robot")),
         Some(refused.message),
@@ -313,7 +313,7 @@ fn the_snapshot_keeps_a_hold_through_a_session_wide_safe_and_a_new_arm() {
     let mut f = two_held_robots();
     f.run("operator", Command::Arm, 1).expect("arm");
     f.run("operator", rearm("robot"), 1).expect("re-arm");
-    f.grant("policy", "cmd1", 1).expect("lease");
+    f.grant("controller", "cmd1", 1).expect("lease");
     let why = f.auth.reason(ReasonCode::Unspecified, "test", "");
     f.auth.enter_safe(why, &mut Vec::new());
     assert_eq!(f.auth.mode(), Mode::Safe);
@@ -350,7 +350,8 @@ fn a_robot_lost_or_restarted_while_armed_is_held_and_one_while_disarmed_is_not()
     assert!(f.auth.held(&pid("robot")).is_none(), "nothing was driving");
     restart(&mut f, 2, 3);
     f.run("operator", Command::Arm, 4).expect("arm");
-    f.grant("policy", "cmd1", 4).expect("driven with no re-arm");
+    f.grant("controller", "cmd1", 4)
+        .expect("driven with no re-arm");
     restart(&mut f, 3, 5);
     let held = f.auth.held(&pid("robot")).map(|r| r.code);
     assert_eq!(held, Some(ReasonCode::VoidedByEpoch));
@@ -428,7 +429,7 @@ fn only_the_robot_that_latched_an_estop_or_local_clears_it() {
 fn estop_latches_and_needs_clear_disarm_arm() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    let lease = f.grant("policy", "cmd1", 0).expect("lease");
+    let lease = f.grant("controller", "cmd1", 0).expect("lease");
     f.run(
         "stranger",
         Command::Estop {
@@ -514,7 +515,7 @@ fn a_participant_that_only_publishes_is_never_held() {
         r#"{"target": {"kind": "x/target", "hz": 30, "fields": {"xy": ["float32", [2]]}}}"#;
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 1).expect("arm");
-    f.grant("policy", "cmd1", 1).expect("driving");
+    f.grant("controller", "cmd1", 1).expect("driving");
     as_tracker(&mut f, 1, attach_tracker(), 1);
     as_tracker(&mut f, 1, declare(target), 1);
     as_tracker(&mut f, 2, attach_tracker(), 2);
@@ -532,7 +533,10 @@ fn a_participant_that_only_publishes_is_never_held() {
     assert!(f.auth.held(&pid("tracker")).is_none(), "fallback");
     let snapshot = f.auth.snapshot(Vec::new(), 5);
     assert!(snapshot.held.is_empty(), "{:?}", snapshot.held);
-    assert!(f.grant("policy", "cmd2", 5).is_ok(), "the session goes on");
+    assert!(
+        f.grant("controller", "cmd2", 5).is_ok(),
+        "the session goes on"
+    );
 }
 
 #[test]

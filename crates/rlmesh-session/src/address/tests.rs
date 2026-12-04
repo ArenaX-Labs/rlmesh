@@ -894,11 +894,11 @@ fn a_lone_host_and_port_is_short_for_its_default_participant() {
     ] {
         assert_eq!(defaulting_participant(given, DEFAULT_ENV), given, "{given}");
     }
-    let short =
-        Address::participant(&defaulting_participant("127.0.0.1:5555", "policy")).expect("parse");
+    let short = Address::participant(&defaulting_participant("127.0.0.1:5555", "controller"))
+        .expect("parse");
     assert_eq!(
         short,
-        Address::participant("127.0.0.1:5555/policy").expect("parse")
+        Address::participant("127.0.0.1:5555/controller").expect("parse")
     );
     let session = Address::session("127.0.0.1:5555").expect("session");
     assert_eq!(session.participant, None);

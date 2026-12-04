@@ -17,7 +17,10 @@ SOURCES = [
 ]
 
 CALL = re.compile(r"\b[a-z_]+\.[a-z_]+\(.*\)")
-RECEIVERS: dict[str, type] = {"policy": realtime.Policy, "robot": realtime.Robot}
+RECEIVERS: dict[str, type] = {
+    "controller": realtime.Controller,
+    "robot": realtime.Robot,
+}
 
 
 def fixes() -> Iterator[tuple[str, str, str]]:
@@ -53,7 +56,7 @@ def test_the_goldens_cover_every_keyword_of_bind() -> None:
 )
 def test_a_refusals_fix_is_a_real_call(name: str, text: str, fix: str) -> None:
     call = parsed(fix)
-    assert ast.unparse(call.func) == "policy.bind", f"{name}: {fix}"
+    assert ast.unparse(call.func) == "controller.bind", f"{name}: {fix}"
     parameters = signature(call).parameters
     for keyword in call.keywords:
         assert keyword.arg is not None, fix
@@ -66,7 +69,7 @@ def test_a_refusals_fix_is_a_real_call(name: str, text: str, fix: str) -> None:
 
 
 def string_literal_calls(line: str) -> Iterator[str]:
-    for match in re.finditer(r"\b(policy|robot)\.([a-z_]+)\(", line):
+    for match in re.finditer(r"\b(controller|robot)\.([a-z_]+)\(", line):
         before = line[: match.start()].replace('\\"', "")
         if before.count('"') % 2 == 1:
             yield f"{match.group(1)}.{match.group(2)}"

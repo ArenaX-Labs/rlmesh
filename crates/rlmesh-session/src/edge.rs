@@ -18,7 +18,7 @@
 //! The fallback never waits for the host: it works with the host gone. A full
 //! process stall cannot be bounded from inside the process, so pair the edge
 //! with an external or device watchdog. The `blend` and `rtc_prefix` merge
-//! policies are refused at declaration.
+//! controllers are refused at declaration.
 
 pub use rlmesh_session_core::edge::{command, core, fallback, queue};
 pub mod error;

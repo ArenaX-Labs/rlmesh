@@ -22,8 +22,8 @@ use core::cell::RefCell;
 #[cfg(feature = "std")]
 use std::collections::HashMap;
 
+use crate::spec::controller::Resample;
 use crate::spec::plan::Fit;
-use crate::spec::policy::Resample;
 
 /// An image: `height × width × channels`, row-major, one `T` per element.
 #[derive(Clone, Debug, PartialEq)]
