@@ -40,7 +40,7 @@ from typing import Any
 
 import numpy as np
 from rlmesh import realtime
-from rlmesh.realtime import actions, inputs, parts
+from rlmesh.realtime import Safe, actions, inputs, parts
 
 ROBOT = "ur10"
 RING = 1 << 16
@@ -48,30 +48,6 @@ RING = 1 << 16
 
 WRENCH = {"wrench": parts.array(np.float32, 6)}
 FT = {"wrench": parts.array(np.float32, 18)}
-
-
-def robot_map(args: argparse.Namespace) -> dict[str, Any]:
-    robot: dict[str, Any] = {
-        "cmd": parts.custom(
-            "x/wrench_cmd",
-            hz=1000,
-            fields=WRENCH,
-            command="wrench",
-            priority="control",
-            hold_max_ms=100,
-            safe=parts.Safe.STOP,
-        ),
-        "ft": parts.custom("x/ft", hz=1000, fields=FT, priority="realtime"),
-    }
-    if args.camera == "raw":
-        robot["camera"] = parts.camera(
-            640,
-            480,
-            hz=args.camera_hz,
-            max_age_ms=100,
-            send=f"latest(hz={args.camera_hz})",
-        )
-    return robot
 
 
 def controller_inputs(args: argparse.Namespace) -> dict[str, Any]:
@@ -100,21 +76,55 @@ def percentiles(ns: list[int]) -> dict[str, float] | None:
 
 
 def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str, Any]:
-    robot = realtime.Robot(ROBOT, robot_map(args), session=host)
+    robot = realtime.Robot(ROBOT, session=host)
+    cmd = robot.add(
+        "cmd",
+        parts.Custom(
+            kind="x/wrench_cmd",
+            hz=1000,
+            fields=WRENCH,
+            command="wrench",
+            safe=Safe.STOP,
+            priority="control",
+            hold_max_ms=100,
+        ),
+    )
+    ft_part = robot.add(
+        "ft", parts.Custom(kind="x/ft", hz=1000, fields=FT, priority="realtime")
+    )
+    camera_part = (
+        robot.add(
+            "camera",
+            parts.Camera(
+                hz=args.camera_hz,
+                width=640,
+                height=480,
+                max_age_ms=100,
+                send=f"latest(hz={args.camera_hz})",
+            ),
+        )
+        if args.camera == "raw"
+        else None
+    )
+    robot.connect()
     robot.arm()
     ft_capture = np.zeros(RING, dtype=np.int64)
     stop = threading.Event()
 
-    def cameras() -> None:
+    def cameras(part: realtime.Part) -> None:
         frames = [np.full((480, 640, 3), t * 16, dtype=np.uint8) for t in range(16)]
         rate = realtime.Rate(args.camera_hz)
         i = 0
         while not stop.is_set():
-            robot.publish("camera", frames[i % len(frames)])
+            part.publish(frames[i % len(frames)])
             i += 1
             rate.sleep()
 
-    camera = threading.Thread(target=cameras) if args.camera == "raw" else None
+    camera = (
+        None
+        if camera_part is None
+        else threading.Thread(target=cameras, args=(camera_part,))
+    )
     if camera is not None:
         camera.start()
 
@@ -135,10 +145,11 @@ def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str,
         if capture >= end:
             break
         value[0] += 1.0
-        seq = robot.publish("ft", value, capture_ns=capture)
+        seq = ft_part.publish(value, capture_ns=capture)
         if seq is not None:
             ft_capture[seq % RING] = capture
-        due = robot.due("cmd")
+        cmd.due()
+        due = cmd.tick
         work.append(time.monotonic_ns() - capture)
         based = None
         mode = "idle"
@@ -160,7 +171,7 @@ def embodiment(args: argparse.Namespace, host: realtime.Host | str) -> dict[str,
     stop.set()
     if camera is not None:
         camera.join()
-    edge = robot.edge_stats("cmd")
+    edge = cmd.edge_stats()
     time.sleep(1.0)
     robot.close()
 

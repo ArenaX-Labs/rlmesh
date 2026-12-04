@@ -3,10 +3,10 @@
 Each returns the plain dict the controller spec takes, with only the keys given,
 so a map can mix them with dicts and the host still checks every rule::
 
-    from rlmesh.realtime import actions
+    from rlmesh.realtime import Command, actions
 
-    actions.joints("gimbal-left:servos", command="position", hz=50, chunk=4)
-    # {"kind": "joints", "at": "gimbal-left:servos", "command": "position", "hz":
+    actions.joints("gimbal-1:servos", command=Command.POSITION, hz=50, chunk=4)
+    # {"kind": "joints", "at": "gimbal-1:servos", "command": "position", "hz":
     # 50, "chunk": 4}
 
 The first argument is the part's address, the entry's ``at``, as for
@@ -14,7 +14,8 @@ The first argument is the part's address, the entry's ``at``, as for
 Only a kind a robot can be commanded through has an action.
 
 Keyword arguments every action takes: ``command`` (the part's command
-mode; the binding refuses a part in another), ``hz`` (the rate of the
+mode, a :class:`~rlmesh.realtime.Command`; the binding refuses a part in
+another), ``hz`` (the rate of the
 actions in a chunk; default the controller's), ``chunk`` (actions per chunk,
 default 1), ``t0`` (when a chunk's first action is due: ``"snapshot"``,
 the default, at the observation it was computed from, or ``"send"``),
@@ -29,11 +30,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from ._command import Command, command_mode
 from ._entries import (
     Conversion,
     Entry,
     Rotation,
-    choice,
     custom_kind,
     entry,
     field_schema,
@@ -54,24 +55,23 @@ __all__ = [
 ]
 
 Start = Literal["snapshot", "send"]
-JointCommand = Literal["position", "velocity", "torque"]
 
 
-def _command(value: object, modes: Sequence[str]) -> str | None:
-    return maybe(choice, "command", value, modes)
+def _command(kind: str, value: object, *modes: Command) -> str | None:
+    return None if value is None else command_mode(kind, value, modes).value
 
 
 def _joint_set(
-    kind: str, at: str | None, command: JointCommand | None, **keys: Any
+    kind: str, at: str | None, command: Command | None, **keys: Any
 ) -> Entry:
-    modes = ("position", "velocity", "torque")
-    return entry(kind, at, command=_command(command, modes), **keys)
+    modes = (Command.POSITION, Command.VELOCITY, Command.TORQUE)
+    return entry(kind, at, command=_command(kind, command, *modes), **keys)
 
 
 def joints(
     at: str | None = None,
     *,
-    command: JointCommand | None = None,
+    command: Command | None = None,
     hz: float | None = None,
     chunk: int | None = None,
     names: Sequence[str] | Literal["positional"] | None = None,
@@ -85,7 +85,7 @@ def joints(
     optional: bool | None = None,
     allow: Sequence[Conversion] | None = None,
 ) -> Entry:
-    """Commands for a set of joints: ``position``, ``velocity`` or ``torque``.
+    """Commands for a set of joints: ``Command.POSITION``, ``VELOCITY`` or ``TORQUE``.
 
     A chunk is ``[chunk, joints]``. ``names`` lists the model's joints in
     its order (a subset of the robot's needs ``allow=["select"]``);
@@ -114,7 +114,7 @@ def joints(
 def hand(
     at: str | None = None,
     *,
-    command: JointCommand | None = None,
+    command: Command | None = None,
     hz: float | None = None,
     chunk: int | None = None,
     names: Sequence[str] | Literal["positional"] | None = None,
@@ -151,7 +151,7 @@ def hand(
 def wrench(
     at: str | None = None,
     *,
-    command: Literal["wrench"] | None = None,
+    command: Command | None = None,
     frame: str | None = None,
     hz: float | None = None,
     chunk: int | None = None,
@@ -168,7 +168,7 @@ def wrench(
     return entry(
         "wrench",
         at,
-        command=_command(command, ("wrench",)),
+        command=_command("wrench", command, Command.WRENCH),
         frame=frame,
         hz=hz,
         chunk=chunk,
@@ -186,7 +186,7 @@ def wrench(
 def pose(
     at: str | None = None,
     *,
-    command: Literal["absolute", "delta"] | None = None,
+    command: Command | None = None,
     reference: Literal["current", "target"] | None = None,
     frame: str | None = None,
     child: str | None = None,
@@ -201,7 +201,7 @@ def pose(
     optional: bool | None = None,
     allow: Sequence[Conversion] | None = None,
 ) -> Entry:
-    """Pose targets for ``child`` in ``frame``: ``absolute``, or ``delta`` from the ``reference``.
+    """Pose targets for ``child`` in ``frame``: ``Command.ABSOLUTE``, or ``DELTA`` from the ``reference``.
 
     ``rotation`` is the encoding the model writes rotations in; another
     than the part's needs ``allow=["rotation"]`` unless it only reorders a
@@ -210,7 +210,7 @@ def pose(
     return entry(
         "pose",
         at,
-        command=_command(command, ("absolute", "delta")),
+        command=_command("pose", command, Command.ABSOLUTE, Command.DELTA),
         reference=reference,
         frame=frame,
         child=child,
@@ -230,7 +230,7 @@ def pose(
 def gripper(
     at: str | None = None,
     *,
-    command: Literal["position"] | None = None,
+    command: Command | None = None,
     hz: float | None = None,
     chunk: int | None = None,
     open: float | None = None,
@@ -251,7 +251,7 @@ def gripper(
     return entry(
         "gripper",
         at,
-        command=_command(command, ("position",)),
+        command=_command("gripper", command, Command.POSITION),
         hz=hz,
         chunk=chunk,
         open=open,
@@ -269,7 +269,7 @@ def gripper(
 def switch(
     at: str | None = None,
     *,
-    command: Literal["set"] | None = None,
+    command: Command | None = None,
     hz: float | None = None,
     chunk: int | None = None,
     t0: Start | None = None,
@@ -281,7 +281,7 @@ def switch(
     return entry(
         "switch",
         at,
-        command=_command(command, ("set",)),
+        command=_command("switch", command, Command.SET),
         hz=hz,
         chunk=chunk,
         t0=t0,
@@ -294,7 +294,7 @@ def switch(
 def value(
     at: str | None = None,
     *,
-    command: Literal["set"] | None = None,
+    command: Command | None = None,
     hz: float | None = None,
     chunk: int | None = None,
     units: Mapping[str, str] | None = None,
@@ -310,7 +310,7 @@ def value(
     return entry(
         "value",
         at,
-        command=_command(command, ("set",)),
+        command=_command("value", command, Command.SET),
         hz=hz,
         chunk=chunk,
         units=units,
@@ -327,7 +327,7 @@ def value(
 def velocity(
     at: str | None = None,
     *,
-    command: Literal["velocity"] | None = None,
+    command: Command | None = None,
     frame: str | None = None,
     hz: float | None = None,
     chunk: int | None = None,
@@ -344,7 +344,7 @@ def velocity(
     return entry(
         "velocity",
         at,
-        command=_command(command, ("velocity",)),
+        command=_command("velocity", command, Command.VELOCITY),
         frame=frame,
         hz=hz,
         chunk=chunk,

@@ -11,7 +11,7 @@ part of the public API.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -46,25 +46,18 @@ __all__ = ["Scene", "leaving", "run_scene", "wait_in_lobby"]
 
 
 def wait_in_lobby(
-    name: str,
-    parts: Mapping[str, Any],
-    *,
-    home: str | None = None,
-    timeout: float | None = None,
-    on_handover: Callable[[str, str, str], None] | None = None,
+    robot: Robot, *, home: str | None = None, timeout: float | None = None
 ) -> Robot:
-    """Wait in the home rlmeshd's lobby until a scene's run assigns this robot.
+    """Wait in the home rlmeshd's lobby until a scene's run assigns ``robot``; returns it.
 
-    ``home`` names the daemon (``"rig-pi.local"``; ``None``: this machine's).
-    The robot then joins the run and declares ``parts``; a refused join (its
-    pin, another map) is reported to the daemon and the wait goes on. Run
-    until :func:`leaving` is set, close, and wait again.
+    ``robot`` has its parts added and is not connected. ``home`` names the
+    daemon (``"rig-pi.local"``; ``None``: this machine's). The robot then
+    joins the run and declares its parts; a refused join (its pin, another
+    map) is reported to the daemon and the wait goes on. Run until
+    :func:`leaving` is set, close, and wait again.
     """
-    robot = Robot.__new__(Robot)
-    robot._lockstep = None
-    robot._timeout = 10.0 if timeout is None else timeout
-    robot._native = _from_lobby(home, name, _json(parts), timeout)
-    robot._adopt(on_handover)
+    robot._native = _from_lobby(home, robot.name, _json(robot._map), timeout)
+    robot._adopt()
     return robot
 
 
