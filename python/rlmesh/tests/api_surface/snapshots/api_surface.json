@@ -4195,7 +4195,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(robot: str | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
+            "signature": "bind(robot: str | SupportsResetStep | SupportsMake | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
           },
           "binding": {
             "kind": "property",
@@ -4262,7 +4262,7 @@
             "signature": "stop() -> None"
           }
         },
-        "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str, name: str = 'policy', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None)",
+        "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str | None = None, name: str = 'policy', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None)",
         "stability": "Experimental"
       },
       "Host": {
