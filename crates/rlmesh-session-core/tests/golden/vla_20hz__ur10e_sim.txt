@@ -1,4 +1,4 @@
-binding vla_20hz on ur10e_sim: 3 inputs, 1 action, fingerprint 5aad9bfd0d613210
+binding vla_20hz on ur10e_sim: 3 inputs, 1 action, fingerprint a588aa1623e56ffe
 replan 20 Hz
 
   entry  dir  part       status  plan                                      delivers

@@ -1107,6 +1107,7 @@ async fn view_of(
         Some((spec, run)) => {
             let binding = rlmesh_session::spec::bind(spec, &parts, run)
                 .map_err(|e| GymError::Map(e.to_string()))?;
+            crate::lockstep::view::one_action_rate(&binding)?;
             (
                 binding.table_text(),
                 Some(binding.fingerprint),

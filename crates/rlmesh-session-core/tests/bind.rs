@@ -1506,6 +1506,10 @@ fn a_bindings_leased_channels_and_wire_table_follow_its_actions() {
     assert_eq!(b.channels(), [channel("arm"), channel("gripper")]);
     let text: serde_json::Value = serde_json::from_str(&b.table_text()).expect("json");
     assert_eq!(
+        (text["controller"].as_str(), text["robot"].as_str()),
+        (Some("pi0_single"), Some("ur10e"))
+    );
+    assert_eq!(
         rlmesh_session_core::spec::canonical::fingerprint(&text),
         b.fingerprint,
         "the table text sent on the wire is what the fingerprint covers"
