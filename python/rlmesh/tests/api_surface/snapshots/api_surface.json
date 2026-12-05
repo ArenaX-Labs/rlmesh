@@ -4721,7 +4721,7 @@
     "objects": {
       "custom": {
         "kind": "function",
-        "signature": "custom(at: str | None = None, *, kind: str, fields: Mapping[str, Sequence[Any]], command: str | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "signature": "custom(at: str | None = None, *, kind: str, fields: Mapping[str, Sequence[Any]], command: Command | str | None = None, frame: str | None = None, hz: float | None = None, chunk: int | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, t0: Start | None = None, ttl_ms: float | None = None, optional: bool | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
         "stability": "Experimental"
       },
       "gripper": {
@@ -4963,7 +4963,7 @@
         "members": {
           "command": {
             "kind": "attribute",
-            "signature": "command: str | None"
+            "signature": "command: Command | str | None"
           },
           "command_fields": {
             "kind": "attribute",
@@ -5042,7 +5042,7 @@
             "signature": "units: Mapping[str, str] | None"
           }
         },
-        "signature": "Custom(*, kind: str, hz: float, command: str | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, fields: Mapping[str, Any], command_fields: Mapping[str, Any] | None = None, frame: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
+        "signature": "Custom(*, kind: str, hz: float, command: Command | str | None = None, safe: Safe | None = None, limits: Mapping[str, Any] | None = None, fields: Mapping[str, Any], command_fields: Mapping[str, Any] | None = None, frame: str | None = None, units: Mapping[str, str] | None = None, range: Mapping[str, Any] | None = None, control_hz: float | None = None, hold_max_ms: float | None = None, max_action_age_ms: float | None = None, max_clock_error_ms: float | None = None, merge: str | None = None, group: str | None = None, send: str | None = None, priority: str | None = None, doc: str | None = None, max_age_ms: float | None = None)",
         "stability": "Experimental"
       },
       "Depth": {

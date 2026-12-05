@@ -690,10 +690,36 @@ def test_a_composite_space_is_refused_as_one_entry() -> None:
         realtime.Controller(hz=10, inputs={"x": spaces.Dict({"a": spaces.Discrete(2)})})
 
 
-def test_binding_a_robot_by_name_needs_a_session() -> None:
-    controller = realtime.Controller(hz=10, inputs={"t": inputs.text()})
-    with pytest.raises(ValueError, match="give it session= to bind a robot by name"):
-        controller.bind("arm")
+@pytest.mark.parametrize("robot", ["arm", None])
+def test_a_controller_without_a_session_binds_robots_in_the_local_one(
+    monkeypatch: pytest.MonkeyPatch, robot: str | None
+) -> None:
+    joined: list[str] = []
+
+    class Native:
+        def __init__(self, address: str, *_: object, **__: object) -> None:
+            joined.append(address)
+
+        def published_parts(self) -> list[object]:
+            return []
+
+    monkeypatch.setattr(realtime, "V2Controller", Native)
+    realtime.Controller(hz=10, inputs={"t": inputs.text()}).bind(robot)
+    assert joined == [""]
+
+    def absent(*_: object, **__: object) -> None:
+        raise TimeoutError("timed out waiting for robot arm")
+
+    monkeypatch.setattr(realtime, "V2Controller", absent)
+    with pytest.raises(TimeoutError, match=r"robot arm; .* give it session="):
+        realtime.Controller(hz=10, inputs={"t": inputs.text()}).bind(robot)
+
+
+def test_a_custom_action_takes_a_command() -> None:
+    move = actions.custom(
+        kind="x/move", fields={"go": ["bool", []]}, command=Command.SET
+    )
+    assert move["command"] == "set"
 
 
 def test_the_clock_is_wall_or_lockstep_only() -> None:
