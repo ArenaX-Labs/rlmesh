@@ -24,7 +24,7 @@ use rlmesh_session::transport::{Endpoints, TransportTuning, zenoh_config};
 use rlmesh_session::wire::version::CLOCK_LOCKSTEP;
 use rlmesh_session::wire::{
     AuthoritySnapshot, ChannelId, CtlStatus, Epoch, Fingerprint, LeaseToken, Mode, PartSpec,
-    ParticipantId, PriorityClass, Role, SessionId, SessionKeys,
+    ParticipantId, PriorityClass, RobotClock, Role, SessionId, SessionKeys,
 };
 use rlmesh_session::{Participant, SessionError, Transport};
 use tokio_util::sync::CancellationToken;
@@ -905,6 +905,70 @@ pub async fn connect_driver(address: &str, options: ConnectOptions) -> Result<Dr
         view_of(attached, robot, None, options)
             .await
             .map(Driven::View)
+    })
+    .await?
+}
+
+/// What a model run drives ([`connect_model`]).
+pub enum ModelTarget {
+    /// A Gym env.
+    Gym(LockstepClient),
+    /// A lockstep robot's view, every part by path.
+    Robot {
+        /// The view.
+        view: Box<GymView>,
+        /// The robot.
+        robot: ParticipantId,
+        /// Its session's invite, where a model served elsewhere joins.
+        session: String,
+    },
+}
+
+/// Connects a model run's driver to the participant at `address`: a Gym
+/// env, or any other robot that keeps lockstep time.
+///
+/// # Errors
+/// As [`connect_driver`], and a robot on the wall clock is refused: a
+/// controller drives that one.
+pub async fn connect_model(
+    address: &str,
+    options: ConnectOptions,
+) -> Result<ModelTarget, GymError> {
+    let address = address.to_string();
+    off_caller(async move {
+        let (attached, robot) = attach_robot(&address, &options).await?;
+        if is_gym_env(&attached.parts) {
+            return gym_client(attached, robot, options)
+                .await
+                .map(ModelTarget::Gym);
+        }
+        let wall = attached.participant.authority().is_some_and(|snapshot| {
+            snapshot
+                .roster
+                .iter()
+                .any(|p| p.id == robot && p.clock() == RobotClock::Wall)
+        });
+        if wall {
+            let Attached {
+                participant,
+                mut placed,
+                ..
+            } = attached;
+            participant.close().await;
+            let _ = placed.close().await;
+            return Err(GymError::Config(format!(
+                "robot {robot} keeps wall-clock time: a model runs a robot that keeps lockstep \
+                 time (realtime.Robot(..., clock=Clock.LOCKSTEP)), and a realtime.Controller \
+                 drives a wall-clock one"
+            )));
+        }
+        let session = attached.address.session.invite();
+        let view = view_of(attached, robot.clone(), None, options).await?;
+        Ok(ModelTarget::Robot {
+            view: Box::new(view),
+            robot,
+            session,
+        })
     })
     .await?
 }
