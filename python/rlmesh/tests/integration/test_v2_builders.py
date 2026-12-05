@@ -74,6 +74,19 @@ def binds(host: realtime.Host, name: str, **controller: Any) -> realtime.Binding
         return bound.bind("bench").binding
 
 
+def test_a_controller_is_named_controller_by_default_and_in_its_binding_table(
+    bench: tuple[realtime.Host, realtime.Robot],
+) -> None:
+    host, _ = bench
+    with realtime.Controller(
+        hz=10, inputs={"cam": inputs.camera("bench:cam")}, session=host
+    ) as controller:
+        table = controller.bind("bench").binding
+        assert controller.name == "controller"
+        assert table.json["controller"] == "controller"
+        assert repr(table).startswith("BindingTable('controller' on 'bench', ")
+
+
 def test_a_robot_logs_no_demand_warning_as_readers_come_and_go(
     capfd: pytest.CaptureFixture[str],
 ) -> None:

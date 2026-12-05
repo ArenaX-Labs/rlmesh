@@ -250,7 +250,7 @@ fn table_value(b: &Binding) -> Value {
         })
         .collect();
     json!({
-        "policy": b.controller,
+        "controller": b.controller,
         "robot": b.robot.as_str(),
         "under": b.under,
         "captures": b.captures.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect::<serde_json::Map<_, _>>(),

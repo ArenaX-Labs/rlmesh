@@ -1162,7 +1162,7 @@ class BindingTable:
         return self.table
 
     def __repr__(self) -> str:
-        return f"BindingTable({self.json['policy']!r} on {self.json['robot']!r}, {self.fingerprint})"
+        return f"BindingTable({self.json['controller']!r} on {self.json['robot']!r}, {self.fingerprint})"
 
 
 def _arity(predict: Callable[..., Any]) -> int:
@@ -1266,7 +1266,7 @@ class Controller:
         actions: Mapping[str, Any] | None = None,
         allow: Sequence[Conversion] | None = None,
         session: Host | str | None = None,
-        name: str = "policy",
+        name: str = "controller",
         priority: str = "model",
         timeout: float | None = 10.0,
         publishes: Mapping[str, Any] | None = None,
@@ -1853,7 +1853,7 @@ def drive(
     predict: Predict,
     *,
     session: Host | str,
-    name: str = "policy",
+    name: str = "controller",
     priority: str = "model",
     under: str | None = None,
     at: Mapping[str, str] | None = None,

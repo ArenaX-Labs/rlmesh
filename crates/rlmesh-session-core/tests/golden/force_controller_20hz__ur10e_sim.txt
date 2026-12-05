@@ -1,4 +1,4 @@
-binding force_controller_20hz on ur10e_sim: 4 inputs, 1 action, fingerprint 0f44be31e002a2d2
+binding force_controller_20hz on ur10e_sim: 4 inputs, 1 action, fingerprint f9acc23ad5714021
 replan 20 Hz
 
   entry  dir  part          status  plan                                                                                         delivers

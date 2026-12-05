@@ -1,4 +1,4 @@
-binding force_controller on ur10e: 4 inputs, 1 action, fingerprint 8332dfe0509721fc
+binding force_controller on ur10e: 4 inputs, 1 action, fingerprint afcdcbd14dfa857f
 replan 50 Hz
 
   entry  dir  part          status  plan                                                                                         delivers
