@@ -109,18 +109,8 @@ impl Link {
                 if !lanes.is_empty() {
                     return Err(Error::invalid_argument("a Gym view has one lane"));
                 }
-                let options = options.map(|options| {
-                    let lowered = MetaValue::Map(options).lowered();
-                    let MetaValue::Map(options) = lowered else {
-                        unreachable!("a map lowers to a map")
-                    };
-                    crate::lockstep::meta_json::to_json(&options)
-                });
                 let step = open_view(view)?
-                    .reset(
-                        seeds.first().map(|s| *s as u64),
-                        &options.unwrap_or_default(),
-                    )
+                    .reset(seeds.first().map(|s| *s as u64), &view_options(options))
                     .await
                     .map_err(lockstep_error)?;
                 view_outcome(step).map(|(observation, info)| (vec![observation], Some(info)))
@@ -201,7 +191,21 @@ impl Link {
     }
 }
 
-fn view_outcome(step: crate::lockstep::view::ViewStep) -> Result<(spaces::SpaceValue, MetaMap)> {
+/// Reset options as a view's reset takes them (JSON; empty: none).
+pub(crate) fn view_options(options: Option<MetaMap>) -> String {
+    let Some(options) = options else {
+        return String::new();
+    };
+    let MetaValue::Map(options) = MetaValue::Map(options).lowered() else {
+        unreachable!("a map lowers to a map")
+    };
+    crate::lockstep::meta_json::to_json(&options)
+}
+
+/// A view step's observation and `info`.
+pub(crate) fn view_outcome(
+    step: crate::lockstep::view::ViewStep,
+) -> Result<(spaces::SpaceValue, MetaMap)> {
     let info = crate::lockstep::view::info(&step).map_err(lockstep_error)?;
     let observation =
         crate::lockstep::view::observation_value(step.observation).map_err(lockstep_error)?;

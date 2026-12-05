@@ -1,5 +1,8 @@
 use bytes::Bytes;
+use rlmesh::lockstep::escape::KeySeg;
 use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap};
+use rlmesh::lockstep::robot_env;
+use rlmesh_adapters::v1::{ObsLeaf, ObsNode};
 use rlmesh_spaces::{
     AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, EnvContract, MetaMap,
     MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TextSpec, TupleSpec,
@@ -309,4 +312,118 @@ fn an_untagged_box_env_is_obs_and_action_and_keys_that_escape_alike_keep_apart()
         paths[1].starts_with("pos_") && paths[2].starts_with("action_"),
         "{paths:?}"
     );
+}
+
+fn tag_of(leaf: &ObsLeaf) -> (&str, Option<&str>, Option<&[String]>, Option<&str>, bool) {
+    match leaf {
+        ObsLeaf::Image(t) => (&t.role, t.part.as_deref(), None, None, t.upside_down),
+        ObsLeaf::State(t) => (
+            &t.role,
+            t.part.as_deref(),
+            t.labels.as_deref(),
+            t.provenance.as_ref().map(|p| p.as_str()),
+            false,
+        ),
+        ObsLeaf::Text(t) => (&t.role, None, None, None, false),
+        other => panic!("no core part carries {other:?}"),
+    }
+}
+
+fn bimanual_contract() -> EnvContract {
+    let observation = dict(vec![
+        ("side", boxed(DType::Uint8, &[4, 6, 3])),
+        ("wrist", boxed(DType::Uint8, &[4, 6, 3])),
+        ("q", boxed(DType::Float32, &[2])),
+        ("dq", boxed(DType::Float32, &[2])),
+        ("tau", boxed(DType::Float32, &[2])),
+        ("grip", boxed(DType::Float32, &[1])),
+        ("fingers", boxed(DType::Float64, &[2])),
+    ]);
+    let tags = serde_json::json!({
+        "observation": {
+            "side": {"type": "image", "role": "image/secondary"},
+            "wrist": {"type": "image", "role": "image/wrist", "part": "right_arm",
+                      "upside_down": true},
+            "q": {"type": "state", "role": "proprio/joint_pos", "part": "left_arm",
+                  "labels": ["elbow", "wrist"], "provenance": "privileged"},
+            "dq": {"type": "state", "role": "proprio/joint_vel", "part": "left_arm",
+                   "labels": ["elbow", "wrist"], "provenance": "privileged"},
+            "tau": {"type": "state", "role": "x/joint_torque", "part": "right_arm"},
+            "grip": {"type": "state", "role": "proprio/gripper", "part": "left_arm"},
+            "fingers": {"type": "state", "role": "proprio/gripper", "part": "right_arm",
+                        "provenance": "privileged"},
+        },
+        "action": {"components": [{"role": "action/joint_pos", "dim": 4}]},
+    });
+    let mut metadata = MetaMap::new();
+    metadata.insert(
+        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        native(&tags),
+    );
+    EnvContract {
+        id: "Bimanual-v0".into(),
+        observation_space: Some(observation),
+        metadata: Some(metadata),
+        ..catalog_contract(1)
+    }
+}
+
+#[test]
+fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
+    for contract in [catalog_contract(1), bimanual_contract()] {
+        let tags = map::contract_tags(&contract).expect("tags");
+        let mut gym = GymMap::new(info(contract), 1000.0).expect("map");
+        gym.number_channels();
+        let entries: Vec<String> = gym
+            .observation
+            .parts
+            .iter()
+            .map(|p| rlmesh::lockstep::view::dotted(p.spec.path.as_str()))
+            .collect();
+        let observed: Vec<(&str, &rlmesh_session::wire::PartSpec)> = entries
+            .iter()
+            .zip(&gym.observation.parts)
+            .map(|(entry, part)| (entry.as_str(), &part.spec))
+            .collect();
+        let derived = robot_env::robot_tags(&observed, &[], &[]).expect("derived tags");
+        let (ObsNode::Dict(original), ObsNode::Dict(derived)) =
+            (&tags.observation, &derived.observation)
+        else {
+            panic!("dict trees");
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for ((entry, part), mapped) in observed.iter().zip(&gym.observation.parts) {
+            for (field, source) in part.fields.iter().zip(&mapped.sources) {
+                let [KeySeg::Key(key)] = gym.observation.leaves[source.leaf].keys.as_slice() else {
+                    continue;
+                };
+                let Some(ObsNode::Leaf(tagged)) = original.get(key) else {
+                    continue;
+                };
+                seen.insert(key);
+                let back = match (derived.get(*entry), part.fields.len()) {
+                    (Some(ObsNode::Leaf(leaf)), 1) => Some(leaf),
+                    (Some(ObsNode::Dict(fields)), _) => match fields.get(&field.name) {
+                        Some(ObsNode::Leaf(leaf)) => Some(leaf),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if tag_of(tagged).0 == "proprio/eef_wrench" {
+                    assert!(back.is_none(), "a wrench's view splits force from torque");
+                    continue;
+                }
+                let back = back.unwrap_or_else(|| panic!("{key} lost its tag"));
+                assert_eq!(tag_of(back), tag_of(tagged), "{key}");
+            }
+        }
+        let ObsNode::Dict(all) = &tags.observation else {
+            unreachable!()
+        };
+        assert_eq!(
+            seen.len(),
+            all.len(),
+            "every tagged leaf maps to a core part"
+        );
+    }
 }
