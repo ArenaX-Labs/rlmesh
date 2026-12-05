@@ -71,7 +71,7 @@ pub struct Header {
     pub clock: String,
     /// The mode.
     pub mode: Option<Mode>,
-    /// Why the session is in its mode (`ROBOT_LOST by eye-2`, ...).
+    /// Why the session is in its mode (`ROBOT_LOST by gimbal-2`, ...).
     pub mode_reason: Option<String>,
     /// The epoch.
     pub epoch: u64,

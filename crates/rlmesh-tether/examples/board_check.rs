@@ -1,4 +1,4 @@
-//! Checks a board running `integrations/arduino/examples/Eyes` over its
+//! Checks a board running `integrations/arduino/examples/Gimbal` over its
 //! serial port, for the board protocol, until the bridge
 //! lands: `mise run test:tether:board [port] [--clear-estop]`.
 
@@ -19,8 +19,8 @@ use rlmesh_tether::msg::{
     status_flags,
 };
 
-const EYES: u8 = 0;
-const EYES_LEN: usize = 8;
+const SERVOS: u8 = 0;
+const SERVOS_LEN: usize = 8;
 const BAUD: &str = "115200";
 
 struct Rx {
@@ -38,7 +38,7 @@ impl Rx {
             payload: &self.payload,
         };
         msg::decode(&frame, End::Bridge, |part| {
-            (part == EYES).then_some(EYES_LEN)
+            (part == SERVOS).then_some(SERVOS_LEN)
         })
     }
 }
@@ -305,8 +305,8 @@ fn read_map(link: &mut Link, board: &Board) -> Option<Vec<u8>> {
     Some(map)
 }
 
-fn eyes(pan: f32, tilt: f32) -> [u8; EYES_LEN] {
-    let mut v = [0; EYES_LEN];
+fn servos(pan: f32, tilt: f32) -> [u8; SERVOS_LEN] {
+    let mut v = [0; SERVOS_LEN];
     v[..4].copy_from_slice(&pan.to_le_bytes());
     v[4..].copy_from_slice(&tilt.to_le_bytes());
     v
@@ -321,7 +321,7 @@ fn run(path: &str, clear_estop: bool) -> Result<Report, String> {
     let Some((board, first)) = link.hello(Duration::from_secs(3)) else {
         r.check(
             false,
-            "a HELLO within 3 s (is Eyes flashed, and the port right?)",
+            "a HELLO within 3 s (is Gimbal flashed, and the port right?)",
         );
         return Ok(r);
     };
@@ -406,13 +406,13 @@ fn run(path: &str, clear_estop: bool) -> Result<Report, String> {
     let mut last_status = Instant::now();
     let mut status_gap = Duration::ZERO;
     let (mut states, mut matched, mut lost, mut bad) = (0_u32, 0_u32, 0_u16, 0_u16);
-    let mut sent: Vec<[u8; EYES_LEN]> = Vec::new();
+    let mut sent: Vec<[u8; SERVOS_LEN]> = Vec::new();
     while start.elapsed() < Duration::from_secs(2) {
         let t = start.elapsed().as_secs_f32();
-        let value = eyes(0.5 * (t * 3.0).sin(), 0.3 * (t * 2.0).cos());
+        let value = servos(0.5 * (t * 3.0).sin(), 0.3 * (t * 2.0).cos());
         link.send(&Msg::Command {
             gen_,
-            part: EYES,
+            part: SERVOS,
             flags: 0,
             ttl_ms,
             value: &value,
@@ -421,7 +421,7 @@ fn run(path: &str, clear_estop: bool) -> Result<Report, String> {
         tick += Duration::from_millis(20);
         while let Some(rx) = link.next(tick) {
             match rx.msg() {
-                Ok(Msg::State { part, value, .. }) if part == EYES => {
+                Ok(Msg::State { part, value, .. }) if part == SERVOS => {
                     states += 1;
                     if sent.iter().rev().take(5).any(|s| s[..] == *value) {
                         matched += 1;

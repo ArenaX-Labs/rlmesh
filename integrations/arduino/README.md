@@ -31,7 +31,7 @@ with no switch to turn any of it off:
   reset. It is cleared only from the computer the board is plugged into,
   with the button released.
 
-`rlmesh tether gen` writes the typed header for your map. `examples/Eyes`
+`rlmesh tether gen` writes the typed header for your map. `examples/Gimbal`
 has one written by hand in the same shape until the generator lands.
 
 The codec underneath (CRC, COBS framing, frames and messages) is byte for
@@ -64,12 +64,12 @@ Any other board fails to build instead of running without a watchdog.
 #include <RLMeshTether.h>
 #include <Servo.h>
 
-#include "eyes_map.h"  // generated: Part, EyesCmd, EyesState, EyesMap
+#include "gimbal_map.h"  // generated: Part, ServosCmd, ServosState, GimbalMap
 
 Servo pan, tilt;
-RLMeshTether<EyesMap> tether(Serial);
+RLMeshTether<GimbalMap> tether(Serial);
 
-void onEyes(const EyesCmd& cmd, bool hold) {
+void onServos(const ServosCmd& cmd, bool hold) {
   pan.write(90 + int(cmd.pos[0] * 57.2958f));
   tilt.write(90 + int(cmd.pos[1] * 57.2958f));
 }
@@ -83,13 +83,13 @@ void setup() {
   pan.attach(9);
   tilt.attach(10);
   Serial.begin(115200);
-  tether.onCommand(EYES, onEyes);
+  tether.onCommand(SERVOS, onServos);
   tether.begin(onSafe, /*watchdogMs=*/250);  // last
 }
 
 void loop() {
   tether.poll();
-  tether.every(20, [] { tether.publish(EYES, EyesState{{0.1f, 0.2f}}); });
+  tether.every(20, [] { tether.publish(SERVOS, ServosState{{0.1f, 0.2f}}); });
 }
 ```
 
@@ -216,7 +216,7 @@ prints which ran.
 **When the tools are there:**
 
 - with zig, it compiles the codec for an ATmega328P, where `int` is 16 bits;
-- with `arduino-cli` and its cores, it builds `examples/Eyes` for a Nano and
+- with `arduino-cli` and its cores, it builds `examples/Gimbal` for a Nano and
   an R4 Minima and fails on any warning from the library. `ARDUINO_CLI`
   names a binary off `PATH`.
 

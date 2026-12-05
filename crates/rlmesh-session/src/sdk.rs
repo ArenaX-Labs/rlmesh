@@ -169,7 +169,7 @@ pub struct BindOptions<'a> {
     /// The policy's participant id.
     pub name: &'a str,
     /// The robot to bind to; `None`: the session's view of every robot
-    /// (each under its name; actions name theirs, `eye-1:gaze`).
+    /// (each under its name; actions name theirs, `gimbal-1:servos`).
     pub robot: Option<&'a str>,
     /// A subtree every `at` is under.
     pub under: Option<&'a str>,

@@ -1,12 +1,12 @@
 // A robot's parts, described as values:
 //
-//   auto eyes = robot.add("eyes", rlmesh::Joints<2>{
-//                                     .names = {"pan", "tilt"},
-//                                     .hz = 50,
-//                                     .command = rlmesh::Command::Position,
-//                                     .safe = rlmesh::Safe::Hold,
-//                                     .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
-//                                 });
+//   auto servos = robot.add("servos", rlmesh::Joints<2>{
+//                                         .names = {"pan", "tilt"},
+//                                         .hz = 50,
+//                                         .command = rlmesh::Command::Position,
+//                                         .safe = rlmesh::Safe::Hold,
+//                                         .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
+//                                     });
 //
 // add() returns the part's handle: due() is its command for this control
 // tick, publish() its sample.
