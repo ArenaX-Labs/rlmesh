@@ -24,6 +24,7 @@ class Command(enum.Enum):
     ``Pose``                    ``ABSOLUTE``, ``DELTA``
     ``Switch``, ``Value``       ``SET``
     ``Velocity``                ``VELOCITY``
+    ``Custom``                  any, or a name of your own (``"go"``)
     ==========================  ======================================
     """
 

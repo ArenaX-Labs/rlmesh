@@ -32,11 +32,17 @@ A streaming part also takes ``send`` (the publication controller:
 ``control_hz``, ``hold_max_ms``, ``max_action_age_ms``,
 ``max_clock_error_ms`` (the largest clock error the edge takes chunks
 under; by default a quarter of ``max_action_age_ms``, at least 5 ms),
-``merge`` and ``group``, and a part whose mode holds its target takes
-``latch`` (keep applying the last target while the lease is held; on by
-default for :class:`Switch` and :class:`Value`). Units are SI unless
-``units`` says otherwise. The host checks every rule when the robot
-connects.
+``merge`` and ``group``. Units are SI unless ``units`` says otherwise.
+The host checks every rule when the robot connects.
+
+``latch=True`` keeps applying the last target while the lease is held. A
+command that holds its target can latch: ``POSITION`` on :class:`Joints`,
+:class:`Hand` and :class:`Gripper`, ``ABSOLUTE`` on :class:`Pose`, and
+``SET``. :class:`Switch` and :class:`Value` latch by default. A latched
+velocity, torque, wrench or delta command would keep the robot moving. So
+``Joints`` and ``Hand`` refuse ``latch=True`` with ``VELOCITY`` or
+``TORQUE``, ``Pose`` refuses it with ``DELTA``, and :class:`Wrench`,
+:class:`Velocity` and :class:`Custom` take no ``latch``.
 """
 
 from __future__ import annotations
@@ -104,11 +110,18 @@ def _plain(value: Any) -> Any:
 class _Part:
     _kind: ClassVar[str | None] = None
     _commands: ClassVar[tuple[Command, ...]] = ()
+    _latches: ClassVar[tuple[Command, ...]] = ()
 
     def __post_init__(self) -> None:
         command: object = getattr(self, "command", None)
         if self._commands and command is not None:
             command_mode(type(self).__name__, command, self._commands)
+            if getattr(self, "latch", None) and command not in self._latches:
+                holds = " or ".join(repr(mode) for mode in self._latches)
+                raise ValueError(
+                    f"{type(self).__name__} with command {command!r} cannot latch: "
+                    f"only {holds} holds its target"
+                )
         safe: object = getattr(self, "safe", None)
         if safe is not None and not isinstance(safe, Safe):
             raise TypeError(
@@ -235,6 +248,7 @@ class Joints(_Part):
 
     _kind: ClassVar[str | None] = "joints"
     _commands: ClassVar[tuple[Command, ...]] = _JOINT_COMMANDS
+    _latches: ClassVar[tuple[Command, ...]] = (Command.POSITION,)
 
     names: Sequence[str] | None = None
     hz: float
@@ -274,6 +288,7 @@ class Hand(_Part):
 
     _kind: ClassVar[str | None] = "hand"
     _commands: ClassVar[tuple[Command, ...]] = _JOINT_COMMANDS
+    _latches: ClassVar[tuple[Command, ...]] = (Command.POSITION,)
 
     names: Sequence[str]
     hz: float
@@ -367,6 +382,7 @@ class Pose(_Part):
 
     _kind: ClassVar[str | None] = "pose"
     _commands: ClassVar[tuple[Command, ...]] = (Command.ABSOLUTE, Command.DELTA)
+    _latches: ClassVar[tuple[Command, ...]] = (Command.ABSOLUTE,)
 
     hz: float
     command: Command | None = None
@@ -402,6 +418,7 @@ class Gripper(_Part):
 
     _kind: ClassVar[str | None] = "gripper"
     _commands: ClassVar[tuple[Command, ...]] = (Command.POSITION,)
+    _latches: ClassVar[tuple[Command, ...]] = (Command.POSITION,)
 
     hz: float
     command: Command | None = None
@@ -431,6 +448,7 @@ class Switch(_Part):
 
     _kind: ClassVar[str | None] = "switch"
     _commands: ClassVar[tuple[Command, ...]] = (Command.SET,)
+    _latches: ClassVar[tuple[Command, ...]] = (Command.SET,)
 
     hz: float
     command: Command | None = None
@@ -454,6 +472,7 @@ class Value(_Part):
 
     _kind: ClassVar[str | None] = "value"
     _commands: ClassVar[tuple[Command, ...]] = (Command.SET,)
+    _latches: ClassVar[tuple[Command, ...]] = (Command.SET,)
 
     hz: float
     command: Command | None = None
@@ -568,13 +587,15 @@ class Custom(_Part):
             },
         )
 
-    ``command`` names the kind's own mode, a string. The part then takes
-    commands in ``command_fields``, by default its ``fields``.
+    ``command`` is the kind's mode: a :class:`~rlmesh.realtime.Command`
+    when one fits (``Command.POSITION``), else a name of your own
+    (``"go"``). The part then takes commands in ``command_fields``, by
+    default its ``fields``.
     """
 
     kind: str
     hz: float
-    command: str | None = None
+    command: Command | str | None = None
     safe: Safe | None = None
     limits: Mapping[str, Any] | None = None
     fields: Mapping[str, Any]

@@ -546,6 +546,10 @@ class Robot:
     lease moves between members (switch the device's control mode there);
     the group dispatches nothing until it returns.
 
+    ``session`` is a :class:`Host` or its address. The default, ``""``,
+    joins the local session or hosts it, by the hosting rule (:class:`Host`),
+    so a controller left without ``session=`` finds the robot.
+
     ``clock`` is a :class:`Clock` (or its value, ``"wall"`` or
     ``"lockstep"``). A lockstep robot is served with :meth:`serve`.
 
@@ -1223,7 +1227,10 @@ class Controller:
     ``TypeError``, so give one entry per leaf space.
 
     ``session`` is the session the controller joins: a :class:`Host` or its
-    address. You can leave it out when you bind an environment object.
+    address. Left out, binding a robot by name joins the local session, or
+    hosts it, by the hosting rule (:class:`Host`), as a :class:`Robot` does.
+    Binding an environment object without it serves the environment in a
+    session of its own, so it never meets a robot on this machine.
 
     ``priority`` is the lease class it attaches with: ``model`` (default),
     ``operator`` (preempts models: teleop), ``safety`` or ``scripted``.
@@ -1345,8 +1352,6 @@ class Controller:
         as the robot ``env``, in the controller's session or, without one, in
         a session of its own. :meth:`close` stops that server. Your
         environment stays open, and one built from a factory is closed.
-        Binding a robot by name needs ``session``. Without it, ``bind``
-        raises ``ValueError``.
         """
         if self._native is not None:
             raise SessionException(f"controller {self._name} is already bound")
@@ -1362,13 +1367,9 @@ class Controller:
                     "joint name lists belong in the controller spec"
                 )
             positional.append(entry)
+        local = self._address is None and (robot is None or isinstance(robot, str))
         if robot is None or isinstance(robot, str):
-            if self._address is None:
-                raise ValueError(
-                    f"controller {self._name!r} has no session: give it session= to "
-                    "bind a robot by name, or bind an environment object"
-                )
-            address, name = self._address, robot
+            address, name = self._address or "", robot
         else:
             address, name = self._serve(robot), "env"
         try:
@@ -1387,8 +1388,13 @@ class Controller:
                 wait_timeout_s=self._timeout,
                 publishes_json=self._publishes_json,
             )
-        except BaseException:
+        except BaseException as err:
             self._release()
+            if local and isinstance(err, TimeoutError):
+                raise TimeoutError(
+                    f"{err}; the controller joined the local session, so give "
+                    "it session= when its robots are in another"
+                ) from err
             raise
         self._fields = {
             cast("str", part["path"]): _fields(
