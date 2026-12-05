@@ -413,6 +413,44 @@ def test_latch_is_given_only_when_set(build: Any) -> None:
     assert build(latch=False)._map()["latch"] is False
 
 
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        (
+            lambda: parts.Joints(
+                names=["a"], hz=50, command=Command.VELOCITY, latch=True
+            ),
+            "Joints with command Command.VELOCITY cannot latch: "
+            "only Command.POSITION holds its target",
+        ),
+        (
+            lambda: parts.Hand(names=["f"], hz=50, command=Command.TORQUE, latch=True),
+            "Hand with command Command.TORQUE cannot latch",
+        ),
+        (
+            lambda: parts.Pose(
+                frame="b", child="t", hz=50, command=Command.DELTA, latch=True
+            ),
+            "Pose with command Command.DELTA cannot latch: "
+            "only Command.ABSOLUTE holds its target",
+        ),
+    ],
+)
+def test_a_command_that_does_not_hold_its_target_cannot_latch(
+    build: Callable[[], object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        build()
+
+
+def test_a_custom_part_takes_a_command_or_a_mode_of_its_own() -> None:
+    fields = {"v": parts.array("float32", 1)}
+    built = parts.Custom(kind="x/a", hz=10, fields=fields, command=Command.SET)
+    own = parts.Custom(kind="x/a", hz=10, fields=fields, command="go")
+    assert built._map()["command"] == "set"  # pyright: ignore[reportPrivateUsage]
+    assert own._map()["command"] == "go"  # pyright: ignore[reportPrivateUsage]
+
+
 def test_a_robot_adds_before_it_connects_and_hands_back_the_part() -> None:
     robot = realtime.Robot("gimbal-1")
     servos = robot.add(

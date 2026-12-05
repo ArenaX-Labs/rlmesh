@@ -364,7 +364,7 @@ def custom(
     *,
     kind: str,
     fields: Mapping[str, Sequence[Any]],
-    command: str | None = None,
+    command: Command | str | None = None,
     frame: str | None = None,
     hz: float | None = None,
     chunk: int | None = None,
@@ -377,7 +377,12 @@ def custom(
     optional: bool | None = None,
     allow: Sequence[Conversion] | None = None,
 ) -> Entry:
-    """Commands for a custom kind ``ns/name``, with its command ``fields`` (``{name: parts.array(dtype, shape)}``)."""
+    """Commands for a custom kind ``ns/name``, with its command ``fields`` (``{name: parts.array(dtype, shape)}``).
+
+    ``command`` is the mode the robot's :class:`~rlmesh.realtime.parts.Custom` declares.
+    """
+    if isinstance(command, Command):
+        command = command.value
     return entry(
         custom_kind(kind),
         at,
