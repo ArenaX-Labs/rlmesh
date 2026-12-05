@@ -24,6 +24,7 @@ use rlmesh_session::controller::StepAction;
 use rlmesh_session::edge::command::CommandCheck;
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::bind::{ActionRow, Binding, InputRow};
+use rlmesh_session::spec::explain;
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::spec::plan::Delivery;
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
@@ -787,6 +788,29 @@ impl GymView {
             info_json,
         })
     }
+}
+
+pub(crate) fn one_action_rate(binding: &Binding) -> Result<(), GymError> {
+    let bound: Vec<&ActionRow> = binding
+        .actions
+        .iter()
+        .filter(|a| a.part.is_some())
+        .collect();
+    if bound.windows(2).all(|pair| pair[0].dt == pair[1].dt) {
+        return Ok(());
+    }
+    let rates: Vec<String> = bound
+        .iter()
+        .map(|a| format!("{} at {} Hz", a.entry, explain::hz(a.grid_hz)))
+        .collect();
+    Err(GymError::Map(format!(
+        "binding refused: {} on {}: a lockstep run needs one action rate, because one step \
+         stands for one action period, and its actions run at different rates ({}); give every \
+         action the same hz",
+        binding.controller,
+        binding.robot,
+        rates.join(", ")
+    )))
 }
 
 fn tick_of(binding: &Binding) -> u64 {
