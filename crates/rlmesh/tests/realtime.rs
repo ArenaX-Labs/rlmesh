@@ -101,6 +101,16 @@ async fn serve_sim() -> (
     Arc<Mutex<Seen>>,
     tokio_util::sync::CancellationToken,
 ) {
+    serve_parts(ARM).await
+}
+
+async fn serve_parts(
+    parts: &'static str,
+) -> (
+    SessionAddress,
+    Arc<Mutex<Seen>>,
+    tokio_util::sync::CancellationToken,
+) {
     let binding = rlmesh::lockstep::bind(":0/sim").await.unwrap();
     let session = rlmesh_session::address::Address::participant(&binding.address())
         .unwrap()
@@ -110,7 +120,7 @@ async fn serve_sim() -> (
     let seen = Arc::new(Mutex::new(Seen::default()));
     let robot_seen = seen.clone();
     tokio::spawn(binding.serve_robot(
-        ARM,
+        parts,
         rlmesh::lockstep::ServeOptions::default(),
         cancel.clone(),
         move |declared| {
@@ -344,6 +354,66 @@ async fn the_same_predictor_drives_a_wall_clock_robot() {
     stop.store(true, Ordering::Relaxed);
     control.join().unwrap();
     rlmesh_session::sdk::close_robot(robot).await.unwrap();
+    cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lockstep_bind_refuses_actions_at_different_rates_that_a_wall_clock_bind_takes() {
+    const TWO_ARMS: &str = r#"{
+        "arm": {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 100,
+                "command": "position", "safe": "stop", "max_action_age_ms": 1000},
+        "wrist": {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 100,
+                  "command": "position", "safe": "stop", "max_action_age_ms": 1000}
+    }"#;
+    let mixed = ControllerSpec::parse(
+        r#"{"hz": 25,
+            "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]}},
+            "actions": {
+                "arm": {"kind": "joints", "at": "arm", "command": "position",
+                        "hz": 100, "chunk": 4},
+                "wrist": {"kind": "joints", "at": "wrist", "command": "position",
+                          "hz": 50, "chunk": 2}}}"#,
+    )
+    .unwrap();
+    let (session, _, cancel) = serve_parts(TWO_ARMS).await;
+    let options = |robot: &str| RunOptions::named("mixed").robot(robot).unwrap();
+    let refused = realtime::bind(
+        &session,
+        "mixed",
+        &mixed,
+        &options("sim"),
+        PriorityClass::Model,
+        WAIT,
+    )
+    .await;
+    let Err(realtime::BindError::Lockstep(GymError::Map(why))) = refused else {
+        panic!("refused: {:?}", refused.err());
+    };
+    assert!(
+        why.contains("one action rate") && why.contains("arm at 100 Hz, wrist at 50 Hz"),
+        "{why}"
+    );
+
+    let robot = rlmesh_session::sdk::connect_robot(&session, "ur10e", TWO_ARMS, WAIT)
+        .await
+        .unwrap();
+    let ur10e = rlmesh_session::wire::ParticipantId::new("ur10e").unwrap();
+    robot.participant().rearm(&ur10e).await.unwrap();
+    let bound = realtime::bind(
+        &session,
+        "mixed",
+        &mixed,
+        &options("ur10e"),
+        PriorityClass::Model,
+        WAIT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bound.clock(), Clock::Wall);
+    bound.close().await;
+    rlmesh_session::sdk::close_robot(Arc::new(robot))
+        .await
+        .unwrap();
     cancel.cancel();
 }
 
