@@ -413,3 +413,39 @@ def entry(kind: str, at: str | None, **keys: Any) -> Entry:
     if out.get("open", 1.0) == out.get("closed", 0.0):
         raise ValueError("open and closed must differ")
     return out
+
+
+def _leaf(value: object) -> Any:
+    """``value`` as an :mod:`rlmesh.spaces` space, or ``None`` when it is no space."""
+    from ..spaces import Space, from_gymnasium_space
+
+    if isinstance(value, Space):
+        return cast("Any", value)
+    if type(value).__module__.partition(".")[0] in ("gymnasium", "gym"):
+        return from_gymnasium_space(value)
+    return None
+
+
+def from_space(name: str, value: object, *, action: bool) -> object:
+    """The entry a served Gym env declares for the leaf space ``value``, so it binds by kind; any other value as given."""
+    space = _leaf(value)
+    if space is None:
+        return value
+    kind, dims, dtype = space.kind, list(space.shape), space.dtype
+    if kind == "text":
+        if not action:
+            return {"kind": "text"}
+        kind, dtype, dims = "gym/text", "utf8", []
+    elif kind == "box":
+        kind = "gym/box"
+    elif kind == "discrete":
+        kind, dims = "gym/discrete", []
+    elif kind == "multi_discrete":
+        kind, dims = "gym/multi_discrete", dims or [len(space.nvec)]
+    elif kind == "multi_binary":
+        kind, dtype = "gym/multi_binary", "int8"
+    else:
+        raise TypeError(
+            f"{name} is a {type(space).__name__} space: give one entry per leaf space"
+        )
+    return {"kind": kind, "fields": {"value": [dtype, dims]}}

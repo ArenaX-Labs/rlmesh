@@ -680,6 +680,22 @@ def test_a_controller_refuses_a_dict_and_keywords_together(
         build()
 
 
+def test_a_composite_space_is_refused_as_one_entry() -> None:
+    from rlmesh import spaces
+
+    with pytest.raises(
+        TypeError,
+        match=r"inputs\['x'\] is a Dict space: give one entry per leaf space",
+    ):
+        realtime.Controller(hz=10, inputs={"x": spaces.Dict({"a": spaces.Discrete(2)})})
+
+
+def test_binding_a_robot_by_name_needs_a_session() -> None:
+    controller = realtime.Controller(hz=10, inputs={"t": inputs.text()})
+    with pytest.raises(ValueError, match="give it session= to bind a robot by name"):
+        controller.bind("arm")
+
+
 def test_the_clock_is_wall_or_lockstep_only() -> None:
     assert [c.value for c in realtime.Clock] == ["wall", "lockstep"]
     assert realtime.Clock("lockstep") is realtime.Clock.LOCKSTEP
