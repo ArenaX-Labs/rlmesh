@@ -1,6 +1,6 @@
 [vars]
 fenced_test = "rlmesh-tether/board,rlmesh-cockpit/collect,rlmesh-session-core/fleet,rlmesh-session/fleet,rlmesh-session/gateway,rlmesh-cli/fleet,rlmesh-device/fleet"
-fenced_lint = "rlmesh-tether/board,rlmesh-cockpit/collect,rlmesh-session-core/fleet,rlmesh-session/fleet,rlmesh-session/gateway,rlmesh-cli/fleet,rlmesh-device/fleet,rlmesh-python/fleet,rlmesh-node/fleet"
+fenced_lint = "rlmesh-tether/board,rlmesh-cockpit/collect,rlmesh-session-core/fleet,rlmesh-session/fleet,rlmesh-session/gateway,rlmesh-cli/fleet,rlmesh-device/fleet,rlmesh-python/fleet"
 
 [tools]
 rust = { version = "1.99", components = "rustfmt,clippy" }
@@ -175,7 +175,7 @@ run = "cargo tree -d --workspace"
 
 [tasks."lint:deps:unused"]
 description = "Check for unused Rust dependencies"
-run = "cargo machete --with-metadata"
+run = "cargo machete --with-metadata crates python/rlmesh/rust"
 
 [tasks."deps:outdated"]
 description = "Report outdated mise tools, Rust crates, and Python dependencies without changing anything"
@@ -345,8 +345,8 @@ description = "Build the Node/Electron native addon (javascript/rlmesh/native, p
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-cargo build --profile node -p rlmesh-node
-target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+cargo build --manifest-path javascript/Cargo.toml --profile node -p rlmesh-node
+target_dir="$(cargo metadata --manifest-path javascript/Cargo.toml --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 for lib in "$target_dir"/node/{librlmesh_node.so,librlmesh_node.dylib,rlmesh_node.dll}; do
   [ -f "$lib" ] && break
 done
@@ -494,7 +494,7 @@ run = "python scripts/check_python_wheels.py python/rlmesh/dist --platform-set m
 [tasks."release:rust:package"]
 description = "Verify Rust crate packages without publishing"
 env = { RLMESH_RELEASE_BUILD = "1" }
-run = 'rm -rf target/package-cargo-home/registry/*/-*; CARGO_HOME="$PWD/target/package-cargo-home" cargo package --workspace --allow-dirty --exclude rlmesh-wasm --exclude rlmesh-node --exclude rlmesh-python'
+run = 'rm -rf target/package-cargo-home/registry/*/-*; CARGO_HOME="$PWD/target/package-cargo-home" cargo package --workspace --allow-dirty --exclude rlmesh-python'
 
 [tasks."release:artifacts:licenses"]
 description = "Validate release artifact license files before publishing"

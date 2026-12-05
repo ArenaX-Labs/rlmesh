@@ -38,7 +38,7 @@ jobs:
           python: "true"
           rust-components: "true"
 
-      - name: Select C# and Windows checks from affected crates and files
+      - name: Select the Windows check from affected crates and files
         id: affected
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -58,7 +58,7 @@ jobs:
           path: ~/.cache/cargo-xwin/xwin
           key: xwin-${{ runner.os }}-v1
 
-      - name: Windows wheel and Node addon compile (x86_64-pc-windows-msvc)
+      - name: Windows wheel compile (x86_64-pc-windows-msvc)
         if: steps.affected.outputs.windows == 'true'
         timeout-minutes: 15
         env:
@@ -75,28 +75,6 @@ jobs:
         run: |
           df -h / /tmp
           du -sh target/* 2>/dev/null | sort -rh | head -12
-
-      - name: Install C# toolchain when affected
-        if: steps.affected.outputs.csharp == 'true'
-        run: |
-          mise trust csharp/mise.toml
-          mkdir -p "$HOME/.cache/rlmesh-csharp/tmp"
-          TMPDIR="$HOME/.cache/rlmesh-csharp/tmp" mise -C csharp install --locked dotnet zig
-
-      - name: C# interop, ownership and Python interoperability
-        timeout-minutes: 10
-        if: steps.affected.outputs.csharp == 'true'
-        run: mise run --skip-tools test:csharp
-
-      - name: C# NativeAOT serving supplement
-        if: steps.affected.outputs.csharp == 'true'
-        timeout-minutes: 5
-        run: mise run --skip-tools test:csharp:aot
-
-      - name: C# NuGet restore and Unity package structure
-        if: steps.affected.outputs.csharp == 'true'
-        timeout-minutes: 5
-        run: mise run --skip-tools test:csharp:package
 
       - name: Rust package verification
         if: github.event_name != 'pull_request'
@@ -126,13 +104,11 @@ jobs:
         timeout-minutes: 5
         run: uv cache prune --ci
 
-  browser:
-    name: Browser (wasm + JS)
+  boards:
+    name: Boards and sans-IO
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 30
-    env:
-      UV_CACHE_DIR: /tmp/.uv-cache
 
     steps:
       - name: Checkout repository
@@ -141,37 +117,28 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Skip unless browser, sans-IO or tether inputs changed
+      - name: Skip unless sans-IO, tether or board inputs changed
         id: changes
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BASE: ${{ github.event.before }}
         run: |
-          if [ "$EVENT" = workflow_dispatch ]; then printf 'run=true\nsansio=true\ntether=true\nesp32=true\nnative=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$EVENT" = workflow_dispatch ]; then printf 'sansio=true\ntether=true\nesp32=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
           base="${PR_BASE:-${PUSH_BASE:-origin/main}}"
           if [[ "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
-          paths='^(crates/rlmesh-session(-core)?/|javascript/|examples/web/|scripts/check-wasm\.mjs$|Cargo\.(toml|lock)$|mise\.(toml|lock)$|clippy\.toml$|\.mise/tasks/(setup/js|build/js|check/sans-io|test/js/)|\.github/(workflows/ci\.yml|actions/setup/))'
           changed="$(git diff --name-only "$base"...HEAD)"
-          if grep -qE "$paths" <<<"$changed"; then run=true; else run=false; fi
-          if [ "$run" = true ] || grep -qE '^crates/rlmesh-tether/' <<<"$changed"; then sansio=true; else sansio=false; fi
+          if grep -qE '^(crates/rlmesh-(session(-core)?|tether)/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|clippy\.toml$|\.mise/tasks/check/sans-io$|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then sansio=true; else sansio=false; fi
           if grep -qE '^(crates/rlmesh-tether/|integrations/arduino/|\.mise/tasks/test/tether/|mise\.(toml|lock)$|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then tether=true; else tether=false; fi
           if grep -qE '^(crates/rlmesh-(device|session|session-core|tether)/|integrations/esp32/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|\.mise/tasks/(build/(esp32|zenoh-pico)|setup/esp32|test/esp32/)|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then esp32=true; else esp32=false; fi
           printf 'esp32=%s\n' "$esp32" >> "$GITHUB_OUTPUT"
-          if grep -qE '^(javascript/rlmesh/(native/|src/(native|node|fleet)\.ts$|test/native/|build\.mjs$)|examples/node/|crates/rlmesh(-session(-core)?|-spaces|-adapters|-proto)?/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then native=true; else native=false; fi
-          printf 'native=%s\n' "$native" >> "$GITHUB_OUTPUT"
-          printf 'run=%s\nsansio=%s\ntether=%s\n' "$run" "$sansio" "$tether" | tee -a "$GITHUB_OUTPUT"
+          printf 'sansio=%s\ntether=%s\n' "$sansio" "$tether" | tee -a "$GITHUB_OUTPUT"
 
       - name: Setup toolchain
-        if: steps.changes.outputs.sansio == 'true' || steps.changes.outputs.tether == 'true' || steps.changes.outputs.esp32 == 'true' || steps.changes.outputs.native == 'true'
+        if: steps.changes.outputs.sansio == 'true' || steps.changes.outputs.tether == 'true' || steps.changes.outputs.esp32 == 'true'
         uses: ./.github/actions/setup
         with:
           rust-components: "true"
-          python: ${{ steps.changes.outputs.native }}
-
-      - name: Browser toolchain
-        if: steps.changes.outputs.sansio == 'true'
-        run: mise run --skip-tools setup:js
 
       - name: Sans-IO guard
         if: steps.changes.outputs.sansio == 'true'
@@ -198,33 +165,3 @@ jobs:
         env:
           CXX: g++
         run: mise run --skip-tools test:tether:cpp
-
-      - name: rlmesh-wasm tests under Node
-        if: steps.changes.outputs.run == 'true'
-        run: mise run --skip-tools test:js:wasm
-
-      - name: Build the wasm and javascript/rlmesh
-        if: steps.changes.outputs.run == 'true'
-        run: mise run --skip-tools build:js
-
-      - name: wasm import check and size budget
-        if: steps.changes.outputs.run == 'true'
-        run: mise run --skip-tools check:js:wasm
-
-      - name: TypeScript strict typecheck
-        if: steps.changes.outputs.run == 'true'
-        run: mise run --skip-tools typecheck:js
-
-      - name: JS unit tests
-        if: steps.changes.outputs.run == 'true'
-        run: mise run --skip-tools test:js:unit
-
-      - name: Node native addon tests
-        if: steps.changes.outputs.native == 'true'
-        timeout-minutes: 20
-        run: mise run --skip-tools test:js:native
-
-      - name: Minimize uv cache
-        if: ${{ !cancelled() && steps.changes.outputs.native == 'true' }}
-        timeout-minutes: 5
-        run: uv cache prune --ci

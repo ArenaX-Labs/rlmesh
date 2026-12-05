@@ -1,5 +1,7 @@
 # The Node binding
 
+This binding is not built in CI and lags the Python API.
+
 Status: Experimental (protocol v2). The `rlmesh` npm package
 (`javascript/rlmesh`) is not on npm yet: the release workflow's npm steps are
 fenced. Its pre-releases will install with `npm install rlmesh@next` (npm's

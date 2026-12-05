@@ -1,7 +1,7 @@
 # C# maintenance
 
-C#, Unity and Unreal distributions are fenced for 0.2. Their existing CI build
-and test coverage remains; release publishing is disabled. Packaging commands
+C#, Unity and Unreal distributions are fenced for 0.2, and release publishing
+is disabled. C# and Unity are not built or tested in CI. Packaging commands
 below produce local artifacts for development and future release gates.
 
 C# tools are scoped in `csharp/mise.toml` with a separate lock. Root `check`

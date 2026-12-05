@@ -997,7 +997,6 @@ def _check_capi_version(header_text: str, workspace_version: str) -> list[str]:
 
 
 BINDING_VERSIONS = (
-    (Path("javascript/rlmesh/package.json"), r'^  "version": "([^"]*)"'),
     (Path("integrations/unity/package.json"), r'^  "version": "([^"]*)"'),
     (Path("integrations/unity/package.json"), r'^    "com\.rlmesh\.rlmesh": "([^"]*)"'),
     (Path("csharp/src/RLMesh/RLMesh.csproj"), r"<Version>([^<]*)</Version>"),

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Type-check the Windows wheel's and Node addon's crates for x86_64-pc-windows-msvc with cargo-xwin, the cross toolchain their release builds use"
+#MISE description="Type-check the Windows wheel's crate for x86_64-pc-windows-msvc with cargo-xwin, the cross toolchain its release build uses"
 #MISE dir="{{ config_root }}"
 
 set -euo pipefail
@@ -8,4 +8,3 @@ set -euo pipefail
 
 cargo xwin check --locked --target "$xwin_triple" \
   -p rlmesh-python --no-default-features --features cli,abi3-py311
-cargo xwin check --locked --target "$xwin_triple" -p rlmesh-node

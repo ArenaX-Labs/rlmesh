@@ -8,8 +8,8 @@ set -euo pipefail
 PATH="$(mise -C javascript bin-paths | paste -sd: -):$PATH"
 
 pkg=javascript/rlmesh/pkg
-target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
-cargo build -p rlmesh-wasm --target wasm32-unknown-unknown --profile wasm
+target_dir="$(cargo metadata --manifest-path javascript/Cargo.toml --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+cargo build --manifest-path javascript/Cargo.toml -p rlmesh-wasm --target wasm32-unknown-unknown --profile wasm
 rm -rf "$pkg" && mkdir -p "$pkg"
 wasm-bindgen "$target_dir/wasm32-unknown-unknown/wasm/rlmesh_wasm.wasm" --out-dir "$pkg" --out-name rlmesh --target web
 wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \

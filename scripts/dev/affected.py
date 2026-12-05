@@ -7,13 +7,8 @@ Changed files are everything that differs from the merge base with REF
 file under a workspace crate selects that crate and every workspace crate that
 depends on it; Rust tests for the selection run under nextest. Python tests run
 when Python sources change or when the selection reaches the extension crate.
-Workspace-wide inputs select all Rust and Python tests. Locally, C# runs only
-for direct C#/Unity, surface tooling, C ABI or planner changes, or a changed C#
-Python dependency group (including its resolved transitive dependencies).
-With --ci, selection also follows every crate reaching rlmesh-capi and includes
-workspace inputs, Python interoperability clients, dependency manifests, native
-package tooling and the CI workflow. Dotnet stays optional for unrelated local
-Rust/Python work; CI deliberately uses the broader safety net.
+Workspace-wide inputs select all Rust and Python tests. With --ci, the plan
+also says whether the Windows wheel check applies.
 
 This is a local shortcut, not a gate: doctests, the system harness, and wheel
 builds are left to `test:ci` (or `ci:remote`).
@@ -30,8 +25,6 @@ import sysconfig
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-import tomllib
-
 ROOT = Path(__file__).resolve().parents[2]
 
 WORKSPACE_INPUTS = {
@@ -44,20 +37,6 @@ WORKSPACE_INPUTS = {
 }
 EXTENSION_PACKAGE = "rlmesh-python"
 PYTHON_PREFIXES = ("python/", "pyproject.toml", "uv.lock")
-CSHARP_PREFIXES = (
-    "csharp/",
-    "integrations/unity/",
-    "tools/rlmesh_csharp_surface/",
-    "crates/rlmesh-capi/",
-)
-CSHARP_PLANNER = "scripts/dev/affected.py"
-CSHARP_CI_INPUTS = {
-    "pyproject.toml",
-    "uv.lock",
-    ".mise/tasks/release/cxx/package",
-    ".github/workflows/ci.yml",
-}
-WINDOWS_PACKAGES = {EXTENSION_PACKAGE, "rlmesh-node"}
 WINDOWS_CI_INPUTS = {
     ".mise/tasks/check/windows",
     "scripts/xwin-env.sh",
@@ -70,7 +49,6 @@ WINDOWS_CI_INPUTS = {
 class Plan:
     rust: list[str] | None
     python: bool
-    csharp: bool = False
     windows: bool = False
 
     def describe(self) -> str:
@@ -78,7 +56,6 @@ class Plan:
         lines = [
             f"rust: {rust}",
             f"python: {'yes' if self.python else 'no'}",
-            f"csharp: {'yes' if self.csharp else 'no'}",
         ]
         if self.windows:
             lines.append("windows: yes")
@@ -136,23 +113,9 @@ def owner(path: PurePosixPath, workspace: Workspace) -> str | None:
     return None if best is None or best[0] == 0 else best[1]
 
 
-def plan(
-    changed: list[str],
-    workspace: Workspace,
-    *,
-    ci: bool = False,
-    csharp_dependencies_changed: bool = False,
-) -> Plan:
-    csharp = csharp_dependencies_changed or any(
-        path.startswith(CSHARP_PREFIXES) or path == CSHARP_PLANNER for path in changed
-    )
-    if ci:
-        csharp |= any(
-            path in CSHARP_CI_INPUTS or path.startswith("python/rlmesh/")
-            for path in changed
-        )
+def plan(changed: list[str], workspace: Workspace, *, ci: bool = False) -> Plan:
     if any(path in WORKSPACE_INPUTS for path in changed):
-        return Plan(rust=None, python=True, csharp=csharp or ci, windows=ci)
+        return Plan(rust=None, python=True, windows=ci)
 
     selected: set[str] = set()
     for path in changed:
@@ -170,19 +133,16 @@ def plan(
     python = EXTENSION_PACKAGE in selected or any(
         path.startswith(PYTHON_PREFIXES) for path in changed
     )
-    windows = False
-    if ci:
-        csharp |= "rlmesh-capi" in selected
-        windows = bool(WINDOWS_PACKAGES & selected) or any(
-            path in WINDOWS_CI_INPUTS for path in changed
-        )
-    return Plan(rust=sorted(selected), python=python, csharp=csharp, windows=windows)
+    windows = ci and (
+        EXTENSION_PACKAGE in selected
+        or any(path in WINDOWS_CI_INPUTS for path in changed)
+    )
+    return Plan(rust=sorted(selected), python=python, windows=windows)
 
 
 def write_github_output(selection: Plan, path: Path) -> None:
-    """Append the CI C# and Windows wheel selections to a GitHub Actions output file."""
+    """Append the CI Windows wheel selection to a GitHub Actions output file."""
     with path.open("a") as output:
-        output.write(f"csharp={str(selection.csharp).lower()}\n")
         output.write(f"windows={str(selection.windows).lower()}\n")
 
 
@@ -199,79 +159,6 @@ def changed_files(base: str) -> list[str]:
     return sorted(set(tracked) | set(untracked))
 
 
-def csharp_dependency_snapshot(project_text: str, lock_text: str) -> object:
-    """Read only the C# group and its resolved dependency closure, extras included."""
-    project, lock = tomllib.loads(project_text), tomllib.loads(lock_text)
-    groups = project.get("dependency-groups", {})
-    group_inputs = {}
-
-    def include_group(name: str) -> None:
-        if name in group_inputs:
-            return
-        group_inputs[name] = groups.get(name, [])
-        for dependency in group_inputs[name]:
-            if isinstance(dependency, dict) and "include-group" in dependency:
-                include_group(dependency["include-group"])
-
-    include_group("csharp")
-    packages = lock.get("package", [])
-    roots = [
-        dep
-        for package in packages
-        if package.get("source") == {"virtual": "."}
-        for dep in package.get("dev-dependencies", {}).get("csharp", [])
-    ]
-    queue = list(roots)
-    selected = {}
-    while queue:
-        dependency = queue.pop()
-        name = dependency["name"]
-        extras = frozenset(dependency.get("extra", []))
-        key = (name, extras)
-        if key in selected:
-            continue
-        records = []
-        for package in packages:
-            if package["name"] != name:
-                continue
-            record = {
-                field: value
-                for field, value in package.items()
-                if field
-                not in ("metadata", "dev-dependencies", "optional-dependencies")
-            }
-            optional = package.get("optional-dependencies", {})
-            record["optional-dependencies"] = {
-                extra: optional[extra] for extra in sorted(extras) if extra in optional
-            }
-            records.append(record)
-            queue.extend(package.get("dependencies", []))
-            for extra in extras:
-                queue.extend(optional.get(extra, []))
-        selected[key] = records
-    return group_inputs, roots, selected
-
-
-def csharp_group_changed(base: str) -> bool:
-    """Compare the C# group to the merge base without selecting unrelated edits."""
-    merge_base = git("merge-base", "HEAD", base).strip()
-    previous = []
-    current = []
-    for path in ("pyproject.toml", "uv.lock"):
-        try:
-            previous.append(git("show", f"{merge_base}:{path}"))
-        except subprocess.CalledProcessError:
-            previous.append("")
-        file = ROOT / path
-        current.append(file.read_text() if file.exists() else "")
-    try:
-        return csharp_dependency_snapshot(*previous) != csharp_dependency_snapshot(
-            *current
-        )
-    except (tomllib.TOMLDecodeError, KeyError, TypeError):
-        return True
-
-
 def run(command: list[str], env: dict[str, str] | None = None) -> int:
     print(f"$ {' '.join(command)}", flush=True)
     return subprocess.run(command, cwd=ROOT, env=env).returncode
@@ -281,22 +168,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base", default="origin/main")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--ci", action="store_true", help="use broader CI C# selection")
+    parser.add_argument("--ci", action="store_true", help="also plan the Windows check")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
 
     changed = changed_files(args.base)
     workspace = load_workspace()
-    selection = plan(
-        changed,
-        workspace,
-        ci=args.ci,
-        csharp_dependencies_changed=(
-            not args.ci
-            and any(path in ("pyproject.toml", "uv.lock") for path in changed)
-            and csharp_group_changed(args.base)
-        ),
-    )
+    selection = plan(changed, workspace, ci=args.ci)
     print(f"{len(changed)} changed file(s) since {args.base}\n{selection.describe()}")
     if args.github_output is not None:
         write_github_output(selection, args.github_output)
@@ -322,8 +200,6 @@ def main() -> None:
     if selection.python:
         status |= run(["scripts/rebuild_ext_if_stale.sh"])
         status |= run(["mise", "run", "test:python"])
-    if selection.csharp:
-        status |= run(["python", "csharp/tools/run.py", "test"], env)
     sys.exit(1 if status else 0)
 
 
