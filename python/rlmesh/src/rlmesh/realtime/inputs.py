@@ -45,6 +45,7 @@ from ._entries import (
     maybe,
 )
 from ._entries import names as name_list
+from .parts import _Part  # pyright: ignore[reportPrivateUsage]
 
 __all__ = [
     "camera",
@@ -588,7 +589,7 @@ def custom(
     """A custom kind ``ns/name``, read with its declared ``fields`` (``{name: parts.array(dtype, shape)}``).
 
     The fields must be the part's, as declared: to read a part someone
-    declared with :func:`rlmesh.realtime.parts.custom`, :func:`of` copies them.
+    declared with :class:`rlmesh.realtime.parts.Custom`, :func:`of` copies them.
     """
     return entry(
         custom_kind(kind),
@@ -628,14 +629,14 @@ _BUILDERS: dict[str, Any] = {
 }
 
 
-def of(part: Mapping[str, Any], at: str | None = None, **options: Any) -> Entry:
+def of(part: Any, at: str | None = None, **options: Any) -> Entry:
     """An input that reads ``part``, declared with :mod:`rlmesh.realtime.parts`: its kind and fields copied.
 
     For a part a controller publishes, declare it once and read it by pointing
     at that declaration::
 
-        POSE = parts.custom(
-            "pose/coco17", hz=30, fields={"kp": parts.array("float32", (17, 3))}
+        POSE = parts.Custom(
+            kind="pose/coco17", hz=30, fields={"kp": parts.array("float32", (17, 3))}
         )
         inputs.of(POSE, at="tracker:pose", optional=True)
         # {"kind": "pose/coco17", "at": "tracker:pose",
@@ -644,7 +645,11 @@ def of(part: Mapping[str, Any], at: str | None = None, **options: Any) -> Entry:
     ``options`` are the keyword arguments of the kind's own builder
     (:func:`joints`, :func:`custom`, ...), checked the same way.
     """
-    if not isinstance(part, Mapping) or not isinstance(part.get("kind"), str):  # pyright: ignore[reportUnnecessaryIsInstance]
+    declared: object = part._map() if isinstance(part, _Part) else part  # pyright: ignore[reportPrivateUsage]
+    if not isinstance(declared, Mapping):
+        raise TypeError(f"part must be a part from rlmesh.realtime.parts, not {part!r}")
+    part = cast("Mapping[str, Any]", declared)
+    if not isinstance(part.get("kind"), str):
         raise TypeError(f"part must be a part from rlmesh.realtime.parts, not {part!r}")
     kind = cast("str", part["kind"])
     if "kind" in options:

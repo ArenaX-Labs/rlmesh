@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 import rlmesh.realtime as rlmesh
+from robots import connect
 
 WAIT = 10.0
 
@@ -81,12 +82,15 @@ def host() -> Iterator[rlmesh.Host]:
 
 class Rig:
     def __init__(self, host: rlmesh.Host) -> None:
-        self.camera = rlmesh.Robot(
-            "cam", {"image": rlmesh.parts.camera(32, 24, hz=30)}, session=host
+        self.camera, cam = connect(
+            "cam",
+            {"image": rlmesh.parts.Camera(hz=30, width=32, height=24)},
+            session=host,
         )
-        self.eyes = [
-            rlmesh.Robot(name, EYE, session=host) for name in ("eye-1", "eye-2")
-        ]
+        self.image = cam["image"]
+        joined = [connect(name, EYE, session=host) for name in ("eye-1", "eye-2")]
+        self.eyes = [robot for robot, _ in joined]
+        self.gazes = [added["eyes"] for _, added in joined]
         self.driven: list[list[float]] = [[], []]
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -108,19 +112,23 @@ class Rig:
         while not self._stop.is_set():
             if tick % 3 == 0:
                 frame[:, :, 0] = tick % 255
-                self.camera.publish("image", frame)
-            for i, eye in enumerate(self.eyes):
-                eye.publish("eyes", pos=np.zeros(2, np.float32))
-                due = eye.due("eyes")
-                if due is not None and due.mode == "driving" and due.value is not None:
-                    self.driven[i].append(float(np.asarray(due.value)[0]))
+                self.image.publish(frame)
+            for i, gaze in enumerate(self.gazes):
+                gaze.publish(pos=np.zeros(2, np.float32))
+                target = gaze.due()
+                if (
+                    gaze.tick is not None
+                    and gaze.tick.mode == "driving"
+                    and target is not None
+                ):
+                    self.driven[i].append(float(np.asarray(target)[0]))
             tick += 1
             rate.sleep()
 
     def chunks_received(self) -> int:
         total = 0
-        for eye in self.eyes:
-            stats = eye.edge_stats("eyes")
+        for gaze in self.gazes:
+            stats = gaze.edge_stats()
             total += stats["accepted"] + stats["rejected"]
         return total
 

@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 from rlmesh import realtime
-from rlmesh.realtime import actions, inputs, parts
+from rlmesh.realtime import Command, Safe, actions, inputs, parts
 
 UR_JOINTS = [
     "shoulder_pan_joint",
@@ -28,31 +28,19 @@ UR_JOINTS = [
     "wrist_3_joint",
 ]
 
-UR10E = {
-    "arm": parts.joints(
-        UR_JOINTS,
-        fields=["pos", "vel"],
-        hz=500,
-        command="position",
-        safe=parts.Safe.STOP,
-        hold_max_ms=100,
-        max_action_age_ms=1000,
-    ),
-    "wrist/ft": parts.wrench(frame="tool0", hz=500),
-    "task": parts.text(),
-}
-
 
 def robot_loop(
-    robot: realtime.Robot, stop: threading.Event, applied: list[float]
+    arm: realtime.Part,
+    ft: realtime.Part,
+    stop: threading.Event,
+    applied: list[float],
 ) -> None:
     q = np.array([0.0, -1.57, 1.57, -1.57, -1.57, 0.0])
     rate = realtime.Rate(500)
-    robot.publish("task", "wave the first joint")
     while not stop.is_set():
-        robot.publish("arm", pos=q, vel=np.zeros(6))
-        robot.publish("wrist/ft", force=[0.0, 0.0, 9.8], torque=[0.0, 0.0, 0.0])
-        target = robot.command("arm")
+        arm.publish(pos=q, vel=np.zeros(6))
+        ft.publish(force=[0.0, 0.0, 9.8], torque=[0.0, 0.0, 0.0])
+        target = arm.due()
         if isinstance(target, np.ndarray):
             q = target.astype(np.float64)
             applied.append(float(q[0]))
@@ -65,10 +53,26 @@ def main() -> None:
     args = parser.parse_args()
 
     with realtime.Host() as host:
-        robot = realtime.Robot("ur10e", UR10E, session=host)
+        robot = realtime.Robot("ur10e", session=host)
+        arm = robot.add(
+            "arm",
+            parts.Joints(
+                names=UR_JOINTS,
+                hz=500,
+                command=Command.POSITION,
+                safe=Safe.STOP,
+                fields=["pos", "vel"],
+                hold_max_ms=100,
+                max_action_age_ms=1000,
+            ),
+        )
+        ft = robot.add("wrist/ft", parts.Wrench(hz=500, frame="tool0"))
+        task = robot.add("task", parts.Text())
+        robot.connect()
         robot.arm()
+        task.publish("wave the first joint")
         stop, applied = threading.Event(), list[float]()
-        loop = threading.Thread(target=robot_loop, args=(robot, stop, applied))
+        loop = threading.Thread(target=robot_loop, args=(arm, ft, stop, applied))
         loop.start()
 
         def predict(obs: realtime.Observation) -> dict[str, Any]:
@@ -85,7 +89,7 @@ def main() -> None:
             },
             actions={
                 "arm": actions.joints(
-                    "arm", command="position", names=UR_JOINTS, hz=100, chunk=10
+                    "arm", command=Command.POSITION, names=UR_JOINTS, hz=100, chunk=10
                 )
             },
             session=host,
@@ -95,7 +99,7 @@ def main() -> None:
             stats = controller.run(predict, duration=args.seconds)
         stop.set()
         loop.join()
-        edge = robot.edge_stats("arm")
+        edge = arm.edge_stats()
         robot.close()
 
     assert stats["clock"] == "wall"

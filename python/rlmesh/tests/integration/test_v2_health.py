@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 import rlmesh.realtime as rlmesh
+from robots import connect
 
 WAIT = 10.0
 
@@ -78,9 +79,9 @@ def host() -> Iterator[rlmesh.Host]:
 
 class Eyes:
     def __init__(self, host: rlmesh.Host) -> None:
-        self.eyes = [
-            rlmesh.Robot(name, EYE, session=host) for name in ("eye-1", "eye-2")
-        ]
+        joined = [connect(name, EYE, session=host) for name in ("eye-1", "eye-2")]
+        self.eyes = [robot for robot, _ in joined]
+        self.gazes = [added["eyes"] for _, added in joined]
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
@@ -98,9 +99,9 @@ class Eyes:
     def _loop(self) -> None:
         rate = rlmesh.Rate(200)
         while not self._stop.is_set():
-            for eye in self.eyes:
-                eye.publish("eyes", pos=np.zeros(2, np.float32))
-                eye.due("eyes")
+            for gaze in self.gazes:
+                gaze.publish(pos=np.zeros(2, np.float32))
+                gaze.due()
             rate.sleep()
 
 
@@ -128,10 +129,10 @@ def test_a_viewer_reads_every_link_and_each_robots_refusals(host: rlmesh.Host) -
         wait_until("the tracker sending", lambda: tracker.stats()["chunks_sent"] > 5)
 
         prober.acquire()
-        two = rig.eyes[1]
+        two = rig.gazes[1]
 
         def refused() -> bool:
-            if two.edge_stats("eyes")["rejected_by"].get("invalid_value", 0) > 0:
+            if two.edge_stats()["rejected_by"].get("invalid_value", 0) > 0:
                 return True
             try:
                 obs = prober.observe()
