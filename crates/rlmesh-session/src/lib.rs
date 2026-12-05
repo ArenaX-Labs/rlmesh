@@ -25,8 +25,8 @@
 //! - [`participant`]: the [`Participant`] and its endpoints ([`sample`],
 //!   [`chunk`], [`media`]).
 //! - [`cache`]: the controller's input cache and history windows.
-//! - [`schedule`]: policy starts and slowdown reporting.
-//! - [`controller`]: the [`Controller`] runtime: a bound policy's inputs, its
+//! - [`schedule`]: controller starts and slowdown reporting.
+//! - [`controller`]: the [`Controller`] runtime: a bound controller's inputs, its
 //!   leases (kept and re-requested in the background), its chunks and its run
 //!   loop.
 //! - [`edge`]: the edge runtime next to an embodiment.

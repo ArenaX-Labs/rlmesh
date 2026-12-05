@@ -3,9 +3,9 @@ use crate::prelude::*;
 
 use alloc::collections::BTreeMap;
 
+use crate::spec::controller::ImageLayout;
 use crate::spec::image::crop_cut;
 use crate::spec::plan::Fit;
-use crate::spec::policy::ImageLayout;
 use crate::spec::projection::Projection;
 use crate::spec::role::bind::{LeafKey, Projections, Result, err, seek};
 use crate::spec::role::error::{Advisory, ErrorCode};
@@ -451,8 +451,8 @@ mod image_resolve_tests {
     use alloc::collections::BTreeMap;
 
     use super::plan_image;
+    use crate::spec::controller::{ImageLayout, Resample};
     use crate::spec::plan::Fit;
-    use crate::spec::policy::{ImageLayout, Resample};
     use crate::spec::projection::Projection;
     use crate::spec::role::bind::{LeafKey, Projections};
     use crate::spec::role::input::{Accept, Crop, EnvImage, Image, StackPad};

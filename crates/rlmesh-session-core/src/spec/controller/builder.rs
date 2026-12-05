@@ -1,8 +1,8 @@
-//! A policy map built in Rust: [`PolicyBuilder`], and what the
+//! A controller spec built in Rust: [`ControllerSpecBuilder`], and what the
 //! [`inputs`](crate::spec::inputs) and [`actions`](crate::spec::actions) builders share.
 //!
-//! Every builder lowers to the JSON entry it stands for and the policy is parsed by
-//! [`Policy::parse`], so the normaliser's rules and refusals apply unchanged. Only what JSON
+//! Every builder lowers to the JSON entry it stands for and the controller is parsed by
+//! [`ControllerSpec::parse`], so the normaliser's rules and refusals apply unchanged. Only what JSON
 //! cannot carry (a NaN or an infinity) is refused earlier, in the normaliser's words.
 
 #[allow(unused_imports)]
@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde::ser::{Error as _, SerializeMap, SerializeSeq, Serializer};
 use serde_json::Value;
 
-use super::{Allow, Numbers, Policy, crop, finite, millis, numbers, range, rate};
+use super::{Allow, ControllerSpec, Numbers, crop, finite, millis, numbers, range, rate};
 use crate::wire::part::DType;
 
 /// One number for every element, or one per element: an entry's `scale`
@@ -294,7 +294,7 @@ impl Written {
     }
 }
 
-/// An input entry for [`PolicyBuilder::input`]: one of the
+/// An input entry for [`ControllerSpecBuilder::input`]: one of the
 /// [`inputs`](crate::spec::inputs) builders, or the entry as JSON (a
 /// [`serde_json::Value`], such as `json!({"kind": "text"})` or the
 /// shorthand `json!("text")`).
@@ -313,7 +313,7 @@ impl From<Value> for InputEntry {
     }
 }
 
-/// An action entry for [`PolicyBuilder::action`]: one of the
+/// An action entry for [`ControllerSpecBuilder::action`]: one of the
 /// [`actions`](crate::spec::actions) builders, or the entry as JSON.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionEntry(Written);
@@ -330,22 +330,22 @@ impl From<Value> for ActionEntry {
     }
 }
 
-/// A policy map, entry by entry: the replan rate, the named inputs and
+/// A controller spec, entry by entry: the replan rate, the named inputs and
 /// actions, and the conversions every entry may use. [`build`] parses it
-/// into the same [`Policy`] that [`Policy::parse`] gives for its JSON.
+/// into the same [`ControllerSpec`] that [`ControllerSpec::parse`] gives for its JSON.
 ///
 /// Entries come from the [`inputs`](crate::spec::inputs) and
 /// [`actions`](crate::spec::actions) builders or as JSON, mixed freely; a
 /// name given twice is refused, as it is in JSON. Keys are checked when the
-/// policy is built, with the normaliser's refusals, each naming the entry.
+/// controller is built, with the normaliser's refusals, each naming the entry.
 ///
 /// ```
 /// use rlmesh_session_core::spec::actions::{self, JointCommand};
 /// use rlmesh_session_core::spec::inputs;
-/// use rlmesh_session_core::spec::policy::Allow;
-/// use rlmesh_session_core::spec::Policy;
+/// use rlmesh_session_core::spec::controller::Allow;
+/// use rlmesh_session_core::spec::ControllerSpec;
 ///
-/// let policy = Policy::builder()
+/// let spec = ControllerSpec::builder()
 ///     .hz(30)
 ///     .input("cam", inputs::camera().at("front-cam:cam").size(224))
 ///     .input("task", serde_json::json!("text"))
@@ -359,29 +359,29 @@ impl From<Value> for ActionEntry {
 ///     )
 ///     .allow([Allow::Resize])
 ///     .build()?;
-/// assert_eq!(policy.actions[0].chunk, 4);
+/// assert_eq!(spec.actions[0].chunk, 4);
 /// # Ok::<(), String>(())
 /// ```
 ///
-/// [`build`]: PolicyBuilder::build
+/// [`build`]: ControllerSpecBuilder::build
 #[derive(Clone, Debug, Default, PartialEq)]
-#[must_use = "a policy builder does nothing until it is built"]
-pub struct PolicyBuilder {
+#[must_use = "a controller builder does nothing until it is built"]
+pub struct ControllerSpecBuilder {
     hz: Option<f64>,
     inputs: Vec<(String, InputEntry)>,
     actions: Vec<(String, ActionEntry)>,
     allow: Vec<Allow>,
 }
 
-impl Policy {
-    /// A policy map built entry by entry; see [`PolicyBuilder`].
-    pub fn builder() -> PolicyBuilder {
-        PolicyBuilder::default()
+impl ControllerSpec {
+    /// A controller spec built entry by entry; see [`ControllerSpecBuilder`].
+    pub fn builder() -> ControllerSpecBuilder {
+        ControllerSpecBuilder::default()
     }
 }
 
-impl PolicyBuilder {
-    /// The replan rate: how often the policy starts a prediction, in Hz.
+impl ControllerSpecBuilder {
+    /// The replan rate: how often the controller starts a prediction, in Hz.
     pub fn hz(mut self, hz: impl Into<f64>) -> Self {
         self.hz = Some(hz.into());
         self
@@ -405,12 +405,12 @@ impl PolicyBuilder {
         self
     }
 
-    /// The policy map as JSON, entries in the order added.
+    /// The controller spec as JSON, entries in the order added.
     pub fn to_json(&self) -> Result<String, String> {
         let mut out = String::from("{");
         if let Some(hz) = self.hz {
             if !hz.is_finite() {
-                rate("policy", "hz", hz)?;
+                rate("controller", "hz", hz)?;
             }
             out.push_str("\"hz\":");
             out.push_str(&serde_json::to_string(&Num(hz)).map_err(|e| e.to_string())?);
@@ -451,9 +451,9 @@ impl PolicyBuilder {
         Ok(out)
     }
 
-    /// Parses the map with [`Policy::parse`].
-    pub fn build(&self) -> Result<Policy, String> {
-        Policy::parse(&self.to_json()?)
+    /// Parses the map with [`ControllerSpec::parse`].
+    pub fn build(&self) -> Result<ControllerSpec, String> {
+        ControllerSpec::parse(&self.to_json()?)
     }
 }
 
@@ -491,7 +491,8 @@ macro_rules! setter {
         /// segment may be `*` or a `{capture}`. Without one, the entry binds
         /// any part of its kind.
         pub fn at(mut self, at: impl Into<String>) -> Self {
-            self.0.set("at", $crate::spec::policy::Val::Str(at.into()));
+            self.0
+                .set("at", $crate::spec::controller::Val::Str(at.into()));
             self
         }
     };
@@ -500,24 +501,25 @@ macro_rules! setter {
         /// allowed, an action with `drop` allowed.
         pub fn optional(mut self, optional: bool) -> Self {
             self.0
-                .set("optional", $crate::spec::policy::Val::Bool(optional));
+                .set("optional", $crate::spec::controller::Val::Bool(optional));
             self
         }
     };
     (max_age) => {
-        /// The oldest sample the policy accepts at a start (`max_age_ms`,
+        /// The oldest sample the controller accepts at a start (`max_age_ms`,
         /// at most 60 s).
         pub fn max_age(mut self, max_age: core::time::Duration) -> Self {
             let ms = max_age.as_nanos() as f64 / 1e6;
-            self.0.set("max_age_ms", $crate::spec::policy::Val::Num(ms));
+            self.0
+                .set("max_age_ms", $crate::spec::controller::Val::Num(ms));
             self
         }
     };
     (allow) => {
-        /// Conversions this entry may use, beside the policy's own.
+        /// Conversions this entry may use, beside the controller's own.
         pub fn allow(
             mut self,
-            allow: impl IntoIterator<Item = $crate::spec::policy::Allow>,
+            allow: impl IntoIterator<Item = $crate::spec::controller::Allow>,
         ) -> Self {
             self.0
                 .extend("allow", allow.into_iter().map(|a| a.name().into()));
@@ -529,7 +531,7 @@ macro_rules! setter {
         /// time axis).
         pub fn history(mut self, history: u32) -> Self {
             self.0
-                .set("history", $crate::spec::policy::Val::Int(history));
+                .set("history", $crate::spec::controller::Val::Int(history));
             self
         }
     };
@@ -538,18 +540,18 @@ macro_rules! setter {
         /// 2 or more.
         pub fn history_hz(mut self, hz: impl Into<f64>) -> Self {
             self.0
-                .set("history_hz", $crate::spec::policy::Val::Num(hz.into()));
+                .set("history_hz", $crate::spec::controller::Val::Num(hz.into()));
             self
         }
     };
     (source) => {
-        /// [`Source::Applied`](crate::spec::policy::Source::Applied) reads
+        /// [`Source::Applied`](crate::spec::controller::Source::Applied) reads
         /// what the part's edge dispatched instead of what the robot
         /// published.
-        pub fn source(mut self, source: $crate::spec::policy::Source) -> Self {
+        pub fn source(mut self, source: $crate::spec::controller::Source) -> Self {
             self.0.set(
                 "source",
-                $crate::spec::policy::Val::Str(source.name().into()),
+                $crate::spec::controller::Val::Str(source.name().into()),
             );
             self
         }
@@ -559,42 +561,42 @@ macro_rules! setter {
         /// `(height, width)`. Resizing needs [`Allow::Resize`], and another
         /// aspect also `Crop`, `Pad` or `Stretch`.
         ///
-        /// [`Allow::Resize`]: crate::spec::policy::Allow::Resize
+        /// [`Allow::Resize`]: crate::spec::controller::Allow::Resize
         pub fn size(mut self, size: impl Into<$crate::spec::inputs::ImageSize>) -> Self {
             let size = size.into();
             self.0.set(
                 "size",
-                $crate::spec::policy::Val::Dims(alloc::vec![size.height, size.width]),
+                $crate::spec::controller::Val::Dims(alloc::vec![size.height, size.width]),
             );
             self
         }
     };
     (layout) => {
         /// The image layout (default `Hwc`).
-        pub fn layout(mut self, layout: $crate::spec::policy::ImageLayout) -> Self {
+        pub fn layout(mut self, layout: $crate::spec::controller::ImageLayout) -> Self {
             self.0.set(
                 "layout",
-                $crate::spec::policy::Val::Str(layout.name().into()),
+                $crate::spec::controller::Val::Str(layout.name().into()),
             );
             self
         }
     };
     (format) => {
         /// The pixel format (default `Rgb8`).
-        pub fn format(mut self, format: $crate::spec::policy::ImageFormat) -> Self {
+        pub fn format(mut self, format: $crate::spec::controller::ImageFormat) -> Self {
             self.0.set(
                 "format",
-                $crate::spec::policy::Val::Str(format.name().into()),
+                $crate::spec::controller::Val::Str(format.name().into()),
             );
             self
         }
     };
     (resample) => {
         /// The resize kernel (default `Bilinear`).
-        pub fn resample(mut self, resample: $crate::spec::policy::Resample) -> Self {
+        pub fn resample(mut self, resample: $crate::spec::controller::Resample) -> Self {
             self.0.set(
                 "resample",
-                $crate::spec::policy::Val::Str(resample.name().into()),
+                $crate::spec::controller::Val::Str(resample.name().into()),
             );
             self
         }
@@ -603,35 +605,39 @@ macro_rules! setter {
         /// The side fraction, in (0, 1], of the center crop the model was
         /// trained with.
         pub fn crop(mut self, crop: f64) -> Self {
-            self.0.set("crop", $crate::spec::policy::Val::Num(crop));
+            self.0.set("crop", $crate::spec::controller::Val::Num(crop));
             self
         }
     };
     (upside_down) => {
         /// Whether the model was trained on frames rotated 180°.
         pub fn upside_down(mut self, upside_down: bool) -> Self {
-            self.0
-                .set("upside_down", $crate::spec::policy::Val::Bool(upside_down));
+            self.0.set(
+                "upside_down",
+                $crate::spec::controller::Val::Bool(upside_down),
+            );
             self
         }
     };
     (dtype) => {
         /// The element type the model takes; a lossy cast needs
-        /// [`Allow::Dtype`](crate::spec::policy::Allow::Dtype).
+        /// [`Allow::Dtype`](crate::spec::controller::Allow::Dtype).
         pub fn dtype(mut self, dtype: $crate::wire::part::DType) -> Self {
-            self.0
-                .set("dtype", $crate::spec::policy::Val::Str(dtype.name().into()));
+            self.0.set(
+                "dtype",
+                $crate::spec::controller::Val::Str(dtype.name().into()),
+            );
             self
         }
     };
     (range) => {
         /// The model's range, `low` to `high`: the range
-        /// [`Allow::Rescale`](crate::spec::policy::Allow::Rescale) maps, or
+        /// [`Allow::Rescale`](crate::spec::controller::Allow::Rescale) maps, or
         /// an image's normalisation target.
         pub fn range(mut self, low: impl Into<f64>, high: impl Into<f64>) -> Self {
             self.0.set(
                 "range",
-                $crate::spec::policy::Val::Pair(low.into(), high.into()),
+                $crate::spec::controller::Val::Pair(low.into(), high.into()),
             );
             self
         }
@@ -641,7 +647,7 @@ macro_rules! setter {
         /// to bind.
         pub fn frame(mut self, frame: impl Into<String>) -> Self {
             self.0
-                .set("frame", $crate::spec::policy::Val::Str(frame.into()));
+                .set("frame", $crate::spec::controller::Val::Str(frame.into()));
             self
         }
     };
@@ -649,7 +655,7 @@ macro_rules! setter {
         /// The child frame whose pose this is.
         pub fn child(mut self, child: impl Into<String>) -> Self {
             self.0
-                .set("child", $crate::spec::policy::Val::Str(child.into()));
+                .set("child", $crate::spec::controller::Val::Str(child.into()));
             self
         }
     };
@@ -657,16 +663,17 @@ macro_rules! setter {
         /// The reference point the model needs the wrench at.
         pub fn point(mut self, point: impl Into<String>) -> Self {
             self.0
-                .set("point", $crate::spec::policy::Val::Str(point.into()));
+                .set("point", $crate::spec::controller::Val::Str(point.into()));
             self
         }
     };
     (names) => {
         /// The model's joints, in its order; a subset of the robot's needs
-        /// [`Allow::Select`](crate::spec::policy::Allow::Select).
+        /// [`Allow::Select`](crate::spec::controller::Allow::Select).
         pub fn names<N: Into<String>>(mut self, names: impl IntoIterator<Item = N>) -> Self {
             let names = names.into_iter().map(Into::into).collect();
-            self.0.set("names", $crate::spec::policy::Val::Names(names));
+            self.0
+                .set("names", $crate::spec::controller::Val::Names(names));
             self
         }
     };
@@ -674,16 +681,20 @@ macro_rules! setter {
         /// The robot's first `count` joints, by index (`names:
         /// "positional"`).
         pub fn positional(mut self, count: u32) -> Self {
+            self.0.set(
+                "names",
+                $crate::spec::controller::Val::Str("positional".into()),
+            );
             self.0
-                .set("names", $crate::spec::policy::Val::Str("positional".into()));
-            self.0.set("count", $crate::spec::policy::Val::Int(count));
+                .set("count", $crate::spec::controller::Val::Int(count));
             self
         }
     };
     (count) => {
         /// The number of joints the model expects.
         pub fn count(mut self, count: u32) -> Self {
-            self.0.set("count", $crate::spec::policy::Val::Int(count));
+            self.0
+                .set("count", $crate::spec::controller::Val::Int(count));
             self
         }
     };
@@ -693,7 +704,7 @@ macro_rules! setter {
         pub fn fields(mut self, fields: impl IntoIterator<Item = $field>) -> Self {
             let fields = fields.into_iter().map(|f| f.name().into()).collect();
             self.0
-                .set("fields", $crate::spec::policy::Val::Names(fields));
+                .set("fields", $crate::spec::controller::Val::Names(fields));
             self
         }
     };
@@ -703,7 +714,7 @@ macro_rules! setter {
         pub fn field(
             mut self,
             name: impl Into<String>,
-            array: $crate::spec::policy::Array,
+            array: $crate::spec::controller::Array,
         ) -> Self {
             self.0.field(name.into(), array);
             self
@@ -720,29 +731,33 @@ macro_rules! setter {
     (scale) => {
         /// An affine scale the model applies: one number, or one per
         /// element.
-        pub fn scale(mut self, scale: impl Into<$crate::spec::policy::PerElement>) -> Self {
-            self.0
-                .set("scale", $crate::spec::policy::Val::Numbers(scale.into()));
+        pub fn scale(mut self, scale: impl Into<$crate::spec::controller::PerElement>) -> Self {
+            self.0.set(
+                "scale",
+                $crate::spec::controller::Val::Numbers(scale.into()),
+            );
             self
         }
     };
     (offset) => {
         /// An affine offset the model applies: one number, or one per
         /// element.
-        pub fn offset(mut self, offset: impl Into<$crate::spec::policy::PerElement>) -> Self {
-            self.0
-                .set("offset", $crate::spec::policy::Val::Numbers(offset.into()));
+        pub fn offset(mut self, offset: impl Into<$crate::spec::controller::PerElement>) -> Self {
+            self.0.set(
+                "offset",
+                $crate::spec::controller::Val::Numbers(offset.into()),
+            );
             self
         }
     };
     (rotation) => {
         /// The rotation encoding the model uses; another than the part's
-        /// needs [`Allow::Rotation`](crate::spec::policy::Allow::Rotation)
+        /// needs [`Allow::Rotation`](crate::spec::controller::Allow::Rotation)
         /// unless it only reorders a quaternion.
         pub fn rotation(mut self, rotation: $crate::spec::Rotation) -> Self {
             self.0.set(
                 "rotation",
-                $crate::spec::policy::Val::Str(rotation.name().into()),
+                $crate::spec::controller::Val::Str(rotation.name().into()),
             );
             self
         }
@@ -751,7 +766,8 @@ macro_rules! setter {
         /// The shape the model expects.
         pub fn shape(mut self, shape: impl IntoIterator<Item = u32>) -> Self {
             let dims = shape.into_iter().collect();
-            self.0.set("shape", $crate::spec::policy::Val::Dims(dims));
+            self.0
+                .set("shape", $crate::spec::controller::Val::Dims(dims));
             self
         }
     };
@@ -760,7 +776,7 @@ macro_rules! setter {
         pub fn command(mut self, command: $mode) -> Self {
             self.0.set(
                 "command",
-                $crate::spec::policy::Val::Str(command.name().into()),
+                $crate::spec::controller::Val::Str(command.name().into()),
             );
             self
         }
@@ -769,8 +785,10 @@ macro_rules! setter {
         /// The part's command mode, `[a-z][a-z0-9_]*`; the binding refuses
         /// a part in another.
         pub fn command(mut self, command: impl Into<String>) -> Self {
-            self.0
-                .set("command", $crate::spec::policy::Val::Str(command.into()));
+            self.0.set(
+                "command",
+                $crate::spec::controller::Val::Str(command.into()),
+            );
             self
         }
     };
@@ -779,32 +797,34 @@ macro_rules! setter {
         pub fn reference(mut self, reference: $crate::spec::actions::Reference) -> Self {
             self.0.set(
                 "reference",
-                $crate::spec::policy::Val::Str(reference.name().into()),
+                $crate::spec::controller::Val::Str(reference.name().into()),
             );
             self
         }
     };
     (hz) => {
         /// The rate of the actions in a chunk, in Hz (default: the
-        /// policy's).
+        /// controller's).
         pub fn hz(mut self, hz: impl Into<f64>) -> Self {
-            self.0.set("hz", $crate::spec::policy::Val::Num(hz.into()));
+            self.0
+                .set("hz", $crate::spec::controller::Val::Num(hz.into()));
             self
         }
     };
     (chunk) => {
         /// Actions per chunk (default 1).
         pub fn chunk(mut self, chunk: u32) -> Self {
-            self.0.set("chunk", $crate::spec::policy::Val::Int(chunk));
+            self.0
+                .set("chunk", $crate::spec::controller::Val::Int(chunk));
             self
         }
     };
     (t0) => {
         /// When a chunk's first action is due: at the observation it was
         /// computed from (the default) or when it is sent.
-        pub fn t0(mut self, t0: $crate::spec::policy::ChunkStart) -> Self {
+        pub fn t0(mut self, t0: $crate::spec::controller::ChunkStart) -> Self {
             self.0
-                .set("t0", $crate::spec::policy::Val::Str(t0.name().into()));
+                .set("t0", $crate::spec::controller::Val::Str(t0.name().into()));
             self
         }
     };
@@ -812,7 +832,7 @@ macro_rules! setter {
         /// A cap on a chunk's life (`ttl_ms`, at most 60 s).
         pub fn ttl(mut self, ttl: core::time::Duration) -> Self {
             let ms = ttl.as_nanos() as f64 / 1e6;
-            self.0.set("ttl_ms", $crate::spec::policy::Val::Num(ms));
+            self.0.set("ttl_ms", $crate::spec::controller::Val::Num(ms));
             self
         }
     };
@@ -820,7 +840,7 @@ macro_rules! setter {
         /// The model's value for fully open (default 1).
         pub fn open(mut self, open: impl Into<f64>) -> Self {
             self.0
-                .set("open", $crate::spec::policy::Val::Num(open.into()));
+                .set("open", $crate::spec::controller::Val::Num(open.into()));
             self
         }
     };
@@ -828,7 +848,7 @@ macro_rules! setter {
         /// The model's value for fully closed (default 0).
         pub fn closed(mut self, closed: impl Into<f64>) -> Self {
             self.0
-                .set("closed", $crate::spec::policy::Val::Num(closed.into()));
+                .set("closed", $crate::spec::controller::Val::Num(closed.into()));
             self
         }
     };
@@ -836,7 +856,7 @@ macro_rules! setter {
 pub(crate) use setter;
 
 /// One builder type: its setters, its keys, and its conversions into a
-/// policy entry and to JSON.
+/// controller entry and to JSON.
 macro_rules! builder {
     (
         $(#[$doc:meta])*
@@ -844,19 +864,19 @@ macro_rules! builder {
     ) => {
         $(#[$doc])*
         #[derive(Clone, Debug, PartialEq)]
-        #[must_use = "a builder does nothing until it is added to a policy"]
-        pub struct $ty($crate::spec::policy::Draft);
+        #[must_use = "a builder does nothing until it is added to a controller"]
+        pub struct $ty($crate::spec::controller::Draft);
 
         impl $ty {
             #[allow(dead_code)]
             pub(crate) const KEYS: &'static [&'static str] =
-                &["at", $($crate::spec::policy::key!($key)),*];
+                &["at", $($crate::spec::controller::key!($key)),*];
 
-            $crate::spec::policy::setter!(at);
-            $($crate::spec::policy::setter!($key $($arg)?);)*
+            $crate::spec::controller::setter!(at);
+            $($crate::spec::controller::setter!($key $($arg)?);)*
         }
 
-        impl From<$ty> for $crate::spec::policy::$entry {
+        impl From<$ty> for $crate::spec::controller::$entry {
             fn from(builder: $ty) -> Self {
                 Self::built(builder.0)
             }
@@ -871,7 +891,7 @@ macro_rules! builder {
 }
 pub(crate) use builder;
 
-/// A closed set of names: an enum with its names in the policy map.
+/// A closed set of names: an enum with its names in the controller spec.
 macro_rules! named {
     (
         $(#[$doc:meta])*
@@ -887,7 +907,7 @@ macro_rules! named {
             /// Every value.
             pub const ALL: &'static [Self] = &[$(Self::$variant),*];
 
-            /// Its name in the policy map.
+            /// Its name in the controller spec.
             pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$variant => $name),*

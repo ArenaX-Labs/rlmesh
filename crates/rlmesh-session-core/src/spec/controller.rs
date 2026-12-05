@@ -1,4 +1,4 @@
-//! The policy map and run-time options, parsed and
+//! The controller spec and run-time options, parsed and
 //! normalised: shorthands expanded, defaults that do not depend on a
 //! candidate filled in, `allow` merged, caps checked.
 //!
@@ -40,7 +40,7 @@ use crate::spec::rotation::Rotation;
 use crate::spec::selector::{RUN_OPTIONS, Selector};
 
 mod builder;
-pub use builder::{ActionEntry, Array, InputEntry, PerElement, PolicyBuilder};
+pub use builder::{ActionEntry, Array, ControllerSpecBuilder, InputEntry, PerElement};
 pub(crate) use builder::{Draft, Val, builder, key, named, setter};
 
 const MAX_ENTRY_NAME: usize = 128;
@@ -48,7 +48,7 @@ const MAX_HZ: f64 = 10_000.0;
 const MAX_MS: f64 = 60_000.0;
 const MAX_IMAGE_SIDE: u32 = 8192;
 
-/// A conversion a policy may allow.
+/// A conversion a controller may allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Allow {
     /// Resample an image to the target size.
@@ -334,7 +334,7 @@ pub struct Entry {
     pub child: Option<String>,
     /// Target units per field.
     pub units: Vec<(String, String)>,
-    /// The policy's `allow` and the entry's own, merged.
+    /// The controller's `allow` and the entry's own, merged.
     pub allow: Allows,
     /// Declared affine scale (scalar or per element).
     pub scale: Option<Vec<f64>>,
@@ -376,7 +376,7 @@ pub struct Input {
     pub history: u32,
     /// The rate the window was trained at.
     pub history_hz: Option<f64>,
-    /// Freshness bound at the policy tick.
+    /// Freshness bound at the controller tick.
     pub max_age: Option<Duration>,
     /// Published or applied.
     pub source: Source,
@@ -391,7 +391,7 @@ pub struct Action {
     pub command: Option<String>,
     /// Pose delta reference; must equal the part's.
     pub reference: Option<String>,
-    /// The action grid rate (`None`: the policy rate).
+    /// The action grid rate (`None`: the controller rate).
     pub hz: Option<f64>,
     /// Actions per chunk.
     pub chunk: u32,
@@ -405,9 +405,9 @@ pub struct Action {
     pub ttl: Option<Duration>,
 }
 
-/// A parsed policy map.
+/// A parsed controller spec.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Policy {
+pub struct ControllerSpec {
     /// The replan rate R.
     pub hz: f64,
     /// Inputs, in authored order.
@@ -481,7 +481,7 @@ struct EntryDecl {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PolicyDecl {
+struct ControllerSpecDecl {
     hz: f64,
     #[serde(default)]
     inputs: Option<Ordered<Value>>,
@@ -631,7 +631,7 @@ fn common(
     where_: &str,
     name: String,
     decl: &mut EntryDecl,
-    policy_allow: Allows,
+    controller_allow: Allows,
 ) -> Result<Entry, String> {
     let kind = Kind::parse(&decl.kind).map_err(|err| format!("{where_}: {err}"))?;
     let at = decl
@@ -729,7 +729,7 @@ fn common(
         frame: ident(where_, "frame", decl.frame.take())?,
         child: ident(where_, "child", decl.child.take())?,
         units,
-        allow: allow.union(policy_allow),
+        allow: allow.union(controller_allow),
         scale: numbers(where_, "scale", decl.scale.take())?,
         offset: numbers(where_, "offset", decl.offset.take())?,
         range,
@@ -747,7 +747,7 @@ fn parse_entry(where_: &str, value: Value) -> Result<EntryDecl, String> {
     }
 }
 
-fn input(name: &str, value: Value, policy_allow: Allows) -> Result<Input, String> {
+fn input(name: &str, value: Value, controller_allow: Allows) -> Result<Input, String> {
     let where_ = format!("input {name:?}");
     let mut decl = parse_entry(&where_, value)?;
     if let Some(key) = decl
@@ -757,7 +757,12 @@ fn input(name: &str, value: Value, policy_allow: Allows) -> Result<Input, String
     {
         return Err(format!("{where_}: {key} is an action key"));
     }
-    let entry = common(&where_, entry_name("input", name)?, &mut decl, policy_allow)?;
+    let entry = common(
+        &where_,
+        entry_name("input", name)?,
+        &mut decl,
+        controller_allow,
+    )?;
     let fields = match decl.fields.take() {
         Some(EntryFields::Names(names)) => {
             if names.is_empty() {
@@ -869,7 +874,7 @@ fn input(name: &str, value: Value, policy_allow: Allows) -> Result<Input, String
     })
 }
 
-fn action(name: &str, value: Value, policy_allow: Allows) -> Result<Action, String> {
+fn action(name: &str, value: Value, controller_allow: Allows) -> Result<Action, String> {
     let where_ = format!("action {name:?}");
     let mut decl = parse_entry(&where_, value)?;
     if let Some(key) = decl
@@ -885,7 +890,7 @@ fn action(name: &str, value: Value, policy_allow: Allows) -> Result<Action, Stri
         &where_,
         entry_name("action", name)?,
         &mut decl,
-        policy_allow,
+        controller_allow,
     )?;
     if entry.kind.command_modes().is_empty() && entry.kind != Kind::Custom {
         return Err(format!("{where_}: a {} part takes no commands", entry.kind));
@@ -928,15 +933,15 @@ fn action(name: &str, value: Value, policy_allow: Allows) -> Result<Action, Stri
     })
 }
 
-impl Policy {
-    /// Parses and normalises a policy map.
+impl ControllerSpec {
+    /// Parses and normalises a controller spec.
     pub fn parse(json: &str) -> Result<Self, String> {
         let mut de = serde_json::Deserializer::from_str(json);
-        let decl: PolicyDecl = serde_path_to_error::deserialize(&mut de)
-            .map_err(|err| format!("policy map: {err}"))?;
-        de.end().map_err(|err| format!("policy map: {err}"))?;
-        let hz = rate("policy", "hz", decl.hz)?;
-        let allow = Allows::parse("policy", &decl.allow)?;
+        let decl: ControllerSpecDecl = serde_path_to_error::deserialize(&mut de)
+            .map_err(|err| format!("controller spec: {err}"))?;
+        de.end().map_err(|err| format!("controller spec: {err}"))?;
+        let hz = rate("controller", "hz", decl.hz)?;
+        let allow = Allows::parse("controller", &decl.allow)?;
         let inputs = decl
             .inputs
             .map(|i| i.0)
@@ -952,7 +957,7 @@ impl Policy {
             .map(|(name, value)| action(&name, value, allow))
             .collect::<Result<Vec<_>, _>>()?;
         if inputs.is_empty() && actions.is_empty() {
-            return Err("policy map: no inputs and no actions".into());
+            return Err("controller spec: no inputs and no actions".into());
         }
         Ok(Self {
             hz,
@@ -962,10 +967,10 @@ impl Policy {
     }
 }
 
-/// How a policy is bound: the overrides `Policy.bind(...)` takes.
+/// How a controller is bound: the overrides `Controller.bind(...)` takes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunOptions {
-    /// The policy's name, for the table and refusals.
+    /// The controller's name, for the table and refusals.
     pub name: String,
     /// The robot the actions target (needed when several are declared).
     pub robot: Option<ParticipantId>,
@@ -985,7 +990,7 @@ pub struct RunOptions {
 }
 
 impl RunOptions {
-    /// Options for a policy named `name`.
+    /// Options for a controller named `name`.
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -1052,7 +1057,7 @@ mod tests {
 
     #[test]
     fn shorthands_defaults_and_allow_merge() {
-        let policy = Policy::parse(
+        let spec = ControllerSpec::parse(
             r#"{"hz": 15,
                 "inputs": {"prompt": "text",
                            "image": {"kind": "camera", "at": "/scene/cam", "size": [224, 224],
@@ -1062,18 +1067,18 @@ mod tests {
                 "allow": ["resize"]}"#,
         )
         .expect("parse");
-        let prompt = &policy.inputs[0];
+        let prompt = &spec.inputs[0];
         assert_eq!((prompt.entry.kind, prompt.history), (Kind::Text, 1));
         assert!(prompt.entry.at.is_none());
-        let image = &policy.inputs[1].entry;
+        let image = &spec.inputs[1].entry;
         assert!(image.allow.has(Allow::Crop) && image.allow.has(Allow::Resize));
-        let image = &policy.inputs[1];
+        let image = &spec.inputs[1];
         assert_eq!(image.size, Some((224, 224)));
         assert_eq!(
             (image.resample, image.crop),
             (Resample::BicubicAa, Some(0.5))
         );
-        let arm = &policy.actions[0];
+        let arm = &spec.actions[0];
         assert_eq!(
             (arm.chunk, arm.hz, arm.t0),
             (10, None, ChunkStart::Snapshot)
@@ -1082,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_policies_are_refused_naming_the_entry() {
+    fn malformed_controllers_are_refused_naming_the_entry() {
         for (json, needle) in [
             (r#"{"inputs": {"a": "text"}}"#, "hz"),
             (r#"{"hz": 0, "inputs": {"a": "text"}}"#, "hz 0"),
@@ -1207,7 +1212,7 @@ mod tests {
                 "gripper",
             ),
         ] {
-            let err = Policy::parse(json).expect_err(json);
+            let err = ControllerSpec::parse(json).expect_err(json);
             assert!(err.contains(needle), "{json}: {err}");
         }
         let long = "a".repeat(MAX_ENTRY_NAME + 1);
@@ -1215,7 +1220,7 @@ mod tests {
             format!(r#"{{"hz": 1, "inputs": {{"{long}": "text"}}}}"#),
             format!(r#"{{"hz": 1, "inputs": {{"a": {{"kind": "joints", "names": ["{long}"]}}}}}}"#),
         ] {
-            let err = Policy::parse(&json).expect_err(&json);
+            let err = ControllerSpec::parse(&json).expect_err(&json);
             assert!(err.contains("128"), "{err}");
         }
     }
@@ -1223,15 +1228,15 @@ mod tests {
     #[test]
     fn entries_at_the_limits_are_accepted() {
         let long = "a".repeat(MAX_ENTRY_NAME);
-        let policy = Policy::parse(&format!(
+        let spec = ControllerSpec::parse(&format!(
             r#"{{"hz": 1,
                 "inputs": {{"{long}": {{"kind": "joints", "names": ["{long}"]}}}},
                 "actions": {{"arm": {{"kind": "joints", "count": 1024, "chunk": {MAX_CHUNK_ACTIONS}}}}}}}"#
         ))
         .expect("at the limits");
-        assert_eq!(policy.inputs[0].entry.name, long);
+        assert_eq!(spec.inputs[0].entry.name, long);
         assert_eq!(
-            (policy.actions[0].entry.count, policy.actions[0].chunk),
+            (spec.actions[0].entry.count, spec.actions[0].chunk),
             (Some(1024), MAX_CHUNK_ACTIONS as u32)
         );
     }

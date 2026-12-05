@@ -3,8 +3,8 @@ use crate::prelude::*;
 
 use core::fmt::Write as _;
 
+use crate::spec::controller::ImageLayout;
 use crate::spec::plan::Fit;
-use crate::spec::policy::ImageLayout;
 use crate::spec::role::error::Advisory;
 use crate::spec::role::fmt::{number, quoted, quoted_range};
 use crate::spec::role::frames::{Attr, FrameRef};

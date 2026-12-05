@@ -1,8 +1,8 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+use crate::spec::controller::{ImageLayout, Resample};
 use crate::spec::plan::Fit;
-use crate::spec::policy::{ImageLayout, Resample};
 use crate::spec::role::input::StackPad;
 use crate::spec::role::path::NodePath;
 use crate::wire::part::DType;

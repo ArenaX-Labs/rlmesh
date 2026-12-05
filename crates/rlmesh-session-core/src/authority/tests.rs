@@ -54,7 +54,7 @@ impl Fixture {
         );
         for (id, roles, priority) in [
             ("robot", vec![Role::Embodiment], PriorityClass::Scripted),
-            ("policy", vec![Role::Controller], PriorityClass::Model),
+            ("controller", vec![Role::Controller], PriorityClass::Model),
             ("operator", vec![Role::Controller], PriorityClass::Operator),
             ("script", vec![Role::Controller], PriorityClass::Scripted),
             ("viewer", vec![Role::Observer], PriorityClass::Scripted),
@@ -72,7 +72,7 @@ impl Fixture {
         }
         let mut f = Self { auth };
         f.run("robot", declare(&robot_map("")), 0).expect("declare");
-        for (i, id) in ["policy", "operator", "script"].into_iter().enumerate() {
+        for (i, id) in ["controller", "operator", "script"].into_iter().enumerate() {
             f.bind(
                 id,
                 i as u64 + 1,

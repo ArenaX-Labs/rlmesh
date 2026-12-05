@@ -443,7 +443,7 @@ mod tests {
             revision: 1,
             mode,
             estop_latched: mode == Mode::Estop,
-            roster: ["policy", "operator"]
+            roster: ["controller", "operator"]
                 .iter()
                 .map(|id| ParticipantInfo {
                     id: pid(id),
@@ -518,7 +518,7 @@ mod tests {
         let held = snapshot(
             Mode::Active,
             2,
-            vec![lease("policy", PriorityClass::Model, 7, 100)],
+            vec![lease("controller", PriorityClass::Model, 7, 100)],
             50,
         );
         let taken = snapshot(
@@ -529,20 +529,20 @@ mod tests {
         );
         assert!(
             texts(&held, &taken)[0]
-                .contains("preempted: operator (operator) took it from policy (model), t8")
+                .contains("preempted: operator (operator) took it from controller (model), t8")
         );
         let rebound = snapshot(
             Mode::Active,
             2,
-            vec![lease("policy", PriorityClass::Model, 9, 300)],
+            vec![lease("controller", PriorityClass::Model, 9, 300)],
             60,
         );
-        assert!(texts(&held, &rebound)[0].contains("rebound by policy: t7 -> t9"));
+        assert!(texts(&held, &rebound)[0].contains("rebound by controller: t7 -> t9"));
         let lapsed = snapshot(Mode::Safe, 2, vec![], 150);
         assert!(
             texts(&held, &lapsed)
                 .iter()
-                .any(|t| t.contains("expired: policy t7"))
+                .any(|t| t.contains("expired: controller t7"))
         );
         let fell_back = snapshot(Mode::Safe, 2, vec![], 60);
         assert!(
@@ -562,7 +562,7 @@ mod tests {
         assert!(
             texts(&free, &held)
                 .iter()
-                .any(|t| t.contains("granted to policy (model, t7)"))
+                .any(|t| t.contains("granted to controller (model, t7)"))
         );
     }
 

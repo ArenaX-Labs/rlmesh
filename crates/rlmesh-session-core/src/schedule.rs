@@ -1,7 +1,7 @@
-//! Policy starts and slowdown reporting, sans-IO: every
+//! Controller starts and slowdown reporting, sans-IO: every
 //! time is passed in (`now_ns`), nothing sleeps or spawns.
 //!
-//! [`StartSchedule`] decides when a controller's policy starts:
+//! [`StartSchedule`] decides when a controller starts:
 //!
 //! - **One inference in flight.** Starts fall on a fixed grid of slots, one per replan
 //!   period. A slot that falls while `predict` is busy is skipped (`busy_skip`), never
@@ -10,12 +10,12 @@
 //!   epoch), `stale_input`, `window_gap`, `decode`, `no_lease` (a standby or preempted
 //!   controller; a shadow run predicts instead, counted apart), `parked` (a higher class
 //!   took its parts) and `publisher_gone` (an input's publisher left or withdrew the part).
-//! - **`rate_drift`** (scope `policy`): the completion rate over a window of
+//! - **`rate_drift`** (scope `controller`): the completion rate over a window of
 //!   `max(1 s, 4 / R)` outside `[0.8, 1.25] × R`, with hysteresis (one event per
 //!   transition), suppressed until the first window after the first start. Its cause is
 //!   the dominant skip reason in the window (`busy` for a slow model).
 //! - [`StartSchedule::pending`] is the age of the inference in flight, for a timer outside
-//!   the policy thread.
+//!   the controller thread.
 //!
 //! [`PhaseAlign`] phases a wall-clock grid just after the publication of one sampled
 //! input, so a snapshot reads a fresh sample. Nothing here renegotiates: rates, chunk
@@ -208,7 +208,7 @@ impl fmt::Display for RunEvent {
                 drifting: true,
             } => write!(
                 f,
-                "rate_drift (policy, cause {cause}): {measured_hz:.1} Hz against a replan rate of {expected_hz} Hz"
+                "rate_drift (controller, cause {cause}): {measured_hz:.1} Hz against a replan rate of {expected_hz} Hz"
             ),
             Self::RateDrift {
                 measured_hz,
@@ -258,7 +258,7 @@ pub struct RunStats {
     pub latency_max: Option<Duration>,
     /// Whether the completion rate is drifting now.
     pub drifting: bool,
-    /// Each input bound to a part, in policy order: the samples its subscription
+    /// Each input bound to a part, in controller order: the samples its subscription
     /// received and the seqs it found missing.
     pub inputs: Vec<InputStats>,
 }
@@ -285,7 +285,7 @@ impl RunStats {
     }
 }
 
-/// When a controller's policy starts; see the module docs.
+/// When a controller starts; see the module docs.
 #[derive(Clone, Debug)]
 pub struct StartSchedule {
     period_ns: i64,

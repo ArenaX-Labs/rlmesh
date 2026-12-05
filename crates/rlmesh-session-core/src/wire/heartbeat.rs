@@ -307,26 +307,28 @@ mod tests {
     #[test]
     fn a_refusal_names_the_worst_clock_and_reads_in_milliseconds() {
         let robot = ParticipantId::new("eye-1").expect("id");
-        let policy = ParticipantId::new("policy").expect("id");
+        let controller = ParticipantId::new("controller").expect("id");
         let channel = ChannelId(4);
         assert_eq!(
-            ClockRefusal::judge(channel, 5_000_000, [(&robot, 5_000_000), (&policy, 1)]),
+            ClockRefusal::judge(channel, 5_000_000, [(&robot, 5_000_000), (&controller, 1)]),
             None
         );
-        let refusal = ClockRefusal::judge(channel, 5_000_000, [(&robot, 19_500_000), (&policy, 1)])
-            .expect("over");
+        let refusal =
+            ClockRefusal::judge(channel, 5_000_000, [(&robot, 19_500_000), (&controller, 1)])
+                .expect("over");
         assert_eq!(
             refusal.explain(&robot, "eyes"),
             "eye-1:eyes refuses chunks: clock error 19.5 ms is above its 5 ms bound; \
              raise max_clock_error_ms or improve the link"
         );
-        let refusal = ClockRefusal::judge(channel, 5_000_000, [(&robot, 1), (&policy, 7_000_000)])
-            .expect("over");
-        assert_eq!(refusal.participant, policy);
+        let refusal =
+            ClockRefusal::judge(channel, 5_000_000, [(&robot, 1), (&controller, 7_000_000)])
+                .expect("over");
+        assert_eq!(refusal.participant, controller);
         assert!(
             refusal
                 .explain(&robot, "eyes")
-                .contains("policy's clock error 7 ms"),
+                .contains("controller's clock error 7 ms"),
         );
     }
 

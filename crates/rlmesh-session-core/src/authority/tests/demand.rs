@@ -66,12 +66,12 @@ fn a_lease_waits_until_every_bound_stream_installed_its_plan() {
     f.run("operator", Command::Arm, 0).expect("arm");
     let ft = f.ch("ft");
     let window = contract(ft, ContractMode::History, 20.0, 50, None);
-    f.bind_with("policy", 20, &["cmd1"], vec![window])
+    f.bind_with("controller", 20, &["cmd1"], vec![window])
         .expect("bind");
     let demand = f.demand("ft").expect("a demand on ft");
     assert_eq!((demand.revision, demand.acked), (1, 0));
     assert_eq!(demand.plan, Plan::Every, "a window needs every sample");
-    let err = f.grant("policy", "cmd1", 0).expect_err("not installed");
+    let err = f.grant("controller", "cmd1", 0).expect_err("not installed");
     assert_eq!(err.status, CtlStatus::NotReady);
     assert!(
         err.message.contains("robot:ft has not installed"),
@@ -80,7 +80,7 @@ fn a_lease_waits_until_every_bound_stream_installed_its_plan() {
     );
     assert_eq!(
         Fixture::status(f.run(
-            "policy",
+            "controller",
             Command::DemandAck {
                 channel: ft,
                 revision: 1
@@ -96,7 +96,9 @@ fn a_lease_waits_until_every_bound_stream_installed_its_plan() {
         applied.events.as_slice(),
         [AuthorityEvent::DemandInstalled { revision: 1, .. }]
     ));
-    let lease = f.grant("policy", "cmd1", 0).expect("installed: granted");
+    let lease = f
+        .grant("controller", "cmd1", 0)
+        .expect("installed: granted");
     assert_eq!(
         f.auth.snapshot(Vec::new(), 0).demand(ft).map(|d| d.acked),
         Some(1)
@@ -109,7 +111,7 @@ fn a_lease_waits_until_every_bound_stream_installed_its_plan() {
     assert_eq!((demand.revision, demand.acked), (2, 1));
     assert_eq!(demand.plan, Plan::Every);
     assert_eq!(
-        f.grant("policy", "cmd1", 0).expect("renewal").token,
+        f.grant("controller", "cmd1", 0).expect("renewal").token,
         lease.token
     );
     assert_eq!(
@@ -121,7 +123,7 @@ fn a_lease_waits_until_every_bound_stream_installed_its_plan() {
 
     f.auth.participant_lost(&pid("operator"), 1);
     assert_eq!(f.demand("ft").map(|d| d.revision), Some(3));
-    f.run("policy", Command::Detach, 2).expect("detach");
+    f.run("controller", Command::Detach, 2).expect("detach");
     assert_eq!(f.demand("ft"), None);
 }
 
@@ -162,7 +164,7 @@ fn contracts_a_stream_cannot_meet_are_refused_at_admission() {
         ),
     ] {
         let err = f
-            .bind_with("policy", 30, &["cmd1"], contracts)
+            .bind_with("controller", 30, &["cmd1"], contracts)
             .expect_err("refused");
         assert_eq!(err.status, status, "{}", err.message);
         assert!(err.message.contains(needle), "{}", err.message);
@@ -173,7 +175,7 @@ fn contracts_a_stream_cannot_meet_are_refused_at_admission() {
         .and_then(|p| p.applied_channel)
         .expect("applied");
     f.bind_with(
-        "policy",
+        "controller",
         31,
         &["cmd1"],
         vec![contract(applied, ContractMode::Latest, 20.0, 1, None)],
@@ -194,11 +196,13 @@ fn contracts_a_stream_cannot_meet_are_refused_at_admission() {
         }],
     };
     assert_eq!(
-        Fixture::status(f.run("policy", off_grid, 0)),
+        Fixture::status(f.run("controller", off_grid, 0)),
         CtlStatus::InvalidRequest
     );
     assert_eq!(
-        f.auth.binding(&pid("policy")).and_then(|b| b.grid(cmd1)),
+        f.auth
+            .binding(&pid("controller"))
+            .and_then(|b| b.grid(cmd1)),
         Some(core::time::Duration::from_millis(10))
     );
 }
@@ -209,7 +213,7 @@ fn removing_a_stream_withdraws_its_demand() {
     let mut f = Fixture::new();
     let ft = f.ch("ft");
     f.bind_with(
-        "policy",
+        "controller",
         40,
         &["cmd1"],
         vec![contract(ft, ContractMode::Every, 1000.0, 1, Some(3))],
@@ -239,7 +243,7 @@ fn an_action_period_must_be_positive_and_at_most_a_minute() {
         (72, minute, true),
     ] {
         let result = f.run(
-            "policy",
+            "controller",
             Command::DeclareBinding {
                 fingerprint: Fingerprint::from(fingerprint),
                 revision: 3,
@@ -271,7 +275,7 @@ fn a_replan_rate_must_be_finite_and_within_range() {
     let channels = vec![f.ch("cmd1")];
     let mut declare = |fingerprint, replan_hz| {
         f.run(
-            "policy",
+            "controller",
             Command::DeclareBinding {
                 fingerprint: Fingerprint::from(fingerprint),
                 revision: 3,
@@ -328,10 +332,10 @@ fn windows_may_fill_the_ring_cap_exactly_but_not_exceed_it() {
     f.run("camera", declare(&map), 0).expect("declare");
     let window = |channel| contract(channel, ContractMode::History, 20.0, 1024, None);
     let (at_cap, over_cap) = (f.ch("exact"), f.ch("over"));
-    f.bind_with("policy", 90, &["cmd1"], vec![window(at_cap)])
+    f.bind_with("controller", 90, &["cmd1"], vec![window(at_cap)])
         .expect("exactly the cap");
     let err = f
-        .bind_with("policy", 91, &["cmd1"], vec![window(over_cap)])
+        .bind_with("controller", 91, &["cmd1"], vec![window(over_cap)])
         .expect_err("over the cap");
     assert_eq!(err.status, CtlStatus::InvalidRequest);
     assert!(err.message.contains("at most 512 MiB"), "{}", err.message);
@@ -343,7 +347,7 @@ fn an_unchanged_plan_keeps_its_revision_and_a_repeat_ack_reports_nothing() {
     let mut f = Fixture::new();
     let ft = f.ch("ft");
     let latest = || contract(ft, ContractMode::Latest, 20.0, 1, None);
-    f.bind_with("policy", 95, &["cmd1"], vec![latest()])
+    f.bind_with("controller", 95, &["cmd1"], vec![latest()])
         .expect("bind");
     assert_eq!(f.demand("ft").map(|d| d.revision), Some(1));
     f.bind_with("operator", 96, &["cmd2"], vec![latest()])

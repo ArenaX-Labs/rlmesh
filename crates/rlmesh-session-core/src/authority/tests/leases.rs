@@ -4,7 +4,7 @@ use super::*;
 fn first_lease_activates_and_releasing_the_last_rearms() {
     let mut f = Fixture::new();
     assert_eq!(
-        Fixture::status(f.grant("policy", "cmd4", 0)),
+        Fixture::status(f.grant("controller", "cmd4", 0)),
         CtlStatus::InvalidTransition,
         "grant before arm"
     );
@@ -13,20 +13,20 @@ fn first_lease_activates_and_releasing_the_last_rearms() {
         Fixture::status(f.grant("viewer", "cmd4", 0)),
         CtlStatus::Forbidden
     );
-    let lease = f.grant("policy", "cmd4", 10).expect("grant");
+    let lease = f.grant("controller", "cmd4", 10).expect("grant");
     assert_eq!(f.auth.mode(), Mode::Active);
     assert_eq!(lease.expires_ns, 10 + GRACE as i64);
-    assert_eq!(lease.binding, f.fingerprint("policy"));
+    assert_eq!(lease.binding, f.fingerprint("controller"));
     f.auth
         .check_fence(f.ch("cmd4"), lease.token, f.auth.epoch(), 20)
         .expect("fence");
 
     let revision = f.auth.revision();
-    let renewed = f.grant("policy", "cmd4", 50).expect("re-grant");
+    let renewed = f.grant("controller", "cmd4", 50).expect("re-grant");
     assert_eq!(renewed.token, lease.token, "renewal keeps the token");
     assert_eq!(f.auth.revision(), revision, "renewal is not structural");
 
-    f.release("policy", &lease, 60).expect("release");
+    f.release("controller", &lease, 60).expect("release");
     assert_eq!(f.auth.mode(), Mode::Armed);
     assert!(f.auth.lease(f.ch("cmd4")).is_none());
 }
@@ -38,7 +38,7 @@ fn a_multi_part_grant_is_all_or_none() {
     let script = f.grant("script", "cmd3", 0).expect("script lease");
     f.grant("operator", "cmd2", 0).expect("operator lease");
     assert_eq!(
-        Fixture::status(f.grant_with("policy", &["cmd1", "cmd3", "cmd2"], &[], 1)),
+        Fixture::status(f.grant_with("controller", &["cmd1", "cmd3", "cmd2"], &[], 1)),
         CtlStatus::LeaseBusy
     );
     assert!(f.auth.lease(f.ch("cmd1")).is_none());
@@ -48,7 +48,7 @@ fn a_multi_part_grant_is_all_or_none() {
     );
 
     let leases = f
-        .grant_with("policy", &["cmd1", "cmd3"], &[], 2)
+        .grant_with("controller", &["cmd1", "cmd3"], &[], 2)
         .expect("all of it");
     assert_eq!(leases.len(), 2);
     assert_eq!(leases[0].token, leases[1].token, "one token per request");
@@ -63,14 +63,14 @@ fn a_multi_part_grant_is_all_or_none() {
         (vec![], vec![]),
     ] {
         assert_eq!(
-            Fixture::status(f.grant_with("policy", &paths, &release, 3)),
+            Fixture::status(f.grant_with("controller", &paths, &release, 3)),
             CtlStatus::InvalidRequest,
             "{paths:?} releasing {release:?}"
         );
     }
     assert_eq!(
         f.auth.lease(cmd1).map(|l| l.holder.clone()),
-        Some(pid("policy"))
+        Some(pid("controller"))
     );
 }
 
@@ -135,18 +135,18 @@ fn rebinding_reissues_the_holders_leases_under_a_fresh_token() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
     let old = f
-        .grant_with("policy", &["cmd1", "cmd2"], &[], 0)
+        .grant_with("controller", &["cmd1", "cmd2"], &[], 0)
         .expect("leases");
     let epoch = f.auth.epoch();
     let applied = f
         .bind(
-            "policy",
+            "controller",
             1,
             &["cmd1", "cmd2", "cmd3", "cmd4", "arm", "arm/tcp"],
         )
         .expect("same binding");
     assert!(applied.events.is_empty());
-    let applied = f.bind("policy", 11, &["cmd1"]).expect("rebind");
+    let applied = f.bind("controller", 11, &["cmd1"]).expect("rebind");
     let rebound = f.auth.lease(f.ch("cmd1")).expect("kept").clone();
     assert!(rebound.token > old[0].token, "a fresh token");
     assert_eq!(rebound.binding, Fingerprint::from(11));
@@ -163,7 +163,7 @@ fn rebinding_reissues_the_holders_leases_under_a_fresh_token() {
         Err(FenceError::StaleToken { .. })
     ));
     assert_eq!(f.auth.mode(), Mode::Active);
-    f.bind("policy", 12, &["cmd4"]).expect("rebind");
+    f.bind("controller", 12, &["cmd4"]).expect("rebind");
     assert_eq!(f.auth.mode(), Mode::Armed);
 }
 
@@ -172,13 +172,13 @@ fn command_groups_hold_one_member_and_switch_atomically() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
     assert_eq!(
-        Fixture::status(f.grant_with("policy", &["arm", "arm/tcp"], &[], 0)),
+        Fixture::status(f.grant_with("controller", &["arm", "arm/tcp"], &[], 0)),
         CtlStatus::InvalidRequest,
         "two members of one group in one request"
     );
-    let joint = f.grant("policy", "arm", 0).expect("arm");
+    let joint = f.grant("controller", "arm", 0).expect("arm");
     assert_eq!(
-        Fixture::status(f.grant("policy", "arm/tcp", 1)),
+        Fixture::status(f.grant("controller", "arm/tcp", 1)),
         CtlStatus::GroupBusy,
         "holding a member without releasing it"
     );
@@ -189,11 +189,11 @@ fn command_groups_hold_one_member_and_switch_atomically() {
     );
     let applied = f
         .run(
-            "policy",
+            "controller",
             Command::GrantLease {
                 channels: vec![f.ch("arm/tcp")],
                 release: vec![f.ch("arm")],
-                binding: f.fingerprint("policy"),
+                binding: f.fingerprint("controller"),
                 ttl_ns: None,
             },
             2,
@@ -214,10 +214,10 @@ fn command_groups_hold_one_member_and_switch_atomically() {
         Some(human.token)
     );
     assert_eq!(
-        Fixture::status(f.grant("policy", "arm/tcp", 4)),
+        Fixture::status(f.grant("controller", "arm/tcp", 4)),
         CtlStatus::GroupBusy
     );
-    f.grant("policy", "cmd1", 4).expect("ungrouped");
+    f.grant("controller", "cmd1", 4).expect("ungrouped");
 }
 
 #[test]
@@ -226,13 +226,13 @@ fn a_grant_from_a_stale_epoch_is_refused() {
     f.run("operator", Command::Arm, 0).expect("arm");
     let result = f.auth.apply(
         Request {
-            from: pid("policy"),
+            from: pid("controller"),
             epoch: Some(Epoch(1)),
             request_id: 0,
             command: Command::GrantLease {
                 channels: vec![f.ch("cmd1")],
                 release: Vec::new(),
-                binding: f.fingerprint("policy"),
+                binding: f.fingerprint("controller"),
                 ttl_ns: None,
             },
         },
@@ -245,7 +245,7 @@ fn a_grant_from_a_stale_epoch_is_refused() {
 fn operator_preempts_model_and_the_old_token_is_fenced() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    let model = f.grant("policy", "cmd1", 0).expect("model lease");
+    let model = f.grant("controller", "cmd1", 0).expect("model lease");
     let human = f.grant("operator", "cmd1", 5).expect("preempt");
     assert!(human.token > model.token, "preemption bumps the token");
     assert_eq!(f.auth.mode(), Mode::Active);
@@ -264,15 +264,15 @@ fn operator_preempts_model_and_the_old_token_is_fenced() {
         .check_fence(cmd1, human.token, epoch, 6)
         .expect("new token");
     assert_eq!(
-        Fixture::status(f.release("policy", &model, 7)),
+        Fixture::status(f.release("controller", &model, 7)),
         CtlStatus::StaleToken
     );
     assert_eq!(
-        Fixture::status(f.grant("policy", "cmd1", 8)),
+        Fixture::status(f.grant("controller", "cmd1", 8)),
         CtlStatus::LeaseBusy
     );
     f.release("operator", &human, 9).expect("release");
-    let again = f.grant("policy", "cmd1", 10).expect("model again");
+    let again = f.grant("controller", "cmd1", 10).expect("model again");
     assert!(again.token > human.token);
     let ended = f.auth.snapshot(Vec::new(), 10).ended;
     let why: Vec<_> = ended
@@ -293,7 +293,7 @@ fn operator_preempts_model_and_the_old_token_is_fenced() {
 fn equal_or_lower_classes_cannot_preempt() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("lease");
+    f.grant("controller", "cmd1", 0).expect("lease");
     assert_eq!(
         Fixture::status(f.grant("script", "cmd1", 1)),
         CtlStatus::LeaseBusy
@@ -305,7 +305,7 @@ fn equal_or_lower_classes_cannot_preempt() {
 fn the_snapshot_fence_matches_the_host() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    let lease = f.grant("policy", "cmd3", 0).expect("lease");
+    let lease = f.grant("controller", "cmd3", 0).expect("lease");
     let snap = f.auth.snapshot(Vec::new(), 1);
     snap.check_fence(f.ch("cmd3"), lease.token, snap.epoch)
         .expect("fence");
@@ -324,7 +324,7 @@ fn the_snapshot_fence_matches_the_host() {
         snap.stream(applied).map(|s| (s.applied, s.path)),
         Some((true, "cmd3/_applied".to_string()))
     );
-    assert!(snap.binding(&pid("policy")).is_some());
+    assert!(snap.binding(&pid("controller")).is_some());
     let later = f.auth.snapshot(Vec::new(), 2);
     assert!(later.is_newer_than(&snap));
     assert!(!snap.is_newer_than(&snap) && !snap.is_newer_than(&later));
@@ -335,13 +335,13 @@ fn refusals_and_events_name_the_part_as_robot_and_path() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
     let lease = f.grant("operator", "cmd2", 0).expect("operator lease");
-    let busy = f.grant("policy", "cmd2", 1).expect_err("held higher");
+    let busy = f.grant("controller", "cmd2", 1).expect_err("held higher");
     assert_eq!(
         busy.message,
-        "robot:cmd2 is held by operator at Operator; policy at Model cannot preempt it"
+        "robot:cmd2 is held by operator at Operator; controller at Model cannot preempt it"
     );
     f.grant("operator", "arm", 2).expect("group lease");
-    let group = f.grant("policy", "arm/tcp", 3).expect_err("group held");
+    let group = f.grant("controller", "arm/tcp", 3).expect_err("group held");
     assert_eq!(
         group.message,
         "robot:arm, in the command group of robot:arm/tcp, is held by operator at Operator"
@@ -356,11 +356,11 @@ fn refusals_and_events_name_the_part_as_robot_and_path() {
     );
     let granted = f
         .run(
-            "policy",
+            "controller",
             Command::GrantLease {
                 channels: vec![f.ch("cmd1")],
                 release: Vec::new(),
-                binding: f.fingerprint("policy"),
+                binding: f.fingerprint("controller"),
                 ttl_ns: None,
             },
             5,
@@ -368,7 +368,7 @@ fn refusals_and_events_name_the_part_as_robot_and_path() {
         .expect("free part");
     let line = granted.events[0].to_string();
     assert!(
-        line.starts_with("lease robot:cmd1 granted to policy"),
+        line.starts_with("lease robot:cmd1 granted to controller"),
         "{line}"
     );
 }
@@ -377,7 +377,7 @@ fn refusals_and_events_name_the_part_as_robot_and_path() {
 fn the_host_fence_holds_through_the_expiry_instant_and_no_later() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    let lease = f.grant("policy", "cmd4", 10).expect("grant");
+    let lease = f.grant("controller", "cmd4", 10).expect("grant");
     let (channel, epoch) = (lease.channel, f.auth.epoch());
     f.auth
         .check_fence(channel, lease.token, epoch, lease.expires_ns)
@@ -394,8 +394,8 @@ fn lease_count_counts_the_leases_held() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
     assert_eq!(f.auth.lease_count(), 0);
-    f.grant("policy", "cmd1", 0).expect("grant");
-    f.grant("policy", "cmd2", 0).expect("grant");
+    f.grant("controller", "cmd1", 0).expect("grant");
+    f.grant("controller", "cmd2", 0).expect("grant");
     assert_eq!(f.auth.lease_count(), 2);
 }
 
@@ -422,7 +422,7 @@ fn a_lease_of_the_same_class_is_not_preempted() {
         .expect("attach");
     f.bind("rival", 9, &["cmd1"]).expect("bind");
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("grant");
+    f.grant("controller", "cmd1", 0).expect("grant");
     assert_eq!(
         Fixture::status(f.grant("rival", "cmd1", 0)),
         CtlStatus::LeaseBusy
@@ -433,8 +433,8 @@ fn a_lease_of_the_same_class_is_not_preempted() {
 fn a_holder_asking_for_a_peer_of_its_own_part_is_told_to_release_it() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "arm", 0).expect("grant");
-    let err = f.grant("policy", "arm/tcp", 0).expect_err("refused");
+    f.grant("controller", "arm", 0).expect("grant");
+    let err = f.grant("controller", "arm/tcp", 0).expect_err("refused");
     assert_eq!(err.status, CtlStatus::GroupBusy);
     assert!(
         err.message.contains("release it in the same request"),
@@ -461,7 +461,7 @@ fn a_peer_held_at_the_same_class_is_not_preempted() {
     f.run("operator", Command::Arm, 0).expect("arm");
     let tcp = f.grant("rival", "arm/tcp", 0).expect("grant");
     assert_eq!(
-        Fixture::status(f.grant("policy", "arm", 0)),
+        Fixture::status(f.grant("controller", "arm", 0)),
         CtlStatus::GroupBusy
     );
     assert_eq!(f.auth.lease(tcp.channel), Some(&tcp));
@@ -475,10 +475,10 @@ fn a_zero_ttl_takes_the_grace_and_any_other_is_taken_as_asked() {
         let command = Command::GrantLease {
             channels: vec![f.ch(path)],
             release: Vec::new(),
-            binding: f.fingerprint("policy"),
+            binding: f.fingerprint("controller"),
             ttl_ns: Some(ttl_ns),
         };
-        f.run("policy", command, 10).expect("grant").leases[0].expires_ns
+        f.run("controller", command, 10).expect("grant").leases[0].expires_ns
     };
     assert_eq!(grant("cmd1", 0), 10 + GRACE as i64);
     assert_eq!(grant("cmd2", 5), 15);
@@ -488,7 +488,7 @@ fn a_zero_ttl_takes_the_grace_and_any_other_is_taken_as_asked() {
 fn an_estop_ends_every_lease_as_voided_by_it() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("grant");
+    f.grant("controller", "cmd1", 0).expect("grant");
     let estop = Command::Estop {
         reason: "button".into(),
         code: ReasonCode::Unspecified,

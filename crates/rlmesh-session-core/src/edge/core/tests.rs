@@ -79,7 +79,7 @@ impl Fixture {
         );
         for (id, roles, priority) in [
             ("robot", vec![Role::Embodiment], PriorityClass::Scripted),
-            ("policy", vec![Role::Controller], PriorityClass::Model),
+            ("controller", vec![Role::Controller], PriorityClass::Model),
             ("operator", vec![Role::Controller], PriorityClass::Operator),
         ] {
             Self::run(
@@ -112,7 +112,7 @@ impl Fixture {
             .filter(|p| p.command.is_some())
             .map(|p| p.channel)
             .collect();
-        for (id, fp) in [("policy", 1), ("operator", 2)] {
+        for (id, fp) in [("controller", 1), ("operator", 2)] {
             Self::run(
                 &mut auth,
                 id,
@@ -201,7 +201,7 @@ impl Fixture {
         let clocks = self
             .mapping
             .map(|(offset_ns, error_ns)| {
-                ["robot", "policy", "operator"]
+                ["robot", "controller", "operator"]
                     .into_iter()
                     .map(|id| ClockMapping {
                         participant: pid(id),

@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crate::spec::{BindError, Binding, Policy, RunOptions, Target};
+use crate::spec::{BindError, Binding, ControllerSpec, RunOptions, Target};
 use crate::wire::version::SPEC_VERSION;
 use crate::wire::{
     AuthoritySnapshot, ChannelId, Command, CtlReply, EdgeMode, EstopSignal, Fingerprint, Health,
@@ -22,9 +22,13 @@ use crate::report::RunSource;
 use crate::sample::{SampleSubscriber, SubscribeOptions};
 use crate::transport::{CONTROL_CONGESTION, CONTROL_PRIORITY};
 
-fn names_itself(policy: &Policy, options: &RunOptions, me: &ParticipantId) -> Option<BindError> {
-    let inputs = policy.inputs.iter().map(|i| ("input", &i.entry));
-    let actions = policy.actions.iter().map(|a| ("action", &a.entry));
+fn names_itself(
+    spec: &ControllerSpec,
+    options: &RunOptions,
+    me: &ParticipantId,
+) -> Option<BindError> {
+    let inputs = spec.inputs.iter().map(|i| ("input", &i.entry));
+    let actions = spec.actions.iter().map(|a| ("action", &a.entry));
     let named: Vec<String> = inputs
         .chain(actions)
         .filter(|(_, entry)| !options.at.contains_key(&entry.name))
@@ -38,9 +42,9 @@ fn names_itself(policy: &Policy, options: &RunOptions, me: &ParticipantId) -> Op
         return None;
     }
     Some(BindError::Options(format!(
-        "{} names {me}, this policy itself: a policy never reads or commands the parts it \
+        "{} names {me}, this controller itself: a controller never reads or commands the parts it \
          publishes, so it would wait for itself; keep the value inside predict, or bind another \
-         policy to it",
+         controller to it",
         named.join(", ")
     )))
 }
@@ -255,12 +259,12 @@ impl Participant {
             .0)
     }
 
-    /// Binds `policy` against every part in this participant's view,
+    /// Binds `spec` against every part in this participant's view,
     /// or its scene's view when it carries places and `options` names no
     /// robot: the binding table, or the refusal listing
     /// every problem.
-    pub fn bind(&self, policy: &Policy, options: &RunOptions) -> Result<Binding, BindError> {
-        if let Some(refusal) = names_itself(policy, options, &self.shared.id) {
+    pub fn bind(&self, spec: &ControllerSpec, options: &RunOptions) -> Result<Binding, BindError> {
+        if let Some(refusal) = names_itself(spec, options, &self.shared.id) {
             return Err(refusal);
         }
         let view = self.shared.view.borrow();
@@ -279,12 +283,12 @@ impl Participant {
                         places: &state.places,
                         roster: &state.roster,
                     };
-                    crate::spec::bind_in(policy, &target, options)
+                    crate::spec::bind_in(spec, &target, options)
                 } else {
-                    crate::spec::bind_in(policy, &Target::of(state), options)
+                    crate::spec::bind_in(spec, &Target::of(state), options)
                 }
             }
-            None => crate::spec::bind(policy, &[], options),
+            None => crate::spec::bind(spec, &[], options),
         }
     }
 

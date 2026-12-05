@@ -22,7 +22,7 @@ use rlmesh_session::address::AddressKey;
 use rlmesh_session::edge::{Edge, EdgeConfig, EdgeMode};
 use rlmesh_session::media::{decode_image, synthetic_frame};
 use rlmesh_session::spec::apply::{Tensor, Value as ActionValue};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::free_local_base;
 use rlmesh_session::wire::{
     Fingerprint, InputRange, Mode, ParticipantId, PriorityClass, ReasonCode, Role, Sample,
@@ -577,7 +577,7 @@ async fn embodiment(args: &Args) -> Result<Value, BoxError> {
     Ok(result)
 }
 
-fn bound_policy(args: &Args) -> String {
+fn spec_json(args: &Args) -> String {
     let camera = if args.camera == "off" {
         String::new()
     } else {
@@ -620,12 +620,12 @@ impl Predictor for HoldWrench {
     }
 }
 
-async fn bound_controller(args: &Args, policy: Participant) -> Result<Value, BoxError> {
-    let options = RunOptions::named("policy").robot(ROBOT)?;
+async fn bound_controller(args: &Args, controller: Participant) -> Result<Value, BoxError> {
+    let options = RunOptions::named("controller").robot(ROBOT)?;
     let controller = Arc::new(
         Controller::bind(
-            Arc::new(policy),
-            &Policy::parse(&bound_policy(args))?,
+            Arc::new(controller),
+            &ControllerSpec::parse(&spec_json(args))?,
             &options,
             ControllerConfig {
                 bind_timeout: WAIT,
@@ -680,39 +680,39 @@ async fn controller(args: &Args) -> Result<Value, BoxError> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    let policy = Participant::attach(
+    let controller = Participant::attach(
         transport.clone(),
         participant_config(
             (session, &key),
-            "policy",
+            "controller",
             vec![Role::Controller],
             PriorityClass::Model,
         )?,
     )
     .await?;
     if args.controller == "bound" {
-        let result = bound_controller(args, policy).await;
+        let result = bound_controller(args, controller).await;
         transport.close().await?;
         return result;
     }
     let robot = ParticipantId::new(ROBOT)?;
-    let view = policy
+    let view = controller
         .wait_for("parts", WAIT, |s| s.part_at(&robot, "ft").is_some())
         .await?;
     let cmd = view.part_at(&robot, "cmd").ok_or("cmd")?.channel;
     let ft = view.part_at(&robot, "ft").ok_or("ft")?.channel;
-    policy
+    controller
         .declare_binding(Fingerprint::from(1), "{}", vec![cmd], 0.0)
         .await?;
-    policy.arm().await?;
-    let lease = policy.grant_lease(cmd, None).await?;
-    let cmd = Arc::new(policy.chunk_publisher(&lease).await?);
+    controller.arm().await?;
+    let lease = controller.grant_lease(cmd, None).await?;
+    let cmd = Arc::new(controller.chunk_publisher(&lease).await?);
     let clock = SystemMonotonicClock;
     let last_rx = Arc::new(AtomicI64::new(0));
     let send_errors = Arc::new(AtomicU64::new(0));
     let expected_ns = Arc::new(AtomicI64::new(0));
     let (chunk, replan) = (args.chunk, args.replan);
-    let _ft = policy
+    let _ft = controller
         .subscribe(
             &robot,
             "ft",
@@ -769,7 +769,7 @@ async fn controller(args: &Args) -> Result<Value, BoxError> {
     let decoding = Arc::new(AtomicBool::new(true));
     let decoder = {
         let (decoded, decoding) = (decoded.clone(), decoding.clone());
-        let spec = policy
+        let spec = controller
             .part(&robot, "camera")
             .ok()
             .and_then(|part| part.stream().ok());
@@ -792,7 +792,7 @@ async fn controller(args: &Args) -> Result<Value, BoxError> {
     let _cam = match args.camera.as_str() {
         "off" => None,
         _ => Some(
-            policy
+            controller
                 .subscribe(
                     &robot,
                     "camera",
@@ -839,8 +839,8 @@ async fn controller(args: &Args) -> Result<Value, BoxError> {
         })),
         "chunk_send_errors": send_errors.load(Ordering::Relaxed),
     });
-    let _ = policy.release_lease(&lease).await;
-    policy.close().await;
+    let _ = controller.release_lease(&lease).await;
+    controller.close().await;
     transport.close().await?;
     Ok(result)
 }

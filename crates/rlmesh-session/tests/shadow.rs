@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use rlmesh_session::edge::{EdgeConfig, EdgeMode, Robot};
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::{DType, PriorityClass, Role, SessionId, TenantId};
 use rlmesh_session::{
@@ -20,7 +20,7 @@ const UR10E: &str = r#"{
             "command": "position", "safe": "stop", "hold_max_ms": 100, "max_action_age_ms": 1000}
 }"#;
 
-const POLICY: &str = r#"{
+const CONTROLLER: &str = r#"{
     "hz": 50,
     "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]}},
     "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position",
@@ -97,7 +97,7 @@ impl World {
         Arc::new(
             Controller::bind(
                 Arc::new(p),
-                &Policy::parse(POLICY).expect("policy"),
+                &ControllerSpec::parse(CONTROLLER).expect("controller"),
                 &options,
                 ControllerConfig::default(),
             )
@@ -287,7 +287,7 @@ async fn a_shadow_run_on_a_disarmed_session_predicts_and_sends_nothing() {
     let said = events.shadowing(&model);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].starts_with("shadowing: the session is DISARMED: this policy commands nothing"),
+        said[0].starts_with("shadowing: the session is DISARMED: this controller commands nothing"),
         "{said:?}"
     );
     assert!(!model.holds_any());
@@ -564,8 +564,8 @@ async fn operator_hand_back(mode: RunMode, resume: Resume) {
         assert_eq!(parked_events.len(), 2, "{:#?}", events.0);
         assert_eq!(
             parked_events[0],
-            "ur10e:arm was taken by operator at Operator; this policy stays stopped until \
-             policy.resume()"
+            "ur10e:arm was taken by operator at Operator; this controller stays stopped until \
+             controller.resume()"
         );
     } else {
         assert!(parked_events.is_empty(), "{parked_events:?}");
@@ -581,7 +581,7 @@ async fn operator_hand_back(mode: RunMode, resume: Resume) {
             assert!(
                 said.iter().any(|m| m.starts_with(
                     "shadowing: parked: ur10e:arm was taken by operator at Operator; \
-                     this policy stays stopped until policy.resume(); meanwhile predict runs"
+                     this controller stays stopped until controller.resume(); meanwhile predict runs"
                 )),
                 "{said:#?}"
             );

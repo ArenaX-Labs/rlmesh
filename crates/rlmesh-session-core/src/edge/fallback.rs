@@ -588,7 +588,7 @@ mod tests {
     fn splice(token: u64, t0: i64, n: u8, valid_until: i64) -> Splice {
         Splice {
             chunk: Arc::new(ChunkMeta {
-                source: ParticipantId::new("policy").expect("id"),
+                source: ParticipantId::new("controller").expect("id"),
                 epoch: Epoch(1),
                 lease_token: LeaseToken(token),
                 seq: 1,

@@ -350,7 +350,8 @@ mod tests {
 
     fn meta(token: u64, seq: u64, valid_until_ns: i64) -> Arc<ChunkMeta> {
         Arc::new(ChunkMeta {
-            source: ParticipantId::new(if token == 1 { "policy" } else { "operator" }).expect("id"),
+            source: ParticipantId::new(if token == 1 { "controller" } else { "operator" })
+                .expect("id"),
             epoch: Epoch(1),
             lease_token: LeaseToken(token),
             seq,

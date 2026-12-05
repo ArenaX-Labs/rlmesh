@@ -41,13 +41,13 @@ async fn main() {
     let mut config = ParticipantConfig::new(
         TenantId::new(TENANT).expect("tenant"),
         session_id(DEFAULT_SESSION),
-        ParticipantId::new("policy").expect("id"),
+        ParticipantId::new("controller").expect("id"),
         vec![Role::Controller],
         PriorityClass::Model,
     );
     config.heartbeat_period = Duration::from_millis(20);
     config.credential = Some(host.credential());
-    let policy = Participant::attach(transport, config)
+    let controller = Participant::attach(transport, config)
         .await
         .expect("controller");
     let owner = ParticipantId::new("eyes").expect("id");
@@ -67,11 +67,11 @@ async fn main() {
             }
         };
         tokio::select! {
-            _ = drive_forever(&policy, &owner) => {}
+            _ = drive_forever(&controller, &owner) => {}
             _ = relays => {}
         }
     }
-    let snapshot = policy
+    let snapshot = controller
         .wait_for("board declared and mapped", Duration::from_secs(15), |s| {
             s.parts.iter().any(|p| p.owner == owner) && s.clock(&owner).is_some()
         })
@@ -83,17 +83,17 @@ async fn main() {
         .find(|p| p.owner == owner)
         .expect("part")
         .channel;
-    let samples = policy
+    let samples = controller
         .subscribe(&owner, "eyes", SubscribeOptions::default())
         .await
         .expect("samples");
-    policy
+    controller
         .declare_binding(Fingerprint::from(1), "{}", vec![channel], 0.0)
         .await
         .expect("binding");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(channel, None).await.expect("lease");
-    let publisher = policy.chunk_publisher(&lease).await.expect("publisher");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(channel, None).await.expect("lease");
+    let publisher = controller.chunk_publisher(&lease).await.expect("publisher");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let targets = [[0.25_f32, -0.1_f32], [-0.2_f32, 0.15_f32]].map(|pos| {
         pos.into_iter()
@@ -108,7 +108,7 @@ async fn main() {
             "board did not apply both command targets"
         );
         let target = &targets[stage.min(1)];
-        let now = policy.session_now_ns();
+        let now = controller.session_now_ns();
         publisher
             .send(ChunkDraft {
                 based_on: vec![InputRange::one(ChannelId(99), 1)],
@@ -144,7 +144,7 @@ struct Seen {
     found: u64,
 }
 
-async fn drive_forever(policy: &Participant, owner: &ParticipantId) -> ! {
+async fn drive_forever(controller: &Participant, owner: &ParticipantId) -> ! {
     let mut revision = 1000;
     let read_hz = std::env::var("SOAK_HZ")
         .ok()
@@ -181,7 +181,7 @@ async fn drive_forever(policy: &Participant, owner: &ParticipantId) -> ! {
     });
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let Some(snapshot) = policy.authority() else {
+        let Some(snapshot) = controller.authority() else {
             continue;
         };
         let parts: Vec<_> = snapshot
@@ -207,13 +207,13 @@ async fn drive_forever(policy: &Participant, owner: &ParticipantId) -> ! {
                 })),
                 ..SubscribeOptions::default()
             };
-            if let Ok(reader) = policy.subscribe(owner, &path, options).await {
+            if let Ok(reader) = controller.subscribe(owner, &path, options).await {
                 readers.insert(path, reader);
             }
         }
         let channels: Vec<ChannelId> = parts.iter().map(|p| p.channel).collect();
         revision += 1;
-        let _ = policy
+        let _ = controller
             .command(Command::DeclareBinding {
                 fingerprint: Fingerprint::from(1),
                 revision,
@@ -234,20 +234,20 @@ async fn drive_forever(policy: &Participant, owner: &ParticipantId) -> ! {
                 grids: Vec::new(),
             })
             .await;
-        let _ = policy.arm().await;
-        let _ = policy.rearm(owner).await;
-        let Ok(leases) = policy.grant_leases(channels, Vec::new(), None).await else {
+        let _ = controller.arm().await;
+        let _ = controller.rearm(owner).await;
+        let Ok(leases) = controller.grant_leases(channels, Vec::new(), None).await else {
             continue;
         };
         let mut publishers = Vec::new();
         for lease in &leases {
-            if let Ok(publisher) = policy.chunk_publisher(lease).await {
+            if let Ok(publisher) = controller.chunk_publisher(lease).await {
                 publishers.push((lease.clone(), publisher));
             }
         }
         'driving: loop {
             for (lease, publisher) in &publishers {
-                let held = policy.authority().is_some_and(|s| {
+                let held = controller.authority().is_some_and(|s| {
                     s.lease(lease.channel)
                         .is_some_and(|l| l.token == lease.token)
                 });
@@ -255,7 +255,7 @@ async fn drive_forever(policy: &Participant, owner: &ParticipantId) -> ! {
                 let action: Vec<u8> = std::iter::repeat_n(0.0_f32, width)
                     .flat_map(f32::to_le_bytes)
                     .collect();
-                let now = policy.session_now_ns();
+                let now = controller.session_now_ns();
                 let sent = publisher.send(ChunkDraft {
                     based_on: vec![InputRange::one(ChannelId(99), 1)],
                     t0_ns: now + 1_000_000,

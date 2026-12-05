@@ -1,5 +1,5 @@
 //! The physical-AI layer of an RLMesh real-time session: what turns a robot map and a
-//! policy map into streams,
+//! controller spec into streams,
 //! a binding and delivery contracts. Sans-IO, pure Rust.
 //!
 //! - [`kinds`], [`units`], [`rotation`]: the kind table, units
@@ -9,9 +9,9 @@
 //!   [`PartSpec`](crate::wire::PartSpec)s with the kind table's fields and
 //!   defaults, and fingerprints the canonical form.
 //! - [`canonical`]: RFC 8785 JSON and the BLAKE3 fingerprints over it.
-//! - [`policy`], [`selector`]: the policy map and run-time options, and the `at`
+//! - [`controller`], [`selector`]: the controller spec and run-time options, and the `at`
 //!   selectors with scope and captures; [`inputs`] and [`actions`] build a
-//!   policy map's entries by kind for [`Policy::builder`].
+//!   controller spec's entries by kind for [`ControllerSpec::builder`].
 //! - [`bind`](mod@bind): resolution to a [`Binding`] (the table, its
 //!   delivery contracts, action grids and fingerprint) or a [`Refusal`]
 //!   listing every problem; [`plan`] is the conversion vocabulary its
@@ -39,6 +39,7 @@ pub mod apply;
 pub mod bind;
 pub mod canonical;
 pub mod contract;
+pub mod controller;
 pub mod convert;
 pub mod explain;
 pub mod frames;
@@ -47,7 +48,6 @@ pub mod inputs;
 pub mod kinds;
 pub mod normalise;
 pub mod plan;
-pub mod policy;
 pub mod projection;
 pub mod role;
 pub mod rotation;
@@ -56,9 +56,9 @@ pub mod units;
 pub mod view;
 
 pub use bind::{BindError, Binding, Refusal, Target, bind, bind_in};
+pub use controller::{ControllerSpec, ControllerSpecBuilder, RunOptions};
 pub use kinds::Kind;
 pub use normalise::normalise;
-pub use policy::{Policy, PolicyBuilder, RunOptions};
 pub use projection::Projection;
 pub use rotation::Rotation;
 pub use units::Quantity;

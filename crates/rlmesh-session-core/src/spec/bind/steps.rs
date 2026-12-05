@@ -6,10 +6,10 @@ use crate::prelude::*;
 use crate::wire::part::{DType, PartSpec};
 use serde_json::Value;
 
+use crate::spec::controller::{Allow, Names};
 use crate::spec::kinds::{Kind, quantity};
 use crate::spec::normalise::attrs;
 use crate::spec::plan::{Order, Step};
-use crate::spec::policy::{Allow, Names};
 use crate::spec::rotation::{self, Rotation, RotationChange};
 use crate::spec::units::{self, UnitChange};
 

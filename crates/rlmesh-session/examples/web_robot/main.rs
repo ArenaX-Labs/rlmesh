@@ -1,5 +1,5 @@
 //! The browser example's robot (`examples/web/`): a session host, an
-//! animated 7-DOF arm and a model policy that holds it, in one process, on
+//! animated 7-DOF arm and a model controller that holds it, in one process, on
 //! the production crates.
 //!
 //! ```text
@@ -20,7 +20,7 @@ use rlmesh_session::address::AddressKey;
 use rlmesh_session::controller::sleep_until;
 use rlmesh_session::edge::{EdgeConfig, EdgeMode, Robot};
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::{DType, Mode, ParticipantId, PriorityClass, Role, SessionId, TenantId};
 use rlmesh_session::{
     Controller, ControllerConfig, HostConfig, Observation, Participant, ParticipantConfig,
@@ -51,9 +51,9 @@ struct Args {
     /// The camera's encoding: jpeg or raw.
     #[arg(long, default_value = "jpeg")]
     cam: String,
-    /// Run the model policy that holds the arm (on or off).
-    #[arg(long, default_value = "on")]
-    policy: String,
+    /// Run the model controller that holds the arm (on or off).
+    #[arg(long = "policy", default_value = "on")]
+    controller: String,
     /// How long a lease holder may stay silent before its lease lapses.
     #[arg(long, default_value_t = 250)]
     lease_grace_ms: u64,
@@ -80,7 +80,7 @@ fn robot_map(cam: &str) -> String {
     )
 }
 
-const POLICY: &str = r#"{
+const CONTROLLER: &str = r#"{
     "hz": 50,
     "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position", "hz": 100, "chunk": 10}}
 }"#;
@@ -201,20 +201,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(Robot::declare(embodiment, &robot_map(&args.cam), EdgeConfig::default()).await?);
     robot.participant().arm().await?;
 
-    let policy = if args.policy == "on" {
+    let controller = if args.controller == "on" {
         let p = join(
             base,
             &tenant,
             (session, &key),
-            "policy",
+            "controller",
             Role::Controller,
             PriorityClass::Model,
         )
         .await?;
         let controller = Controller::bind(
             Arc::new(p),
-            &Policy::parse(POLICY)?,
-            &RunOptions::named("policy").robot(ROBOT)?,
+            &ControllerSpec::parse(CONTROLLER)?,
+            &RunOptions::named("controller").robot(ROBOT)?,
             ControllerConfig::default(),
         )
         .await?;
@@ -223,7 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::spawn(move || {
             let config = RunConfig::default().resume(Resume::Auto);
             if let Err(err) = runner.run(&mut Sway, config) {
-                eprintln!("policy stopped: {err}");
+                eprintln!("controller stopped: {err}");
             }
         });
         Some(controller)
@@ -279,8 +279,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     report.abort();
     let _ = control.join();
     let _ = camera.join();
-    if let Some(policy) = policy {
-        policy.stop();
+    if let Some(controller) = controller {
+        controller.stop();
     }
     host.shutdown().await;
     Ok(())

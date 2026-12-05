@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use rlmesh_session_core::spec::apply::{Tensor, Value};
-use rlmesh_session_core::spec::{Binding, Policy, RunOptions, bind, normalise};
+use rlmesh_session_core::spec::{Binding, ControllerSpec, RunOptions, bind, normalise};
 use rlmesh_session_core::wire::part::{DType, Layout, PartSpec};
 use rlmesh_session_core::wire::version::SPEC_VERSION;
 use rlmesh_session_core::wire::{ChannelId, ParticipantId};
@@ -14,7 +14,7 @@ fn fixture(kind: &str, name: &str) -> String {
     std::fs::read_to_string(path).expect("fixture")
 }
 
-fn binding(policy: &str, robot: &str) -> Binding {
+fn binding(controller: &str, robot: &str) -> Binding {
     let mut parts = normalise(
         &ParticipantId::new(robot).expect("id"),
         SPEC_VERSION,
@@ -30,8 +30,8 @@ fn binding(policy: &str, robot: &str) -> Binding {
             part.applied_channel = Some(ChannelId(next));
         }
     }
-    let policy = Policy::parse(&fixture("policies", policy)).expect("policy");
-    bind(&policy, &parts, &RunOptions::named("test")).expect("bound")
+    let spec = ControllerSpec::parse(&fixture("controllers", controller)).expect("controller");
+    bind(&spec, &parts, &RunOptions::named("test")).expect("bound")
 }
 
 fn sample(part: &PartSpec, values: &[(&str, &[f32])]) -> Vec<u8> {
@@ -65,8 +65,8 @@ fn f32s(t: &Tensor) -> Vec<f32> {
 }
 
 #[test]
-fn windows_and_concatenations_on_the_force_policy() {
-    let b = binding("force_policy", "ur10e");
+fn windows_and_concatenations_on_the_force_controller() {
+    let b = binding("force_controller", "ur10e");
     let ft = b.input("ft").expect("ft");
     let part = ft.part.as_ref().expect("part");
     let samples: Vec<Vec<u8>> = (0..50)
@@ -97,7 +97,7 @@ fn windows_and_concatenations_on_the_force_policy() {
 
 #[test]
 fn a_wrist_camera_is_cropped_resized_laid_out_and_normalised() {
-    let b = binding("force_policy", "ur10e");
+    let b = binding("force_controller", "ur10e");
     let wrist = b.input("wrist").expect("wrist");
     let mut frame = vec![0_u8; 480 * 640 * 3];
     for row in 0..480 {
@@ -281,12 +281,12 @@ fn untouched_u8_images_pass_through_as_bytes_hwc_or_chw() {
     )
     .expect("robot");
     parts[0].channel = ChannelId(1);
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 10, "inputs": {"hwc": {"kind": "camera", "at": "cam"},
                                 "chw": {"kind": "camera", "at": "cam", "layout": "chw"}}}"#,
     )
-    .expect("policy");
-    let b = bind(&policy, &parts, &RunOptions::named("test")).expect("bound");
+    .expect("controller");
+    let b = bind(&spec, &parts, &RunOptions::named("test")).expect("bound");
     let pixels: Vec<u8> = (0..2_u8)
         .flat_map(|r| (0..3_u8).flat_map(move |c| [10 * r + c, 10 * r + c + 100, 10 * r + c + 200]))
         .collect();

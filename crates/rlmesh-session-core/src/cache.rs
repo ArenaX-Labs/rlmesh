@@ -1,7 +1,7 @@
 //! The controller's input cache and history windows, sans-IO.
 //!
 //! [`InputCache`] keeps one slot per bound stream plus a ring as deep as the deepest window on
-//! it, fed sample by sample and snapshotted at each policy start. Every time is passed in
+//! it, fed sample by sample and snapshotted at each controller start. Every time is passed in
 //! (`now_ns`, session time). The freshness, window and epoch rules are documented on
 //! `rlmesh_session::cache`.
 
@@ -110,10 +110,10 @@ pub struct InputSnapshot {
     pub blank: bool,
 }
 
-/// What one policy start sees (`obs` and `obs.meta`).
+/// What one controller start sees (`obs` and `obs.meta`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
-    /// Every input, in policy order.
+    /// Every input, in controller order.
     pub inputs: Vec<InputSnapshot>,
     /// The newest capture minus the oldest, over the inputs' newest samples.
     pub skew_ns: i64,
@@ -233,7 +233,7 @@ impl InputCache {
             .map(|w| (ring.epoch, w[1].seq, w[0].seq - 1))
     }
 
-    /// The snapshot at a policy start at session time `now_ns`, with this
+    /// The snapshot at a controller start at session time `now_ns`, with this
     /// controller's mapping error `self_error_ns`: every input, or why the start is
     /// skipped.
     pub fn snapshot(&self, now_ns: i64, self_error_ns: u64) -> Result<Snapshot, Skip> {
@@ -376,7 +376,7 @@ impl InputCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{Policy, RunOptions, bind, normalise};
+    use crate::spec::{ControllerSpec, RunOptions, bind, normalise};
     use crate::wire::version::SPEC_VERSION;
     use crate::wire::{EdgeMode, LeaseToken, ParticipantId, ReasonCode};
 
@@ -404,7 +404,7 @@ mod tests {
         } else {
             ""
         };
-        let policy = Policy::parse(&format!(
+        let spec = ControllerSpec::parse(&format!(
             r#"{{"hz": 200,
                 "inputs": {{"ft": {{"kind": "wrench", "at": "ft", "history": 4, "allow": ["warmup"]}},
                            "q": {{"kind": "joints", "at": "arm", "fields": ["pos"], "max_age_ms": 10{hold}}},
@@ -413,8 +413,8 @@ mod tests {
                            "low": {{"kind": "camera", "at": "low", "optional": true, "size": [4, 4],
                                     "allow": ["blank"]}}}}}}"#
         ))
-        .expect("policy");
-        let binding = bind(&policy, &parts, &RunOptions::named("p")).expect("bound");
+        .expect("controller");
+        let binding = bind(&spec, &parts, &RunOptions::named("p")).expect("bound");
         let mut cache = InputCache::new(&binding);
         cache.push(ChannelId(40), Epoch(1), sample(1, 0, b'a'));
         (cache, ChannelId(10), ChannelId(20), ChannelId(21))

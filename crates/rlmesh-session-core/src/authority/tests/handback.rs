@@ -36,7 +36,7 @@ fn refusal(result: Result<Applied, CtlError>) -> (CtlStatus, String) {
 }
 
 #[test]
-fn a_release_hands_a_part_back_only_to_the_policy_its_lease_took_it_from() {
+fn a_release_hands_a_part_back_only_to_the_controller_its_lease_took_it_from() {
     let mut f = armed();
     f.grant("model", "arm", 1).expect("model");
     let tcp = f
@@ -89,13 +89,13 @@ fn a_hand_back_is_refused_with_nothing_parked_an_old_peer_or_the_robot_held() {
                 .into()
         )
     );
-    f.grant("policy", "cmd3", 2).expect("old peer");
+    f.grant("controller", "cmd3", 2).expect("old peer");
     let cmd3 = f.grant("operator", "cmd3", 3).expect("operator preempts");
     assert_eq!(
-        refusal(hand_back(&mut f, &cmd3, "policy")),
+        refusal(hand_back(&mut f, &cmd3, "controller")),
         (
             CtlStatus::Incompatible,
-            "cannot hand robot:cmd3 back to policy: it does not support lease.handback and \
+            "cannot hand robot:cmd3 back to controller: it does not support lease.handback and \
              would stay parked; release plainly and call resume() in its process"
                 .into()
         )

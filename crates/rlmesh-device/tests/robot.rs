@@ -295,7 +295,7 @@ impl World {
         let mut config = ParticipantConfig::new(
             self.tenant.clone(),
             self.session,
-            ParticipantId::new("policy").expect("id"),
+            ParticipantId::new("controller").expect("id"),
             vec![Role::Controller],
             PriorityClass::Model,
         );
@@ -979,8 +979,8 @@ async fn a_controller_drives_the_board_and_reads_its_samples() {
     };
     let controller = async {
         let id = ParticipantId::new("eyes").expect("id");
-        let policy = world.controller().await;
-        let snapshot = policy
+        let controller = world.controller().await;
+        let snapshot = controller
             .wait_for("the board, declared and mapped", WAIT, |s| {
                 s.parts.iter().any(|p| p.owner == id) && s.clock(&id).is_some()
             })
@@ -992,22 +992,22 @@ async fn a_controller_drives_the_board_and_reads_its_samples() {
             .find(|p| p.owner == id)
             .expect("eyes")
             .channel;
-        let samples = policy
+        let samples = controller
             .subscribe(&id, "eyes", SubscribeOptions::default())
             .await
             .expect("subscribe");
-        policy
+        controller
             .declare_binding(Fingerprint::from(1), "{}", vec![eyes], 0.0)
             .await
             .expect("binding");
-        policy.arm().await.expect("arm");
-        let lease = policy.grant_lease(eyes, None).await.expect("lease");
-        let tx = policy.chunk_publisher(&lease).await.expect("publisher");
+        controller.arm().await.expect("arm");
+        let lease = controller.grant_lease(eyes, None).await.expect("lease");
+        let tx = controller.chunk_publisher(&lease).await.expect("publisher");
         tokio::time::sleep(Duration::from_millis(300)).await;
         let target = pos(0.25, -0.1);
         let deadline = Instant::now() + WAIT;
         while Instant::now() < deadline {
-            let now = policy.session_now_ns();
+            let now = controller.session_now_ns();
             tx.send(ChunkDraft {
                 based_on: vec![InputRange::one(ChannelId(99), 1)],
                 t0_ns: now + 1_000_000,
@@ -1034,14 +1034,14 @@ async fn a_controller_drives_the_board_and_reads_its_samples() {
         let host = world.host.snapshot();
         assert_ne!(host.mode, Mode::Safe, "{:?}", host.mode_reason);
 
-        policy.estop("test").await.expect("e-stop");
+        controller.estop("test").await.expect("e-stop");
         let deadline = Instant::now() + WAIT;
         loop {
             let (mode, by) = {
                 let seen = seen.lock().expect("seen");
                 (seen.mode, seen.latched_by.clone())
             };
-            if mode == Some(EdgeMode::Estop) && by.as_deref() == Some("policy") {
+            if mode == Some(EdgeMode::Estop) && by.as_deref() == Some("controller") {
                 break;
             }
             assert!(
@@ -1050,7 +1050,7 @@ async fn a_controller_drives_the_board_and_reads_its_samples() {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        policy
+        controller
             .wait_for("the host in ESTOP", WAIT, |s| s.mode == Mode::Estop)
             .await
             .expect("ESTOP");
@@ -1212,7 +1212,7 @@ async fn a_provisioned_board_joins_its_homes_default_session_without_the_lobby()
     assert_eq!(eye.device, "board-eye-1");
 }
 
-const EYES_POLICY: &str = r#"{
+const EYES_CONTROLLER: &str = r#"{
     "hz": 25,
     "actions": {
         "one": {"kind": "joints", "at": "eye-1:eyes", "command": "position", "hz": 50,
@@ -1240,7 +1240,7 @@ impl rlmesh_session::Predictor for Gaze {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn one_policy_drives_two_boards_and_a_board_back_from_the_network_is_driven_again() {
+async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_driven_again() {
     let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
         .await
         .expect("host transport");
@@ -1306,7 +1306,7 @@ async fn one_policy_drives_two_boards_and_a_board_back_from_the_network_is_drive
     });
     let arm = world.controller().await;
     arm.arm().await.expect("arm");
-    let policy = {
+    let controller = {
         let mut config = ParticipantConfig::new(
             world.tenant.clone(),
             world.session,
@@ -1321,18 +1321,18 @@ async fn one_policy_drives_two_boards_and_a_board_back_from_the_network_is_drive
             .expect("tracker");
         rlmesh_session::Controller::bind(
             Arc::new(p),
-            &rlmesh_session::spec::Policy::parse(EYES_POLICY).expect("policy"),
+            &rlmesh_session::spec::ControllerSpec::parse(EYES_CONTROLLER).expect("controller"),
             &rlmesh_session::spec::RunOptions::named("tracker"),
             rlmesh_session::ControllerConfig::default(),
         )
         .await
         .expect("one binding over both boards")
     };
-    let policy = Arc::new(policy);
+    let controller = Arc::new(controller);
     let run = std::thread::spawn({
-        let policy = policy.clone();
+        let controller = controller.clone();
         move || {
-            policy.run(
+            controller.run(
                 &mut Gaze,
                 rlmesh_session::RunConfig::default().duration(Duration::from_secs(60)),
             )
@@ -1380,7 +1380,7 @@ async fn one_policy_drives_two_boards_and_a_board_back_from_the_network_is_drive
     assert!(
         driven(&seen_two),
         "board 2 is driven again: phase {:?}, fault {:?}, last {:?}; host: {:?} roster {:?}, \
-         leases {:?}, policy holds {:?}",
+         leases {:?}, controller holds {:?}",
         two.phase(),
         two.fault(),
         seen_two.lock().expect("seen").actions.last(),
@@ -1395,17 +1395,17 @@ async fn one_policy_drives_two_boards_and_a_board_back_from_the_network_is_drive
             .iter()
             .map(|l| (l.channel, l.token))
             .collect::<Vec<_>>(),
-        policy.leases().len()
+        controller.leases().len()
     );
     assert!(driven(&seen_one), "board 1 never stopped");
 
-    policy.stop();
+    controller.stop();
     run.join().expect("run thread").expect("a clean stop");
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     one.await.expect("board 1");
 }
 
-const READING_POLICY: &str = r#"{
+const READING_CONTROLLER: &str = r#"{
     "hz": 20,
     "inputs": {"eyes": {"kind": "joints", "at": "eye-1:eyes"}},
     "actions": {
@@ -1415,7 +1415,7 @@ const READING_POLICY: &str = r#"{
 }"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_reading_a_boards_part_gets_its_lease_and_the_plan_applies() {
+async fn a_controller_reading_a_boards_part_gets_its_lease_and_the_plan_applies() {
     let world = Arc::new(World::start().await);
     let seen = Arc::new(Mutex::new(Seen::default()));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1455,7 +1455,7 @@ async fn a_policy_reading_a_boards_part_gets_its_lease_and_the_plan_applies() {
         .expect("eyes")
         .channel;
     arm.arm().await.expect("arm");
-    let policy = {
+    let controller = {
         let mut config = ParticipantConfig::new(
             world.tenant.clone(),
             world.session,
@@ -1470,7 +1470,7 @@ async fn a_policy_reading_a_boards_part_gets_its_lease_and_the_plan_applies() {
             .expect("tracker");
         rlmesh_session::Controller::bind(
             Arc::new(p),
-            &rlmesh_session::spec::Policy::parse(READING_POLICY).expect("policy"),
+            &rlmesh_session::spec::ControllerSpec::parse(READING_CONTROLLER).expect("controller"),
             &rlmesh_session::spec::RunOptions::named("tracker"),
             rlmesh_session::ControllerConfig::default(),
         )
@@ -1479,7 +1479,7 @@ async fn a_policy_reading_a_boards_part_gets_its_lease_and_the_plan_applies() {
     };
     let started = Instant::now();
     let refused = loop {
-        match policy.acquire().await {
+        match controller.acquire().await {
             Ok(_) => break None,
             Err(err) if started.elapsed() > WAIT => break Some(err),
             Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -1607,13 +1607,13 @@ async fn a_board_joins_though_lost_queries_never_report_their_end() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_board_joins_a_session_whose_state_outgrew_its_transport() {
     let world = World::start().await;
-    let policy = world.controller().await;
+    let controller = world.controller().await;
     let table = format!(r#"{{"note": "{}"}}"#, "x".repeat(PICO_MESSAGE));
-    policy
+    controller
         .declare_binding(Fingerprint::from(7), &table, Vec::new(), 0.0)
         .await
         .expect("binding");
-    let state = policy.fetch_authority().await.expect("the state");
+    let state = controller.fetch_authority().await.expect("the state");
     assert!(
         state.bindings.iter().any(|b| b.table_json == table),
         "a full reader gets the whole state"
@@ -1653,9 +1653,9 @@ async fn a_board_refused_in_a_session_whose_state_outgrew_its_transport_hears_wh
         access,
     }])
     .await;
-    let policy = world.controller().await;
+    let controller = world.controller().await;
     let table = format!(r#"{{"note": "{}"}}"#, "x".repeat(PICO_MESSAGE));
-    policy
+    controller
         .declare_binding(Fingerprint::from(7), &table, Vec::new(), 0.0)
         .await
         .expect("binding");
@@ -1697,8 +1697,8 @@ async fn a_board_says_why_it_refused_a_chunk_and_counts_each_reason() {
     };
     let controller = async {
         let id = ParticipantId::new("eyes").expect("id");
-        let policy = world.controller().await;
-        let snapshot = policy
+        let controller = world.controller().await;
+        let snapshot = controller
             .wait_for("the board, declared and mapped", WAIT, |s| {
                 s.parts.iter().any(|p| p.owner == id) && s.clock(&id).is_some()
             })
@@ -1710,13 +1710,13 @@ async fn a_board_says_why_it_refused_a_chunk_and_counts_each_reason() {
             .find(|p| p.owner == id)
             .expect("eyes")
             .channel;
-        policy
+        controller
             .declare_binding(Fingerprint::from(1), "{}", vec![eyes], 0.0)
             .await
             .expect("binding");
-        policy.arm().await.expect("arm");
-        let lease = policy.grant_lease(eyes, None).await.expect("lease");
-        let tx = policy.chunk_publisher(&lease).await.expect("publisher");
+        controller.arm().await.expect("arm");
+        let lease = controller.grant_lease(eyes, None).await.expect("lease");
+        let tx = controller.chunk_publisher(&lease).await.expect("publisher");
         let started = Instant::now();
         let bad = pos(f32::NAN, 0.0);
         let refused_for_value = || {
@@ -1729,7 +1729,7 @@ async fn a_board_says_why_it_refused_a_chunk_and_counts_each_reason() {
                 "the board never refused a chunk for its value: {:?}",
                 seen.lock().expect("seen").refused
             );
-            let now = policy.session_now_ns();
+            let now = controller.session_now_ns();
             tx.send(ChunkDraft {
                 based_on: vec![InputRange::one(ChannelId(99), 1)],
                 t0_ns: now + 1_000_000,
@@ -1743,7 +1743,7 @@ async fn a_board_says_why_it_refused_a_chunk_and_counts_each_reason() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         done.store(true, std::sync::atomic::Ordering::Relaxed);
-        (policy, tx)
+        (controller, tx)
     };
     let (_, _kept) = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(driven, controller)
@@ -1779,7 +1779,7 @@ const TRACKER_PARTS: &str = r#"{
     "hand": {"kind": "track/hand", "hz": 30, "fields": {"xyz": ["float32", [3]]}}
 }"#;
 
-const VIEWER_POLICY: &str = r#"{
+const VIEWER_CONTROLLER: &str = r#"{
     "hz": 10,
     "inputs": {
         "rgb": {"kind": "camera", "at": "cam:rgb"},
@@ -1976,7 +1976,7 @@ async fn a_boards_view_in_the_demo_session() {
                 .join("driver", vec![Role::Controller], PriorityClass::Model)
                 .await,
         ),
-        &rlmesh_session::spec::Policy::parse(EYES_POLICY).expect("policy"),
+        &rlmesh_session::spec::ControllerSpec::parse(EYES_CONTROLLER).expect("controller"),
         &rlmesh_session::spec::RunOptions::named("driver"),
         rlmesh_session::ControllerConfig::default(),
     )
@@ -2018,7 +2018,7 @@ async fn a_boards_view_in_the_demo_session() {
                 .join("viewer", vec![Role::Controller], PriorityClass::Model)
                 .await,
         ),
-        &rlmesh_session::spec::Policy::parse(VIEWER_POLICY).expect("policy"),
+        &rlmesh_session::spec::ControllerSpec::parse(VIEWER_CONTROLLER).expect("controller"),
         &rlmesh_session::spec::RunOptions::named("viewer"),
         rlmesh_session::ControllerConfig::default(),
     )
@@ -2172,7 +2172,7 @@ async fn a_board_back_from_a_reset_refuses_only_the_chunks_already_in_flight() {
                     .join("driver", vec![Role::Controller], PriorityClass::Model)
                     .await,
             ),
-            &rlmesh_session::spec::Policy::parse(EYES_POLICY).expect("policy"),
+            &rlmesh_session::spec::ControllerSpec::parse(EYES_CONTROLLER).expect("controller"),
             &rlmesh_session::spec::RunOptions::named("driver"),
             rlmesh_session::ControllerConfig {
                 lease_ttl: Some(Duration::from_secs(2)),
@@ -2299,8 +2299,8 @@ async fn drive_board_quieting(
     mut done: impl FnMut(&Seen, bool) -> bool,
 ) -> (bool, Option<Vec<u8>>) {
     let id = ParticipantId::new("eyes").expect("id");
-    let policy = world.controller().await;
-    let snapshot = policy
+    let controller = world.controller().await;
+    let snapshot = controller
         .wait_for("the board, declared and mapped", WAIT, |s| {
             s.parts.iter().any(|p| p.owner == id) && s.clock(&id).is_some()
         })
@@ -2312,22 +2312,22 @@ async fn drive_board_quieting(
         .find(|p| p.owner == id)
         .expect("eyes")
         .channel;
-    let samples = policy
+    let samples = controller
         .subscribe(&id, "eyes", SubscribeOptions::default())
         .await
         .expect("subscribe");
-    policy
+    controller
         .declare_binding(Fingerprint::from(1), "{}", vec![eyes], 0.0)
         .await
         .expect("binding");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(eyes, None).await.expect("lease");
-    let tx = policy.chunk_publisher(&lease).await.expect("publisher");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(eyes, None).await.expect("lease");
+    let tx = controller.chunk_publisher(&lease).await.expect("publisher");
     let target = pos(0.25, -0.1);
     let deadline = Instant::now() + WAIT;
     let mut held = false;
     while Instant::now() < deadline {
-        let now = policy.session_now_ns();
+        let now = controller.session_now_ns();
         let quiet = quiet.load(std::sync::atomic::Ordering::Relaxed);
         let _ = (!quiet).then(|| {
             tx.send(ChunkDraft {
@@ -2347,7 +2347,7 @@ async fn drive_board_quieting(
         }
     }
     let latest = samples.latest().map(|s| s.received.sample.payload.to_vec());
-    let _ = policy.release_lease(&lease).await;
+    let _ = controller.release_lease(&lease).await;
     (held, latest)
 }
 
@@ -2381,8 +2381,8 @@ async fn wait_health(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_board_on_the_datagram_path_takes_chunks_and_its_samples_reach_a_policy_and_the_recorder()
-{
+async fn a_board_on_the_datagram_path_takes_chunks_and_its_samples_reach_a_controller_and_the_recorder()
+ {
     use rlmesh_session::wire::DataPath;
     let world = World::start_datagram().await;
     let seen = Arc::new(Mutex::new(Seen::default()));
@@ -2728,7 +2728,7 @@ async fn a_host_moves_a_board_whose_chunks_stop_arriving_to_tcp_and_back_once_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_that_stops_sending_leaves_a_board_on_the_datagram_path() {
+async fn a_controller_that_stops_sending_leaves_a_board_on_the_datagram_path() {
     use rlmesh_session::wire::DataPath;
     use std::sync::atomic::{AtomicBool, Ordering};
     let world = World::start_datagram().await;

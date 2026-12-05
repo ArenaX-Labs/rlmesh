@@ -1,8 +1,8 @@
-"""A Python robot and a Python policy in one real-time session (protocol v2).
+"""A Python robot and a Python controller in one real-time session (protocol v2).
 
 The robot is a UR10e arm without physics (commanded joints become measured
 ones). It publishes its joints at 500 Hz and asks its edge, on every control
-tick, which command is due. The policy binds to it by kind and path, then
+tick, which command is due. The controller binds to it by kind and path, then
 replans a small sine around the measured pose at 20 Hz: chunks of ten
 10 ms actions that the edge plays between replans.
 
@@ -77,7 +77,7 @@ def main() -> None:
             arm[:, 0] = 0.2 * np.sin(2 * np.pi * 0.5 * t)
             return {"arm": arm}
 
-        with realtime.Policy(
+        with realtime.Controller(
             hz=20,
             inputs={
                 "q": inputs.joints("arm", fields=["pos"], names=UR_JOINTS),
@@ -90,9 +90,9 @@ def main() -> None:
             },
             session=host,
             name="sine",
-        ) as policy:
-            print(policy.bind("ur10e").binding)
-            stats = policy.run(predict, duration=args.seconds)
+        ) as controller:
+            print(controller.bind("ur10e").binding)
+            stats = controller.run(predict, duration=args.seconds)
         stop.set()
         loop.join()
         edge = robot.edge_stats("arm")
@@ -100,7 +100,7 @@ def main() -> None:
 
     assert stats["clock"] == "wall"
     print(
-        f"policy: {stats['completions']} replans, {stats['chunks_sent']} chunks, skipped {stats['skipped']}"
+        f"controller: {stats['completions']} replans, {stats['chunks_sent']} chunks, skipped {stats['skipped']}"
     )
     print(f"robot: {len(applied)} commands applied, edge modes {edge['modes']}")
     print(f"first joint swept {min(applied):+.3f} .. {max(applied):+.3f} rad")

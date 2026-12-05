@@ -402,14 +402,16 @@ mod tests {
         state.roster = vec![
             member("ur10e", 4, true),
             member("cam-1", 2, true),
-            member("policy", 3, true),
+            member("controller", 3, true),
             member("other", 5, true),
             member("gone", 1, false),
         ];
-        state.leases = vec![lease(1, "policy", 7), lease(3, "other", 8)];
-        state.clocks = ["ur10e", "cam-1", "policy", "other"].map(clock).to_vec();
+        state.leases = vec![lease(1, "controller", 7), lease(3, "other", 8)];
+        state.clocks = ["ur10e", "cam-1", "controller", "other"]
+            .map(clock)
+            .to_vec();
         state.bindings = vec![BindingRecord {
-            participant: pid("policy"),
+            participant: pid("controller"),
             fingerprint: Fingerprint::from(7),
             revision: 1,
             table_json: "{}".into(),
@@ -441,7 +443,7 @@ mod tests {
         wrist.path = crate::wire::PartPath::new("wrist").expect("path");
         (wrist.channel, wrist.applied_channel) = (ChannelId(5), None);
         state.parts.push(wrist);
-        state.leases.push(lease(5, "policy", 7));
+        state.leases.push(lease(5, "controller", 7));
         let binding = &mut state.bindings[0];
         binding.channels.push(ChannelId(5));
         binding.grids.push(ActionGrid {
@@ -464,13 +466,13 @@ mod tests {
         let ur = pid("ur10e");
         let view = DeviceView::of(&state, &ur);
         assert_eq!(view.parts, vec![arm()]);
-        assert_eq!(view.leases, vec![lease(1, "policy", 7)]);
+        assert_eq!(view.leases, vec![lease(1, "controller", 7)]);
         assert_eq!(
             view.clocks
                 .iter()
                 .map(|c| c.participant.as_str())
                 .collect::<Vec<_>>(),
-            ["ur10e", "policy"]
+            ["ur10e", "controller"]
         );
         assert_eq!(
             view.demands.iter().map(|d| d.channel).collect::<Vec<_>>(),
@@ -482,7 +484,7 @@ mod tests {
             view.generation(&pid("gone")).is_none(),
             "present members only"
         );
-        for (channel, who) in [(ChannelId(1), &pid("policy")), (ChannelId(1), &ur)] {
+        for (channel, who) in [(ChannelId(1), &pid("controller")), (ChannelId(1), &ur)] {
             assert_eq!(AuthorityView::lease(&view, channel), state.lease(channel));
             assert_eq!(AuthorityView::grid(&view, channel), state.grid(channel));
             assert_eq!(AuthorityView::clock(&view, who), state.clock(who));

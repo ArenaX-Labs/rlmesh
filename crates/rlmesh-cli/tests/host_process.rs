@@ -21,7 +21,7 @@ use rlmesh_session::crypto::StaticKeypair;
 use rlmesh_session::media::synthetic_frame;
 use rlmesh_session::record::{Recorded, read};
 use rlmesh_session::spec::apply::Value;
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::free_local_base;
 use rlmesh_session::wire::version::SPEC_VERSION;
 use rlmesh_session::wire::{
@@ -232,9 +232,9 @@ async fn a_host_process_arbitrates_leases_and_its_loss_is_seen() {
     let view = robot.declare_parts(ROBOT).await.expect("declare");
     let robot_id = robot.id().clone();
     let cmd = view.part_at(&robot_id, "cmd").expect("cmd").channel;
-    let policy = join(
+    let controller = join(
         &host,
-        "policy",
+        "controller",
         vec![Role::Controller],
         PriorityClass::Model,
     )
@@ -247,7 +247,7 @@ async fn a_host_process_arbitrates_leases_and_its_loss_is_seen() {
     )
     .await;
 
-    for (p, fp) in [(&policy, 1), (&operator, 2)] {
+    for (p, fp) in [(&controller, 1), (&operator, 2)] {
         p.wait_for("the robot's parts", WAIT, |s| s.part(cmd).is_some())
             .await
             .expect("parts");
@@ -256,11 +256,14 @@ async fn a_host_process_arbitrates_leases_and_its_loss_is_seen() {
             .expect("bind");
     }
     let armed = operator.arm().await.expect("arm");
-    policy
+    controller
         .wait_for("armed", WAIT, |s| s.epoch == armed.epoch)
         .await
         .expect("view");
-    let model = policy.grant_lease(cmd, None).await.expect("model lease");
+    let model = controller
+        .grant_lease(cmd, None)
+        .await
+        .expect("model lease");
     let human = operator.grant_lease(cmd, None).await.expect("preempt");
     assert!(human.token > model.token);
     assert_eq!(human.binding, Fingerprint::from(2));
@@ -272,7 +275,7 @@ async fn a_host_process_arbitrates_leases_and_its_loss_is_seen() {
         .expect("view");
     assert!(view.check_fence(cmd, model.token, view.epoch).is_err());
 
-    for p in [&robot, &policy, &operator] {
+    for p in [&robot, &controller, &operator] {
         let snapshot = p
             .wait_for("a clock mapping", WAIT, |s| s.clock(p.id()).is_some())
             .await
@@ -287,7 +290,7 @@ async fn a_host_process_arbitrates_leases_and_its_loss_is_seen() {
         ft.publish(robot.clock().now_ns(), Bytes::from(vec![i; 32]))
             .expect("publish");
     }
-    let (sub, _) = served_from_history(&ft, &policy, &robot_id, "ft").await;
+    let (sub, _) = served_from_history(&ft, &controller, &robot_id, "ft").await;
     assert_eq!(sub.stats().from_history, 1, "a window of one");
 
     host.signal(9);
@@ -346,28 +349,28 @@ async fn a_host_process_warns_once_of_a_participant_it_dropped() {
     driver.close().await;
     gone("driver").await.expect("dropped");
     for fingerprint in 1..=2 {
-        let policy = join(
+        let controller = join(
             &host,
-            "policy",
+            "controller",
             vec![Role::Controller],
             PriorityClass::Model,
         )
         .await;
-        policy
+        controller
             .wait_for("the robot's parts", WAIT, |s| s.part(cmd).is_some())
             .await
             .expect("parts");
-        policy
+        controller
             .declare_binding(Fingerprint::from(fingerprint), "{}", vec![cmd], 0.0)
             .await
             .expect("bind");
-        policy.arm().await.expect("arm");
-        policy.grant_lease(cmd, None).await.expect("lease");
-        policy.close().await;
-        gone("policy").await.expect("dropped");
+        controller.arm().await.expect("arm");
+        controller.grant_lease(cmd, None).await.expect("lease");
+        controller.close().await;
+        gone("controller").await.expect("dropped");
     }
     let started = Instant::now();
-    while dropped(&host.log.lock().expect("log"), "policy") == 0 {
+    while dropped(&host.log.lock().expect("log"), "controller") == 0 {
         assert!(
             started.elapsed() < WAIT,
             "no warning: {}",
@@ -376,7 +379,7 @@ async fn a_host_process_warns_once_of_a_participant_it_dropped() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let log = host.log.lock().expect("log").clone();
-    assert_eq!(dropped(&log, "policy"), 1, "{log}");
+    assert_eq!(dropped(&log, "controller"), 1, "{log}");
     assert_eq!(dropped(&log, "driver"), 0, "{log}");
     assert!(log.contains("Lost"), "{log}");
 }
@@ -445,7 +448,7 @@ fn value(len: usize, fill: u8) -> Bytes {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_declared_ur10e_and_a_bound_policy_meet_through_a_host_process() {
+async fn a_declared_ur10e_and_a_bound_controller_meet_through_a_host_process() {
     let host = HostProcess::spawn();
     let robot = join(
         &host,
@@ -476,14 +479,14 @@ async fn a_declared_ur10e_and_a_bound_policy_meet_through_a_host_process() {
         ["force", "torque"]
     );
 
-    let policy = join(&host, "pi0", vec![Role::Controller], PriorityClass::Model).await;
-    policy
+    let controller = join(&host, "pi0", vec![Role::Controller], PriorityClass::Model).await;
+    controller
         .wait_for("the robot's parts", WAIT, |s| {
             s.part_at(&robot_id, "task").is_some()
         })
         .await
         .expect("parts");
-    let authored = fixture("policies", "pi0_single");
+    let authored = fixture("controllers", "pi0_single");
     let (inputs, actions) = authored
         .split_once("\"actions\"")
         .expect("inputs, then actions");
@@ -491,14 +494,14 @@ async fn a_declared_ur10e_and_a_bound_policy_meet_through_a_host_process() {
         "{}\"actions\"{actions}",
         inputs.replace("\"at\":", "\"max_age_ms\": 5000, \"at\":")
     );
-    let binding = policy
+    let binding = controller
         .bind(
-            &Policy::parse(&authored).expect("policy"),
+            &ControllerSpec::parse(&authored).expect("controller"),
             &RunOptions::named("pi0_single"),
         )
-        .expect("binds the policy");
-    let bound = policy.declare_bound(&binding).await.expect("declare");
-    let record = bound.binding(policy.id()).expect("recorded");
+        .expect("binds the controller");
+    let bound = controller.declare_bound(&binding).await.expect("declare");
+    let record = bound.binding(controller.id()).expect("recorded");
     assert_eq!(record.fingerprint, binding.fingerprint);
     assert_eq!(record.table_json, binding.table_text());
     assert_eq!(record.contracts, binding.contracts);
@@ -514,14 +517,14 @@ async fn a_declared_ur10e_and_a_bound_policy_meet_through_a_host_process() {
             ContractMode::Every
         ]
     );
-    let armed = policy.arm().await.expect("arm");
+    let armed = controller.arm().await.expect("arm");
     robot
         .wait_for("armed", WAIT, |s| s.epoch == armed.epoch)
         .await
         .expect("view");
 
     let channels = binding.channels();
-    let err = policy
+    let err = controller
         .grant_leases(channels.clone(), Vec::new(), None)
         .await
         .expect_err("no plan installed");
@@ -531,7 +534,7 @@ async fn a_declared_ur10e_and_a_bound_policy_meet_through_a_host_process() {
     let arm = robot.publisher("arm").await.expect("arm");
     let gripper = robot.publisher("gripper").await.expect("gripper");
     let task = robot.publisher("task").await.expect("task");
-    policy
+    controller
         .wait_for("every bound stream's plan installed", WAIT, |s| {
             binding
                 .contracts
@@ -540,13 +543,13 @@ async fn a_declared_ur10e_and_a_bound_policy_meet_through_a_host_process() {
         })
         .await
         .expect("acknowledged");
-    let leases = policy
+    let leases = controller
         .grant_leases(channels, Vec::new(), None)
         .await
         .expect("ready: granted");
     assert!(leases.iter().all(|l| l.binding == binding.fingerprint));
 
-    let inputs = Inputs::open(&policy, &binding).await.expect("inputs");
+    let inputs = Inputs::open(&controller, &binding).await.expect("inputs");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut scene_frame = Vec::new();
     synthetic_frame(1280, 720, 0, &mut scene_frame);
@@ -575,7 +578,7 @@ async fn a_declared_ur10e_and_a_bound_policy_meet_through_a_host_process() {
     publish_inputs();
     let started = Instant::now();
     let observation = loop {
-        match inputs.observe(policy.session_now_ns()) {
+        match inputs.observe(controller.session_now_ns()) {
             Ok(observation) => break observation,
             Err(ObserveError::Skipped(skip)) => {
                 assert!(started.elapsed() < WAIT, "still skipped: {skip:?}");
@@ -904,13 +907,13 @@ async fn a_machine_pairs_by_the_code_typed_on_the_robot_and_attaches_at_its_cap(
     assert_eq!(mode, 0o600);
     let credential = rlmesh_session::pairing::paired_credential(&hosts, robot)
         .expect("the host file names this address");
-    let policy = daemon
-        .join("policy", PriorityClass::Operator, credential)
+    let controller = daemon
+        .join("controller", PriorityClass::Operator, credential)
         .await
         .expect("admitted at operator");
-    policy
+    controller
         .wait_for("its device in the roster", WAIT, |s| {
-            s.participant(policy.id())
+            s.participant(controller.id())
                 .is_some_and(|p| p.device == "laptop-josh")
         })
         .await

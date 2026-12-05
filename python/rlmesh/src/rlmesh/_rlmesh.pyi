@@ -729,13 +729,13 @@ class Tensor:
 @typing.final
 class V2Controller:
     r"""
-    A policy bound to a robot: inputs, leases, chunks and the run loop, on
+    A controller bound to a robot: inputs, leases, chunks and the run loop, on
     the robot's clock.
     """
     @property
     def name(self) -> builtins.str:
         r"""
-        The policy's participant id.
+        The controller's participant id.
         """
     @property
     def clock(self) -> builtins.str:
@@ -774,10 +774,10 @@ class V2Controller:
         Every robot held until re-armed by name, as dicts with `robot`,
         `reason`, `detail`, `at_ns` (session time) and `message`.
         """
-    def __new__(cls, address: builtins.str, name: builtins.str, policy_json: builtins.str, robot: typing.Optional[builtins.str], *, priority: builtins.str = ..., under: typing.Optional[builtins.str] = None, at: typing.Mapping[builtins.str, builtins.str] = ..., positional: typing.Sequence[builtins.str] = ..., allow: typing.Sequence[builtins.str] = ..., captures: typing.Mapping[builtins.str, builtins.str] = ..., timeout_s: typing.Optional[builtins.float] = ..., wait_timeout_s: typing.Optional[builtins.float] = ..., publishes_json: typing.Optional[builtins.str] = None) -> V2Controller:
+    def __new__(cls, address: builtins.str, name: builtins.str, spec_json: builtins.str, robot: typing.Optional[builtins.str], *, priority: builtins.str = ..., under: typing.Optional[builtins.str] = None, at: typing.Mapping[builtins.str, builtins.str] = ..., positional: typing.Sequence[builtins.str] = ..., allow: typing.Sequence[builtins.str] = ..., captures: typing.Mapping[builtins.str, builtins.str] = ..., timeout_s: typing.Optional[builtins.float] = ..., wait_timeout_s: typing.Optional[builtins.float] = ..., publishes_json: typing.Optional[builtins.str] = None) -> V2Controller:
         r"""
         Attaches as `name` at `priority`, waits for `robot`'s parts, binds
-        `policy_json` (the policy map) with the run-time options, and
+        `spec_json` (the controller spec) with the run-time options, and
         declares the binding. With `publishes_json` (an authored map of
         parts, none commandable) it also declares those parts under its own
         name, to publish annotations. Raises `BindingRefused` with the
@@ -787,12 +787,12 @@ class V2Controller:
         """
     def published_parts(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
         r"""
-        The parts this policy publishes, as the host normalised them, in
+        The parts this controller publishes, as the host normalised them, in
         authored order (none without `publishes_json`).
         """
     def publish(self, path: builtins.str, fields: collections.abc.Sequence[builtins.str | builtins.bytes | memoryview], capture_ns: typing.Optional[builtins.int] = None) -> typing.Optional[builtins.int]:
         r"""
-        Publishes one sample of one of this policy's own parts from its
+        Publishes one sample of one of this controller's own parts from its
         fields in declaration order (C-contiguous bytes-likes; a `str` for
         text), captured at `capture_ns` (`time.monotonic_ns()`; now by
         default). Returns the sample's seq, or `None` when coalesced.
@@ -803,7 +803,7 @@ class V2Controller:
         """
     def observe(self) -> V2Observation:
         r"""
-        A policy start now. Raises `StartSkipped` when an input is missing,
+        A controller start now. Raises `StartSkipped` when an input is missing,
         stale (without `allow: hold`) or has a window gap.
         """
     def send(self, values: dict[builtins.str, typing.Any], observation: V2Observation) -> builtins.dict[builtins.str, typing.Optional[builtins.int]]:
@@ -823,20 +823,20 @@ class V2Controller:
     def release(self, to: typing.Optional[builtins.str] = None) -> builtins.list[builtins.dict[builtins.str, typing.Any]] | None:
         r"""
         Gives the leases back; they are not re-requested until `acquire` or
-        `run`. With `to` (a class: `model`), hands them back to the policy
+        `run`. With `to` (a class: `model`), hands them back to the controller
         of that class they took the parts from, which resumes them, and
-        waits for it to hold them again: returns one dict per policy, with
+        waits for it to hold them again: returns one dict per controller, with
         `to`, `parts` (`robot:path`) and `taken`. Raises `SessionRefused`
         when they cannot be handed back, with nothing released.
         """
     def holds(self) -> builtins.bool:
         r"""
-        Whether this policy holds every lease its binding commands (a
+        Whether this controller holds every lease its binding commands (a
         lockstep robot's, always: it is taken at bind).
         """
     def run(self, predict: collections.abc.Callable[[V2Observation], dict[builtins.str, typing.Any]], duration_s: typing.Optional[builtins.float] = None, mode: builtins.str = ..., on_step: collections.abc.Callable[[dict[builtins.str, typing.Any]], None] | None = None, resume: typing.Optional[builtins.str] = None, episodes: typing.Optional[builtins.int] = None, seed: typing.Optional[builtins.int] = None) -> None:
         r"""
-        Runs the policy on its robot's clock, on this thread.
+        Runs the controller on its robot's clock, on this thread.
         
         Wall clock: the loop until `stop()`, `duration_s` or a failure, calling
         `predict(observation)` at the replan rate with one inference in flight.
@@ -862,7 +862,7 @@ class V2Controller:
         """
     def resume(self) -> builtins.list[builtins.str]:
         r"""
-        Hands the parts a higher class took back to this policy: they are
+        Hands the parts a higher class took back to this controller: they are
         asked for again (once their holder lets go). Returns them,
         `robot:path`.
         """
@@ -870,7 +870,7 @@ class V2Controller:
         r"""
         The session's live link health as the host last published it (once
         a second); with `wait`, the next publication. The first call
-        subscribes and waits for one. See `Policy.health` for the fields.
+        subscribes and waits for one. See `Controller.health` for the fields.
         """
     def stats(self) -> builtins.dict[builtins.str, typing.Any]:
         r"""
@@ -1036,7 +1036,7 @@ class V2LockstepRobot:
 @typing.final
 class V2Observation:
     r"""
-    A policy start: each input as `predict` receives it, and its snapshot.
+    A controller start: each input as `predict` receives it, and its snapshot.
     """
     @property
     def time_ns(self) -> builtins.int:

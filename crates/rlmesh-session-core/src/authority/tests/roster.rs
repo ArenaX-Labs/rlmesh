@@ -66,15 +66,15 @@ fn an_attach_requiring_a_missing_feature_is_incompatible() {
 fn heartbeats_renew_and_a_lapse_ends_only_that_holders_leases() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    let a = f.grant("policy", "cmd1", 0).expect("lease");
+    let a = f.grant("controller", "cmd1", 0).expect("lease");
     f.grant("script", "cmd2", 0).expect("lease");
     let epoch = f.auth.epoch();
     for now in [50, 100, 150] {
-        f.auth.heartbeat(&pid("policy"), epoch, now);
+        f.auth.heartbeat(&pid("controller"), epoch, now);
         f.auth.heartbeat(&pid("script"), epoch, now);
         assert!(f.auth.expire(now).is_empty());
     }
-    f.auth.heartbeat(&pid("policy"), Epoch(1), 200);
+    f.auth.heartbeat(&pid("controller"), Epoch(1), 200);
     f.auth.heartbeat(&pid("script"), epoch, 200);
     let events = f.auth.expire(251);
     assert_eq!((f.auth.mode(), f.auth.epoch()), (Mode::Active, epoch));
@@ -85,8 +85,8 @@ fn heartbeats_renew_and_a_lapse_ends_only_that_holders_leases() {
     )));
     assert!(f.auth.lease(f.ch("cmd1")).is_none());
     assert!(f.auth.lease(f.ch("cmd2")).is_some());
-    f.auth.heartbeat(&pid("policy"), epoch, 260);
-    f.grant("policy", "cmd1", 260)
+    f.auth.heartbeat(&pid("controller"), epoch, 260);
+    f.grant("controller", "cmd1", 260)
         .expect("no arm needed to lease again");
 }
 
@@ -94,19 +94,19 @@ fn heartbeats_renew_and_a_lapse_ends_only_that_holders_leases() {
 fn a_lost_holder_stops_only_its_parts_of_one_robot() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant_with("policy", &["cmd1", "cmd3"], &[], 0)
+    f.grant_with("controller", &["cmd1", "cmd3"], &[], 0)
         .expect("lease");
     f.grant("script", "cmd2", 0).expect("lease");
     let epoch = f.auth.epoch();
     assert!(f.auth.participant_lost(&pid("viewer"), 0).len() == 1);
-    let events = f.auth.participant_lost(&pid("policy"), 1);
+    let events = f.auth.participant_lost(&pid("controller"), 1);
     assert_eq!((f.auth.mode(), f.auth.epoch()), (Mode::Active, epoch));
     assert!(f.auth.lease(f.ch("cmd1")).is_none());
     assert!(f.auth.lease(f.ch("cmd2")).is_some());
     assert!(f.auth.held(&pid("robot")).is_none());
-    assert!(!f.auth.is_attached(&pid("policy")));
+    assert!(!f.auth.is_attached(&pid("controller")));
     assert!(
-        f.auth.binding(&pid("policy")).is_none(),
+        f.auth.binding(&pid("controller")).is_none(),
         "gone with it: its presence grace was its time to come back"
     );
     let told = events
@@ -115,7 +115,7 @@ fn a_lost_holder_stops_only_its_parts_of_one_robot() {
         .expect("the loss is reported");
     assert_eq!(
         told.to_string(),
-        "holder policy lost (HOLDER_LOST): released robot:cmd1, robot:cmd3"
+        "holder controller lost (HOLDER_LOST): released robot:cmd1, robot:cmd3"
     );
     f.auth.participant_lost(&pid("script"), 2);
     assert_eq!((f.auth.mode(), f.auth.epoch()), (Mode::Armed, epoch));
@@ -134,13 +134,13 @@ fn a_lost_holder_on_one_robot_leaves_another_robot_driving() {
     let map = r#"{"wheel": {"kind": "joints", "hz": 500, "count": 6, "fields": ["pos"],
                   "command": "position", "safe": "stop"}}"#;
     f.run("other", declare(map), 0).expect("declare");
-    f.bind("policy", 11, &["cmd1"]).expect("bind");
+    f.bind("controller", 11, &["cmd1"]).expect("bind");
     f.bind("script", 12, &["wheel"]).expect("bind");
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("lease");
+    f.grant("controller", "cmd1", 0).expect("lease");
     f.grant("script", "wheel", 0).expect("lease");
     let epoch = f.auth.epoch();
-    f.auth.participant_lost(&pid("policy"), 1);
+    f.auth.participant_lost(&pid("controller"), 1);
     assert_eq!((f.auth.mode(), f.auth.epoch()), (Mode::Active, epoch));
     assert!(f.auth.lease(f.ch("wheel")).is_some());
     assert!(f.auth.held(&pid("robot")).is_none());
@@ -151,7 +151,7 @@ fn a_lost_holder_on_one_robot_leaves_another_robot_driving() {
 fn a_replaced_holder_ends_only_its_leases() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("policy", "cmd1", 0).expect("lease");
+    f.grant("controller", "cmd1", 0).expect("lease");
     f.grant("script", "cmd2", 0).expect("lease");
     let epoch = f.auth.epoch();
     let restarted = Identity {
@@ -162,10 +162,10 @@ fn a_replaced_holder_ends_only_its_leases() {
         .auth
         .apply_from(
             Request {
-                from: pid("policy"),
+                from: pid("controller"),
                 epoch: None,
                 request_id: 0,
-                command: attach("policy", vec![Role::Controller], PriorityClass::Model),
+                command: attach("controller", vec![Role::Controller], PriorityClass::Model),
             },
             &restarted,
             1,
@@ -177,7 +177,7 @@ fn a_replaced_holder_ends_only_its_leases() {
     assert!(applied.events.iter().any(|e| matches!(
         e,
         AuthorityEvent::HolderLost { holder, code: ReasonCode::HolderDetached, parts }
-            if holder == &pid("policy") && parts == &["robot:cmd1"]
+            if holder == &pid("controller") && parts == &["robot:cmd1"]
     )));
 }
 
@@ -185,14 +185,14 @@ fn a_replaced_holder_ends_only_its_leases() {
 fn presence_is_heartbeats_and_a_lost_robot_stays_in_the_roster() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
-    let lease = f.grant("policy", "cmd1", 0).expect("lease");
+    let lease = f.grant("controller", "cmd1", 0).expect("lease");
     let epoch = f.auth.epoch();
     let beat = |f: &mut Fixture, ids: &[&str], now| {
         for id in ids {
             f.auth.heartbeat(&pid(id), epoch, now);
         }
     };
-    let everyone = ["robot", "policy", "operator", "script", "viewer"];
+    let everyone = ["robot", "controller", "operator", "script", "viewer"];
     f.auth.presence_hint(&pid("robot"), 10);
     beat(&mut f, &everyone, 50);
     assert!(f.auth.expire(140).is_empty());

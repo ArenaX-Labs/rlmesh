@@ -197,7 +197,9 @@ def test_the_sessions_key_is_in_the_address_never_in_a_repr(host: rlmesh.Host) -
             assert key not in shown, shown
 
 
-def test_a_python_policy_drives_a_python_robot_on_loopback(host: rlmesh.Host) -> None:
+def test_a_python_controller_drives_a_python_robot_on_loopback(
+    host: rlmesh.Host,
+) -> None:
     seen: list[rlmesh.Observation] = []
 
     def predict(obs: rlmesh.Observation) -> dict[str, np.ndarray[Any, Any]]:
@@ -208,26 +210,26 @@ def test_a_python_policy_drives_a_python_robot_on_loopback(host: rlmesh.Host) ->
 
     with (
         FakeUR10e(host) as ur,
-        rlmesh.Policy(SINE, session=host, name="sine") as policy,
+        rlmesh.Controller(SINE, session=host, name="sine") as controller,
     ):
-        binding = policy.bind("ur10e").binding
+        binding = controller.bind("ur10e").binding
         assert re.search(
             r"wrist +in +wrist/cam +bound +decode\(jpeg\) → crop\(640x480 → 96x96, bilinear\)",
             str(binding),
         )
         assert binding.json["actions"][0]["chunk"] == 10
         assert len(binding.fingerprint) == 16
-        thread, result = in_thread(lambda: policy.run(predict, duration=30.0))
+        thread, result = in_thread(lambda: controller.run(predict, duration=30.0))
         wait_until(
             "the arm driven by the sine",
             lambda: (
                 raised(result)
                 or ur.driven(lambda d: abs(float(np.asarray(d.value)[0])) <= 0.1001)
             ),
-            lambda: {"stats": policy.stats(), "holds": policy.holds},
+            lambda: {"stats": controller.stats(), "holds": controller.holds},
         )
         wait_until("the gripper commanded", lambda: abs(ur.gripper - 0.5) < 1e-6)
-        policy.stop()
+        controller.stop()
         thread.join(WAIT)
         stats = result[0]
         assert isinstance(stats, dict), stats
@@ -237,7 +239,7 @@ def test_a_python_policy_drives_a_python_robot_on_loopback(host: rlmesh.Host) ->
         assert inputs["q"]["part"] == "ur10e:arm"
         assert inputs["q"]["received"] > 0
         assert inputs["ft"]["lost"] >= 0, "counted, whatever the link dropped"
-        assert not policy.holds, "a stopped run releases its leases"
+        assert not controller.holds, "a stopped run releases its leases"
 
         obs = seen[-1]
         assert set(obs) == {"q", "ft", "wrist", "prompt"}
@@ -282,27 +284,29 @@ def test_the_binding_table_and_refusals_match_the_conformance_goldens(
     robot = rlmesh.Robot("ur10e", fixture("robots", "ur10e"), session=host)
     rtde = rlmesh.Robot("ur10e_rtde", fixture("robots", "ur10e_rtde"), session=host)
     try:
-        with rlmesh.Policy(
-            fixture("policies", "pi0_single"), session=host, name="pi0_single"
+        with rlmesh.Controller(
+            fixture("controllers", "pi0_single"), session=host, name="pi0_single"
         ) as pi0:
             binding = pi0.bind("ur10e").binding
             assert binding.table.rstrip("\n") == golden("pi0_single__ur10e")
             assert binding.warnings and "gripper" in binding.warnings[0]
 
-        refused = rlmesh.Policy(
-            fixture("policies", "force_policy"), session=host, name="force_policy"
+        refused = rlmesh.Controller(
+            fixture("controllers", "force_controller"),
+            session=host,
+            name="force_controller",
         )
         with pytest.raises(rlmesh.BindingRefused) as caught:
             refused.bind("ur10e_rtde")
         assert str(caught.value).rstrip("\n") == golden(
-            "force_policy__ur10e_rtde__refused"
+            "force_controller__ur10e_rtde__refused"
         )
         assert caught.value.problems == [("incompatible", "input", "ft")]
         assert "wrist/ft" in str(refused.bind("ur10e").binding)
         refused.close()
 
         with pytest.raises(rlmesh.BindingRefused, match="unknown conversion"):
-            rlmesh.Policy(HOLD, session=host, name="typo").bind(
+            rlmesh.Controller(HOLD, session=host, name="typo").bind(
                 "ur10e", allow=["resise"]
             )
     finally:
@@ -318,8 +322,8 @@ def test_an_operator_preempts_the_model_which_stays_stopped_until_resumed(
 
     with (
         FakeUR10e(host) as ur,
-        rlmesh.Policy(HOLD, session=host, name="model") as model,
-        rlmesh.Policy(
+        rlmesh.Controller(HOLD, session=host, name="model") as model,
+        rlmesh.Controller(
             HOLD, session=host, name="teleop", priority="operator"
         ) as operator,
     ):
@@ -404,8 +408,8 @@ def test_an_operator_preempts_the_model_which_stays_stopped_until_resumed(
             (
                 "ur10e:arm",
                 "teleop",
-                "ur10e:arm was taken by teleop at Operator; this policy stays "
-                "stopped until policy.resume()",
+                "ur10e:arm was taken by teleop at Operator; this controller stays "
+                "stopped until controller.resume()",
             )
         ]
 
@@ -434,8 +438,8 @@ def test_a_model_set_to_resume_on_its_own_takes_the_arm_back_when_the_operator_l
 
     with (
         FakeUR10e(host) as ur,
-        rlmesh.Policy(HOLD, session=host, name="model") as model,
-        rlmesh.Policy(
+        rlmesh.Controller(HOLD, session=host, name="model") as model,
+        rlmesh.Controller(
             HOLD, session=host, name="teleop", priority="operator"
         ) as operator,
     ):
@@ -474,8 +478,8 @@ def test_an_operator_hands_the_arm_back_and_the_parked_model_resumes_it(
 
     with (
         FakeUR10e(host) as ur,
-        rlmesh.Policy(HOLD, session=host, name="model") as model,
-        rlmesh.Policy(
+        rlmesh.Controller(HOLD, session=host, name="model") as model,
+        rlmesh.Controller(
             HOLD, session=host, name="teleop", priority="operator"
         ) as operator,
     ):
@@ -510,7 +514,7 @@ def test_an_operator_hands_the_arm_back_and_the_parked_model_resumes_it(
         assert isinstance(result[0], dict)
 
 
-def test_a_policy_whose_only_robot_closes_binds_again_when_it_returns(
+def test_a_controller_whose_only_robot_closes_binds_again_when_it_returns(
     host: rlmesh.Host,
 ) -> None:
     def hold(obs: rlmesh.Observation) -> dict[str, Any]:
@@ -521,7 +525,7 @@ def test_a_policy_whose_only_robot_closes_binds_again_when_it_returns(
             lambda d: float(np.asarray(d.value)[0]) == 0.25
         )
 
-    with rlmesh.Policy(HOLD, session=host, name="model") as model:
+    with rlmesh.Controller(HOLD, session=host, name="model") as model:
         ur = FakeUR10e(host).__enter__()
         model.bind("ur10e")
         thread, result = in_thread(lambda: model.run(hold, duration=60.0))
@@ -544,7 +548,7 @@ def test_a_policy_whose_only_robot_closes_binds_again_when_it_returns(
 
         with FakeUR10e(host) as back:
             wait_until(
-                "the policy bound again",
+                "the controller bound again",
                 lambda: raised(result)
                 or any(e["kind"] == "rebound" for e in model.events()),
             )
@@ -562,7 +566,7 @@ def test_a_recorder_writes_the_session_to_mcap_and_reads_it_back(
     with rlmesh.SessionRecorder(path, session=host) as recorder:
         with (
             FakeUR10e(host) as ur,
-            rlmesh.Policy(HOLD, session=host, name="model") as model,
+            rlmesh.Controller(HOLD, session=host, name="model") as model,
         ):
             model.bind("ur10e")
             thread, result = in_thread(
@@ -706,7 +710,7 @@ def fake_lerobot(monkeypatch: pytest.MonkeyPatch) -> list[FakeDataset]:
     return created
 
 
-def test_a_policy_publishes_annotations_under_its_name_and_never_binds_them(
+def test_a_controller_publishes_annotations_under_its_name_and_never_binds_them(
     host: rlmesh.Host, tmp_path: Path
 ) -> None:
     gaze = {
@@ -724,7 +728,7 @@ def test_a_policy_publishes_annotations_under_its_name_and_never_binds_them(
         eye.arm()
         with (
             rlmesh.SessionRecorder(path, session=host),
-            rlmesh.Policy(
+            rlmesh.Controller(
                 gaze, session=host, name="tracker", publishes=target
             ) as tracker,
         ):
@@ -740,7 +744,7 @@ def test_a_policy_publishes_annotations_under_its_name_and_never_binds_them(
                 time.sleep(0.02)
             assert any(seq is not None for seq in sent)
         with pytest.raises(ValueError, match="publishes nothing"):
-            plain = rlmesh.Policy(gaze, session=host, name="plain")
+            plain = rlmesh.Controller(gaze, session=host, name="plain")
             with plain:
                 plain.bind("eye-1")
                 plain.publish("target", np.zeros(2, np.float32))
@@ -824,8 +828,8 @@ def test_eyes_with_no_state_export_and_an_idle_eye_keeps_its_last_action(
             ticker = threading.Thread(target=loop, daemon=True)
             ticker.start()
             with (
-                rlmesh.Policy(gaze, session=host, name="one") as one,
-                rlmesh.Policy(gaze, session=host, name="two") as two,
+                rlmesh.Controller(gaze, session=host, name="one") as one,
+                rlmesh.Controller(gaze, session=host, name="two") as two,
             ):
                 one.bind("eye-1")
                 two.bind("eye-2")
@@ -910,10 +914,10 @@ def test_a_leader_arm_stays_out_of_the_followers_state_unless_asked_for(
         with rlmesh.SessionRecorder(path, session=host):
             ticker = threading.Thread(target=loop, daemon=True)
             ticker.start()
-            with rlmesh.Policy(mirror, session=host, name="mirror") as policy:
-                policy.bind("follower")
+            with rlmesh.Controller(mirror, session=host, name="mirror") as controller:
+                controller.bind("follower")
                 thread, out = in_thread(
-                    lambda: policy.run(
+                    lambda: controller.run(
                         lambda obs: {"arm": np.asarray(obs["q"])[None]}, duration=30.0
                     )
                 )
@@ -921,7 +925,7 @@ def test_a_leader_arm_stays_out_of_the_followers_state_unless_asked_for(
                     "the follower driven",
                     lambda: follower.edge_stats("arm")["accepted"] > 5,
                 )
-                policy.stop()
+                controller.stop()
                 thread.join(WAIT)
                 assert not raised(out)
             stop.set()
@@ -982,29 +986,29 @@ def test_a_run_on_a_disarmed_session_says_it_waits_to_be_armed(
     ticker = threading.Thread(target=loop, daemon=True)
     ticker.start()
     try:
-        with rlmesh.Policy(hold, session=host, name="hold") as policy:
-            policy.bind("arm")
+        with rlmesh.Controller(hold, session=host, name="hold") as controller:
+            controller.bind("arm")
             thread, out = in_thread(
-                lambda: policy.run(
+                lambda: controller.run(
                     lambda obs: {"arm": np.zeros((1, 2), np.float32)}, duration=30.0
                 )
             )
             said: list[Any] = []
 
             def says_it_waits() -> bool:
-                said.extend(policy.events())
+                said.extend(controller.events())
                 return any(e["kind"] == "waiting_to_arm" for e in said)
 
             wait_until("the run says it waits", says_it_waits)
             check(said, list[results.Event], "events()")
-            waiting = policy.stats()["waiting"]
+            waiting = controller.stats()["waiting"]
             assert waiting.startswith("the session is DISARMED"), waiting
             assert "robot.arm()" in waiting
             assert thread.is_alive() and not raised(out)
             robot.arm()
-            wait_until("the run commands once armed", lambda: policy.holds)
-            assert policy.stats()["waiting"] is None
-            policy.stop()
+            wait_until("the run commands once armed", lambda: controller.holds)
+            assert controller.stats()["waiting"] is None
+            controller.stop()
             thread.join(WAIT)
             assert not raised(out)
     finally:
@@ -1025,15 +1029,18 @@ def test_a_raising_predict_releases_the_leases_and_propagates(
             raise RuntimeError("the model crashed")
         return {"arm": np.repeat(obs["q"][None], 10, axis=0)}
 
-    with FakeUR10e(host), rlmesh.Policy(HOLD, session=host, name="crashy") as policy:
-        policy.bind("ur10e")
+    with (
+        FakeUR10e(host),
+        rlmesh.Controller(HOLD, session=host, name="crashy") as controller,
+    ):
+        controller.bind("ur10e")
         with pytest.raises(RuntimeError, match="the model crashed"):
-            policy.run(predict, duration=WAIT)
-        assert not policy.holds
+            controller.run(predict, duration=WAIT)
+        assert not controller.holds
         with pytest.raises(ValueError, match=r"expected \[10, 6\]"):
-            policy.send({"arm": np.zeros(6)}, policy.observe())
+            controller.send({"arm": np.zeros(6)}, controller.observe())
         with pytest.raises(ValueError, match="not an action"):
-            policy.send({"legs": np.zeros((10, 6))}, policy.observe())
+            controller.send({"legs": np.zeros((10, 6))}, controller.observe())
 
 
 def test_a_local_estop_stops_the_robot_at_once_and_the_host_learns_why(
@@ -1165,7 +1172,7 @@ def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 @pytest.mark.skipif(
     not hasattr(_rlmesh, "V2Scene"), reason="the lobby and scenes need a fleet build"
 )
-def test_a_scene_runs_a_lobby_robot_and_a_python_policy_on_one_machine(
+def test_a_scene_runs_a_lobby_robot_and_a_python_controller_on_one_machine(
     daemon: str, tmp_path: Path
 ) -> None:
     from rlmesh.realtime import _fleet
@@ -1194,10 +1201,12 @@ def test_a_scene_runs_a_lobby_robot_and_a_python_policy_on_one_machine(
             "error": None,
         }
         assert scene.address is not None
-        with rlmesh.Policy(LOBBY_HOLD, session=scene.address, name="pilot") as policy:
-            policy.bind("arm")
+        with rlmesh.Controller(
+            LOBBY_HOLD, session=scene.address, name="pilot"
+        ) as controller:
+            controller.bind("arm")
             assert scene.wait_until("running", timeout=WAIT)["error"] is None
-            stats = policy.run(lambda obs: {"arm": np.zeros((2, 2))}, duration=1.0)
+            stats = controller.run(lambda obs: {"arm": np.zeros((2, 2))}, duration=1.0)
             assert stats["starts"] > 0
             with pytest.raises(rlmesh.SessionRefused, match="arm is in run") as busy:
                 _fleet.run_scene(scene_file, home=daemon)
@@ -1229,16 +1238,18 @@ EYES = {
 }
 
 
-def test_one_policy_bound_with_no_robot_drives_two_robots(host: rlmesh.Host) -> None:
+def test_one_controller_bound_with_no_robot_drives_two_robots(
+    host: rlmesh.Host,
+) -> None:
     eyes = [rlmesh.Robot(name, EYE, session=host) for name in ("eye-1", "eye-2")]
     try:
         eyes[0].arm()
-        with rlmesh.Policy(EYES, session=host, name="tracker") as policy:
-            binding = policy.bind().binding
+        with rlmesh.Controller(EYES, session=host, name="tracker") as controller:
+            binding = controller.bind().binding
             assert "binding tracker on scene" in str(binding)
             gaze = np.full((1, 2), 0.25, dtype=np.float32)
             thread, result = in_thread(
-                lambda: policy.run(
+                lambda: controller.run(
                     lambda obs: {"one": gaze, "two": gaze}, duration=30.0
                 )
             )
@@ -1257,9 +1268,9 @@ def test_one_policy_bound_with_no_robot_drives_two_robots(host: rlmesh.Host) -> 
                 return all(driven)
 
             wait_until(
-                "both eyes driven by one policy", lambda: raised(result) or both()
+                "both eyes driven by one controller", lambda: raised(result) or both()
             )
-            policy.stop()
+            controller.stop()
             thread.join(WAIT)
             assert not raised(result)
     finally:
@@ -1281,25 +1292,25 @@ def test_after_a_rebind_the_binding_is_the_one_in_force_and_inputs_pair_by_entry
     other = rlmesh.Robot("eye-2", EYE, session=host)
     eye = rlmesh.Robot("eye-1", EYE, session=host)
     try:
-        with rlmesh.Policy(reader, session=host, name="reader") as policy:
-            before = streams(policy.bind().binding)
+        with rlmesh.Controller(reader, session=host, name="reader") as controller:
+            before = streams(controller.bind().binding)
             eye.close()
             eye = rlmesh.Robot("eye-1", EYE, session=host)
             events: list[dict[str, Any]] = []
 
             def rebound() -> bool:
-                events.extend(policy.events())
+                events.extend(controller.events())
                 return any(e["kind"] == "rebound" for e in events)
 
-            wait_until("the policy bound again", rebound, lambda: events)
-            after = streams(policy.binding)
+            wait_until("the controller bound again", rebound, lambda: events)
+            after = streams(controller.binding)
             assert after.keys() == before.keys()
             assert after["gaze"] != before["gaze"], "the binding in force"
 
             def observed() -> rlmesh.Observation | None:
                 eye.publish("eyes", pos=np.zeros(2, dtype=np.float32))
                 try:
-                    return policy.observe()
+                    return controller.observe()
                 except rlmesh.StartSkipped:
                     return None
 
@@ -1323,9 +1334,9 @@ def test_acquire_names_each_part_by_its_robot(host: rlmesh.Host) -> None:
     two = rlmesh.Robot("eye-2", EYE, session=host)
     try:
         one.arm()
-        with rlmesh.Policy(EYES, session=host, name="tracker") as policy:
-            policy.bind()
-            tokens = policy.acquire()
+        with rlmesh.Controller(EYES, session=host, name="tracker") as controller:
+            controller.bind()
+            tokens = controller.acquire()
             assert sorted(tokens) == ["eye-1:eyes", "eye-2:eyes"]
             assert all(token > 0 for token in tokens.values())
     finally:
@@ -1349,13 +1360,13 @@ def test_a_robot_held_in_an_armed_session_needs_a_rearm_by_name(
         first.rearm("eye-1")
         late = rlmesh.Robot("eye-2", EYE, session=host)
         actions = {"two": EYES["actions"]["two"]}
-        with rlmesh.Policy(
+        with rlmesh.Controller(
             {**EYES, "actions": actions}, session=host, name="tracker"
-        ) as policy:
-            policy.bind()
-            wait_until("the policy sees eye-2 held", lambda: bool(policy.held))
-            [entry] = policy.held
-            check(policy.held, list[results.Held], "Policy.held")
+        ) as controller:
+            controller.bind()
+            wait_until("the controller sees eye-2 held", lambda: bool(controller.held))
+            [entry] = controller.held
+            check(controller.held, list[results.Held], "Controller.held")
             check(first.held, list[results.Held], "Robot.held")
             assert (entry["robot"], entry["reason"]) == ("eye-2", "unspecified")
             assert entry["detail"] == "declared commandable parts while armed"
@@ -1363,14 +1374,14 @@ def test_a_robot_held_in_an_armed_session_needs_a_rearm_by_name(
             with pytest.raises(
                 rlmesh.SessionRefused, match=r'robot\.rearm\("eye-2"\)'
             ) as held:
-                policy.acquire()
+                controller.acquire()
             assert held.value.status == "NOT_READY"
             assert str(held.value) == entry["message"]
             first.arm()
             with pytest.raises(rlmesh.SessionRefused, match="eye-2"):
-                policy.acquire()
+                controller.acquire()
             first.rearm("eye-2")
-            wait_until("every lease", lambda: bool(policy.acquire()))
+            wait_until("every lease", lambda: bool(controller.acquire()))
             wait_until("the hold is gone", lambda: not first.held)
     finally:
         first.close()
@@ -1391,7 +1402,7 @@ ARM = {
         "max_action_age_ms": 1000,
     },
 }
-POLICY = {
+CONTROLLER = {
     "hz": 20,
     "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"], "names": ["a", "b"]}},
     "actions": {
@@ -1426,9 +1437,9 @@ with realtime.Host() as host:
         return {"arm": np.repeat(obs["q"][None], 10, axis=0)}
 
     predict.said = False
-    with realtime.Policy(POLICY, session=host, name="hold") as policy:
-        policy.bind("arm")
-        policy.run(predict, duration=3.0)
+    with realtime.Controller(CONTROLLER, session=host, name="hold") as controller:
+        controller.bind("arm")
+        controller.run(predict, duration=3.0)
     stop.set()
     thread.join()
     modes = robot.edge_stats("arm")["modes"]

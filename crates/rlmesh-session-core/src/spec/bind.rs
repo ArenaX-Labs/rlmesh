@@ -1,7 +1,7 @@
-//! Binding: a policy map against the robot maps in a session, to a
+//! Binding: a controller spec against the robot maps in a session, to a
 //! binding table or the full list of refusals.
 //!
-//! 1. **Normalise** the policy ([`Policy::parse`]).
+//! 1. **Normalise** the controller ([`ControllerSpec::parse`]).
 //! 2. **Selectors**, with run-time `at=` overrides.
 //! 3. **Structural candidates**: parts whose path matches and whose kind
 //!    equals the entry's (custom kinds by exact name); other parts of the
@@ -35,10 +35,10 @@ use crate::prelude::*;
 use crate::wire::part::{DType, FieldSpec, PartSpec};
 use crate::wire::{AuthoritySnapshot, ParticipantId, ParticipantInfo, Place};
 
+use crate::spec::controller::{Action, ControllerSpec, Entry, Input, RunOptions};
 use crate::spec::explain::hz;
 use crate::spec::kinds::Kind;
 use crate::spec::normalise::attrs;
-use crate::spec::policy::{Action, Entry, Input, Policy, RunOptions};
 use crate::spec::selector::Selector;
 use crate::spec::view::{self, VIEW};
 
@@ -208,7 +208,7 @@ fn cast(from: DType, to: DType) -> Option<bool> {
 }
 
 struct Binder<'a> {
-    policy: &'a Policy,
+    spec: &'a ControllerSpec,
     options: &'a RunOptions,
     robot: ParticipantId,
     parts: &'a [PartSpec],
@@ -224,9 +224,9 @@ struct Binder<'a> {
 }
 
 impl<'a> Binder<'a> {
-    fn new(policy: &'a Policy, options: &'a RunOptions, robot: ParticipantId) -> Self {
+    fn new(spec: &'a ControllerSpec, options: &'a RunOptions, robot: ParticipantId) -> Self {
         Self {
-            policy,
+            spec,
             options,
             robot,
             parts: &[],
@@ -246,7 +246,7 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// What a policy binds against: every robot's parts and, when the session
+/// What a controller binds against: every robot's parts and, when the session
 /// runs a scene, its place table.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Target<'a> {
@@ -270,15 +270,15 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Binds `policy` against the session's `parts` (every robot's), with the
+/// Binds `spec` against the session's `parts` (every robot's), with the
 /// run-time `options`.
 pub fn bind(
-    policy: &Policy,
+    spec: &ControllerSpec,
     parts: &[PartSpec],
     options: &RunOptions,
 ) -> Result<Binding, BindError> {
     bind_in(
-        policy,
+        spec,
         &Target {
             parts,
             ..Target::default()
@@ -287,46 +287,46 @@ pub fn bind(
     )
 }
 
-/// The refusals `policy` gets with `options` whatever robots the session
+/// The refusals `spec` gets with `options` whatever robots the session
 /// holds: an `optional` entry that nothing allows to stay unbound (`blank`
 /// for an input, `drop` for an action). A caller about to wait for robots
 /// checks this first, since no robot could make such a binding stand.
 ///
 /// # Errors
 /// [`BindError::Refused`], naming each such entry and its fix.
-pub fn refuse_regardless(policy: &Policy, options: &RunOptions) -> Result<(), BindError> {
+pub fn refuse_regardless(spec: &ControllerSpec, options: &RunOptions) -> Result<(), BindError> {
     let robot = match &options.robot {
         Some(robot) => robot.clone(),
         None => ParticipantId::new(VIEW).map_err(|e| BindError::Options(e.to_string()))?,
     };
-    Binder::new(policy, options, robot).check_optionals()
+    Binder::new(spec, options, robot).check_optionals()
 }
 
-/// What a bind of `policy` with `options` waits for while no robot has
+/// What a bind of `spec` with `options` waits for while no robot has
 /// declared parts, in [`BindError::waiting_for`]'s words: the robots its
 /// required entries name, when `options` names no robot and every one of
 /// those entries names its robot. `None` otherwise (an entry that names no
 /// robot may be served by whichever robot comes).
-pub fn waiting_before_any(policy: &Policy, options: &RunOptions) -> Option<String> {
+pub fn waiting_before_any(spec: &ControllerSpec, options: &RunOptions) -> Option<String> {
     if options.robot.is_some() {
         return None;
     }
     let view = ParticipantId::new(VIEW).ok()?;
-    Binder::new(policy, options, view)
+    Binder::new(spec, options, view)
         .bind()
         .err()
         .and_then(|err| err.waiting_for())
 }
 
-/// Binds `policy` against `target` with the run-time `options`: against
+/// Binds `spec` against `target` with the run-time `options`: against
 /// its view when it has places and `options` names no robot, else against
 /// one robot.
 pub fn bind_in(
-    policy: &Policy,
+    spec: &ControllerSpec,
     target: &Target<'_>,
     options: &RunOptions,
 ) -> Result<Binding, BindError> {
-    refuse_regardless(policy, options)?;
+    refuse_regardless(spec, options)?;
     let parts = target.parts;
     let mut owners: Vec<&ParticipantId> = Vec::new();
     for part in parts {
@@ -365,11 +365,11 @@ pub fn bind_in(
             )));
         }
     };
-    let names: Vec<&str> = policy
+    let names: Vec<&str> = spec
         .inputs
         .iter()
         .map(|i| i.entry.name.as_str())
-        .chain(policy.actions.iter().map(|a| a.entry.name.as_str()))
+        .chain(spec.actions.iter().map(|a| a.entry.name.as_str()))
         .collect();
     for entry in options.at.keys().chain(&options.positional) {
         if !names.contains(&entry.as_str()) {
@@ -384,7 +384,7 @@ pub fn bind_in(
         view: view.as_deref(),
         places: if view.is_some() { places } else { &[] },
         roster: target.roster,
-        ..Binder::new(policy, options, robot)
+        ..Binder::new(spec, options, robot)
     };
     binder.bind()
 }

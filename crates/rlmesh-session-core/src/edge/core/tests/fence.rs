@@ -3,23 +3,23 @@ use super::*;
 #[test]
 fn a_preempted_controllers_queued_and_inflight_chunks_are_fenced() {
     let mut f = Fixture::with(EdgeConfig::default(), false, &["cmd"], None);
-    let model = f.grant("policy", 0);
+    let model = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &model, 1, 0, 50), 0)
+    f.accept(f.chunk("controller", &model, 1, 0, 50), 0)
         .expect("accept");
     assert_eq!(f.tick(MS).mode, EdgeMode::Driving);
 
     let human = f.grant("operator", 2 * MS);
     f.publish(2 * MS);
     assert_eq!(
-        f.accept(f.chunk("policy", &model, 2, 2 * MS, 50), 2 * MS),
+        f.accept(f.chunk("controller", &model, 2, 2 * MS, 50), 2 * MS),
         Err(Rejection::StaleToken)
     );
     let tick = f.tick(3 * MS);
     assert_eq!(tick.mode, EdgeMode::Hold);
     assert!(tick.action.is_none() && tick.safe_behavior.is_some());
     assert_eq!(
-        f.accept(f.chunk("policy", &human, 1, 4 * MS, 50), 4 * MS),
+        f.accept(f.chunk("controller", &human, 1, 4 * MS, 50), 4 * MS),
         Err(Rejection::WrongSource)
     );
     let mut other = f.chunk("operator", &human, 1, 4 * MS, 50);
@@ -41,15 +41,15 @@ fn a_preempted_controllers_queued_and_inflight_chunks_are_fenced() {
 #[test]
 fn a_rebinding_fences_the_old_tokens_chunks() {
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &lease, 1, 0, 20), 0)
+    f.accept(f.chunk("controller", &lease, 1, 0, 20), 0)
         .expect("accept");
     assert_eq!(f.tick(0).mode, EdgeMode::Driving);
     let channels = vec![f.ch("cmd")];
     Fixture::run(
         &mut f.auth,
-        "policy",
+        "controller",
         Command::DeclareBinding {
             fingerprint: Fingerprint::from(10),
             revision: 2,
@@ -64,13 +64,13 @@ fn a_rebinding_fences_the_old_tokens_chunks() {
     let rebound = f.auth.lease(f.ch("cmd")).expect("lease").clone();
     assert!(rebound.token > lease.token);
     assert_eq!(
-        f.accept(f.chunk("policy", &lease, 2, MS, 20), MS),
+        f.accept(f.chunk("controller", &lease, 2, MS, 20), MS),
         Err(Rejection::StaleToken),
         "an in-flight chunk of the old binding"
     );
     let tick = f.tick(MS);
     assert_eq!(tick.mode, EdgeMode::Hold, "nothing of the new token yet");
-    f.accept(f.chunk("policy", &rebound, 1, 2 * MS, 20), 2 * MS)
+    f.accept(f.chunk("controller", &rebound, 1, 2 * MS, 20), 2 * MS)
         .expect("accept");
     assert_eq!(
         f.tick(2 * MS).action.map(|a| a.chunk.lease_token),
@@ -82,23 +82,24 @@ fn a_rebinding_fences_the_old_tokens_chunks() {
 #[test]
 fn seq_is_per_token_and_void_or_invalid_chunks_are_rejected() {
     let mut f = Fixture::new();
-    let model = f.grant("policy", 0);
+    let model = f.grant("controller", 0);
     f.publish(0);
-    let mut late = f.chunk("policy", &model, 1, 0, 3);
+    let mut late = f.chunk("controller", &model, 1, 0, 3);
     late.valid_until_ns = 5 * MS;
     assert_eq!(f.accept(late, 6 * MS), Err(Rejection::Expired));
-    let nan = f.chunk_for("cmd", "policy", &model, 1, 0, 3, f32::NAN);
+    let nan = f.chunk_for("cmd", "controller", &model, 1, 0, 3, f32::NAN);
     assert_eq!(f.accept(nan, 0), Err(Rejection::InvalidValue));
-    let mut short = f.chunk("policy", &model, 1, 0, 3);
+    let mut short = f.chunk("controller", &model, 1, 0, 3);
     short.actions = short.actions.slice(..20);
     assert_eq!(f.accept(short, 0), Err(Rejection::Malformed));
-    let mut empty = f.chunk("policy", &model, 1, 0, 3);
+    let mut empty = f.chunk("controller", &model, 1, 0, 3);
     empty.count = 0;
     empty.actions = Bytes::new();
     assert_eq!(f.accept(empty, 0), Err(Rejection::Empty));
     for (seq, ok) in [(2, true), (2, false), (1, false)] {
         assert_eq!(
-            f.accept(f.chunk("policy", &model, seq, 0, 3), 0).is_ok(),
+            f.accept(f.chunk("controller", &model, seq, 0, 3), 0)
+                .is_ok(),
             ok
         );
     }
@@ -127,20 +128,20 @@ fn seq_is_per_token_and_void_or_invalid_chunks_are_rejected() {
 #[test]
 fn the_lease_lapses_by_the_edge_clock_alone_and_the_edge_reports_safe() {
     let mut f = Fixture::new();
-    let lease = f.grant("policy", 0);
+    let lease = f.grant("controller", 0);
     f.publish(0);
-    f.accept(f.chunk("policy", &lease, 1, 0, 140), 0)
+    f.accept(f.chunk("controller", &lease, 1, 0, 140), 0)
         .expect("accept");
     assert_eq!(f.tick(MS).mode, EdgeMode::Driving);
     let tick = f.tick(GRACE + MS);
     assert_eq!(tick.mode, EdgeMode::Safe, "safe at once, no hold");
     assert_eq!(tick.safe_behavior.as_deref(), Some("brake"));
     assert!(tick.report.is_none(), "the host may be losing the holder");
-    let mut late = f.chunk("policy", &lease, 2, GRACE + 2 * MS, 10);
+    let mut late = f.chunk("controller", &lease, 2, GRACE + 2 * MS, 10);
     late.publish_ns = GRACE + 2 * MS;
     assert_eq!(f.accept(late, GRACE + 2 * MS), Err(Rejection::LeaseExpired));
     let epoch = f.auth.epoch();
-    f.auth.heartbeat(&pid("policy"), epoch, 2 * GRACE);
+    f.auth.heartbeat(&pid("controller"), epoch, 2 * GRACE);
     f.publish(2 * GRACE);
     assert_eq!(
         f.tick(2 * GRACE + MS).report,
@@ -151,7 +152,7 @@ fn the_lease_lapses_by_the_edge_clock_alone_and_the_edge_reports_safe() {
 #[test]
 fn each_member_counts_its_chunks_losses_lateness_and_longest_gap() {
     let mut f = Fixture::new();
-    let model = f.grant("policy", 0);
+    let model = f.grant("controller", 0);
     f.publish(0);
     let cmd = f.ch("cmd");
     for (seq, t0, at, ok) in [
@@ -161,7 +162,8 @@ fn each_member_counts_its_chunks_losses_lateness_and_longest_gap() {
         (6, 0, 45 * MS, true),
     ] {
         assert_eq!(
-            f.accept(f.chunk("policy", &model, seq, t0, 3), at).is_ok(),
+            f.accept(f.chunk("controller", &model, seq, t0, 3), at)
+                .is_ok(),
             ok
         );
     }

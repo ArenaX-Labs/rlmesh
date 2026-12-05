@@ -4,9 +4,9 @@ use super::*;
 fn a_group_dispatches_only_its_leased_member_and_hands_over() {
     let mut f = Fixture::with(EdgeConfig::default(), true, &["arm", "arm/tcp"], None);
     assert_eq!(f.edge.group(), Some("arm"));
-    let joint = f.grant_with("policy", "arm", &[], 0);
+    let joint = f.grant_with("controller", "arm", &[], 0);
     f.publish(0);
-    f.accept(f.chunk_for("arm", "policy", &joint, 1, 0, 50, 3.0), 0)
+    f.accept(f.chunk_for("arm", "controller", &joint, 1, 0, 50, 3.0), 0)
         .expect("accept");
     let tick = f.tick(0);
     assert_eq!(tick.channel, Some(f.ch("arm")));
@@ -18,15 +18,15 @@ fn a_group_dispatches_only_its_leased_member_and_hands_over() {
     assert_eq!(tick.applied.len(), 2);
     assert_eq!(tick.applied[1].applied, Applied::absent(EdgeMode::Idle));
 
-    let tcp = f.grant_with("policy", "arm/tcp", &["arm"], MS);
+    let tcp = f.grant_with("controller", "arm/tcp", &["arm"], MS);
     f.publish(MS);
     f.accept(
-        f.chunk_for("arm/tcp", "policy", &tcp, 1, 2 * MS, 5, 0.01),
+        f.chunk_for("arm/tcp", "controller", &tcp, 1, 2 * MS, 5, 0.01),
         MS,
     )
     .expect("accept");
     assert_eq!(
-        f.accept(f.chunk_for("arm", "policy", &joint, 2, MS, 5, 0.0), MS),
+        f.accept(f.chunk_for("arm", "controller", &joint, 2, MS, 5, 0.0), MS),
         Err(Rejection::NoLease)
     );
     let tick = f.tick(MS);
