@@ -14,6 +14,8 @@
 //!   link to it.
 //! - `view`, `virtual_mode`, `record`: the Gym view over a v2-native
 //!   robot, the virtual clock's run loop, and the tee into the recorder.
+//! - `robot_env`, `part_roles`: a lockstep robot as the env a model runs,
+//!   and the table of which part each v1 role lives on.
 //! - [`adapters`]: the v1 adapter engine a v1 `ModelSpec` resolves through.
 
 #![warn(missing_docs)]
@@ -27,7 +29,9 @@ pub(crate) mod linked_host;
 pub mod map;
 pub mod meta_json;
 pub mod model;
+pub mod part_roles;
 pub mod record;
+pub mod robot_env;
 pub mod served;
 pub mod session;
 pub mod view;
@@ -50,8 +54,8 @@ pub use model::{ModelBinding, ModelConnection, ModelLink, ModelService, ServedMo
 pub use rlmesh_session::address::is_v2_address;
 pub use served::{GymEnv, Reset, Served, Step};
 pub use session::{
-    ConnectOptions, Declared, Driven, LockstepAddress, LockstepBinding, ServeOptions, bind, check,
-    connect, connect_driver, connect_view, local_run_session, lockstep_robot_map, run_session,
-    run_session_beside,
+    ConnectOptions, Declared, Driven, LockstepAddress, LockstepBinding, ModelTarget, ServeOptions,
+    bind, check, connect, connect_driver, connect_model, connect_view, local_run_session,
+    lockstep_robot_map, run_session, run_session_beside,
 };
 pub use view::{Frame, GymView};

@@ -11,6 +11,8 @@ use async_trait::async_trait;
 
 use super::handler::ModelHandler;
 use crate::lockstep::GymError;
+use crate::lockstep::robot_env::RobotContract;
+use crate::lockstep::view::{GymView, ViewStep};
 use crate::{Error, Result, binding::spaces};
 
 pub(crate) struct LocalRun {
@@ -71,7 +73,7 @@ where
     H: ModelHandler + 'static,
 {
     let start = options.start.take();
-    let ConnectedEnv {
+    let Route {
         env,
         contract: env_contract,
         num_envs,
@@ -151,18 +153,15 @@ where
     if let Some(start) = start {
         start.arrival.arrive(&cancellation).await;
     }
-    let client = env.client().clone();
-    let report = RuntimeDriver::new(spec, DrivenEnv::Lockstep(env), handler, env_contract, hooks)
+    let mut closing = env.clone();
+    let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)
         .with_history(wants_history)
         .with_prefetch(options.prefetch_lead)
         .run_with_cancellation_reason(cancellation, "interrupted by the host (signal)")
         .await
         .map_err(run_error)?;
-    if tokio::time::timeout(CLOSE_GRACE, client.close())
-        .await
-        .is_err()
-    {
-        tracing::debug!("lockstep detach did not complete within {CLOSE_GRACE:?}");
+    if let Err(why) = closing.close(CLOSE_GRACE).await {
+        tracing::debug!("{why}");
     }
     Ok(RuntimeReport {
         advisories,
@@ -217,7 +216,16 @@ async fn checked_edition<H: ModelHandler + ?Sized>(
     Ok(env)
 }
 
-async fn connect_env(options: &LocalRun) -> Result<ConnectedEnv> {
+struct Route {
+    env: DrivenEnv,
+    contract: spaces::EnvContract,
+    num_envs: usize,
+    subset_step: bool,
+    edition: rlmesh_proto::Edition,
+    session: Option<String>,
+}
+
+async fn connect_env(options: &LocalRun) -> Result<Route> {
     {
         if let Some(why) = crate::address::bare_port(&options.address) {
             return Err(Error::invalid_argument(format!(
@@ -239,13 +247,48 @@ async fn connect_env(options: &LocalRun) -> Result<ConnectedEnv> {
                  to its serving process; an owner shutdown is server.shutdown() there",
             ));
         }
-        LockstepEnv::connect(&options.address, crate::lockstep::ConnectOptions::default()).await
+        // Boxed: held inline, the connect future overflows the stack of a run nested in a hook.
+        let target = Box::pin(crate::lockstep::connect_model(
+            &options.address,
+            Default::default(),
+        ))
+        .await
+        .map_err(crate::env::client::lockstep_error)?;
+        match target {
+            crate::lockstep::ModelTarget::Gym(client) => {
+                let connected = LockstepEnv::connected(client)?;
+                Ok(Route {
+                    env: DrivenEnv::Lockstep(connected.env),
+                    contract: connected.contract,
+                    num_envs: connected.num_envs,
+                    subset_step: connected.subset_step,
+                    edition: connected.edition,
+                    session: connected.session,
+                })
+            }
+            crate::lockstep::ModelTarget::Robot {
+                view,
+                robot,
+                session,
+            } => {
+                let robot = RobotEnv::new(robot.as_str(), *view)?;
+                Ok(Route {
+                    contract: robot.contract.contract.clone(),
+                    env: DrivenEnv::Robot(robot),
+                    num_envs: 1,
+                    subset_step: false,
+                    edition: rlmesh_proto::Edition::current(),
+                    session: Some(session),
+                })
+            }
+        }
     }
 }
 
 #[derive(Clone)]
 pub(crate) enum DrivenEnv {
     Lockstep(LockstepEnv),
+    Robot(RobotEnv),
 }
 
 #[async_trait]
@@ -256,6 +299,7 @@ impl RuntimeEnv for DrivenEnv {
     ) -> std::result::Result<RuntimeEnvReset, RuntimeError> {
         match self {
             Self::Lockstep(env) => env.reset(request).await,
+            Self::Robot(env) => env.reset(request).await,
         }
     }
 
@@ -265,12 +309,14 @@ impl RuntimeEnv for DrivenEnv {
     ) -> std::result::Result<RuntimeEnvStep, RuntimeError> {
         match self {
             Self::Lockstep(env) => env.step(request).await,
+            Self::Robot(env) => env.step(request).await,
         }
     }
 
     async fn close(&mut self, timeout: Duration) -> std::result::Result<(), String> {
         match self {
             Self::Lockstep(env) => env.close(timeout).await,
+            Self::Robot(env) => env.close(timeout).await,
         }
     }
 }
@@ -309,6 +355,10 @@ impl LockstepEnv {
         let client = crate::lockstep::connect(address, options)
             .await
             .map_err(crate::env::client::lockstep_error)?;
+        Self::connected(client)
+    }
+
+    fn connected(client: crate::lockstep::LockstepClient) -> Result<ConnectedEnv> {
         let info = client.info();
         if info.contract.autoreset_mode == spaces::types::AutoresetMode::SameStep {
             return Err(Error::invalid_argument(
@@ -398,6 +448,112 @@ impl RuntimeEnv for LockstepEnv {
         tokio::time::timeout(timeout, self.client.close())
             .await
             .map_err(|_| format!("the lockstep driver did not detach within {timeout:?}"))
+    }
+}
+
+/// A lockstep robot as the driver's env: one lane, its action vector split
+/// over its commanded parts ([`RobotContract`]).
+#[derive(Clone)]
+pub(crate) struct RobotEnv {
+    view: Arc<GymView>,
+    contract: Arc<RobotContract>,
+    observation: Arc<spaces::SpaceSpec>,
+}
+
+impl RobotEnv {
+    fn new(robot: &str, view: GymView) -> Result<Self> {
+        let contract =
+            RobotContract::of(robot, &view).map_err(crate::env::client::lockstep_error)?;
+        let observation = contract
+            .contract
+            .observation_space
+            .clone()
+            .unwrap_or_default();
+        Ok(Self {
+            view: Arc::new(view),
+            contract: Arc::new(contract),
+            observation: Arc::new(observation),
+        })
+    }
+
+    fn outcome(
+        &self,
+        operation: &'static str,
+        step: ViewStep,
+    ) -> std::result::Result<
+        (Vec<bytes::Bytes>, Option<rlmesh_proto::spaces::v1::MetaMap>),
+        RuntimeError,
+    > {
+        let failed =
+            |error: Error| RuntimeError::env_rpc_with_recoverability(operation, 0, false, error);
+        let (observation, info) = crate::env::client::view_outcome(step).map_err(failed)?;
+        let observation =
+            rlmesh_spaces::leaves::encode_leaf_slab(&[observation], &self.observation)
+                .map_err(|e| failed(Error::Protocol(e.to_string())))?;
+        Ok((observation, Some(crate::data::meta_map_to_proto(&info))))
+    }
+}
+
+#[async_trait]
+impl RuntimeEnv for RobotEnv {
+    async fn reset(
+        &mut self,
+        request: EnvResetRequest,
+    ) -> std::result::Result<RuntimeEnvReset, RuntimeError> {
+        let options = crate::env::client::view_options(request.options);
+        let step = self
+            .view
+            .reset(request.seeds.first().map(|s| *s as u64), &options)
+            .await
+            .map_err(|e| lockstep_runtime_error("env.reset", e))?;
+        let (observation, infos) = self.outcome("env.reset", step)?;
+        Ok(RuntimeEnvReset {
+            observation,
+            infos,
+            endpoint_total_ns: None,
+            phases: rlmesh_proto::EndpointPhases::default(),
+        })
+    }
+
+    async fn step(
+        &mut self,
+        request: EnvStepRequest,
+    ) -> std::result::Result<RuntimeEnvStep, RuntimeError> {
+        let [vector] = request.action.as_slice() else {
+            return Err(lockstep_runtime_error(
+                "env.step",
+                GymError::Value(format!(
+                    "{} action leaves, the robot takes one vector",
+                    request.action.len()
+                )),
+            ));
+        };
+        let actions = self
+            .contract
+            .actions(vector)
+            .map_err(|e| lockstep_runtime_error("env.step", e))?;
+        let step = self
+            .view
+            .step(&actions)
+            .await
+            .map_err(|e| lockstep_runtime_error("env.step", e))?;
+        let (reward, terminated, truncated) = (step.reward, step.terminated, step.truncated);
+        let (observation, infos) = self.outcome("env.step", step)?;
+        Ok(RuntimeEnvStep {
+            observation,
+            rewards: vec![reward],
+            terminated: vec![terminated],
+            truncated: vec![truncated],
+            infos,
+            endpoint_total_ns: None,
+            phases: rlmesh_proto::EndpointPhases::default(),
+        })
+    }
+
+    async fn close(&mut self, timeout: Duration) -> std::result::Result<(), String> {
+        tokio::time::timeout(timeout, self.view.close())
+            .await
+            .map_err(|_| format!("the lockstep robot's view did not detach within {timeout:?}"))
     }
 }
 
