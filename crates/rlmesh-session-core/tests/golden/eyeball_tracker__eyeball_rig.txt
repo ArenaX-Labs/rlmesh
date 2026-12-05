@@ -1,4 +1,4 @@
-binding tracker on scene: 2 inputs, 3 actions, fingerprint b5fbc9f8fd3f4cf7
+binding tracker on scene: 2 inputs, 3 actions, fingerprint f55c24fae87fa64b
 replan 30 Hz
 
   entry      dir  part        status  plan                   delivers

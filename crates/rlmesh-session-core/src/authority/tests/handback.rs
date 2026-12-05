@@ -47,7 +47,7 @@ fn a_release_hands_a_part_back_only_to_the_controller_its_lease_took_it_from() {
         (
             CtlStatus::InvalidRequest,
             "cannot hand robot:arm/tcp back to script: this lease took it from model, and only \
-             that policy is parked on it"
+             that controller is parked on it"
                 .into()
         )
     );
@@ -84,8 +84,8 @@ fn a_hand_back_is_refused_with_nothing_parked_an_old_peer_or_the_robot_held() {
         refusal(hand_back(&mut f, &free, "model")),
         (
             CtlStatus::InvalidRequest,
-            "cannot hand robot:cmd2 back to model: this lease took it from nobody, so no policy \
-             is parked on it to hand back to"
+            "cannot hand robot:cmd2 back to model: this lease took it from nobody, so no \
+             controller is parked on it to hand back to"
                 .into()
         )
     );

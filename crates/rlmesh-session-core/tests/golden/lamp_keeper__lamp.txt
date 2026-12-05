@@ -1,4 +1,4 @@
-binding lamp_keeper on lamp: 2 inputs, 2 actions, fingerprint 46b4f1a0e6c69cb9
+binding lamp_keeper on lamp: 2 inputs, 2 actions, fingerprint d9628d2c18df6ff6
 replan 10 Hz
 
   entry    dir  part    status  plan  delivers
