@@ -62,7 +62,7 @@ def keys(*typed: Any) -> set[str]:
         ),
         ("fn edge_stats<'py>(", (results.EdgeStats, results.EdgeClockRefusal)),
         ("fn held_list<'py>(", (results.Held,)),
-        ("fn stats<'py>(", (results.PolicyStats, results.InputStats)),
+        ("fn stats<'py>(", (results.ControllerStats, results.InputStats)),
         ("fn lockstep_stats<'py>(", (results.LockstepStats, results.Episode)),
         ("fn release<'py>(", (results.HandBack,)),
     ],

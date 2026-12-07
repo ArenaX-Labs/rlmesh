@@ -4,10 +4,10 @@ use crate::prelude::*;
 
 use crate::wire::part::{DType, FieldSpec, PartSpec};
 
+use crate::spec::controller::{Allow, ImageFormat, ImageLayout, Input, Resample};
 use crate::spec::kinds::Kind;
 use crate::spec::normalise::attrs;
 use crate::spec::plan::{Delivered, Fit, Plan, Size, Step};
-use crate::spec::policy::{Allow, ImageFormat, ImageLayout, Input, Resample};
 
 impl<'a> Binder<'a> {
     #[allow(clippy::too_many_arguments)]

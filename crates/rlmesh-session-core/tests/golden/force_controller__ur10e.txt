@@ -1,4 +1,4 @@
-binding force_policy on ur10e: 4 inputs, 1 action, fingerprint 7c0c886294288b61
+binding force_controller on ur10e: 4 inputs, 1 action, fingerprint 8332dfe0509721fc
 replan 50 Hz
 
   entry  dir  part          status  plan                                                                                         delivers

@@ -174,7 +174,7 @@
     },
     "rlmesh.realtime": {
       "title": "rlmesh.realtime",
-      "description": "Real-time sessions: robots, policies with timed action chunks, the edge, recordings.",
+      "description": "Real-time sessions: robots, controllers with timed action chunks, the edge, recordings.",
       "stability": "Experimental",
       "status": "Experimental."
     },
@@ -186,13 +186,13 @@
     },
     "rlmesh.realtime.inputs": {
       "title": "rlmesh.realtime.inputs",
-      "description": "Typed constructors for a policy's inputs, returning the plain dicts the policy map takes.",
+      "description": "Typed constructors for a controller's inputs, returning the plain dicts the controller spec takes.",
       "stability": "Experimental",
       "status": "Experimental."
     },
     "rlmesh.realtime.actions": {
       "title": "rlmesh.realtime.actions",
-      "description": "Typed constructors for a policy's actions, returning the plain dicts the policy map takes.",
+      "description": "Typed constructors for a controller's actions, returning the plain dicts the controller spec takes.",
       "stability": "Experimental",
       "status": "Experimental."
     },

@@ -8,10 +8,10 @@ use core::time::Duration;
 
 use crate::wire::part::{DType, MAX_CHUNK_BYTES, PartSpec};
 
+use crate::spec::controller::{Action, Allow};
 use crate::spec::explain::{hz, ms, num};
 use crate::spec::kinds::{Kind, quantity};
 use crate::spec::plan::{Delivered, Delivery, Order, Plan, Step};
-use crate::spec::policy::{Action, Allow};
 use crate::spec::projection::Projection;
 use crate::spec::rotation::Rotation;
 use crate::spec::units::Quantity;
@@ -80,12 +80,12 @@ impl<'a> Binder<'a> {
             self.incompatible(
                 slot,
                 format!(
-                    "{}: targets {}, but the policy's actions target {}.",
+                    "{}: targets {}, but the controller's actions target {}.",
                     slot.name(),
                     slot.robot,
                     self.robot
                 ),
-                vec!["    All of a policy's action entries target one robot in v0.2.".into()],
+                vec!["    All of a controller's action entries target one robot in v0.2.".into()],
             );
             return None;
         }

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rlmesh_session_core::spec::bind::{BindError, Binding, Code, Status, waiting_before_any};
-use rlmesh_session_core::spec::policy::Allow;
-use rlmesh_session_core::spec::{Policy, RunOptions, Target, bind, bind_in, normalise};
+use rlmesh_session_core::spec::controller::Allow;
+use rlmesh_session_core::spec::{ControllerSpec, RunOptions, Target, bind, bind_in, normalise};
 use rlmesh_session_core::wire::version::SPEC_VERSION;
 use rlmesh_session_core::wire::{
     ChannelId, ContractMode, PartSpec, ParticipantId, ParticipantInfo, Place, Pose, PriorityClass,
@@ -35,10 +35,11 @@ fn robot_as(file: &str, id: &str) -> Vec<PartSpec> {
     parts
 }
 
-fn policy(name: &str) -> Policy {
-    let json = std::fs::read_to_string(fixtures().join(format!("fixtures/policies/{name}.json")))
-        .expect("policy fixture");
-    Policy::parse(&json).unwrap_or_else(|err| panic!("{name}: {err}"))
+fn controller(name: &str) -> ControllerSpec {
+    let json =
+        std::fs::read_to_string(fixtures().join(format!("fixtures/controllers/{name}.json")))
+            .expect("controller fixture");
+    ControllerSpec::parse(&json).unwrap_or_else(|err| panic!("{name}: {err}"))
 }
 
 fn golden(name: &str, text: &str) {
@@ -52,22 +53,22 @@ fn golden(name: &str, text: &str) {
     assert_eq!(text, want, "{name} differs from {}", path.display());
 }
 
-fn bound(policy_name: &str, robot_name: &str, options: RunOptions) -> Binding {
+fn bound(controller_name: &str, robot_name: &str, options: RunOptions) -> Binding {
     let parts = robot(robot_name);
-    match bind(&policy(policy_name), &parts, &options.clone()) {
+    match bind(&controller(controller_name), &parts, &options.clone()) {
         Ok(binding) => binding,
-        Err(err) => panic!("{policy_name} on {robot_name}: {err}"),
+        Err(err) => panic!("{controller_name} on {robot_name}: {err}"),
     }
 }
 
 fn refused(
-    policy_name: &str,
+    controller_name: &str,
     robot_name: &str,
     options: RunOptions,
 ) -> rlmesh_session_core::spec::Refusal {
     let parts = robot(robot_name);
-    match bind(&policy(policy_name), &parts, &options) {
-        Ok(binding) => panic!("{policy_name} on {robot_name} bound:\n{binding}"),
+    match bind(&controller(controller_name), &parts, &options) {
+        Ok(binding) => panic!("{controller_name} on {robot_name} bound:\n{binding}"),
         Err(BindError::Refused(refusal)) => *refusal,
         Err(err) => panic!("{err}"),
     }
@@ -207,8 +208,12 @@ fn pi0_aloha_binds_every_entry_and_blanks_a_missing_camera() {
 }
 
 #[test]
-fn force_policy_on_ur10e() {
-    let b = bound("force_policy", "ur10e", RunOptions::named("force_policy"));
+fn force_controller_on_ur10e() {
+    let b = bound(
+        "force_controller",
+        "ur10e",
+        RunOptions::named("force_controller"),
+    );
     let ft = b.input("ft").expect("ft");
     assert_eq!(ft.delivers.to_string(), "f32 [50, 6]");
     assert_eq!(
@@ -261,31 +266,35 @@ fn force_policy_on_ur10e() {
         (arm.dt, arm.chunk, arm.valid),
         (Duration::from_millis(10), 20, Duration::from_millis(150))
     );
-    golden("force_policy__ur10e", &b.table());
+    golden("force_controller__ur10e", &b.table());
 }
 
 #[test]
-fn force_policy_refuses_a_base_frame_wrench_and_robots_without_one() {
+fn force_controller_refuses_a_base_frame_wrench_and_robots_without_one() {
     let rtde = refused(
-        "force_policy",
+        "force_controller",
         "ur10e_rtde",
-        RunOptions::named("force_policy"),
+        RunOptions::named("force_controller"),
     );
     assert_eq!(codes(&rtde), [(Code::Incompatible, "ft".into())]);
-    golden("force_policy__ur10e_rtde__refused", &rtde.to_string());
+    golden("force_controller__ur10e_rtde__refused", &rtde.to_string());
     for robot in ["go2", "aloha2"] {
-        let refusal = refused("force_policy", robot, RunOptions::named("force_policy"));
+        let refusal = refused(
+            "force_controller",
+            robot,
+            RunOptions::named("force_controller"),
+        );
         assert_eq!(refusal.problems[0].code, Code::Unbound);
         assert_eq!(refusal.problems[0].entry, "ft");
         golden(
-            &format!("force_policy__{robot}__refused"),
+            &format!("force_controller__{robot}__refused"),
             &refusal.to_string(),
         );
     }
 }
 
 #[test]
-fn a_haptic_operator_and_a_20_hz_policy_share_the_sim() {
+fn a_haptic_operator_and_a_20_hz_controller_share_the_sim() {
     let operator = bound(
         "haply_operator",
         "ur10e_sim",
@@ -301,21 +310,21 @@ fn a_haptic_operator_and_a_20_hz_policy_share_the_sim() {
     assert_eq!(plan(&operator, "cam"), "decode(jpeg)");
     golden("haply_operator__ur10e_sim", &operator.table());
 
-    let policy = bound(
-        "force_policy_20hz",
+    let controller = bound(
+        "force_controller_20hz",
         "ur10e_sim",
-        RunOptions::named("force_policy_20hz"),
+        RunOptions::named("force_controller_20hz"),
     );
-    let ft = policy
+    let ft = controller
         .contracts
         .iter()
-        .find(|c| Some(c.channel) == policy.input("ft").and_then(|r| r.channel))
+        .find(|c| Some(c.channel) == controller.input("ft").and_then(|r| r.channel))
         .expect("ft contract");
     assert_eq!(
         (ft.mode, ft.delivery_hz, ft.history),
         (ContractMode::History, 20.0, 50)
     );
-    golden("force_policy_20hz__ur10e_sim", &policy.table());
+    golden("force_controller_20hz__ur10e_sim", &controller.table());
 }
 
 #[test]
@@ -444,7 +453,7 @@ fn a_fix_repeats_every_option_the_call_gave() {
         robot: Some(ParticipantId::new("aloha2").expect("id")),
         ..options
     };
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 20,
             "inputs": {
                 "image": {"kind": "camera", "at": "*/cam"},
@@ -452,9 +461,9 @@ fn a_fix_repeats_every_option_the_call_gave() {
                 "state": {"kind": "joints", "at": "arm", "fields": ["pos"]}},
             "actions": {}}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let parts = robot("aloha2");
-    let Err(BindError::Refused(refusal)) = bind(&policy, &parts, &options) else {
+    let Err(BindError::Refused(refusal)) = bind(&spec, &parts, &options) else {
         panic!("expected a refusal");
     };
     golden("every_option__aloha2__refused", &refusal.to_string());
@@ -485,7 +494,7 @@ fn an_ambiguous_selector_and_an_unallowed_resize() {
 
 fn inline(json: &str, robot_name: &str) -> Result<Binding, BindError> {
     bind(
-        &Policy::parse(json).expect("policy"),
+        &ControllerSpec::parse(json).expect("controller"),
         &robot(robot_name),
         &RunOptions::named("inline"),
     )
@@ -509,11 +518,11 @@ fn a_custom_schema_binds_in_any_authored_field_order() {
         r#"{"xy": ["float32", [17, 2]], "conf": ["float32", [17]]}"#,
         r#"{"conf": ["float32", [17]], "xy": ["float32", [17, 2]]}"#,
     ] {
-        let policy = format!(
+        let controller = format!(
             r#"{{"hz": 15, "inputs": {{"pose": {{"kind": "pose/coco17", "at": "pose", "fields": {fields}}}}}}}"#
         );
         bind(
-            &Policy::parse(&policy).expect("policy"),
+            &ControllerSpec::parse(&controller).expect("controller"),
             &parts,
             &RunOptions::named("inline"),
         )
@@ -725,7 +734,7 @@ fn optional_entries_blank_or_drop_only_when_allowed() {
             "size": [224, 224]}}}"#,
         "ur10e",
     );
-    assert!(text.contains("[not_allowed] input \"low\" (kind camera, at \"scene/cam_low\") is optional, but nothing allows it to read blank when its part is absent.\n    needs: blank (it is optional)\n    fix: allow=[\"blank\"] on the entry, the policy or the bind call (or drop optional)"), "{text}");
+    assert!(text.contains("[not_allowed] input \"low\" (kind camera, at \"scene/cam_low\") is optional, but nothing allows it to read blank when its part is absent.\n    needs: blank (it is optional)\n    fix: allow=[\"blank\"] on the entry, the controller or the bind call (or drop optional)"), "{text}");
     let text = refusal_text(
         r#"{"hz": 10, "inputs": {"low": {"kind": "camera", "at": "scene/cam_low", "optional": true}},
             "allow": ["blank"]}"#,
@@ -765,8 +774,8 @@ fn an_optional_entry_that_may_not_stay_unbound_is_refused_at_once() {
             "blank",
         ),
     ] {
-        let policy = Policy::parse(json).expect("policy");
-        let err = bind(&policy, &parts, &options).expect_err("refused");
+        let spec = ControllerSpec::parse(json).expect("controller");
+        let err = bind(&spec, &parts, &options).expect_err("refused");
         assert_eq!(err.waiting_for(), None, "{err}");
         let text = err.to_string();
         assert!(
@@ -775,21 +784,21 @@ fn an_optional_entry_that_may_not_stay_unbound_is_refused_at_once() {
         );
         assert!(text.contains(&format!("fix: allow=[{allow:?}]")), "{text}");
     }
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 20, "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"],
             "optional": true}}}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let allowed = options.clone().allow(Allow::Blank);
-    assert!(bind(&policy, &parts, &allowed).is_ok());
+    assert!(bind(&spec, &parts, &allowed).is_ok());
 }
 
 #[test]
 fn captures_scope_and_qualified_selectors() {
     let mut g1 = robot("g1");
     g1.retain(|p| !p.path.as_str().starts_with("left/hand"));
-    let policy = policy("dex_grasp");
-    let b = bind(&policy, &g1, &RunOptions::named("dex_grasp")).expect("inferred");
+    let controller = controller("dex_grasp");
+    let b = bind(&controller, &g1, &RunOptions::named("dex_grasp")).expect("inferred");
     assert_eq!(b.captures, [("side".into(), "right".into())]);
     let mut wide = String::from("{");
     for i in 0..70 {
@@ -803,11 +812,11 @@ fn captures_scope_and_qualified_selectors() {
     )
     .expect("map");
     let err = bind(
-        &Policy::parse(
+        &ControllerSpec::parse(
             r#"{"hz": 1, "inputs": {"x": {"kind": "text", "at": "{p}/{q}"},
                                     "y": {"kind": "text", "at": "{r}/{s}"}}}"#,
         )
-        .expect("policy"),
+        .expect("controller"),
         &parts,
         &RunOptions::named("wide"),
     )
@@ -819,18 +828,18 @@ fn captures_scope_and_qualified_selectors() {
             .into_iter()
             .filter(|p| p.path.as_str() == "goal/cmd_vel"),
     );
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 50, "inputs": {"goal": {"kind": "velocity", "at": "supervisor:goal/cmd_vel"}},
             "actions": {"legs": {"kind": "joints", "at": "legs", "chunk": 1}}}"#,
     )
-    .expect("policy");
-    let err = bind(&policy, &session, &RunOptions::named("loco")).expect_err("which robot");
+    .expect("controller");
+    let err = bind(&spec, &session, &RunOptions::named("loco")).expect_err("which robot");
     assert!(
         err.to_string().contains(r#"at={"legs": "go2/legs"}"#),
         "{err}"
     );
     let b = bind(
-        &policy,
+        &spec,
         &session,
         &RunOptions::named("loco").robot("go2").expect("robot"),
     )
@@ -906,7 +915,7 @@ fn eyeball_rig(extra: &[(&str, &str)]) -> (Vec<PartSpec>, Vec<Place>) {
 }
 
 #[test]
-fn one_policy_binds_across_placed_robots() {
+fn one_controller_binds_across_placed_robots() {
     let (parts, places) = eyeball_rig(&[]);
     let target = Target {
         parts: &parts,
@@ -914,7 +923,7 @@ fn one_policy_binds_across_placed_robots() {
         ..Target::default()
     };
     let b = bind_in(
-        &policy("eyeball_tracker"),
+        &controller("eyeball_tracker"),
         &target,
         &RunOptions::named("tracker"),
     )
@@ -937,8 +946,10 @@ fn one_policy_binds_across_placed_robots() {
     golden("eyeball_tracker__eyeball_rig", &b.table());
 
     let jaw = bind_in(
-        &Policy::parse(r#"{"hz": 30, "actions": {"jaw": {"kind": "joints", "at": "jaw"}}}"#)
-            .expect("policy"),
+        &ControllerSpec::parse(
+            r#"{"hz": 30, "actions": {"jaw": {"kind": "joints", "at": "jaw"}}}"#,
+        )
+        .expect("controller"),
         &target,
         &RunOptions::named("jaw").robot("skull").expect("robot"),
     )
@@ -954,12 +965,12 @@ fn a_view_refuses_ambiguous_unplaced_and_lockstep_spans() {
         places: &places,
         ..Target::default()
     };
-    let spans = Policy::parse(
+    let spans = ControllerSpec::parse(
         r#"{"hz": 30, "actions": {
             "gaze": {"kind": "joints", "at": "eyes/*/gaze"},
             "arm": {"kind": "joints", "at": "ur10e:arm"}}}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let refusal = match bind_in(&spans, &target, &RunOptions::named("spans")) {
         Err(BindError::Refused(refusal)) => *refusal,
         other => panic!("{other:?}"),
@@ -982,12 +993,12 @@ fn a_views_refusal_names_a_part_as_its_robot_declared_it() {
         places: &places,
         ..Target::default()
     };
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 30, "actions": {"gaze": {"kind": "joints", "at": "eyes/left/gaze",
             "names": "positional", "count": 7}}}"#,
     )
-    .expect("policy");
-    let refusal = match bind_in(&policy, &target, &RunOptions::named("seven")) {
+    .expect("controller");
+    let refusal = match bind_in(&spec, &target, &RunOptions::named("seven")) {
         Err(BindError::Refused(refusal)) => *refusal,
         other => panic!("{other:?}"),
     };
@@ -1038,9 +1049,9 @@ fn before_any_robot_the_robots_entries_name_are_what_a_bind_waits_for() {
         ),
     ];
     for (json, options, want) in cases {
-        let policy = Policy::parse(json).expect("policy");
+        let spec = ControllerSpec::parse(json).expect("controller");
         assert_eq!(
-            waiting_before_any(&policy, options.unwrap_or(&named)).as_deref(),
+            waiting_before_any(&spec, options.unwrap_or(&named)).as_deref(),
             want,
             "{json}"
         );
@@ -1052,8 +1063,8 @@ fn only_a_robot_that_has_not_appeared_is_waited_for() {
     let parts = robot("ur10e");
     let options = RunOptions::named("reader").robot("ur10e").expect("robot");
     let refusal = |json: &str| {
-        let policy = Policy::parse(json).expect("policy");
-        bind(&policy, &parts, &options).expect_err("refused")
+        let spec = ControllerSpec::parse(json).expect("controller");
+        bind(&spec, &parts, &options).expect_err("refused")
     };
     let absent = refusal(
         r#"{"hz": 20, "inputs": {
@@ -1081,13 +1092,13 @@ fn only_a_robot_that_has_not_appeared_is_waited_for() {
             "target": {"kind": "joints", "at": "tracker:target", "fields": ["pos"]}}}"#,
     );
     assert_eq!(both.waiting_for(), None, "{both}");
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 20, "inputs": {"target": {"kind": "joints", "at": "tracker:target",
             "fields": ["pos"], "count": 2, "optional": true}},
             "allow": ["blank"]}"#,
     )
-    .expect("policy");
-    let bound = bind(&policy, &parts, &options).unwrap_or_else(|err| panic!("{err}"));
+    .expect("controller");
+    let bound = bind(&spec, &parts, &options).unwrap_or_else(|err| panic!("{err}"));
     assert_eq!(bound.input("target").expect("row").status, Status::Blank);
 }
 
@@ -1102,13 +1113,13 @@ fn switches_and_values_bind_by_kind() {
 
 #[test]
 fn a_custom_kind_blanks_from_its_fields_schema() {
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 15, "inputs": {"pose": {"kind": "pose/coco17", "at": "tracker:aim",
             "optional": true, "allow": ["blank"],
             "fields": {"xy": ["float32", [17, 2]], "conf": ["float32", [17]]}}}}"#,
     )
-    .expect("policy");
-    let bound = bind(&policy, &robot("ur10e"), &RunOptions::named("inline"))
+    .expect("controller");
+    let bound = bind(&spec, &robot("ur10e"), &RunOptions::named("inline"))
         .unwrap_or_else(|err| panic!("{err}"));
     let row = bound.input("pose").expect("pose");
     assert_eq!(row.status, Status::Blank);
@@ -1150,9 +1161,9 @@ fn inline_robot(json: &str) -> Vec<PartSpec> {
     parts
 }
 
-fn on_inline(robot: &str, policy: &str) -> Result<Binding, BindError> {
+fn on_inline(robot: &str, controller: &str) -> Result<Binding, BindError> {
     bind(
-        &Policy::parse(policy).expect("policy"),
+        &ControllerSpec::parse(controller).expect("controller"),
         &inline_robot(robot),
         &RunOptions::named("inline"),
     )
@@ -1422,8 +1433,8 @@ fn input_fields_keep_their_dtype_and_affines_count_elements() {
 fn an_absent_optional_input_blanks_to_its_declared_shape_and_preprocessing() {
     use rlmesh_session_core::spec::plan::Step;
     let blank = |entry: &str| {
-        let policy = format!(r#"{{"hz": 10, "inputs": {{"x": {entry}}}, "allow": ["blank"]}}"#);
-        let b = inline(&policy, "ur10e").unwrap_or_else(|e| panic!("{entry}: {e}"));
+        let controller = format!(r#"{{"hz": 10, "inputs": {{"x": {entry}}}, "allow": ["blank"]}}"#);
+        let b = inline(&controller, "ur10e").unwrap_or_else(|e| panic!("{entry}: {e}"));
         let fill = match b.input("x").expect("x").plan.steps.as_slice() {
             [Step::Blank { fill, .. }] => fill.clone(),
             other => panic!("{other:?}"),
@@ -1547,13 +1558,14 @@ fn a_joint_count_must_match_the_robots() {
 #[test]
 fn a_given_capture_narrows_the_others_candidates() {
     let parts = inline_robot(r#"{"l/x": {"kind": "text"}, "r/y": {"kind": "text"}}"#);
-    let policy = Policy::parse(r#"{"hz": 10, "inputs": {"t": {"kind": "text", "at": "{s}/{t}"}}}"#)
-        .expect("policy");
+    let spec =
+        ControllerSpec::parse(r#"{"hz": 10, "inputs": {"t": {"kind": "text", "at": "{s}/{t}"}}}"#)
+            .expect("controller");
     for (name, value) in [("s", "l"), ("t", "x")] {
         let options = RunOptions::named("inline")
             .capture(name, value)
             .expect("capture");
-        let b = bind(&policy, &parts, &options).unwrap_or_else(|e| panic!("{name}={value}: {e}"));
+        let b = bind(&spec, &parts, &options).unwrap_or_else(|e| panic!("{name}={value}: {e}"));
         assert_eq!(
             b.input("t")
                 .and_then(|r| r.part.as_ref())
@@ -1599,11 +1611,11 @@ fn member(id: &str, present: bool) -> ParticipantInfo {
 #[test]
 fn an_optional_entry_blanks_instead_of_binding_a_departed_robots_part() {
     let parts = robot("ur10e");
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 10, "inputs": {"c": {"kind": "camera", "at": "wrist/cam", "optional": true,
             "size": [480, 640]}}, "allow": ["blank"]}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let options = RunOptions::named("inline").robot("ur10e").expect("robot");
     for (present, status) in [(true, Status::Bound), (false, Status::Blank)] {
         let roster = [member("ur10e", present)];
@@ -1612,14 +1624,14 @@ fn an_optional_entry_blanks_instead_of_binding_a_departed_robots_part() {
             roster: &roster,
             ..Target::default()
         };
-        let b = bind_in(&policy, &target, &options).unwrap_or_else(|e| panic!("{e}"));
+        let b = bind_in(&spec, &target, &options).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(b.input("c").expect("c").status, status, "present {present}");
     }
-    let required = Policy::parse(
+    let required = ControllerSpec::parse(
         r#"{"hz": 10, "inputs": {"c": {"kind": "camera", "at": "wrist/cam"}},
             "allow": ["blank"]}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let roster = [member("ur10e", false)];
     let target = Target {
         parts: &parts,
@@ -1643,11 +1655,11 @@ fn a_view_waits_for_a_placed_robot_that_has_declared_nothing() {
         places: &places,
         ..Target::default()
     };
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 30, "actions": {"gaze": {"kind": "joints", "at": "eyes/extra/gaze"}}}"#,
     )
-    .expect("policy");
-    let err = bind_in(&policy, &target, &RunOptions::named("extra")).expect_err("waits");
+    .expect("controller");
+    let err = bind_in(&spec, &target, &RunOptions::named("extra")).expect_err("waits");
     assert_eq!(
         err.waiting_for().as_deref(),
         Some(
@@ -1658,13 +1670,13 @@ fn a_view_waits_for_a_placed_robot_that_has_declared_nothing() {
 
 #[test]
 fn an_optional_entry_on_an_absent_robot_without_blank_is_refused_not_waited_for() {
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 20, "inputs": {"target": {"kind": "joints", "at": "tracker:target",
             "fields": ["pos"], "count": 2, "optional": true}}}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let options = RunOptions::named("reader").robot("ur10e").expect("robot");
-    let err = bind(&policy, &robot("ur10e"), &options).expect_err("refused");
+    let err = bind(&spec, &robot("ur10e"), &options).expect_err("refused");
     assert_eq!(err.waiting_for(), None);
     let text = err.to_string();
     assert!(

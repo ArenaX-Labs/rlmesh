@@ -132,8 +132,10 @@ def test_one_program_shadows_on_a_disarmed_session_and_commands_once_armed(
     steps: list[rlmesh.Step] = []
     with (
         Rig(host) as rig,
-        rlmesh.Policy(TRACKER, session=host, name="tracker", publishes=AIM) as tracker,
-        rlmesh.Policy(VIEWER, session=host, name="viewer") as viewer,
+        rlmesh.Controller(
+            TRACKER, session=host, name="tracker", publishes=AIM
+        ) as tracker,
+        rlmesh.Controller(VIEWER, session=host, name="viewer") as viewer,
     ):
         tracker.bind()
 
@@ -204,8 +206,10 @@ def test_in_command_mode_the_viewer_waits_for_the_aim_until_the_session_is_armed
     aims: list[np.ndarray[Any, Any]] = []
     with (
         Rig(host) as rig,
-        rlmesh.Policy(TRACKER, session=host, name="tracker", publishes=AIM) as tracker,
-        rlmesh.Policy(VIEWER, session=host, name="viewer") as viewer,
+        rlmesh.Controller(
+            TRACKER, session=host, name="tracker", publishes=AIM
+        ) as tracker,
+        rlmesh.Controller(VIEWER, session=host, name="viewer") as viewer,
     ):
         tracker.bind()
 
@@ -242,7 +246,7 @@ def test_in_command_mode_the_viewer_waits_for_the_aim_until_the_session_is_armed
 def test_a_shadow_run_surfaces_an_action_the_binding_refuses(host: rlmesh.Host) -> None:
     with (
         Rig(host) as rig,
-        rlmesh.Policy(TRACKER, session=host, name="tracker") as tracker,
+        rlmesh.Controller(TRACKER, session=host, name="tracker") as tracker,
     ):
         tracker.bind()
 

@@ -2,8 +2,8 @@
 use crate::prelude::*;
 
 use crate::spec::apply::{ApplyError, Tensor, decode};
+use crate::spec::controller::ImageLayout;
 use crate::spec::image::{Image, crop_cut, fit_resize, normalise_table};
-use crate::spec::policy::ImageLayout;
 use crate::spec::role::apply::{Array, cast, err, f32_tensor};
 use crate::spec::role::plan::ImagePlan;
 use crate::wire::part::DType;
@@ -217,8 +217,8 @@ fn to_chw(tensor: &Tensor) -> Tensor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spec::controller::Resample;
     use crate::spec::plan::Fit;
-    use crate::spec::policy::Resample;
     use crate::spec::role::input::StackPad;
     use crate::spec::role::path::NodePath;
 

@@ -12,7 +12,7 @@ fn a_virtual_session_ticks_through_the_barrier() {
     let mut f = {
         for (id, roles, priority) in [
             ("robot", vec![Role::Embodiment], PriorityClass::Scripted),
-            ("policy", vec![Role::Controller], PriorityClass::Model),
+            ("controller", vec![Role::Controller], PriorityClass::Model),
         ] {
             auth.apply(
                 Request {
@@ -30,7 +30,7 @@ fn a_virtual_session_ticks_through_the_barrier() {
     f.run("robot", declare(&robot_map("")), 0).expect("declare");
     let channels = vec![f.ch("cmd1")];
     f.run(
-        "policy",
+        "controller",
         Command::DeclareBinding {
             fingerprint: Fingerprint::from(5),
             revision: 1,
@@ -43,7 +43,7 @@ fn a_virtual_session_ticks_through_the_barrier() {
         0,
     )
     .expect("bind at 500 Hz: every second 1 ms tick");
-    f.run("policy", Command::Arm, 0).expect("arm");
+    f.run("controller", Command::Arm, 0).expect("arm");
     assert_eq!(
         f.auth.snapshot(Vec::new(), 0).clock_mode,
         ClockMode::Virtual
@@ -54,10 +54,10 @@ fn a_virtual_session_ticks_through_the_barrier() {
     };
     f.run("robot", ready(0), 1).expect("ready");
     let ticks = f.auth.take_ticks();
-    assert!(matches!(ticks.as_slice(), [VirtualTick::Observe(s)] if s.due == [pid("policy")]));
+    assert!(matches!(ticks.as_slice(), [VirtualTick::Observe(s)] if s.due == [pid("controller")]));
     let revision = f.auth.revision();
     f.run(
-        "policy",
+        "controller",
         Command::Decided {
             tick: 0,
             chunks: Vec::new(),
@@ -97,7 +97,7 @@ fn armed_at(replan_hz: f64) -> Fixture {
     );
     for (id, roles, priority) in [
         ("robot", vec![Role::Embodiment], PriorityClass::Scripted),
-        ("policy", vec![Role::Controller], PriorityClass::Model),
+        ("controller", vec![Role::Controller], PriorityClass::Model),
     ] {
         auth.apply(
             Request {
@@ -114,7 +114,7 @@ fn armed_at(replan_hz: f64) -> Fixture {
     f.run("robot", declare(&robot_map("")), 0).expect("declare");
     let channels = vec![f.ch("cmd1")];
     f.run(
-        "policy",
+        "controller",
         Command::DeclareBinding {
             fingerprint: Fingerprint::from(5),
             revision: 1,
@@ -127,7 +127,7 @@ fn armed_at(replan_hz: f64) -> Fixture {
         0,
     )
     .expect("bind");
-    f.run("policy", Command::Arm, 0).expect("arm");
+    f.run("controller", Command::Arm, 0).expect("arm");
     f
 }
 
@@ -152,8 +152,8 @@ fn a_controller_that_leaves_stops_holding_up_the_barrier() {
     let mut f = armed_at(500.0);
     ready_first_tick(&mut f);
     let ticks = f.auth.take_ticks();
-    assert!(matches!(ticks.as_slice(), [VirtualTick::Observe(s)] if s.due == [pid("policy")]));
-    f.auth.participant_lost(&pid("policy"), 2);
+    assert!(matches!(ticks.as_slice(), [VirtualTick::Observe(s)] if s.due == [pid("controller")]));
+    f.auth.participant_lost(&pid("controller"), 2);
     assert!(matches!(f.auth.take_ticks().as_slice(), [VirtualTick::Step(s)] if s.tick == 0));
 }
 
@@ -169,15 +169,15 @@ fn a_controller_is_due_once_every_period_of_ticks() {
         other => panic!("{other:?}"),
     };
     f.run("robot", ready(0), 1).expect("ready");
-    assert_eq!(due(&f.auth.take_ticks()), [pid("policy")]);
+    assert_eq!(due(&f.auth.take_ticks()), [pid("controller")]);
     let decided = Command::Decided {
         tick: 0,
         chunks: Vec::new(),
     };
-    f.run("policy", decided, 2).expect("decided");
+    f.run("controller", decided, 2).expect("decided");
     f.auth.take_ticks();
     f.run("robot", ready(1), 3).expect("ready");
     assert!(due(&f.auth.take_ticks()).is_empty());
     f.run("robot", ready(2), 4).expect("ready");
-    assert_eq!(due(&f.auth.take_ticks()), [pid("policy")]);
+    assert_eq!(due(&f.auth.take_ticks()), [pid("controller")]);
 }

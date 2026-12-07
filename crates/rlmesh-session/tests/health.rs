@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use rlmesh_session::edge::{EdgeConfig, Rejection, Robot};
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::{DType, ParticipantId, PriorityClass, Role, SessionId, TenantId};
 use rlmesh_session::{
@@ -97,12 +97,17 @@ impl World {
         )
     }
 
-    async fn policy(&self, name: &str, policy: &str, priority: PriorityClass) -> Arc<Controller> {
+    async fn controller(
+        &self,
+        name: &str,
+        controller: &str,
+        priority: PriorityClass,
+    ) -> Arc<Controller> {
         let p = self.join(name, Role::Controller, priority).await;
         Arc::new(
             Controller::bind(
                 Arc::new(p),
-                &Policy::parse(policy).expect("policy"),
+                &ControllerSpec::parse(controller).expect("controller"),
                 &RunOptions::named(name),
                 ControllerConfig::default(),
             )
@@ -156,8 +161,12 @@ async fn an_observer_reads_every_link_and_each_robots_refusals_by_reason() {
         spin(one.clone(), stop.clone()),
         spin(two.clone(), stop.clone()),
     ];
-    let tracker = world.policy("tracker", TRACKER, PriorityClass::Model).await;
-    let viewer = world.policy("viewer", VIEWER, PriorityClass::Model).await;
+    let tracker = world
+        .controller("tracker", TRACKER, PriorityClass::Model)
+        .await;
+    let viewer = world
+        .controller("viewer", VIEWER, PriorityClass::Model)
+        .await;
     let run = {
         let tracker = tracker.clone();
         std::thread::spawn(move || {
@@ -169,7 +178,9 @@ async fn an_observer_reads_every_link_and_each_robots_refusals_by_reason() {
     };
     wait_until("the tracker sending", || tracker.stats().chunks_sent > 10).await;
 
-    let prober = world.policy("prober", PROBE, PriorityClass::Operator).await;
+    let prober = world
+        .controller("prober", PROBE, PriorityClass::Operator)
+        .await;
     prober.acquire().await.expect("the prober takes eye 2");
     let nan = Value::Tensor(Tensor::from_f64(DType::F32, vec![5, 2], &[f64::NAN; 10]));
     let refused = |robot: &Robot| {

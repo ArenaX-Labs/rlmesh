@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use rlmesh_session::edge::{EdgeConfig, EdgeMode, Published, Robot};
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::{
     DType, ParticipantId, PriorityClass, ReasonCode, Role, SessionId, TenantId,
@@ -116,12 +116,12 @@ impl World {
         }
     }
 
-    async fn bind(&self, id: &str, policy: &str, timeout: Duration) -> Controller {
+    async fn bind(&self, id: &str, controller: &str, timeout: Duration) -> Controller {
         let p = self.join(id, vec![Role::Controller]).await;
         let options = RunOptions::named(id).robot("ur10e").expect("robot");
         Controller::bind(
             Arc::new(p),
-            &Policy::parse(policy).expect("policy"),
+            &ControllerSpec::parse(controller).expect("controller"),
             &options,
             ControllerConfig {
                 bind_timeout: timeout,
@@ -228,7 +228,7 @@ fn publish_robot(
     move |fields| robot.publish(path, clock.now_ns(), fields).ok().flatten()
 }
 
-fn publish_policy(
+fn publish_controller(
     publisher: &Publisher,
     path: &'static str,
 ) -> impl Fn(&[&[u8]]) -> Option<u64> + Send + 'static {
@@ -334,7 +334,7 @@ fn run(controller: &Arc<Controller>) -> std::thread::JoinHandle<Result<(), RunEr
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_policy_reading_a_publishing_policy_reads_it_again_after_it_restarts() {
+async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_restarts() {
     let world = World::start().await;
     let arm = world.robot("ur10e", ARM).await;
     arm.participant().arm().await.expect("arm");
@@ -343,7 +343,7 @@ async fn a_policy_reading_a_publishing_policy_reads_it_again_after_it_restarts()
     let tracker = world.publisher("tracker", TRACKER).await;
     let first_seq = Arc::new(AtomicU64::new(0));
     let tracker_loop = spin_publish(
-        publish_policy(&tracker, "target"),
+        publish_controller(&tracker, "target"),
         vec![f32s(&[0.25, 0.0])],
         first_seq.clone(),
     );
@@ -382,7 +382,7 @@ async fn a_policy_reading_a_publishing_policy_reads_it_again_after_it_restarts()
     let tracker = world.publisher("tracker", TRACKER).await;
     let second_seq = Arc::new(AtomicU64::new(0));
     let tracker_loop = spin_publish(
-        publish_policy(&tracker, "target"),
+        publish_controller(&tracker, "target"),
         vec![f32s(&[0.75, 0.0])],
         second_seq.clone(),
     );
@@ -499,7 +499,7 @@ async fn a_robot_whose_state_is_read_leaves_and_comes_back_and_the_arm_keeps_its
 const EYE: &str = r#"{"rgb": {"kind": "camera", "width": 32, "height": 24, "hz": 30}}"#;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_policy_reading_a_camera_sees_it_again_after_the_camera_restarts() {
+async fn a_controller_reading_a_camera_sees_it_again_after_the_camera_restarts() {
     let world = World::start().await;
     let arm = world.robot("ur10e", ARM).await;
     arm.participant().arm().await.expect("arm");
@@ -580,7 +580,7 @@ async fn a_part_that_comes_back_as_something_else_stops_the_run_and_says_what_ch
     let arm_loop = spin_arm(arm.clone(), log.clone());
     let tracker = world.publisher("tracker", TRACKER).await;
     let tracker_loop = spin_publish(
-        publish_policy(&tracker, "target"),
+        publish_controller(&tracker, "target"),
         vec![f32s(&[0.25, 0.0])],
         Arc::default(),
     );
@@ -750,7 +750,7 @@ async fn only_robot_closes_and_returns(named: bool) {
     let holder = Arc::new(
         Controller::bind(
             Arc::new(p),
-            &Policy::parse(HOLD).expect("policy"),
+            &ControllerSpec::parse(HOLD).expect("controller"),
             &options,
             ControllerConfig::default(),
         )
@@ -809,11 +809,11 @@ async fn only_robot_closes_and_returns(named: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_policy_bound_to_its_only_robot_by_name_binds_again_when_it_closes_and_returns() {
+async fn a_controller_bound_to_its_only_robot_by_name_binds_again_when_it_closes_and_returns() {
     only_robot_closes_and_returns(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_policy_bound_to_the_view_of_its_only_robot_binds_again_when_it_closes_and_returns() {
+async fn a_controller_bound_to_the_view_of_its_only_robot_binds_again_when_it_closes_and_returns() {
     only_robot_closes_and_returns(false).await;
 }

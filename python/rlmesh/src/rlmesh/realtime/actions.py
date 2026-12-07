@@ -1,6 +1,6 @@
-"""Typed constructors for a policy's actions (Experimental).
+"""Typed constructors for a controller's actions (Experimental).
 
-Each returns the plain dict the policy map takes, with only the keys given,
+Each returns the plain dict the controller spec takes, with only the keys given,
 so a map can mix them with dicts and the host still checks every rule::
 
     from rlmesh.realtime import actions
@@ -15,11 +15,11 @@ Only a kind a robot can be commanded through has an action.
 
 Keyword arguments every action takes: ``command`` (the part's command
 mode; the binding refuses a part in another), ``hz`` (the rate of the
-actions in a chunk; default the policy's), ``chunk`` (actions per chunk,
+actions in a chunk; default the controller's), ``chunk`` (actions per chunk,
 default 1), ``t0`` (when a chunk's first action is due: ``"snapshot"``,
 the default, at the observation it was computed from, or ``"send"``),
 ``ttl_ms`` (a cap on a chunk's life), ``optional`` (may stay unbound, its
-chunks dropped; it needs ``"drop"`` in ``allow``, the entry's, the policy's
+chunks dropped; it needs ``"drop"`` in ``allow``, the entry's, the controller's
 or the bind call's, or the binding is refused) and ``allow``. Numeric kinds take ``units``, ``scale``,
 ``offset`` and ``range`` as inputs do.
 """

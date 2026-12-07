@@ -12,8 +12,8 @@ use crate::wire::{ChannelId, Fingerprint, ParticipantId, StreamContract};
 
 use crate::spec::canonical;
 use crate::spec::contract;
+use crate::spec::controller::{Allow, Entry};
 use crate::spec::kinds::Kind;
-use crate::spec::policy::{Allow, Entry};
 use crate::spec::selector::{Selector, below};
 
 impl<'a> Binder<'a> {
@@ -40,10 +40,10 @@ impl<'a> Binder<'a> {
                 robot,
             }
         };
-        for input in &self.policy.inputs {
+        for input in &self.spec.inputs {
             slots.push(make(Dir::In, &input.entry, Some(input), None));
         }
-        for action in &self.policy.actions {
+        for action in &self.spec.actions {
             slots.push(make(Dir::Out, &action.entry, None, Some(action)));
         }
         slots
@@ -134,7 +134,7 @@ impl<'a> Binder<'a> {
                     vec![
                         format!("    needs: {allow} (it is optional)"),
                         format!(
-                            "    fix: allow=[{:?}] on the entry, the policy or the bind call \
+                            "    fix: allow=[{:?}] on the entry, the controller or the bind call \
                              (or drop optional)",
                             allow.name()
                         ),
@@ -408,7 +408,7 @@ impl<'a> Binder<'a> {
             }
         }
 
-        let replan = self.policy.hz;
+        let replan = self.spec.hz;
         let mut inputs = Vec::new();
         let mut actions = Vec::new();
         for (i, slot) in slots.iter().enumerate() {
@@ -474,7 +474,7 @@ impl<'a> Binder<'a> {
             actions.iter_mut().for_each(|r| declared(&mut r.part));
         }
         let mut binding = Binding {
-            policy: self.options.name.clone(),
+            controller: self.options.name.clone(),
             robot: self.robot.clone(),
             places: self.places.to_vec(),
             under: self.options.under.as_ref().map(ToString::to_string),

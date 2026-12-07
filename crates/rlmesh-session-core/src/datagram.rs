@@ -504,7 +504,7 @@ mod tests {
         assert!(codec::encode_sample(&real).to_vec().len() + OVERHEAD <= bound);
         assert!(fits(bound), "a two-joint state fits: {bound} bytes");
 
-        let source = ParticipantId::new("policy").expect("id");
+        let source = ParticipantId::new("controller").expect("id");
         let chunk = ActionChunk {
             channel: ChannelId(7),
             epoch: Epoch(u64::MAX),

@@ -1,22 +1,22 @@
-//! A policy's inputs, built by kind: one constructor per kind, a setter per
+//! A controller's inputs, built by kind: one constructor per kind, a setter per
 //! key.
 //!
-//! Each builder stands for one input entry of the policy map, with only
-//! the keys set; [`Policy::builder`](crate::spec::Policy::builder) takes it
+//! Each builder stands for one input entry of the controller spec, with only
+//! the keys set; [`ControllerSpec::builder`](crate::spec::ControllerSpec::builder) takes it
 //! beside entries written as JSON. The address is set with `at`
 //! (`robot:path`, a path below the scope such as `wrist/cam`, or `/path`
 //! from the robot's root; a segment may be `*` or a `{capture}`); without
 //! one, the entry binds any part of its kind. Values the types cannot rule
-//! out (a size of 0, an unknown frame name) are refused when the policy is
+//! out (a size of 0, an unknown frame name) are refused when the controller is
 //! built, naming the entry.
 //!
 //! ```
 //! use core::time::Duration;
 //!
 //! use rlmesh_session_core::spec::inputs::{self, Allow, DType, JointField};
-//! use rlmesh_session_core::spec::Policy;
+//! use rlmesh_session_core::spec::ControllerSpec;
 //!
-//! let policy = Policy::builder()
+//! let spec = ControllerSpec::builder()
 //!     .hz(15)
 //!     .input(
 //!         "image",
@@ -37,7 +37,7 @@
 //!     )
 //!     .input("task", inputs::text().optional(true))
 //!     .build()?;
-//! assert_eq!(policy.inputs[0].size, Some((224, 224)));
+//! assert_eq!(spec.inputs[0].size, Some((224, 224)));
 //! # Ok::<(), String>(())
 //! ```
 //!
@@ -52,10 +52,10 @@ use crate::prelude::*;
 
 use serde_json::Value as Json;
 
-use crate::spec::policy::{Draft, Val, builder, named};
+use crate::spec::controller::{Draft, Val, builder, named};
 
 pub use crate::spec::Rotation;
-pub use crate::spec::policy::{
+pub use crate::spec::controller::{
     Allow, Array, ImageFormat, ImageLayout, PerElement, Resample, Source,
 };
 pub use crate::wire::part::DType;
@@ -254,7 +254,7 @@ builder! {
 
 builder! {
     /// An input reading a declared part; see [`of`]. It takes the setters
-    /// of the part's kind: another is refused when the policy is built.
+    /// of the part's kind: another is refused when the controller is built.
     Of => InputEntry [
         size, layout, format, resample, crop, upside_down, dtype, range, frame, child, point,
         names, positional, count, unit, scale, offset, rotation, shape, source,
@@ -377,7 +377,7 @@ pub fn custom(kind: impl Into<String>) -> Custom {
 }
 
 /// An input reading `part`, one part of a robot map as JSON (such as a
-/// policy's own published part): its kind copied, and its fields when the
+/// controller's own published part): its kind copied, and its fields when the
 /// kind declares them (`joints`, `hand`, `imu` and custom kinds).
 ///
 /// ```

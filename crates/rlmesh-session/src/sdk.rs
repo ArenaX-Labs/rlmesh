@@ -16,8 +16,8 @@ use crate::lobby::{Leave, Lobby, LobbyClient, find_home, leave, run_address, wai
 use crate::participant::Participant;
 use crate::spec::apply::Tensor;
 use crate::spec::bind::Dir;
-use crate::spec::policy::Allow;
-use crate::spec::{BindError, Policy, RunOptions};
+use crate::spec::controller::Allow;
+use crate::spec::{BindError, ControllerSpec, RunOptions};
 #[cfg(feature = "fleet")]
 use crate::wire::{AuthorityView, MemberStage, ParticipantId, RunStage, RunState};
 use crate::wire::{CtlStatus, DType, PriorityClass, ReasonCode, Role};
@@ -163,10 +163,10 @@ pub fn tensor(entry: &str, dtype: &str, shape: Vec<u32>, data: Vec<u8>) -> Resul
     Ok(Tensor { dtype, shape, data })
 }
 
-/// A policy's run-time options. Maps are applied sorted, so errors
+/// A controller's run-time options. Maps are applied sorted, so errors
 /// come in a stable order.
 pub struct BindOptions<'a> {
-    /// The policy's participant id.
+    /// The controller's participant id.
     pub name: &'a str,
     /// The robot to bind to; `None`: the session's view of every robot
     /// (each under its name; actions name theirs, `eye-1:gaze`).
@@ -722,50 +722,50 @@ pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
     }
 }
 
-/// Why [`bind_policy`] failed.
+/// Why [`bind_controller`] failed.
 #[derive(Debug, thiserror::Error)]
-pub enum BindPolicyError {
-    /// The policy map does not parse.
+pub enum BindControllerError {
+    /// The controller spec does not parse.
     #[error("binding refused: {0}")]
-    Policy(String),
+    Spec(String),
     /// Joining or binding failed.
     #[error(transparent)]
     Controller(#[from] ControllerError),
 }
 
-/// Joins as policy `name` at `priority`, waits for the robot's parts, binds
-/// `policy_json` with `options` and declares the binding. A refused
-/// policy leaves the session.
-pub async fn bind_policy(
+/// Joins as controller `name` at `priority`, waits for the robot's parts, binds
+/// `spec_json` with `options` and declares the binding. A refused
+/// controller leaves the session.
+pub async fn bind_controller(
     address: &SessionAddress,
     name: &str,
-    policy_json: &str,
+    spec_json: &str,
     options: &RunOptions,
     priority: PriorityClass,
     timeout: Duration,
-) -> Result<Controller, BindPolicyError> {
-    bind_policy_with(address, name, policy_json, None, options, priority, timeout)
+) -> Result<Controller, BindControllerError> {
+    bind_controller_with(address, name, spec_json, None, options, priority, timeout)
         .await
         .map(|(controller, _)| controller)
 }
 
-/// [`bind_policy`] for a policy that also publishes annotations: it joins as a
+/// [`bind_controller`] for a controller that also publishes annotations: it joins as a
 /// controller and an embodiment, declares `publishes_json` (an authored map of
 /// parts, none commandable) under its own name, and returns their publishers.
-/// Its own parts are never bound to it; other policies may read them.
-pub async fn bind_policy_publishing(
+/// Its own parts are never bound to it; other controllers may read them.
+pub async fn bind_controller_publishing(
     address: &SessionAddress,
     name: &str,
-    policy_json: &str,
+    spec_json: &str,
     publishes_json: &str,
     options: &RunOptions,
     priority: PriorityClass,
     timeout: Duration,
-) -> Result<(Controller, Published), BindPolicyError> {
-    let (controller, published) = bind_policy_with(
+) -> Result<(Controller, Published), BindControllerError> {
+    let (controller, published) = bind_controller_with(
         address,
         name,
-        policy_json,
+        spec_json,
         Some(publishes_json),
         options,
         priority,
@@ -773,25 +773,25 @@ pub async fn bind_policy_publishing(
     )
     .await?;
     let published =
-        published.ok_or_else(|| BindPolicyError::Policy(format!("{name}: no parts")))?;
+        published.ok_or_else(|| BindControllerError::Spec(format!("{name}: no parts")))?;
     Ok((controller, published))
 }
 
-async fn bind_policy_with(
+async fn bind_controller_with(
     address: &SessionAddress,
     name: &str,
-    policy_json: &str,
+    spec_json: &str,
     publishes_json: Option<&str>,
     options: &RunOptions,
     priority: PriorityClass,
     timeout: Duration,
-) -> Result<(Controller, Option<Published>), BindPolicyError> {
-    let policy = Policy::parse(policy_json)
-        .map_err(|why| BindPolicyError::Policy(format!("{name}: {why}")))?;
-    bind_built_policy(
+) -> Result<(Controller, Option<Published>), BindControllerError> {
+    let spec = ControllerSpec::parse(spec_json)
+        .map_err(|why| BindControllerError::Spec(format!("{name}: {why}")))?;
+    bind_built_controller(
         address,
         name,
-        &policy,
+        &spec,
         publishes_json,
         options,
         priority,
@@ -800,27 +800,27 @@ async fn bind_policy_with(
     .await
 }
 
-/// [`bind_policy`] (with `publishes_json`, [`bind_policy_publishing`]) for
-/// a policy already built.
-pub async fn bind_built_policy(
+/// [`bind_controller`] (with `publishes_json`, [`bind_controller_publishing`]) for
+/// a controller already built.
+pub async fn bind_built_controller(
     address: &SessionAddress,
     name: &str,
-    policy: &Policy,
+    spec: &ControllerSpec,
     publishes_json: Option<&str>,
     options: &RunOptions,
     priority: PriorityClass,
     timeout: Duration,
-) -> Result<(Controller, Option<Published>), BindPolicyError> {
+) -> Result<(Controller, Option<Published>), BindControllerError> {
     if let Some(json) = publishes_json {
         let commandable = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json)
-            .map_err(|why| BindPolicyError::Policy(format!("{name}: publishes: {why}")))?
+            .map_err(|why| BindControllerError::Spec(format!("{name}: publishes: {why}")))?
             .into_iter()
             .filter(|(_, part)| part.get("command").is_some())
             .map(|(path, _)| path)
             .collect::<Vec<_>>();
         if !commandable.is_empty() {
-            return Err(BindPolicyError::Policy(format!(
-                "{name}: a policy publishes, never takes commands: {} declare `command`",
+            return Err(BindControllerError::Spec(format!(
+                "{name}: a controller publishes, never takes commands: {} declare `command`",
                 commandable.join(", ")
             )));
         }
@@ -853,7 +853,7 @@ pub async fn bind_built_policy(
         ..ControllerConfig::default()
     };
     let participant = Arc::new(participant);
-    match Controller::bind(participant.clone(), policy, options, config).await {
+    match Controller::bind(participant.clone(), spec, options, config).await {
         Ok(controller) => Ok((controller, published)),
         Err(err) => {
             drop(published);
@@ -895,10 +895,10 @@ async fn lockstep_robot_named(
     ))
 }
 
-/// Stops a policy's run, gives its leases back and detaches, once no other
+/// Stops a controller's run, gives its leases back and detaches, once no other
 /// call holds it (a `run` returns within one idle slice; after half a
 /// second it is left to drop).
-pub async fn close_policy(controller: Arc<Controller>) -> Result<(), SessionError> {
+pub async fn close_controller(controller: Arc<Controller>) -> Result<(), SessionError> {
     controller.stop();
     let mut controller = controller;
     for _ in 0..50 {

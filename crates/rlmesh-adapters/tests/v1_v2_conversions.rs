@@ -4,7 +4,7 @@ use rlmesh_adapters::v1::{
     EnvTags, ModelSpec, NoCustoms, SpaceView, Value, resolve, transform_action, transform_obs,
 };
 use rlmesh_session_core::spec::apply::Value as V2Value;
-use rlmesh_session_core::spec::{Binding, Policy, RunOptions, bind, convert, normalise};
+use rlmesh_session_core::spec::{Binding, ControllerSpec, RunOptions, bind, convert, normalise};
 use rlmesh_session_core::wire::part::{Layout, PartSpec};
 use rlmesh_session_core::wire::version::SPEC_VERSION;
 use rlmesh_session_core::wire::{ChannelId, ParticipantId};
@@ -101,7 +101,7 @@ fn v1_bytes(payload: &Value, key: &str) -> Vec<u8> {
     }
 }
 
-fn v2_binding(policy: serde_json::Value) -> Binding {
+fn v2_binding(controller: serde_json::Value) -> Binding {
     let robot = json!({
         "scene/cam": {"kind": "camera", "width": W, "height": H, "hz": 20, "mount": "upside_down"},
         "wrist/cam": {"kind": "camera", "width": W, "height": H, "hz": 20, "mount": "upside_down"},
@@ -127,8 +127,8 @@ fn v2_binding(policy: serde_json::Value) -> Binding {
             part.applied_channel = Some(ChannelId(next));
         }
     }
-    let policy = Policy::parse(&policy.to_string()).expect("policy");
-    bind(&policy, &parts, &RunOptions::named("golden")).expect("v2 binds")
+    let spec = ControllerSpec::parse(&controller.to_string()).expect("controller");
+    bind(&spec, &parts, &RunOptions::named("golden")).expect("v2 binds")
 }
 
 fn packed(part: &PartSpec, values: &[(&str, &[f32])]) -> Vec<u8> {

@@ -783,7 +783,7 @@ mod tests {
     fn a_reader_without_the_key_cannot_read_a_sealed_part_and_a_signed_one_still_verifies() {
         for security in [Security::Mac, Security::Seal] {
             let mut robot = Keyring::new(Some(pid("arm")), 1);
-            let mut reader = Keyring::new(Some(pid("policy")), 1);
+            let mut reader = Keyring::new(Some(pid("controller")), 1);
             robot.install(&stream_key(9, 1, true, security), 0);
             reader.install(&stream_key(9, 1, false, security), 0);
             let sealed = robot.seal_sample(KEY, &sample(1), false).expect("seal");
@@ -814,7 +814,7 @@ mod tests {
     #[test]
     fn rotation_installs_above_the_floor_then_the_first_newer_message_and_retire_drop_the_old() {
         let mut robot_v1 = Keyring::new(Some(pid("arm")), 1);
-        let mut reader = Keyring::new(Some(pid("policy")), 1);
+        let mut reader = Keyring::new(Some(pid("controller")), 1);
         robot_v1.install(&stream_key(9, 1, true, Security::Mac), 0);
         reader.install(&stream_key(9, 1, false, Security::Mac), 0);
         let old = robot_v1.seal_sample(KEY, &sample(1), false).expect("seal");
@@ -862,7 +862,7 @@ mod tests {
         let command = |id, token| IssuedKey {
             key_id: id,
             purpose: KeyPurpose::Command,
-            sender: Some(pid("policy")),
+            sender: Some(pid("controller")),
             robot: Some(pid("arm")),
             channels: vec![ChannelId(3)],
             token: LeaseToken(token),
@@ -882,7 +882,7 @@ mod tests {
         .snapshot(Vec::new(), 0);
         snapshot.leases.push(crate::wire::Lease {
             channel: ChannelId(3),
-            holder: pid("policy"),
+            holder: pid("controller"),
             priority: crate::wire::PriorityClass::Model,
             token: LeaseToken(5),
             ttl_ns: 1,
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn each_subscription_gets_every_sample_once_and_a_newer_key_restarts_it() {
         let mut robot = Keyring::new(Some(pid("arm")), 1);
-        let mut reader = Keyring::new(Some(pid("policy")), 1);
+        let mut reader = Keyring::new(Some(pid("controller")), 1);
         robot.install(&stream_key(9, 1, true, Security::Mac), 0);
         reader.install(&stream_key(9, 1, false, Security::Mac), 0);
         let msg = robot.seal_sample(KEY, &sample(1), false).expect("seal");
@@ -945,7 +945,7 @@ mod tests {
         let key = IssuedKey {
             key_id: 30,
             purpose: KeyPurpose::Command,
-            sender: Some(pid("policy")),
+            sender: Some(pid("controller")),
             robot: Some(pid("arm")),
             channels: vec![ChannelId(3)],
             token: LeaseToken(5),
@@ -955,14 +955,14 @@ mod tests {
             security: Security::Seal,
             generation: 1,
         };
-        let mut holder = Keyring::new(Some(pid("policy")), 1);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
         assert_eq!(holder.install(&key, 0), Some(true));
         let chunk = ActionChunk {
             channel: ChannelId(3),
             epoch: Epoch(1),
             lease_token: LeaseToken(5),
             seq: 1,
-            source: pid("policy"),
+            source: pid("controller"),
             binding: Fingerprint::default(),
             based_on: Vec::new(),
             t0_ns: 0,
@@ -982,7 +982,7 @@ mod tests {
         .snapshot(Vec::new(), 0);
         let lease = crate::wire::Lease {
             channel: ChannelId(3),
-            holder: pid("policy"),
+            holder: pid("controller"),
             priority: crate::wire::PriorityClass::Model,
             token: LeaseToken(5),
             ttl_ns: 1,
@@ -1032,7 +1032,7 @@ mod tests {
         IssuedKey {
             robot: None,
             channels: Vec::new(),
-            ..lease_key(40, KeyPurpose::Estop, "policy", "policy", 0, send)
+            ..lease_key(40, KeyPurpose::Estop, "controller", "controller", 0, send)
         }
     }
 
@@ -1075,7 +1075,7 @@ mod tests {
             .iter()
             .map(|token| crate::wire::Lease {
                 channel: ChannelId(3),
-                holder: pid("policy"),
+                holder: pid("controller"),
                 priority: crate::wire::PriorityClass::Model,
                 token: LeaseToken(*token),
                 ttl_ns: 1,
@@ -1094,7 +1094,7 @@ mod tests {
 
     #[test]
     fn retiring_a_version_leaves_another_robots_slot_alone() {
-        let mut reader = Keyring::new(Some(pid("policy")), 1);
+        let mut reader = Keyring::new(Some(pid("controller")), 1);
         let other = IssuedKey {
             robot: Some(pid("gripper")),
             ..stream_key(10, 1, false, Security::Mac)
@@ -1109,7 +1109,7 @@ mod tests {
     #[test]
     fn a_stream_repeat_is_refused_before_its_tag_is_checked() {
         let mut robot = Keyring::new(Some(pid("arm")), 1);
-        let mut reader = Keyring::new(Some(pid("policy")), 1);
+        let mut reader = Keyring::new(Some(pid("controller")), 1);
         robot.install(&stream_key(9, 1, true, Security::Mac), 0);
         reader.install(&stream_key(9, 1, false, Security::Mac), 0);
         let msg = robot.seal_sample(KEY, &sample(1), false).expect("seal");
@@ -1142,10 +1142,10 @@ mod tests {
 
     #[test]
     fn redelivering_a_held_key_keeps_its_sender_and_counters() {
-        let key = lease_key(30, KeyPurpose::Command, "policy", "arm", 5, true);
-        let mut holder = Keyring::new(Some(pid("policy")), 1);
+        let key = lease_key(30, KeyPurpose::Command, "controller", "arm", 5, true);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
         assert_eq!(holder.install(&key, 0), Some(true));
-        let good = chunk(5, ChannelId(3), "policy");
+        let good = chunk(5, ChannelId(3), "controller");
         let first = holder.seal_chunk(KEY, &pid("arm"), &good).expect("seal");
         assert_eq!(holder.install(&key, 1), Some(true), "a repeat delivery");
         let second = holder.seal_chunk(KEY, &pid("arm"), &good).expect("seal");
@@ -1154,12 +1154,12 @@ mod tests {
 
     #[test]
     fn a_held_key_switches_to_sending_only_when_told_and_only_with_the_same_bytes() {
-        let receiving = lease_key(30, KeyPurpose::Command, "policy", "arm", 5, false);
+        let receiving = lease_key(30, KeyPurpose::Command, "controller", "arm", 5, false);
         let sending = IssuedKey {
             send: true,
             ..receiving.clone()
         };
-        let mut holder = Keyring::new(Some(pid("policy")), 1);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
         assert_eq!(holder.install(&receiving, 0), Some(false));
         assert_eq!(
             holder.install(&receiving, 1),
@@ -1176,7 +1176,7 @@ mod tests {
 
     #[test]
     fn a_delivery_that_changes_a_held_keys_scope_is_refused() {
-        let key = lease_key(30, KeyPurpose::Command, "policy", "arm", 5, false);
+        let key = lease_key(30, KeyPurpose::Command, "controller", "arm", 5, false);
         let moved = IssuedKey {
             token: LeaseToken(6),
             ..key.clone()
@@ -1188,7 +1188,7 @@ mod tests {
 
     #[test]
     fn a_version_below_the_newest_seen_is_refused_though_above_the_floor() {
-        let mut reader = Keyring::new(Some(pid("policy")), 1);
+        let mut reader = Keyring::new(Some(pid("controller")), 1);
         assert_eq!(
             reader.install(&stream_key(12, 3, false, Security::Mac), 0),
             Some(false)
@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn a_retired_lease_key_is_never_installed_again() {
-        let key = lease_key(20, KeyPurpose::Command, "policy", "arm", 5, false);
+        let key = lease_key(20, KeyPurpose::Command, "controller", "arm", 5, false);
         let mut edge = Keyring::new(Some(pid("arm")), 1);
         edge.install(&key, 0);
         edge.retire(20);
@@ -1212,7 +1212,7 @@ mod tests {
 
     #[test]
     fn only_a_newer_generation_of_this_participant_ends_its_keys_and_for_good() {
-        let command = lease_key(20, KeyPurpose::Command, "policy", "arm", 5, false);
+        let command = lease_key(20, KeyPurpose::Command, "controller", "arm", 5, false);
         let mut edge = Keyring::new(Some(pid("arm")), 2);
         edge.install(&command, 0);
         edge.install(&stream_key(9, 1, false, Security::Mac), 0);
@@ -1229,9 +1229,9 @@ mod tests {
     fn an_estop_key_lives_exactly_while_its_senders_generation_does() {
         let mut edge = Keyring::new(Some(pid("arm")), 1);
         edge.install(&estop_key(false), 0);
-        edge.observe(&view(1, &[("policy", 1)], &[]), UNSEEN_TTL_NS);
+        edge.observe(&view(1, &[("controller", 1)], &[]), UNSEEN_TTL_NS);
         assert!(edge.holds(40), "the sender's generation is in effect");
-        edge.observe(&view(2, &[("policy", 2)], &[]), UNSEEN_TTL_NS);
+        edge.observe(&view(2, &[("controller", 2)], &[]), UNSEEN_TTL_NS);
         assert!(!edge.holds(40), "it was superseded");
     }
 
@@ -1256,10 +1256,10 @@ mod tests {
 
     #[test]
     fn the_lowest_id_among_equal_versions_is_the_one_sent_under() {
-        let mut holder = Keyring::new(Some(pid("policy")), 1);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
         for id in [21, 20, 22] {
             holder.install(
-                &lease_key(id, KeyPurpose::Command, "policy", "arm", 5, true),
+                &lease_key(id, KeyPurpose::Command, "controller", "arm", 5, true),
                 0,
             );
         }
@@ -1276,7 +1276,7 @@ mod tests {
     #[test]
     fn a_two_phase_open_checks_the_stream_key_against_its_robot_and_part() {
         let mut robot = Keyring::new(Some(pid("arm")), 1);
-        let mut reader = Keyring::new(Some(pid("policy")), 1);
+        let mut reader = Keyring::new(Some(pid("controller")), 1);
         robot.install(&stream_key(9, 1, true, Security::Mac), 0);
         reader.install(&stream_key(9, 1, false, Security::Mac), 0);
         let msg = robot.seal_sample(KEY, &sample(1), false).expect("seal");
@@ -1302,17 +1302,17 @@ mod tests {
 
     #[test]
     fn a_chunk_is_sealed_only_under_the_command_key_of_its_robot_token_and_part() {
-        let mut holder = Keyring::new(Some(pid("policy")), 1);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
         holder.install(
-            &lease_key(30, KeyPurpose::Command, "policy", "arm", 5, true),
+            &lease_key(30, KeyPurpose::Command, "controller", "arm", 5, true),
             0,
         );
-        let good = chunk(5, ChannelId(3), "policy");
+        let good = chunk(5, ChannelId(3), "controller");
         assert!(holder.seal_chunk(KEY, &pid("arm"), &good).is_ok());
         for (robot, bad) in [
             ("gripper", good.clone()),
-            ("arm", chunk(6, ChannelId(3), "policy")),
-            ("arm", chunk(5, ChannelId(4), "policy")),
+            ("arm", chunk(6, ChannelId(3), "controller")),
+            ("arm", chunk(5, ChannelId(4), "controller")),
         ] {
             assert!(
                 matches!(
@@ -1326,7 +1326,7 @@ mod tests {
 
     #[test]
     fn a_chunk_opens_only_under_a_key_for_this_robot_matching_its_part_token_and_source() {
-        let key = lease_key(30, KeyPurpose::Command, "policy", "arm", 5, false);
+        let key = lease_key(30, KeyPurpose::Command, "controller", "arm", 5, false);
         let mut edge = Keyring::new(Some(pid("arm")), 1);
         let mut other = Keyring::new(Some(pid("gripper")), 1);
         edge.install(&key, 0);
@@ -1341,15 +1341,15 @@ mod tests {
             let body = codec::encode_chunk(chunk).expect("encode").to_vec();
             forger.seal(Kind::ActionChunk, KEY, &body).expect("seal")
         };
-        let good = chunk(5, ChannelId(3), "policy");
+        let good = chunk(5, ChannelId(3), "controller");
         assert_eq!(edge.open_chunk(KEY, seal(&good)).expect("in scope"), good);
         assert!(
             matches!(other.open_chunk(KEY, seal(&good)), Err(KeyError::Scope(_))),
             "another robot's key"
         );
         for bad in [
-            chunk(5, ChannelId(4), "policy"),
-            chunk(6, ChannelId(3), "policy"),
+            chunk(5, ChannelId(4), "controller"),
+            chunk(6, ChannelId(3), "controller"),
             chunk(5, ChannelId(3), "mallory"),
         ] {
             assert!(
@@ -1375,8 +1375,8 @@ mod tests {
 
     #[test]
     fn a_lockstep_request_travels_under_its_robots_command_key_of_that_token() {
-        let key = |send| lease_key(30, KeyPurpose::Command, "policy", "arm", 5, send);
-        let mut holder = Keyring::new(Some(pid("policy")), 1);
+        let key = |send| lease_key(30, KeyPurpose::Command, "controller", "arm", 5, send);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
         let mut edge = Keyring::new(Some(pid("arm")), 1);
         let mut other = Keyring::new(Some(pid("gripper")), 1);
         holder.install(&key(true), 0);
@@ -1416,7 +1416,7 @@ mod tests {
     fn a_lockstep_response_travels_under_this_robots_reply_key_of_that_token() {
         let key = |send| lease_key(31, KeyPurpose::LockstepReply, "arm", "arm", 5, send);
         let mut edge = Keyring::new(Some(pid("arm")), 1);
-        let mut holder = Keyring::new(Some(pid("policy")), 1);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
         edge.install(&key(true), 0);
         edge.install(
             &lease_key(32, KeyPurpose::LockstepReply, "arm", "gripper", 7, true),
@@ -1459,7 +1459,7 @@ mod tests {
 
     #[test]
     fn an_estop_signal_opens_only_as_coming_from_its_keys_sender() {
-        let mut member = Keyring::new(Some(pid("policy")), 1);
+        let mut member = Keyring::new(Some(pid("controller")), 1);
         let mut edge = Keyring::new(Some(pid("arm")), 1);
         member.install(&estop_key(true), 0);
         edge.install(&estop_key(false), 0);
@@ -1469,7 +1469,8 @@ mod tests {
         };
         let good = member.seal_estop(KEY, &signal).expect("seal");
         assert_eq!(
-            edge.open_estop(KEY, good, &pid("policy")).expect("open"),
+            edge.open_estop(KEY, good, &pid("controller"))
+                .expect("open"),
             signal
         );
         let forged = member.seal_estop(KEY, &signal).expect("seal");

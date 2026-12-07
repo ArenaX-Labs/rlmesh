@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use rlmesh_session::edge::{EdgeConfig, EdgeMode, Robot};
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::version::LEASE_HANDBACK;
 use rlmesh_session::wire::{
@@ -25,7 +25,7 @@ const UR10E: &str = r#"{
     "wrist/ft": {"kind": "wrench", "frame": "tool0", "hz": 500}
 }"#;
 
-const POLICY: &str = r#"{
+const CONTROLLER: &str = r#"{
     "hz": 50,
     "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]},
                "ft": {"kind": "wrench", "at": "wrist/ft", "frame": "tool0"}},
@@ -33,7 +33,7 @@ const POLICY: &str = r#"{
                         "hz": 100, "chunk": 5}}
 }"#;
 
-const WINDOW_POLICY: &str = r#"{
+const WINDOW_CONTROLLER: &str = r#"{
     "hz": 50,
     "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]},
                "ft": {"kind": "wrench", "at": "wrist/ft", "frame": "tool0", "history": 4}},
@@ -137,7 +137,7 @@ impl World {
         let options = RunOptions::named(id).robot("ur10e").expect("robot");
         let controller = Controller::bind(
             Arc::new(p),
-            &Policy::parse(POLICY).expect("policy"),
+            &ControllerSpec::parse(CONTROLLER).expect("controller"),
             &options,
             ControllerConfig::default(),
         )
@@ -254,7 +254,7 @@ fn driven_to(log: &Log, target: f32) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bound_policy_runs_warm_before_authority_and_the_robot_applies_its_chunks() {
+async fn a_bound_controller_runs_warm_before_authority_and_the_robot_applies_its_chunks() {
     let world = World::start().await;
     let robot = world.robot().await;
     let model = world.controller("model", PriorityClass::Model).await;
@@ -264,7 +264,10 @@ async fn a_bound_policy_runs_warm_before_authority_and_the_robot_applies_its_chu
     let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
     let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
     let run = run_in_thread(&model, 1.5);
-    wait_until("the robot driven by the policy", || driven_to(&log, 1.5)).await;
+    wait_until("the robot driven by the controller", || {
+        driven_to(&log, 1.5)
+    })
+    .await;
     assert!(model.holds());
     let stats = model.stats();
     assert!(stats.completions > 0 && stats.chunks_sent > 0, "{stats:?}");
@@ -366,8 +369,8 @@ async fn an_operator_preempts_the_model_which_stays_stopped_until_resumed() {
         vec![(
             "ur10e:arm".to_string(),
             "operator".to_string(),
-            "ur10e:arm was taken by operator at Operator; this policy stays stopped until \
-             policy.resume()"
+            "ur10e:arm was taken by operator at Operator; this controller stays stopped until \
+             controller.resume()"
                 .to_string()
         )]
     );
@@ -515,7 +518,10 @@ async fn a_local_estop_stops_the_robot_at_once_and_reaches_the_host_before_its_c
     let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
     let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
     let run = run_in_thread(&model, 1.5);
-    wait_until("the robot driven by the policy", || driven_to(&log, 1.5)).await;
+    wait_until("the robot driven by the controller", || {
+        driven_to(&log, 1.5)
+    })
+    .await;
 
     robot.estop("button");
     let latched_at = Instant::now();
@@ -566,7 +572,10 @@ async fn a_run_stops_with_session_lost_when_its_robot_is_lost() {
     let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
     let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
     let run = run_in_thread(&model, 1.5);
-    wait_until("the robot driven by the policy", || driven_to(&log, 1.5)).await;
+    wait_until("the robot driven by the controller", || {
+        driven_to(&log, 1.5)
+    })
+    .await;
     stop.store(true, Ordering::Relaxed);
     robot_loop.join().expect("robot loop");
     let robot = Arc::try_unwrap(robot).ok().expect("the only handle");
@@ -602,8 +611,8 @@ async fn camera_frames_keep_flowing_under_a_send_ceiling_and_a_contract() {
         .await;
     let controller = Controller::bind(
         Arc::new(watcher),
-        &Policy::parse(r#"{"hz": 50, "inputs": {"cam": {"kind": "camera", "at": "cam"}}}"#)
-            .expect("policy"),
+        &ControllerSpec::parse(r#"{"hz": 50, "inputs": {"cam": {"kind": "camera", "at": "cam"}}}"#)
+            .expect("controller"),
         &RunOptions::named("watcher").robot("ur10e").expect("robot"),
         ControllerConfig::default(),
     )
@@ -703,7 +712,7 @@ fn driven_since(log: &Log, target: f32, since: Instant) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_policy_drives_two_eyes_and_keeps_driving_one_when_the_other_drops_off() {
+async fn one_controller_drives_two_eyes_and_keeps_driving_one_when_the_other_drops_off() {
     let world = World::start_with(|config| config.rearm_robots = true).await;
     let eye = |name: &'static str| {
         let world = &world;
@@ -727,7 +736,7 @@ async fn one_policy_drives_two_eyes_and_keeps_driving_one_when_the_other_drops_o
     let tracker = Arc::new(
         Controller::bind(
             Arc::new(p),
-            &Policy::parse(EYES).expect("policy"),
+            &ControllerSpec::parse(EYES).expect("controller"),
             &RunOptions::named("tracker"),
             ControllerConfig::default(),
         )
@@ -749,7 +758,7 @@ async fn one_policy_drives_two_eyes_and_keeps_driving_one_when_the_other_drops_o
         })
     };
     let started = Instant::now();
-    wait_until("both eyes driven by one policy", || {
+    wait_until("both eyes driven by one controller", || {
         driven_since(&log_one, 0.25, started) && driven_since(&log_two, 0.25, started)
     })
     .await;
@@ -809,7 +818,7 @@ async fn one_policy_drives_two_eyes_and_keeps_driving_one_when_the_other_drops_o
         Mode::Safe,
         "one lost eye never stops the session"
     );
-    assert!(!run.is_finished(), "the policy keeps running");
+    assert!(!run.is_finished(), "the controller keeps running");
 
     tracker.stop();
     run.join().expect("run thread").expect("a clean stop");
@@ -843,14 +852,14 @@ async fn an_operator_taking_one_eye_parks_only_that_eye() {
     };
     let (one, two) = (eye("eye-1").await, eye("eye-2").await);
     one.participant().arm().await.expect("arm");
-    let bind = |name: &'static str, policy: &'static str, priority| {
+    let bind = |name: &'static str, controller: &'static str, priority| {
         let world = &world;
         async move {
             let p = world.join(name, Role::Controller, priority).await;
             Arc::new(
                 Controller::bind(
                     Arc::new(p),
-                    &Policy::parse(policy).expect("policy"),
+                    &ControllerSpec::parse(controller).expect("controller"),
                     &RunOptions::named(name),
                     ControllerConfig::default(),
                 )
@@ -957,7 +966,7 @@ async fn an_sdk_robot_the_host_dropped_joins_again_on_its_own() {
     let current = |slot: &sdk::RobotSlot| slot.lock().expect("slot").clone().expect("robot");
     current(&one).participant().arm().await.expect("arm");
     let tracker = Arc::new(
-        sdk::bind_policy(
+        sdk::bind_controller(
             &address,
             "tracker",
             EYES,
@@ -1019,7 +1028,7 @@ async fn an_sdk_robot_the_host_dropped_joins_again_on_its_own() {
     let driver = current(&one);
     driver.participant().arm().await.expect("a no-op");
     let eye_two = current(&two).participant().id().clone();
-    wait_until("the policy sees eye 2 held", || {
+    wait_until("the controller sees eye 2 held", || {
         tracker.held_refusals().iter().any(|(r, _)| *r == eye_two)
     })
     .await;
@@ -1036,7 +1045,7 @@ async fn an_sdk_robot_the_host_dropped_joins_again_on_its_own() {
         .rearm(&eye_two)
         .await
         .expect("re-arm eye 2");
-    wait_until("the policy sees eye 2 re-armed", || {
+    wait_until("the controller sees eye 2 re-armed", || {
         tracker.held_refusals().is_empty()
     })
     .await;
@@ -1077,7 +1086,7 @@ async fn the_first_chunk_after_an_explicit_acquire_is_accepted() {
         let options = RunOptions::named(&id).robot("ur10e").expect("robot");
         let controller = Controller::bind(
             Arc::new(p),
-            &Policy::parse(COMMAND_ONLY).expect("policy"),
+            &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
             &options,
             ControllerConfig::default(),
         )
@@ -1120,7 +1129,7 @@ async fn an_acquire_whose_clock_is_never_mapped_says_whose() {
         .expect("attach");
     let mut controller = Controller::bind(
         Arc::new(p),
-        &Policy::parse(COMMAND_ONLY).expect("policy"),
+        &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
         &RunOptions::named("mute").robot("ur10e").expect("robot"),
         ControllerConfig {
             bind_timeout: Duration::from_secs(3600),
@@ -1151,7 +1160,7 @@ async fn an_acquire_waits_for_the_robots_publishers_to_install_its_plans() {
         .await;
     let mut controller = Controller::bind(
         Arc::new(p),
-        &Policy::parse(POLICY).expect("policy"),
+        &ControllerSpec::parse(CONTROLLER).expect("controller"),
         &RunOptions::named("operator").robot("ur10e").expect("robot"),
         ControllerConfig::default(),
     )
@@ -1189,7 +1198,7 @@ async fn a_bind_and_acquire_without_a_limit_complete() {
         .await;
     let mut controller = Controller::bind(
         Arc::new(p),
-        &Policy::parse(COMMAND_ONLY).expect("policy"),
+        &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
         &RunOptions::named("unhurried")
             .robot("ur10e")
             .expect("robot"),
@@ -1214,12 +1223,13 @@ async fn a_refusal_for_a_present_robot_comes_at_once() {
     let p = world
         .join("wrong", Role::Controller, PriorityClass::Model)
         .await;
-    let policy = Policy::parse(r#"{"hz": 50, "inputs": {"c": {"kind": "camera", "at": "cam"}}}"#)
-        .expect("policy");
+    let spec =
+        ControllerSpec::parse(r#"{"hz": 50, "inputs": {"c": {"kind": "camera", "at": "cam"}}}"#)
+            .expect("controller");
     let options = RunOptions::named("wrong").robot("ur10e").expect("robot");
     let bind = Controller::bind(
         Arc::new(p),
-        &policy,
+        &spec,
         &options,
         ControllerConfig {
             bind_timeout: Duration::from_secs(3600),
@@ -1247,7 +1257,7 @@ async fn binding_to_a_robot_that_never_appears_names_it() {
         .await;
     let Err(err) = Controller::bind(
         Arc::new(p),
-        &Policy::parse(COMMAND_ONLY).expect("policy"),
+        &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
         &RunOptions::named("waiter").robot("ghost").expect("robot"),
         ControllerConfig {
             bind_timeout: Duration::from_millis(100),
@@ -1267,7 +1277,7 @@ async fn binding_to_a_robot_that_never_appears_names_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bind_with_no_robot_yet_names_the_robots_its_entries_name() {
     let world = World::start().await;
-    let policy = r#"{"hz": 50,
+    let controller = r#"{"hz": 50,
         "inputs": {"q": {"kind": "joints", "at": "b:arm", "fields": ["pos"]}},
         "actions": {"arm": {"kind": "joints", "at": "a:arm", "command": "position"}}}"#;
     let p = world
@@ -1275,7 +1285,7 @@ async fn a_bind_with_no_robot_yet_names_the_robots_its_entries_name() {
         .await;
     let Err(err) = Controller::bind(
         Arc::new(p),
-        &Policy::parse(policy).expect("policy"),
+        &ControllerSpec::parse(controller).expect("controller"),
         &RunOptions::named("tracker"),
         ControllerConfig {
             bind_timeout: Duration::from_millis(100),
@@ -1309,9 +1319,9 @@ async fn binding_waits_for_a_named_robot_that_starts_later() {
         .join("reader", Role::Controller, PriorityClass::Model)
         .await;
     let options = RunOptions::named("reader").robot("ur10e").expect("robot");
-    let policy = Policy::parse(READS_TRACKER).expect("policy");
+    let spec = ControllerSpec::parse(READS_TRACKER).expect("controller");
     let binding = tokio::spawn(async move {
-        Controller::bind(Arc::new(p), &policy, &options, ControllerConfig::default()).await
+        Controller::bind(Arc::new(p), &spec, &options, ControllerConfig::default()).await
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!binding.is_finished(), "it waits for the tracker");
@@ -1342,7 +1352,7 @@ async fn a_robot_attached_with_no_parts_is_waited_for_and_one_lacking_the_part_i
         async move {
             Controller::bind(
                 Arc::new(p),
-                &Policy::parse(READS_TRACKER).expect("policy"),
+                &ControllerSpec::parse(READS_TRACKER).expect("controller"),
                 &RunOptions::named("reader").robot("ur10e").expect("robot"),
                 config,
             )
@@ -1360,12 +1370,12 @@ async fn a_robot_attached_with_no_parts_is_waited_for_and_one_lacking_the_part_i
     let p = world
         .join("other", Role::Controller, PriorityClass::Model)
         .await;
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 50, "inputs": {"aim": {"kind": "joints", "at": "tracker:aim", "fields": ["pos"]}}}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let options = RunOptions::named("other").robot("ur10e").expect("robot");
-    let bind = Controller::bind(Arc::new(p), &policy, &options, config);
+    let bind = Controller::bind(Arc::new(p), &spec, &options, config);
     let Err(err) = tokio::time::timeout(Duration::from_secs(60), bind)
         .await
         .expect("refused at once")
@@ -1388,7 +1398,7 @@ async fn a_named_input_that_never_appears_says_which_robot_and_entry() {
         .await;
     let Err(err) = Controller::bind(
         Arc::new(p),
-        &Policy::parse(READS_TRACKER).expect("policy"),
+        &ControllerSpec::parse(READS_TRACKER).expect("controller"),
         &RunOptions::named("reader").robot("ur10e").expect("robot"),
         ControllerConfig {
             bind_timeout: Duration::from_millis(100),
@@ -1434,7 +1444,7 @@ async fn a_run_on_a_disarmed_session_says_it_waits_to_be_armed() {
     let controller = Arc::new(
         Controller::bind(
             Arc::new(p),
-            &Policy::parse(COMMAND_ONLY).expect("policy"),
+            &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
             &RunOptions::named("waiter").robot("ur10e").expect("robot"),
             ControllerConfig::default(),
         )
@@ -1472,21 +1482,21 @@ async fn a_run_on_a_disarmed_session_says_it_waits_to_be_armed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_policy_reading_its_own_part_is_refused_at_once() {
+async fn a_controller_reading_its_own_part_is_refused_at_once() {
     let world = World::start().await;
     let _robot = world.robot().await;
     let p = world
         .join("tracker", Role::Controller, PriorityClass::Model)
         .await;
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 50, "inputs": {"aim": {"kind": "joints", "at": "tracker:aim", "fields": ["pos"]}},
             "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position"}}}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let started = Instant::now();
     let Err(err) = Controller::bind(
         Arc::new(p),
-        &policy,
+        &spec,
         &RunOptions::named("tracker").robot("ur10e").expect("robot"),
         ControllerConfig::default(),
     )
@@ -1500,7 +1510,7 @@ async fn a_policy_reading_its_own_part_is_refused_at_once() {
     );
     let text = err.to_string();
     assert!(
-        text.contains(r#"input "aim" (at "tracker:aim") names tracker, this policy itself"#),
+        text.contains(r#"input "aim" (at "tracker:aim") names tracker, this controller itself"#),
         "{text}"
     );
 }
@@ -1563,14 +1573,14 @@ async fn an_operator_hands_back_the_eye_it_took_and_only_that_eye_resumes() {
     };
     let (one, two) = (eye("eye-1").await, eye("eye-2").await);
     one.participant().arm().await.expect("arm");
-    let bind = |name: &'static str, policy: &'static str, priority| {
+    let bind = |name: &'static str, controller: &'static str, priority| {
         let world = &world;
         async move {
             let p = world.join(name, Role::Controller, priority).await;
             Arc::new(
                 Controller::bind(
                     Arc::new(p),
-                    &Policy::parse(policy).expect("policy"),
+                    &ControllerSpec::parse(controller).expect("controller"),
                     &RunOptions::named(name),
                     ControllerConfig::default(),
                 )
@@ -1788,7 +1798,7 @@ async fn a_window_input_counts_the_samples_its_link_lost() {
         .await;
     let controller = Controller::bind(
         Arc::new(model),
-        &Policy::parse(WINDOW_POLICY).expect("policy"),
+        &ControllerSpec::parse(WINDOW_CONTROLLER).expect("controller"),
         &RunOptions::named("model").robot("ur10e").expect("robot"),
         ControllerConfig::default(),
     )

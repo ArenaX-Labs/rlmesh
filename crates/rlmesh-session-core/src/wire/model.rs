@@ -216,7 +216,7 @@ mod tests {
     fn a_join_debug_leaves_the_session_key_out() {
         let key = "k3yS3cr3tXyZ";
         let session = format!("lab:7447/s#{key}");
-        let at_participant = format!("lab:7447#{key}/s/policy");
+        let at_participant = format!("lab:7447#{key}/s/controller");
         for request in [
             ModelRequest::Join {
                 session: session.clone(),

@@ -84,7 +84,7 @@ def leaving(robot: Robot) -> str | None:
 class Scene:
     """A scene's run on the home rlmeshd, started by :func:`run_scene`.
 
-    Its members join :attr:`address` (this script's own policy among them).
+    Its members join :attr:`address` (this script's own controller among them).
     Use it as a context manager, or ``close()``: either stops the run unless
     it ended. States are dicts: ``run``, ``stage``, ``members`` (each
     ``name``, ``stage``, ``error``) and ``error`` (each ``status`` and
@@ -125,7 +125,7 @@ class Scene:
         return self._native.rearm(robot)
 
     def stop(self, *, timeout: float = 10.0) -> dict[str, Any]:
-        """Stop the run and wait for it to end; this process's policies' runs return."""
+        """Stop the run and wait for it to end; this process's controllers' runs return."""
         return self._native.stop(timeout)
 
     def close(self) -> None:

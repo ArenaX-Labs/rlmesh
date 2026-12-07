@@ -15,8 +15,8 @@ use core::fmt;
 
 use crate::wire::part::DType;
 
+use crate::spec::controller::{Allow, Resample};
 use crate::spec::explain::num;
-use crate::spec::policy::{Allow, Resample};
 use crate::spec::projection::Projection;
 use crate::spec::rotation::Rotation;
 

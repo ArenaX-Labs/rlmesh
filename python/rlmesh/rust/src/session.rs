@@ -1,5 +1,5 @@
 //! PyO3 bindings for real-time sessions: an embedded session host, a robot, a
-//! bound policy and an MCAP recorder. Every rule stays in the Rust crates.
+//! bound controller and an MCAP recorder. Every rule stays in the Rust crates.
 //!
 //! The GIL is released around every blocking wait and every network call. Edge
 //! ticks and transport callbacks never take it: the run loop attaches only to
@@ -21,7 +21,7 @@ use rlmesh_session::controller::sleep_until;
 use rlmesh_session::edge::{Due, Rejection, Robot};
 use rlmesh_session::host::BoardData;
 use rlmesh_session::record::{RecordError, Recorder};
-use rlmesh_session::sdk::{self, BindOptions, BindPolicyError, EmbeddedHost, ErrorKind};
+use rlmesh_session::sdk::{self, BindControllerError, BindOptions, EmbeddedHost, ErrorKind};
 use rlmesh_session::spec::BindError;
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::wire::{PartSpec, ParticipantId, PriorityClass, ReasonCode};
@@ -33,9 +33,9 @@ use rlmesh_session::{
 
 use rlmesh::lockstep::GymError;
 use rlmesh::realtime::{
-    self, BoundPolicy, LockstepPolicy, LockstepRunError, LockstepStats, RunSettings,
+    self, BoundController, LockstepController, LockstepRunError, LockstepStats, RunSettings,
 };
-use rlmesh_session::spec::Policy;
+use rlmesh_session::spec::ControllerSpec;
 use rlmesh_session::wire::RobotClock;
 
 use crate::client::{check_signals, signal_poll};
@@ -60,7 +60,7 @@ create_exception!(
     _rlmesh,
     BindingRefused,
     SessionException,
-    "The binder refused a policy: the message is the refuse-and-explain text; \
+    "The binder refused a controller: the message is the refuse-and-explain text; \
      `problems` lists `(code, \"input\" | \"action\", entry)` per problem."
 );
 
@@ -68,7 +68,7 @@ create_exception!(
     _rlmesh,
     SessionLost,
     SessionException,
-    "The session is gone for a policy's run: its robot's heartbeats lapsed or the host is gone; \
+    "The session is gone for a controller's run: its robot's heartbeats lapsed or the host is gone; \
      `reason` names why (`robot_lost`, `host_lost`)."
 );
 
@@ -76,7 +76,7 @@ create_exception!(
     _rlmesh,
     StartSkipped,
     SessionException,
-    "A policy start was skipped: `reason` is `waiting_for`, `stale_input` or \
+    "A controller start was skipped: `reason` is `waiting_for`, `stale_input` or \
      `window_gap`; `waiting`, `stale` and `gaps` name the entries."
 );
 
@@ -303,10 +303,10 @@ fn controller_err(err: ControllerError) -> PyErr {
     }
 }
 
-fn bind_policy_err(err: BindPolicyError) -> PyErr {
+fn bind_controller_err(err: BindControllerError) -> PyErr {
     match err {
-        BindPolicyError::Policy(_) => BindingRefused::new_err(err.to_string()),
-        BindPolicyError::Controller(err) => controller_err(err),
+        BindControllerError::Spec(_) => BindingRefused::new_err(err.to_string()),
+        BindControllerError::Controller(err) => controller_err(err),
     }
 }
 
@@ -1404,7 +1404,7 @@ impl PyDue {
     }
 }
 
-/// A policy start: each input as `predict` receives it, and its snapshot.
+/// A controller start: each input as `predict` receives it, and its snapshot.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Observation", frozen)]
 pub struct PyObservation {
@@ -1568,10 +1568,10 @@ impl Predictor for PyPredictor<'_> {
 #[derive(Clone)]
 enum Driving {
     Wall(Arc<Controller>),
-    Lockstep(Arc<LockstepPolicy>),
+    Lockstep(Arc<LockstepController>),
 }
 
-/// A policy bound to a robot: inputs, leases, chunks and the run loop, on
+/// A controller bound to a robot: inputs, leases, chunks and the run loop, on
 /// the robot's clock.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Controller", frozen)]
@@ -1589,17 +1589,17 @@ impl PyController {
             .lock()
             .ok()
             .and_then(|c| c.clone())
-            .ok_or_else(|| SessionException::new_err(format!("policy {} is closed", self.name)))
+            .ok_or_else(|| SessionException::new_err(format!("controller {} is closed", self.name)))
     }
 
     fn controller(&self) -> PyResult<Arc<Controller>> {
         match self.bound()? {
             Driving::Wall(controller) => Ok(controller),
-            Driving::Lockstep(policy) => Err(SessionException::new_err(format!(
-                "policy {} drives robot {}, which runs in lockstep: this call is for \
+            Driving::Lockstep(controller) => Err(SessionException::new_err(format!(
+                "controller {} drives robot {}, which runs in lockstep: this call is for \
                  wall-clock robots (run() steps a lockstep robot, its lease held for it)",
                 self.name,
-                policy.robot()
+                controller.robot()
             ))),
         }
     }
@@ -1607,7 +1607,7 @@ impl PyController {
     fn binding(&self) -> PyResult<Arc<rlmesh_session::spec::bind::Binding>> {
         Ok(match self.bound()? {
             Driving::Wall(controller) => controller.binding(),
-            Driving::Lockstep(policy) => policy.binding(),
+            Driving::Lockstep(controller) => controller.binding(),
         })
     }
 }
@@ -1639,7 +1639,7 @@ fn lockstep_err(err: GymError) -> PyErr {
 
 fn realtime_bind_err(err: realtime::BindError) -> PyErr {
     match err {
-        realtime::BindError::Policy(err) => bind_policy_err(err),
+        realtime::BindError::Controller(err) => bind_controller_err(err),
         realtime::BindError::Lockstep(err) => lockstep_bind_err(err),
     }
 }
@@ -1649,7 +1649,7 @@ fn realtime_bind_err(err: realtime::BindError) -> PyErr {
 #[pymethods]
 impl PyController {
     /// Attaches as `name` at `priority`, waits for `robot`'s parts, binds
-    /// `policy_json` (the policy map) with the run-time options, and
+    /// `spec_json` (the controller spec) with the run-time options, and
     /// declares the binding. With `publishes_json` (an authored map of
     /// parts, none commandable) it also declares those parts under its own
     /// name, to publish annotations. Raises `BindingRefused` with the
@@ -1658,7 +1658,7 @@ impl PyController {
     /// (`None`: no limit).
     #[new]
     #[pyo3(signature = (
-        address, name, policy_json, robot, *, priority="model", under=None,
+        address, name, spec_json, robot, *, priority="model", under=None,
         at=BTreeMap::new(), positional=Vec::new(), allow=Vec::new(),
         captures=BTreeMap::new(), timeout_s=Some(10.0), wait_timeout_s=Some(10.0), publishes_json=None
     ))]
@@ -1667,7 +1667,7 @@ impl PyController {
         py: Python<'_>,
         address: &str,
         name: &str,
-        policy_json: &str,
+        spec_json: &str,
         robot: Option<&str>,
         priority: &str,
         under: Option<&str>,
@@ -1695,19 +1695,19 @@ impl PyController {
         }
         .run_options()
         .map_err(|why| BindingRefused::new_err(format!("binding refused: {why}")))?;
-        let policy = Policy::parse(policy_json)
+        let spec = ControllerSpec::parse(spec_json)
             .map_err(|why| BindingRefused::new_err(format!("binding refused: {name}: {why}")))?;
         let (bound, published) = block_on(py, async move {
             let Some(publishes) = publishes_json else {
-                let bound = realtime::bind(&address, name, &policy, &options, class, wait)
+                let bound = realtime::bind(&address, name, &spec, &options, class, wait)
                     .await
                     .map_err(realtime_bind_err)?;
                 return Ok((bound, None));
             };
-            match sdk::bind_built_policy(
+            match sdk::bind_built_controller(
                 &address,
                 name,
-                &policy,
+                &spec,
                 Some(publishes),
                 &options,
                 class,
@@ -1716,23 +1716,23 @@ impl PyController {
             .await
             {
                 Ok((controller, published)) => {
-                    Ok((BoundPolicy::Wall(controller), published.map(Arc::new)))
+                    Ok((BoundController::Wall(controller), published.map(Arc::new)))
                 }
-                Err(BindPolicyError::Controller(ControllerError::Lockstep(robot))) => {
+                Err(BindControllerError::Controller(ControllerError::Lockstep(robot))) => {
                     Err(BindingRefused::new_err(format!(
-                        "binding refused: robot {robot} runs in lockstep, and a policy that \
+                        "binding refused: robot {robot} runs in lockstep, and a controller that \
                          publishes (publishes=) runs on the wall clock only"
                     )))
                 }
-                Err(err) => Err(bind_policy_err(err)),
+                Err(err) => Err(bind_controller_err(err)),
             }
         })?;
         let bound = match bound {
-            BoundPolicy::Wall(mut controller) => {
+            BoundController::Wall(mut controller) => {
                 controller.set_wait_timeout(later);
                 Driving::Wall(Arc::new(controller))
             }
-            BoundPolicy::Lockstep(policy) => Driving::Lockstep(Arc::new(policy)),
+            BoundController::Lockstep(controller) => Driving::Lockstep(Arc::new(controller)),
         };
         Ok(Self {
             name: name.to_string(),
@@ -1742,7 +1742,7 @@ impl PyController {
         })
     }
 
-    /// The parts this policy publishes, as the host normalised them, in
+    /// The parts this controller publishes, as the host normalised them, in
     /// authored order (none without `publishes_json`).
     #[gen_stub(override_return_type(type_repr = "builtins.list[builtins.dict[builtins.str, typing.Any]]", imports = ("builtins", "typing")))]
     fn published_parts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
@@ -1755,7 +1755,7 @@ impl PyController {
         PyList::new(py, parts)
     }
 
-    /// Publishes one sample of one of this policy's own parts from its
+    /// Publishes one sample of one of this controller's own parts from its
     /// fields in declaration order (C-contiguous bytes-likes; a `str` for
     /// text), captured at `capture_ns` (`time.monotonic_ns()`; now by
     /// default). Returns the sample's seq, or `None` when coalesced.
@@ -1773,7 +1773,7 @@ impl PyController {
     ) -> PyResult<Option<u64>> {
         let published = self.published.clone().ok_or_else(|| {
             PyValueError::new_err(format!(
-                "policy {} publishes nothing: pass publishes= to Policy",
+                "controller {} publishes nothing: pass publishes= to Controller",
                 self.name
             ))
         })?;
@@ -1784,7 +1784,7 @@ impl PyController {
             .map_err(session_err)
     }
 
-    /// The policy's participant id.
+    /// The controller's participant id.
     #[getter]
     fn name(&self) -> &str {
         &self.name
@@ -1846,7 +1846,7 @@ impl PyController {
             .collect())
     }
 
-    /// A policy start now. Raises `StartSkipped` when an input is missing,
+    /// A controller start now. Raises `StartSkipped` when an input is missing,
     /// stale (without `allow: hold`) or has a window gap.
     fn observe(&self, py: Python<'_>) -> PyResult<PyObservation> {
         let controller = self.controller()?;
@@ -1907,9 +1907,9 @@ impl PyController {
     }
 
     /// Gives the leases back; they are not re-requested until `acquire` or
-    /// `run`. With `to` (a class: `model`), hands them back to the policy
+    /// `run`. With `to` (a class: `model`), hands them back to the controller
     /// of that class they took the parts from, which resumes them, and
-    /// waits for it to hold them again: returns one dict per policy, with
+    /// waits for it to hold them again: returns one dict per controller, with
     /// `to`, `parts` (`robot:path`) and `taken`. Raises `SessionRefused`
     /// when they cannot be handed back, with nothing released.
     #[pyo3(signature = (to=None))]
@@ -1954,7 +1954,7 @@ impl PyController {
         }
     }
 
-    /// Whether this policy holds every lease its binding commands (a
+    /// Whether this controller holds every lease its binding commands (a
     /// lockstep robot's, always: it is taken at bind).
     fn holds(&self) -> PyResult<bool> {
         Ok(match self.bound()? {
@@ -1963,7 +1963,7 @@ impl PyController {
         })
     }
 
-    /// Runs the policy on its robot's clock, on this thread.
+    /// Runs the controller on its robot's clock, on this thread.
     ///
     /// Wall clock: the loop until `stop()`, `duration_s` or a failure, calling
     /// `predict(observation)` at the replan rate with one inference in flight.
@@ -2035,8 +2035,8 @@ impl PyController {
         };
         let controller = match bound {
             Driving::Wall(controller) => controller,
-            Driving::Lockstep(policy) => {
-                return match py.detach(|| policy.run(&mut predictor, &settings)) {
+            Driving::Lockstep(controller) => {
+                return match py.detach(|| controller.run(&mut predictor, &settings)) {
                     Ok(_) => Ok(()),
                     Err(LockstepRunError::Predict(err)) => Err(err),
                     Err(LockstepRunError::Settings(why)) => Err(PyValueError::new_err(why)),
@@ -2067,12 +2067,12 @@ impl PyController {
     fn stop(&self) -> PyResult<()> {
         match self.bound()? {
             Driving::Wall(controller) => controller.stop(),
-            Driving::Lockstep(policy) => policy.stop(),
+            Driving::Lockstep(controller) => controller.stop(),
         }
         Ok(())
     }
 
-    /// Hands the parts a higher class took back to this policy: they are
+    /// Hands the parts a higher class took back to this controller: they are
     /// asked for again (once their holder lets go). Returns them,
     /// `robot:path`.
     fn resume(&self) -> PyResult<Vec<String>> {
@@ -2081,7 +2081,7 @@ impl PyController {
 
     /// The session's live link health as the host last published it (once
     /// a second); with `wait`, the next publication. The first call
-    /// subscribes and waits for one. See `Policy.health` for the fields.
+    /// subscribes and waits for one. See `Controller.health` for the fields.
     #[pyo3(signature = (wait=false, timeout_s=Some(10.0)))]
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, typing.Any]", imports = ("builtins", "typing")))]
     fn health<'py>(
@@ -2103,7 +2103,7 @@ impl PyController {
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let controller = match self.bound()? {
             Driving::Wall(controller) => controller,
-            Driving::Lockstep(policy) => return lockstep_stats(py, &policy.stats()),
+            Driving::Lockstep(controller) => return lockstep_stats(py, &controller.stats()),
         };
         let stats = controller.stats();
         let d = PyDict::new(py);
@@ -2214,11 +2214,13 @@ impl PyController {
         block_on(py, async move {
             match taken {
                 Some(Driving::Wall(controller)) => {
-                    sdk::close_policy(controller).await.map_err(session_err)?;
+                    sdk::close_controller(controller)
+                        .await
+                        .map_err(session_err)?;
                 }
-                Some(Driving::Lockstep(policy)) => {
-                    policy.stop();
-                    policy.close().await;
+                Some(Driving::Lockstep(controller)) => {
+                    controller.stop();
+                    controller.close().await;
                 }
                 None => {}
             }

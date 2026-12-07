@@ -311,8 +311,8 @@ fn a_pin_with_a_board_refuses_another_board_at_declare() {
 fn only_a_newer_generation_takes_effect() {
     let (identity, mut auth) = host();
     let local = identity.local_credential();
-    let (_, older) = handshake(&identity, &mut auth, &local, "policy").expect("first");
-    let (_, newer) = handshake(&identity, &mut auth, &local, "policy").expect("second");
+    let (_, older) = handshake(&identity, &mut auth, &local, "controller").expect("first");
+    let (_, newer) = handshake(&identity, &mut auth, &local, "controller").expect("second");
     assert!(newer.generation > older.generation);
     assert!(
         newer.up_key_id > older.up_key_id + 1,
@@ -325,7 +325,7 @@ fn only_a_newer_generation_takes_effect() {
     auth.take_effect(&newer.participant, &newer.device, newer.generation);
     let err = take(&auth, &older).expect_err("superseded");
     assert_eq!(err.status, CtlStatus::Unauthenticated);
-    assert_eq!(auth.current(&pid("policy")), Some(newer.generation));
+    assert_eq!(auth.current(&pid("controller")), Some(newer.generation));
 }
 
 #[test]
@@ -353,10 +353,11 @@ fn linked_pair() -> (Link, Link, Candidate) {
     let (identity, mut auth) = host();
     let local = identity.local_credential();
     let (robot, candidate) = handshake(&identity, &mut auth, &local, "robot").expect("robot");
-    let (policy, _) = handshake(&identity, &mut auth, &local, "policy").expect("policy");
+    let (controller, _) =
+        handshake(&identity, &mut auth, &local, "controller").expect("controller");
     (
         Link::new(pid("robot"), robot),
-        Link::new(pid("policy"), policy),
+        Link::new(pid("controller"), controller),
         candidate,
     )
 }
@@ -379,16 +380,19 @@ fn delivered(link: &Link, id: u32, purpose: KeyPurpose, sender: &str, send: bool
 
 #[test]
 fn a_links_samples_and_lockstep_reach_the_other_side_under_delivered_keys() {
-    let (mut robot, mut policy, _) = linked_pair();
+    let (mut robot, mut controller, _) = linked_pair();
     for (id, purpose, sender, sending) in [
         (20, KeyPurpose::Stream, "robot", true),
-        (21, KeyPurpose::Command, "policy", false),
+        (21, KeyPurpose::Command, "controller", false),
         (22, KeyPurpose::LockstepReply, "robot", true),
     ] {
         let at_robot = delivered(&robot, id, purpose, sender, sending);
-        let at_policy = delivered(&policy, id, purpose, sender, !sending);
+        let at_controller = delivered(&controller, id, purpose, sender, !sending);
         robot.keyring_mut().install(&at_robot, 0).expect("robot");
-        policy.keyring_mut().install(&at_policy, 0).expect("policy");
+        controller
+            .keyring_mut()
+            .install(&at_controller, 0)
+            .expect("controller");
     }
     let sample = Sample {
         channel: ChannelId(3),
@@ -402,7 +406,7 @@ fn a_links_samples_and_lockstep_reach_the_other_side_under_delivered_keys() {
     };
     let sealed = robot.seal_sample("d", &sample, false).expect("seal");
     assert_eq!(
-        policy
+        controller
             .open_sample("d", sealed, &pid("robot"), false)
             .expect("open"),
         sample
@@ -413,7 +417,7 @@ fn a_links_samples_and_lockstep_reach_the_other_side_under_delivered_keys() {
         request_id: 1,
         op: LockstepOp::Probe,
     };
-    let sealed = policy
+    let sealed = controller
         .seal_lockstep_request("l", &pid("robot"), token, &request)
         .expect("seal");
     let (opened, opened_token) = robot.open_lockstep_request("l", sealed).expect("open");
@@ -427,7 +431,7 @@ fn a_links_samples_and_lockstep_reach_the_other_side_under_delivered_keys() {
         .seal_lockstep_response("l", token, &response)
         .expect("seal");
     assert_eq!(
-        policy
+        controller
             .open_lockstep_response("l", sealed, &pid("robot"), token)
             .expect("open"),
         response

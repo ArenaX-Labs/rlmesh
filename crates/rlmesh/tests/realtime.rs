@@ -8,14 +8,14 @@ use async_trait::async_trait;
 use rlmesh::lockstep::view::{Frame, commands};
 use rlmesh::lockstep::{GymError, LockstepHandler, Request};
 use rlmesh::realtime::{
-    self, BoundPolicy, LockstepRunError, PolicyRunError, RunOutcome, RunSettings,
+    self, BoundController, ControllerRunError, LockstepRunError, RunOutcome, RunSettings,
 };
 use rlmesh_session::SessionAddress;
 use rlmesh_session::cache::Observation;
 use rlmesh_session::controller::{Predictor, Resume, RunMode, Step};
-use rlmesh_session::sdk::BindPolicyError;
+use rlmesh_session::sdk::BindControllerError;
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::RobotClock as Clock;
 use rlmesh_session::wire::{DType, LockstepReply, PartSpec, PriorityClass};
 
@@ -155,11 +155,11 @@ impl Predictor for Reach {
     }
 }
 
-fn reach() -> Policy {
-    Policy::parse(REACH).unwrap()
+fn reach() -> ControllerSpec {
+    ControllerSpec::parse(REACH).unwrap()
 }
 
-async fn bind(session: &SessionAddress, robot: &str) -> BoundPolicy {
+async fn bind(session: &SessionAddress, robot: &str) -> BoundController {
     let options = RunOptions::named("reach").robot(robot).unwrap();
     realtime::bind(
         session,
@@ -174,10 +174,10 @@ async fn bind(session: &SessionAddress, robot: &str) -> BoundPolicy {
 }
 
 fn run(
-    bound: &BoundPolicy,
+    bound: &BoundController,
     predictor: &mut Reach,
     settings: RunSettings,
-) -> Result<RunOutcome, PolicyRunError<String>> {
+) -> Result<RunOutcome, ControllerRunError<String>> {
     std::thread::scope(|s| s.spawn(|| bound.run(predictor, settings)).join().unwrap())
 }
 
@@ -186,10 +186,10 @@ async fn a_lockstep_robot_runs_episodes_of_whole_chunks_with_their_rewards_summe
     let (session, seen, cancel) = serve_sim().await;
     let bound = bind(&session, "sim").await;
     assert_eq!(bound.clock(), Clock::Lockstep);
-    let BoundPolicy::Lockstep(policy) = &bound else {
+    let BoundController::Lockstep(controller) = &bound else {
         panic!("a lockstep robot");
     };
-    assert_eq!(policy.tick_ns(), 10_000_000);
+    assert_eq!(controller.tick_ns(), 10_000_000);
     let settings = RunSettings {
         episodes: Some(2),
         seed: Some(7),
@@ -214,7 +214,7 @@ async fn a_lockstep_robot_runs_episodes_of_whole_chunks_with_their_rewards_summe
     );
     let seeds = seen.lock().unwrap().seeds.clone();
     let derived: Vec<Option<u64>> = (0..2)
-        .map(|i| Some(policy.episode_seed(7, i) as u64))
+        .map(|i| Some(controller.episode_seed(7, i) as u64))
         .collect();
     assert_eq!(seeds, derived);
     assert_ne!(seeds[0], seeds[1]);
@@ -255,13 +255,13 @@ async fn a_lockstep_run_refuses_what_only_the_wall_clock_means() {
             "resume=",
         ),
     ] {
-        let Err(PolicyRunError::Settings(why)) = run(&bound, &mut Reach::default(), settings)
+        let Err(ControllerRunError::Settings(why)) = run(&bound, &mut Reach::default(), settings)
         else {
             panic!("{says} is refused");
         };
         assert!(why.starts_with(says) && why.contains("lockstep"), "{why}");
     }
-    let BoundPolicy::Lockstep(policy) = &bound else {
+    let BoundController::Lockstep(controller) = &bound else {
         panic!("a lockstep robot");
     };
     let refused = std::thread::scope(|s| {
@@ -270,7 +270,7 @@ async fn a_lockstep_run_refuses_what_only_the_wall_clock_means() {
                 episodes: Some(0),
                 ..RunSettings::default()
             };
-            policy.run(&mut Reach::default(), &settings)
+            controller.run(&mut Reach::default(), &settings)
         })
         .join()
         .unwrap()
@@ -323,7 +323,7 @@ async fn the_same_predictor_drives_a_wall_clock_robot() {
         },
     );
     assert!(
-        matches!(&refused, Err(PolicyRunError::Settings(why)) if why.starts_with("episodes=")),
+        matches!(&refused, Err(ControllerRunError::Settings(why)) if why.starts_with("episodes=")),
         "{refused:?}"
     );
     let ran = run(
@@ -348,12 +348,12 @@ async fn the_same_predictor_drives_a_wall_clock_robot() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_binding_a_lockstep_robot_among_others_is_refused() {
+async fn a_controller_binding_a_lockstep_robot_among_others_is_refused() {
     let (session, _, cancel) = serve_sim().await;
     let board = rlmesh_session::sdk::connect_robot(&session, "board", ARM, WAIT)
         .await
         .unwrap();
-    let both = Policy::parse(
+    let both = ControllerSpec::parse(
         r#"{"hz": 25,
             "inputs": {"sim": {"kind": "joints", "at": "sim:arm", "fields": ["pos"]},
                        "board": {"kind": "joints", "at": "board:arm", "fields": ["pos"]}}}"#,
@@ -368,7 +368,7 @@ async fn a_policy_binding_a_lockstep_robot_among_others_is_refused() {
         WAIT,
     )
     .await;
-    let Err(realtime::BindError::Policy(BindPolicyError::Controller(err))) = refused else {
+    let Err(realtime::BindError::Controller(BindControllerError::Controller(err))) = refused else {
         panic!("refused: {:?}", refused.err());
     };
     let why = err.to_string();
@@ -381,7 +381,7 @@ async fn a_policy_binding_a_lockstep_robot_among_others_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_bound_before_its_lockstep_robot_serves_runs_it_in_lockstep() {
+async fn a_controller_bound_before_its_lockstep_robot_serves_runs_it_in_lockstep() {
     let binding = rlmesh::lockstep::bind(":0/sim").await.unwrap();
     let session = rlmesh_session::address::Address::participant(&binding.address())
         .unwrap()
@@ -531,7 +531,7 @@ async fn trials_seen(declares: bool) -> Vec<Option<rlmesh_spaces::MetaValue>> {
         rlmesh::lockstep::ServeOptions::default(),
         cancel.clone(),
     ));
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 10,
             "inputs": {"x": {"kind": "gym/box", "at": "obs",
                              "fields": {"value": ["float32", [2]]}}},
@@ -540,7 +540,7 @@ async fn trials_seen(declares: bool) -> Vec<Option<rlmesh_spaces::MetaValue>> {
     )
     .unwrap();
     let options = RunOptions::named("p").robot("trials").unwrap();
-    let bound = realtime::bind(&session, "p", &policy, &options, PriorityClass::Model, WAIT)
+    let bound = realtime::bind(&session, "p", &spec, &options, PriorityClass::Model, WAIT)
         .await
         .unwrap();
     assert_eq!(bound.clock(), Clock::Lockstep);

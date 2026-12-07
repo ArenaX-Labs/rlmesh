@@ -1,45 +1,45 @@
-//! A real-time policy on either clock (Experimental).
+//! A real-time controller on either clock (Experimental).
 //!
-//! A policy is written once, as a [`Predictor`] against its named inputs and
+//! A controller is written once, as a [`Predictor`] against its named inputs and
 //! actions, and the robot it binds to decides the clock by what it declared
 //! when it attached:
 //!
-//! - **Wall**: the robot keeps its own time and the policy keeps up. [`bind`]
-//!   returns [`BoundPolicy::Wall`], the session's [`Controller`]: starts on
+//! - **Wall**: the robot keeps its own time and the controller keeps up. [`bind`]
+//!   returns [`BoundController::Wall`], the session's [`Controller`]: starts on
 //!   the replan grid, timed chunks, leases and the edge.
 //! - **Lockstep**: the robot advances one step per action and waits for the
-//!   policy. [`bind`] returns [`BoundPolicy::Lockstep`], a [`LockstepPolicy`]:
+//!   controller. [`bind`] returns [`BoundController::Lockstep`], a [`LockstepController`]:
 //!   one `predict` per chunk, a chunk of H actions is H steps with their
 //!   rewards summed. The action rate sets the session time each step stands
 //!   for, so input ages and windows keep their meaning; no input is ever
 //!   stale or missing. Arming and the lease are taken care of.
 //!
-//! [`BoundPolicy::run`] runs either; [`RunSettings`] says how, and refuses at
+//! [`BoundController::run`] runs either; [`RunSettings`] says how, and refuses at
 //! once a setting the robot's clock gives no meaning to: `duration`,
 //! `mode: Shadow` and `resume` are the wall clock's, `episodes` and `seed`
 //! lockstep's. A lockstep run resets the robot at the start of each episode,
 //! seeded from `seed` as [`crate::Model::run`] seeds it, so one seed draws the
 //! same episodes through either; a Gym env that declared the `trial_index`
-//! reset option gets each episode's 0-based ordinal. A policy that binds
+//! reset option gets each episode's 0-based ordinal. A controller that binds
 //! several robots, any of them in lockstep, is refused.
 //!
 //! ```no_run
 //! use std::time::Duration;
 //! use rlmesh::realtime::{self, RunSettings};
 //! use rlmesh_session::Predictor;
-//! use rlmesh_session::spec::{Policy, RunOptions};
+//! use rlmesh_session::spec::{ControllerSpec, RunOptions};
 //! use rlmesh_session::wire::{PriorityClass, RobotClock};
 //!
-//! # async fn demo(session: rlmesh_session::SessionAddress, policy: Policy)
+//! # async fn demo(session: rlmesh_session::SessionAddress, spec: ControllerSpec)
 //! #     -> Result<(), Box<dyn std::error::Error>> {
 //! let options = RunOptions::named("reach").robot("sim")?;
 //! let wait = Duration::from_secs(10);
-//! let bound = realtime::bind(&session, "reach", &policy, &options, PriorityClass::Model, wait)
+//! let bound = realtime::bind(&session, "reach", &spec, &options, PriorityClass::Model, wait)
 //!     .await?;
 //! assert_eq!(bound.clock(), RobotClock::Lockstep);
 //! # Ok(())
 //! # }
-//! # fn run(bound: &realtime::BoundPolicy, predict: &mut impl Predictor) {
+//! # fn run(bound: &realtime::BoundController, predict: &mut impl Predictor) {
 //! // Blocks: call it from a plain thread, not from inside the async runtime.
 //! let settings = RunSettings { episodes: Some(20), seed: Some(7), ..Default::default() };
 //! let outcome = bound.run(predict, settings);
@@ -55,9 +55,9 @@ use rlmesh_session::cache::{InputSnapshot, Observation, Snapshot};
 use rlmesh_session::controller::{
     Controller, ControllerError, Predictor, Resume, RunConfig, RunError, RunMode, Step,
 };
-use rlmesh_session::sdk::{self, BindPolicyError};
+use rlmesh_session::sdk::{self, BindControllerError};
 use rlmesh_session::spec::bind::Binding;
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::RobotClock as Clock;
 use rlmesh_session::wire::{ParticipantId, PriorityClass};
 use rlmesh_session::{RunStats, SessionAddress};
@@ -66,32 +66,32 @@ use rlmesh_spaces::MetaValue;
 use crate::lockstep::view::ViewStep;
 use crate::lockstep::{ConnectOptions, GymError, GymView};
 
-/// A policy bound to its robot, on the robot's clock.
-pub enum BoundPolicy {
+/// A controller bound to its robot, on the robot's clock.
+pub enum BoundController {
     /// A wall-clock robot (or several), run by the session's controller.
     Wall(Controller),
     /// One lockstep robot.
-    Lockstep(LockstepPolicy),
+    Lockstep(LockstepController),
 }
 
-/// Attaches as policy `name` in the session at `session`, waits for the robots
-/// `options` names, binds `policy` and follows the robot's clock: a wall-clock robot is
+/// Attaches as controller `name` in the session at `session`, waits for the robots
+/// `options` names, binds `spec` and follows the robot's clock: a wall-clock robot is
 /// driven by a [`Controller`], a lockstep robot through its lockstep exchange (the
-/// policy then attaches again, as its driver).
+/// controller then attaches again, as its driver).
 pub async fn bind(
     session: &SessionAddress,
     name: &str,
-    policy: &Policy,
+    spec: &ControllerSpec,
     options: &RunOptions,
     priority: PriorityClass,
     timeout: Duration,
-) -> Result<BoundPolicy, BindError> {
-    match sdk::bind_built_policy(session, name, policy, None, options, priority, timeout).await {
-        Ok((controller, _)) => Ok(BoundPolicy::Wall(controller)),
-        Err(BindPolicyError::Controller(ControllerError::Lockstep(robot))) => {
+) -> Result<BoundController, BindError> {
+    match sdk::bind_built_controller(session, name, spec, None, options, priority, timeout).await {
+        Ok((controller, _)) => Ok(BoundController::Wall(controller)),
+        Err(BindControllerError::Controller(ControllerError::Lockstep(robot))) => {
             let address = session.participant_invite(robot.as_str());
-            let bound = LockstepPolicy::bind(&address, name, policy, options, timeout).await?;
-            Ok(BoundPolicy::Lockstep(bound))
+            let bound = LockstepController::bind(&address, name, spec, options, timeout).await?;
+            Ok(BoundController::Lockstep(bound))
         }
         Err(err) => Err(err.into()),
     }
@@ -102,14 +102,14 @@ pub async fn bind(
 pub enum BindError {
     /// Joining or binding failed, or the binder refused.
     #[error(transparent)]
-    Policy(#[from] BindPolicyError),
+    Controller(#[from] BindControllerError),
     /// Driving the lockstep robot failed: the binder refused its parts
     /// ([`GymError::Map`]), it did not serve in time, or the session failed.
     #[error(transparent)]
     Lockstep(#[from] GymError),
 }
 
-impl BoundPolicy {
+impl BoundController {
     /// The robot's clock.
     pub fn clock(&self) -> Clock {
         match self {
@@ -122,7 +122,7 @@ impl BoundPolicy {
     pub fn binding(&self) -> Arc<Binding> {
         match self {
             Self::Wall(controller) => controller.binding(),
-            Self::Lockstep(policy) => policy.binding(),
+            Self::Lockstep(controller) => controller.binding(),
         }
     }
 
@@ -130,32 +130,32 @@ impl BoundPolicy {
     pub fn stop(&self) {
         match self {
             Self::Wall(controller) => controller.stop(),
-            Self::Lockstep(policy) => policy.stop(),
+            Self::Lockstep(controller) => controller.stop(),
         }
     }
 
-    /// Runs the policy with `predictor` on the robot's clock (see the
+    /// Runs the controller with `predictor` on the robot's clock (see the
     /// module docs). Blocks: call it from a plain thread, not from inside
     /// the async runtime.
     pub fn run<P: Predictor>(
         &self,
         predictor: &mut P,
         settings: RunSettings,
-    ) -> Result<RunOutcome, PolicyRunError<P::Error>> {
+    ) -> Result<RunOutcome, ControllerRunError<P::Error>> {
         settings
             .check(self.clock())
-            .map_err(PolicyRunError::Settings)?;
+            .map_err(ControllerRunError::Settings)?;
         match self {
             Self::Wall(controller) => {
                 controller
                     .run(predictor, settings.wall())
-                    .map_err(PolicyRunError::Wall)?;
+                    .map_err(ControllerRunError::Wall)?;
                 Ok(RunOutcome::Wall(controller.stats()))
             }
-            Self::Lockstep(policy) => policy
+            Self::Lockstep(controller) => controller
                 .run(predictor, &settings)
                 .map(RunOutcome::Lockstep)
-                .map_err(PolicyRunError::Lockstep),
+                .map_err(ControllerRunError::Lockstep),
         }
     }
 
@@ -163,14 +163,14 @@ impl BoundPolicy {
     pub async fn close(self) {
         match self {
             Self::Wall(controller) => {
-                let _ = sdk::close_policy(Arc::new(controller)).await;
+                let _ = sdk::close_controller(Arc::new(controller)).await;
             }
-            Self::Lockstep(policy) => policy.close().await,
+            Self::Lockstep(controller) => controller.close().await,
         }
     }
 }
 
-/// How [`BoundPolicy::run`] runs. Each setting belongs to one clock and is
+/// How [`BoundController::run`] runs. Each setting belongs to one clock and is
 /// refused on the other ([`RunSettings::check`]); the defaults suit both.
 #[derive(Clone, Debug, Default)]
 pub struct RunSettings {
@@ -195,7 +195,7 @@ impl RunSettings {
     pub fn check(&self, clock: Clock) -> Result<(), String> {
         let refused = |setting: &str, other: &str| {
             format!(
-                "{setting} is for a {other} robot, and this policy's robot runs on the \
+                "{setting} is for a {other} robot, and this controller's robot runs on the \
                  {} clock",
                 match clock {
                     Clock::Wall => "wall",
@@ -241,7 +241,7 @@ impl RunSettings {
     }
 }
 
-/// What [`BoundPolicy::run`] counted.
+/// What [`BoundController::run`] counted.
 #[derive(Clone, Debug)]
 pub enum RunOutcome {
     /// The controller's counters.
@@ -250,9 +250,9 @@ pub enum RunOutcome {
     Lockstep(LockstepStats),
 }
 
-/// Why [`BoundPolicy::run`] returned early.
+/// Why [`BoundController::run`] returned early.
 #[derive(Debug, thiserror::Error)]
-pub enum PolicyRunError<E> {
+pub enum ControllerRunError<E> {
     /// A setting the robot's clock refuses ([`RunSettings::check`]).
     #[error("{0}")]
     Settings(String),
@@ -304,8 +304,8 @@ pub struct LockstepStats {
     pub episodes: Vec<Episode>,
 }
 
-/// A policy bound to one lockstep robot (see the module docs).
-pub struct LockstepPolicy {
+/// A controller bound to one lockstep robot (see the module docs).
+pub struct LockstepController {
     view: Box<GymView>,
     robot: ParticipantId,
     binding: Arc<Binding>,
@@ -315,15 +315,15 @@ pub struct LockstepPolicy {
     stats: Mutex<LockstepStats>,
 }
 
-impl LockstepPolicy {
+impl LockstepController {
     /// Attaches as `name` to the lockstep robot at the participant address
-    /// `address` (its session's key included), binds `policy` to it with
+    /// `address` (its session's key included), binds `spec` to it with
     /// `options` and takes its lease, waiting up to `timeout` for the robot
     /// to declare its parts and serve.
     pub async fn bind(
         address: &str,
         name: &str,
-        policy: &Policy,
+        spec: &ControllerSpec,
         options: &RunOptions,
         timeout: Duration,
     ) -> Result<Self, GymError> {
@@ -332,13 +332,13 @@ impl LockstepPolicy {
             timeout,
             ..ConnectOptions::default()
         };
-        let crate::lockstep::session::PolicyView {
+        let crate::lockstep::session::ControllerView {
             view,
             seed_key,
             trial_option,
-        } = crate::lockstep::session::connect_policy_view(
+        } = crate::lockstep::session::connect_controller_view(
             address,
-            policy,
+            spec,
             options.clone(),
             connect,
         )

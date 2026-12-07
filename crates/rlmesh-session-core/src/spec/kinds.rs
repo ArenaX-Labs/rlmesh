@@ -39,7 +39,7 @@ pub enum Kind {
     Depth,
     /// A set of joints, all revolute or all prismatic.
     Joints,
-    /// A hand's joints: `joints` under another kind, so a hand policy cannot
+    /// A hand's joints: `joints` under another kind, so a hand controller cannot
     /// bind an arm.
     Hand,
     /// A force/torque sensor.
@@ -182,8 +182,8 @@ impl Kind {
         }
     }
 
-    /// What a policy needs from a part of this kind, for refusals ("this
-    /// policy needs a force/torque sensor").
+    /// What a controller needs from a part of this kind, for refusals ("this
+    /// controller needs a force/torque sensor").
     pub fn need(self) -> &'static str {
         match self {
             Self::Camera => "a camera",

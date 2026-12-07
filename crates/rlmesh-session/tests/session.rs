@@ -16,7 +16,7 @@ use rlmesh_session::media::{Offer, decode_image, encode_jpeg, synthetic_frame};
 use rlmesh_session::participant::{query_authority, wait_for_host};
 #[cfg(feature = "fleet")]
 use rlmesh_session::scene::Scene;
-use rlmesh_session::spec::{Policy, RunOptions};
+use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::codec;
 use rlmesh_session::wire::version::{VIEW_DEVICE, WIRE_REVISION, host_revision_mismatch};
@@ -188,8 +188,8 @@ impl World {
         p
     }
 
-    async fn policy(&self) -> Participant {
-        self.controller("policy", PriorityClass::Model).await
+    async fn model_controller(&self) -> Participant {
+        self.controller("controller", PriorityClass::Model).await
     }
 
     async fn operator(&self) -> Participant {
@@ -386,18 +386,18 @@ impl Raw {
 async fn attach_arm_and_grant_a_lease() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
 
     let roster = world.host.snapshot().roster;
     assert_eq!(roster.len(), 2);
-    assert_eq!(policy.authority().expect("view").mode, Mode::Disarmed);
+    assert_eq!(controller.authority().expect("view").mode, Mode::Disarmed);
 
-    let armed = policy.arm().await.expect("arm");
+    let armed = controller.arm().await.expect("arm");
     assert_eq!((armed.mode, armed.epoch), (Mode::Armed, Epoch(2)));
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
-    assert_eq!(lease.holder, *policy.id());
-    assert_eq!(lease.binding, fingerprint_of(&policy, 0));
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
+    assert_eq!(lease.holder, *controller.id());
+    assert_eq!(lease.binding, fingerprint_of(&controller, 0));
 
     let view = robot
         .wait_for("lease visible to the robot", WAIT, |s| {
@@ -413,9 +413,9 @@ async fn attach_arm_and_grant_a_lease() {
         status(robot.grant_lease(arm, None).await.expect_err("refused")),
         CtlStatus::Forbidden
     );
-    policy.release_lease(&lease).await.expect("release");
+    controller.release_lease(&lease).await.expect("release");
     assert_eq!(world.host.snapshot().mode, Mode::Armed);
-    policy.detach().await.expect("detach");
+    controller.detach().await.expect("detach");
     robot.close().await;
     world.host.shutdown().await;
 }
@@ -424,12 +424,12 @@ async fn attach_arm_and_grant_a_lease() {
 async fn operator_preempts_the_model_and_fences_its_token() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
+    let controller = world.model_controller().await;
     let operator = world.operator().await;
-    let arm = channel(&policy, "arm");
+    let arm = channel(&controller, "arm");
 
-    arm_seen_by(&operator, &[&policy]).await;
-    let model = policy.grant_lease(arm, None).await.expect("model");
+    arm_seen_by(&operator, &[&controller]).await;
+    let model = controller.grant_lease(arm, None).await.expect("model");
     let human = operator.grant_lease(arm, None).await.expect("preempt");
     assert!(human.token > model.token, "preemption bumps the token");
 
@@ -451,14 +451,14 @@ async fn operator_preempts_the_model_and_fences_its_token() {
         .expect("new token");
 
     assert_eq!(
-        status(policy.release_lease(&model).await.expect_err("refused")),
+        status(controller.release_lease(&model).await.expect_err("refused")),
         CtlStatus::StaleToken
     );
     assert_eq!(
-        status(policy.grant_lease(arm, None).await.expect_err("busy")),
+        status(controller.grant_lease(arm, None).await.expect_err("busy")),
         CtlStatus::LeaseBusy
     );
-    policy
+    controller
         .wait_for("model sees the handoff", WAIT, |s| {
             s.lease(arm).is_some_and(|l| l.token == human.token)
         })
@@ -466,7 +466,7 @@ async fn operator_preempts_the_model_and_fences_its_token() {
         .expect("model view");
 
     operator.release_lease(&human).await.expect("release");
-    let again = policy.grant_lease(arm, None).await.expect("again");
+    let again = controller.grant_lease(arm, None).await.expect("again");
     assert!(again.token > human.token);
 }
 
@@ -474,18 +474,23 @@ async fn operator_preempts_the_model_and_fences_its_token() {
 async fn a_rebinding_reissues_the_lease_under_a_fresh_token() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
 
-    let view = policy
-        .declare_binding(fingerprint_of(&policy, 1), r#"{"rev": 2}"#, vec![arm], 0.0)
+    let view = controller
+        .declare_binding(
+            fingerprint_of(&controller, 1),
+            r#"{"rev": 2}"#,
+            vec![arm],
+            0.0,
+        )
         .await
         .expect("rebind");
     let rebound = view.lease(arm).expect("kept").clone();
     assert!(rebound.token > lease.token, "a fresh token");
-    assert_eq!(rebound.binding, fingerprint_of(&policy, 1));
+    assert_eq!(rebound.binding, fingerprint_of(&controller, 1));
     assert_eq!(view.mode, Mode::Active, "mode unchanged");
     let robot_view = robot
         .wait_for("the robot sees the new token", WAIT, |s| {
@@ -499,11 +504,11 @@ async fn a_rebinding_reissues_the_lease_under_a_fresh_token() {
     ));
     assert_eq!(
         robot_view
-            .binding(policy.id())
+            .binding(controller.id())
             .map(|b| b.table_json.as_str()),
         Some(r#"{"rev": 2}"#)
     );
-    let renewed = policy.grant_lease(arm, None).await.expect("renew");
+    let renewed = controller.grant_lease(arm, None).await.expect("renew");
     assert_eq!(renewed.token, rebound.token);
 }
 
@@ -511,30 +516,30 @@ async fn a_rebinding_reissues_the_lease_under_a_fresh_token() {
 async fn a_command_group_holds_one_member_and_switches_atomically() {
     let world = World::start().await;
     let _robot = world.robot().await;
-    let policy = world.policy().await;
+    let controller = world.model_controller().await;
     let operator = world.operator().await;
-    let (arm, tcp) = (channel(&policy, "arm"), channel(&policy, "arm/tcp"));
-    arm_seen_by(&operator, &[&policy]).await;
-    let joint = policy.grant_lease(arm, None).await.expect("arm");
+    let (arm, tcp) = (channel(&controller, "arm"), channel(&controller, "arm/tcp"));
+    arm_seen_by(&operator, &[&controller]).await;
+    let joint = controller.grant_lease(arm, None).await.expect("arm");
     assert_eq!(
-        status(policy.grant_lease(tcp, None).await.expect_err("busy")),
+        status(controller.grant_lease(tcp, None).await.expect_err("busy")),
         CtlStatus::GroupBusy
     );
     assert_eq!(
         status(
-            policy
+            controller
                 .grant_leases(vec![arm, tcp], Vec::new(), None)
                 .await
                 .expect_err("both")
         ),
         CtlStatus::InvalidRequest
     );
-    let switched = policy
+    let switched = controller
         .grant_leases(vec![tcp], vec![arm], None)
         .await
         .expect("switch");
     assert!(switched[0].token > joint.token);
-    let view = policy.authority().expect("view");
+    let view = controller.authority().expect("view");
     assert!(view.lease(arm).is_none() && view.lease(tcp).is_some());
     let revision = view.revision;
     operator.grant_lease(arm, None).await.expect("preempt");
@@ -547,16 +552,16 @@ async fn a_command_group_holds_one_member_and_switches_atomically() {
 async fn heartbeat_loss_lapses_the_lease_alone() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
 
     tokio::time::sleep(GRACE * 3).await;
     assert_eq!(world.host.snapshot().mode, Mode::Active);
 
     let stopped = Instant::now();
-    policy.set_heartbeats_enabled(false);
+    controller.set_heartbeats_enabled(false);
     let view = robot
         .wait_for("the lease lapses", WAIT, |s| s.leases.is_empty())
         .await
@@ -566,9 +571,9 @@ async fn heartbeat_loss_lapses_the_lease_alone() {
     assert!(elapsed >= GRACE - Duration::from_millis(30), "{elapsed:?}");
     assert!(elapsed < GRACE * 3, "lapse took {elapsed:?}");
 
-    assert!(view.participant(policy.id()).is_some());
-    policy.set_heartbeats_enabled(true);
-    let again = policy.grant_lease(arm, None).await.expect("grant");
+    assert!(view.participant(controller.id()).is_some());
+    controller.set_heartbeats_enabled(true);
+    let again = controller.grant_lease(arm, None).await.expect("grant");
     assert_ne!(again.token, lease.token);
 }
 
@@ -576,16 +581,16 @@ async fn heartbeat_loss_lapses_the_lease_alone() {
 async fn a_vanished_holder_ends_its_lease_alone() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
 
     let gone = Instant::now();
-    let id = policy.id().clone();
+    let id = controller.id().clone();
     let mut events = world.host.events();
-    let transport = policy.transport().clone();
-    drop(policy);
+    let transport = controller.transport().clone();
+    drop(controller);
     transport.close().await.expect("close");
     let view = robot
         .wait_for("the holder gone", WAIT, |s| {
@@ -619,16 +624,16 @@ async fn a_vanished_holder_ends_its_lease_alone() {
 async fn a_lost_robot_stays_in_the_roster_and_a_lost_host_is_reported() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
 
     let id = robot.id().clone();
     let transport = robot.transport().clone();
     drop(robot);
     transport.close().await.expect("close");
-    let view = policy
+    let view = controller
         .wait_for("the robot lost", WAIT, |s| {
             s.participant(&id).is_some_and(|p| !p.present)
         })
@@ -648,11 +653,11 @@ async fn a_lost_robot_stays_in_the_roster_and_a_lost_host_is_reported() {
             .any(|e| { e.lease.token == lease.token && e.reason.code == ReasonCode::RobotLost })
     );
 
-    assert!(policy.host_lost().is_none());
+    assert!(controller.host_lost().is_none());
     world.host.shutdown().await;
-    wait_until("HOST_LOST", || policy.host_lost().is_some()).await;
+    wait_until("HOST_LOST", || controller.host_lost().is_some()).await;
     assert_eq!(
-        policy.host_lost().map(|r| r.code),
+        controller.host_lost().map(|r| r.code),
         Some(ReasonCode::HostLost)
     );
 }
@@ -661,13 +666,13 @@ async fn a_lost_robot_stays_in_the_roster_and_a_lost_host_is_reported() {
 async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
+    let controller = world.model_controller().await;
     let operator = world.operator().await;
-    let arm = channel(&policy, "arm");
-    arm_seen_by(&operator, &[&policy]).await;
-    policy.grant_lease(arm, None).await.expect("grant");
+    let arm = channel(&controller, "arm");
+    arm_seen_by(&operator, &[&controller]).await;
+    controller.grant_lease(arm, None).await.expect("grant");
 
-    let key = world.host.keys().estop(policy.id());
+    let key = world.host.keys().estop(controller.id());
     let signal = codec::encode_estop_signal(&EstopSignal {
         reason: "forged".into(),
         sent_ns: 0,
@@ -686,19 +691,19 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!robot.estop_latched(), "never latched");
 
-    policy.estop("test button").await.expect("estop");
+    controller.estop("test button").await.expect("estop");
     wait_until("the robot latched the signal", || robot.estop_latched()).await;
     let latch = robot.local_estop().expect("latched");
     assert_eq!(
         (latch.code, latch.by.as_str()),
-        (ReasonCode::EstopSignal, "policy")
+        (ReasonCode::EstopSignal, "controller")
     );
     let stopped = operator
         .wait_for("ESTOP", WAIT, |s| s.mode == Mode::Estop && s.estop_latched)
         .await
         .expect("the host latched");
     assert!(stopped.leases.is_empty());
-    assert_eq!(stopped.mode_reason.by, "policy");
+    assert_eq!(stopped.mode_reason.by, "controller");
     assert_eq!(
         stopped.mode_reason.verified,
         stopped.mode_reason.code == ReasonCode::EstopRemote
@@ -711,7 +716,7 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
         );
     }
     assert_eq!(
-        status(policy.grant_lease(arm, None).await.expect_err("estop")),
+        status(controller.grant_lease(arm, None).await.expect_err("estop")),
         CtlStatus::EstopLatched
     );
     assert_eq!(
@@ -735,10 +740,10 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
 async fn a_late_observer_gets_the_snapshot_by_query() {
     let world = World::start().await;
     let _robot = world.robot().await;
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
 
     let transport = world.transport().await;
     let started = Instant::now();
@@ -776,8 +781,13 @@ async fn a_late_observer_gets_the_snapshot_by_query() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_state_too_large_for_a_board_is_followed_by_its_header_alone() {
     let world = World::start().await;
-    let policy = world
-        .join("policy", vec![Role::Controller], PriorityClass::Model, 0)
+    let controller = world
+        .join(
+            "controller",
+            vec![Role::Controller],
+            PriorityClass::Model,
+            0,
+        )
         .await;
     let transport = world.transport().await;
     let key = world.host.keys().host_state();
@@ -809,7 +819,7 @@ async fn a_state_too_large_for_a_board_is_followed_by_its_header_alone() {
     assert!(small[0].len() < 2048, "{} bytes", small[0].len());
 
     let table = format!(r#"{{"note": "{}"}}"#, "x".repeat(4096));
-    policy
+    controller
         .declare_binding(Fingerprint::from(7), &table, Vec::new(), 0.0)
         .await
         .expect("binding");
@@ -837,7 +847,7 @@ async fn a_state_too_large_for_a_board_is_followed_by_its_header_alone() {
     assert_eq!(latest.len(), 1);
     let kept = codec::decode_state(signed::peek(&latest[0]).expect("signed").body);
     assert!(kept.is_ok_and(|s| s.bindings.iter().any(|b| b.table_json == table)));
-    let fetched = policy.fetch_authority().await.expect("fetched");
+    let fetched = controller.fetch_authority().await.expect("fetched");
     assert!(fetched.bindings.iter().any(|b| b.table_json == table));
     let queried = query_authority(&transport, world.host.keys(), WAIT)
         .await
@@ -961,11 +971,11 @@ async fn parts_are_declared_through_the_host_and_late_joiners_see_them() {
         CtlStatus::Unsupported
     );
 
-    let policy = world.policy().await;
-    policy.arm().await.expect("arm");
+    let controller = world.model_controller().await;
+    controller.arm().await.expect("arm");
     assert_eq!(
         status(
-            policy
+            controller
                 .grant_lease(ft.channel, None)
                 .await
                 .expect_err("sensor")
@@ -1038,34 +1048,42 @@ const WINDOWED: &str = r#"{
 }"#;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bound_policy_waits_for_its_streams_plans_and_receives_every_window_sample() {
+async fn a_bound_controller_waits_for_its_streams_plans_and_receives_every_window_sample() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world
-        .join("policy", vec![Role::Controller], PriorityClass::Model, 0)
+    let controller = world
+        .join(
+            "controller",
+            vec![Role::Controller],
+            PriorityClass::Model,
+            0,
+        )
         .await;
-    policy
+    controller
         .wait_for("the robot's parts", WAIT, |s| {
             s.part_at(&robot_id(), "ft").is_some()
         })
         .await
         .expect("parts");
-    let binding = policy
+    let binding = controller
         .bind(
-            &Policy::parse(WINDOWED).expect("policy"),
+            &ControllerSpec::parse(WINDOWED).expect("controller"),
             &RunOptions::named("windowed"),
         )
         .expect("bound");
-    let ft_channel = channel(&policy, "ft");
+    let ft_channel = channel(&controller, "ft");
     assert_eq!(binding.contracts[0].mode, ContractMode::History);
-    policy.declare_bound(&binding).await.expect("declare");
-    arm_seen_by(&policy, &[&robot]).await;
-    let arm = channel(&policy, "arm");
+    controller.declare_bound(&binding).await.expect("declare");
+    arm_seen_by(&controller, &[&robot]).await;
+    let arm = channel(&controller, "arm");
 
-    let err = policy.grant_lease(arm, None).await.expect_err("not ready");
+    let err = controller
+        .grant_lease(arm, None)
+        .await
+        .expect_err("not ready");
     assert_eq!(status(err), CtlStatus::NotReady);
     let ft = robot.publisher("ft").await.expect("publisher");
-    let view = policy
+    let view = controller
         .wait_for("ft's plan installed", WAIT, |s| {
             s.demand(ft_channel).is_some_and(|d| d.acked == d.revision)
         })
@@ -1078,15 +1096,18 @@ async fn a_bound_policy_waits_for_its_streams_plans_and_receives_every_window_sa
         "a window: each sample as published"
     );
     assert_eq!(ft.plan(), (Some(demand.plan), demand.revision));
-    let lease = policy.grant_lease(arm, None).await.expect("ready: granted");
+    let lease = controller
+        .grant_lease(arm, None)
+        .await
+        .expect("ready: granted");
     assert_eq!(lease.binding, binding.fingerprint);
     assert_eq!(
-        view.binding(policy.id()).and_then(|b| b.grid(arm)),
+        view.binding(controller.id()).and_then(|b| b.grid(arm)),
         Some(Duration::from_millis(10)),
         "the action grid rides the binding record"
     );
 
-    let sub = policy
+    let sub = controller
         .subscribe(
             &robot_id(),
             "ft",
@@ -1129,7 +1150,7 @@ async fn a_bound_policy_waits_for_its_streams_plans_and_receives_every_window_sa
         (base + 16..=base + 25).collect::<Vec<_>>()
     );
 
-    policy.detach().await.expect("detach");
+    controller.detach().await.expect("detach");
     robot
         .wait_for("the demand withdrawn", WAIT, |s| {
             s.demand(ft_channel).is_none()
@@ -1152,7 +1173,7 @@ fn listed_size(state: &AuthoritySnapshot) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_returns_to_its_state_size_after_policies_bind_drive_and_leave() {
+async fn a_session_returns_to_its_state_size_after_controllers_bind_drive_and_leave() {
     let world = World::start_with(|c| c.presence_grace = Duration::from_millis(400)).await;
     let robot = world.robot().await;
     let ft = robot.publisher("ft").await.expect("publisher");
@@ -1164,38 +1185,43 @@ async fn a_session_returns_to_its_state_size_after_policies_bind_drive_and_leave
         .expect("clock");
     let mut first = None;
     for round in 0..10 {
-        let policy = world
-            .join("policy", vec![Role::Controller], PriorityClass::Model, 0)
+        let controller = world
+            .join(
+                "controller",
+                vec![Role::Controller],
+                PriorityClass::Model,
+                0,
+            )
             .await;
-        policy
+        controller
             .wait_for("the robot's parts", WAIT, |s| {
                 s.part_at(&robot_id(), "ft").is_some()
             })
             .await
             .expect("parts");
-        let binding = policy
+        let binding = controller
             .bind(
-                &Policy::parse(WINDOWED).expect("policy"),
+                &ControllerSpec::parse(WINDOWED).expect("controller"),
                 &RunOptions::named("windowed"),
             )
             .expect("bound");
-        policy.declare_bound(&binding).await.expect("declare");
-        if policy.authority().expect("view").mode == Mode::Disarmed {
-            arm_seen_by(&policy, &[&robot]).await;
+        controller.declare_bound(&binding).await.expect("declare");
+        if controller.authority().expect("view").mode == Mode::Disarmed {
+            arm_seen_by(&controller, &[&robot]).await;
         }
-        let ft_channel = channel(&policy, "ft");
-        policy
+        let ft_channel = channel(&controller, "ft");
+        controller
             .wait_for("ft's plan installed", WAIT, |s| {
                 s.demand(ft_channel).is_some_and(|d| d.acked == d.revision)
             })
             .await
             .expect("acknowledged");
-        let lease = policy
-            .grant_lease(channel(&policy, "arm"), None)
+        let lease = controller
+            .grant_lease(channel(&controller, "arm"), None)
             .await
             .expect("lease");
-        let now = policy.session_now_ns();
-        policy
+        let now = controller.session_now_ns();
+        controller
             .chunk_publisher(&lease)
             .await
             .expect("publisher")
@@ -1209,33 +1235,36 @@ async fn a_session_returns_to_its_state_size_after_policies_bind_drive_and_leave
                 tick: 0,
             })
             .expect("send");
-        policy
+        controller
             .release_lease(&lease)
             .await
             .expect("release: a lease ending");
-        let lease = policy
-            .grant_lease(channel(&policy, "arm"), None)
+        let lease = controller
+            .grant_lease(channel(&controller, "arm"), None)
             .await
             .expect("lease");
         assert!(
-            policy
+            controller
                 .authority()
                 .is_some_and(|s| s.lease(lease.channel).is_some())
         );
         if round % 2 == 0 {
-            policy.detach().await.expect("detach");
+            controller.detach().await.expect("detach");
         } else {
-            policy.close().await;
+            controller.close().await;
         }
         let gone = |s: &AuthoritySnapshot| {
-            !s.roster.iter().any(|p| p.id.as_str() == "policy")
-                && !s.clocks.iter().any(|c| c.participant.as_str() == "policy")
+            !s.roster.iter().any(|p| p.id.as_str() == "controller")
+                && !s
+                    .clocks
+                    .iter()
+                    .any(|c| c.participant.as_str() == "controller")
         };
         let started = Instant::now();
         while !gone(&world.host.snapshot()) {
             assert!(
                 started.elapsed() < WAIT,
-                "round {round}: the policy never left"
+                "round {round}: the controller never left"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1595,7 +1624,7 @@ async fn each_class_rides_its_own_session_and_jpeg_frames_decode() {
         ))
         .await
         .expect("declare");
-    let policy = world.policy().await;
+    let controller = world.model_controller().await;
 
     let transport = robot.transport();
     assert!(!transport.is_shared());
@@ -1611,7 +1640,7 @@ async fn each_class_rides_its_own_session_and_jpeg_frames_decode() {
     }
 
     let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let cam_sub = policy
+    let cam_sub = controller
         .subscribe(
             &robot_id(),
             "wrist/cam",
@@ -1703,39 +1732,44 @@ async fn a_virtual_session_steps_through_the_tick_barrier() {
     })
     .await;
     let robot = world.robot().await;
-    let policy = world
-        .join("policy", vec![Role::Controller], PriorityClass::Model, 0)
+    let controller = world
+        .join(
+            "controller",
+            vec![Role::Controller],
+            PriorityClass::Model,
+            0,
+        )
         .await;
-    let arm = channel(&policy, "arm");
-    policy
-        .declare_binding(fingerprint_of(&policy, 0), "{}", vec![arm], 500.0)
+    let arm = channel(&controller, "arm");
+    controller
+        .declare_binding(fingerprint_of(&controller, 0), "{}", vec![arm], 500.0)
         .await
         .expect("bind");
-    arm_seen_by(&policy, &[&robot]).await;
-    let view = policy.authority().expect("view");
+    arm_seen_by(&controller, &[&robot]).await;
+    let view = controller.authority().expect("view");
     assert_eq!(
         (view.clock_mode, view.tick_ns),
         (ClockMode::Virtual, TICK_NS)
     );
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
-    let chunks = policy.chunk_publisher(&lease).await.expect("publisher");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
+    let chunks = controller.chunk_publisher(&lease).await.expect("publisher");
     let ft = robot.publisher("ft").await.expect("publisher");
     let mut robot_ticks = robot.virtual_ticks().await.expect("ticks");
-    let mut policy_ticks = policy.virtual_ticks().await.expect("ticks");
+    let mut controller_ticks = controller.virtual_ticks().await.expect("ticks");
     tokio::time::sleep(Duration::from_millis(200)).await;
     let ft_channel = ft.spec().channel;
 
     let controller = tokio::spawn(async move {
         let mut decided = Vec::new();
         while decided.len() < 3 {
-            let tick = policy_ticks
+            let tick = controller_ticks
                 .wait_for(WAIT, |t| matches!(t, VirtualTick::Observe(_)))
                 .await
                 .expect("observe");
             let VirtualTick::Observe(state) = tick else {
                 continue;
             };
-            if !state.due.contains(policy.id()) {
+            if !state.due.contains(controller.id()) {
                 continue;
             }
             let k = state.tick;
@@ -1755,10 +1789,13 @@ async fn a_virtual_session_steps_through_the_tick_barrier() {
                 lease_token: lease.token,
                 seq,
             };
-            policy.decided(k, vec![reference]).await.expect("decided");
+            controller
+                .decided(k, vec![reference])
+                .await
+                .expect("decided");
             decided.push((k, reference));
         }
-        (policy, decided)
+        (controller, decided)
     });
 
     let mut steps = Vec::new();
@@ -1791,7 +1828,7 @@ async fn a_virtual_session_steps_through_the_tick_barrier() {
         };
         steps.push((step.tick, step.chunks));
     }
-    let (_policy, decided) = controller.await.expect("controller");
+    let (_controller, decided) = controller.await.expect("controller");
     assert_eq!(
         decided.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
         vec![0, 2, 4],
@@ -1809,7 +1846,7 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
     let world = World::start().await;
     let robot = world.robot().await;
     let ft = robot.publisher("ft").await.expect("ft publisher");
-    let policy = world.policy().await;
+    let controller = world.model_controller().await;
     let observer = world
         .join("cockpit", vec![Role::Observer], PriorityClass::Scripted, 0)
         .await;
@@ -1845,7 +1882,7 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
         ft.publish(robot.clock().now_ns(), ft_payload(i as f32))
             .expect("publish");
     }
-    policy.set_run_source(Some(Arc::new(|_| rlmesh_session::wire::RunCounters {
+    controller.set_run_source(Some(Arc::new(|_| rlmesh_session::wire::RunCounters {
         starts: 7,
         busy_skips: 2,
         ..Default::default()
@@ -1860,12 +1897,12 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
                     .iter()
                     .any(|s| s.channel == ft_channel && s.produced() == 5)
         });
-        let from_policy = reports.iter().any(|r| {
-            r.participant.as_str() == "policy"
+        let from_controller = reports.iter().any(|r| {
+            r.participant.as_str() == "controller"
                 && r.run
                     .is_some_and(|run| (run.starts, run.busy_skips) == (7, 2))
         });
-        from_robot && from_policy
+        from_robot && from_controller
     })
     .await;
     assert!(
@@ -1882,7 +1919,7 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
 async fn only_the_handshakes_keys_reach_the_host_and_only_its_signature_reaches_a_view() {
     let world = World::start().await;
     let robot = world.robot().await;
-    let policy = world.policy().await;
+    let controller = world.model_controller().await;
     let host_static = *world.host.credential().host_static();
 
     let stranger = Credential::new(StaticKeypair::generate(&mut Os).expect("key"), host_static);
@@ -1964,10 +2001,10 @@ async fn only_the_handshakes_keys_reach_the_host_and_only_its_signature_reaches_
         .put(keys.host_state(), codec::encode_state(&fake))
         .await
         .expect("forged state");
-    let disarmed = policy.disarm().await.expect("the host's own reply");
+    let disarmed = controller.disarm().await.expect("the host's own reply");
     assert_eq!(disarmed.mode, Mode::Disarmed);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    for p in [&robot, &policy] {
+    for p in [&robot, &controller] {
         let view = p.authority().expect("view");
         assert_eq!(view.mode, Mode::Disarmed, "{}", p.id());
         assert!(view.revision < fake.revision);
@@ -1993,25 +2030,33 @@ async fn a_grant_that_outlives_its_call_stays_pending_and_resolves_with_its_keys
         board_id: None,
     };
     robot.call(2, declare).await.result.expect("declared");
-    let mut config = world.config("policy", vec![Role::Controller], PriorityClass::Model, 0);
+    let mut config = world.config(
+        "controller",
+        vec![Role::Controller],
+        PriorityClass::Model,
+        0,
+    );
     config.ctl_timeout = Duration::from_millis(300);
-    let policy = Participant::attach(world.transport().await, config)
+    let controller = Participant::attach(world.transport().await, config)
         .await
         .expect("attach");
-    let view = policy
+    let view = controller
         .wait_for("the robot's parts", WAIT, |s| {
             s.part_at(&robot_id(), "arm").is_some()
         })
         .await
         .expect("parts");
     let arm = view.part_at(&robot_id(), "arm").expect("arm").channel;
-    policy
-        .declare_binding(fingerprint_of(&policy, 0), "{}", vec![arm], 0.0)
+    controller
+        .declare_binding(fingerprint_of(&controller, 0), "{}", vec![arm], 0.0)
         .await
         .expect("bind");
-    arm_seen_by(&policy, &[]).await;
+    arm_seen_by(&controller, &[]).await;
 
-    let err = policy.grant_lease(arm, None).await.expect_err("not yet");
+    let err = controller
+        .grant_lease(arm, None)
+        .await
+        .expect_err("not yet");
     let SessionError::Pending { pending, .. } = err else {
         panic!("expected a pending request, got {err}");
     };
@@ -2031,11 +2076,11 @@ async fn a_grant_that_outlives_its_call_stays_pending_and_resolves_with_its_keys
     let reply = reply.await.expect("task").expect("answered");
     reply.result.expect("granted");
     assert!(!reply.keys.is_empty());
-    let chunks = policy
+    let chunks = controller
         .chunk_publisher(&reply.leases[0])
         .await
         .expect("publisher");
-    let now = policy.session_now_ns();
+    let now = controller.session_now_ns();
     chunks
         .send(ChunkDraft {
             t0_ns: now,
@@ -2051,8 +2096,8 @@ async fn a_grant_that_outlives_its_call_stays_pending_and_resolves_with_its_keys
 async fn a_retry_is_answered_once_and_a_new_process_replaces_the_old_one() {
     let world = World::start_with(|c| c.presence_grace = Duration::from_secs(30)).await;
     let _robot = world.robot().await;
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
 
     let mut twin = world.raw("twin", Role::Observer).await;
     let first = twin.call(2, Command::Arm).await;
@@ -2069,23 +2114,25 @@ async fn a_retry_is_answered_once_and_a_new_process_replaces_the_old_one() {
         CtlStatus::Expired
     );
 
-    policy
+    controller
         .wait_for("the armed epoch", WAIT, |s| s.epoch == first.state.epoch)
         .await
         .expect("view");
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
     let old = world
         .host
         .snapshot()
-        .participant(policy.id())
-        .expect("policy")
+        .participant(controller.id())
+        .expect("controller")
         .generation;
     let mut restarted = world
-        .handshake("policy", &world.host.credential())
+        .handshake("controller", &world.host.credential())
         .await
         .expect("handshake");
     assert!(restarted.generation > old);
-    let reply = restarted.call(1, attach("policy", Role::Controller)).await;
+    let reply = restarted
+        .call(1, attach("controller", Role::Controller))
+        .await;
     reply.result.expect("attached");
     assert_eq!(reply.state.mode, Mode::Armed);
     assert!(
@@ -2093,19 +2140,22 @@ async fn a_retry_is_answered_once_and_a_new_process_replaces_the_old_one() {
             e.lease.token == lease.token && e.reason.code == ReasonCode::HolderDetached
         })
     );
-    let entry = reply.state.participant(policy.id()).expect("policy");
+    let entry = reply
+        .state
+        .participant(controller.id())
+        .expect("controller");
     assert_eq!(
         (entry.generation, entry.device.as_str()),
         (restarted.generation, "local")
     );
     assert_eq!(
-        status(policy.disarm().await.expect_err("superseded")),
+        status(controller.disarm().await.expect_err("superseded")),
         CtlStatus::Unauthenticated
     );
 
     let rearmed = twin.call(71, Command::Arm).await.state;
     let binding = rearmed
-        .binding(policy.id())
+        .binding(controller.id())
         .expect("its binding")
         .fingerprint;
     let grant = Command::GrantLease {
@@ -2199,10 +2249,10 @@ async fn a_robot_that_asks_gets_its_signed_view_and_one_that_does_not_gets_none(
         .join("twin", vec![Role::Embodiment], PriorityClass::Scripted, 0)
         .await;
     twin.declare_parts(&raw_camera()).await.expect("declare");
-    let policy = world.policy().await;
-    let arm = channel(&policy, "arm");
-    policy.arm().await.expect("arm");
-    let lease = policy.grant_lease(arm, None).await.expect("grant");
+    let controller = world.model_controller().await;
+    let arm = channel(&controller, "arm");
+    controller.arm().await.expect("arm");
+    let lease = controller.grant_lease(arm, None).await.expect("grant");
 
     let mut verifier = eye.link.host_verifier();
     let mut latest = None;
@@ -2218,7 +2268,7 @@ async fn a_robot_that_asks_gets_its_signed_view_and_one_that_does_not_gets_none(
         }
         latest.as_ref().is_some_and(|(view, _)| {
             view.lease(arm).map(|l| l.token) == Some(lease.token)
-                && view.clock(policy.id()).is_some()
+                && view.clock(controller.id()).is_some()
         })
     })
     .await;
@@ -2460,14 +2510,14 @@ device = "local"
         })
         .await
         .expect("parts");
-    let policy = Policy::parse(
+    let spec = ControllerSpec::parse(
         r#"{"hz": 30, "actions": {
             "left": {"kind": "joints", "at": "eyes/left/gaze"},
             "right": {"kind": "joints", "at": "eyes/right/gaze"}}}"#,
     )
-    .expect("policy");
+    .expect("controller");
     let binding = tracker
-        .bind(&policy, &RunOptions::named("tracker"))
+        .bind(&spec, &RunOptions::named("tracker"))
         .unwrap_or_else(|err| panic!("{err}"));
     assert_eq!(binding.robot.as_str(), "scene");
     tracker.declare_bound(&binding).await.expect("declare");
@@ -2686,7 +2736,7 @@ async fn a_participant_refuses_a_host_that_sends_no_wire_revision_at_once_and_by
     let mut config = ParticipantConfig::new(
         tenant,
         session,
-        ParticipantId::new("policy").expect("id"),
+        ParticipantId::new("controller").expect("id"),
         vec![Role::Controller],
         PriorityClass::Operator,
     );

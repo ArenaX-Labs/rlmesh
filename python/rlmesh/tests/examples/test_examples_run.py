@@ -161,7 +161,7 @@ def test_adapters_serve_and_run() -> None:
     assert "Done." in result.stdout
 
 
-def test_v2_loopback_robot_and_policy() -> None:
+def test_v2_loopback_robot_and_controller() -> None:
     result = _run_example("v2/loopback.py", "--seconds", "1.5")
     _assert_ok(result)
     assert "binding sine on ur10e" in result.stdout

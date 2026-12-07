@@ -4056,11 +4056,11 @@
       "BindingTable",
       "BoardData",
       "Clock",
+      "Controller",
       "Due",
       "Host",
       "Meta",
       "Observation",
-      "Policy",
       "Rate",
       "Resume",
       "Robot",
@@ -4148,6 +4148,85 @@
             "signature": "WALL"
           }
         },
+        "stability": "Experimental"
+      },
+      "Controller": {
+        "kind": "class",
+        "members": {
+          "acquire": {
+            "kind": "function",
+            "signature": "acquire() -> dict[str, int]"
+          },
+          "bind": {
+            "kind": "function",
+            "signature": "bind(robot: str | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['controller'] = 'controller', **captures: str) -> Self"
+          },
+          "binding": {
+            "kind": "property",
+            "signature": "property binding: BindingTable"
+          },
+          "clock": {
+            "kind": "property",
+            "signature": "property clock: Clock"
+          },
+          "close": {
+            "kind": "function",
+            "signature": "close() -> None"
+          },
+          "events": {
+            "kind": "function",
+            "signature": "events() -> list[Event]"
+          },
+          "health": {
+            "kind": "function",
+            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
+          },
+          "held": {
+            "kind": "property",
+            "signature": "property held: list[Held]"
+          },
+          "holds": {
+            "kind": "property",
+            "signature": "property holds: bool"
+          },
+          "name": {
+            "kind": "property",
+            "signature": "property name: str"
+          },
+          "observe": {
+            "kind": "function",
+            "signature": "observe() -> Observation"
+          },
+          "publish": {
+            "kind": "function",
+            "signature": "publish(path: str, value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
+          },
+          "release": {
+            "kind": "function",
+            "signature": "release(*, to: str | None = None) -> list[HandBack] | None"
+          },
+          "resume": {
+            "kind": "function",
+            "signature": "resume() -> list[str]"
+          },
+          "run": {
+            "kind": "function",
+            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
+          },
+          "send": {
+            "kind": "function",
+            "signature": "send(actions: Mapping[str, Any], observation: Observation) -> dict[str, int | None]"
+          },
+          "stats": {
+            "kind": "function",
+            "signature": "stats() -> RunStats"
+          },
+          "stop": {
+            "kind": "function",
+            "signature": "stop() -> None"
+          }
+        },
+        "signature": "Controller(spec: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str, name: str = 'policy', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None)",
         "stability": "Experimental"
       },
       "Due": {
@@ -4272,85 +4351,6 @@
           }
         },
         "signature": "Observation(native: V2Observation)",
-        "stability": "Experimental"
-      },
-      "Policy": {
-        "kind": "class",
-        "members": {
-          "acquire": {
-            "kind": "function",
-            "signature": "acquire() -> dict[str, int]"
-          },
-          "bind": {
-            "kind": "function",
-            "signature": "bind(robot: str | None = None, *, under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, timeout: float | None | Literal['policy'] = 'policy', **captures: str) -> Self"
-          },
-          "binding": {
-            "kind": "property",
-            "signature": "property binding: BindingTable"
-          },
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: Clock"
-          },
-          "close": {
-            "kind": "function",
-            "signature": "close() -> None"
-          },
-          "events": {
-            "kind": "function",
-            "signature": "events() -> list[Event]"
-          },
-          "health": {
-            "kind": "function",
-            "signature": "health(*, wait: bool = False, timeout: float | None = None) -> Health"
-          },
-          "held": {
-            "kind": "property",
-            "signature": "property held: list[Held]"
-          },
-          "holds": {
-            "kind": "property",
-            "signature": "property holds: bool"
-          },
-          "name": {
-            "kind": "property",
-            "signature": "property name: str"
-          },
-          "observe": {
-            "kind": "function",
-            "signature": "observe() -> Observation"
-          },
-          "publish": {
-            "kind": "function",
-            "signature": "publish(path: str, value: object = None, /, *, capture_ns: int | None = None, **fields: object) -> int | None"
-          },
-          "release": {
-            "kind": "function",
-            "signature": "release(*, to: str | None = None) -> list[HandBack] | None"
-          },
-          "resume": {
-            "kind": "function",
-            "signature": "resume() -> list[str]"
-          },
-          "run": {
-            "kind": "function",
-            "signature": "run(predict: Predict, *, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step], object] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None) -> RunStats"
-          },
-          "send": {
-            "kind": "function",
-            "signature": "send(actions: Mapping[str, Any], observation: Observation) -> dict[str, int | None]"
-          },
-          "stats": {
-            "kind": "function",
-            "signature": "stats() -> RunStats"
-          },
-          "stop": {
-            "kind": "function",
-            "signature": "stop() -> None"
-          }
-        },
-        "signature": "Policy(policy: Mapping[str, Any] | None = None, *, hz: float | None = None, inputs: Mapping[str, Any] | None = None, actions: Mapping[str, Any] | None = None, allow: Sequence[Conversion] | None = None, session: Host | str, name: str = 'policy', priority: str = 'model', timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None)",
         "stability": "Experimental"
       },
       "Rate": {
@@ -4636,7 +4636,7 @@
       },
       "drive": {
         "kind": "function",
-        "signature": "drive(policy: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'policy', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
+        "signature": "drive(spec: Mapping[str, Any], robot: str | None, predict: Predict, *, session: Host | str, name: str = 'policy', priority: str = 'model', under: str | None = None, at: Mapping[str, str] | None = None, names: Mapping[str, str] | None = None, allow: Sequence[Conversion] | None = None, duration: float | None = None, mode: RunMode = RunMode.COMMAND, on_step: Callable[[Step], object] | None = None, timeout: float | None = 10.0, publishes: Mapping[str, Any] | None = None, resume: Resume | None = None, episodes: int | None = None, seed: int | None = None, **captures: str) -> RunStats",
         "stability": "Experimental"
       },
       "inputs": {
@@ -4967,6 +4967,7 @@
     "exports": [
       "ChunkTiming",
       "ClockRefusal",
+      "ControllerStats",
       "DatagramEnd",
       "DatagramRelay",
       "EdgeClockRefusal",
@@ -4986,7 +4987,6 @@
       "NoticeEvent",
       "ParkEvent",
       "PathTime",
-      "PolicyStats",
       "Published",
       "RateDriftEvent",
       "ReboundEvent",
@@ -5041,6 +5041,80 @@
           "participant": {
             "kind": "attribute",
             "signature": "participant: str"
+          }
+        },
+        "stability": "Experimental"
+      },
+      "ControllerStats": {
+        "kind": "class",
+        "members": {
+          "aligned_to": {
+            "kind": "attribute",
+            "signature": "aligned_to: str | None"
+          },
+          "chunks_sent": {
+            "kind": "attribute",
+            "signature": "chunks_sent: int"
+          },
+          "clock": {
+            "kind": "attribute",
+            "signature": "clock: Literal['wall']"
+          },
+          "clock_refused": {
+            "kind": "attribute",
+            "signature": "clock_refused: list[str]"
+          },
+          "completions": {
+            "kind": "attribute",
+            "signature": "completions: int"
+          },
+          "drifting": {
+            "kind": "attribute",
+            "signature": "drifting: bool"
+          },
+          "inputs": {
+            "kind": "attribute",
+            "signature": "inputs: list[InputStats]"
+          },
+          "latency_max_ms": {
+            "kind": "attribute",
+            "signature": "latency_max_ms: float | None"
+          },
+          "latency_p50_ms": {
+            "kind": "attribute",
+            "signature": "latency_p50_ms: float | None"
+          },
+          "latency_p99_ms": {
+            "kind": "attribute",
+            "signature": "latency_p99_ms: float | None"
+          },
+          "parked": {
+            "kind": "attribute",
+            "signature": "parked: list[str]"
+          },
+          "phase_offset_ms": {
+            "kind": "attribute",
+            "signature": "phase_offset_ms: float"
+          },
+          "send_errors": {
+            "kind": "attribute",
+            "signature": "send_errors: int"
+          },
+          "shadow_predictions": {
+            "kind": "attribute",
+            "signature": "shadow_predictions: int"
+          },
+          "skipped": {
+            "kind": "attribute",
+            "signature": "skipped: dict[str, int]"
+          },
+          "starts": {
+            "kind": "attribute",
+            "signature": "starts: int"
+          },
+          "waiting": {
+            "kind": "attribute",
+            "signature": "waiting: str | None"
           }
         },
         "stability": "Experimental"
@@ -5549,80 +5623,6 @@
         },
         "stability": "Experimental"
       },
-      "PolicyStats": {
-        "kind": "class",
-        "members": {
-          "aligned_to": {
-            "kind": "attribute",
-            "signature": "aligned_to: str | None"
-          },
-          "chunks_sent": {
-            "kind": "attribute",
-            "signature": "chunks_sent: int"
-          },
-          "clock": {
-            "kind": "attribute",
-            "signature": "clock: Literal['wall']"
-          },
-          "clock_refused": {
-            "kind": "attribute",
-            "signature": "clock_refused: list[str]"
-          },
-          "completions": {
-            "kind": "attribute",
-            "signature": "completions: int"
-          },
-          "drifting": {
-            "kind": "attribute",
-            "signature": "drifting: bool"
-          },
-          "inputs": {
-            "kind": "attribute",
-            "signature": "inputs: list[InputStats]"
-          },
-          "latency_max_ms": {
-            "kind": "attribute",
-            "signature": "latency_max_ms: float | None"
-          },
-          "latency_p50_ms": {
-            "kind": "attribute",
-            "signature": "latency_p50_ms: float | None"
-          },
-          "latency_p99_ms": {
-            "kind": "attribute",
-            "signature": "latency_p99_ms: float | None"
-          },
-          "parked": {
-            "kind": "attribute",
-            "signature": "parked: list[str]"
-          },
-          "phase_offset_ms": {
-            "kind": "attribute",
-            "signature": "phase_offset_ms: float"
-          },
-          "send_errors": {
-            "kind": "attribute",
-            "signature": "send_errors: int"
-          },
-          "shadow_predictions": {
-            "kind": "attribute",
-            "signature": "shadow_predictions: int"
-          },
-          "skipped": {
-            "kind": "attribute",
-            "signature": "skipped: dict[str, int]"
-          },
-          "starts": {
-            "kind": "attribute",
-            "signature": "starts: int"
-          },
-          "waiting": {
-            "kind": "attribute",
-            "signature": "waiting: str | None"
-          }
-        },
-        "stability": "Experimental"
-      },
       "Published": {
         "kind": "class",
         "members": {
@@ -5687,7 +5687,7 @@
       },
       "RunStats": {
         "kind": "type alias",
-        "signature": "RunStats = PolicyStats | LockstepStats",
+        "signature": "RunStats = ControllerStats | LockstepStats",
         "stability": "Experimental"
       }
     }

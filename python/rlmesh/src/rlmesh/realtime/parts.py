@@ -18,7 +18,7 @@ so a map can mix them with dicts and the host still checks every rule::
     CAMERA = {"cam": parts.camera(640, 480, hz=30, encoding="jpeg", quality=80)}
 
 Keyword arguments every streaming kind takes: ``send`` (the publication
-policy, ``"every"``, ``"latest(hz=30)"``, ``"latest(max_mbps=20)"``),
+controller, ``"every"``, ``"latest(hz=30)"``, ``"latest(max_mbps=20)"``),
 ``priority``, ``doc`` and ``max_age_ms``. A commandable kind also takes the
 command keys: ``command`` (the mode), ``control_hz``, ``safe`` (the
 behaviour to fall back to, a :class:`Safe`; the host refuses a commanded
@@ -320,7 +320,7 @@ def hand(
     doc: str | None = None,
     max_age_ms: float | None = None,
 ) -> Part:
-    """A hand's joints, by ``names``: :func:`joints` under its own kind, so a hand policy never binds an arm."""
+    """A hand's joints, by ``names``: :func:`joints` under its own kind, so a hand controller never binds an arm."""
     return _joint_set(
         "hand",
         names,

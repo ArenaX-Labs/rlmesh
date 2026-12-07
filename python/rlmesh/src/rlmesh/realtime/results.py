@@ -13,6 +13,7 @@ from typing import Literal, TypedDict
 __all__ = [
     "ChunkTiming",
     "ClockRefusal",
+    "ControllerStats",
     "DatagramEnd",
     "DatagramRelay",
     "EdgeClockRefusal",
@@ -32,7 +33,6 @@ __all__ = [
     "NoticeEvent",
     "ParkEvent",
     "PathTime",
-    "PolicyStats",
     "Published",
     "RateDriftEvent",
     "ReboundEvent",
@@ -125,7 +125,7 @@ class Published(TypedDict):
 
 
 class LinkRun(TypedDict):
-    """A bound policy's counters, from its latest report to the host."""
+    """A bound controller's counters, from its latest report to the host."""
 
     starts: int
     completions: int
@@ -165,7 +165,7 @@ class Link(TypedDict):
     clock_refused: list[ClockRefusal]
     #: Per part it publishes, ``robot:path``.
     published: dict[str, Published]
-    #: A bound policy's counters, else ``None``.
+    #: A bound controller's counters, else ``None``.
     run: LinkRun | None
     #: The newest seq it received per part it reads.
     last_seq_seen: dict[str, int]
@@ -233,8 +233,8 @@ class InputStats(TypedDict):
     lost: int
 
 
-class PolicyStats(TypedDict):
-    """A wall-clock policy's run counters (:meth:`Policy.stats`, and what :meth:`Policy.run` returns)."""
+class ControllerStats(TypedDict):
+    """A wall-clock controller's run counters (:meth:`Controller.stats`, and what :meth:`Controller.run` returns)."""
 
     clock: Literal["wall"]
     #: The input whose publication the starts are phased just after, and how far.
@@ -252,13 +252,13 @@ class PolicyStats(TypedDict):
     latency_p99_ms: float | None
     latency_max_ms: float | None
     drifting: bool
-    #: Per leased part refusing this policy's chunks for its clock, the message.
+    #: Per leased part refusing this controller's chunks for its clock, the message.
     clock_refused: list[str]
-    #: What the policy waits for before it can command, else ``None``.
+    #: What the controller waits for before it can command, else ``None``.
     waiting: str | None
     #: Parts a higher class took, ``robot:path``.
     parked: list[str]
-    #: Each input bound to a part, in policy order, since it was last bound.
+    #: Each input bound to a part, in controller order, since it was last bound.
     inputs: list[InputStats]
 
 
@@ -278,7 +278,7 @@ Episode = TypedDict(
 
 
 class LockstepStats(TypedDict):
-    """A lockstep run's counters (:meth:`Policy.run` on a lockstep robot)."""
+    """A lockstep run's counters (:meth:`Controller.run` on a lockstep robot)."""
 
     clock: Literal["lockstep"]
     #: Calls of ``predict``.
@@ -289,12 +289,12 @@ class LockstepStats(TypedDict):
     episodes: list[Episode]
 
 
-#: What :meth:`Policy.run` and :meth:`Policy.stats` return: told apart by ``clock``.
-RunStats = PolicyStats | LockstepStats
+#: What :meth:`Controller.run` and :meth:`Controller.stats` return: told apart by ``clock``.
+RunStats = ControllerStats | LockstepStats
 
 
 class HandBack(TypedDict):
-    """One policy an operator's ``release(to="model")`` handed parts back to."""
+    """One controller an operator's ``release(to="model")`` handed parts back to."""
 
     #: Its name.
     to: str
@@ -305,7 +305,7 @@ class HandBack(TypedDict):
 
 
 class RateDriftEvent(TypedDict):
-    """The policy's start rate drifted from its declared rate, or came back."""
+    """The controller's start rate drifted from its declared rate, or came back."""
 
     kind: Literal["rate_drift"]
     message: str
@@ -341,7 +341,7 @@ class InputLostEvent(TypedDict):
 
 
 class ReboundEvent(TypedDict):
-    """The policy bound again to parts that came back."""
+    """The controller bound again to parts that came back."""
 
     kind: Literal["rebound"]
     message: str
@@ -358,7 +358,7 @@ class ParkEvent(TypedDict):
     by: str
 
 
-#: One of :meth:`Policy.events`, told apart by ``kind``.
+#: One of :meth:`Controller.events`, told apart by ``kind``.
 Event = (
     RateDriftEvent
     | InferencePendingEvent

@@ -6,8 +6,8 @@
 //! needs the other side is the binder's.
 
 use rlmesh_session_core::spec::Projection;
+use rlmesh_session_core::spec::controller::{ImageLayout as Layout, Resample};
 use rlmesh_session_core::spec::plan::Fit;
-use rlmesh_session_core::spec::policy::{ImageLayout as Layout, Resample};
 use rlmesh_session_core::spec::role::input::{
     Accept, Actuator as RoleActuator, Crop, CustomArms, Env, EnvImage as RoleEnvImage,
     EnvState as RoleEnvState, EnvText as RoleEnvText, EnvUnknown, Image as RoleImage, Leaf,

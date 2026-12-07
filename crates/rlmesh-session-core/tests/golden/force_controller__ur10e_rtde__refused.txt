@@ -1,4 +1,4 @@
-binding refused: force_policy on ur10e_rtde (1 problem)
+binding refused: force_controller on ur10e_rtde (1 problem)
 
   [incompatible] input "ft" wants frame tool0; ur10e_rtde:wrist/ft is in frame base.
     RLMesh does not transform frames. Publish the wrench in tool0 (as "wrist/ft",

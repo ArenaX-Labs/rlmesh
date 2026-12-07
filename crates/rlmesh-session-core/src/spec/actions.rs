@@ -1,20 +1,20 @@
-//! A policy's actions, built by kind: one constructor per commandable kind,
+//! A controller's actions, built by kind: one constructor per commandable kind,
 //! a setter per key.
 //!
-//! Each builder stands for one action entry of the policy map, with only
-//! the keys set; [`Policy::builder`](crate::spec::Policy::builder) takes it
+//! Each builder stands for one action entry of the controller spec, with only
+//! the keys set; [`ControllerSpec::builder`](crate::spec::ControllerSpec::builder) takes it
 //! beside entries written as JSON. The address is set with `at`, as for
 //! [`inputs`](crate::spec::inputs); without one, the entry binds any part
 //! of its kind. Values the types cannot rule out (a chunk of 0, a rate
-//! above 10 kHz) are refused when the policy is built, naming the entry.
+//! above 10 kHz) are refused when the controller is built, naming the entry.
 //!
 //! ```
 //! use core::time::Duration;
 //!
 //! use rlmesh_session_core::spec::actions::{self, ChunkStart, JointCommand};
-//! use rlmesh_session_core::spec::Policy;
+//! use rlmesh_session_core::spec::ControllerSpec;
 //!
-//! let policy = Policy::builder()
+//! let spec = ControllerSpec::builder()
 //!     .hz(30)
 //!     .input("prompt", serde_json::json!("text"))
 //!     .action(
@@ -29,13 +29,13 @@
 //!     )
 //!     .action("grip", actions::gripper().at("gimbal-left:grip").open(0).closed(1))
 //!     .build()?;
-//! assert_eq!(policy.actions[0].hz, Some(50.0));
+//! assert_eq!(spec.actions[0].hz, Some(50.0));
 //! # Ok::<(), String>(())
 //! ```
 //!
 //! Every action takes `command` (the part's command mode: the binding
 //! refuses a part in another), `hz` (the rate of the actions in a chunk;
-//! default the policy's), `chunk` (actions per chunk, default 1), `t0`
+//! default the spec's), `chunk` (actions per chunk, default 1), `t0`
 //! (when a chunk's first action is due), `ttl` (a cap on a chunk's life),
 //! `optional` (may stay unbound, with `drop` allowed) and `allow`. Numeric
 //! kinds take `unit`, `scale`, `offset` and `range` as inputs do.
@@ -43,10 +43,10 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use crate::spec::policy::{Draft, builder, named};
+use crate::spec::controller::{Draft, builder, named};
 
 pub use crate::spec::Rotation;
-pub use crate::spec::policy::{Allow, Array, ChunkStart, PerElement};
+pub use crate::spec::controller::{Allow, Array, ChunkStart, PerElement};
 pub use crate::wire::part::DType;
 
 named! {

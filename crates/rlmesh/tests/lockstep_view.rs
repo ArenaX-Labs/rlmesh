@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use rlmesh::lockstep::view::{Entry, Frame, commands};
 use rlmesh::lockstep::{ConnectOptions, GymError, LockstepHandler, Request};
-use rlmesh_session::spec::Policy;
+use rlmesh_session::spec::ControllerSpec;
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::wire::{DType, LockstepReply, PartSpec};
 
@@ -16,7 +16,7 @@ const UR10E: &str = r#"{
     "task": {"kind": "text"}
 }"#;
 
-const POLICY: &str = r#"{
+const CONTROLLER: &str = r#"{
     "hz": 25,
     "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"], "history": 2},
                "ft": {"kind": "wrench", "at": "wrist/ft", "frame": "tool0"},
@@ -115,7 +115,7 @@ fn target(values: [f32; 6]) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn without_a_policy_the_view_is_keyed_by_path_and_steps_once_per_step() {
+async fn without_a_controller_the_view_is_keyed_by_path_and_steps_once_per_step() {
     let (address, cancel) = serve().await;
     for direct in [true, false] {
         let view = rlmesh::lockstep::connect_view(
@@ -166,13 +166,12 @@ async fn without_a_policy_the_view_is_keyed_by_path_and_steps_once_per_step() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn through_a_policy_one_view_step_plays_the_whole_chunk() {
+async fn through_a_controller_one_view_step_plays_the_whole_chunk() {
     let (address, cancel) = serve().await;
-    let policy = Policy::parse(POLICY).unwrap();
-    let view =
-        rlmesh::lockstep::connect_view(&address, Some((&policy, "reach")), Default::default())
-            .await
-            .unwrap();
+    let spec = ControllerSpec::parse(CONTROLLER).unwrap();
+    let view = rlmesh::lockstep::connect_view(&address, Some((&spec, "reach")), Default::default())
+        .await
+        .unwrap();
     assert!(view.table().is_some());
     let obs = view.observation_entries();
     assert_eq!(

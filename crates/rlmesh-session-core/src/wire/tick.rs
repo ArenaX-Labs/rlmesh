@@ -16,7 +16,7 @@ pub struct TickState {
     pub tick: u64,
     /// The last seq per stream, from every embodiment's `Ready`.
     pub watermarks: Vec<Watermark>,
-    /// The controllers whose policy period falls on this tick.
+    /// The controllers whose period falls on this tick.
     pub due: Vec<ParticipantId>,
 }
 

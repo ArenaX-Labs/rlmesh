@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn draws_are_pure_functions_of_their_keys() {
-        let a = ParticipantId::new("policy").expect("id");
+        let a = ParticipantId::new("controller").expect("id");
         let b = ParticipantId::new("planner").expect("id");
         let model = LatencyModel::Uniform {
             seed: 7,
