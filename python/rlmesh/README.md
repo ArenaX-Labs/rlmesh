@@ -2,7 +2,7 @@
 
 RLMesh connects models to environments and robots, on one machine or over the network. You serve a Gymnasium environment in one process and drive it from another with the same `reset` and `step` calls.
 
-> **0.2 is a pre-release.** Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a4`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
+> **0.2 is a pre-release.** Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a5`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
 
 ## Quickstart
 

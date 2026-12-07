@@ -76,7 +76,7 @@ _format_ is shared.
     "component": "rlmesh-python",
     "language": "python",
     "language_version": "3.11.8",
-    "package_version": "0.2.0a4",
+    "package_version": "0.2.0a5",
     "os": "linux", "os_version": "...", "arch": "x86_64",
     "framework_versions": { "numpy": "...", "torch": "..." },
     "protocol_generation": "rlmesh-realtime-v1",

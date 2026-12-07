@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [0.2.0-alpha.5] - 2026-12-07
 
-Realtime reads like the rest of RLMesh. The realtime `Policy` is now `Controller`, a Python robot describes its parts as typed values, a controller runs a Gym environment, and a `Model` runs a lockstep robot. This release is wire revision 2, as 0.2.0-alpha.2, 0.2.0-alpha.3 and 0.2.0-alpha.4 are: the four talk to each other, and an image built on any of them keeps working. Realtime code written against 0.2.0-alpha.4 needs the renames under Changed.
+Realtime reads like the rest of RLMesh. The realtime `Policy` is now `Controller`, a Python robot describes its parts as typed values, a controller runs a Gym environment, and a `Model` runs a lockstep robot. The CLI and the platform client offer hybrid post-quantum key exchange over TLS. This release is wire revision 2, as 0.2.0-alpha.2, 0.2.0-alpha.3 and 0.2.0-alpha.4 are: the four talk to each other, and an image built on any of them keeps working. Realtime code written against 0.2.0-alpha.4 needs the renames under Changed.
 
 ### Added
 
