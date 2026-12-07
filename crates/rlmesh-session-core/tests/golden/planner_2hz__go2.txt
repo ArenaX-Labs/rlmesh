@@ -1,4 +1,4 @@
-binding planner_2hz on go2: 2 inputs, 0 actions, fingerprint fcd3039a19b4dfd6
+binding planner_2hz on go2: 2 inputs, 0 actions, fingerprint 6361c0c47594fa81
 replan 2 Hz
 
   entry  dir  part       status  plan          delivers

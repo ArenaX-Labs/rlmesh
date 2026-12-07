@@ -404,7 +404,7 @@ impl Authority {
                     return refuse(
                         CtlStatus::InvalidRequest,
                         format!(
-                            "this lease took it from {}, and only that policy is parked on it",
+                            "this lease took it from {}, and only that controller is parked on it",
                             taken.holder
                         ),
                     );
@@ -412,7 +412,7 @@ impl Authority {
                 None => {
                     return refuse(
                         CtlStatus::InvalidRequest,
-                        "this lease took it from nobody, so no policy is parked on it to hand \
+                        "this lease took it from nobody, so no controller is parked on it to hand \
                          back to"
                             .into(),
                     );

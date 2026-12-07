@@ -1106,7 +1106,7 @@ impl Model {
         BindingView {
             title: format!(
                 "binding {} on {}: {} inputs, {} actions, fingerprint {}",
-                text(&table, "policy"),
+                text(&table, "controller"),
                 text(&table, "robot"),
                 inputs.len(),
                 actions.len(),
