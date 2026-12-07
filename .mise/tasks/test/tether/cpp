@@ -114,10 +114,10 @@ if [ -z "${CXX:-}" ] && "$cli" version >/dev/null 2>&1; then
       echo "==> $fqbn skipped (arduino-cli core not installed)"
       continue
     fi
-    echo "==> arduino-cli: examples/Eyes for $fqbn"
+    echo "==> arduino-cli: examples/Gimbal for $fqbn"
     log="$out/sketch-${fqbn//:/-}.log"
     if ! "$cli" compile --fqbn "$fqbn" --library "$lib" --warnings all \
-      --build-path "$out/sketch-${fqbn//:/-}" "$lib/examples/Eyes" >"$log" 2>&1; then
+      --build-path "$out/sketch-${fqbn//:/-}" "$lib/examples/Gimbal" >"$log" 2>&1; then
       cat "$log" >&2
       exit 1
     fi

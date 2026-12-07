@@ -25,8 +25,8 @@
 //!
 //! In a scene, a run that names no robot binds against the
 //! view ([`crate::spec::view`]): selectors resolve from the view root, a
-//! qualified selector (`eye-l:gaze`) in that robot's own map, and actions may
-//! target any placed robot, aligned by `t0` only. Lockstep sessions keep
+//! qualified selector (`gimbal-1:servos`) in that robot's own map, and actions
+//! may target any placed robot, aligned by `t0` only. Lockstep sessions keep
 //! every action on one robot.
 
 #[allow(unused_imports)]

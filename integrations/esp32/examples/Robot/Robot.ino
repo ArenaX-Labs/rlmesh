@@ -37,13 +37,13 @@ const char* const kFaults[] = {
 
 rlmesh::Provisioning provisioning;
 rlmesh::Robot robot;
-auto eyes = robot.add("eyes", rlmesh::Joints<2>{
-                                  .names = {"pan", "tilt"},
-                                  .hz = 50,
-                                  .command = rlmesh::Command::Position,
-                                  .safe = rlmesh::Safe::Hold,
-                                  .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
-                              });
+auto servos = robot.add("servos", rlmesh::Joints<2>{
+                                      .names = {"pan", "tilt"},
+                                      .hz = 50,
+                                      .command = rlmesh::Command::Position,
+                                      .safe = rlmesh::Safe::Hold,
+                                      .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
+                                  });
 uint32_t bootHeldSince = 0;
 std::array<float, 2> target = {0, 0};
 uint8_t lastPhase = 255;
@@ -89,7 +89,7 @@ void join() {
   bool ok = robot.begin(provisioning);
   if (latched) robot.estop("e-stop latched before a new home");
   if (!provisioning.provisioned()) {
-    Serial.println("not provisioned: rlmesh devices provision --port <this port> --name eye-3");
+    Serial.println("not provisioned: rlmesh devices provision --port <this port> --name gimbal-3");
   } else if (!ok) {
     Serial.println("the robot did not start");
   }
@@ -137,7 +137,7 @@ void report() {
     robot.viewCounts(sealed, signedViews, droppedViews);
     Serial.printf("  views: %llu sealed, %llu signed, %llu dropped\n", (unsigned long long)sealed,
                   (unsigned long long)signedViews, (unsigned long long)droppedViews);
-    robot.printChunkTiming(Serial, robot.part("eyes"));
+    robot.printChunkTiming(Serial, robot.part("servos"));
     robot.printDatagram(Serial);
   }
 }
@@ -175,10 +175,10 @@ void loop() {
   uint64_t now = rlmesh::esp32::nowUs();
   if (!robot.running() || now < nextTick) return;
   nextTick = now + kPeriodUs;
-  if (auto command = eyes.due()) {
+  if (auto command = servos.due()) {
     target = *command;
     writeServo(kPanPin, target[0]);
     writeServo(kTiltPin, target[1]);
   }
-  eyes.publish(target);
+  servos.publish(target);
 }
