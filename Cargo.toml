@@ -41,7 +41,7 @@ rlmesh-tether = { version = "=0.2.0-alpha.4", path = "crates/rlmesh-tether" }
 rayon = "1.10"
 prost = "0.14"
 tonic-prost-build = "0.14"
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 zenoh = { version = "=1.10.1", default-features = false }
 eframe = { version = "0.37", default-features = false, features = [
   "default_fonts",
@@ -104,16 +104,17 @@ keyring = "4.1"
 security-framework = "3.7"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = [
-  "ring",
+  "aws_lc_rs",
   "logging",
+  "prefer-post-quantum",
   "std",
   "tls12",
 ] }
 toml = "1.1"
 
 tokio-rustls = { version = "0.26", default-features = false, features = [
+  "aws_lc_rs",
   "logging",
-  "ring",
   "tls12",
 ] }
 tokio-tungstenite = "0.29"

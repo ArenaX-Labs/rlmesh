@@ -123,11 +123,11 @@ fn extract_host(authority: &str) -> &str {
         .map_or(authority, |(host, _)| host)
 }
 
-/// The one HTTP client configuration: ring as the TLS provider, 10 s to
+/// The one HTTP client configuration: aws-lc-rs as the TLS provider, 10 s to
 /// connect and 30 s per request.
 pub fn http_client() -> Result<reqwest::Client> {
-    // reqwest uses `rustls-no-provider`: install ring as the process-wide provider before building a client.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // reqwest uses `rustls-no-provider`: install aws-lc-rs as the process-wide provider before building a client.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))

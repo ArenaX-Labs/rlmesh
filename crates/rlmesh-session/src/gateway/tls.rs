@@ -1,4 +1,4 @@
-//! Optional TLS (`wss://`, `https://`) with rustls (ring provider), as an axum `Listener`.
+//! Optional TLS (`wss://`, `https://`) with rustls (aws-lc-rs provider), as an axum `Listener`.
 
 use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject;
@@ -27,13 +27,14 @@ pub fn load_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, String>
         return Err(format!("{}: no certificates", cert.display()));
     }
     let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{}: {e}", key.display()))?;
-    let cfg =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .map_err(|e| e.to_string())?;
+    let cfg = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| e.to_string())?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .map_err(|e| e.to_string())?;
     Ok(Arc::new(cfg))
 }
 

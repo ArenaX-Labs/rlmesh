@@ -213,7 +213,7 @@ async fn wss_with_rustls() {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ck.cert.der().clone()).unwrap();
     let client = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
@@ -225,6 +225,14 @@ async fn wss_with_rustls() {
         .connect("127.0.0.1".try_into().unwrap(), tcp)
         .await
         .unwrap();
+    assert_eq!(
+        tls_stream
+            .get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .map(|g| g.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768)
+    );
     let origin = format!("https://127.0.0.1:{}", addr.port());
     let req = request(
         &format!("wss://127.0.0.1:{}/control", addr.port()),
