@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::lockstep::error::GymError;
 use crate::lockstep::escape::{self, KeySeg};
 use crate::lockstep::meta_json;
+use crate::lockstep::part_roles as roles;
 
 /// What a driver needs to drive a Gym env it cannot handshake with: the
 /// contract and the handshake answers, carried in `gym_env` as plain JSON
@@ -629,11 +630,8 @@ impl GymMap {
                 if image.layout != rlmesh_adapters::v1::ImageLayout::Hwc {
                     return Ok(false);
                 }
-                let name = match image.role.as_str() {
-                    "image/primary" => "scene/cam".to_string(),
-                    "image/secondary" => "scene/cam_side".to_string(),
-                    "image/wrist" => "wrist/cam".to_string(),
-                    _ => return Ok(false),
+                let Some((_, name)) = roles::CAMERAS.iter().find(|(r, _)| *r == image.role) else {
+                    return Ok(false);
                 };
                 let mut keys = vec![
                     ("kind", json_text(&json!("camera"))),
@@ -650,12 +648,12 @@ impl GymMap {
                     vec![("image".into(), whole)],
                 )
             }
-            ObsLeaf::Text(text) if text.role == "text/instruction" => {
+            ObsLeaf::Text(text) if text.role == roles::INSTRUCTION.0 => {
                 if !matches!(leaf.spec.spec, Some(SpaceKind::Text(_))) {
                     return Ok(false);
                 }
                 single(
-                    "task".into(),
+                    roles::INSTRUCTION.1.into(),
                     vec![("kind", json_text(&json!("text")))],
                     vec![("text".into(), whole)],
                 )
@@ -665,20 +663,21 @@ impl GymMap {
                     return Ok(false);
                 };
                 let prefix = part_prefix(state.part.as_deref());
-                let sim = if state.provenance.as_ref().map(|p| p.as_str()) == Some("privileged") {
-                    "sim/"
+                let sim = if state.provenance.as_ref().map(|p| p.as_str())
+                    == Some(roles::PRIVILEGED_PROVENANCE)
+                {
+                    format!("{}/", roles::PRIVILEGED)
                 } else {
-                    ""
+                    String::new()
                 };
                 let dtype = wire_dtype(leaf.spec.dtype)?;
-                match state.role.as_str() {
-                    role @ ("proprio/joint_pos" | "proprio/joint_vel" | "x/joint_torque") => {
-                        let field = match role {
-                            "proprio/joint_pos" => "pos",
-                            "proprio/joint_vel" => "vel",
-                            _ => "effort",
-                        };
-                        let path = format!("{sim}{prefix}arm");
+                let joint_field = roles::JOINT_FIELDS
+                    .iter()
+                    .find(|(_, role)| *role == state.role)
+                    .map(|(field, _)| *field);
+                match (joint_field, state.role.as_str()) {
+                    (Some(field), _) => {
+                        let path = format!("{sim}{prefix}{}", roles::ARM);
                         if let Some(&at) = by_path.get(&path) {
                             let existing = &mut drafts[at];
                             let fits = existing.joints == Some((n, dtype))
@@ -689,8 +688,9 @@ impl GymMap {
                             existing.fields.push((field.into(), whole));
                             existing.leaves.push(index);
                             existing.tags.push(tag_json);
-                            let names: Vec<&str> = ["pos", "vel", "effort"]
-                                .into_iter()
+                            let names: Vec<&str> = roles::JOINT_FIELDS
+                                .iter()
+                                .map(|(f, _)| *f)
                                 .filter(|f| existing.fields.iter().any(|(g, _)| g == f))
                                 .collect();
                             for (k, v) in &mut existing.keys {
@@ -720,8 +720,8 @@ impl GymMap {
                             joints: Some((n, dtype)),
                         }
                     }
-                    "proprio/gripper" if n == 1 => single(
-                        format!("{sim}{prefix}gripper"),
+                    (None, role) if role == roles::GRIPPER_STATE && n == 1 => single(
+                        format!("{sim}{prefix}{}", roles::GRIPPER),
                         vec![
                             ("kind", json_text(&json!("gripper"))),
                             ("hz", json_text(&json!(hz))),
@@ -729,8 +729,8 @@ impl GymMap {
                         ],
                         vec![("pos".into(), whole)],
                     ),
-                    "proprio/gripper" if n == 2 => single(
-                        format!("{sim}{prefix}gripper/fingers"),
+                    (None, role) if role == roles::GRIPPER_STATE && n == 2 => single(
+                        format!("{sim}{prefix}{}", roles::FINGERS),
                         vec![
                             ("kind", json_text(&json!("joints"))),
                             ("hz", json_text(&json!(hz))),
@@ -740,13 +740,13 @@ impl GymMap {
                         ],
                         vec![("pos".into(), whole)],
                     ),
-                    "proprio/eef_wrench" if n == 6 => {
+                    (None, role) if role == roles::WRENCH.0 && n == 6 => {
                         let Some(frame) = &state.frame else {
                             return Ok(false);
                         };
                         let half = whole.len / 2;
                         single(
-                            format!("{sim}{prefix}wrist/ft"),
+                            format!("{sim}{prefix}{}", roles::WRENCH.1),
                             vec![
                                 ("kind", json_text(&json!("wrench"))),
                                 ("frame", json_text(&json!(frame.as_str()))),

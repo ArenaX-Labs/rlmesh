@@ -487,6 +487,30 @@ impl GymView {
             .collect()
     }
 
+    /// The part behind each observation entry, in order (none through a
+    /// controller).
+    pub fn observed_parts(&self) -> Vec<(&str, &PartSpec)> {
+        self.inputs
+            .iter()
+            .filter_map(|input| match input {
+                Input::Raw { name, part } => Some((name.as_str(), part.as_ref())),
+                Input::Bound(_) => None,
+            })
+            .collect()
+    }
+
+    /// The commandable part behind each action entry, in order (none
+    /// through a controller).
+    pub fn commanded_parts(&self) -> Vec<(&str, &PartSpec)> {
+        self.outputs
+            .iter()
+            .filter_map(|output| match output {
+                Output::Raw { name, part } => Some((name.as_str(), part.as_ref())),
+                Output::Bound(_) => None,
+            })
+            .collect()
+    }
+
     /// The observation and action spaces, keyed by entry: an array entry
     /// a `Box` spanning its dtype (a float's unbounded), a text entry a
     /// `Text`, a multi-field entry a `Dict` of its fields. Without a controller, a

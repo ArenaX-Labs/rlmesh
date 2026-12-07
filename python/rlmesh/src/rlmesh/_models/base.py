@@ -1549,6 +1549,18 @@ class ModelBase(Generic[ObsT, ActT]):
         opts a caller's env into shutdown, and :meth:`close` is the model's own
         release.
 
+        A robot's address (:attr:`rlmesh.realtime.Robot.address`) runs a
+        :class:`~rlmesh.realtime.Robot` that joined with
+        ``clock=Clock.LOCKSTEP``. The observation holds every part by path.
+        The action is one float vector that holds each commanded part's
+        command in the order the robot added the parts. A model with a
+        ``ModelSpec`` matches the parts by kind and path, and a model without
+        one passes ``spec=NO_ADAPTER`` to run on those spaces as they are. A camera at ``scene/cam`` is
+        ``image/primary``, a joint set is ``proprio/joint_pos`` and
+        ``action/joint_pos`` by joint name, and a gripper is
+        ``proprio/gripper`` and ``action/gripper``. A robot on the wall clock
+        is refused, since a :class:`~rlmesh.realtime.Controller` drives it.
+
         ``episodes`` is the exact number of episodes the result holds: one by
         default, the length of ``seeds`` when only seeds are given (one reset
         seed per episode), and the two must agree when both are; ``0`` returns
