@@ -365,9 +365,10 @@ async fn join_client(
 ///
 /// It listens on loopback only, unless `insecure` or a launcher passed its keys. On loopback,
 /// and when launched on any interface, every link must present the password the key derives;
-/// an `insecure` host beyond loopback gates no link, and the handshake alone admits. Boards
-/// are offered the datagram path as [`BOARD_DATA_VAR`](crate::host::BOARD_DATA_VAR) says, else
-/// as [`BoardData::default`] does, on UDP at `base`'s port number.
+/// an `insecure` host beyond loopback gates no link, and the handshake alone admits. Parts are
+/// authenticated, not encrypted; `rlmesh host` encrypts beyond loopback. Boards are offered the
+/// datagram path as [`BOARD_DATA_VAR`](crate::host::BOARD_DATA_VAR) says, else as
+/// [`BoardData::default`] does, on UDP at `base`'s port number.
 pub async fn host_at(
     base: SocketAddr,
     name: &str,
