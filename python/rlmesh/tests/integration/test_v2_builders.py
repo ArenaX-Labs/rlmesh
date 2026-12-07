@@ -9,42 +9,47 @@ from typing import Any
 import numpy as np
 import pytest
 from rlmesh import realtime
-from rlmesh.realtime import actions, inputs, parts, results
+from rlmesh.realtime import Command, Safe, actions, inputs, parts, results
+from robots import connect
 from typed_results import check
 
 WAIT = 10.0
 
-BOXES = parts.custom(
-    "x/boxes",
+BOXES = parts.Custom(
+    kind="x/boxes",
     hz=10,
     fields={"xy": parts.array(np.float32, 2)},
     command="place",
     command_fields={"xy": parts.array(np.float32, 2)},
-    safe=parts.Safe.HOLD,
+    safe=Safe.HOLD,
 )
 
 BENCH = {
-    "cam": parts.camera(64, 48, hz=10, frame="cam_optical"),
-    "depth": parts.depth(64, 48, hz=10, frame="cam_optical"),
-    "arm": parts.joints(["a", "b"], hz=50, command="position", safe=parts.Safe.HOLD),
-    "hand": parts.hand(["f1", "f2"], hz=50, command="position", safe=parts.Safe.HOLD),
-    "ft": parts.wrench(frame="tool0", hz=50, command="wrench", safe=parts.Safe.STOP),
-    "imu": parts.imu(frame="base", hz=50, fields=["orientation", "ang_vel"]),
-    "tcp": parts.pose(
-        frame="base", child="tool0", hz=50, command="absolute", safe=parts.Safe.HOLD
+    "cam": parts.Camera(hz=10, width=64, height=48, frame="cam_optical"),
+    "depth": parts.Depth(hz=10, width=64, height=48, frame="cam_optical"),
+    "arm": parts.Joints(
+        names=["a", "b"], hz=50, command=Command.POSITION, safe=Safe.HOLD
     ),
-    "gripper": parts.gripper(hz=50, command="position", safe=parts.Safe.HOLD),
-    "relay": parts.switch(hz=10, command="set", safe=parts.Safe.STOP),
-    "dimmer": parts.value(
-        hz=10, unit="percent", range=(0, 100), command="set", safe=parts.Safe.HOLD
+    "hand": parts.Hand(
+        names=["f1", "f2"], hz=50, command=Command.POSITION, safe=Safe.HOLD
     ),
-    "base": parts.velocity(
-        frame="base", hz=50, command="velocity", safe=parts.Safe.STOP
+    "ft": parts.Wrench(hz=50, frame="tool0", command=Command.WRENCH, safe=Safe.STOP),
+    "imu": parts.Imu(hz=50, frame="base", fields=["orientation", "ang_vel"]),
+    "tcp": parts.Pose(
+        hz=50, frame="base", child="tool0", command=Command.ABSOLUTE, safe=Safe.HOLD
     ),
-    "skin": parts.tactile([4, 4], hz=10),
-    "task": parts.text(),
-    "reward": parts.reward(),
-    "success": parts.success(),
+    "gripper": parts.Gripper(hz=50, command=Command.POSITION, safe=Safe.HOLD),
+    "relay": parts.Switch(hz=10, command=Command.SET, safe=Safe.STOP),
+    "dimmer": parts.Value(
+        hz=10, command=Command.SET, safe=Safe.HOLD, unit="percent", range=(0, 100)
+    ),
+    "base": parts.Velocity(
+        hz=50, frame="base", command=Command.VELOCITY, safe=Safe.STOP
+    ),
+    "skin": parts.Tactile(hz=10, shape=[4, 4]),
+    "task": parts.Text(),
+    "reward": parts.Reward(),
+    "success": parts.Success(),
     "boxes": BOXES,
 }
 
@@ -58,8 +63,10 @@ def wait_until(what: str, done: Callable[[], bool]) -> None:
 
 @pytest.fixture(scope="module")
 def bench() -> Iterator[tuple[realtime.Host, realtime.Robot]]:
-    with realtime.Host() as host, realtime.Robot("bench", BENCH, session=host) as robot:
-        yield host, robot
+    with realtime.Host() as host:
+        robot, _ = connect("bench", BENCH, session=host)
+        with robot:
+            yield host, robot
 
 
 def binds(host: realtime.Host, name: str, **controller: Any) -> realtime.BindingTable:
@@ -70,7 +77,7 @@ def binds(host: realtime.Host, name: str, **controller: Any) -> realtime.Binding
 def test_a_robot_logs_no_demand_warning_as_readers_come_and_go(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    with realtime.Host() as host, realtime.Robot("bench", BENCH, session=host):
+    with realtime.Host() as host, connect("bench", BENCH, session=host)[0]:
         time.sleep(1.0)
         assert "demand" not in capfd.readouterr().err
         for i in range(5):
@@ -270,7 +277,7 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
             "actions": {
                 "arm": actions.joints(
                     "bench:arm",
-                    command="position",
+                    command=Command.POSITION,
                     hz=100,
                     chunk=10,
                     names=["b", "a"],
@@ -282,14 +289,18 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ),
     (
         "hand-action",
-        {"actions": {"h": actions.hand("bench:hand", command="position", count=2)}},
+        {
+            "actions": {
+                "h": actions.hand("bench:hand", command=Command.POSITION, count=2)
+            }
+        },
     ),
     (
         "wrench-action",
         {
             "actions": {
                 "ft": actions.wrench(
-                    "bench:ft", command="wrench", frame="tool0", chunk=3
+                    "bench:ft", command=Command.WRENCH, frame="tool0", chunk=3
                 )
             }
         },
@@ -300,7 +311,7 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
             "actions": {
                 "tcp": actions.pose(
                     "bench:tcp",
-                    command="absolute",
+                    command=Command.ABSOLUTE,
                     frame="base",
                     child="tool0",
                     rotation="rot6d",
@@ -315,7 +326,7 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
             "actions": {
                 "g": actions.gripper(
                     "bench:gripper",
-                    command="position",
+                    command=Command.POSITION,
                     open=0,
                     closed=1,
                     allow=["rescale"],
@@ -325,14 +336,14 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
     ),
     (
         "switch-action",
-        {"actions": {"r": actions.switch("bench:relay", command="set", chunk=2)}},
+        {"actions": {"r": actions.switch("bench:relay", command=Command.SET, chunk=2)}},
     ),
     (
         "value-action",
         {
             "actions": {
                 "d": actions.value(
-                    "bench:dimmer", command="set", range=(0, 1), allow=["rescale"]
+                    "bench:dimmer", command=Command.SET, range=(0, 1), allow=["rescale"]
                 )
             }
         },
@@ -342,7 +353,7 @@ OPTIONS: list[tuple[str, dict[str, Any]]] = [
         {
             "actions": {
                 "b": actions.velocity(
-                    "bench:base", command="velocity", frame="base", chunk=3
+                    "bench:base", command=Command.VELOCITY, frame="base", chunk=3
                 )
             }
         },
@@ -394,7 +405,7 @@ def test_a_hand_written_dict_and_a_builder_bind_alike(
         "alike",
         hz=10,
         inputs={"q": inputs.joints("bench:arm", fields=["pos"])},
-        actions={"arm": actions.joints("bench:arm", command="position", chunk=4)},
+        actions={"arm": actions.joints("bench:arm", command=Command.POSITION, chunk=4)},
     )
     with realtime.Controller(
         {
@@ -415,41 +426,30 @@ def test_a_hand_written_dict_and_a_builder_bind_alike(
         assert written.bind("bench").binding.fingerprint == built.fingerprint
 
 
-GIMBAL = {
-    "servos": parts.joints(
-        ["pan", "tilt"],
-        hz=200,
-        fields=["pos"],
-        command="position",
-        safe=parts.Safe.HOLD,
-    ),
-    "task": parts.text(),
+SERVOS = parts.Joints(
+    names=["pan", "tilt"], hz=200, command=Command.POSITION, safe=Safe.HOLD
+)
+GIMBAL = {"servos": SERVOS, "task": parts.Text()}
+AIM = {
+    "aim": parts.Custom(kind="x/aim", hz=20, fields={"xy": parts.array("float32", 2)})
 }
-AIM = {"aim": parts.custom("x/aim", hz=20, fields={"xy": parts.array("float32", 2)})}
 
 
 def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
-    with (
-        realtime.Host(lease_grace_ms=1000) as host,
-        realtime.Robot("gimbal", GIMBAL, session=host) as robot,
-    ):
-        servos = robot.part("servos")
+    with realtime.Host(lease_grace_ms=1000) as host:
+        robot = realtime.Robot("gimbal", session=host)
+        servos = robot.add("servos", SERVOS)
+        task = robot.add("task", parts.Text())
         assert (servos.path, servos.kind, servos.commanded) == (
             "servos",
             "joints",
             True,
         )
-        assert repr(servos) == "RobotPart(gimbal:servos, joints)"
-        task = robot.part("task")
-        with pytest.raises(
-            ValueError, match=r"gimbal has no part 'eyes' \(its parts: servos, task\)"
-        ):
-            robot.part("eyes")
+        assert repr(servos) == "Part(gimbal:servos, joints)"
+        robot.connect()
         with pytest.raises(TypeError, match="task takes no commands: due"):
             task.due()
-        with pytest.raises(TypeError, match="task takes no commands: command"):
-            task.command()
-        assert servos.command() is None and robot.command("servos") is None
+        assert servos.due() is None and servos.tick is None
         with pytest.raises(TypeError, match="not a camera declared encoding='jpeg'"):
             servos.publish_jpeg(b"")
         robot.arm()
@@ -462,7 +462,7 @@ def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
             rate = realtime.Rate(200)
             while not stop.is_set():
                 servos.publish(pos=q)
-                target = servos.command()
+                target = servos.due()
                 if isinstance(target, np.ndarray):
                     q = target.astype(np.float32)
                     applied.append(float(q[0]))
@@ -488,7 +488,7 @@ def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
                     inputs={"q": inputs.joints("gimbal:servos", fields=["pos"])},
                     actions={
                         "servos": actions.joints(
-                            "gimbal:servos", command="position", hz=100, chunk=4
+                            "gimbal:servos", command=Command.POSITION, hz=100, chunk=4
                         )
                     },
                     session=host,
@@ -540,8 +540,7 @@ def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
                 check(tracker.stats(), results.ControllerStats, "stats()")
                 check(tracker.health(), results.Health, "Controller.health()")
                 check(robot.health(), results.Health, "Robot.health()")
-                check(robot.edge_stats("servos"), results.EdgeStats, "edge_stats()")
-                check(servos.edge_stats(), results.EdgeStats, "RobotPart.edge_stats()")
+                check(servos.edge_stats(), results.EdgeStats, "Part.edge_stats()")
                 check(tracker.held, list[results.Held], "held")
                 check(robot.held, list[results.Held], "held")
 
@@ -566,6 +565,7 @@ def test_a_keyword_controller_drives_a_robot_through_its_part_handles() -> None:
         finally:
             stop.set()
             ticker.join(WAIT)
+            robot.close()
 
 
 def test_a_controller_without_a_timeout_waits_for_a_late_robot() -> None:
@@ -584,7 +584,7 @@ def test_a_controller_without_a_timeout_waits_for_a_late_robot() -> None:
         thread.start()
         time.sleep(1.5)
         assert thread.is_alive() and not bound
-        with realtime.Robot("late", GIMBAL, session=host):
+        with connect("late", GIMBAL, session=host)[0]:
             thread.join(WAIT)
             assert bound[0] is controller and isinstance(
                 controller.binding, realtime.BindingTable
@@ -600,7 +600,7 @@ def test_a_long_bind_says_what_it_waits_for(capfd: pytest.CaptureFixture[str]) -
             session=host,
             name="quick",
         )
-        with realtime.Robot("near", GIMBAL, session=host):
+        with connect("near", GIMBAL, session=host)[0]:
             quick.bind("near")
             quick.close()
         assert "waiting for" not in capfd.readouterr().err
@@ -618,7 +618,7 @@ def test_a_long_bind_says_what_it_waits_for(capfd: pytest.CaptureFixture[str]) -
         time.sleep(3.0)
         err = capfd.readouterr().err
         assert err.count("waiting for robot late to declare its parts") == 1, err
-        with realtime.Robot("late", GIMBAL, session=host):
+        with connect("late", GIMBAL, session=host)[0]:
             thread.join(WAIT)
             assert not thread.is_alive()
         controller.close()
@@ -695,43 +695,39 @@ def test_a_wait_without_a_timeout_stops_on_ctrl_c() -> None:
             controller.close()
 
 
-SERVOS = {"servos": GIMBAL["servos"]}
-
-
-@pytest.mark.parametrize("serve", ["serve", "serve_lockstep"])
-def test_a_lockstep_robot_is_served_by_either_name(serve: str) -> None:
+def test_a_lockstep_robot_reads_each_steps_command_from_its_part() -> None:
     gym = pytest.importorskip("gymnasium")
     import rlmesh.numpy
 
     with realtime.Host() as host:
-        robot = realtime.Robot(
-            "arm1", SERVOS, session=host, clock=realtime.Clock.LOCKSTEP
-        )
+        robot = realtime.Robot("arm1", session=host, clock=realtime.Clock.LOCKSTEP)
+        servos = robot.add("servos", SERVOS)
+        robot.connect()
         q = np.zeros(2, np.float32)
 
-        def step(commands: dict[str, Any]) -> Any:
+        def step() -> Any:
             nonlocal q
-            q = commands["servos"].astype(np.float32)
-            robot.publish("servos", pos=q)
+            q = np.asarray(servos.due(), np.float32)
+            servos.publish(pos=q)
             return 1.0, False, False
 
         def reset(seed: int | None, options: Any) -> None:
-            robot.publish("servos", pos=q)
+            servos.publish(pos=q)
 
-        servos = robot.part("servos")
-        with pytest.raises(
-            TypeError, match="a lockstep robot gets its commands in step"
-        ):
+        with pytest.raises(realtime.SessionException, match="inside its step"):
             servos.due()
-        with pytest.raises(TypeError, match="command\\(\\) is for a wall-clock robot"):
-            servos.command()
-        getattr(robot, serve)(step, reset, background=True)
+        with pytest.raises(
+            TypeError, match=r"edge_stats\(\) is for a wall-clock robot"
+        ):
+            servos.edge_stats()
+        robot.serve(step, reset, background=True)
         env = rlmesh.numpy.RemoteEnv(f"{host.address}/arm1")
         try:
             assert isinstance(env, gym.Env)
             env.reset(seed=0)
             obs, reward, *_ = env.step({"servos": np.array([0.5, -0.5], np.float32)})
             assert obs["servos"].tolist() == [0.5, -0.5] and reward == 1.0
+            assert servos.tick is None and not servos.safe
         finally:
             env.close()
             robot.close()
@@ -742,22 +738,21 @@ def test_a_lockstep_robot_declares_steps_and_delivers_event_parts() -> None:
     import rlmesh.numpy
 
     with realtime.Host() as host:
-        robot = realtime.Robot(
-            "scored",
-            {**SERVOS, "score": parts.reward(), "task": parts.text()},
-            session=host,
-            clock="lockstep",
-        )
+        robot = realtime.Robot("scored", session=host, clock="lockstep")
+        servos = robot.add("servos", SERVOS)
+        score = robot.add("score", parts.Reward())
+        task = robot.add("task", parts.Text())
+        robot.connect()
 
-        def step(commands: dict[str, Any]) -> Any:
-            robot.publish("servos", pos=commands["servos"].astype(np.float32))
-            robot.publish("score", 0.25)
-            robot.publish("task", "reach")
+        def step() -> Any:
+            servos.publish(pos=np.asarray(servos.due(), np.float32))
+            score.publish(0.25)
+            task.publish("reach")
             return 1.0, False, False
 
         def reset(seed: int | None, options: Any) -> None:
-            robot.publish("servos", pos=np.zeros(2, np.float32))
-            robot.publish("task", "start")
+            servos.publish(pos=np.zeros(2, np.float32))
+            task.publish("start")
 
         robot.serve(step, reset, background=True)
         env = rlmesh.numpy.RemoteEnv(f"{host.address}/scored")
@@ -774,7 +769,7 @@ def test_a_lockstep_robot_declares_steps_and_delivers_event_parts() -> None:
 def test_a_wall_clock_robot_is_not_served() -> None:
     with (
         realtime.Host() as host,
-        realtime.Robot("wall", GIMBAL, session=host, clock="wall") as robot,
+        connect("wall", GIMBAL, session=host, clock="wall")[0] as robot,
     ):
         with pytest.raises(RuntimeError, match=r"clock=Clock\.LOCKSTEP"):
-            robot.serve(lambda commands: None)
+            robot.serve(lambda: None)

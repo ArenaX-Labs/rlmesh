@@ -15,6 +15,7 @@ gym = pytest.importorskip("gymnasium")
 import rlmesh  # noqa: E402
 import rlmesh.numpy  # noqa: E402
 import rlmesh.realtime as v2  # noqa: E402
+from robots import connect  # noqa: E402
 
 
 def _digest(value: Any) -> str:
@@ -246,13 +247,14 @@ ARM = {
 
 def test_remote_env_drives_a_lockstep_robot() -> None:
     with v2.Host() as host:
-        robot = v2.Robot("arm1", ARM, session=host, clock="lockstep")
+        robot, added = connect("arm1", ARM, session=host, clock="lockstep")
+        arm = added["arm"]
         q = np.zeros(2, np.float32)
 
-        def step(commands: dict[str, Any]) -> Any:
+        def step() -> Any:
             nonlocal q
-            q = q + 0.5 * (commands["arm"] - q)
-            robot.publish("arm", pos=q)
+            q = q + 0.5 * (arm.due() - q)
+            arm.publish(pos=q)
             return (
                 -float(np.abs(1 - q).sum()),
                 bool(q[0] > 0.9),
@@ -263,11 +265,14 @@ def test_remote_env_drives_a_lockstep_robot() -> None:
         def reset(seed: int | None, options: Any) -> None:
             nonlocal q
             q = np.full(2, float(seed or 0), np.float32)
-            robot.publish("arm", pos=q)
+            arm.publish(pos=q)
 
-        robot.serve_lockstep(step, reset, background=True)
+        robot.serve(step, reset, background=True)
         with pytest.raises(v2.SessionException, match="inside its step"):
-            robot.publish("arm", pos=q)
+            arm.publish(pos=q)
+        with pytest.raises(v2.SessionException, match="inside its step"):
+            arm.due()
+        assert not arm.safe
         env = rlmesh.numpy.RemoteEnv(f"{host.address}/arm1")
         try:
             assert isinstance(env, gym.Env)
@@ -295,30 +300,31 @@ def test_remote_env_drives_a_lockstep_robot() -> None:
 
 
 def test_a_lockstep_robot_holds_its_commands_to_its_declared_limits() -> None:
-    from rlmesh.realtime import parts
+    from rlmesh.realtime import Command, parts
 
-    head = {
-        "head": parts.joints(
-            ["pan", "tilt"],
-            hz=50,
-            fields=["pos"],
-            command="position",
-            safe=parts.Safe.HOLD,
-            limits={"pos": [[-0.6, 0.6], [-0.4, 0.4]]},
-        )
-    }
     with v2.Host() as host:
-        robot = v2.Robot("head", head, session=host, clock="lockstep")
+        robot = v2.Robot("head", session=host, clock="lockstep")
+        head = robot.add(
+            "head",
+            parts.Joints(
+                names=["pan", "tilt"],
+                hz=50,
+                command=Command.POSITION,
+                limits={"pan": (-0.6, 0.6), "tilt": (-0.4, 0.4)},
+            ),
+        )
+        robot.connect()
         seen: list[list[float]] = []
 
-        def step(commands: dict[str, Any]) -> None:
-            seen.append(np.asarray(commands["head"]).tolist())
-            robot.publish("head", pos=commands["head"])
+        def step() -> None:
+            target = head.due()
+            seen.append(np.asarray(target).tolist())
+            head.publish(pos=target)
 
         def reset(seed: int | None, options: Any) -> None:
-            robot.publish("head", pos=np.zeros(2, np.float32))
+            head.publish(pos=np.zeros(2, np.float32))
 
-        robot.serve_lockstep(step, reset, background=True)
+        robot.serve(step, reset, background=True)
         env = rlmesh.numpy.RemoteEnv(f"{host.address}/head")
         try:
             space = cast("Any", env.action_space)["head"]
@@ -341,17 +347,17 @@ def test_a_remote_env_view_step_is_not_delayed_by_the_signal_poll() -> None:
     import statistics
 
     with v2.Host() as host:
-        robot = v2.Robot("arm1", ARM, session=host, clock="lockstep")
+        robot, added = connect("arm1", ARM, session=host, clock="lockstep")
         q = np.zeros(2, np.float32)
 
-        def step(commands: dict[str, Any]) -> Any:
-            robot.publish("arm", pos=q)
+        def step() -> Any:
+            added["arm"].publish(pos=q)
             return 0.0, False, False, {}
 
         def reset(seed: int | None, options: Any) -> None:
-            robot.publish("arm", pos=q)
+            added["arm"].publish(pos=q)
 
-        robot.serve_lockstep(step, reset, background=True)
+        robot.serve(step, reset, background=True)
         env = rlmesh.numpy.RemoteEnv(f"{host.address}/arm1")
         try:
             env.reset(seed=0)
@@ -373,21 +379,21 @@ def test_a_lockstep_robot_needs_no_rates_or_kinds() -> None:
         "move": {"fields": {"cell": ["int64", []]}, "command": "value", "safe": "stop"},
     }
     with v2.Host() as host:
-        robot = v2.Robot("ttt", game, session=host, clock="lockstep")
+        robot, added = connect("ttt", game, session=host, clock="lockstep")
         assert robot.parts == {"board": "local/board", "move": "local/move"}
         board = np.zeros(9, np.int8)
 
-        def step(commands: dict[str, Any]) -> Any:
-            board[int(commands["move"])] = 1
-            robot.publish("board", board)
+        def step() -> Any:
+            board[int(added["move"].due())] = 1
+            added["board"].publish(board)
             return 1 / 3, bool(board.all()), False, {"filled": np.int64(board.sum())}
 
         def reset(seed: int | None, options: Any) -> Any:
             board[:] = 0
-            robot.publish("board", board)
+            added["board"].publish(board)
             return {"options": options}
 
-        robot.serve_lockstep(step, reset, background=True)
+        robot.serve(step, reset, background=True)
         env = rlmesh.numpy.RemoteEnv(f"{host.address}/ttt")
         try:
             _, info = env.reset(seed=1, options={"first": np.arange(2)})
@@ -410,16 +416,16 @@ def test_remote_env_picks_the_gym_path_for_a_gym_env_and_the_view_for_a_robot() 
     finally:
         server.shutdown()
     with v2.Host() as host:
-        robot = v2.Robot("arm1", ARM, session=host, clock="lockstep")
+        robot, added = connect("arm1", ARM, session=host, clock="lockstep")
         q = np.zeros(2, np.float32)
 
-        def step(commands: dict[str, Any]) -> None:
-            robot.publish("arm", pos=q)
+        def step() -> None:
+            added["arm"].publish(pos=q)
 
         def reset(seed: int | None, options: Any) -> None:
-            robot.publish("arm", pos=q)
+            added["arm"].publish(pos=q)
 
-        robot.serve_lockstep(step, reset, background=True)
+        robot.serve(step, reset, background=True)
         env = rlmesh.numpy.RemoteEnv(f"{host.address}/arm1")
         try:
             assert set(cast("Any", env.observation_space).spaces) == {"arm"}

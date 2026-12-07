@@ -13,6 +13,7 @@ np = pytest.importorskip("numpy")
 
 from rlmesh import realtime  # noqa: E402
 from rlmesh.realtime import (  # noqa: E402  # pyright: ignore[reportPrivateUsage]
+    Command,
     _arity,
     actions,
     inputs,
@@ -40,6 +41,8 @@ def build_case(case: dict[str, Any]) -> object:
         return builder(**args)
     if isinstance(args.get("fields"), dict):
         args["fields"] = {k: parts.array(*v) for k, v in args["fields"].items()}
+    if module == "actions" and name != "custom" and "command" in args:
+        args["command"] = Command(args["command"])
     at = args.pop("at", None)
     if name == "of":
         return builder(case["part"], at, **args)
@@ -233,7 +236,9 @@ def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -
     ("built", "expected"),
     [
         (
-            actions.joints("gimbal-left:servos", command="position", hz=50, chunk=4),
+            actions.joints(
+                "gimbal-left:servos", command=Command.POSITION, hz=50, chunk=4
+            ),
             {
                 "kind": "joints",
                 "at": "gimbal-left:servos",
@@ -258,7 +263,7 @@ def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -
             },
         ),
         (
-            actions.hand("h", command="velocity", units={"vel": "deg/s"}),
+            actions.hand("h", command=Command.VELOCITY, units={"vel": "deg/s"}),
             {
                 "kind": "hand",
                 "at": "h",
@@ -267,12 +272,12 @@ def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -
             },
         ),
         (
-            actions.wrench("ft", command="wrench", frame="tool0"),
+            actions.wrench("ft", command=Command.WRENCH, frame="tool0"),
             {"kind": "wrench", "at": "ft", "command": "wrench", "frame": "tool0"},
         ),
         (
             actions.pose(
-                "tcp", command="delta", reference="current", rotation="axis_angle"
+                "tcp", command=Command.DELTA, reference="current", rotation="axis_angle"
             ),
             {
                 "kind": "pose",
@@ -283,7 +288,7 @@ def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -
             },
         ),
         (
-            actions.gripper("g", command="position", open=0, closed=1),
+            actions.gripper("g", command=Command.POSITION, open=0, closed=1),
             {
                 "kind": "gripper",
                 "at": "g",
@@ -293,11 +298,13 @@ def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -
             },
         ),
         (
-            actions.switch("relay", command="set", chunk=2),
+            actions.switch("relay", command=Command.SET, chunk=2),
             {"kind": "switch", "at": "relay", "command": "set", "chunk": 2},
         ),
         (
-            actions.value("dimmer", command="set", range=(0, 1), allow=["rescale"]),
+            actions.value(
+                "dimmer", command=Command.SET, range=(0, 1), allow=["rescale"]
+            ),
             {
                 "kind": "value",
                 "at": "dimmer",
@@ -308,7 +315,7 @@ def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -
         ),
         (
             actions.velocity(
-                "base", command="velocity", frame="base", scale=[1, 1, 0.5]
+                "base", command=Command.VELOCITY, frame="base", scale=[1, 1, 0.5]
             ),
             {
                 "kind": "velocity",
@@ -354,14 +361,16 @@ def test_numpy_scalars_become_plain_numbers() -> None:
     ("build", "error", "message"),
     [
         (
-            lambda: actions.joints(command=cast("Any", "pos")),
-            ValueError,
-            "command='pos': 'position'",
+            lambda: actions.joints(command=cast("Any", "position")),
+            TypeError,
+            r"command must be a Command \(Command.POSITION, Command.VELOCITY or "
+            r"Command.TORQUE\), not 'position'",
         ),
         (
-            lambda: actions.pose(command=cast("Any", "relative")),
+            lambda: actions.pose(command=Command.POSITION),
             ValueError,
-            "command='relative'",
+            r"pose takes command Command.ABSOLUTE or Command.DELTA, "
+            r"not Command.POSITION",
         ),
         (lambda: actions.joints(chunk=0), ValueError, "chunk=0: 1 to 1024"),
         (lambda: actions.joints(chunk=1025), ValueError, "chunk=1025"),
@@ -579,8 +588,8 @@ def test_an_array_takes_dtype_names_and_python_types_without_numpy(
 
 
 def test_of_copies_a_declared_custom_part() -> None:
-    pose = parts.custom(
-        "pose/coco17", hz=30, fields={"kp": parts.array(np.float32, (17, 3))}
+    pose = parts.Custom(
+        kind="pose/coco17", hz=30, fields={"kp": parts.array(np.float32, (17, 3))}
     )
     assert inputs.of(pose, at="tracker:pose", optional=True) == {
         "kind": "pose/coco17",
@@ -591,22 +600,24 @@ def test_of_copies_a_declared_custom_part() -> None:
 
 
 def test_of_copies_a_core_parts_fields_and_takes_its_builders_options() -> None:
-    eyes = parts.joints(["pan", "tilt"], hz=50, fields=["pos"], command="position")
-    assert inputs.of(eyes, at="eye-1:eyes", history=4) == {
+    servos = parts.Joints(
+        names=["pan", "tilt"], hz=50, command=Command.POSITION, safe=realtime.Safe.HOLD
+    )
+    assert inputs.of(servos, at="gimbal-1:servos", history=4) == {
         "kind": "joints",
-        "at": "eye-1:eyes",
+        "at": "gimbal-1:servos",
         "fields": ["pos"],
         "history": 4,
     }
-    assert inputs.of(parts.camera(640, 480, hz=30)) == {"kind": "camera"}
-    assert inputs.of(parts.text(), at="tracker:note") == {
+    assert inputs.of(parts.Camera(width=640, height=480, hz=30)) == {"kind": "camera"}
+    assert inputs.of(parts.Text(), at="tracker:note") == {
         "kind": "text",
         "at": "tracker:note",
     }
     with pytest.raises(TypeError, match="size"):
-        inputs.of(eyes, size=4)
+        inputs.of(servos, size=4)
     with pytest.raises(TypeError, match="drop kind="):
-        inputs.of(eyes, kind="hand")
+        inputs.of(servos, kind="hand")
     with pytest.raises(TypeError, match=r"a part from rlmesh\.realtime\.parts"):
         inputs.of(cast("Any", "joints"))
 
@@ -615,7 +626,9 @@ def test_a_controller_takes_its_map_by_keyword() -> None:
     by_keyword = realtime.Controller(
         hz=30,
         inputs={"cam": inputs.camera("front-cam:cam")},
-        actions={"left": actions.joints("gimbal-left:servos", command="position")},
+        actions={
+            "left": actions.joints("gimbal-left:servos", command=Command.POSITION)
+        },
         allow=["resize"],
         session=":0",
     )
@@ -673,7 +686,7 @@ def test_the_clock_is_wall_or_lockstep_only() -> None:
     with pytest.raises(
         ValueError, match=r"clock='virtual': Clock\.WALL or Clock\.LOCKSTEP"
     ):
-        realtime.Robot("r", {}, clock=cast("Any", "virtual"))
+        realtime.Robot("r", clock=cast("Any", "virtual"))
 
 
 def one(obs: object) -> object:
