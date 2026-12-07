@@ -197,7 +197,7 @@ class EnvTarget:
 
     def open(self) -> tuple[str, str | None, bool]:
         from .._sandbox.session import SandboxLifecycle, peer_session
-        from ._connect import factory_env
+        from ._connect import factory_env, local_edition
 
         model = self.model
         self._previous = model._trust_entrypoints, model._instruction, model._native_run
@@ -243,7 +243,7 @@ class EnvTarget:
             if self.context is not None:
                 self.context.bind_client(payload, local=False)
             return address, None, False
-        edition = self._local_edition(payload)
+        edition = local_edition(payload)
         if kind == "factory":
             self.env = factory_env(payload)
         self.server = model._serve_here(self.env, edition)
@@ -252,13 +252,6 @@ class EnvTarget:
             self.context.bind_client(self.env)
             self.context.contract = self.server.env_contract
         return self.server.address, None, False
-
-    def _local_edition(self, source: object) -> str:
-        """The edition the env served in this process runs at, resolved as serving resolves it."""
-        from .._editions import resolve_workflow_edition
-
-        declared = getattr(type(source), "workflow_edition", None)
-        return resolve_workflow_edition(declared if isinstance(declared, str) else None)
 
     def release(self, close_env: bool) -> None:
         try:

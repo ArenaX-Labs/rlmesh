@@ -1803,9 +1803,8 @@ class ModelBase(Generic[ObsT, ActT]):
         (a vector env's local spaces are batched while tags describe one lane,
         so its check stays at the route resolve).
         """
-        from .._editions import declaring
         from .._load_native import load_native
-        from .._server import EnvServer, VectorServerEnvLike, loopback
+        from ._connect import serve_local
 
         if (
             not hasattr(env_obj, "single_observation_space")
@@ -1820,20 +1819,11 @@ class ModelBase(Generic[ObsT, ActT]):
                 local_contract(env_obj),
                 trust_entrypoints=self._trust_entrypoints,
             )
-        token = loopback.set(True)
-        try:
-            address = f"{load_native('run_session')(self._served_address)}/env"
-            with declaring(workflow_edition):
-                server = EnvServer(
-                    cast("VectorServerEnvLike", env_obj),
-                    address,
-                    framework=getattr(env_obj, "_bridge", None),
-                    close_env_on_shutdown=False,
-                )
-        finally:
-            loopback.reset(token)
-        server.start()
-        return server
+        return serve_local(
+            env_obj,
+            f"{load_native('run_session')(self._served_address)}/env",
+            workflow_edition,
+        )
 
     session = model_session
 

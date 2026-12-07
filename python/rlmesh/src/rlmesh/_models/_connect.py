@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
+    from .._server import EnvServer
     from .._value_conversion import ValueBridge
 
 __all__ = [
@@ -18,6 +19,8 @@ __all__ = [
     "classify_env_target",
     "factory_env",
     "local_contract",
+    "local_edition",
+    "serve_local",
     "shutdown_env",
 ]
 
@@ -124,6 +127,37 @@ def factory_env(factory: object) -> Any:
     from .._bootstrap.loaders import construct_authored_env
 
     return construct_authored_env(factory)
+
+
+def local_edition(source: object) -> str:
+    """The edition a local env (or the factory that builds it) runs at when served in this process."""
+    from .._editions import resolve_workflow_edition
+
+    declared = getattr(type(source), "workflow_edition", None)
+    return resolve_workflow_edition(declared if isinstance(declared, str) else None)
+
+
+def serve_local(env: object, address: str, workflow_edition: str) -> EnvServer:
+    """Serve a caller's local env at ``address`` from this process, started.
+
+    The server announces nothing and leaves the env's ``close()`` to its caller.
+    """
+    from .._editions import declaring
+    from .._server import EnvServer, VectorServerEnvLike, loopback
+
+    token = loopback.set(True)
+    try:
+        with declaring(workflow_edition):
+            server = EnvServer(
+                cast("VectorServerEnvLike", env),
+                address,
+                framework=getattr(env, "_bridge", None),
+                close_env_on_shutdown=False,
+            )
+    finally:
+        loopback.reset(token)
+    server.start()
+    return server
 
 
 def adapter_env_bridge(client: Any) -> ValueBridge:

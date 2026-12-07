@@ -9,6 +9,7 @@ import pytest
 import rlmesh
 import rlmesh.numpy
 import rlmesh.realtime as v2
+from rlmesh import spaces
 from rlmesh._rlmesh import episode_seed
 from rlmesh.realtime import Command, Safe, actions, inputs, parts, results
 from typed_results import check
@@ -452,3 +453,110 @@ def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind(
             reader.bind()
     finally:
         server.shutdown()
+
+
+def test_a_controller_binding_an_env_object_runs_what_a_served_env_runs(
+    session_port: int,
+) -> None:
+    gym = pytest.importorskip("gymnasium")
+
+    def lean(obs: v2.Observation) -> dict[str, Any]:
+        return {"push": np.array([int(obs["x"][2] > 0)], np.int64)}
+
+    cart = spaces.Box(-np.inf, np.inf, (4,), np.float32)
+
+    def balance(session: v2.Host | None = None, x: Any = cart) -> v2.Controller:
+        return v2.Controller(
+            hz=50,
+            inputs={"x": x},
+            actions={"push": spaces.Discrete(2)},
+            session=session,
+            timeout=2,
+        )
+
+    base = f"127.0.0.1:{session_port}"
+    server = rlmesh.EnvServer(gym.make("CartPole-v1"), f"{base}/env")
+    server.start()
+    try:
+        explicit = v2.Controller(
+            hz=50,
+            inputs={"x": {"kind": "gym/box", "fields": {"value": ["float32", [4]]}}},
+            actions={
+                "push": {"kind": "gym/discrete", "fields": {"value": ["int64", []]}}
+            },
+            session=base,
+        )
+        with explicit:
+            served = explicit.bind("env").run(lean, episodes=2, seed=0)
+    finally:
+        server.shutdown()
+
+    with balance() as own:
+        hosted = own.bind(gym.make("CartPole-v1")).run(lean, episodes=2, seed=0)
+    assert hosted["episodes"] == served["episodes"]
+
+    with v2.Host() as host:
+        with balance(host) as joined:
+            assert joined.bind(gym.make("CartPole-v1")).clock is v2.Clock.LOCKSTEP
+            assert (
+                joined.run(lean, episodes=2, seed=0)["episodes"] == served["episodes"]
+            )
+        with balance(host) as probe, pytest.raises(TimeoutError):
+            probe.bind("env")
+        with pytest.raises(v2.BindingRefused):
+            balance(host, x=spaces.Box(-1.0, 1.0, (3,), np.float32)).bind(
+                gym.make("CartPole-v1")
+            )
+        with balance(host) as probe, pytest.raises(TimeoutError):
+            probe.bind("env")
+
+
+class _Leaves:
+    def __init__(self, space: Any) -> None:
+        self.observation_space = self.action_space = space
+
+    def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
+        return self.observation_space.sample(), {}
+
+    def step(self, action: Any) -> Any:
+        return self.observation_space.sample(), 0.0, True, False, {}
+
+    def close(self) -> None:
+        pass
+
+
+def _gym_box() -> Any:
+    gym = pytest.importorskip("gymnasium")
+    return gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
+
+
+@pytest.mark.parametrize(
+    "space",
+    [
+        lambda: spaces.Box(-1.0, 1.0, (3,), np.float32),
+        lambda: spaces.Box(0, 255, (2, 3), np.uint8),
+        lambda: spaces.Discrete(3),
+        lambda: spaces.Discrete(3, dtype="int32"),
+        lambda: spaces.MultiDiscrete([3, 4]),
+        lambda: spaces.MultiBinary(4),
+        lambda: spaces.Text(8),
+        _gym_box,
+    ],
+    ids=[
+        "box",
+        "box-uint8",
+        "discrete",
+        "discrete-int32",
+        "multi-discrete",
+        "multi-binary",
+        "text",
+        "gymnasium-box",
+    ],
+)
+def test_a_leaf_space_binds_the_part_a_served_env_declares_for_it(
+    space: Any,
+) -> None:
+    leaf = space()
+    with v2.Controller(hz=10, inputs={"x": leaf}, actions={"a": leaf}) as controller:
+        controller.bind(_Leaves(leaf), at={"x": "obs", "a": "action"})
+        assert controller.clock is v2.Clock.LOCKSTEP

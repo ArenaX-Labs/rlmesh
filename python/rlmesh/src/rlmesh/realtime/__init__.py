@@ -43,7 +43,8 @@ A robot can also run in lockstep (``Robot(..., clock=Clock.LOCKSTEP)``):
 each step is one call of its ``step()``. The same :class:`Controller`
 and the same ``predict`` run it, by episodes
 (``controller.bind("sim").run(predict, episodes=20)``), and so they run a Gym
-env served with ``rlmesh.EnvServer``; ``RemoteEnv`` at its participant
+env. ``controller.bind(env)`` serves one, and a controller binds one served
+with ``rlmesh.EnvServer`` by its name. ``RemoteEnv`` at a lockstep robot's participant
 address (``robot.address``) drives it as a Gymnasium env. Existing Gym envs
 and v1 models reach lockstep through their own servers and runs, unchanged.
 
@@ -87,13 +88,14 @@ from .._rlmesh import (
     V2Recorder,
     V2Robot,
     parse_address,
+    run_session,
 )
 from . import actions as actions
 from . import inputs as inputs
 from . import parts as parts
 from . import results as results
 from ._command import Command, Safe
-from ._entries import Conversion
+from ._entries import Conversion, from_space
 from .results import (
     EdgeStats,
     Event,
@@ -108,6 +110,9 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from typing_extensions import Self
+
+    from .._server import EnvServer
+    from ..types import SupportsMake, SupportsResetStep
 
     Array: TypeAlias = np.ndarray[Any, Any]
 else:
@@ -264,6 +269,26 @@ class Host:
 
 def _address(session: Host | str) -> str:
     return session.address if isinstance(session, Host) else session
+
+
+def _participant(session: str, name: str) -> str:
+    """The address of participant ``name`` in the session at ``session``."""
+    base, mark, key = session.partition("#")
+    base = base.rstrip("/")
+    return f"{base}/{name}{mark}{key}" if base else f"{name}{mark}{key}"
+
+
+def _lowered(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """``spec`` with each space among its entries as the entry it stands for."""
+    out = dict(spec)
+    for side in ("inputs", "actions"):
+        entries: object = spec.get(side)
+        if isinstance(entries, Mapping):
+            out[side] = {
+                name: from_space(f"{side}[{name!r}]", value, action=side == "actions")
+                for name, value in cast("Mapping[str, object]", entries).items()
+            }
+    return out
 
 
 class _Field(NamedTuple):
@@ -1191,6 +1216,15 @@ class Controller:
     replan rate), ``inputs``, ``actions`` and ``allow`` (conversions every
     entry may use). Passing both raises ``TypeError``.
 
+    An entry may also be a leaf space, from :mod:`rlmesh.spaces` or
+    Gymnasium: ``Box``, ``Discrete``, ``MultiDiscrete``, ``MultiBinary`` or
+    ``Text``. It stands for the part a served environment declares for an
+    untagged leaf of that space, so it binds by kind. A ``Dict`` or ``Tuple`` space raises
+    ``TypeError``, so give one entry per leaf space.
+
+    ``session`` is the session the controller joins: a :class:`Host` or its
+    address. You can leave it out when you bind an environment object.
+
     ``priority`` is the lease class it attaches with: ``model`` (default),
     ``operator`` (preempts models: teleop), ``safety`` or ``scripted``.
 
@@ -1212,6 +1246,17 @@ class Controller:
 
         reach.bind("sim").run(predict, episodes=20)  # lockstep: evaluated, repeatable
         reach.bind("ur10e").run(predict)  # wall clock: drives the real robot
+
+    It runs a Gym environment the same way. :meth:`bind` serves the
+    environment you give it, and leaving the ``with`` block stops it::
+
+        balance = realtime.Controller(
+            hz=50,
+            inputs={"x": spaces.Box(-np.inf, np.inf, (4,), np.float32)},
+            actions={"push": spaces.Discrete(2)},
+        )
+        with balance:
+            stats = balance.bind(gym.make("CartPole-v1")).run(lean, episodes=2, seed=0)
     """
 
     def __init__(
@@ -1222,7 +1267,7 @@ class Controller:
         inputs: Mapping[str, Any] | None = None,
         actions: Mapping[str, Any] | None = None,
         allow: Sequence[Conversion] | None = None,
-        session: Host | str,
+        session: Host | str | None = None,
         name: str = "policy",
         priority: str = "model",
         timeout: float | None = 10.0,
@@ -1243,14 +1288,16 @@ class Controller:
             if inputs is None and actions is None:
                 raise TypeError("Controller needs inputs=, actions= or both")
             spec = {key: value for key, value in keywords.items() if value is not None}
-        self._spec_json = _json(spec)
+        self._spec_json = _json(_lowered(spec))
         self._publishes_json = _json(publishes) if publishes else None
-        self._address = _address(session)
+        self._address = None if session is None else _address(session)
         self._name = name
         self._priority = priority
         self._timeout = timeout
         self._native: V2Controller | None = None
         self._fields: dict[str, tuple[_Field, ...]] = {}
+        self._server: EnvServer | None = None
+        self._built_env: object = None
 
     @property
     def name(self) -> str:
@@ -1258,11 +1305,12 @@ class Controller:
         return self._name
 
     def __repr__(self) -> str:
-        return f"Controller({self._name!r}, session={redact_address(self._address)!r})"
+        session = None if self._address is None else redact_address(self._address)
+        return f"Controller({self._name!r}, session={session!r})"
 
     def bind(
         self,
-        robot: str | None = None,
+        robot: str | SupportsResetStep | SupportsMake | None = None,
         *,
         under: str | None = None,
         at: Mapping[str, str] | None = None,
@@ -1290,6 +1338,15 @@ class Controller:
         (:attr:`clock`): a lockstep robot is bound alone, and a binding that
         names several robots, any of them lockstep, raises
         :class:`BindingRefused`. :attr:`binding` is the table bound.
+
+        ``robot`` may also be an environment object: a Gymnasium environment,
+        another object with ``reset()``, ``step()`` and its spaces, or an
+        :class:`~rlmesh.EnvFactory`. The controller serves it in this process
+        as the robot ``env``, in the controller's session or, without one, in
+        a session of its own. :meth:`close` stops that server. Your
+        environment stays open, and one built from a factory is closed.
+        Binding a robot by name needs ``session``. Without it, ``bind``
+        raises ``ValueError``.
         """
         if self._native is not None:
             raise SessionException(f"controller {self._name} is already bound")
@@ -1305,21 +1362,34 @@ class Controller:
                     "joint name lists belong in the controller spec"
                 )
             positional.append(entry)
-        self._native = V2Controller(
-            self._address,
-            self._name,
-            self._spec_json,
-            robot,
-            priority=self._priority,
-            under=under,
-            at=dict(at or {}),
-            positional=positional,
-            allow=list(allow or ()),
-            captures=dict(captures),
-            timeout_s=self._timeout if timeout == "controller" else timeout,
-            wait_timeout_s=self._timeout,
-            publishes_json=self._publishes_json,
-        )
+        if robot is None or isinstance(robot, str):
+            if self._address is None:
+                raise ValueError(
+                    f"controller {self._name!r} has no session: give it session= to "
+                    "bind a robot by name, or bind an environment object"
+                )
+            address, name = self._address, robot
+        else:
+            address, name = self._serve(robot), "env"
+        try:
+            self._native = V2Controller(
+                address,
+                self._name,
+                self._spec_json,
+                name,
+                priority=self._priority,
+                under=under,
+                at=dict(at or {}),
+                positional=positional,
+                allow=list(allow or ()),
+                captures=dict(captures),
+                timeout_s=self._timeout if timeout == "controller" else timeout,
+                wait_timeout_s=self._timeout,
+                publishes_json=self._publishes_json,
+            )
+        except BaseException:
+            self._release()
+            raise
         self._fields = {
             cast("str", part["path"]): _fields(
                 cast("list[tuple[str, str, list[int]]]", part["fields"])
@@ -1327,6 +1397,51 @@ class Controller:
             for part in self._native.published_parts()
         }
         return self
+
+    def _serve(self, target: object) -> str:
+        """Serve the environment ``target`` as robot ``env`` and return its session's address."""
+        from .._models._connect import (
+            classify_env_target,
+            factory_env,
+            local_edition,
+            serve_local,
+        )
+
+        refusal = TypeError(
+            "bind() takes a robot's name or an environment object, not "
+            f"{type(target).__name__}: for a served environment, give the "
+            "controller its session= and bind its name"
+        )
+        try:
+            kind, payload = classify_env_target(target)
+        except TypeError:
+            raise refusal from None
+        if kind not in ("env", "factory"):
+            raise refusal
+        session = run_session(None) if self._address is None else self._address
+        env = payload
+        if kind == "factory":
+            env = self._built_env = factory_env(payload)
+        try:
+            self._server = serve_local(
+                env, _participant(session, "env"), local_edition(payload)
+            )
+        except BaseException:
+            self._release()
+            raise
+        return session
+
+    def _release(self) -> None:
+        from .._models._connect import shutdown_env
+
+        server, self._server = self._server, None
+        env, self._built_env = self._built_env, None
+        try:
+            if server is not None:
+                server.shutdown()
+        finally:
+            if env is not None:
+                shutdown_env(env)
 
     def publish(
         self,
@@ -1634,9 +1749,12 @@ class Controller:
         return cast("list[Event]", self._bound().events())
 
     def close(self) -> None:
-        """Release the leases and detach."""
-        if self._native is not None:
-            self._native.close()
+        """Release the leases and detach, and stop the environment :meth:`bind` served."""
+        try:
+            if self._native is not None:
+                self._native.close()
+        finally:
+            self._release()
 
     def __enter__(self) -> Self:
         return self

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Added
 
+- A realtime `Controller` runs a Gym environment in this process. `controller.bind(env)` serves the environment and binds to it, and `close()` stops it. `session=` is optional, and without it the controller serves the environment in a session of its own. Its `inputs` and `actions` entries take leaf spaces from `rlmesh.spaces` or Gymnasium (`Box`, `Discrete`, `MultiDiscrete`, `MultiBinary`, `Text`), each standing for the part a served environment declares for an untagged leaf of that space.
+
 #### Boards
 
 - An ESP32 sketch describes its robot's parts as typed values with `robot.add()` (`Gripper`, `Joints<N>`, `Custom<T>`) instead of a hand-written JSON map, and drives each part through the handle `add()` returns (`due()`, `safe()`, `publish()`). A commanded part names its safe behaviour, and `robot.begin(provisioning)` returns false for a part it can't describe. `begin(provisioning, robotJson)` and the index-based `part()`, `tick()` and `publish()` remain.
