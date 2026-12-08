@@ -31,23 +31,34 @@ class Served:
 @pytest.fixture
 def serve(tmp_path: Path) -> Iterator[Any]:
     started: list[Served] = []
+    temp = tmp_path / "temp"
+    temp.mkdir()
 
     def start(
-        lanes: int, mode: str | None, target: str = "Factory", **make: object
+        lanes: int,
+        mode: str | None,
+        target: str = "Factory",
+        extra: dict[str, str] | None = None,
+        **make: object,
     ) -> Served:
         ready = tmp_path / f"ready-{len(started)}.json"
         log = tmp_path / f"serve-{len(started)}.log"
         from rlmesh.launch import launch_identity, launched_address
 
         identity, _ = launch_identity()
-        env = {k: v for k, v in os.environ.items() if not k.startswith("RLMESH_")} | {
-            "PYTHONPATH": os.pathsep.join([str(_HERE), *sys.path]),
-            "RLMESH_HOST_IDENTITY": identity,
-            "RLMESH_ADDRESS": "127.0.0.1:0",
-            "RLMESH_READY_FILE": str(ready),
-            "RLMESH_NUM_ENVS": str(lanes),
-            "RLMESH_MAKE_KWARGS": json.dumps(make),
-        }
+        env = (
+            {k: v for k, v in os.environ.items() if not k.startswith("RLMESH_")}
+            | {
+                "PYTHONPATH": os.pathsep.join([str(_HERE), *sys.path]),
+                "RLMESH_HOST_IDENTITY": identity,
+                "RLMESH_ADDRESS": "127.0.0.1:0",
+                "RLMESH_READY_FILE": str(ready),
+                "RLMESH_NUM_ENVS": str(lanes),
+                "RLMESH_MAKE_KWARGS": json.dumps(make),
+                "TMPDIR": str(temp),
+            }
+            | (extra or {})
+        )
         if mode is not None:
             env["RLMESH_LANE_MODE"] = mode
         proc = subprocess.Popen(
@@ -183,12 +194,16 @@ def test_a_lane_whose_process_dies_stops_the_endpoint(serve: Any) -> None:
 
 
 @pytest.mark.parametrize("ending", [signal.SIGTERM, signal.SIGKILL])
-def test_no_lane_process_outlives_the_server(serve: Any, ending: int) -> None:
+def test_no_lane_process_outlives_the_server(
+    serve: Any, ending: int, tmp_path: Path
+) -> None:
     served = serve(2, "process", work=1000)
     pids = _lane_pids(_client(served.address))
     served.proc.send_signal(ending)
     served.proc.wait(30)
     assert _gone(pids, within=20)
+    if ending == signal.SIGTERM or not sys.platform.startswith("linux"):
+        assert not list((tmp_path / "temp").glob("rlmesh-lanes-*"))
 
 
 def test_a_lane_that_fails_to_start_fails_the_server(serve: Any) -> None:
@@ -218,3 +233,42 @@ def test_the_lane_mode_follows_the_declared_edition_unless_set(serve: Any) -> No
     assert "2 lanes in 2 processes" in current.output()
     assert "2 lanes on threads" in earlier.output()
     assert "2 lanes in 2 processes" in asked.output()
+
+
+def test_prepare_finishes_once_before_any_lane_process_runs_its_own(
+    serve: Any, tmp_path: Path
+) -> None:
+    log = tmp_path / "prepare.log"
+    served = serve(2, "process", extra={"LANE_TOY_PREPARE_LOG": str(log)}, work=1000)
+    pids = _lane_pids(_client(served.address))
+    calls = [line.split() for line in log.read_text().splitlines()]
+    assert [int(pid) for pid, _, _ in calls].count(served.proc.pid) == 1
+    assert sorted(
+        int(pid) for pid, _, _ in calls if int(pid) != served.proc.pid
+    ) == sorted(pids)
+    parent_end = next(
+        float(end) for pid, _, end in calls if int(pid) == served.proc.pid
+    )
+    assert all(
+        float(start) >= parent_end
+        for pid, start, _ in calls
+        if int(pid) != served.proc.pid
+    )
+
+
+def test_an_env_error_from_a_live_lane_returns_promptly(serve: Any) -> None:
+    served = serve(2, "process", work=1000)
+    client = _client(served.address)
+    client.reset(seed=[1, 2])
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="action 2 is refused"):
+        client.step(np.array([2, 0]))
+    assert time.monotonic() - started < 0.9
+
+
+def test_a_command_line_target_a_child_can_resolve_again_runs_in_processes(
+    serve: Any,
+) -> None:
+    served = serve(2, None, "instance", work=1000)
+    assert len(set(_lane_pids(_client(served.address)))) == 2
+    assert "2 lanes in 2 processes" in served.output()

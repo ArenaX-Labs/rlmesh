@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import contextlib
 import json
@@ -59,10 +60,19 @@ class LaneExitedError(RuntimeError):
 
 
 def _say(line: str) -> None:
-    print(f"RLMesh serving {line}", file=sys.stderr, flush=True)
+    print(f"RLMesh lanes: {line}", file=sys.stderr, flush=True)
 
 
-def _entrypoint(source: object) -> str | None:
+def _resolves_to(target: str, source: object) -> bool:
+    try:
+        return resolve_entrypoint(target) is source
+    except Exception:
+        return False
+
+
+def _entrypoint(source: object, given: str | None) -> str | None:
+    if given is not None and _resolves_to(given, source):
+        return given
     module = getattr(source, "__module__", None)
     qualname = getattr(source, "__qualname__", None)
     if not isinstance(module, str) or not isinstance(qualname, str):
@@ -70,11 +80,14 @@ def _entrypoint(source: object) -> str | None:
     if module == "__main__" or "<" in qualname:
         return None
     target = f"{module}:{qualname}"
+    return target if _resolves_to(target, source) else None
+
+
+def _survives_json(make_kwargs: Mapping[str, object]) -> bool:
     try:
-        resolved = resolve_entrypoint(target)
-    except Exception:
-        return None
-    return target if resolved is source else None
+        return json.loads(json.dumps(dict(make_kwargs))) == dict(make_kwargs)
+    except (TypeError, ValueError):
+        return False
 
 
 def choose_lane_mode(
@@ -85,17 +98,25 @@ def choose_lane_mode(
     edition: str,
     vectorization_mode: str | None,
     make_kwargs: Mapping[str, object],
+    entrypoint: str | None = None,
 ) -> str | None:
-    """The ``module:qualname`` to start one process per lane from, or ``None`` for threads.
+    """The target to start one process per lane from, or ``None`` for threads.
 
-    Prints which one it chose and why; raises :class:`LaneModeError` when
-    ``lane_mode="process"`` cannot be met.
+    ``entrypoint`` is the ``module:attr`` text the source was resolved from,
+    when there is one. Prints which mode it chose and why; raises
+    :class:`LaneModeError` when ``lane_mode="process"`` cannot be met.
     """
     lanes = f"{num_envs} lanes"
     if lane_mode == "thread":
         _say(f"{lanes} on threads: the lane mode is thread")
         return None
-    target = _entrypoint(source)
+    if lane_mode is None and vectorization_mode is not None:
+        _say(
+            f"{lanes} as one vector environment: vectorization mode "
+            f"{vectorization_mode!r} is set"
+        )
+        return None
+    target = _entrypoint(source, entrypoint)
     if sys.platform == "win32":
         blocker = "lane processes are not supported on Windows"
     elif vectorization_mode is not None:
@@ -107,13 +128,10 @@ def choose_lane_mode(
             f"a child process cannot import {source!r} by module:qualname (it is "
             "an instance, a lambda, or defined in __main__ or inside a function)"
         )
+    elif not _survives_json(make_kwargs):
+        blocker = "its make arguments do not survive JSON, which a child process needs"
     else:
-        try:
-            json.dumps(dict(make_kwargs))
-        except (TypeError, ValueError):
-            blocker = "its make arguments are not JSON, which a child process needs"
-        else:
-            blocker = None
+        blocker = None
     if lane_mode == "process":
         if blocker is not None:
             raise LaneModeError(f"lane mode process: {blocker}")
@@ -137,6 +155,8 @@ class _Child:
         self.closing = False
         self.idle = threading.Event()
         self.idle.set()
+        self.ended = threading.Event()
+        self.status: int | None = None
 
     def exited(self, status: int) -> LaneExitedError:
         how = (
@@ -192,14 +212,13 @@ class _Lane:
         self._child.idle.clear()
         try:
             return call()
-        except Exception as exc:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self._child.proc.wait(1.0)
-            status = self._child.proc.poll()
-            if status is not None:
-                raise self._child.exited(status) from None
-            if isinstance(exc, EnvironmentException):
-                raise _as_raised(exc, phase) from None
+        except EnvironmentException as exc:
+            # The child answered, so it is alive: its env raised.
+            raise _as_raised(exc, phase) from None
+        except Exception:
+            # The watcher reaps the child and records its status; the lane never waits on the process itself.
+            if self._child.ended.wait(1.0) and self._child.status is not None:
+                raise self._child.exited(self._child.status) from None
             raise
         finally:
             self._child.idle.set()
@@ -210,15 +229,19 @@ def _as_raised(exc: Exception, phase: str) -> Exception:
     from ._rlmesh import EnvironmentException, RecoverableEnvironmentException
 
     message = str(exc).removeprefix(f"{phase} failed: ")
-    builtin = getattr(builtins, type(exc).__name__, None)
-    if (
-        isinstance(builtin, type)
-        and issubclass(builtin, Exception)
-        and not getattr(exc, "is_recoverable", False)
-    ):
-        return builtin(message)
     if getattr(exc, "is_recoverable", False):
         return RecoverableEnvironmentException(message)
+    builtin = getattr(builtins, type(exc).__name__, None)
+    if isinstance(builtin, type) and issubclass(builtin, Exception):
+        argument: object = message
+        if builtin is KeyError:
+            # The wire carries str(KeyError(k)), which is repr(k).
+            with contextlib.suppress(ValueError, SyntaxError):
+                argument = ast.literal_eval(message)
+        try:
+            return builtin(argument)
+        except Exception:
+            pass
     return EnvironmentException(message)
 
 
@@ -330,6 +353,8 @@ class ProcessLanes:
 
     def _watch_child(self, child: _Child) -> None:
         status = child.proc.wait()
+        child.status = status
+        child.ended.set()
         if self._stopping or child.closing:
             return
         if self.failure is None:
@@ -359,19 +384,46 @@ class ProcessLanes:
         shutil.rmtree(self._dir, ignore_errors=True)
 
 
+_orphaned = threading.Event()
+
+
+def _remove_ready_dir() -> None:
+    """Remove this child's ready file and, once it is the last, the parent's directory."""
+    ready = os.environ.get("RLMESH_READY_FILE")
+    if ready:
+        with contextlib.suppress(OSError):
+            os.remove(ready)
+        with contextlib.suppress(OSError):
+            os.rmdir(os.path.dirname(ready))
+
+
 def _exit_with_parent(fd: int) -> None:
     # The parent holds the only write end: end of file means it is gone, however it ended.
     with contextlib.suppress(OSError):
         while os.read(fd, 1):
             pass
+    _orphaned.set()
     os.kill(os.getpid(), signal.SIGTERM)
     time.sleep(_FINALIZE_JOIN_SECONDS)
+    _remove_ready_dir()
     os._exit(1)
+
+
+def _die_with_parent_on_linux() -> None:
+    # Backstop for an env call that never returns, which would keep the pipe watcher from running.
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+
+    pr_set_pdeathsig = 1
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL(None, use_errno=True).prctl(pr_set_pdeathsig, signal.SIGKILL)
 
 
 def _child_main(argv: list[str]) -> int:
     fd, target, path = int(argv[0]), argv[1], cast("list[str]", json.loads(argv[2]))
     sys.path[:] = path
+    _die_with_parent_on_linux()
     threading.Thread(
         target=_exit_with_parent, args=(fd,), name="rlmesh-lane-parent", daemon=True
     ).start()
@@ -379,7 +431,11 @@ def _child_main(argv: list[str]) -> int:
 
     # The parent announces the endpoint; a child's own serving line would read as the endpoint's.
     serve._print_serving_line = lambda _ready: None  # pyright: ignore[reportPrivateUsage]
-    return serve.main(["--env", target])
+    try:
+        return serve.main(["--env", target])
+    finally:
+        if _orphaned.is_set():
+            _remove_ready_dir()
 
 
 if __name__ == "__main__":

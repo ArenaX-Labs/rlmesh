@@ -280,16 +280,32 @@ def test_resolve_model_enforces_required_param_with_empty_binding() -> None:
         serve._resolve_model(_Req, None)
 
 
-def test_main_forwards_lane_mode_and_rejects_others(
-    monkeypatch: pytest.MonkeyPatch,
+def test_serve_env_reads_the_lane_mode_variable_below_its_keyword(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    captured = _capture_env(monkeypatch)
-    monkeypatch.setenv("RLMESH_LANE_MODE", "process")
-    assert serve.main(["--env", "pkg:Env"]) == 0
-    assert captured["lane_mode"] == "process"
+    class Server:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def serve(self) -> None:
+            pass
+
+    monkeypatch.setattr(rlmesh, "EnvServer", Server)
+    monkeypatch.setattr(serve, "_stamp_startup", lambda *a, **k: None)
+    monkeypatch.setenv("RLMESH_LANE_MODE", "thread")
+    serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2)
+    assert "the lane mode is thread" in capsys.readouterr().err
     monkeypatch.setenv("RLMESH_LANE_MODE", "fork")
-    with pytest.raises(SystemExit):
-        serve.main(["--env", "pkg:Env"])
+    with pytest.raises(ValueError, match="RLMESH_LANE_MODE must be"):
+        serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2)
+    serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2, lane_mode="thread")
+    with pytest.raises(ValueError, match="lane_mode must be"):
+        serve.serve_env(LaneFactory, "127.0.0.1:1/env", lane_mode="fork")
+    monkeypatch.setattr(serve, "resolve_entrypoint", lambda *a, **k: LaneFactory)
+    with pytest.raises(SystemExit) as refused:
+        serve.main(["--env", "pkg:Env", "--address", "127.0.0.1:1"])
+    assert refused.value.code == 2
+    assert "RLMESH_LANE_MODE must be" in capsys.readouterr().err
 
 
 class LaneFactory(rlmesh.EnvFactory):
@@ -297,11 +313,15 @@ class LaneFactory(rlmesh.EnvFactory):
         return object()
 
 
+LANE_FACTORY = LaneFactory()
+
+
 def _choose(
     source: object,
     lane_mode: str | None,
     edition: str = "2026.12",
     vectorization_mode: str | None = None,
+    entrypoint: str | None = None,
     **make_kwargs: object,
 ) -> str | None:
     from rlmesh._process_lanes import choose_lane_mode
@@ -313,6 +333,7 @@ def _choose(
         edition=edition,
         vectorization_mode=vectorization_mode,
         make_kwargs=make_kwargs,
+        entrypoint=entrypoint,
     )
 
 
@@ -332,12 +353,19 @@ def test_lane_mode_rule(
     assert _choose(LaneFactory, None, edition="2026.10") is None
     assert _choose(Local, None) is None
     assert _choose(LaneFactory(), None) is None
-    assert _choose(LaneFactory, None, vectorization_mode="sync") is None
     assert _choose(LaneFactory, None, seed=object()) is None
+    assert _choose(LaneFactory, None, pair=(1, 2)) is None
     assert _choose(LaneFactory, "thread") is None
     lines = capsys.readouterr().err.splitlines()
     assert len(lines) == 6
-    assert all("4 lanes on threads" in line for line in lines)
+    assert all(line.startswith("RLMesh lanes: 4 lanes on threads") for line in lines)
+    assert _choose(LaneFactory, None, vectorization_mode="sync") is None
+    assert "one vector environment" in capsys.readouterr().err
+    assert _choose(LaneFactory(), None, entrypoint=f"{__name__}:LaneFactory") is None
+    assert _choose(LANE_FACTORY, None, entrypoint=f"{__name__}:LANE_FACTORY") == (
+        f"{__name__}:LANE_FACTORY"
+    )
+    capsys.readouterr()
     with pytest.raises(LaneModeError, match="lane mode process"):
         _choose(Local, "process")
     with pytest.raises(LaneModeError, match="lane mode process"):
@@ -373,3 +401,19 @@ print("rlmesh._process_lanes" in sys.modules, threading.active_count() - before)
         check=True,
     )
     assert out.stdout.split() == ["False", "0"]
+
+
+def test_a_lane_reraises_what_its_child_env_raised() -> None:
+    from rlmesh._process_lanes import _as_raised  # pyright: ignore[reportPrivateUsage]
+    from rlmesh._rlmesh import EnvironmentException
+
+    def wire(name: str, message: str) -> Exception:
+        typed = type(name, (EnvironmentException,), {"__str__": BaseException.__str__})
+        return cast("Exception", typed(message))
+
+    missing = _as_raised(wire("KeyError", "step failed: 'gripper'"), "step")
+    assert type(missing) is KeyError and str(missing) == "'gripper'"
+    odd = _as_raised(wire("UnicodeDecodeError", "step failed: bad byte"), "step")
+    assert type(odd) is EnvironmentException and str(odd).endswith("bad byte")
+    plain = _as_raised(wire("ValueError", "step failed: nope"), "step")
+    assert type(plain) is ValueError and str(plain) == "nope"

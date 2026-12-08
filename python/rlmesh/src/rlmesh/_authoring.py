@@ -140,7 +140,13 @@ class EnvFactory(ABC):
         return cls.tags
 
     def prepare(self) -> None:  # noqa: B027
-        """Optional: one-time setup before ``make()``."""
+        """Optional: setup before ``make()``.
+
+        It can run more than once: ``describe`` runs it for each build, and a
+        server whose lanes run in processes runs it once before starting them
+        and again in each lane's process. Make it safe to run again, for
+        example by skipping a download that is already on disk.
+        """
 
     @classmethod
     def describe(cls) -> dict[str, Any]:

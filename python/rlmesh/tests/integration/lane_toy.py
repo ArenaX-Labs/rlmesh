@@ -55,6 +55,14 @@ class Busy:
 class Factory(rlmesh.EnvFactory):
     reset_options = ("trial_index",)
 
+    def prepare(self) -> None:
+        log = os.environ.get("LANE_TOY_PREPARE_LOG")
+        if log:
+            started = time.monotonic()
+            time.sleep(0.2)
+            with open(log, "a", encoding="utf-8") as out:
+                out.write(f"{os.getpid()} {started} {time.monotonic()}\n")
+
     def make(self, work: int = 3_000_000, fail: bool = False) -> Busy:
         if fail:
             raise RuntimeError("make was told to fail")
@@ -63,3 +71,6 @@ class Factory(rlmesh.EnvFactory):
 
 class DeclaresEarlier(Factory):
     workflow_edition = "2026.10"
+
+
+instance = Factory()

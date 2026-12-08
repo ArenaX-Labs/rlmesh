@@ -32,12 +32,17 @@ run. Process lanes are the default from workflow edition 2026.12. An
 environment that declares an earlier edition keeps thread lanes unless it sets
 ``RLMESH_LANE_MODE=process``. A startup line says which mode is in use and why.
 
-The server waits for the children for as long as they run, then serves. A
-child that exits before it is ready stops the server with exit status 1,
-naming the lane, after its own output. A child that exits while serving fails
-the call in progress on its lane, stops the endpoint, and the process exits 1.
-On shutdown each child closes its environment, and the server stops any still
-running after 15 seconds.
+A factory's ``prepare()`` runs once here before any child starts, then again
+in each child, so it must be safe to run again. The server waits for the
+children for as long as they run, then serves. A child that exits before it
+is ready stops the server with exit status 1, naming the lane, after its own
+output. A child that exits while serving fails the call in progress on its
+lane, stops the endpoint, and the process exits 1. On shutdown each child
+closes its environment, and the server stops any still running after 15
+seconds. A child also stops when the server goes away, however it ended,
+once its environment call in progress returns. On Linux the kernel kills it
+at once, even in a call that never returns, and a server killed that way
+leaves its ``rlmesh-lanes-*`` directory of ready files in the temp directory.
 
 Whoever launched the process ends it. SIGTERM drains: the env or model call
 in progress finishes, the env is closed, and the process exits 0; a driver
@@ -51,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import json
 import os
 import sys
@@ -171,6 +177,17 @@ _READY_FILE_VAR = "RLMESH_READY_FILE"
 
 class _NoHostIdentityError(ValueError):
     """An all-interfaces address served without a launch identity."""
+
+
+class _LaneModeValueError(ValueError):
+    """A lane mode that is neither ``thread`` nor ``process``."""
+
+
+#: The ``--env`` text the command line resolved the served source from, which a lane's
+#: child process can resolve again.
+_entrypoint_text: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "rlmesh_serve_entrypoint", default=None
+)
 
 
 def _refuse_unlaunched_wide_bind(address: str) -> None:
@@ -450,9 +467,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError:
             parser.error(f"RLMESH_NUM_ENVS must be an integer, got {raw_num_envs!r}")
     vectorization_mode = os.environ.get("RLMESH_VECTORIZATION_MODE") or None
-    lane_mode = os.environ.get("RLMESH_LANE_MODE") or None
-    if lane_mode not in (None, "thread", "process"):
-        parser.error(f"RLMESH_LANE_MODE must be thread or process, got {lane_mode!r}")
 
     binding = args.kwargs_json
     if binding is None:
@@ -484,6 +498,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "them in RLMESH_MAKE_KWARGS / --kwargs-json"
                 )
             env = resolve_entrypoint(args.env, label="env entrypoint")
+            _entrypoint_text.set(args.env)
             _mark("imports")
             binding = render_binding(env, _render_size(parser)) | binding
             serve_env(
@@ -493,7 +508,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vectorization_mode=vectorization_mode,
                 framework=args.framework,
                 device=args.device,
-                lane_mode=lane_mode,
+                lane_mode=None,
                 **binding,
             )
         else:
@@ -506,7 +521,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 binding=binding,
                 batching=batching,
             )
-    except _NoHostIdentityError as exc:
+    except (_NoHostIdentityError, _LaneModeValueError) as exc:
         parser.error(str(exc))
     except Exception as exc:
         # Set only once lanes run in processes; `python -m rlmesh.serve` runs this module as __main__.
@@ -644,10 +659,13 @@ def serve_env(
 
     ``lane_mode`` decides how ``num_envs > 1`` lanes run: ``"process"`` (one
     child process per lane), ``"thread"`` (threads of this process), or
-    ``None`` to choose. ``None`` picks processes from workflow edition 2026.12
-    when a child can import the source by ``module:qualname``, the make
-    arguments are JSON, no ``vectorization_mode`` is set and the platform is
-    not Windows, and threads otherwise. Each process lane is a full process
+    ``None``, which reads ``RLMESH_LANE_MODE``. With neither set, it picks
+    processes from workflow edition 2026.12 when a child can import the
+    source by ``module:qualname``, the make arguments survive a JSON round
+    trip, no ``vectorization_mode`` is set and the platform is not Windows,
+    and threads otherwise. A factory's ``prepare()`` runs once here before
+    any child starts, then again in each child, so it must be safe to run
+    again. Each process lane is a full process
     with its own interpreter, simulator and render context, so CPU and memory
     grow with the lane count. See :mod:`rlmesh.serve` for when to choose
     threads and how the children start and stop.
@@ -658,8 +676,16 @@ def serve_env(
 
     _refuse_unlaunched_wide_bind(address)
     framework = _normalize_framework(framework)
+    named = "lane_mode"
+    if lane_mode is None:
+        named, lane_mode = (
+            "RLMESH_LANE_MODE",
+            os.environ.get("RLMESH_LANE_MODE") or None,
+        )
     if lane_mode not in (None, "thread", "process"):
-        raise ValueError(f"lane_mode must be 'thread' or 'process', got {lane_mode!r}")
+        raise _LaneModeValueError(
+            f"{named} must be 'thread' or 'process', got {lane_mode!r}"
+        )
     if num_envs > 1:
         from ._editions import resolve_workflow_edition
         from ._process_lanes import choose_lane_mode
@@ -674,6 +700,7 @@ def serve_env(
             ),
             vectorization_mode=vectorization_mode,
             make_kwargs=make_kwargs,
+            entrypoint=_entrypoint_text.get(),
         )
         if target is not None:
             _serve_lane_processes(
@@ -753,6 +780,12 @@ def _serve_lane_processes(
     from ._editions import declaring
     from ._process_lanes import ProcessLanes
 
+    if hasattr(env_source, "make"):
+        # On-disk setup (downloads, caches) finishes once, here, before the children run it again.
+        factory = env_source() if isinstance(env_source, type) else env_source
+        prepare = getattr(factory, "prepare", None)
+        if callable(prepare):
+            prepare()
     lanes = ProcessLanes()
     try:
         envs = lanes.start(
@@ -764,7 +797,12 @@ def _serve_lane_processes(
         _mark("env")
         _stamp_startup("env", env_source, envs)
         with _serving_line():
-            server.serve()
+            try:
+                server.serve()
+            except Exception as exc:
+                if lanes.failure is not None:
+                    raise lanes.failure from exc
+                raise
     finally:
         lanes.stop()
     if lanes.failure is not None:
