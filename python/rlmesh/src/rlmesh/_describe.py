@@ -119,7 +119,12 @@ def _gather(
     if kind == "env":
         pieces["env_tags"] = _env_tags(obj)
         pieces["env_spec"] = _env_spec(
-            obj, spec, target, catalog_fn, served_env=served_env
+            obj,
+            spec,
+            target,
+            catalog_fn,
+            served_env=served_env,
+            runtime=pieces["runtime"],
         )
         contracts = _env_contracts(obj, spec, target, catalog_fn, pieces)
         if contracts is not None:
@@ -337,8 +342,13 @@ def _env_spec(
     branch: Mapping[str, Any] | None = None,
     *,
     served_env: object | None = None,
+    runtime: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Construct one representative env and serialize its obs/action spaces."""
+    """Construct one representative env and serialize its obs/action spaces.
+
+    With ``runtime``, also record there what a driver assumes for the env
+    (``driver_defaults``), which needs the env's autoreset mode.
+    """
     env: Any
     close: Callable[[], object]
     if served_env is not None:
@@ -350,6 +360,8 @@ def _env_spec(
         except Exception as exc:
             return _badge(exc)
     try:
+        if runtime is not None:
+            _record_driver_defaults(runtime, env)
         if _is_vector_env(env):
             return {
                 "observation_space": _space_dict(env.single_observation_space),
@@ -364,6 +376,17 @@ def _env_spec(
         return _badge(exc)
     finally:
         close()
+
+
+def _record_driver_defaults(runtime: dict[str, Any], env: object) -> None:
+    from ._load_native import load_native
+
+    with contextlib.suppress(Exception):
+        published = load_native("described_driver_defaults")(
+            runtime["workflow_edition"], env
+        )
+        if published is not None:
+            runtime["driver_defaults"] = json.loads(published)
 
 
 def _badge(exc: BaseException) -> dict[str, str]:

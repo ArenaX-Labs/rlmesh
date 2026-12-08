@@ -544,7 +544,7 @@ where
         }
 
         if !self.driver_owns_resets() {
-            let bound = self.spec.edition_defaults().default_max_episode_steps;
+            let bound = self.spec.driver_defaults.default_max_episode_steps;
             let endless = state.slots_at(&positions).into_iter().find(|slot| {
                 slot.step >= bound
                     && slot.episode.as_ref().is_some_and(|episode| {

@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use rlmesh::binding::runtime::DriverDefaults;
 use rlmesh::lockstep::escape::KeySeg;
 use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap};
 use rlmesh::lockstep::robot_env;
@@ -152,7 +153,17 @@ fn info(contract: EnvContract) -> GymEnvInfo {
         contract,
         workflow_edition: "2026.10".into(),
         capabilities: Vec::new(),
+        driver_defaults: Some(published()),
     }
+}
+
+fn published() -> DriverDefaults {
+    let mut defaults = DriverDefaults::current();
+    defaults.default_max_episode_steps = 3;
+    defaults.trial_index_option_key = "slot".into();
+    defaults.driver_resets = Some(false);
+    defaults.success_info_keys = vec!["won".into()];
+    defaults
 }
 
 fn leaf_bytes(leaf: &map::Leaf, lanes: usize, salt: u8) -> Bytes {
@@ -425,5 +436,41 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
             all.len(),
             "every tagged leaf maps to a core part"
         );
+    }
+}
+
+#[test]
+fn gym_env_carries_the_driver_defaults_its_env_publishes_and_refuses_broken_ones() {
+    let contract = map::contract_to_json(&catalog_contract(1));
+    let attr = |defaults: &str| {
+        format!(
+            r#"{{"contract":{contract},"workflow_edition":"2099.01","capabilities":[]{defaults}}}"#
+        )
+    };
+    let absent = GymEnvInfo::from_attr(&attr("")).expect("an unknown edition name parses");
+    assert_eq!(absent.workflow_edition, "2099.01");
+    assert_eq!(absent.driver_defaults, None);
+    assert_eq!(absent.driver_defaults(), DriverDefaults::current());
+
+    for (broken, field) in [
+        (
+            r#""default_max_episode_steps":0"#,
+            "default_max_episode_steps",
+        ),
+        (r#""trial_index_option_key":"""#, "trial_index_option_key"),
+        (r#""driver_resets":"yes""#, "driver_resets"),
+        (r#""success_info_keys":[1]"#, "success_info_keys"),
+    ] {
+        let mut defaults = serde_json::json!({
+            "default_max_episode_steps": 3,
+            "trial_index_option_key": "slot",
+            "driver_resets": false,
+            "success_info_keys": ["won"],
+        });
+        let (key, value) = broken.split_once(':').expect("pair");
+        defaults[key.trim_matches('"')] = serde_json::from_str(value).expect("json");
+        let err = GymEnvInfo::from_attr(&attr(&format!(r#","driver_defaults":{defaults}"#)))
+            .expect_err("a malformed value is refused");
+        assert!(err.to_string().contains(field), "{err}");
     }
 }

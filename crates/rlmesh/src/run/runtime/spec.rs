@@ -3,10 +3,10 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use crate::editions::DriverDefaults;
 use rlmesh_proto::core::v1::{AutoresetMode, EnvContract};
 use rlmesh_proto::spaces::v1::SpaceSpec;
 use rlmesh_proto::spaces::v1::meta_value::Kind as MetaKind;
-use rlmesh_proto::{Edition, EditionDefaults};
 use serde::{Deserialize, Serialize};
 
 static EMPTY_SPACE_SPEC: LazyLock<SpaceSpec> = LazyLock::new(SpaceSpec::default);
@@ -40,7 +40,7 @@ pub fn requires_episode_cap(contract: &EnvContract) -> bool {
 /// The reserved reset option carrying the ordinal of the episode a reset
 /// starts. Declared by an env under [`ENV_RESET_OPTIONS_KEY`]; read in Python
 /// as `rlmesh.trial_index(options)`. The key a session sends comes from
-/// [`EditionDefaults::trial_index_option_key`].
+/// [`DriverDefaults::trial_index_option_key`].
 pub const TRIAL_INDEX_OPTION: &str = "trial_index";
 
 /// Whether `contract` named `key` in its metadata under
@@ -97,9 +97,9 @@ pub struct RuntimeSessionSpec {
     pub env_id: String,
     pub env_component_id: String,
     pub model_component_id: String,
-    /// The workflow edition whose defaults this session runs under: the env's declared edition,
-    /// parsed by [`Edition::parse`], which refuses an edition this build does not know.
-    pub workflow_edition: Edition,
+    /// The edition values this session applies on the env's behalf: what the env published,
+    /// else this build's current row.
+    pub driver_defaults: DriverDefaults,
     pub env_contract: EnvContract,
     pub num_envs: usize,
     pub base_seed: Option<i64>,
@@ -188,11 +188,7 @@ impl RuntimeSessionSpec {
             );
         }
         let driver_owns_resets = AutoresetMode::try_from(self.env_contract.autoreset_mode)
-            .is_ok_and(|mode| {
-                self.edition_defaults()
-                    .driver_owned_reset_modes
-                    .contains(&mode)
-            });
+            .is_ok_and(|mode| self.driver_defaults.driver_resets(mode));
         if !driver_owns_resets {
             if !self.episode_seeds.is_empty() {
                 return Err(
@@ -246,13 +242,6 @@ impl RuntimeSessionSpec {
             );
         }
         Ok(())
-    }
-
-    /// The edition-governed defaults this session runs under. Every value the
-    /// driver would otherwise hardcode comes from here, so a future edition
-    /// changes a table row instead of a code path.
-    pub fn edition_defaults(&self) -> &'static EditionDefaults {
-        rlmesh_proto::defaults(self.workflow_edition)
     }
 
     pub fn env_context(&self) -> crate::run::runtime::hooks::RuntimeEnvContext {
@@ -507,6 +496,8 @@ mod tests {
     use rlmesh_proto::spaces::v1::SpaceSpec;
     use serde_json::json;
 
+    use crate::editions::DriverDefaults;
+
     use rlmesh_proto::spaces::v1::{MetaList, MetaMap, MetaValue};
 
     use super::{
@@ -520,7 +511,7 @@ mod tests {
             env_id: "env-id".to_string(),
             env_component_id: "env".to_string(),
             model_component_id: "model".to_string(),
-            workflow_edition: rlmesh_proto::Edition::current(),
+            driver_defaults: DriverDefaults::current(),
             env_contract: EnvContract {
                 spec: Some(EnvSpec {
                     observation_space: Some(SpaceSpec::default()),

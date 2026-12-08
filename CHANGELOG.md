@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- A driver no longer reads an environment's workflow edition to decide how to drive it. An environment publishes its `driver_defaults` with its handshake and in its describe envelope: the default episode step bound, the reset option that carries the trial ordinal, whether the driver issues its resets, and the `info` keys its outcome is read from. Its declared edition fills them in. `Model.run`, `Model.bind` and a realtime controller apply what the environment published, and their own current edition's values to an environment that publishes none. A driver or `RemoteEnv` no longer refuses an environment or model whose edition it does not know. It refuses a `driver_defaults` with a malformed field, naming the field. An author who declares an edition their own build does not know is still refused when the class serves or is described.
+- `rlmesh check-image` reports an image whose workflow edition the target does not know as a warning instead of a failure.
+- An environment reports conformance warnings under the key of the edition it declares, not of the build's current edition.
+
 ## [0.2.0-alpha.5] - 2026-12-07
 
 Realtime reads like the rest of RLMesh. The realtime `Policy` is now `Controller`, a Python robot describes its parts as typed values, a controller runs a Gym environment, and a `Model` runs a lockstep robot. The CLI and the platform client offer hybrid post-quantum key exchange over TLS. This release is wire revision 2, as 0.2.0-alpha.2, 0.2.0-alpha.3 and 0.2.0-alpha.4 are: the four talk to each other, and an image built on any of them keeps working. Realtime code written against 0.2.0-alpha.4 needs the renames under Changed.

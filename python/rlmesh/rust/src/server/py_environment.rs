@@ -52,7 +52,11 @@ fn validation_policy_from_env() -> ValidationPolicy {
     }
 }
 
-fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<ConformanceWarning>) {
+fn inject_conformance_warnings(
+    edition: rlmesh_proto::Edition,
+    info: &mut Option<MetaMap>,
+    warnings: Vec<ConformanceWarning>,
+) {
     if warnings.is_empty() {
         return;
     }
@@ -67,7 +71,7 @@ fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<Conform
         })
         .collect();
     info.get_or_insert_with(BTreeMap::new).insert(
-        rlmesh_proto::defaults(rlmesh_proto::Edition::current())
+        rlmesh_proto::defaults(edition)
             .conformance_warning_info_key
             .to_string(),
         MetaValue::List(entries),
@@ -89,6 +93,7 @@ pub struct PyEnvironment {
     value_backend: ValueBackend,
     dispatch: Dispatch,
     server_id: u64,
+    edition: rlmesh_proto::Edition,
     name: Arc<str>,
 }
 
@@ -218,6 +223,17 @@ impl PyServerEnv {
         }
     }
 
+    /// Report conformance warnings under the key of the edition the env declares.
+    pub fn declare_edition(&mut self, edition: &str) {
+        let Ok(edition) = rlmesh_proto::Edition::parse(edition) else {
+            return;
+        };
+        match self {
+            PyServerEnv::Lanes(lanes) => lanes.iter_mut().for_each(|lane| lane.0.edition = edition),
+            PyServerEnv::Vector(env) => env.0.edition = edition,
+        }
+    }
+
     /// Route a vector env's Python calls through `jobs` (one dedicated thread
     /// for a background serve); lanes are already pinned to their threads.
     pub fn dispatch_vector(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) -> bool {
@@ -314,6 +330,7 @@ impl PyEnvironment {
                         Dispatch::Facade(caller, error)
                     }),
                 server_id: 0,
+                edition: rlmesh_proto::Edition::current(),
                 profiler,
                 last_phases: EndpointPhases::default(),
                 policy: validation_policy_from_env(),
@@ -717,7 +734,7 @@ impl PyEnvironment {
             "observation",
             &mut warnings,
         )?;
-        inject_conformance_warnings(&mut info, warnings);
+        inject_conformance_warnings(self.edition, &mut info, warnings);
 
         Ok(SingleResetResult {
             observation: Some(observation),
@@ -812,7 +829,7 @@ impl PyEnvironment {
             "observation",
             &mut warnings,
         )?;
-        inject_conformance_warnings(&mut info, warnings);
+        inject_conformance_warnings(self.edition, &mut info, warnings);
 
         Ok(SingleStepResult {
             observation: Some(observation),
@@ -992,7 +1009,7 @@ impl PyEnvironment {
             )
             .map_err(env_error_to_runtime_error)?;
         }
-        inject_conformance_warnings(&mut info, warnings);
+        inject_conformance_warnings(self.edition, &mut info, warnings);
 
         Ok(EnvResetResult {
             observations,
@@ -1117,7 +1134,7 @@ impl PyEnvironment {
             )
             .map_err(env_error_to_runtime_error)?;
         }
-        inject_conformance_warnings(&mut info, warnings);
+        inject_conformance_warnings(self.edition, &mut info, warnings);
 
         Ok(EnvStepResult {
             observations,

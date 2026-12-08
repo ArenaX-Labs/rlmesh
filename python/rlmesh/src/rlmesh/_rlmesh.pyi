@@ -95,6 +95,7 @@ __all__ = [
     "build_info",
     "current_workflow_edition",
     "describe_envelope_normalize",
+    "described_driver_defaults",
     "dict_space_spec",
     "discrete_space_spec",
     "env_address",
@@ -1328,6 +1329,13 @@ def current_workflow_edition() -> builtins.str:
     """
 
 def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...
+
+def described_driver_defaults(edition: builtins.str, env: typing.Any) -> typing.Optional[builtins.str]:
+    r"""
+    The `driver_defaults` JSON a describe envelope carries for `env` at `edition`:
+    what a driver assumes for it when a run does not say otherwise. `None` for an
+    edition this build does not know.
+    """
 
 def dict_space_spec(entries: dict[str, object]) -> SpaceSpec: ...
 

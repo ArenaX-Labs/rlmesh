@@ -518,10 +518,10 @@ pub fn check_editions(runtime: &DescribeRuntime, target: &EditionTarget) -> Chec
                 "editions: workflow edition {edition}, which {name} knows"
             ))
         }
-        Some(edition) => report.failed.push(format!(
+        Some(edition) => report.warnings.push(format!(
             "editions: the image declares workflow edition {edition}, which {name} does not \
-             know (it knows {:?}); run it on an rlmesh release that knows {edition}, or rebuild \
-             the image on a release whose edition {name} knows",
+             know (it knows {:?}); a runtime that reads the driver defaults an image publishes \
+             drives it with the image's own, and an older one refuses it",
             target.editions.as_deref().unwrap_or_default(),
         )),
     }

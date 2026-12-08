@@ -21,6 +21,7 @@ use common::*;
 
 mod autoreset;
 mod chunking;
+mod editions;
 mod lane_sessions;
 mod ledger;
 mod lifecycle;

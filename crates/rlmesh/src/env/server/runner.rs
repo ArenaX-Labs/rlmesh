@@ -149,6 +149,7 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
             let mut adapter = WireLaneAdapter::new(wire_lanes)
                 .map_err(|err| Error::invalid_argument(err.to_string()))?;
             adapter.track_abandoned(Arc::clone(&shared.abandoned));
+            adapter.declare_edition(&parts.workflow_edition);
             drive(adapter, runner, parts)
         }
         Served::Vector(env) => {
@@ -161,11 +162,9 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
                 lock(&shared.abandoned).push(thread);
                 (actor, Runner::None)
             };
-            drive(
-                WireEnvAdapter::new(SyncVector::new(actor, &contract)?),
-                runner,
-                parts,
-            )
+            let adapter = WireEnvAdapter::new(SyncVector::new(actor, &contract)?);
+            adapter.declare_edition(&parts.workflow_edition);
+            drive(adapter, runner, parts)
         }
     }
 }
@@ -212,6 +211,7 @@ fn drive<E: Driven + Send + Sync + 'static>(
                     };
                     let options = crate::lockstep::ServeOptions {
                         workflow_edition: Some(workflow_edition),
+                        driver_defaults: None,
                         record: std::env::var_os("RLMESH_LOCKSTEP_RECORD").map(Into::into),
                         announce,
                     };

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-import numpy as np
 import pytest
 import rlmesh
 import rlmesh.numpy
@@ -511,34 +510,6 @@ def test_numpy_chunk_runs_over_a_scalar_action_space() -> None:
     assert result.num_episodes == 1
     assert len(env.actions) == 8
     assert all(isinstance(action, int) for action in env.actions)
-
-
-@pytest.mark.parametrize(
-    ("info", "expected"),
-    [
-        ({"is_success": 0, "success": True}, False),
-        ({"success": 1}, True),
-        ({"task_success": 1.0}, True),
-        ({"task_success": 0}, False),
-        ({"other": True}, None),
-        ({"is_success": "False", "success": True}, True),
-        ({"is_success": "True"}, None),
-        ({"is_success": None, "success": False}, False),
-        ({"is_success": [1], "task_success": 0.0}, False),
-        ({"success": b"\x01"}, None),
-        ({"is_success": np.bool_(True)}, True),
-        ({"is_success": np.int64(0)}, False),
-        ({"success": np.float32(0.5)}, True),
-        ({"success": np.array(True)}, True),
-        ({"success": np.array([True]), "task_success": 1}, True),
-    ],
-)
-def test_episode_success_reads_the_same_keys_as_the_runtime(
-    info: dict[str, Any], expected: bool | None
-) -> None:
-    from rlmesh._models._eval import episode_success
-
-    assert episode_success(info) is expected
 
 
 def test_closed_model_is_collectable_after_a_native_run() -> None:

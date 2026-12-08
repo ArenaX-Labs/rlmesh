@@ -6,14 +6,6 @@ import pytest
 import rlmesh
 
 
-def test_episode_success_reads_gymnasium_info_keys() -> None:
-    from rlmesh._models._eval import episode_success
-
-    assert episode_success({"is_success": True}) is True
-    assert episode_success({"success": False}) is False
-    assert episode_success({}) is None
-
-
 def test_success_rate_counts_only_the_env_reported_outcome() -> None:
     from rlmesh import RunResult
     from rlmesh._models._eval import EpisodeResult

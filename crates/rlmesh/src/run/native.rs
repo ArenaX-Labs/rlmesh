@@ -583,6 +583,7 @@ struct Episode {
     started: std::time::Instant,
     predict_ms: f64,
     step_ms: f64,
+    outcome: &'static str,
 }
 
 fn encode_lanes(
@@ -612,6 +613,7 @@ struct RelayState {
     results: Vec<EpisodeResult>,
     observed: HashMap<i32, Vec<Value>>,
     acted: HashMap<i32, Vec<Value>>,
+    success_keys: Vec<String>,
 }
 
 pub(crate) struct HookRelay {
@@ -779,6 +781,7 @@ impl RuntimeHooks for HookRelay {
     ) -> std::result::Result<(), HookError> {
         let tap = self.transform(|hooks| Ok(hooks.artifacts())).await?;
         *lock(&self.artifacts) = tap.flatten();
+        lock(&self.state).success_keys = event.success_info_keys.clone();
         self.record(move |artifacts| artifacts.session_started(&event))
             .await;
         Ok(())
@@ -825,6 +828,7 @@ impl RuntimeHooks for HookRelay {
                 started: std::time::Instant::now(),
                 predict_ms: 0.0,
                 step_ms: 0.0,
+                outcome: "",
             },
         );
         let seed = event.seed;
@@ -869,6 +873,7 @@ impl RuntimeHooks for HookRelay {
                                 episode.predict_ms,
                                 episode.step_ms,
                                 episode.started.elapsed().as_secs_f64(),
+                                episode.outcome,
                             )
                         })
                 };
@@ -881,6 +886,7 @@ impl RuntimeHooks for HookRelay {
                     predict_ms,
                     step_ms,
                     elapsed_s,
+                    outcome,
                 )) = frame
                 {
                     let context = self.context.clone();
@@ -891,7 +897,7 @@ impl RuntimeHooks for HookRelay {
                             seed,
                             steps,
                             reward,
-                            outcome: None,
+                            outcome: Some(outcome),
                             predict_ms,
                             step_ms,
                             elapsed_s,
@@ -1001,7 +1007,10 @@ impl RuntimeHooks for HookRelay {
         {
             let mut state = lock(&self.state);
             let RelayState {
-                episodes, groups, ..
+                episodes,
+                groups,
+                success_keys,
+                ..
             } = &mut *state;
             let Some(group) = groups.get(&event.env_index) else {
                 return Ok(());
@@ -1065,6 +1074,12 @@ impl RuntimeHooks for HookRelay {
                 episode.reward += event.rewards.get(lane).copied().unwrap_or_default();
                 episode.predict_ms = event.predict_ms;
                 episode.step_ms = event.step_ms;
+                episode.outcome = super::bind::outcome_word(
+                    event.terminated.get(lane).copied().unwrap_or_default(),
+                    event.truncated.get(lane).copied().unwrap_or_default(),
+                    &info,
+                    success_keys,
+                );
             }
         }
         for step in events {

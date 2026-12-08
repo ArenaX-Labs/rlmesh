@@ -62,6 +62,11 @@ pub(crate) fn env_envelope(
         for (key, value) in &host.extra {
             object.insert(key.clone(), value.clone());
         }
+        if let Some(defaults) =
+            crate::editions::described_driver_defaults(&workflow_edition, contract.autoreset_mode())
+        {
+            object.insert("driver_defaults".into(), defaults);
+        }
     }
     let mut pieces = json!({
         "target": {"entrypoint": null, "qualname": qualname},

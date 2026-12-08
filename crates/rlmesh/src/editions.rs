@@ -40,6 +40,129 @@ pub fn resolve_workflow_edition(declared: Option<&str>) -> Result<String> {
     )
 }
 
+/// What a driver assumes for an env when the run does not say otherwise: the
+/// env's `driver_defaults`, published in its handshake and describe envelope
+/// and filled from the env's declared edition. A driver reads these, never the
+/// edition's name; for an env that publishes none it applies its own current row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverDefaults {
+    /// The step bound of an episode when the run sets none and the driver issues resets.
+    pub default_max_episode_steps: i64,
+    /// The reset option that carries the trial ordinal, when the env declares it.
+    pub trial_index_option_key: String,
+    /// Whether the driver issues this env's resets; `None` decides from the env's
+    /// autoreset mode by the row's rule (an env that published nothing).
+    pub driver_resets: Option<bool>,
+    /// The `info` keys an episode's outcome is read from, in priority order.
+    pub success_info_keys: Vec<String>,
+    reset_modes: &'static [rlmesh_proto::core::v1::AutoresetMode],
+}
+
+impl DriverDefaults {
+    /// The row of `edition`, deciding resets from the env's autoreset mode.
+    pub fn of(edition: rlmesh_proto::Edition) -> Self {
+        let row = rlmesh_proto::defaults(edition);
+        Self {
+            default_max_episode_steps: row.default_max_episode_steps,
+            trial_index_option_key: row.trial_index_option_key.to_string(),
+            driver_resets: None,
+            success_info_keys: row
+                .success_info_keys
+                .iter()
+                .map(|k| (*k).to_string())
+                .collect(),
+            reset_modes: row.driver_owned_reset_modes,
+        }
+    }
+
+    /// This build's current row: what a driver applies for an env that publishes none.
+    pub fn current() -> Self {
+        Self::of(rlmesh_proto::Edition::current())
+    }
+
+    /// What an env at `edition` whose autoreset mode is `mode` publishes.
+    pub fn published(
+        edition: rlmesh_proto::Edition,
+        mode: rlmesh_proto::core::v1::AutoresetMode,
+    ) -> Self {
+        let mut defaults = Self::of(edition);
+        defaults.driver_resets = Some(defaults.driver_resets(mode));
+        defaults
+    }
+
+    /// Whether the driver issues the resets of an env whose autoreset mode is `mode`.
+    pub fn driver_resets(&self, mode: rlmesh_proto::core::v1::AutoresetMode) -> bool {
+        self.driver_resets
+            .unwrap_or_else(|| self.reset_modes.contains(&mode))
+    }
+
+    /// The `driver_defaults` JSON object; `None` until resets are decided.
+    pub fn to_json(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({
+            "default_max_episode_steps": self.default_max_episode_steps,
+            "trial_index_option_key": self.trial_index_option_key,
+            "driver_resets": self.driver_resets?,
+            "success_info_keys": self.success_info_keys,
+        }))
+    }
+
+    /// Parse a `driver_defaults` object a peer published.
+    ///
+    /// # Errors
+    /// The field that is missing or malformed: a broken peer, not an edition this build does
+    /// not know.
+    pub fn from_json(value: &serde_json::Value) -> std::result::Result<Self, String> {
+        let field = |name: &str| {
+            value
+                .get(name)
+                .ok_or_else(|| format!("driver_defaults has no {name}"))
+        };
+        let bad = |name: &str, what: &str| format!("driver_defaults.{name} must be {what}");
+        let default_max_episode_steps = field("default_max_episode_steps")?
+            .as_i64()
+            .filter(|bound| *bound > 0)
+            .ok_or_else(|| bad("default_max_episode_steps", "a positive integer"))?;
+        let trial_index_option_key = field("trial_index_option_key")?
+            .as_str()
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| bad("trial_index_option_key", "a non-empty string"))?
+            .to_string();
+        let driver_resets = field("driver_resets")?
+            .as_bool()
+            .ok_or_else(|| bad("driver_resets", "a boolean"))?;
+        let success_info_keys = field("success_info_keys")?
+            .as_array()
+            .and_then(|keys| {
+                keys.iter()
+                    .map(|key| {
+                        key.as_str()
+                            .filter(|key| !key.is_empty())
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .ok_or_else(|| bad("success_info_keys", "a list of non-empty strings"))?;
+        Ok(Self {
+            default_max_episode_steps,
+            trial_index_option_key,
+            driver_resets: Some(driver_resets),
+            success_info_keys,
+            ..Self::current()
+        })
+    }
+}
+
+/// The `driver_defaults` JSON a describe envelope carries for an env at `edition` whose
+/// autoreset mode is `mode`; `None` for an edition this build does not know.
+pub fn described_driver_defaults(
+    edition: &str,
+    mode: rlmesh_spaces::AutoresetMode,
+) -> Option<serde_json::Value> {
+    let edition = rlmesh_proto::Edition::parse(edition).ok()?;
+    let mode = rlmesh_proto::core::v1::AutoresetMode::try_from(mode as i32).ok()?;
+    DriverDefaults::published(edition, mode).to_json()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

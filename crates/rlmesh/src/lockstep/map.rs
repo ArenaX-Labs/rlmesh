@@ -17,6 +17,7 @@ use rlmesh_session::wire::{ChannelId, DType, Layout, PartSpec, ParticipantId};
 use rlmesh_spaces::{AutoresetMode, EnvContract, SpaceKind, SpaceSpec};
 use serde_json::{Value, json};
 
+use crate::editions::DriverDefaults;
 use crate::lockstep::error::GymError;
 use crate::lockstep::escape::{self, KeySeg};
 use crate::lockstep::meta_json;
@@ -33,6 +34,9 @@ pub struct GymEnvInfo {
     pub workflow_edition: String,
     /// Its handshake capabilities (`subset_step`).
     pub capabilities: Vec<String>,
+    /// The edition values it publishes for its driver to apply; `None` from an
+    /// env built before they were published.
+    pub driver_defaults: Option<DriverDefaults>,
 }
 
 /// The handshake capability of an env whose lanes step and reset
@@ -46,11 +50,27 @@ impl GymEnvInfo {
     }
 
     fn to_json(&self) -> Value {
-        json!({
+        let mut info = json!({
             "contract": contract_to_json(&self.contract),
             "workflow_edition": self.workflow_edition,
             "capabilities": self.capabilities,
-        })
+        });
+        if let (Some(defaults), Some(object)) = (
+            self.driver_defaults
+                .as_ref()
+                .and_then(DriverDefaults::to_json),
+            info.as_object_mut(),
+        ) {
+            object.insert("driver_defaults".into(), defaults);
+        }
+        info
+    }
+
+    /// What its driver assumes: what it published, else this build's current row.
+    pub fn driver_defaults(&self) -> DriverDefaults {
+        self.driver_defaults
+            .clone()
+            .unwrap_or_else(DriverDefaults::current)
     }
 
     /// Parses a `gym_env` attribute.
@@ -75,6 +95,11 @@ impl GymEnvInfo {
             contract: contract_from_json(&field(&value, "contract")?)?,
             workflow_edition: text(&value, "workflow_edition")?,
             capabilities: strings(field(&value, "capabilities")?)?,
+            driver_defaults: value
+                .get("driver_defaults")
+                .map(DriverDefaults::from_json)
+                .transpose()
+                .map_err(bad)?,
         })
     }
 }

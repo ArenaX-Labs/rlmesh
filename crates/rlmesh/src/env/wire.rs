@@ -74,6 +74,15 @@ impl Conformance {
         }
     }
 
+    fn declare(&self, edition: &str) {
+        if let Ok(edition) = Edition::parse(edition) {
+            *self
+                .edition
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = edition;
+        }
+    }
+
     fn edition(&self) -> Edition {
         *self
             .edition
@@ -227,6 +236,12 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
             inner: tokio::sync::Mutex::new(inner),
             conformance: Conformance::from_env(),
         }
+    }
+
+    /// Report conformance warnings under the key of the edition the env declares.
+    #[doc(hidden)]
+    pub fn declare_edition(&self, edition: &str) {
+        self.conformance.declare(edition);
     }
 
     async fn reset_native(
@@ -390,6 +405,12 @@ impl WireLaneAdapter {
             lanes: LaneEnv::new(envs)?,
             conformance: Conformance::from_env(),
         })
+    }
+
+    /// Report conformance warnings under the key of the edition the env declares.
+    #[doc(hidden)]
+    pub fn declare_edition(&self, edition: &str) {
+        self.conformance.declare(edition);
     }
 
     pub(crate) fn track_abandoned(&mut self, threads: super::lanes::JoinThreads) {

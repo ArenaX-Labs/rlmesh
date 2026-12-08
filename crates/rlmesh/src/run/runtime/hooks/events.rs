@@ -28,6 +28,8 @@ pub struct SessionStartedEvent {
     /// The connected env's contract, so an observer can read roles off the
     /// observations it is handed whatever the target was (address, handle).
     pub env_contract: Arc<EnvContract>,
+    /// The `info` keys an episode's outcome is read from, as the env published them.
+    pub success_info_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

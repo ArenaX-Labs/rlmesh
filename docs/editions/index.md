@@ -26,7 +26,34 @@ A participant runs at its declaration, else the build's current edition (`rlmesh
 
 ## Applying Defaults
 
-Whoever applies a default reads the declaring participant's edition and uses that row: the run driver uses the env's edition for episode bounds, reset options and success keys. The one refusal is an edition this build does not know, typically one from a newer release. It fails with the edition, the editions this build knows, and the remedy: upgrade the runtime to a release that knows it, or rebuild the image on a release whose edition the runtime knows. `rlmesh check-image` checks the same thing before an image runs.
+A participant never reads another participant's edition to decide what to do. It reads the values the other participant publishes. An edition decides only what a participant publishes, and what it does itself, when its author did not say.
+
+An env publishes its `driver_defaults`: what a driver assumes for this env when the run does not say otherwise. The env fills them from its declared edition, and sends them with its handshake and in its describe envelope.
+
+| Field                       | What the driver does with it                                                                               |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `default_max_episode_steps` | Truncates an episode at this many steps when the run sets no bound and the driver issues the env's resets. |
+| `trial_index_option_key`    | Sends the trial ordinal under this reset option, when the env declares that option.                        |
+| `driver_resets`             | Issues the env's resets when `true`. The env leaves them to itself when `false`.                           |
+| `success_info_keys`         | Reads an episode's outcome from the first of these `info` keys that holds a bool or a number.              |
+
+A driver applies what the env publishes. An env built before these values were published sends none, and a driver applies its own current edition's values to it, deciding `driver_resets` from the env's autoreset mode.
+
+An edition name a participant does not know is never a reason to refuse it: the name travels as information. Published values that do not parse are a reason. A driver refuses an env whose `driver_defaults` has a missing or malformed field, naming the field. A participant still refuses its own declaration of an edition its build does not know, when it serves or is described.
+
+Everything else an edition decides stays with the participant that declares it. An env reports conformance warnings under its own edition's key.
+
+`rlmesh check-image` warns about an image whose edition the target does not know. A runtime that reads published driver defaults runs it. A runtime from before they were published refuses it.
+
+## Adding a Default
+
+Before you add a default to an edition, decide who applies it.
+
+| Who applies it                                              | What it needs                                                         |
+| ----------------------------------------------------------- | --------------------------------------------------------------------- |
+| The other side, on this participant's behalf                | A field in what this participant publishes, such as `driver_defaults` |
+| The other side, as behaviour this participant needs from it | A capability declared at the handshake                                |
+| This participant itself                                     | Nothing on the wire: it reads its own edition                         |
 
 ## When a New Edition Is Created
 

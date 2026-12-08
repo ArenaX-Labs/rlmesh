@@ -292,7 +292,7 @@ where
     }
 
     fn trial_options(&self, trials: &[u64]) -> Option<rlmesh_spaces::MetaMap> {
-        let option_key = self.spec.edition_defaults().trial_index_option_key;
+        let option_key = &self.spec.driver_defaults.trial_index_option_key;
         let options = reset_options_for(&self.spec.env_contract, option_key, trials);
         if options.is_none()
             && !trials.is_empty()
@@ -340,9 +340,8 @@ where
 
     fn driver_owns_resets(&self) -> bool {
         self.spec
-            .edition_defaults()
-            .driver_owned_reset_modes
-            .contains(&self.autoreset_mode())
+            .driver_defaults
+            .driver_resets(self.autoreset_mode())
     }
 
     fn groups(&self) -> Vec<Group<E>> {

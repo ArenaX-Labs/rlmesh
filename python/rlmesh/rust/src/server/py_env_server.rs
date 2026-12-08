@@ -142,6 +142,7 @@ fn construct_server(
     let shutdown = ShutdownTrigger::new();
     let id = NEXT_SERVER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     py_env.set_server_id(id);
+    py_env.declare_edition(&workflow_edition);
 
     let mut env_contract = py_env.env_contract().clone();
     env_contract.num_envs = u32::try_from(py_env.num_envs()).unwrap_or(u32::MAX);
@@ -530,6 +531,7 @@ fn run_server(
             match env {
                 PyServerEnv::Lanes(lanes) => {
                     let lanes = WireLaneAdapter::new(lanes).map_err(|err| err.to_string())?;
+                    lanes.declare_edition(&workflow_edition);
                     run_env_server(
                         lanes,
                         listener,
@@ -542,8 +544,10 @@ fn run_server(
                     .await
                 }
                 PyServerEnv::Vector(env) => {
+                    let env = WireEnvAdapter::new(*env);
+                    env.declare_edition(&workflow_edition);
                     run_env_server(
-                        WireEnvAdapter::new(*env),
+                        env,
                         listener,
                         options,
                         workflow_edition,
@@ -605,6 +609,7 @@ where
                     Arc::clone(&env) as _,
                     rlmesh::lockstep::ServeOptions {
                         workflow_edition: Some(workflow_edition),
+                        driver_defaults: None,
                         record: std::env::var_os("RLMESH_LOCKSTEP_RECORD").map(Into::into),
                         announce,
                     },
