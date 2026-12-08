@@ -21,9 +21,11 @@ def _capture_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         vectorization_mode: str | None = None,
         framework: object = None,
         device: object = None,
+        lane_mode: str | None = None,
         **binding: object,
     ) -> None:
         captured["env"] = env
+        captured["lane_mode"] = lane_mode
         captured["address"] = address
         captured["num_envs"] = num_envs
         captured["vectorization_mode"] = vectorization_mode
@@ -210,7 +212,7 @@ def test_serve_env_serves_factory_lanes_and_keeps_tags(
         def make(self) -> object:
             return _GymEnv()
 
-    serve.serve_env(_Factory, "127.0.0.1:1", num_envs=2)
+    serve.serve_env(_Factory, "127.0.0.1:1", num_envs=2, lane_mode="thread")
     assert isinstance(captured["env"], list)
     assert len(captured["env"]) == 2
     assert all(isinstance(lane, _GymEnv) for lane in captured["env"])
@@ -276,3 +278,98 @@ def test_resolve_model_enforces_required_param_with_empty_binding() -> None:
 
     with pytest.raises(MissingParamError, match="checkpoint"):
         serve._resolve_model(_Req, None)
+
+
+def test_main_forwards_lane_mode_and_rejects_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _capture_env(monkeypatch)
+    monkeypatch.setenv("RLMESH_LANE_MODE", "process")
+    assert serve.main(["--env", "pkg:Env"]) == 0
+    assert captured["lane_mode"] == "process"
+    monkeypatch.setenv("RLMESH_LANE_MODE", "fork")
+    with pytest.raises(SystemExit):
+        serve.main(["--env", "pkg:Env"])
+
+
+class LaneFactory(rlmesh.EnvFactory):
+    def make(self) -> object:
+        return object()
+
+
+def _choose(
+    source: object,
+    lane_mode: str | None,
+    edition: str = "2026.12",
+    vectorization_mode: str | None = None,
+    **make_kwargs: object,
+) -> str | None:
+    from rlmesh._process_lanes import choose_lane_mode
+
+    return choose_lane_mode(
+        source,
+        num_envs=4,
+        lane_mode=lane_mode,
+        edition=edition,
+        vectorization_mode=vectorization_mode,
+        make_kwargs=make_kwargs,
+    )
+
+
+def test_lane_mode_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from rlmesh._process_lanes import LaneModeError
+
+    class Local(rlmesh.EnvFactory):
+        def make(self) -> object:
+            return object()
+
+    target = f"{__name__}:LaneFactory"
+    assert _choose(LaneFactory, None) == target
+    assert _choose(LaneFactory, "process", edition="2026.10") == target
+    assert capsys.readouterr().err == ""
+    assert _choose(LaneFactory, None, edition="2026.10") is None
+    assert _choose(Local, None) is None
+    assert _choose(LaneFactory(), None) is None
+    assert _choose(LaneFactory, None, vectorization_mode="sync") is None
+    assert _choose(LaneFactory, None, seed=object()) is None
+    assert _choose(LaneFactory, "thread") is None
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 6
+    assert all("4 lanes on threads" in line for line in lines)
+    with pytest.raises(LaneModeError, match="lane mode process"):
+        _choose(Local, "process")
+    with pytest.raises(LaneModeError, match="lane mode process"):
+        _choose(LaneFactory, "process", seed=object())
+    monkeypatch.setattr("sys.platform", "win32")
+    assert _choose(LaneFactory, None) is None
+    with pytest.raises(LaneModeError, match="Windows"):
+        _choose(LaneFactory, "process")
+
+
+def test_one_lane_takes_the_path_it_always_took(tmp_path: Any) -> None:
+    import subprocess
+    import sys
+
+    script = """
+import sys, threading, rlmesh, rlmesh.serve as serve
+from test_serve_main_binding import LaneFactory
+class Server:
+    def __init__(self, *args, **kwargs): pass
+    def serve(self): pass
+rlmesh.EnvServer = Server
+before = threading.active_count()
+serve.serve_env(LaneFactory, "127.0.0.1:0/env")
+print("rlmesh._process_lanes" in sys.modules, threading.active_count() - before)
+"""
+    from pathlib import Path
+
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.split() == ["False", "0"]

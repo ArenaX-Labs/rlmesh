@@ -429,6 +429,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError:
             parser.error(f"RLMESH_NUM_ENVS must be an integer, got {raw_num_envs!r}")
     vectorization_mode = os.environ.get("RLMESH_VECTORIZATION_MODE") or None
+    lane_mode = os.environ.get("RLMESH_LANE_MODE") or None
+    if lane_mode not in (None, "thread", "process"):
+        parser.error(f"RLMESH_LANE_MODE must be thread or process, got {lane_mode!r}")
 
     binding = args.kwargs_json
     if binding is None:
@@ -450,12 +453,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "vectorization_mode",
                 "framework",
                 "device",
+                "lane_mode",
             } & binding.keys()
             if control_collisions:
                 parser.error(
                     f"{', '.join(sorted(control_collisions))} control serving, not "
                     "env construction; set RLMESH_NUM_ENVS / RLMESH_VECTORIZATION_MODE "
-                    "/ --framework / --device instead of passing "
+                    "/ RLMESH_LANE_MODE / --framework / --device instead of passing "
                     "them in RLMESH_MAKE_KWARGS / --kwargs-json"
                 )
             env = resolve_entrypoint(args.env, label="env entrypoint")
@@ -468,6 +472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vectorization_mode=vectorization_mode,
                 framework=args.framework,
                 device=args.device,
+                lane_mode=lane_mode,
                 **binding,
             )
         else:
@@ -482,6 +487,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
     except _NoHostIdentityError as exc:
         parser.error(str(exc))
+    except Exception as exc:
+        # Set only once lanes run in processes; `python -m rlmesh.serve` runs this module as __main__.
+        lanes = sys.modules.get("rlmesh._process_lanes")
+        if lanes is None:
+            raise
+        if isinstance(exc, lanes.LaneModeError):
+            parser.error(str(exc))
+        if not isinstance(exc, lanes.LaneExitedError):
+            raise
+        print(f"RLMesh stopped: {exc}", file=sys.stderr, flush=True)
+        return 1
     except KeyboardInterrupt:
         # The serve loop has already drained by now; report the SIGINT exit status, not 0
         # (an interrupt during startup served nothing).
@@ -583,6 +599,7 @@ def serve_env(
     vectorization_mode: str | None = None,
     framework: str | None = None,
     device: object | None = None,
+    lane_mode: str | None = None,
     **make_kwargs: object,
 ) -> None:
     """Serve an environment at the participant address ``address`` (blocking).
@@ -610,6 +627,28 @@ def serve_env(
 
     _refuse_unlaunched_wide_bind(address)
     framework = _normalize_framework(framework)
+    if lane_mode not in (None, "thread", "process"):
+        raise ValueError(f"lane_mode must be 'thread' or 'process', got {lane_mode!r}")
+    if num_envs > 1:
+        from ._editions import resolve_workflow_edition
+        from ._process_lanes import choose_lane_mode
+
+        declared = getattr(env_source, "workflow_edition", None)
+        target = choose_lane_mode(
+            env_source,
+            num_envs=num_envs,
+            lane_mode=lane_mode,
+            edition=resolve_workflow_edition(
+                declared if isinstance(declared, str) else None
+            ),
+            vectorization_mode=vectorization_mode,
+            make_kwargs=make_kwargs,
+        )
+        if target is not None:
+            _serve_lane_processes(
+                env_source, address, target, num_envs, framework, device, make_kwargs
+            )
+            return
     gym_vectorized = num_envs > 1 and vectorization_mode is not None
     tags: object | None = None
     if hasattr(env_source, "make"):
@@ -667,6 +706,38 @@ def serve_env(
     _stamp_startup("env", env_source, env)
     with _serving_line():
         server.serve()
+
+
+def _serve_lane_processes(
+    env_source: object,
+    address: str,
+    target: str,
+    num_envs: int,
+    framework: str | None,
+    device: object | None,
+    make_kwargs: dict[str, object],
+) -> None:
+    from rlmesh import EnvServer
+
+    from ._editions import declaring
+    from ._process_lanes import ProcessLanes
+
+    lanes = ProcessLanes()
+    try:
+        envs = lanes.start(
+            target, num_envs, make_kwargs, framework=framework, device=device
+        )
+        with declaring(getattr(env_source, "workflow_edition", None)):
+            server = EnvServer(cast("Any", envs), address)
+        lanes.watch(server)
+        _mark("env")
+        _stamp_startup("env", env_source, envs)
+        with _serving_line():
+            server.serve()
+    finally:
+        lanes.stop()
+    if lanes.failure is not None:
+        raise lanes.failure
 
 
 if __name__ == "__main__":
