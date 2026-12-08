@@ -29,7 +29,7 @@ class WorkflowEditionWarning(UserWarning):
 def current_workflow_edition() -> str:
     """The bare ``YYYY.MM`` edition this build runs at when nothing declares one.
 
-    The value to paste into a declaration (``"2026.10"``), the same on a release,
+    The value to paste into a declaration (``"2026.12"``), the same on a release,
     prerelease and source build.
     """
     return str(load_native("current_workflow_edition")())

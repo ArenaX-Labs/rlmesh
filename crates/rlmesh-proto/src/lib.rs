@@ -9,7 +9,7 @@ pub const PROTOCOL_GENERATION: &str = "rlmesh-realtime-v1";
 
 /// The workflow edition this build runs at when nothing declares one: a bare
 /// `YYYY.MM`, the same on every build of a release line.
-pub const CURRENT_WORKFLOW_EDITION: &str = "2026.10";
+pub const CURRENT_WORKFLOW_EDITION: &str = "2026.12";
 
 /// How this build was made: `release`, `package`, or `git`.
 pub const BUILD_SOURCE: &str = env!("RLMESH_BUILD_SOURCE");
@@ -22,16 +22,19 @@ pub const BUILD_GIT: &str = env!("RLMESH_BUILD_GIT");
 pub enum Edition {
     /// The `2026.10` edition.
     E2026_10,
+    /// The `2026.12` edition.
+    E2026_12,
 }
 
 impl Edition {
     /// Every edition this build knows, oldest first.
-    pub const ALL: &'static [Edition] = &[Edition::E2026_10];
+    pub const ALL: &'static [Edition] = &[Edition::E2026_10, Edition::E2026_12];
 
     /// The edition's `YYYY.MM` name.
     pub const fn name(&self) -> &'static str {
         match self {
             Edition::E2026_10 => "2026.10",
+            Edition::E2026_12 => "2026.12",
         }
     }
 
@@ -134,7 +137,7 @@ static DEFAULTS_2026_10: EditionDefaults = EditionDefaults {
 /// The defaults row of `edition`.
 pub const fn defaults(edition: Edition) -> &'static EditionDefaults {
     match edition {
-        Edition::E2026_10 => &DEFAULTS_2026_10,
+        Edition::E2026_10 | Edition::E2026_12 => &DEFAULTS_2026_10,
     }
 }
 

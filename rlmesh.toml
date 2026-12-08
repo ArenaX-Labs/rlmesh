@@ -3,8 +3,8 @@ status = "alpha"
 package_family = "0.2"
 
 [workflow]
-# TODO: 2026.10 is provisional
-current_edition = "2026.10"
+# TODO: 2026.10 and 2026.12 are provisional
+current_edition = "2026.12"
 
 [workflow.dropped_editions]
 "2026.06" = "0.2 replaces the 0.1 gRPC protocol with realtime sessions"
@@ -18,6 +18,10 @@ spec_sha256 = "a3dcf2195f6b35819c91192396e94a445c039278d99e20db81fa2a2fe43664a2"
 [workflow.editions."2026.10"]
 status = "provisional"
 spec = "docs/editions/2026.10.md"
+
+[workflow.editions."2026.12"]
+status = "provisional"
+spec = "docs/editions/2026.12.md"
 
 [protocols."rlmesh-realtime-v1"]
 proto = "crates/rlmesh-session-core/proto"
