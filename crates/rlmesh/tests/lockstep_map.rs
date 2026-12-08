@@ -158,7 +158,7 @@ fn info(contract: EnvContract) -> GymEnvInfo {
 }
 
 fn published() -> DriverDefaults {
-    let mut defaults = DriverDefaults::current();
+    let mut defaults = DriverDefaults::unpublished();
     defaults.default_max_episode_steps = 3;
     defaults.trial_index_option_key = "slot".into();
     defaults.driver_resets = Some(false);
@@ -450,8 +450,17 @@ fn gym_env_carries_the_driver_defaults_its_env_publishes_and_refuses_broken_ones
     let absent = GymEnvInfo::from_attr(&attr("")).expect("an unknown edition name parses");
     assert_eq!(absent.workflow_edition, "2099.01");
     assert_eq!(absent.driver_defaults, None);
-    assert_eq!(absent.driver_defaults(), DriverDefaults::current());
+    assert_eq!(
+        absent.driver_defaults(),
+        DriverDefaults::of(rlmesh_proto::Edition::E2026_10),
+        "an env that publishes nothing was built before 2026.12 and declares 2026.10"
+    );
 
+    for not_an_object in ["null", "[]", "3"] {
+        let err = GymEnvInfo::from_attr(&attr(&format!(r#","driver_defaults":{not_an_object}"#)))
+            .expect_err("a block that is not an object is refused");
+        assert!(err.to_string().contains("must be an object"), "{err}");
+    }
     for (broken, field) in [
         (
             r#""default_max_episode_steps":0"#,

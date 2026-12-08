@@ -138,7 +138,7 @@ pub fn described_driver_defaults(
     edition: &str,
     env: &Bound<'_, PyAny>,
 ) -> PyResult<Option<String>> {
-    let mode = crate::server::autoreset_mode_of(env)?;
+    let mode = crate::server::served_autoreset_mode(env)?;
     Ok(rlmesh::binding::described_driver_defaults(edition, mode).map(|json| json.to_string()))
 }
 

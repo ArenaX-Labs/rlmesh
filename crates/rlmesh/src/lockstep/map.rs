@@ -66,11 +66,11 @@ impl GymEnvInfo {
         info
     }
 
-    /// What its driver assumes: what it published, else this build's current row.
+    /// What its driver assumes: what it published, else [`DriverDefaults::unpublished`].
     pub fn driver_defaults(&self) -> DriverDefaults {
         self.driver_defaults
             .clone()
-            .unwrap_or_else(DriverDefaults::current)
+            .unwrap_or_else(DriverDefaults::unpublished)
     }
 
     /// Parses a `gym_env` attribute.

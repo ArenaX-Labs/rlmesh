@@ -68,9 +68,9 @@ class EpisodeResult:
             ``max_episode_steps`` / ``max_episode_seconds`` cap, or the built-in
             step bound).
         success: The env-reported task outcome from the final step's ``info``
-            (``is_success``, ``success``, then ``task_success``; the first
-            holding a bool or number decides), or ``None`` when the env emits
-            no such signal. Distinct from ``terminated`` (which only
+            (the first of the success keys the env publishes in its
+            ``driver_defaults`` that holds a bool or number decides), or
+            ``None`` when the env emits no such signal. Distinct from ``terminated`` (which only
             says the episode reached a terminal state, not how it ended); an
             unknown outcome is never inferred from it.
         duration_s: Wall time from reset-return to episode end, in seconds.
@@ -182,9 +182,9 @@ class RunResult:
     def success_rate(self) -> float | None:
         """Fraction of episodes the env reported as a success, or ``None``.
 
-        Counts the env-reported task outcome only (the final step's
-        ``info["is_success"]`` / ``["success"]`` / ``["task_success"]``,
-        captured per episode in :attr:`EpisodeResult.success`), as in
+        Counts the env-reported task outcome only (read from the final step's
+        ``info`` under the success keys the env publishes, captured per episode
+        in :attr:`EpisodeResult.success`), as in
         ``rlmesh eval report``: an episode
         without that signal counts as a failure, and the rate is ``None`` when
         no episode reported one. An outcome is never inferred from

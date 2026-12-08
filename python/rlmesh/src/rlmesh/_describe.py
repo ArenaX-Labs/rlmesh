@@ -381,12 +381,11 @@ def _env_spec(
 def _record_driver_defaults(runtime: dict[str, Any], env: object) -> None:
     from ._load_native import load_native
 
-    with contextlib.suppress(Exception):
-        published = load_native("described_driver_defaults")(
-            runtime["workflow_edition"], env
-        )
-        if published is not None:
-            runtime["driver_defaults"] = json.loads(published)
+    published = load_native("described_driver_defaults")(
+        runtime["workflow_edition"], env
+    )
+    if published is not None:
+        runtime["driver_defaults"] = json.loads(published)
 
 
 def _badge(exc: BaseException) -> dict[str, str]:
@@ -928,8 +927,13 @@ def _check_runtime(
         from ._editions import validate_workflow_edition
 
         validate_workflow_edition(str(edition))
-    except ValueError as exc:
-        report.failed.append(f"{where}runtime: {exc}")
+    except ValueError:
+        report.warnings.append(
+            f"{where}runtime: the image declares workflow edition {edition}, which "
+            "this rlmesh build does not know; a runtime that reads the driver "
+            "defaults an image publishes drives it with the image's own, and an "
+            "older one refuses it"
+        )
         return
     report.passed.append(
         f"{where}runtime: {runtime.get('protocol_generation')}, workflow edition "

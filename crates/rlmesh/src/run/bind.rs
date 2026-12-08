@@ -282,7 +282,7 @@ impl<'a> Binding<'a> {
 
     fn attach_hooks(&mut self, hooks: HookSink<'a>) -> Result<()> {
         let success_keys = self.inner.as_ref().map_or_else(
-            || crate::editions::DriverDefaults::current().success_info_keys,
+            || crate::editions::DriverDefaults::unpublished().success_info_keys,
             |inner| inner.driver_defaults().success_info_keys.clone(),
         );
         let track = self.track.insert(Track {

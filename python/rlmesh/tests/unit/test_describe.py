@@ -1051,3 +1051,29 @@ def test_describe_wrapped_predict_callable_keeps_model_kind() -> None:
         assert envelope["target"]["qualname"].endswith(predict.__qualname__)
     finally:
         model.close()
+
+
+def test_an_env_describe_carries_its_driver_defaults_and_a_model_none() -> None:
+    import json
+
+    env = json.loads(rlmesh.describe_json(_CamArmFactory))["runtime"]
+    assert env["driver_defaults"] == {
+        "default_max_episode_steps": 100_000,
+        "trial_index_option_key": "trial_index",
+        "driver_resets": True,
+        "success_info_keys": ["is_success", "success", "task_success"],
+    }
+    model = json.loads(rlmesh.describe_json(_SpeccedModel))["runtime"]
+    assert "driver_defaults" not in model
+
+
+def test_check_labels_warns_about_an_edition_this_build_does_not_know() -> None:
+    import json
+
+    from rlmesh._describe import DESCRIBE_LABEL, check_labels
+
+    envelope = json.loads(_valid_describe())
+    envelope["runtime"]["workflow_edition"] = "2099.01"
+    report = check_labels({DESCRIBE_LABEL: json.dumps(envelope)})
+    assert report.ok, report
+    assert any("2099.01" in message for message in report.warnings), report

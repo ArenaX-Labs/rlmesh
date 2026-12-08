@@ -43,7 +43,7 @@ pub fn resolve_workflow_edition(declared: Option<&str>) -> Result<String> {
 /// What a driver assumes for an env when the run does not say otherwise: the
 /// env's `driver_defaults`, published in its handshake and describe envelope
 /// and filled from the env's declared edition. A driver reads these, never the
-/// edition's name; for an env that publishes none it applies its own current row.
+/// edition's name; for an env that publishes none it applies [`DriverDefaults::unpublished`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriverDefaults {
     /// The step bound of an episode when the run sets none and the driver issues resets.
@@ -75,9 +75,11 @@ impl DriverDefaults {
         }
     }
 
-    /// This build's current row: what a driver applies for an env that publishes none.
-    pub fn current() -> Self {
-        Self::of(rlmesh_proto::Edition::current())
+    /// What a driver applies for an env that publishes none: the row of 2026.10, the last
+    /// edition before envs published their driver defaults, whatever this build's current
+    /// edition is.
+    pub fn unpublished() -> Self {
+        Self::of(rlmesh_proto::Edition::E2026_10)
     }
 
     /// What an env at `edition` whose autoreset mode is `mode` publishes.
@@ -112,6 +114,9 @@ impl DriverDefaults {
     /// The field that is missing or malformed: a broken peer, not an edition this build does
     /// not know.
     pub fn from_json(value: &serde_json::Value) -> std::result::Result<Self, String> {
+        if !value.is_object() {
+            return Err(format!("driver_defaults must be an object, got {value}"));
+        }
         let field = |name: &str| {
             value
                 .get(name)
@@ -147,7 +152,7 @@ impl DriverDefaults {
             trial_index_option_key,
             driver_resets: Some(driver_resets),
             success_info_keys,
-            ..Self::current()
+            ..Self::unpublished()
         })
     }
 }

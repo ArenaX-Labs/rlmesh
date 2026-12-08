@@ -97,8 +97,8 @@ pub struct RuntimeSessionSpec {
     pub env_id: String,
     pub env_component_id: String,
     pub model_component_id: String,
-    /// The edition values this session applies on the env's behalf: what the env published,
-    /// else this build's current row.
+    /// What this session assumes for the env when the run does not say otherwise: what the env
+    /// published, else [`DriverDefaults::unpublished`].
     pub driver_defaults: DriverDefaults,
     pub env_contract: EnvContract,
     pub num_envs: usize,
@@ -511,7 +511,7 @@ mod tests {
             env_id: "env-id".to_string(),
             env_component_id: "env".to_string(),
             model_component_id: "model".to_string(),
-            driver_defaults: DriverDefaults::current(),
+            driver_defaults: DriverDefaults::unpublished(),
             env_contract: EnvContract {
                 spec: Some(EnvSpec {
                     observation_space: Some(SpaceSpec::default()),

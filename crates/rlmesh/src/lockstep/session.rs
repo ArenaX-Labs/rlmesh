@@ -319,7 +319,11 @@ pub fn check(contract: rlmesh_spaces::EnvContract) -> Result<(), GymError> {
     GymMap::new(info, GYM_HZ).map(|_| ())
 }
 
-fn env_info(env: &dyn Served, declared: Option<&str>) -> GymEnvInfo {
+fn env_info(
+    env: &dyn Served,
+    declared: Option<&str>,
+    published: Option<&crate::editions::DriverDefaults>,
+) -> GymEnvInfo {
     let workflow_edition = declared
         .map(str::trim)
         .filter(|edition| !edition.is_empty())
@@ -332,8 +336,12 @@ fn env_info(env: &dyn Served, declared: Option<&str>) -> GymEnvInfo {
         crate::data::env_contract_to_proto(&contract).autoreset_mode,
     )
     .unwrap_or_default();
+    let mut defaults = published
+        .cloned()
+        .unwrap_or_else(|| crate::editions::DriverDefaults::of(edition));
+    defaults.driver_resets = Some(defaults.driver_resets(mode));
     GymEnvInfo {
-        driver_defaults: Some(crate::editions::DriverDefaults::published(edition, mode)),
+        driver_defaults: Some(defaults),
         contract,
         workflow_edition,
         capabilities: if env.subset_step() {
@@ -416,10 +424,11 @@ impl LockstepBinding {
         options: ServeOptions,
         shutdown: CancellationToken,
     ) -> Result<(), GymError> {
-        let mut info = env_info(env.as_ref(), options.workflow_edition.as_deref());
-        if let Some(defaults) = &options.driver_defaults {
-            info.driver_defaults = Some(defaults.clone());
-        }
+        let info = env_info(
+            env.as_ref(),
+            options.workflow_edition.as_deref(),
+            options.driver_defaults.as_ref(),
+        );
         let map = match GymMap::new(info, GYM_HZ) {
             Ok(map) => map,
             Err(err) => {

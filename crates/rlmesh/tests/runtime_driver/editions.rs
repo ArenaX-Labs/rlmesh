@@ -3,7 +3,7 @@ use rlmesh::binding::runtime::DriverDefaults;
 use super::*;
 
 fn published() -> DriverDefaults {
-    let mut defaults = DriverDefaults::current();
+    let mut defaults = DriverDefaults::unpublished();
     defaults.default_max_episode_steps = 3;
     defaults.trial_index_option_key = "slot".into();
     defaults.success_info_keys = vec!["won".into()];

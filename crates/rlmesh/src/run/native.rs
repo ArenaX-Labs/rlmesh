@@ -583,7 +583,6 @@ struct Episode {
     started: std::time::Instant,
     predict_ms: f64,
     step_ms: f64,
-    outcome: &'static str,
 }
 
 fn encode_lanes(
@@ -614,6 +613,9 @@ struct RelayState {
     observed: HashMap<i32, Vec<Value>>,
     acted: HashMap<i32, Vec<Value>>,
     success_keys: Vec<String>,
+    /// The word for how each env index's last step ended its episode, shown until its next step,
+    /// so the first frame of a new episode still shows how the last one ended.
+    outcomes: HashMap<i32, &'static str>,
 }
 
 pub(crate) struct HookRelay {
@@ -828,7 +830,6 @@ impl RuntimeHooks for HookRelay {
                 started: std::time::Instant::now(),
                 predict_ms: 0.0,
                 step_ms: 0.0,
-                outcome: "",
             },
         );
         let seed = event.seed;
@@ -873,7 +874,7 @@ impl RuntimeHooks for HookRelay {
                                 episode.predict_ms,
                                 episode.step_ms,
                                 episode.started.elapsed().as_secs_f64(),
-                                episode.outcome,
+                                state.outcomes.get(&event.env_index).copied().unwrap_or(""),
                             )
                         })
                 };
@@ -1010,6 +1011,7 @@ impl RuntimeHooks for HookRelay {
                 episodes,
                 groups,
                 success_keys,
+                outcomes,
                 ..
             } = &mut *state;
             let Some(group) = groups.get(&event.env_index) else {
@@ -1074,11 +1076,14 @@ impl RuntimeHooks for HookRelay {
                 episode.reward += event.rewards.get(lane).copied().unwrap_or_default();
                 episode.predict_ms = event.predict_ms;
                 episode.step_ms = event.step_ms;
-                episode.outcome = super::bind::outcome_word(
-                    event.terminated.get(lane).copied().unwrap_or_default(),
-                    event.truncated.get(lane).copied().unwrap_or_default(),
-                    &info,
-                    success_keys,
+                outcomes.insert(
+                    event.env_index,
+                    super::bind::outcome_word(
+                        event.terminated.get(lane).copied().unwrap_or_default(),
+                        event.truncated.get(lane).copied().unwrap_or_default(),
+                        &info,
+                        success_keys,
+                    ),
                 );
             }
         }

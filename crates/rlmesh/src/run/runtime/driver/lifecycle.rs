@@ -313,7 +313,7 @@ mod tests {
     use rlmesh_proto::spaces::v1::{MetaMap, MetaValue, meta_value::Kind};
 
     fn keys() -> Vec<String> {
-        crate::editions::DriverDefaults::current().success_info_keys
+        crate::editions::DriverDefaults::unpublished().success_info_keys
     }
 
     fn info(entries: &[(&str, Option<Kind>)]) -> MetaMap {

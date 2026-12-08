@@ -37,9 +37,11 @@ An env publishes its `driver_defaults`: what a driver assumes for this env when 
 | `driver_resets`             | Issues the env's resets when `true`. The env leaves them to itself when `false`.                           |
 | `success_info_keys`         | Reads an episode's outcome from the first of these `info` keys that holds a bool or a number.              |
 
-A driver applies what the env publishes. An env built before these values were published sends none, and a driver applies its own current edition's values to it, deciding `driver_resets` from the env's autoreset mode.
+A driver applies what the env publishes. An env built before these values were published sends none, and a driver applies the 2026.10 values to it, deciding `driver_resets` from the env's autoreset mode. Those are the values every such env declared, whatever edition the driver itself runs at.
 
-An edition name a participant does not know is never a reason to refuse it: the name travels as information. Published values that do not parse are a reason. A driver refuses an env whose `driver_defaults` has a missing or malformed field, naming the field. A participant still refuses its own declaration of an edition its build does not know, when it serves or is described.
+These four fields are permanent. A later edition may add an optional field, but it may not drop one of these or change its type, because every build from the release that introduced them requires them.
+
+An edition name a participant does not know is never a reason to refuse it: the name travels as information. Published values that do not parse are a reason. A driver refuses an env whose `driver_defaults` is not an object, or has a missing or malformed field, naming it. A participant still refuses its own declaration of an edition its build does not know, when it serves or is described.
 
 Everything else an edition decides stays with the participant that declares it. An env reports conformance warnings under its own edition's key.
 

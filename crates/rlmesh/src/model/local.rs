@@ -190,8 +190,8 @@ pub struct ConnectedEnv {
 
 impl ConnectedEnv {
     /// What a run assumes for this env when it does not say otherwise, for
-    /// [`RuntimeSessionSpec::driver_defaults`]: what the env published, else this
-    /// build's current row.
+    /// [`RuntimeSessionSpec::driver_defaults`]: what the env published, else
+    /// [`DriverDefaults::unpublished`].
     pub fn driver_defaults(&self) -> &DriverDefaults {
         &self.driver_defaults
     }
@@ -258,7 +258,7 @@ async fn connect_env(options: &LocalRun) -> Result<Route> {
                     env: DrivenEnv::Robot(robot),
                     num_envs: 1,
                     subset_step: false,
-                    defaults: DriverDefaults::current(),
+                    defaults: DriverDefaults::unpublished(),
                     session: Some(session),
                 })
             }

@@ -123,10 +123,9 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
 async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_it_publishes() {
     let binding = rlmesh::lockstep::bind(":0/catalog").await.unwrap();
     let address = binding.address();
-    let mut published = rlmesh::binding::runtime::DriverDefaults::current();
+    let mut published = rlmesh::binding::runtime::DriverDefaults::unpublished();
     published.default_max_episode_steps = 7;
     published.trial_index_option_key = "slot".into();
-    published.driver_resets = Some(true);
     published.success_info_keys = vec!["won".into()];
     let cancel = tokio_util::sync::CancellationToken::new();
     let served = tokio::spawn(binding.serve(
@@ -138,11 +137,19 @@ async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_
         },
         cancel.clone(),
     ));
+    let mut sent = published.clone();
+    sent.driver_resets = Some(true);
+    let wire = rlmesh::lockstep::connect(&address, ConnectOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(wire.info().workflow_edition, "2099.01");
+    assert_eq!(wire.info().driver_defaults.as_ref(), Some(&sent));
+    drop(wire);
     let connected =
         rlmesh::binding::model::LockstepEnv::connect(&address, ConnectOptions::default())
             .await
             .unwrap();
-    assert_eq!(connected.driver_defaults(), &published);
+    assert_eq!(connected.driver_defaults(), &sent);
     drop(connected);
     let remote =
         rlmesh::RemoteEnv::new_async(rlmesh::RemoteEnvOptions::default().address(&address)).await;
