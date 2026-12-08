@@ -588,7 +588,7 @@ mod tests {
         let target = target.unwrap();
         assert_eq!(
             target.editions,
-            Some(vec![rlmesh::current_workflow_edition().to_owned()])
+            Some(vec!["2026.10".to_owned(), "2026.12".to_owned()])
         );
         assert_eq!(
             target.wire_revision,

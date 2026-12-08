@@ -651,12 +651,9 @@ fn a_local_check_names_this_build_and_no_platform() {
         .unwrap_or_else(|| panic!("{report:?}"));
     assert_eq!(
         unknown,
-        &format!(
-            "editions: the image declares workflow edition 2099.01, which this rlmesh build \
-             does not know (it knows [{CURRENT_WORKFLOW_EDITION:?}]); a runtime that reads the \
-             driver defaults an image publishes drives it with the image's own, and an older \
-             one refuses it"
-        )
+        "editions: the image declares workflow edition 2099.01, which this rlmesh build does \
+         not know (it knows [\"2026.10\", \"2026.12\"]); a runtime that reads the driver \
+         defaults an image publishes drives it with the image's own, and an older one refuses it"
     );
     let every = report
         .failed
