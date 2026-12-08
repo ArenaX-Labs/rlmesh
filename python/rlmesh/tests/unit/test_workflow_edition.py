@@ -35,7 +35,7 @@ def test_the_environment_declares_nothing(monkeypatch: pytest.MonkeyPatch) -> No
 def test_an_unknown_edition_is_refused_naming_the_known_ones_and_the_remedy() -> None:
     pattern = (
         rf'workflow edition "{UNKNOWN_EDITION}" is unknown to this rlmesh build, '
-        rf"which knows {re.escape(EDITION)}; upgrade the rlmesh runtime"
+        rf"which knows (?:[0-9.]+, )*{re.escape(EDITION)}; upgrade the rlmesh runtime"
     )
     with pytest.raises(ValueError, match=pattern):
         _ = resolve_workflow_edition(UNKNOWN_EDITION)

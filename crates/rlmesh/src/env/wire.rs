@@ -819,6 +819,17 @@ fn lane_reset_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conformance_warnings_follow_the_edition_the_env_declares() {
+        let conformance = Conformance::from_env();
+        assert_eq!(conformance.edition(), Edition::current());
+        conformance.declare("2026.10");
+        assert_eq!(conformance.edition(), Edition::E2026_10);
+        conformance.declare("2099.01");
+        assert_eq!(conformance.edition(), Edition::E2026_10);
+    }
+
     #[test]
     fn malformed_actions_are_recoverable_before_native_callbacks() {
         use spaces::spaces::{DictSpaceBuilder, DiscreteBuilder};

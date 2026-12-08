@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Workflow edition `2026.12`, the current edition. It changes one default. A Python environment served with more than one lane runs each lane in a child process of its own, so the lanes step in parallel even when the environment holds the interpreter lock. `RLMESH_LANE_MODE=thread` (or `serve_env(lane_mode="thread")`) keeps them on threads of one process, and `RLMESH_LANE_MODE=process` asks for processes at any edition. Each process lane is a full process with its own interpreter, simulator and render context, so size the container for that many simulators running at once. Choose threads for an environment that loads a large model itself, one that already releases the interpreter lock, or one that holds something only one process can have, such as a fixed port. A startup line says which mode is in use and why. See `docs/editions/2026.12.md`.
+
 ### Changed
 
+- An environment served with more than one lane by `python -m rlmesh.serve` or `serve_env` runs its lanes in child processes by default, where a child can import its target. An environment that declares workflow edition `2026.10` keeps thread lanes unless `RLMESH_LANE_MODE=process` is set. A driver from before environments published their `driver_defaults` refuses an environment that declares `2026.12`, so upgrade what drives environments first, or declare `2026.10`.
 - A driver no longer reads an environment's workflow edition to decide how to drive it. An environment publishes its `driver_defaults` with its handshake and in its describe envelope: the default episode step bound, the reset option that carries the trial ordinal, whether the driver issues its resets, and the `info` keys its outcome is read from. Its declared edition fills them in. `Model.run`, `Model.bind` and a realtime controller apply what the environment published, and the 2026.10 values to an environment that publishes none, which was built before environments published them. A driver or `RemoteEnv` no longer refuses an environment or model whose edition it does not know. It refuses a `driver_defaults` with a malformed field, naming the field. An author who declares an edition their own build does not know is still refused when the class serves or is described.
 - `rlmesh check-image` reports an image whose workflow edition the target does not know as a warning instead of a failure.
 

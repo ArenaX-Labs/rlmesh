@@ -7,8 +7,8 @@ or a bare predict / make-env callable. Serves as ``RLMESH_NAME`` (default
 ``0.0.0.0:7447``, hosted here); point your Dockerfile ``ENTRYPOINT`` here
 instead of hand-writing a serve loop.
 
-Every option has a command-line flag and an ``RLMESH_*`` environment variable,
-so a container is configured through its environment alone; a flag wins over
+Every option has an ``RLMESH_*`` environment variable, and most have a
+command-line flag, so a container is configured through its environment alone; a flag wins over
 its variable, and a value that does not parse stops the process at startup,
 naming the variable. A served model's batching (:class:`rlmesh.BatchOptions`)
 is ``--max-batch-size`` / ``RLMESH_MAX_BATCH_SIZE``, ``--batch-window-ms`` /
@@ -17,6 +17,27 @@ is ``--max-batch-size`` / ``RLMESH_MAX_BATCH_SIZE``, ``--batch-window-ms`` /
 ``RLMESH_MAX_IN_FLIGHT_BATCHES`` and ``--batch-records`` /
 ``RLMESH_BATCH_RECORDS``; one left unset takes ``BatchOptions``' default.
 ``python -m rlmesh.serve --help`` lists them all.
+
+An environment served with more than one lane (``RLMESH_NUM_ENVS``) runs each
+lane in a child process of its own, so the lanes step in parallel even when
+the environment holds the Python interpreter lock. Each lane is a full process
+with its own interpreter, simulator and render context. CPU and memory grow
+with the lane count, so size the container for that many simulators running
+at once. ``RLMESH_LANE_MODE=thread`` serves the lanes on threads of this
+process instead. Choose it for an environment that loads a large model itself,
+one that already releases the interpreter lock, or one that holds something
+only one process can have, such as a fixed port. ``RLMESH_LANE_MODE=process``
+asks for child processes and fails at startup, saying why, where they cannot
+run. Process lanes are the default from workflow edition 2026.12. An
+environment that declares an earlier edition keeps thread lanes unless it sets
+``RLMESH_LANE_MODE=process``. A startup line says which mode is in use and why.
+
+The server waits for the children for as long as they run, then serves. A
+child that exits before it is ready stops the server with exit status 1,
+naming the lane, after its own output. A child that exits while serving fails
+the call in progress on its lane, stops the endpoint, and the process exits 1.
+On shutdown each child closes its environment, and the server stops any still
+running after 15 seconds.
 
 Whoever launched the process ends it. SIGTERM drains: the env or model call
 in progress finishes, the env is closed, and the process exits 0; a driver
@@ -620,6 +641,16 @@ def serve_env(
     <rlmesh.EnvFactory.workflow_edition>`, else the current edition. Heavy imports stay inside this call so
     importing the authoring base stays cheap. A one-line serving status is
     printed once the env answers, with the address a peer dials.
+
+    ``lane_mode`` decides how ``num_envs > 1`` lanes run: ``"process"`` (one
+    child process per lane), ``"thread"`` (threads of this process), or
+    ``None`` to choose. ``None`` picks processes from workflow edition 2026.12
+    when a child can import the source by ``module:qualname``, the make
+    arguments are JSON, no ``vectorization_mode`` is set and the platform is
+    not Windows, and threads otherwise. Each process lane is a full process
+    with its own interpreter, simulator and render context, so CPU and memory
+    grow with the lane count. See :mod:`rlmesh.serve` for when to choose
+    threads and how the children start and stop.
     """
     from rlmesh import EnvServer
 

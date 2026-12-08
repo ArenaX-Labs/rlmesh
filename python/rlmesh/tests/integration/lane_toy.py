@@ -59,3 +59,7 @@ class Factory(rlmesh.EnvFactory):
         if fail:
             raise RuntimeError("make was told to fail")
         return Busy(work)
+
+
+class DeclaresEarlier(Factory):
+    workflow_edition = "2026.10"

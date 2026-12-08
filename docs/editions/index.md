@@ -15,7 +15,7 @@ import rlmesh
 class MyEnv(rlmesh.EnvFactory):
     # What rlmesh.current_workflow_edition() printed on the build you
     # authored against. Leave it here until you deliberately move it.
-    workflow_edition = "2026.10"
+    workflow_edition = "2026.12"
 
     def make(self): ...
 ```
@@ -80,5 +80,6 @@ Before 1.0, a new minor may drop a sealed edition. `[workflow.dropped_editions]`
 
 ## Editions
 
+- [2026.12](2026.12.md) (provisional; seals at 0.2.0)
 - [2026.10](2026.10.md) (provisional; seals at 0.2.0)
 - [2026.06](2026.06.md) (sealed at 0.1.0; dropped in 0.2); [post-release errata](2026.06-errata.md)

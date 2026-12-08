@@ -32,7 +32,9 @@ class Served:
 def serve(tmp_path: Path) -> Iterator[Any]:
     started: list[Served] = []
 
-    def start(lanes: int, mode: str | None, **make: object) -> Served:
+    def start(
+        lanes: int, mode: str | None, target: str = "Factory", **make: object
+    ) -> Served:
         ready = tmp_path / f"ready-{len(started)}.json"
         log = tmp_path / f"serve-{len(started)}.log"
         from rlmesh.launch import launch_identity, launched_address
@@ -49,7 +51,7 @@ def serve(tmp_path: Path) -> Iterator[Any]:
         if mode is not None:
             env["RLMESH_LANE_MODE"] = mode
         proc = subprocess.Popen(
-            [sys.executable, "-m", "rlmesh.serve", "--env", "lane_toy:Factory"],
+            [sys.executable, "-m", "rlmesh.serve", "--env", f"lane_toy:{target}"],
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=log.open("w"),
@@ -204,3 +206,15 @@ def test_one_lane_serves_in_this_process(serve: Any) -> None:
     _, info = rlmesh_numpy.RemoteEnv(served.address).reset(seed=1)
     assert info["pid"] == served.proc.pid
     assert "lanes" not in served.output()
+
+
+def test_the_lane_mode_follows_the_declared_edition_unless_set(serve: Any) -> None:
+    current = serve(2, None)
+    earlier = serve(2, None, "DeclaresEarlier")
+    asked = serve(2, "process", "DeclaresEarlier")
+    assert len(set(_lane_pids(_client(current.address)))) == 2
+    assert set(_lane_pids(_client(earlier.address))) == {earlier.proc.pid}
+    assert len(set(_lane_pids(_client(asked.address)))) == 2
+    assert "2 lanes in 2 processes" in current.output()
+    assert "2 lanes on threads" in earlier.output()
+    assert "2 lanes in 2 processes" in asked.output()

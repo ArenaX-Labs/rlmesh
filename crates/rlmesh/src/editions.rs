@@ -190,7 +190,10 @@ mod tests {
         for declared in [None, Some("  ")] {
             assert_eq!(resolve_workflow_edition(declared).unwrap(), current);
         }
-        assert_eq!(resolve_workflow_edition(Some(" 2026.10 ")).unwrap(), "2026.10");
+        assert_eq!(
+            resolve_workflow_edition(Some(" 2026.10 ")).unwrap(),
+            "2026.10"
+        );
         let err = resolve_workflow_edition(Some("2099.01")).unwrap_err();
         assert!(err.to_string().contains("\"2099.01\""), "{err}");
     }
