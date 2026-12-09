@@ -605,6 +605,7 @@ where
                     Arc::clone(&env) as _,
                     rlmesh::lockstep::ServeOptions {
                         workflow_edition: Some(workflow_edition),
+                        driver_defaults: None,
                         record: std::env::var_os("RLMESH_LOCKSTEP_RECORD").map(Into::into),
                         announce,
                     },

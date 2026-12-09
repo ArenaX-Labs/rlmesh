@@ -544,7 +544,7 @@ where
         }
 
         if !self.driver_owns_resets() {
-            let bound = self.spec.edition_defaults().default_max_episode_steps;
+            let bound = self.spec.driver_defaults.default_max_episode_steps;
             let endless = state.slots_at(&positions).into_iter().find(|slot| {
                 slot.step >= bound
                     && slot.episode.as_ref().is_some_and(|episode| {
@@ -559,9 +559,9 @@ where
                     operation: "step",
                     step: slot.step,
                     message: format!(
-                        "lane {}'s episode ran {bound} steps without the env ending it; under \
-                         NEXT_STEP autoreset the env owns its episodes, so the runtime cannot \
-                         truncate one: give the env a step limit (e.g. Gymnasium's TimeLimit)",
+                        "lane {}'s episode ran {bound} steps without the env ending it; the env \
+                         issues its own resets, so the runtime cannot truncate one: give the env a \
+                         step limit (e.g. Gymnasium's TimeLimit)",
                         slot.env_index
                     ),
                     recoverable: false,

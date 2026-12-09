@@ -129,6 +129,19 @@ pub fn resolve_workflow_edition(declared: Option<&str>) -> PyResult<String> {
     rlmesh::binding::resolve_workflow_edition(declared).map_err(crate::types::to_py_err)
 }
 
+/// The `driver_defaults` JSON a describe envelope carries for `env` at `edition`:
+/// what a driver assumes for it when a run does not say otherwise. `None` for an
+/// edition this build does not know.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn described_driver_defaults(
+    edition: &str,
+    env: &Bound<'_, PyAny>,
+) -> PyResult<Option<String>> {
+    let mode = crate::server::served_autoreset_mode(env)?;
+    Ok(rlmesh::binding::described_driver_defaults(edition, mode).map(|json| json.to_string()))
+}
+
 /// Call `hook` with `{kind, participant, address, port, pid}` as each env or
 /// model this process serves becomes able to answer (`None` clears it). The
 /// address is redacted; `python -m rlmesh.serve` prints its serving line here.

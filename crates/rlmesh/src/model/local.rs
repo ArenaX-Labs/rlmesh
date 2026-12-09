@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::data::env_contract_to_proto;
+use crate::editions::DriverDefaults;
 use crate::env::client::CLOSE_GRACE;
 use crate::run::runtime::{
     EnvResetRequest, EnvStepRequest, RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep,
@@ -78,7 +79,7 @@ where
         contract: env_contract,
         num_envs,
         subset_step,
-        edition,
+        defaults,
         session,
     } = match &start {
         Some(start) => {
@@ -111,7 +112,6 @@ where
     if let Some(session) = options.invite_at.as_ref().or(session.as_ref()) {
         handler.join(session).await?;
     }
-    let workflow_edition = checked_edition(edition, handler).await?;
 
     let mut wants_history = false;
     let mut advisories = Vec::new();
@@ -135,7 +135,7 @@ where
         env_id,
         env_component_id: "local-env".to_string(),
         model_component_id: "local-model".to_string(),
-        workflow_edition,
+        driver_defaults: defaults,
         env_contract: env_contract_to_proto(&env_contract),
         num_envs,
         base_seed: options.base_seed,
@@ -185,35 +185,16 @@ pub struct ConnectedEnv {
     /// The session the env is in, with its key (a credential): where a
     /// model served elsewhere is invited ([`ModelHandler::join`]).
     pub session: Option<String>,
-    edition: rlmesh_proto::Edition,
+    driver_defaults: DriverDefaults,
 }
 
 impl ConnectedEnv {
-    /// The edition a run with `handler` executes at, for
-    /// [`RuntimeSessionSpec::workflow_edition`]: the env's declared edition,
-    /// once a model served elsewhere (after [`ModelHandler::join`]) is known
-    /// to declare one this build knows.
-    ///
-    /// # Errors
-    /// The model declares an edition this build does not know.
-    pub async fn workflow_edition<H: ModelHandler + ?Sized>(
-        &self,
-        handler: &mut H,
-    ) -> Result<rlmesh_proto::Edition> {
-        checked_edition(self.edition, handler).await
+    /// What a run assumes for this env when it does not say otherwise, for
+    /// [`RuntimeSessionSpec::driver_defaults`]: what the env published, else
+    /// [`DriverDefaults::unpublished`].
+    pub fn driver_defaults(&self) -> &DriverDefaults {
+        &self.driver_defaults
     }
-}
-
-async fn checked_edition<H: ModelHandler + ?Sized>(
-    env: rlmesh_proto::Edition,
-    handler: &mut H,
-) -> Result<rlmesh_proto::Edition> {
-    if let Some(model) = handler.workflow_edition().await? {
-        rlmesh_proto::Edition::parse(&model)
-            .map_err(|unknown| Error::invalid_argument(format!("the model's {unknown}")))?;
-    }
-    // TODO: once two editions' rows differ, apply each default from the row of the participant it concerns.
-    Ok(env)
 }
 
 struct Route {
@@ -221,7 +202,7 @@ struct Route {
     contract: spaces::EnvContract,
     num_envs: usize,
     subset_step: bool,
-    edition: rlmesh_proto::Edition,
+    defaults: DriverDefaults,
     session: Option<String>,
 }
 
@@ -262,7 +243,7 @@ async fn connect_env(options: &LocalRun) -> Result<Route> {
                     contract: connected.contract,
                     num_envs: connected.num_envs,
                     subset_step: connected.subset_step,
-                    edition: connected.edition,
+                    defaults: connected.driver_defaults,
                     session: connected.session,
                 })
             }
@@ -277,7 +258,7 @@ async fn connect_env(options: &LocalRun) -> Result<Route> {
                     env: DrivenEnv::Robot(robot),
                     num_envs: 1,
                     subset_step: false,
-                    edition: rlmesh_proto::Edition::current(),
+                    defaults: DriverDefaults::unpublished(),
                     session: Some(session),
                 })
             }
@@ -340,13 +321,13 @@ impl LockstepEnv {
 
     /// Connects to the lockstep env at the participant address `address` for the runtime
     /// driver, checking what `Model.run` checks before it drives one: an autoreset mode and
-    /// spaces the driver represents, and a declared workflow edition this build knows.
+    /// spaces the driver represents, and edition values it can read.
     ///
     /// # Errors
     /// [`ErrorExt::is_transient`](crate::ext::ErrorExt::is_transient) says
     /// whether retrying can succeed: a host not
     /// listening yet or an env not joined yet is transient; a key the host
-    /// refuses, an edition this build does not know, or a contract the driver
+    /// refuses, malformed edition values, or a contract the driver
     /// cannot represent is final.
     pub async fn connect(
         address: &str,
@@ -368,13 +349,11 @@ impl LockstepEnv {
         }
         crate::data::validate_driver_contract(&info.contract)
             .map_err(|err| Error::invalid_argument(err.to_string()))?;
-        let edition = rlmesh_proto::Edition::parse(&info.workflow_edition)
-            .map_err(|unknown| Error::invalid_argument(format!("the env's {unknown}")))?;
         Ok(ConnectedEnv {
             contract: info.contract.clone(),
             num_envs: (info.contract.num_envs as usize).max(1),
             subset_step: info.subset_step(),
-            edition,
+            driver_defaults: info.driver_defaults(),
             session: client.session().map(str::to_string),
             env: Self::new(client),
         })

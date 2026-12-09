@@ -13,6 +13,7 @@ pub mod telemetry;
 mod episodes;
 mod state;
 
+pub use crate::editions::DriverDefaults;
 pub use driver::{
     EagerScheduler, EnvResetRequest, EnvStepRequest, PredictScheduler, RuntimeDriver, RuntimeEnv,
     RuntimeEnvReset, RuntimeEnvStep, RuntimeError,

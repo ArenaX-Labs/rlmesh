@@ -14,7 +14,6 @@ from ._eval import (
     StepEvent,
     TelemetryRow,
     artifact_tap,
-    episode_outcome,
     overrides_transforms,
 )
 
@@ -47,7 +46,6 @@ class FacadeHookRelay:
         self._context: Any = None if weak_context else context
         self.view = view
         self.result = RunResult()
-        self._outcome = ""
 
     @property
     def context(self) -> Any:
@@ -104,7 +102,7 @@ class FacadeHookRelay:
         seed: int | None,
         steps: int,
         reward: float,
-        outcome: str | None = None,
+        outcome: str = "",
         predict_ms: float = 0.0,
         step_ms: float = 0.0,
         elapsed_s: float = 0.0,
@@ -120,7 +118,7 @@ class FacadeHookRelay:
                 read=self.context.read,
                 steps=steps,
                 reward=reward,
-                outcome=self._outcome if outcome is None else outcome,
+                outcome=outcome,
                 episode=episode,
                 seed=seed,
                 model_ms=predict_ms,
@@ -129,9 +127,6 @@ class FacadeHookRelay:
             )
 
     def step(self, data: dict[str, Any]) -> None:
-        self._outcome = episode_outcome(
-            data["terminated"], data["truncated"], data["info"]
-        )
         data["observation"] = self.context._decode(data["observation"])
         data["action"] = self.context._decode(data["action"])
         if data["final_observation"] is not None:

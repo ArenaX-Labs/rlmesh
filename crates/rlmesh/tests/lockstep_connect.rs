@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::CatalogEnv;
-use rlmesh::ext::ErrorExt;
 use rlmesh::lockstep::ConnectOptions;
 use rlmesh_spaces::AutoresetMode;
 
@@ -121,30 +120,41 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_env_declaring_an_edition_this_build_does_not_know_is_a_final_refusal() {
+async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_it_publishes() {
     let binding = rlmesh::lockstep::bind(":0/catalog").await.unwrap();
     let address = binding.address();
+    let mut published = rlmesh::binding::runtime::DriverDefaults::unpublished();
+    published.default_max_episode_steps = 7;
+    published.trial_index_option_key = "slot".into();
+    published.success_info_keys = vec!["won".into()];
     let cancel = tokio_util::sync::CancellationToken::new();
     let served = tokio::spawn(binding.serve(
         Arc::new(CatalogEnv::new(1, AutoresetMode::Disabled, false)),
         rlmesh::lockstep::ServeOptions {
             workflow_edition: Some("2099.01".into()),
+            driver_defaults: Some(published.clone()),
             ..Default::default()
         },
         cancel.clone(),
     ));
-    let refused = rlmesh::binding::model::LockstepEnv::connect(&address, ConnectOptions::default())
+    let mut sent = published.clone();
+    sent.driver_resets = Some(true);
+    let wire = rlmesh::lockstep::connect(&address, ConnectOptions::default())
         .await
-        .err()
-        .expect("an unknown edition");
-    assert!(!refused.is_transient(), "{refused}");
-    let message = refused.to_string();
-    assert!(
-        message.contains("\"2099.01\"")
-            && message.contains(rlmesh::current_workflow_edition())
-            && message.contains("upgrade the rlmesh runtime"),
-        "{message}"
-    );
+        .unwrap();
+    assert_eq!(wire.info().workflow_edition, "2099.01");
+    assert_eq!(wire.info().driver_defaults.as_ref(), Some(&sent));
+    drop(wire);
+    let connected =
+        rlmesh::binding::model::LockstepEnv::connect(&address, ConnectOptions::default())
+            .await
+            .unwrap();
+    assert_eq!(connected.driver_defaults(), &sent);
+    drop(connected);
+    let remote =
+        rlmesh::RemoteEnv::new_async(rlmesh::RemoteEnvOptions::default().address(&address)).await;
+    assert!(remote.is_ok(), "{:?}", remote.err());
+    drop(remote);
     cancel.cancel();
     served.await.unwrap().unwrap();
 }

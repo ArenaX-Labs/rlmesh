@@ -7,7 +7,6 @@ callbacks and values into :class:`RunHooks` and typed :class:`RunResult`.
 from __future__ import annotations
 
 import contextlib
-import numbers
 import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -43,48 +42,6 @@ ObsT = TypeVar("ObsT")
 ActT = TypeVar("ActT")
 
 
-# Mirrors `EditionDefaults::success_info_keys` in crates/rlmesh-proto; keep in sync.
-_SUCCESS_INFO_KEYS = ("is_success", "success", "task_success")
-
-
-def _success_flag(value: object) -> bool | None:
-    """One info value as a task outcome, or ``None`` when its kind carries none.
-
-    Matches the native runtime (`success_from_final_info` in
-    crates/rlmesh/src/run/runtime `driver.rs`) over the value as it crosses the wire:
-    NumPy scalars and 0-d arrays unwrap to Python scalars first (as metadata
-    encoding does), then a bool is taken as-is and an integer or float is
-    true when non-zero. Any other kind -- a string, ``None``, a list -- is
-    skipped, so the next key decides.
-    """
-    for unwrap in ("tolist", "item"):
-        method: object = getattr(value, unwrap, None)
-        if callable(method):
-            value = method()
-            break
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, numbers.Integral):
-        return int(value) != 0
-    if isinstance(value, numbers.Real):
-        return float(value) != 0.0
-    return None
-
-
-def episode_success(info: Mapping[str, Any]) -> bool | None:
-    """Read an env-reported task outcome from a step ``info`` (Gymnasium convention).
-
-    Checks ``is_success``, ``success``, then ``task_success``; the first one
-    holding a bool, integer, or float decides (numbers by non-zero). Returns
-    ``None`` when none does: the outcome is unknown, never inferred from
-    ``terminated``.
-    """
-    for key in _SUCCESS_INFO_KEYS:
-        if key in info and (flag := _success_flag(info[key])) is not None:
-            return flag
-    return None
-
-
 def success_rate(outcomes: Iterable[bool | None]) -> float | None:
     """Successes over episodes, an unknown outcome counting as a failure.
 
@@ -95,18 +52,6 @@ def success_rate(outcomes: Iterable[bool | None]) -> float | None:
     if all(flag is None for flag in flags):
         return None
     return sum(1 for flag in flags if flag) / len(flags)
-
-
-def episode_outcome(terminated: bool, truncated: bool, info: Mapping[str, Any]) -> str:
-    """The viewer's word for how a step ended its episode ("" while it runs)."""
-    if not (terminated or truncated):
-        return ""
-    success = episode_success(info)
-    if success is None:
-        return "done" if terminated else "timeout"
-    if success:
-        return "success"
-    return "failure" if terminated else "timeout"
 
 
 @dataclass(frozen=True)
@@ -123,9 +68,9 @@ class EpisodeResult:
             ``max_episode_steps`` / ``max_episode_seconds`` cap, or the built-in
             step bound).
         success: The env-reported task outcome from the final step's ``info``
-            (``is_success``, ``success``, then ``task_success``; the first
-            holding a bool or number decides), or ``None`` when the env emits
-            no such signal. Distinct from ``terminated`` (which only
+            (the first of the success keys the env publishes in its
+            ``driver_defaults`` that holds a bool or number decides), or
+            ``None`` when the env emits no such signal. Distinct from ``terminated`` (which only
             says the episode reached a terminal state, not how it ended); an
             unknown outcome is never inferred from it.
         duration_s: Wall time from reset-return to episode end, in seconds.
@@ -237,9 +182,9 @@ class RunResult:
     def success_rate(self) -> float | None:
         """Fraction of episodes the env reported as a success, or ``None``.
 
-        Counts the env-reported task outcome only (the final step's
-        ``info["is_success"]`` / ``["success"]`` / ``["task_success"]``,
-        captured per episode in :attr:`EpisodeResult.success`), as in
+        Counts the env-reported task outcome only (read from the final step's
+        ``info`` under the success keys the env publishes, captured per episode
+        in :attr:`EpisodeResult.success`), as in
         ``rlmesh eval report``: an episode
         without that signal counts as a failure, and the rate is ``None`` when
         no episode reported one. An outcome is never inferred from

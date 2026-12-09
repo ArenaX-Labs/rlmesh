@@ -229,6 +229,43 @@ def test_binding_viewer_receives_the_shared_terminal_outcome() -> None:
     assert outcomes == ["", "success"]
 
 
+def test_run_viewer_shows_how_the_last_episode_ended_on_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames: list[tuple[int, int, str]] = []
+
+    class Success(Env):
+        def step(
+            self, action: object
+        ) -> tuple[int, float, bool, bool, dict[str, object]]:
+            return 0, 1.0, True, False, {"is_success": True}
+
+    class View:
+        def __init__(self, config: object) -> None:
+            pass
+
+        def feed(
+            self, *, episode: int, steps: int, outcome: str, **kwargs: Any
+        ) -> None:
+            frames.append((episode, steps, outcome))
+
+        def consume_skip(self) -> bool:
+            return False
+
+        def quit_requested(self) -> bool:
+            return False
+
+        def pace(self) -> None:
+            pass
+
+        def close(self, **kwargs: Any) -> None:
+            pass
+
+    monkeypatch.setattr("rlmesh._models._view.ViewerDriver", View)
+    rlmesh.Model(lambda obs: 0).run(Success(), episodes=2, view="terminal")
+    assert frames[:2] == [(0, 0, ""), (1, 0, "success")], frames
+
+
 @pytest.mark.parametrize("path", ["run", "bind"])
 def test_viewer_receives_shared_step_timings(
     path: str, monkeypatch: pytest.MonkeyPatch

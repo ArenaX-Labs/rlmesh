@@ -174,6 +174,7 @@ where
                 route: state.env_context(),
                 env_id: self.spec.env_id.clone(),
                 env_contract: Arc::new(self.spec.env_contract.clone()),
+                success_info_keys: self.spec.driver_defaults.success_info_keys.clone(),
             }
         );
 

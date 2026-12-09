@@ -19,8 +19,9 @@ pub struct RunFrame<'a> {
     pub steps: i64,
     /// Cumulative episode reward.
     pub reward: f64,
-    /// An already-known outcome for this frame; otherwise use the last step.
-    pub outcome: Option<&'a str>,
+    /// The word for how the env index's last step ended its episode: `"success"`,
+    /// `"failure"`, `"timeout"` or `"done"`, and `""` while the episode runs.
+    pub outcome: &'a str,
     /// Most recent prediction latency in milliseconds.
     pub predict_ms: f64,
     /// Most recent environment latency in milliseconds.

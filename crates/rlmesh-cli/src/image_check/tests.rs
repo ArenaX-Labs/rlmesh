@@ -432,14 +432,23 @@ fn edition_table() {
         &runtime(Some(PROTOCOL_GENERATION), Some("2031.01")),
         &platform,
     );
+    assert!(report.ok(), "{report:?}");
     assert_eq!(
-        report.failed,
+        report.warnings,
         [
             "editions: the image declares workflow edition 2031.01, which the target platform \
-          does not know (it knows [\"2026.06\", \"2026.10\"]); run it on an rlmesh release \
-          that knows 2031.01, or rebuild the image on a release whose edition the target \
-          platform knows"
+          does not know (it knows [\"2026.06\", \"2026.10\"]); a runtime that reads the \
+          driver defaults an image publishes drives it with the image's own, and an older one \
+          refuses it"
         ]
+    );
+    let this_build = check_editions(
+        &runtime(Some(PROTOCOL_GENERATION), Some("2031.01")),
+        &EditionTarget::this_build(),
+    );
+    assert!(
+        this_build.ok() && this_build.warnings.len() == 1,
+        "{this_build:?}"
     );
     let report = check_editions(&runtime(Some(PROTOCOL_GENERATION), None), &platform);
     assert!(report.ok(), "{report:?}");
@@ -635,18 +644,18 @@ fn a_local_check_names_this_build_and_no_platform() {
     );
     let this_build = EditionTarget::this_build();
     let report = check_image(&config, Some(&this_build));
-    let refused = report
-        .failed
+    let unknown = report
+        .warnings
         .iter()
         .find(|m| m.starts_with("editions:"))
         .unwrap_or_else(|| panic!("{report:?}"));
     assert_eq!(
-        refused,
+        unknown,
         &format!(
             "editions: the image declares workflow edition 2099.01, which this rlmesh build \
-             does not know (it knows [{CURRENT_WORKFLOW_EDITION:?}]); run it on an rlmesh \
-             release that knows 2099.01, or rebuild the image on a release whose edition this \
-             rlmesh build knows"
+             does not know (it knows [{CURRENT_WORKFLOW_EDITION:?}]); a runtime that reads the \
+             driver defaults an image publishes drives it with the image's own, and an older \
+             one refuses it"
         )
     );
     let every = report

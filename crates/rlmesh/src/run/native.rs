@@ -612,6 +612,10 @@ struct RelayState {
     results: Vec<EpisodeResult>,
     observed: HashMap<i32, Vec<Value>>,
     acted: HashMap<i32, Vec<Value>>,
+    success_keys: Vec<String>,
+    /// The word for how each env index's last step ended its episode, shown until its next step,
+    /// so the first frame of a new episode still shows how the last one ended.
+    outcomes: HashMap<i32, &'static str>,
 }
 
 pub(crate) struct HookRelay {
@@ -779,6 +783,7 @@ impl RuntimeHooks for HookRelay {
     ) -> std::result::Result<(), HookError> {
         let tap = self.transform(|hooks| Ok(hooks.artifacts())).await?;
         *lock(&self.artifacts) = tap.flatten();
+        lock(&self.state).success_keys = event.success_info_keys.clone();
         self.record(move |artifacts| artifacts.session_started(&event))
             .await;
         Ok(())
@@ -869,6 +874,7 @@ impl RuntimeHooks for HookRelay {
                                 episode.predict_ms,
                                 episode.step_ms,
                                 episode.started.elapsed().as_secs_f64(),
+                                state.outcomes.get(&event.env_index).copied().unwrap_or(""),
                             )
                         })
                 };
@@ -881,6 +887,7 @@ impl RuntimeHooks for HookRelay {
                     predict_ms,
                     step_ms,
                     elapsed_s,
+                    outcome,
                 )) = frame
                 {
                     let context = self.context.clone();
@@ -891,7 +898,7 @@ impl RuntimeHooks for HookRelay {
                             seed,
                             steps,
                             reward,
-                            outcome: None,
+                            outcome,
                             predict_ms,
                             step_ms,
                             elapsed_s,
@@ -1001,7 +1008,11 @@ impl RuntimeHooks for HookRelay {
         {
             let mut state = lock(&self.state);
             let RelayState {
-                episodes, groups, ..
+                episodes,
+                groups,
+                success_keys,
+                outcomes,
+                ..
             } = &mut *state;
             let Some(group) = groups.get(&event.env_index) else {
                 return Ok(());
@@ -1065,6 +1076,15 @@ impl RuntimeHooks for HookRelay {
                 episode.reward += event.rewards.get(lane).copied().unwrap_or_default();
                 episode.predict_ms = event.predict_ms;
                 episode.step_ms = event.step_ms;
+                outcomes.insert(
+                    event.env_index,
+                    super::bind::outcome_word(
+                        event.terminated.get(lane).copied().unwrap_or_default(),
+                        event.truncated.get(lane).copied().unwrap_or_default(),
+                        &info,
+                        success_keys,
+                    ),
+                );
             }
         }
         for step in events {

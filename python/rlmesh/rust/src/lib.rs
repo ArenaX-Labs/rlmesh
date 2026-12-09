@@ -144,6 +144,7 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lifecycle::current_workflow_edition, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::validate_workflow_edition, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::resolve_workflow_edition, m)?)?;
+    m.add_function(wrap_pyfunction!(lifecycle::described_driver_defaults, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::set_ready_hook, m)?)?;
     m.add_class::<lifecycle::PyBuildInfo>()?;
     m.add_function(wrap_pyfunction!(lifecycle::build_info, m)?)?;

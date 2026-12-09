@@ -176,14 +176,14 @@ fn session(
     contract: &EnvContract,
     num_envs: usize,
     subset_step: bool,
-    workflow_edition: rlmesh_proto::Edition,
+    defaults: rlmesh::binding::runtime::DriverDefaults,
 ) -> RuntimeSessionSpec {
     RuntimeSessionSpec {
         session_id: "runner-1".into(),
         env_id: contract.id.clone(),
         env_component_id: "env".into(),
         model_component_id: "model".into(),
-        workflow_edition,
+        driver_defaults: defaults,
         env_contract: env_contract_to_proto(contract),
         num_envs,
         base_seed: Some(7),
@@ -208,7 +208,12 @@ async fn a_runner_drives_its_own_env_and_model() {
 
     let model = Reader::default();
     let watch = Arc::new(Watch::default());
-    let spec = session(&contract, 1, false, rlmesh_proto::Edition::E2026_10);
+    let spec = session(
+        &contract,
+        1,
+        false,
+        rlmesh::binding::runtime::DriverDefaults::of(rlmesh_proto::Edition::E2026_10),
+    );
     model
         .route_setup()
         .unwrap()
@@ -253,7 +258,12 @@ async fn a_runner_drives_its_own_env_and_model() {
     assert_eq!(model.closed.load(Ordering::SeqCst), 0);
 
     let contract = Counter::contract();
-    let mut spec = session(&contract, 1, false, rlmesh_proto::Edition::E2026_10);
+    let mut spec = session(
+        &contract,
+        1,
+        false,
+        rlmesh::binding::runtime::DriverDefaults::of(rlmesh_proto::Edition::E2026_10),
+    );
     spec.close_model_on_end = true;
     RuntimeDriver::new(
         spec,
@@ -301,12 +311,11 @@ async fn a_runner_drives_a_served_env_with_a_served_model() {
     if let Some(session) = connected.session.as_deref() {
         handler.join(session).await.unwrap();
     }
-    let edition = connected.workflow_edition(&mut handler).await.unwrap();
     let spec = session(
         &connected.contract,
         connected.num_envs,
         connected.subset_step,
-        edition,
+        connected.driver_defaults().clone(),
     );
     let needs = handler
         .route_setup()

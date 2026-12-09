@@ -17,13 +17,13 @@ use crate::run::runtime::state::{RouteState, StartedEpisode};
 use crate::run::runtime::telemetry::{Aggregator, Sample, metrics};
 
 fn success_from_final_info(
-    keys: &[&str],
+    keys: &[String],
     final_info: Option<&rlmesh_proto::spaces::v1::MetaMap>,
 ) -> Option<bool> {
     use rlmesh_proto::spaces::v1::meta_value::Kind;
     let entries = &final_info?.entries;
     keys.iter()
-        .find_map(|key| match entries.get(*key)?.kind.as_ref()? {
+        .find_map(|key| match entries.get(key)?.kind.as_ref()? {
             Kind::Bool(value) => Some(*value),
             Kind::Integer(value) => Some(*value != 0),
             Kind::Number(value) => Some(*value != 0.0),
@@ -112,7 +112,7 @@ where
     ) -> Vec<EpisodeMetadata> {
         let step_cap = self.spec.max_episode_steps.or_else(|| {
             self.driver_owns_resets()
-                .then_some(self.spec.edition_defaults().default_max_episode_steps)
+                .then_some(self.spec.driver_defaults.default_max_episode_steps)
         });
         let time_cap = self.spec.max_episode_seconds;
         if step_cap.is_none() && time_cap.is_none() && !ended {
@@ -185,7 +185,7 @@ where
                     duration_ms: (completed.end_timestamp_ns - completed.start_timestamp_ns).max(0)
                         / 1_000_000,
                     success: success_from_final_info(
-                        self.spec.edition_defaults().success_info_keys,
+                        &self.spec.driver_defaults.success_info_keys,
                         completed.final_info.as_ref(),
                     ),
                     predict_ms,
@@ -206,7 +206,7 @@ where
                 duration_ms: (completed.end_timestamp_ns - completed.start_timestamp_ns).max(0)
                     / 1_000_000,
                 success: success_from_final_info(
-                    self.spec.edition_defaults().success_info_keys,
+                    &self.spec.driver_defaults.success_info_keys,
                     completed.final_info.as_ref(),
                 ),
                 final_info: completed.final_info.clone(),
@@ -312,7 +312,9 @@ mod tests {
     use super::success_from_final_info;
     use rlmesh_proto::spaces::v1::{MetaMap, MetaValue, meta_value::Kind};
 
-    const KEYS: &[&str] = &["is_success", "success", "task_success"];
+    fn keys() -> Vec<String> {
+        crate::editions::DriverDefaults::unpublished().success_info_keys
+    }
 
     fn info(entries: &[(&str, Option<Kind>)]) -> MetaMap {
         MetaMap {
@@ -330,11 +332,11 @@ mod tests {
             ("success", None),
             ("task_success", Some(Kind::Integer(1))),
         ]);
-        assert_eq!(success_from_final_info(KEYS, Some(&skipped)), Some(true));
+        assert_eq!(success_from_final_info(&keys(), Some(&skipped)), Some(true));
 
         let undecided = info(&[("is_success", Some(Kind::Text("True".into())))]);
-        assert_eq!(success_from_final_info(KEYS, Some(&undecided)), None);
-        assert_eq!(success_from_final_info(KEYS, None), None);
+        assert_eq!(success_from_final_info(&keys(), Some(&undecided)), None);
+        assert_eq!(success_from_final_info(&keys(), None), None);
     }
 
     #[test]
@@ -343,6 +345,6 @@ mod tests {
             ("is_success", Some(Kind::Number(0.0))),
             ("success", Some(Kind::Bool(true))),
         ]);
-        assert_eq!(success_from_final_info(KEYS, Some(&both)), Some(false));
+        assert_eq!(success_from_final_info(&keys(), Some(&both)), Some(false));
     }
 }

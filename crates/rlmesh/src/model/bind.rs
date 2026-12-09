@@ -54,7 +54,7 @@ pub struct Binding {
     env_id: String,
     history: bool,
     episode: Option<Episode>,
-    workflow_edition: rlmesh_proto::Edition,
+    driver_defaults: crate::editions::DriverDefaults,
 }
 
 impl Binding {
@@ -94,7 +94,7 @@ impl Binding {
         if let Some(session) = invite_at.or(connected.session.as_deref()) {
             handler.join(session).await?;
         }
-        let workflow_edition = connected.workflow_edition(handler.as_mut()).await?;
+        let driver_defaults = connected.driver_defaults().clone();
         let env_id = crate::mint_id();
         let setup = handler.route_setup();
         let mut history = false;
@@ -120,13 +120,13 @@ impl Binding {
             env_id,
             history,
             episode: None,
-            workflow_edition,
+            driver_defaults,
         })
     }
 
-    /// The workflow edition the binding runs at: the env's declared edition.
-    pub fn workflow_edition(&self) -> rlmesh_proto::Edition {
-        self.workflow_edition
+    /// What the binding assumes for the env when the run does not say otherwise.
+    pub fn driver_defaults(&self) -> &crate::editions::DriverDefaults {
+        &self.driver_defaults
     }
 
     /// The env's contract.

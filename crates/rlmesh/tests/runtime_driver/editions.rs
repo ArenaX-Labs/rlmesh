@@ -1,0 +1,62 @@
+use rlmesh::binding::runtime::DriverDefaults;
+
+use super::*;
+
+fn published() -> DriverDefaults {
+    let mut defaults = DriverDefaults::unpublished();
+    defaults.default_max_episode_steps = 3;
+    defaults.trial_index_option_key = "slot".into();
+    defaults.success_info_keys = vec!["won".into()];
+    defaults
+}
+
+#[tokio::test]
+async fn the_driver_applies_the_defaults_the_env_published_not_its_own_row() {
+    let env = TestEnv {
+        final_info: Some(meta_map("won", meta_value::Kind::Bool(true))),
+        ..Default::default()
+    };
+    let mut spec = trial_spec(1, &["slot"]);
+    spec.driver_defaults = published();
+    spec.trial_index_base = Some(7);
+    let report = new_driver(
+        spec,
+        env.clone(),
+        TestModel::default(),
+        Arc::new(RecordingHooks::default()),
+    )
+    .run()
+    .await
+    .unwrap();
+    let options = env.reset_options.lock().unwrap().clone();
+    let sent = options[0].as_ref().and_then(|options| options.get("slot"));
+    assert_eq!(sent, Some(&rlmesh_spaces::MetaValue::Int(7)));
+    assert_eq!(report.episodes[0].success, Some(true));
+
+    let endless = EndlessEnv::default();
+    let mut spec = one_episode_spec();
+    spec.driver_defaults = published();
+    new_driver(
+        spec,
+        endless.clone(),
+        TestModel {
+            replay_frames: 99,
+            ..Default::default()
+        },
+        Arc::new(RecordingHooks::default()),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(endless.inner.lock().unwrap().steps, 3);
+}
+
+#[test]
+fn a_published_driver_resets_flag_wins_over_the_drivers_own_rule() {
+    let mut spec = one_episode_spec();
+    spec.trial_index_base = Some(5);
+    assert_eq!(spec.validate(), Ok(()));
+    spec.driver_defaults.driver_resets = Some(false);
+    let refused = spec.validate().expect_err("the env issues its own resets");
+    assert!(refused.contains("trial_index_base"), "{refused}");
+}

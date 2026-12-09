@@ -16,7 +16,9 @@ pub use crate::run::resolve_execution_horizon;
 /// traits) are written with.
 pub use async_trait::async_trait;
 
-pub use crate::editions::{resolve_workflow_edition, validate_workflow_edition};
+pub use crate::editions::{
+    described_driver_defaults, resolve_workflow_edition, validate_workflow_edition,
+};
 /// The build's wire identity and the host-supplied handshake `PeerInfo`
 /// override, for a non-Rust host (the C ABI) that describes itself.
 pub use rlmesh_proto::{

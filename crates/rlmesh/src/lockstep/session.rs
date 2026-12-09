@@ -298,6 +298,9 @@ pub struct ServeOptions {
     /// The workflow edition the env declares, already resolved (`None`: this
     /// build's current).
     pub workflow_edition: Option<String>,
+    /// Values to publish in place of the declared edition's row.
+    #[doc(hidden)]
+    pub driver_defaults: Option<crate::editions::DriverDefaults>,
     /// Record the session to this MCAP file (the lockstep tee).
     pub record: Option<PathBuf>,
     /// Announce the robot once it answers (`None` for a run's own server).
@@ -311,18 +314,36 @@ pub fn check(contract: rlmesh_spaces::EnvContract) -> Result<(), GymError> {
         contract,
         workflow_edition: String::new(),
         capabilities: Vec::new(),
+        driver_defaults: None,
     };
     GymMap::new(info, GYM_HZ).map(|_| ())
 }
 
-fn env_info(env: &dyn Served, declared: Option<&str>) -> GymEnvInfo {
+fn env_info(
+    env: &dyn Served,
+    declared: Option<&str>,
+    published: Option<&crate::editions::DriverDefaults>,
+) -> GymEnvInfo {
+    let workflow_edition = declared
+        .map(str::trim)
+        .filter(|edition| !edition.is_empty())
+        .unwrap_or(rlmesh_proto::CURRENT_WORKFLOW_EDITION)
+        .to_string();
+    let edition = rlmesh_proto::Edition::parse(&workflow_edition)
+        .unwrap_or_else(|_| rlmesh_proto::Edition::current());
+    let contract = env.contract();
+    let mode = rlmesh_proto::core::v1::AutoresetMode::try_from(
+        crate::data::env_contract_to_proto(&contract).autoreset_mode,
+    )
+    .unwrap_or_default();
+    let mut defaults = published
+        .cloned()
+        .unwrap_or_else(|| crate::editions::DriverDefaults::of(edition));
+    defaults.driver_resets = Some(defaults.driver_resets(mode));
     GymEnvInfo {
-        contract: env.contract(),
-        workflow_edition: declared
-            .map(str::trim)
-            .filter(|edition| !edition.is_empty())
-            .unwrap_or(rlmesh_proto::CURRENT_WORKFLOW_EDITION)
-            .to_string(),
+        driver_defaults: Some(defaults),
+        contract,
+        workflow_edition,
         capabilities: if env.subset_step() {
             vec![map::SUBSET_STEP.to_string()]
         } else {
@@ -403,7 +424,11 @@ impl LockstepBinding {
         options: ServeOptions,
         shutdown: CancellationToken,
     ) -> Result<(), GymError> {
-        let info = env_info(env.as_ref(), options.workflow_edition.as_deref());
+        let info = env_info(
+            env.as_ref(),
+            options.workflow_edition.as_deref(),
+            options.driver_defaults.as_ref(),
+        );
         let map = match GymMap::new(info, GYM_HZ) {
             Ok(map) => map,
             Err(err) => {
@@ -1056,7 +1081,7 @@ pub async fn connect_controller_view(
     let (seed_key, trial_option) = match gym_env_info(&attached.parts) {
         Some(info) => {
             let info = info?;
-            let trial_option = trial_option(&info)?;
+            let trial_option = trial_option(&info);
             (info.contract.id, trial_option)
         }
         None => (robot.to_string(), None),
@@ -1074,12 +1099,10 @@ pub async fn connect_controller_view(
     })
 }
 
-fn trial_option(info: &GymEnvInfo) -> Result<Option<String>, GymError> {
-    let edition = rlmesh_proto::Edition::parse(&info.workflow_edition)
-        .map_err(|unknown| GymError::Config(format!("the env's {unknown}")))?;
-    let key = rlmesh_proto::defaults(edition).trial_index_option_key;
+fn trial_option(info: &GymEnvInfo) -> Option<String> {
+    let key = info.driver_defaults().trial_index_option_key;
     let contract = crate::data::env_contract_to_proto(&info.contract);
-    Ok(crate::run::runtime::declares_reset_option(&contract, key).then(|| key.to_string()))
+    crate::run::runtime::declares_reset_option(&contract, &key).then_some(key)
 }
 
 fn gym_env_info(parts: &[PartSpec]) -> Option<Result<GymEnvInfo, GymError>> {

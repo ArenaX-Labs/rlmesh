@@ -97,11 +97,22 @@ _format_ is shared.
   `session_wire_revision` (the wire revision inside that generation; gated by
   equality), and `workflow_edition` (the edition the described peer runs at,
   resolved when the envelope is generated: the class's `workflow_edition`, else
-  the build's current edition; a runtime that
-  does not know it refuses the image). Describing a class that declares an
-  edition the build does not know fails. Because `runtime` is the generating
-  machine's, a label baked on a laptop describes the laptop; the platform fails
-  a label whose `os` is not `linux`.
+  the build's current edition). The edition name is information: a reader never
+  decides behaviour from it. Describing a class that declares an edition the
+  build does not know fails. Because `runtime` is the generating machine's, a
+  label baked on a laptop describes the laptop; the platform fails a label
+  whose `os` is not `linux`.
+- An env's `runtime` also carries `driver_defaults` when the describer built
+  the env: what a driver assumes for it when a run does not say otherwise
+  (`default_max_episode_steps`, `trial_index_option_key`, `driver_resets`,
+  `success_info_keys`), filled from its declared edition. The label describes
+  the env in its default serving shape: lanes are served with autoreset
+  disabled, and a vector env of more than one lane keeps its own mode. A
+  running env's handshake carries the same object for the shape it is actually
+  served in, and it is authoritative: the same image served as a vector env
+  (`RLMESH_NUM_ENVS` above 1 with `RLMESH_VECTORIZATION_MODE`) can publish a
+  different `driver_resets` than its label. See
+  [workflow editions](../editions/index.md#applying-defaults).
 
 - `env_spec` is captured from **one representative** constructed env: one per
   _contract branch_. A factory's variants share spaces, so a factory with no

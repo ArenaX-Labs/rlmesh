@@ -226,6 +226,19 @@ fn served_spec(served: &ServedRead<'_>) -> Result<Json> {
 struct BuiltSpec {
     spec: Json,
     id: String,
+    /// The autoreset mode the env is served with, when it was built.
+    served_mode: Option<rlmesh_spaces::AutoresetMode>,
+}
+
+/// The autoreset mode an env is served with: a vector env of more than one lane keeps its
+/// own; every lane, a width-one vector env included, is served with autoreset disabled.
+fn served_mode(vector: Option<&dyn crate::VectorEnv>) -> Option<rlmesh_spaces::AutoresetMode> {
+    match vector {
+        Some(env) if env.num_envs() > 1 => {
+            crate::env::sync_wire::autoreset_mode(env.metadata().as_ref()).ok()
+        }
+        _ => Some(rlmesh_spaces::AutoresetMode::Disabled),
+    }
 }
 fn native_id(id: Option<String>) -> String {
     id.filter(|id| !id.is_empty())
@@ -240,6 +253,7 @@ fn build_spec<F: EnvFactory>(factory: &mut F, branch: &Kwargs, native: bool) -> 
             return BuiltSpec {
                 spec: badge(&err),
                 id: native_id(None),
+                served_mode: None,
             };
         }
     };
@@ -252,11 +266,19 @@ fn build_spec<F: EnvFactory>(factory: &mut F, branch: &Kwargs, native: bool) -> 
         None
     });
     let spec = made_spec(&made).unwrap_or_else(|err| badge(&err));
+    let served_mode = served_mode(match &made {
+        MadeEnv::Env(_) => None,
+        MadeEnv::Vector(env) => Some(env.as_ref()),
+    });
     let _ = match &mut made {
         MadeEnv::Env(env) => env.close(),
         MadeEnv::Vector(env) => env.close(),
     };
-    BuiltSpec { spec, id }
+    BuiltSpec {
+        spec,
+        id,
+        served_mode,
+    }
 }
 
 impl<F: EnvFactory + Default> FactoryForm for TypeForm<F> {
@@ -446,6 +468,10 @@ fn factory_pieces(
             } else {
                 None
             }),
+            served_mode: served_mode(match served {
+                ServedRead::Env(_) => None,
+                ServedRead::Vector(env) => Some(*env),
+            }),
         },
         None => form.env_spec(&Kwargs::new(), host.language != "rust"),
     };
@@ -461,6 +487,12 @@ fn factory_pieces(
         "env_tags": env_tags,
         "env_spec": built.spec,
     });
+    if let Some(defaults) = built
+        .served_mode
+        .and_then(|mode| crate::editions::described_driver_defaults(&edition, mode))
+    {
+        pieces["runtime"]["driver_defaults"] = defaults;
+    }
     match form.catalog() {
         None => {}
         Some(Ok(catalog)) => pieces["variants"] = json!({ "catalog": catalog }),

@@ -47,7 +47,7 @@ impl<'a> std::ops::DerefMut for HookSink<'a> {
 
 struct Track<'a> {
     hooks: HookSink<'a>,
-    success_keys: &'static [&'static str],
+    success_keys: Vec<String>,
     episodes: Vec<EpisodeResult>,
     index: i64,
     seed: Option<i64>,
@@ -281,15 +281,13 @@ impl<'a> Binding<'a> {
     }
 
     fn attach_hooks(&mut self, hooks: HookSink<'a>) -> Result<()> {
-        let edition = self
-            .inner
-            .as_ref()
-            .map_or_else(rlmesh_proto::Edition::current, |inner| {
-                inner.workflow_edition()
-            });
+        let success_keys = self.inner.as_ref().map_or_else(
+            || crate::editions::DriverDefaults::unpublished().success_info_keys,
+            |inner| inner.driver_defaults().success_info_keys.clone(),
+        );
         let track = self.track.insert(Track {
             hooks,
-            success_keys: rlmesh_proto::defaults(edition).success_info_keys,
+            success_keys,
             episodes: Vec::new(),
             index: -1,
             seed: None,
@@ -410,7 +408,7 @@ impl<'a> Binding<'a> {
                 seed,
                 steps: 0,
                 reward: 0.0,
-                outcome: Some(""),
+                outcome: "",
                 predict_ms: 0.0,
                 step_ms: 0.0,
                 elapsed_s: track.started.elapsed().as_secs_f64(),
@@ -462,24 +460,14 @@ impl<'a> Binding<'a> {
             track.predict_ms.push(predict_ms);
             track.step_ms.push(step_ms);
             track.info = info.clone();
-            let outcome = if !step.terminated && !step.truncated {
-                ""
-            } else {
-                match info_success(track.success_keys, &info) {
-                    Some(true) => "success",
-                    Some(false) if step.terminated => "failure",
-                    Some(false) => "timeout",
-                    None if step.terminated => "done",
-                    None => "timeout",
-                }
-            };
+            let outcome = outcome_word(step.terminated, step.truncated, &info, &track.success_keys);
             self.context.frame(&super::RunFrame {
                 observation: &observation,
                 episode: track.index,
                 seed: track.seed,
                 steps: track.steps,
                 reward: track.reward,
-                outcome: Some(outcome),
+                outcome,
                 predict_ms,
                 step_ms,
                 elapsed_s: track.started.elapsed().as_secs_f64(),
@@ -531,7 +519,7 @@ impl<'a> Binding<'a> {
             reward: track.reward,
             terminated,
             truncated,
-            success: info_success(track.success_keys, &track.info),
+            success: info_success(&track.success_keys, &track.info),
             duration_s: track.started.elapsed().as_secs_f64(),
             predict_ms: mean(&track.predict_ms),
             step_ms: mean(&track.step_ms),
@@ -674,8 +662,27 @@ impl Drop for Binding<'_> {
     }
 }
 
-fn info_success(keys: &[&str], info: &InfoDict) -> Option<bool> {
-    keys.iter().find_map(|key| match info.get(key)? {
+/// The viewer's word for how a step ended its episode (`""` while it runs).
+pub(crate) fn outcome_word(
+    terminated: bool,
+    truncated: bool,
+    info: &InfoDict,
+    success_keys: &[String],
+) -> &'static str {
+    if !terminated && !truncated {
+        return "";
+    }
+    match info_success(success_keys, info) {
+        Some(true) => "success",
+        Some(false) if terminated => "failure",
+        Some(false) => "timeout",
+        None if terminated => "done",
+        None => "timeout",
+    }
+}
+
+fn info_success(keys: &[String], info: &InfoDict) -> Option<bool> {
+    keys.iter().find_map(|key| match info.get(key.as_str())? {
         Value::Bool(flag) => Some(*flag),
         Value::Int(value) => Some(*value != 0),
         Value::Float(value) => Some(*value != 0.0),

@@ -119,7 +119,12 @@ def _gather(
     if kind == "env":
         pieces["env_tags"] = _env_tags(obj)
         pieces["env_spec"] = _env_spec(
-            obj, spec, target, catalog_fn, served_env=served_env
+            obj,
+            spec,
+            target,
+            catalog_fn,
+            served_env=served_env,
+            runtime=pieces["runtime"],
         )
         contracts = _env_contracts(obj, spec, target, catalog_fn, pieces)
         if contracts is not None:
@@ -337,8 +342,13 @@ def _env_spec(
     branch: Mapping[str, Any] | None = None,
     *,
     served_env: object | None = None,
+    runtime: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Construct one representative env and serialize its obs/action spaces."""
+    """Construct one representative env and serialize its obs/action spaces.
+
+    With ``runtime``, also record there what a driver assumes for the env
+    (``driver_defaults``), which needs the env's autoreset mode.
+    """
     env: Any
     close: Callable[[], object]
     if served_env is not None:
@@ -349,6 +359,10 @@ def _env_spec(
             env, close = _build_env(obj, spec, target, catalog_fn, branch)
         except Exception as exc:
             return _badge(exc)
+    if runtime is not None:
+        # Best effort: the block is omitted when the env's autoreset mode cannot be read.
+        with contextlib.suppress(Exception):
+            _record_driver_defaults(runtime, env)
     try:
         if _is_vector_env(env):
             return {
@@ -364,6 +378,16 @@ def _env_spec(
         return _badge(exc)
     finally:
         close()
+
+
+def _record_driver_defaults(runtime: dict[str, Any], env: object) -> None:
+    from ._load_native import load_native
+
+    published = load_native("described_driver_defaults")(
+        runtime["workflow_edition"], env
+    )
+    if published is not None:
+        runtime["driver_defaults"] = json.loads(published)
 
 
 def _badge(exc: BaseException) -> dict[str, str]:
@@ -898,15 +922,20 @@ def _check_runtime(
     if not edition:
         report.not_checked.append(
             f"{where}runtime: describe carries no workflow_edition (built with an "
-            "older rlmesh); the session checks it when the image runs"
+            "older rlmesh)"
         )
         return
     try:
         from ._editions import validate_workflow_edition
 
         validate_workflow_edition(str(edition))
-    except ValueError as exc:
-        report.failed.append(f"{where}runtime: {exc}")
+    except ValueError:
+        report.warnings.append(
+            f"{where}runtime: the image declares workflow edition {edition}, which "
+            "this rlmesh build does not know; a runtime that reads the driver "
+            "defaults an image publishes drives it with the image's own, and an "
+            "older one refuses it"
+        )
         return
     report.passed.append(
         f"{where}runtime: {runtime.get('protocol_generation')}, workflow edition "

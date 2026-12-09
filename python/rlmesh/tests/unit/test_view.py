@@ -164,16 +164,6 @@ def test_resolve_render_picks_convention_by_signature() -> None:
     assert _resolve_render(NoRender())() is None
 
 
-def test_view_outcome_prefers_info_over_terminated() -> None:
-    from rlmesh._models._eval import episode_outcome
-
-    assert episode_outcome(False, False, {}) == ""
-    assert episode_outcome(True, False, {"is_success": False}) == "failure"
-    assert episode_outcome(True, False, {"is_success": True}) == "success"
-    assert episode_outcome(True, False, {}) == "done"
-    assert episode_outcome(False, True, {}) == "timeout"
-
-
 def test_pyviewer_api_smoke() -> None:
     from rlmesh._rlmesh import PyViewer
 

@@ -109,14 +109,7 @@ impl EnvClientCore {
                     }
                 };
                 let info = client.info();
-                let workflow_edition = rlmesh_proto::Edition::parse(&info.workflow_edition)
-                    .map_err(|unknown| {
-                        lockstep_error(crate::lockstep::GymError::Config(format!(
-                            "the env's {unknown}"
-                        )))
-                    })?
-                    .name()
-                    .to_string();
+                let workflow_edition = info.workflow_edition.clone();
                 let env_contract = info.contract.clone();
                 let spaces = spaces_of(&env_contract)?;
                 let num_envs = (env_contract.num_envs as usize).max(1);
