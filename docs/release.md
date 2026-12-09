@@ -92,7 +92,7 @@ The publish job uploads the wheels to PyPI first. When the `RLMESH_PUBLISH_CRATE
 
 Every release gets a GitHub Release built from its tag and curated changelog.
 For 0.2, the published distributions are the Python wheels and the nine Rust
-crates above once `RLMESH_PUBLISH_CRATES` is on (0.2.0-alpha.5 ships the wheels
+crates above once `RLMESH_PUBLISH_CRATES` is on (0.2.0-alpha.6 ships the wheels
 only). C/C++, C#, Unity, Unreal and board-library release assets are
 fenced. Their code remains in the tree, and CI still builds and tests all of
 them but C# and Unity.
