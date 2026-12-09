@@ -130,7 +130,7 @@ def serve_from_args(args: ServeArgs) -> int:
     """
     try:
         from rlmesh import EnvServer
-        from rlmesh._editions import declaring
+        from rlmesh._editions import declaring, edition_declared_by
 
         if args.entrypoint is not None:
             if args.num_envs != 1 or args.vectorization_mode is not None:
@@ -149,7 +149,7 @@ def serve_from_args(args: ServeArgs) -> int:
             )
 
         served_num_envs = _served_num_envs(env, fallback=args.num_envs)
-        with declaring(getattr(type(env), "workflow_edition", None)):
+        with declaring(edition_declared_by(type(env))):
             server = EnvServer(env, args.address)
 
         if args.entrypoint is not None:

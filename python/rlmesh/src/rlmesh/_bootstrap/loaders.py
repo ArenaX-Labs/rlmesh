@@ -116,8 +116,9 @@ def declared_edition(spec: Mapping[str, object]) -> str | None:
         return None
     entrypoint = expect_str(spec.get("entrypoint"), "bootstrap spec.entrypoint")
     factory = resolve_entrypoint(entrypoint, label="env entrypoint")
-    declared = getattr(factory, "workflow_edition", None)
-    return declared if isinstance(declared, str) else None
+    from .._editions import edition_declared_by
+
+    return edition_declared_by(factory)
 
 
 def load_factory_env(spec: Mapping[str, object]) -> object:

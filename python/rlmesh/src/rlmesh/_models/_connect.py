@@ -131,10 +131,9 @@ def factory_env(factory: object) -> Any:
 
 def local_edition(source: object) -> str:
     """The edition a local env (or the factory that builds it) runs at when served in this process."""
-    from .._editions import resolve_workflow_edition
+    from .._editions import edition_declared_by, resolve_workflow_edition
 
-    declared = getattr(type(source), "workflow_edition", None)
-    return resolve_workflow_edition(declared if isinstance(declared, str) else None)
+    return resolve_workflow_edition(edition_declared_by(type(source)))
 
 
 def serve_local(env: object, address: str, workflow_edition: str) -> EnvServer:

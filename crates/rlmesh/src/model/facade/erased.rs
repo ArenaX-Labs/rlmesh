@@ -21,6 +21,8 @@ pub struct PolicyDecl {
     pub spec: Option<SpecArg>,
     /// The policy's edition declaration.
     pub workflow_edition: Option<String>,
+    /// Why the policy's two edition declarations disagree, when they do.
+    pub edition_conflict: Option<String>,
     /// The describe qualname's type part.
     pub type_name: String,
 }
@@ -28,6 +30,7 @@ pub struct PolicyDecl {
 impl PolicyDecl {
     /// The declarations of policy type `P`.
     pub fn of<P: Policy>() -> PolicyDecl {
+        let declared = crate::editions::declared_edition(P::edition(), P::workflow_edition());
         PolicyDecl {
             corners: P::CORNERS,
             context: P::CONTEXT,
@@ -38,7 +41,8 @@ impl PolicyDecl {
                     .collect()
             }),
             spec: P::spec(),
-            workflow_edition: P::workflow_edition(),
+            workflow_edition: declared.as_ref().ok().cloned().flatten(),
+            edition_conflict: declared.err().map(|err| err.to_string()),
             type_name: std::any::type_name::<P>().to_string(),
         }
     }
@@ -46,6 +50,9 @@ impl PolicyDecl {
     /// Refuse a declaration construction refuses (TypeError class, or the
     /// ValueError class for a native chunk below 1).
     pub fn validate(&self) -> Result<()> {
+        if let Some(conflict) = &self.edition_conflict {
+            return Err(Error::invalid_argument(conflict.clone()));
+        }
         let all = Corners::PREDICT
             .union(Corners::PREDICT_CHUNK)
             .union(Corners::PREDICT_BATCH)

@@ -376,3 +376,135 @@ fn a_served_envelope_carries_the_driver_defaults_of_its_shape() {
         assert_eq!(*driver_resets(&envelope), issued, "{envelope}");
     }
 }
+
+#[derive(Default)]
+struct DeclaresTwice;
+
+impl EnvFactory for DeclaresTwice {
+    fn edition() -> Option<String> {
+        Some("2026.12".into())
+    }
+    fn workflow_edition() -> Option<String> {
+        Some("2027.06".into())
+    }
+    fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
+        Ok(MadeEnv::env(Sized { size: 2 }))
+    }
+}
+
+#[derive(Default)]
+struct DeclaresEdition;
+
+impl EnvFactory for DeclaresEdition {
+    fn edition() -> Option<String> {
+        Some(" 2026.12 ".into())
+    }
+    fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
+        Ok(MadeEnv::env(Sized { size: 2 }))
+    }
+}
+
+#[test]
+fn a_factory_declares_its_edition_as_edition_and_two_disagreeing_names_are_refused() {
+    let envelope = json(
+        &describe_json(
+            Describable::env_factory::<DeclaresEdition>(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(envelope["runtime"]["workflow_edition"], "2026.12");
+    let err = describe_json(
+        Describable::env_factory::<DeclaresTwice>(),
+        Default::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.class(), ErrorClass::ValueError);
+    assert!(
+        err.to_string().contains("workflow_edition = \"2027.06\""),
+        "{err}"
+    );
+}
+
+#[derive(Default)]
+struct TwiceDeclaredPolicy;
+
+impl Policy for TwiceDeclaredPolicy {
+    fn edition() -> Option<String> {
+        Some("2026.12".into())
+    }
+    fn workflow_edition() -> Option<String> {
+        Some("2027.06".into())
+    }
+}
+
+#[test]
+fn a_policy_that_declares_two_editions_is_refused() {
+    let err = describe_json(
+        Describable::model::<TwiceDeclaredPolicy>(),
+        Default::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.class(), ErrorClass::ValueError);
+    assert!(err.to_string().contains("edition = \"2026.12\""), "{err}");
+}
+
+#[derive(Default)]
+struct DeclaresUnknownEdition;
+
+impl EnvFactory for DeclaresUnknownEdition {
+    fn edition() -> Option<String> {
+        Some("2099.01".into())
+    }
+    fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
+        Ok(MadeEnv::env(Sized { size: 2 }))
+    }
+}
+
+#[derive(Default)]
+struct PolicyDeclaresUnknownEdition;
+
+impl Policy for PolicyDeclaresUnknownEdition {
+    fn edition() -> Option<String> {
+        Some("2099.01".into())
+    }
+}
+
+#[derive(Default)]
+struct PolicyDeclaresOtherName;
+
+impl Policy for PolicyDeclaresOtherName {
+    fn workflow_edition() -> Option<String> {
+        Some("2099.01".into())
+    }
+}
+
+#[test]
+fn an_unknown_edition_declared_only_as_edition_is_refused() {
+    for described in [
+        Describable::env_factory::<DeclaresUnknownEdition>(),
+        Describable::model::<PolicyDeclaresUnknownEdition>(),
+    ] {
+        let err = describe_json(described, Default::default()).unwrap_err();
+        assert_eq!(err.class(), ErrorClass::ValueError);
+        assert!(err.to_string().contains("2099.01"), "{err}");
+    }
+}
+
+#[test]
+fn an_erased_policy_carries_either_name() {
+    use crate::model::facade::PolicyDecl;
+
+    assert_eq!(
+        PolicyDecl::of::<PolicyDeclaresUnknownEdition>()
+            .workflow_edition
+            .as_deref(),
+        Some("2099.01")
+    );
+    assert_eq!(
+        PolicyDecl::of::<PolicyDeclaresOtherName>()
+            .workflow_edition
+            .as_deref(),
+        Some("2099.01")
+    );
+}

@@ -290,7 +290,7 @@
       "description": "The category of rlmesh's workflow-edition warnings; filter it by category."
     },
     "rlmesh.current_workflow_edition": {
-      "description": "The bare YYYY.MM workflow edition this build runs at when nothing declares one, the same on every build of a release line: the value to paste into a workflow_edition declaration."
+      "description": "The newest bare YYYY.MM workflow edition this build knows, the same on every build of a release line: the value to paste into an edition declaration. A participant that declares none runs at the oldest this build knows."
     },
     "rlmesh.build_info": {
       "description": "This build's identity: package version, protocol generation, session wire revision, workflow edition, and how the build was made."

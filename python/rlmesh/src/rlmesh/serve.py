@@ -654,8 +654,8 @@ def serve_env(
     (``rlmesh.torch.EnvFactory`` etc.), so a classless make-callable / gym-id /
     hf source is the only case that needs it passed explicitly. ``device`` places
     the incoming action (torch/jax only). The endpoint runs at
-    the source's :attr:`EnvFactory.workflow_edition
-    <rlmesh.EnvFactory.workflow_edition>`, else the oldest edition this build knows. Heavy imports stay inside this call so
+    the source's :attr:`EnvFactory.edition
+    <rlmesh.EnvFactory.edition>`, else the oldest edition this build knows. Heavy imports stay inside this call so
     importing the authoring base stays cheap. A one-line serving status is
     printed once the env answers, with the address a peer dials.
 
@@ -689,17 +689,14 @@ def serve_env(
             f"{named} must be 'thread' or 'process', got {lane_mode!r}"
         )
     if num_envs > 1:
-        from ._editions import resolve_workflow_edition
+        from ._editions import edition_declared_by, resolve_workflow_edition
         from ._process_lanes import choose_lane_mode
 
-        declared = getattr(env_source, "workflow_edition", None)
         target = choose_lane_mode(
             env_source,
             num_envs=num_envs,
             lane_mode=lane_mode,
-            edition=resolve_workflow_edition(
-                declared if isinstance(declared, str) else None
-            ),
+            edition=resolve_workflow_edition(edition_declared_by(env_source)),
             vectorization_mode=vectorization_mode,
             make_kwargs=make_kwargs,
             entrypoint=_entrypoint_text.get(),
@@ -753,9 +750,9 @@ def serve_env(
             )
         else:
             env = make_env(**make_kwargs)
-    from ._editions import declaring
+    from ._editions import declaring, edition_declared_by
 
-    with declaring(getattr(env_source, "workflow_edition", None)):
+    with declaring(edition_declared_by(env_source)):
         server = EnvServer(
             env,
             address,
@@ -780,7 +777,7 @@ def _serve_lane_processes(
 ) -> None:
     from rlmesh import EnvServer
 
-    from ._editions import declaring
+    from ._editions import declaring, edition_declared_by
     from ._process_lanes import ProcessLanes
 
     if hasattr(env_source, "make"):
@@ -794,7 +791,7 @@ def _serve_lane_processes(
         envs = lanes.start(
             target, num_envs, make_kwargs, framework=framework, device=device
         )
-        with declaring(getattr(env_source, "workflow_edition", None)):
+        with declaring(edition_declared_by(env_source)):
             server = EnvServer(cast("Any", envs), address)
         lanes.watch(server)
         _mark("env")

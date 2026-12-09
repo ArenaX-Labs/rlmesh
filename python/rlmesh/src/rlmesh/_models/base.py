@@ -563,8 +563,10 @@ class ModelBase(Generic[ObsT, ActT]):
     #: Declared construction parameters for ``load``; keywords are validated against it
     #: before ``load(**config)`` runs. See :mod:`rlmesh.params`.
     params: ClassVar[ParamSpec | None] = None
-    #: The workflow edition this model was authored against; ``None`` runs at the current
-    #: edition; nothing at deploy time overrides it. See :doc:`/editions/index`.
+    #: The workflow edition this model was authored against; ``None`` runs at the oldest
+    #: edition this build knows; nothing at deploy time overrides it. See :doc:`/editions/index`.
+    edition: ClassVar[str | None] = None
+    #: Another name for :attr:`edition`; one class setting both to different editions is an error.
     workflow_edition: ClassVar[str | None] = None
     #: Compute device for model inputs (torch/jax only). Set it in :meth:`load`; rlmesh moves
     #: every obs tensor leaf onto it before :meth:`predict`. ``None`` leaves obs as decoded.
@@ -992,7 +994,9 @@ class ModelBase(Generic[ObsT, ActT]):
             self.native_chunk = native_chunk
             self.execution_horizon = loaded
             self.allow_fusion = allow_fusion
-            setattr(self, "workflow_edition", self._class_workflow_edition())  # noqa: B010
+            declared = self._class_workflow_edition()
+            setattr(self, "edition", declared)  # noqa: B010
+            setattr(self, "workflow_edition", declared)  # noqa: B010
 
     def _execution_horizon(self, explicit: int | None) -> int:
         """Marshal declarations to Rust, which selects and validates the horizon."""
@@ -1166,6 +1170,9 @@ class ModelBase(Generic[ObsT, ActT]):
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
+        from .._editions import declared_on
+
+        declared_on(cls)
         authored_init = cls.__dict__.get("__init__")
         if callable(authored_init):
 
@@ -1916,7 +1923,7 @@ class ModelBase(Generic[ObsT, ActT]):
         is not read. Keep the session on a private network.
 
         The model declares its workflow edition in the session's roster:
-        :attr:`workflow_edition`, else the oldest edition this build knows.
+        :attr:`edition`, else the oldest edition this build knows.
         """
         self._calls.check_open("serve()")
         self._require_device_support()
@@ -2051,8 +2058,9 @@ class ModelBase(Generic[ObsT, ActT]):
 
     def _class_workflow_edition(self) -> str | None:
         """The type-level edition declaration this model carries (see :meth:`_edition_origin`)."""
-        declared = getattr(self._edition_origin(), "workflow_edition", None)
-        return declared if isinstance(declared, str) else None
+        from .._editions import edition_declared_by
+
+        return edition_declared_by(self._edition_origin())
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"

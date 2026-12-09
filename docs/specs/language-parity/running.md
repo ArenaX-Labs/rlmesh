@@ -125,6 +125,39 @@ rlmesh_run_result_free(result);
 rlmesh_run_hooks_free(hooks);
 ```
 
+## 0.2 behaviour
+
+What 0.2 does here, in every language. Each change from 0.1 is named against the sealed [2026.06](../../editions/2026.06.md) edition. 2026.06 remains the baseline for anything a section here does not restate.
+
+### Execution Horizon
+
+The execution horizon `h` (2026.06, Predict) is no longer only the runtime's decision. A model may state it in its spec (`Timing(execution=K)`) or set it in `load()` from its checkpoint, read once after loading, and a served model publishes the loaded value in its describe envelope. The horizon a session runs at is the first of:
+
+1. the `run`/`bind` caller's explicit value;
+2. the value the model set in `load()`;
+3. the spec's timing;
+4. `1`.
+
+The bounds are unchanged: `1 ≤ h ≤ 1024`, and `h` never exceeds a declared native chunk.
+
+On a lockstep vector env (more than one lane, no `subset_step`), each lane replays its own chunk, where 2026.06 re-planned every lane when any lane's episode rolled. A lane predicts only when its own buffer drains or its episode ends, and each step sends one action from every lane's buffer, so a lane acts as it would alone. A lane whose episode ends is predicted on its final observation, and the rest of that chunk is dropped when its next episode starts. A run that prefetches the next chunk keeps whole-batch replay, so a run refuses a prefetch lead with `h > 1` on such an env.
+
+### Episodes
+
+A run's runtime still mints every episode id, but it no longer hands them to the env to adopt and echo (2026.06, Reset and Step); it attributes each completion to its own ids. The Python remote env clients still add the reserved `episode_ids` info key.
+
+Under `AUTORESET_MODE_NEXT_STEP` the env owns its episodes, so the runtime cannot truncate one. A counted episode that reaches the default step bound without ending now fails the run, naming the env slot; under 2026.06 it ran without bound. Where the runtime owns resets, the bound truncates the episode as before.
+
+`AUTORESET_MODE_SAME_STEP` is served on the Gym door (a lockstep `EnvServer` read by a `RemoteVectorEnv`) with Gymnasium's own semantics. A run (`Model.run`, `rlmesh.run`) still refuses it, by name.
+
+In a multi-lane batch, a fatal lane error wins over a recoverable one, and a batch where some lanes failed recoverably while others advanced ends the session, since replaying it would step the advanced lanes twice.
+
+### Seeds
+
+A `base_seed` derives each episode's reset seed from three inputs alone: the base, a seed key and the episode's slot, by FNV-1a masked to `[0, 2**32)` (`crates/rlmesh/conformance/episode_seeds.v1.json` pins it). The key is the environment, never the model or the session; a local run uses the env's id. The slot is the episode's trial ordinal, `trial_index_base` plus its index in the run. So two models given the same base and environment get the same episodes, and shards that split one total between them get the same set. Under 2026.06 the derivation also mixed the session id, which carried the process id, and the lane's reset generation, so two models' episodes never matched.
+
+`RANDOM_SAMPLE` seeds its action sampler with each episode's reset seed, so a seeded run reproduces its actions. An episode without a seed keeps the running stream; under 2026.06 the sampler always drew from OS entropy.
+
 ## Parity table
 
 Rust options structs follow R-6 and R-8; C structs follow R-19 (`struct_size`
