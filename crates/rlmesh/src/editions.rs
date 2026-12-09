@@ -2,10 +2,10 @@
 //!
 //! An edition is declared in source and never negotiated or overridden at deploy time. A
 //! participant runs at its type's declaration
-//! ([`Policy::workflow_edition`](crate::Policy::workflow_edition),
-//! [`EnvFactory::workflow_edition`](crate::EnvFactory::workflow_edition)), else the oldest
-//! edition this build knows, so a new edition never moves a participant that declares none.
-//! A plain env declares nothing.
+//! ([`Policy::edition`](crate::Policy::edition),
+//! [`EnvFactory::edition`](crate::EnvFactory::edition), or either's `workflow_edition`,
+//! another name for it), else the oldest edition this build knows, so a new edition never
+//! moves a participant that declares none. A plain env declares nothing.
 //!
 //! A blank value declares nothing. An edition this build does not know is the ValueError class.
 

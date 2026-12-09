@@ -66,7 +66,7 @@ class EnvFactory(ABC):
     #: Workflow edition this env was authored against (see :func:`rlmesh.current_workflow_edition`).
     #: ``None`` runs at the oldest edition this build knows; nothing at deploy time overrides it.
     edition: ClassVar[str | None] = None
-    #: The older name for :attr:`edition`, still accepted; declaring both differently is an error.
+    #: Another name for :attr:`edition`; one class setting both to different editions is an error.
     workflow_edition: ClassVar[str | None] = None
     #: Framework bridge pinned by a framework-specific subclass; ``None`` is numpy.
     _bridge: ClassVar[ValueBridge | None] = None
@@ -74,6 +74,9 @@ class EnvFactory(ABC):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         # Stamp ``tags`` onto every env ``make()`` returns so a locally made env carries its contract.
         super().__init_subclass__(**kwargs)
+        from ._editions import declared_on
+
+        declared_on(cls)
         _check_tag_params(cls)
         _check_render_params(cls)
         user_make = cls.__dict__.get("make")

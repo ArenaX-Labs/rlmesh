@@ -123,7 +123,7 @@ rlmesh_adapter_free(adapter);
 
 ## 0.2 behaviour
 
-What 0.2 does here, in every language. Each change from 0.1 is named against the sealed [2026.06](../../editions/2026.06.md) edition.
+What 0.2 does here, in every language. Each change from 0.1 is named against the sealed [2026.06](../../editions/2026.06.md) edition. 2026.06 remains the baseline for anything a section here does not restate.
 
 ### Adapter Resolution
 

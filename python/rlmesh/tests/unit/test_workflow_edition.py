@@ -97,7 +97,7 @@ def test_a_factory_or_model_declares_its_edition_as_edition() -> None:
         assert runtime["workflow_edition"] == "2026.12"
 
 
-def test_two_disagreeing_edition_declarations_are_refused_naming_both() -> None:
+def test_one_class_setting_both_names_differently_is_refused_naming_it() -> None:
     import rlmesh
     from rlmesh._editions import edition_declared_by
 
@@ -105,15 +105,114 @@ def test_two_disagreeing_edition_declarations_are_refused_naming_both() -> None:
         edition = "2026.12"
         workflow_edition = " 2026.12 "
 
-    class Disagreeing(rlmesh.EnvFactory):
-        edition = "2026.12"
-        workflow_edition = "2027.06"
+    assert edition_declared_by(Agreeing) == "2026.12"
+    with pytest.raises(
+        ValueError,
+        match=r"Disagreeing sets edition = '2026\.12' and workflow_edition = '2027\.06'",
+    ):
+
+        class Disagreeing(rlmesh.EnvFactory):
+            edition = "2026.12"
+            workflow_edition = "2027.06"
+
+            def make(self) -> object:
+                raise NotImplementedError
+
+    with pytest.raises(ValueError, match=r"Torn sets edition"):
+
+        class Torn(rlmesh.Model):
+            edition = "2026.12"
+            workflow_edition = "2027.06"
+
+            def predict(self, observation: object) -> int:
+                return 0
+
+
+@pytest.mark.parametrize(
+    ("base_name", "sub_name"),
+    [("workflow_edition", "edition"), ("edition", "workflow_edition")],
+)
+def test_a_subclass_overrides_its_base_under_either_name(
+    base_name: str, sub_name: str
+) -> None:
+    import rlmesh
+    from rlmesh._editions import edition_declared_by
+
+    base = type(
+        "Base",
+        (rlmesh.EnvFactory,),
+        {base_name: "2026.12", "make": lambda self: None},
+    )
+    sub = type("Sub", (base,), {sub_name: "2027.06"})
+    assert edition_declared_by(sub) == "2027.06"
+    assert edition_declared_by(sub()) == "2027.06"
+    assert edition_declared_by(base) == "2026.12"
+
+
+def test_an_unknown_edition_declared_only_as_edition_is_refused() -> None:
+    import rlmesh
+
+    class Factory(rlmesh.EnvFactory):
+        edition = UNKNOWN_EDITION
 
         def make(self) -> object:
             raise NotImplementedError
 
-    assert edition_declared_by(Agreeing) == "2026.12"
-    with pytest.raises(
-        ValueError, match=r"edition = '2026\.12' and workflow_edition = '2027\.06'"
-    ):
-        rlmesh.describe_json(Disagreeing, kind="env")
+    class Policy(rlmesh.Model):
+        edition = UNKNOWN_EDITION
+
+        def predict(self, observation: object) -> int:
+            return 0
+
+    for source, kind in ((Factory, "env"), (Policy, "model")):
+        with pytest.raises(ValueError, match=UNKNOWN_EDITION):
+            rlmesh.describe_json(source, kind=kind)
+
+
+class _TinyEnv:
+    def __init__(self) -> None:
+        from rlmesh import spaces
+
+        self.observation_space = spaces.Discrete(1)
+        self.action_space = spaces.Discrete(1)
+
+    def reset(
+        self, *, seed: object = None, options: object = None
+    ) -> tuple[int, dict[str, object]]:
+        return 0, {}
+
+    def step(self, action: object) -> tuple[int, float, bool, bool, dict[str, object]]:
+        return 0, 1.0, True, False, {}
+
+    def close(self) -> None:
+        pass
+
+
+def test_edition_on_a_type_rlmesh_does_not_own_counts_only_in_edition_shape() -> None:
+    import rlmesh
+    from rlmesh._editions import edition_declared_by
+
+    class ThirdPartyPolicy:
+        edition = "v2-large"
+
+        def __call__(self, observation: object) -> int:
+            return 0
+
+    class DeluxeEnv(_TinyEnv):
+        edition = "deluxe"
+
+    class ShapedEnv(_TinyEnv):
+        edition = UNKNOWN_EDITION
+
+    class OlderNameEnv(_TinyEnv):
+        workflow_edition = "deluxe"
+
+    assert (
+        rlmesh.Model(ThirdPartyPolicy()).run(_TinyEnv(), episodes=1).num_episodes == 1
+    )
+    assert rlmesh.Model(lambda _obs: 0).run(DeluxeEnv(), episodes=1).num_episodes == 1
+    assert edition_declared_by(DeluxeEnv) is None
+    assert edition_declared_by(ShapedEnv) == UNKNOWN_EDITION
+    assert edition_declared_by(OlderNameEnv) == "deluxe"
+    with pytest.raises(ValueError, match=UNKNOWN_EDITION):
+        rlmesh.Model(lambda _obs: 0).run(ShapedEnv(), episodes=1)

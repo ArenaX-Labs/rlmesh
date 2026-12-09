@@ -153,8 +153,8 @@ pub trait Policy: Send + 'static {
         None
     }
 
-    /// The older name for [`edition`](Self::edition), still accepted. Declaring both
-    /// with different editions is an error naming both.
+    /// Another name for [`edition`](Self::edition). Declaring both with different
+    /// editions is an error naming both.
     fn workflow_edition() -> Option<String>
     where
         Self: Sized,
