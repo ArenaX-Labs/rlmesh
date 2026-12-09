@@ -22,7 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Fixed
 
-- A chunked model on a single-lane route whose environment resets itself (`NEXT_STEP` autoreset, with `num_envs=1` or on a lane endpoint) plans each new episode's first action on that episode's reset observation. It acted on the rest of a chunk planned on the previous episode's final observation, so with an execution horizon `h > 1`, the first `h - 1` actions of every episode after the first came from the episode before. Those actions are now planned on the episode's own observations, so scores of such runs can change.
+- A chunked or prefetching model on a single-lane route whose environment resets itself (an environment, or a lane of a lane endpoint, whose metadata declares `NEXT_STEP` autoreset) plans each new episode's first action on that episode's reset observation. It acted on what was left of a plan made on the previous episode's final observation: the rest of the chunk with an execution horizon `h > 1`, or a prefetched action with a prefetch lead. Scores of such runs can change.
 
 ## [0.2.0-alpha.5] - 2026-12-07
 

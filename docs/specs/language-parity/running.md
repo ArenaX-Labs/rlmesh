@@ -142,7 +142,7 @@ The bounds are unchanged: `1 ≤ h ≤ 1024`, and `h` never exceeds a declared n
 
 On a lockstep vector env (more than one lane, no `subset_step`), each lane replays its own chunk, where 2026.06 re-planned every lane when any lane's episode rolled. A lane predicts only when its own buffer drains or its episode ends, and each step sends one action from every lane's buffer, so a lane acts as it would alone. A lane whose episode ends is predicted on its final observation, and the rest of that chunk is dropped when its next episode starts. A run that prefetches the next chunk keeps whole-batch replay, so a run refuses a prefetch lead with `h > 1` on such an env.
 
-A single-lane route whose env resets itself (`NEXT_STEP`, with `num_envs=1` or on a lane endpoint) drops the rest of a chunk when its episode rolls, as 2026.06 specifies, so a new episode's first action is planned on its reset observation.
+A single-lane route whose env resets itself (an env, or a lane of a lane endpoint, whose metadata declares `NEXT_STEP`) drops the rest of a chunk, and any prefetched one, when its episode rolls, as 2026.06 specifies, so a new episode's first action is planned on its reset observation.
 
 ### Episodes
 
