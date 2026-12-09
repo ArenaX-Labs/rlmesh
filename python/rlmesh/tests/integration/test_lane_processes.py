@@ -211,7 +211,7 @@ def test_a_lane_that_fails_to_start_fails_the_server(serve: Any) -> None:
     assert served.proc.wait(60) == 1
     output = served.output()
     assert "make was told to fail" in output
-    assert "before it was ready" in output
+    assert "before the server was ready" in output
 
 
 def test_one_lane_serves_in_this_process(serve: Any) -> None:
@@ -263,6 +263,41 @@ def test_an_env_error_from_a_live_lane_returns_promptly(serve: Any) -> None:
     with pytest.raises(ValueError, match="action 2 is refused"):
         client.step(np.array([2, 0]))
     assert time.monotonic() - started < 0.9
+
+
+def _raised(served: Served, actions: list[int]) -> tuple[list[str], str]:
+    client = _client(served.address)
+    client.reset(seed=[1, 2])
+    with pytest.raises(Exception) as raised:
+        client.step(np.array(actions))
+    client.close()
+    return [cls.__name__ for cls in type(raised.value).__mro__], str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "actions", [[2, 0], [3, 0], [4, 4]], ids=["builtin", "custom", "recoverable"]
+)
+def test_a_process_lane_raises_what_a_thread_lane_raises(
+    serve: Any, actions: list[int]
+) -> None:
+    on_threads = _raised(serve(2, "thread", work=1000), actions)
+    on_processes = _raised(serve(2, "process", work=1000), actions)
+    assert on_processes == on_threads
+    assert on_processes[1].count("failed: ") <= 1, on_processes[1]
+
+
+def test_a_supervisor_stopping_the_server_and_its_lanes_is_a_clean_stop(
+    serve: Any,
+) -> None:
+    served = serve(2, "process", work=1000)
+    pids = _lane_pids(_client(served.address))
+    for pid in pids:
+        os.kill(pid, signal.SIGTERM)
+    time.sleep(0.3)
+    served.proc.send_signal(signal.SIGTERM)
+    assert served.proc.wait(30) == 0, served.output()
+    assert "RLMesh stopped" not in served.output()
+    assert _gone(pids, within=20)
 
 
 def test_a_command_line_target_a_child_can_resolve_again_runs_in_processes(

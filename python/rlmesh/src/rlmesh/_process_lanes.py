@@ -48,6 +48,11 @@ _NOT_INHERITED = (
     "RLMESH_FRAMEWORK",
     "RLMESH_DEVICE",
     "RLMESH_MAKE_KWARGS",
+    "RLMESH_MAX_BATCH_SIZE",
+    "RLMESH_BATCH_WINDOW_MS",
+    "RLMESH_BATCH_BYTE_BUDGET",
+    "RLMESH_MAX_IN_FLIGHT_BATCHES",
+    "RLMESH_BATCH_RECORDS",
 )
 
 
@@ -83,9 +88,32 @@ def _entrypoint(source: object, given: str | None) -> str | None:
     return target if _resolves_to(target, source) else None
 
 
+def _same(sent: object, received: object) -> bool:
+    if type(sent) is not type(received):
+        return False
+    if isinstance(sent, dict):
+        sent_map, received_map = (
+            cast("dict[object, object]", sent),
+            cast("dict[object, object]", received),
+        )
+        return sent_map.keys() == received_map.keys() and all(
+            _same(value, received_map[key]) for key, value in sent_map.items()
+        )
+    if isinstance(sent, list):
+        sent_list, received_list = (
+            cast("list[object]", sent),
+            cast("list[object]", received),
+        )
+        return len(sent_list) == len(received_list) and all(
+            _same(a, b) for a, b in zip(sent_list, received_list, strict=True)
+        )
+    return sent == received
+
+
 def _survives_json(make_kwargs: Mapping[str, object]) -> bool:
+    """Whether the make arguments reach a child as the same values of the same types."""
     try:
-        return json.loads(json.dumps(dict(make_kwargs))) == dict(make_kwargs)
+        return _same(dict(make_kwargs), json.loads(json.dumps(dict(make_kwargs))))
     except (TypeError, ValueError):
         return False
 
@@ -99,6 +127,7 @@ def choose_lane_mode(
     vectorization_mode: str | None,
     make_kwargs: Mapping[str, object],
     entrypoint: str | None = None,
+    device: object | None = None,
 ) -> str | None:
     """The target to start one process per lane from, or ``None`` for threads.
 
@@ -107,14 +136,14 @@ def choose_lane_mode(
     :class:`LaneModeError` when ``lane_mode="process"`` cannot be met.
     """
     lanes = f"{num_envs} lanes"
-    if lane_mode == "thread":
-        _say(f"{lanes} on threads: the lane mode is thread")
-        return None
-    if lane_mode is None and vectorization_mode is not None:
+    if lane_mode != "process" and vectorization_mode is not None:
         _say(
             f"{lanes} as one vector environment: vectorization mode "
             f"{vectorization_mode!r} is set"
         )
+        return None
+    if lane_mode == "thread":
+        _say(f"{lanes} on threads: the lane mode is thread")
         return None
     target = _entrypoint(source, entrypoint)
     if sys.platform == "win32":
@@ -130,6 +159,8 @@ def choose_lane_mode(
         )
     elif not _survives_json(make_kwargs):
         blocker = "its make arguments do not survive JSON, which a child process needs"
+    elif device is not None and not isinstance(device, str):
+        blocker = f"device {device!r} is not a string a child process can be given"
     else:
         blocker = None
     if lane_mode == "process":
@@ -152,7 +183,7 @@ class _Child:
         self.index = index
         self.proc = proc
         self.ready = ready
-        self.closing = False
+        self.closing = threading.Event()
         self.idle = threading.Event()
         self.idle.set()
         self.ended = threading.Event()
@@ -200,7 +231,7 @@ class _Lane:
         return _numpy_bridge.decode(frame)
 
     def close(self) -> None:
-        self._child.closing = True
+        self._child.closing.set()
         with contextlib.suppress(Exception):
             self._client.close()
         if self._child.proc.poll() is None:
@@ -228,7 +259,8 @@ def _as_raised(exc: Exception, phase: str) -> Exception:
     """The exception the child's env raised, as far as the wire carried it."""
     from ._rlmesh import EnvironmentException, RecoverableEnvironmentException
 
-    message = str(exc).removeprefix(f"{phase} failed: ")
+    # str() adds the wire code ("[INTERNAL] "); the child's text is the exception's argument.
+    message = BaseException.__str__(exc).removeprefix(f"{phase} failed: ")
     if getattr(exc, "is_recoverable", False):
         return RecoverableEnvironmentException(message)
     builtin = getattr(builtins, type(exc).__name__, None)
@@ -281,13 +313,16 @@ class ProcessLanes:
         read_fd, self._watch_fd = os.pipe()
         identities: list[str] = []
         try:
+            # sys.path is set before any other import, so the child resolves what this process does.
             command = [
                 sys.executable,
-                "-m",
-                "rlmesh._process_lanes",
+                *_interpreter_flags(),
+                "-c",
+                _CHILD_BOOT,
                 str(read_fd),
                 target,
-                json.dumps(sys.path),
+                str(os.getpid()),
+                *sys.path,
             ]
             for index in range(num_envs):
                 identity, _ = launch_identity()
@@ -315,7 +350,16 @@ class ProcessLanes:
                 self.children, identities, ports, strict=True
             ):
                 address = launched_address(identity, f"127.0.0.1:{port}", "env")
-                self.lanes.append(_Lane(child, client_cls(address, runtime_info=False)))
+                try:
+                    self.lanes.append(
+                        _Lane(child, client_cls(address, runtime_info=False))
+                    )
+                except Exception:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        child.proc.wait(1.0)
+                    self._raise_if_any_exited()
+                    raise
+            self._raise_if_any_exited()
         except BaseException:
             self.stop()
             raise
@@ -324,21 +368,24 @@ class ProcessLanes:
 
     def _wait_ready(self) -> list[int]:
         ports: dict[int, int] = {}
-        while len(ports) < len(self.children):
+        while True:
+            self._raise_if_any_exited()
+            if len(ports) == len(self.children):
+                return [ports[child.index] for child in self.children]
             for child in self.children:
-                if child.index in ports:
-                    continue
-                with contextlib.suppress(OSError, ValueError):
-                    with open(child.ready, encoding="utf-8") as ready:
-                        ports[child.index] = int(json.load(ready)["port"])
-                        continue
-                status = child.proc.poll()
-                if status is not None:
-                    raise LaneExitedError(
-                        f"{child.exited(status)} before it was ready; its output is above"
-                    )
+                if child.index not in ports:
+                    with contextlib.suppress(OSError, ValueError, KeyError):
+                        with open(child.ready, encoding="utf-8") as ready:
+                            ports[child.index] = int(json.load(ready)["port"])
             time.sleep(0.05)
-        return [ports[child.index] for child in self.children]
+
+    def _raise_if_any_exited(self) -> None:
+        for child in self.children:
+            status = child.proc.poll()
+            if status is not None:
+                raise LaneExitedError(
+                    f"{child.exited(status)} before the server was ready; its output is above"
+                )
 
     def watch(self, server: EnvServer) -> None:
         """Stop ``server`` when a child exits that was not asked to."""
@@ -355,7 +402,11 @@ class ProcessLanes:
         status = child.proc.wait()
         child.status = status
         child.ended.set()
-        if self._stopping or child.closing:
+        if self._stopping or child.closing.is_set():
+            return
+        # A clean exit while the server is shutting down (a supervisor signalling every process)
+        # is not a failure: the server closes this lane as its own shutdown reaches it.
+        if status == 0 and child.closing.wait(_FINALIZE_JOIN_SECONDS):
             return
         if self.failure is None:
             self.failure = child.exited(status)
@@ -368,7 +419,7 @@ class ProcessLanes:
         """Ask every child to stop, wait for them, then kill the ones still running."""
         self._stopping = True
         for child in self.children:
-            child.closing = True
+            child.closing.set()
             if child.proc.poll() is None:
                 child.proc.send_signal(signal.SIGTERM)
         deadline = time.monotonic() + _FINALIZE_JOIN_SECONDS
@@ -409,21 +460,50 @@ def _exit_with_parent(fd: int) -> None:
     os._exit(1)
 
 
-def _die_with_parent_on_linux() -> None:
+def _die_with_parent_on_linux(parent: int) -> None:
     # Backstop for an env call that never returns, which would keep the pipe watcher from running.
     if not sys.platform.startswith("linux"):
         return
     import ctypes
 
     pr_set_pdeathsig = 1
-    with contextlib.suppress(OSError, AttributeError):
-        ctypes.CDLL(None, use_errno=True).prctl(pr_set_pdeathsig, signal.SIGKILL)
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(pr_set_pdeathsig, signal.SIGKILL) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG) failed")
+    except (OSError, AttributeError) as exc:
+        _say(
+            f"the parent-death signal is not armed ({exc}); the parent's pipe still ends this lane"
+        )
+        return
+    # A parent that died before the signal was armed never sends it.
+    if os.getppid() != parent:
+        os._exit(1)
 
 
-def _child_main(argv: list[str]) -> int:
-    fd, target, path = int(argv[0]), argv[1], cast("list[str]", json.loads(argv[2]))
-    sys.path[:] = path
-    _die_with_parent_on_linux()
+def _interpreter_flags() -> list[str]:
+    flags = cast(
+        "Callable[[], list[str]]",
+        subprocess._args_from_interpreter_flags,  # pyright: ignore[reportAttributeAccessIssue]
+    )
+    return flags()
+
+
+_CHILD_BOOT = (
+    "import sys; sys.path[:] = sys.argv[4:]; "
+    "from rlmesh._process_lanes import run_child; "
+    "raise SystemExit(run_child(sys.argv[1:4]))"
+)
+
+
+def _no_describe(*_args: object) -> None:
+    return None
+
+
+def run_child(argv: list[str]) -> int:
+    """Serve one lane: the entry a lane process starts in."""
+    fd, target, parent = int(argv[0]), argv[1], int(argv[2])
+    _die_with_parent_on_linux(parent)
     threading.Thread(
         target=_exit_with_parent, args=(fd,), name="rlmesh-lane-parent", daemon=True
     ).start()
@@ -431,12 +511,10 @@ def _child_main(argv: list[str]) -> int:
 
     # The parent announces the endpoint; a child's own serving line would read as the endpoint's.
     serve._print_serving_line = lambda _ready: None  # pyright: ignore[reportPrivateUsage]
+    # The parent describes the endpoint; no one reads a lane's own envelope.
+    serve._handshake_describe = _no_describe  # pyright: ignore[reportPrivateUsage]
     try:
         return serve.main(["--env", target])
     finally:
         if _orphaned.is_set():
             _remove_ready_dir()
-
-
-if __name__ == "__main__":
-    raise SystemExit(_child_main(sys.argv[1:]))

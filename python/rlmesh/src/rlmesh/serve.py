@@ -32,11 +32,14 @@ run. Process lanes are workflow edition 2026.12's default. A startup line says
 which mode is in use and why.
 
 A factory's ``prepare()`` runs once here before any child starts, then again
-in each child, so it must be safe to run again. The server waits for the
+in each child, all at once, so it must be safe to run again and by several
+processes at once. The server waits for the
 children for as long as they run, then serves. A child that exits before it
 is ready stops the server with exit status 1, naming the lane, after its own
 output. A child that exits while serving fails the call in progress on its
-lane, stops the endpoint, and the process exits 1. On shutdown each child
+lane, stops the endpoint, and the process exits 1; a child that exits 0
+once the server's own shutdown has begun, as when a supervisor signals every
+process, is a clean stop. On shutdown each child
 closes its environment, and the server stops any still running after 15
 seconds. A child also stops when the server goes away, however it ended,
 once its environment call in progress returns. On Linux the kernel kills it
@@ -663,8 +666,8 @@ def serve_env(
     source by ``module:qualname``, the make arguments survive a JSON round
     trip, no ``vectorization_mode`` is set and the platform is not Windows,
     and threads otherwise. A factory's ``prepare()`` runs once here before
-    any child starts, then again in each child, so it must be safe to run
-    again. Each process lane is a full process
+    any child starts, then again in each child at once, so it must be safe
+    to run again and by several processes at once. Each process lane is a full process
     with its own interpreter, simulator and render context, so CPU and memory
     grow with the lane count. See :mod:`rlmesh.serve` for when to choose
     threads and how the children start and stop.
@@ -700,6 +703,7 @@ def serve_env(
             vectorization_mode=vectorization_mode,
             make_kwargs=make_kwargs,
             entrypoint=_entrypoint_text.get(),
+            device=device,
         )
         if target is not None:
             _serve_lane_processes(

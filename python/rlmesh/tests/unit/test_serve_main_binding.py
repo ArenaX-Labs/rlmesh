@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import enum
 import inspect
 from typing import Any, cast
 
@@ -316,12 +317,17 @@ class LaneFactory(rlmesh.EnvFactory):
 LANE_FACTORY = LaneFactory()
 
 
+class _Mode(enum.IntEnum):
+    HARD = 1
+
+
 def _choose(
     source: object,
     lane_mode: str | None,
     edition: str = "2026.12",
     vectorization_mode: str | None = None,
     entrypoint: str | None = None,
+    device: object | None = None,
     **make_kwargs: object,
 ) -> str | None:
     from rlmesh._process_lanes import choose_lane_mode
@@ -334,6 +340,7 @@ def _choose(
         vectorization_mode=vectorization_mode,
         make_kwargs=make_kwargs,
         entrypoint=entrypoint,
+        device=device,
     )
 
 
@@ -354,11 +361,20 @@ def test_lane_mode_rule(
     assert _choose(LaneFactory, None, seed=object()) is None
     assert _choose(LaneFactory, None, pair=(1, 2)) is None
     assert _choose(LaneFactory, "thread") is None
+    assert _choose(LaneFactory, None, levels=[{"mode": _Mode.HARD}]) is None
+    assert _choose(LaneFactory, None, nested={"a": [1, {"b": (2,)}]}) is None
+    assert _choose(LaneFactory, None, device=0) is None
     lines = capsys.readouterr().err.splitlines()
-    assert len(lines) == 5
+    assert len(lines) == 8
     assert all(line.startswith("RLMesh lanes: 4 lanes on threads") for line in lines)
     assert _choose(LaneFactory, None, vectorization_mode="sync") is None
     assert "one vector environment" in capsys.readouterr().err
+    assert _choose(LaneFactory, "thread", vectorization_mode="sync") is None
+    assert "one vector environment" in capsys.readouterr().err
+    assert (
+        _choose(LaneFactory, None, device="cuda:0", nested={"a": [1.5, None]}) == target
+    )
+    capsys.readouterr()
     assert _choose(LaneFactory(), None, entrypoint=f"{__name__}:LaneFactory") is None
     assert _choose(LANE_FACTORY, None, entrypoint=f"{__name__}:LANE_FACTORY") == (
         f"{__name__}:LANE_FACTORY"

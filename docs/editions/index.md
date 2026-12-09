@@ -72,7 +72,7 @@ stateDiagram-v2
     Sealed --> Sealed: spec immutable, known through its release line
 ```
 
-Before 1.0, a new minor may drop a sealed edition. `[workflow.dropped_editions]` in `rlmesh.toml` names each one with its reason, and the record stays so its spec checksum is still verified. 0.2 drops `2026.06`, the 0.1 edition, because 0.2 replaces the 0.1 gRPC protocol with realtime sessions; see [upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
+A released edition is never removed. A participant that declares no edition runs at the oldest one its build knows, so removing that edition would change what every undeclared participant runs at. The one exception is the 0.1 edition: 0.2 drops `2026.06` because it replaces the 0.1 gRPC protocol with realtime sessions; see [upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/). `[workflow.dropped_editions]` in `rlmesh.toml` records it with that reason, and the record stays so its spec checksum is still verified.
 
 ## Enforcement
 

@@ -534,7 +534,7 @@ typedef struct RLMeshBuildInfo {
   size_t struct_size;
   const char* version;
   const char* protocol_generation;
-  const char* workflow_edition; /* the bare YYYY.MM edition this build runs at */
+  const char* workflow_edition; /* the newest bare YYYY.MM edition this build knows */
   RLMeshBuildSource build_source;
   uint32_t session_wire_revision;
   const char* git;
@@ -550,10 +550,10 @@ struct RLMeshBytes; /* defined below */
  * rlmesh_bytes_free). */
 RLMESH_API RLMeshStatus rlmesh_build_info_repr(struct RLMeshBytes* out);
 
-/* The bare YYYY.MM workflow edition this build runs at (static): the value to
+/* The newest bare YYYY.MM workflow edition this build knows (static): the value to
  * declare. A served model or factory env runs at its declaration (the vtable's or
- * factory attributes' workflow_edition), else this edition; a plain env declares
- * nothing. An edition this build does not know is
+ * factory attributes' workflow_edition), else at the oldest edition this build
+ * knows; a plain env declares nothing. An edition this build does not know is
  * ERR_VALUE. */
 RLMESH_API const char* rlmesh_current_workflow_edition(void);
 

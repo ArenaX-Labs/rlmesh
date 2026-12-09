@@ -54,9 +54,10 @@ pub struct BuildInfo {
     /// may break before 0.2.0 freezes it, and two builds on different
     /// revisions cannot talk.
     pub session_wire_revision: u32,
-    /// The bare `YYYY.MM` workflow edition this build runs at when nothing
-    /// declares one ([`current_workflow_edition`](crate::current_workflow_edition)),
-    /// the same on every build of a release line.
+    /// The newest bare `YYYY.MM` workflow edition this build knows
+    /// ([`current_workflow_edition`](crate::current_workflow_edition)), the same on
+    /// every build of a release line. A participant that declares none runs at the
+    /// oldest this build knows.
     pub workflow_edition: &'static str,
     /// How the build was made.
     pub build_source: BuildSource,

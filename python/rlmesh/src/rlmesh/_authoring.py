@@ -144,8 +144,9 @@ class EnvFactory(ABC):
 
         It can run more than once: ``describe`` runs it for each build, and a
         server whose lanes run in processes runs it once before starting them
-        and again in each lane's process. Make it safe to run again, for
-        example by skipping a download that is already on disk.
+        and again in each lane's process, where the lanes run theirs at the
+        same time. Make it safe to run again, and by several processes at
+        once, for example by skipping a download that is already on disk.
         """
 
     @classmethod

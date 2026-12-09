@@ -134,7 +134,7 @@ pub extern "C" fn rlmesh_build_source_str(source: i32) -> *const c_char {
     }
 }
 
-/// The bare `YYYY.MM` workflow edition this build runs at, static.
+/// The newest bare `YYYY.MM` workflow edition this build knows, static.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_current_workflow_edition() -> *const c_char {
     static EDITION: LazyLock<CString> =

@@ -17,7 +17,7 @@ pub(crate) static VERSION_LINE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `0.2.0 (dev build of 1a2b3c4d5e6f) · edition 2026.10 · session wire 2`.
+/// `0.2.0 (dev build of 1a2b3c4d5e6f) · edition 2026.12 · session wire 2`.
 pub(crate) fn version_line(
     version: &str,
     source: BuildSource,
@@ -55,14 +55,14 @@ mod tests {
                 "0.2.0-alpha.1",
                 BuildSource::Git,
                 Some("1a2b3c4d5e6f"),
-                "2026.10",
+                "2026.12",
                 2,
             ),
-            "0.2.0-alpha.1 (dev build of 1a2b3c4d5e6f) · edition 2026.10 · session wire 2"
+            "0.2.0-alpha.1 (dev build of 1a2b3c4d5e6f) · edition 2026.12 · session wire 2"
         );
         assert_eq!(
-            version_line("0.2.0", BuildSource::Release, None, "2026.10", 2),
-            "0.2.0 (release build) · edition 2026.10 · session wire 2"
+            version_line("0.2.0", BuildSource::Release, None, "2026.12", 2),
+            "0.2.0 (release build) · edition 2026.12 · session wire 2"
         );
         assert_eq!(
             build_kind(BuildSource::Package, None),

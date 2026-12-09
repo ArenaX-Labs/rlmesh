@@ -232,6 +232,15 @@ mod tests {
                  resets), run/plan.rs and doctor/env.rs still send TRIAL_INDEX_OPTION, so read \
                  the published key there too"
             );
+            assert_eq!(
+                rlmesh_proto::defaults(*edition).conformance_warning_info_key,
+                rlmesh_proto::defaults(rlmesh_proto::Edition::current())
+                    .conformance_warning_info_key,
+                "{edition} changes the conformance-warning key: env/wire.rs \
+                 (inject_conformance_warnings) and the Python server's py_environment.rs \
+                 (inject_conformance_warnings) still write the current edition's key, so \
+                 write the published key there too"
+            );
         }
     }
 

@@ -10,12 +10,16 @@ import numpy as np
 import rlmesh
 
 
+class JammedError(Exception):
+    pass
+
+
 class Busy:
     def __init__(self, work: int) -> None:
         from rlmesh import spaces
 
         self.observation_space = spaces.Box(0.0, 1.0, shape=(2,), dtype="float32")
-        self.action_space = spaces.Discrete(3)
+        self.action_space = spaces.Discrete(5)
         self.metadata = {"render_fps": 4}
         self.render_mode = "rgb_array"
         self.work = work
@@ -34,6 +38,10 @@ class Busy:
     def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, object]]:
         if int(action) == 2:
             raise ValueError("action 2 is refused")
+        if int(action) == 3:
+            raise JammedError("the gripper is jammed")
+        if int(action) == 4:
+            raise rlmesh.RecoverableEnvironmentException("solver hiccup")
         started = time.monotonic()
         sum(range(self.work))
         self.steps += 1

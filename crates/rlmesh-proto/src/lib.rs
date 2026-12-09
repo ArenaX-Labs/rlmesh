@@ -291,6 +291,7 @@ pub fn update_peer_info_override(edit: impl FnOnce(&mut PeerInfoOverride)) {
 /// Build advisory [`PeerInfo`](core::v1::PeerInfo) diagnostics for a handshake.
 pub fn peer_info(component: &str) -> core::v1::PeerInfo {
     let mut extra = HashMap::new();
+    // The newest edition this build knows, a build fact; the edition a participant runs at rides its attach.
     extra.insert(
         "rlmesh.workflow.edition".to_string(),
         CURRENT_WORKFLOW_EDITION.to_string(),
@@ -599,6 +600,12 @@ mod tests {
             assert_eq!(edition.to_string(), edition.name());
         }
         assert_eq!(Edition::ALL.last(), Some(&Edition::current()));
+        assert!(
+            Edition::ALL
+                .windows(2)
+                .all(|pair| pair[0].name() < pair[1].name()),
+            "Edition::ALL must ascend: the undeclared edition is its first"
+        );
         assert_eq!(
             Edition::parse(&format!("  {CURRENT_WORKFLOW_EDITION}  ")),
             Ok(Edition::current())
