@@ -121,6 +121,30 @@ rlmesh_wrapped_predict_free(predict);
 rlmesh_adapter_free(adapter);
 ```
 
+## 0.2 behaviour
+
+What 0.2 does here, in every language. Each change from 0.1 is named against the sealed [2026.06](../../editions/2026.06.md) edition.
+
+### Adapter Resolution
+
+The resolver no longer makes a lossy fit between a model's spec and an env's tags silently. Each fit below fails `ResolveAdapter` (and a session's bind) with an adapter-resolution error unless the model spec allows it by name in `allow`:
+
+| Fit                                                                                                             | Allowed by      |
+| --------------------------------------------------------------------------------------------------------------- | --------------- |
+| Both sides declare a gripper `polarity`, and they differ: the value is reversed into the declared range.        | `flip_gripper`  |
+| Both sides declare a delta `unit`, and they differ: the command is rescaled.                                    | `convert_units` |
+| A model state input reads the leading `dim` elements of a wider env state field.                                | `select_state`  |
+| A model camera input is fed from the env's only camera under another role (a wrist input, a third-person view). | `rebind_camera` |
+| A model output no env actuator consumes is discarded.                                                           | `drop_action`   |
+
+Under 2026.06 the state truncation and the dropped output bound silently and the rebound camera bound with a caution; polarity and units were not declared at all. A side that declares no polarity or unit is not checked, and the resolve reports that as an info advisory.
+
+What a resolve tolerated or applied (an allowed fit, a zero-filled optional input) is returned to the caller in `RunResult.advisories` whether the model runs in process or is served, instead of only being logged. On a session the driver asks for them on resolve (`ModelResolve.reads_advisories`) and the model answers them on `ModelResolved.advisories`.
+
+### Rotation Encodings
+
+A rotation conversion between encodings computes in 64-bit floating point; 2026.06 rounded through 32-bit. Reordering a quaternion between `quat_wxyz` and `quat_xyzw` is a permutation of its components that keeps the input's sign and norm, with no canonicalisation to `w ≥ 0`; 2026.06 sent the reorder through a rotation matrix, which could flip the sign. A quaternion produced from any other encoding has the sign the largest-diagonal method gives, as in 2026.06. Both changes can shift trajectories bit-for-bit against 2026.06. A model that needs a canonical quaternion sign declares it in its spec.
+
 ## Parity table
 
 Defaults equal Python's everywhere (R-6). Leaf checks run in the `ModelSpec` /

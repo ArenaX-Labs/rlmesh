@@ -1,12 +1,12 @@
 # Workflow Editions
 
-A workflow edition is a named row of behavioural defaults: the values a participant would otherwise hardcode, such as the default episode step bound, the trial-index reset option key, and the info keys an episode's success is read from. An edition is named `YYYY.MM`, and each has one spec document in this section.
+A workflow edition is a participant's own defaults, named `YYYY.MM`: the values it would otherwise hardcode, such as the episode step bound it asks a driver to apply, the reset option that carries the trial ordinal, and how its lanes are served. It works like Rust's `edition` or Home Manager's `home.stateVersion`: an author writes down the edition they wrote against and leaves it until they choose to move it.
 
-Editions answer a different question than the wire. The protocol generation (`rlmesh-realtime-v1`) and the session wire revision decide whether two builds can talk at all (see [compatibility](https://rlmesh.dev/docs/releases/compatibility/)). The edition decides which defaults apply once they do.
+Editions answer a different question than the wire. The protocol generation (`rlmesh-realtime-v1`) and the session wire revision decide whether two builds can talk at all (see [compatibility](https://rlmesh.dev/docs/releases/compatibility/)). An edition decides a participant's defaults once they do.
 
 ## Declaring an Edition
 
-An edition is a local declaration, like Rust's `edition` or Home Manager's `home.stateVersion`: you write down the edition you authored against and leave it until you deliberately move it. It is never negotiated between participants.
+Declare the edition on the environment or model type:
 
 ```python
 import rlmesh
@@ -15,14 +15,28 @@ import rlmesh
 class MyEnv(rlmesh.EnvFactory):
     # What rlmesh.current_workflow_edition() printed on the build you
     # authored against. Leave it here until you deliberately move it.
-    workflow_edition = "2026.12"
+    edition = "2026.12"
 
     def make(self): ...
 ```
 
-A participant runs at its declaration, else the oldest edition its build knows, so adding an edition never moves a participant that declares none. `rlmesh.current_workflow_edition()` names the newest, the one to declare in new source. The declaration is in source: `EnvFactory.workflow_edition` / `Model.workflow_edition` in Python, `EnvFactory::workflow_edition` / `Policy::workflow_edition` in Rust, the factory attributes or model vtable in C. A plain env, which has no type to declare on, declares nothing. A blank value declares nothing. The declaration is validated when the participant runs or serves, and every language resolves the same way. Every build of a release line, release, prerelease or source build, knows the same editions, named by the bare `YYYY.MM`.
+| Language  | Where the declaration goes                                                                                           |
+| --------- | -------------------------------------------------------------------------------------------------------------------- |
+| Python    | `edition` on an `EnvFactory` or `Model` subclass                                                                     |
+| Rust      | `fn edition()` on `EnvFactory` or `Policy`                                                                           |
+| C and C++ | `workflow_edition` in the factory attributes, the model vtable or the serve options; C and C++ keep that name in 0.2 |
 
-`rlmesh describe` stamps the resolved edition into the image's describe label at build time, so an image always carries one, and nothing at deploy time changes it: no environment variable or flag overrides an edition, so a running image behaves as the edition it was written against.
+The older Python and Rust name, `workflow_edition`, is still accepted. Setting both to different editions is an error that names both. The describe label and the handshake carry the resolved edition under `workflow_edition`, because other software reads it by that name.
+
+An edition is local. A participant never reads another participant's edition to decide what to do, and never refuses a peer for its edition (see [applying defaults](#applying-defaults)). A blank value declares nothing. The declaration is validated when the participant runs, serves or is described, and every language resolves it the same way.
+
+A participant that declares nothing runs at the oldest edition its build knows, never the newest. Adding an edition therefore never moves an undeclared participant; it stays where it was until its author declares the new one. `rlmesh.current_workflow_edition()` names the newest edition, the one to write in new source. When the oldest and newest differ, an undeclared participant is told once which edition it runs at and which one to declare.
+
+`rlmesh describe` stamps the resolved edition into the image's describe label at build time, so an image always carries one. Nothing at deploy time changes it: no environment variable or flag overrides an edition.
+
+## What an Edition Page Contains
+
+Each edition has one page in this section. It lists only the defaults that edition sets, each backed by a value or switch in the code and a test that pins it. How the library behaves otherwise belongs in the reference and specification documents, not on an edition page.
 
 ## Applying Defaults
 
@@ -59,7 +73,7 @@ Before you add a default to an edition, decide who applies it.
 
 ## When a New Edition Is Created
 
-Only when a default actually changes. A new feature, field or capability is not an edition, and neither is a bug fix: an implementation that deviates from its edition's spec has a bug.
+Only when a default actually changes. A new feature, field or capability is not an edition, and neither is a bug fix: an implementation that deviates from its edition's page has a bug. A new edition sets its own value for every per-edition switch, such as the lane default, and its page lists what it changes.
 
 ## Lifecycle: Provisional, Then Sealed
 

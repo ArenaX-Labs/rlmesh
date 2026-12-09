@@ -189,6 +189,10 @@
             "kind": "function",
             "signature": "describe() -> dict[str, Any]"
           },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
+          },
           "make": {
             "kind": "function",
             "signature": "make(**kwargs: Any) -> EnvLike[Any, Any]"
@@ -418,6 +422,10 @@
           "device": {
             "kind": "attribute",
             "signature": "device: object | None"
+          },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
           },
           "execution_horizon": {
             "kind": "attribute",
@@ -2607,6 +2615,10 @@
             "kind": "function",
             "signature": "describe() -> dict[str, Any]"
           },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
+          },
           "make": {
             "kind": "function",
             "signature": "make(**kwargs: Any) -> EnvLike[Any, Any]"
@@ -2685,6 +2697,10 @@
           "device": {
             "kind": "attribute",
             "signature": "device: object | None"
+          },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
           },
           "execution_horizon": {
             "kind": "attribute",
@@ -3346,6 +3362,10 @@
             "kind": "function",
             "signature": "describe() -> dict[str, Any]"
           },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
+          },
           "make": {
             "kind": "function",
             "signature": "make(**kwargs: Any) -> EnvLike[Any, Any]"
@@ -3422,6 +3442,10 @@
           "device": {
             "kind": "attribute",
             "signature": "device: object | None"
+          },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
           },
           "execution_horizon": {
             "kind": "attribute",
@@ -7419,6 +7443,10 @@
             "kind": "function",
             "signature": "describe() -> dict[str, Any]"
           },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
+          },
           "make": {
             "kind": "function",
             "signature": "make(**kwargs: Any) -> EnvLike[Any, Any]"
@@ -7492,6 +7520,10 @@
           "device": {
             "kind": "attribute",
             "signature": "device: object | None"
+          },
+          "edition": {
+            "kind": "attribute",
+            "signature": "edition: str | None"
           },
           "execution_horizon": {
             "kind": "attribute",

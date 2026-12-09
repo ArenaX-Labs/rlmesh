@@ -73,3 +73,47 @@ def test_a_server_built_inside_declaring_takes_its_declaration() -> None:
         with declaring(None):
             assert declared_edition() is None
     assert declared_edition() is None
+
+
+def test_a_factory_or_model_declares_its_edition_as_edition() -> None:
+    import json
+
+    import rlmesh
+
+    class Factory(rlmesh.EnvFactory):
+        edition = "2026.12"
+
+        def make(self) -> object:
+            raise NotImplementedError
+
+    class Policy(rlmesh.Model):
+        edition = "2026.12"
+
+        def predict(self, observation: object) -> int:
+            return 0
+
+    for source, kind in ((Factory, "env"), (Policy, "model")):
+        runtime = json.loads(rlmesh.describe_json(source, kind=kind))["runtime"]
+        assert runtime["workflow_edition"] == "2026.12"
+
+
+def test_two_disagreeing_edition_declarations_are_refused_naming_both() -> None:
+    import rlmesh
+    from rlmesh._editions import edition_declared_by
+
+    class Agreeing:
+        edition = "2026.12"
+        workflow_edition = " 2026.12 "
+
+    class Disagreeing(rlmesh.EnvFactory):
+        edition = "2026.12"
+        workflow_edition = "2027.06"
+
+        def make(self) -> object:
+            raise NotImplementedError
+
+    assert edition_declared_by(Agreeing) == "2026.12"
+    with pytest.raises(
+        ValueError, match=r"edition = '2026\.12' and workflow_edition = '2027\.06'"
+    ):
+        rlmesh.describe_json(Disagreeing, kind="env")

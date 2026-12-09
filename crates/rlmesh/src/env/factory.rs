@@ -79,8 +79,14 @@ pub trait EnvFactory: Sized {
         Vec::new()
     }
 
-    /// The workflow edition this env was authored against (default `None`,
-    /// floating).
+    /// The workflow edition this env was authored against (default `None`: the
+    /// oldest edition this build knows).
+    fn edition() -> Option<String> {
+        None
+    }
+
+    /// The older name for [`edition`](Self::edition), still accepted. Declaring both
+    /// with different editions is an error naming both.
     fn workflow_edition() -> Option<String> {
         None
     }
@@ -249,7 +255,8 @@ pub(crate) fn prepare_serve<F: EnvFactory>(
     check_branch_table::<F>()?;
     factory.prepare()?;
     let num_envs = options.num_envs.max(1);
-    let edition = crate::editions::resolve_workflow_edition(F::workflow_edition().as_deref())?;
+    let declared = crate::editions::declared_edition(F::edition(), F::workflow_edition())?;
+    let edition = crate::editions::resolve_workflow_edition(declared.as_deref())?;
     let server_options = EnvServerOptions {
         address: Some(address.to_string()),
         options: Some(ServeOptions::default()),

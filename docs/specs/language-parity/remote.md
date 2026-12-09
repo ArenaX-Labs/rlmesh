@@ -41,6 +41,14 @@ The env close waits up to request_timeout, or a five-second grace when unset.
 Native stubs, the Python API snapshot, header extraction, and behavioural parity fixtures check these mappings. C and C++
 remain fenced; the C ABI will be released later as ABI 7.
 
+## 0.2 behaviour
+
+What 0.2 does here, in every language. Each change from 0.1 is named against the sealed [2026.06](../../editions/2026.06.md) edition.
+
+### Gymnasium Results
+
+A `RemoteEnv` or `RemoteVectorEnv` connected to a served Gymnasium env is a Gymnasium env with the served env's own spaces, and `reset`, `step` and `render` return what the env itself returns on the same seeds and actions: types, dtypes, shapes and values. Arrays stay arrays (NumPy, or the torch and JAX clients' tensors), including in `info` and reset `options`. The accepted differences are that a reward is a Python `float` (`float64` per lane for a vector env), a `Discrete` observation is the space's NumPy integer, tuples in `info` arrive as lists, and an env's exception arrives as an `EnvironmentException` that is also its builtin class. Values the wire cannot carry are refused by name, naming their key path, instead of being converted. `python/rlmesh/tests/conformance/test_gym_conformance.py` is the reference for this section.
+
 ## Decisions
 
 | ID     | 0.2 behavior                                                                                |

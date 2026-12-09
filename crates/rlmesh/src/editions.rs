@@ -28,6 +28,28 @@ pub fn validate_workflow_edition(edition: &str) -> Result<String> {
         .map_err(|unknown| Error::invalid_argument(unknown.to_string()))
 }
 
+/// The one edition a type declares under its two names: `edition`, and the older
+/// `workflow_edition`. A blank value declares nothing.
+///
+/// # Errors
+/// [`Error::InvalidArgument`] when both name different editions.
+pub fn declared_edition(
+    edition: Option<String>,
+    workflow_edition: Option<String>,
+) -> Result<Option<String>> {
+    let set = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
+    match (set(edition), set(workflow_edition)) {
+        (Some(edition), Some(older)) if edition.trim() != older.trim() => {
+            Err(Error::invalid_argument(format!(
+                "edition = {edition:?} and workflow_edition = {older:?} declare different \
+                 editions; declare one, as edition"
+            )))
+        }
+        (Some(edition), _) => Ok(Some(edition)),
+        (None, older) => Ok(older),
+    }
+}
+
 /// The edition a participant runs at: its in-source declaration `declared`,
 /// else the oldest edition this build knows. A blank declaration declares nothing.
 ///
@@ -242,6 +264,33 @@ mod tests {
                  write the published key there too"
             );
         }
+    }
+
+    #[test]
+    fn a_type_declares_one_edition_under_either_name() {
+        let both = |a: Option<&str>, b: Option<&str>| {
+            declared_edition(a.map(str::to_string), b.map(str::to_string))
+        };
+        assert_eq!(
+            both(Some("2026.12"), None).unwrap().as_deref(),
+            Some("2026.12")
+        );
+        assert_eq!(
+            both(None, Some("2026.12")).unwrap().as_deref(),
+            Some("2026.12")
+        );
+        assert_eq!(
+            both(Some(" 2026.12"), Some("2026.12 ")).unwrap().as_deref(),
+            Some(" 2026.12")
+        );
+        assert_eq!(both(Some("  "), None).unwrap(), None);
+        let err = both(Some("2026.12"), Some("2027.06")).unwrap_err();
+        assert_eq!(err.class(), crate::ErrorClass::ValueError);
+        assert!(
+            err.to_string().contains("edition = \"2026.12\"")
+                && err.to_string().contains("workflow_edition = \"2027.06\""),
+            "{err}"
+        );
     }
 
     #[test]

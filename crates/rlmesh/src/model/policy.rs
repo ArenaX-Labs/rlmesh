@@ -144,7 +144,17 @@ pub trait Policy: Send + 'static {
         None
     }
 
-    /// The workflow edition the policy was authored against.
+    /// The workflow edition the policy was authored against (default `None`: the
+    /// oldest edition this build knows).
+    fn edition() -> Option<String>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// The older name for [`edition`](Self::edition), still accepted. Declaring both
+    /// with different editions is an error naming both.
     fn workflow_edition() -> Option<String>
     where
         Self: Sized,

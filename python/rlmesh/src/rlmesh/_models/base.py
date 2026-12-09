@@ -563,8 +563,10 @@ class ModelBase(Generic[ObsT, ActT]):
     #: Declared construction parameters for ``load``; keywords are validated against it
     #: before ``load(**config)`` runs. See :mod:`rlmesh.params`.
     params: ClassVar[ParamSpec | None] = None
-    #: The workflow edition this model was authored against; ``None`` runs at the current
-    #: edition; nothing at deploy time overrides it. See :doc:`/editions/index`.
+    #: The workflow edition this model was authored against; ``None`` runs at the oldest
+    #: edition this build knows; nothing at deploy time overrides it. See :doc:`/editions/index`.
+    edition: ClassVar[str | None] = None
+    #: The older name for :attr:`edition`, still accepted; declaring both differently is an error.
     workflow_edition: ClassVar[str | None] = None
     #: Compute device for model inputs (torch/jax only). Set it in :meth:`load`; rlmesh moves
     #: every obs tensor leaf onto it before :meth:`predict`. ``None`` leaves obs as decoded.
@@ -2051,8 +2053,9 @@ class ModelBase(Generic[ObsT, ActT]):
 
     def _class_workflow_edition(self) -> str | None:
         """The type-level edition declaration this model carries (see :meth:`_edition_origin`)."""
-        declared = getattr(self._edition_origin(), "workflow_edition", None)
-        return declared if isinstance(declared, str) else None
+        from .._editions import edition_declared_by
+
+        return edition_declared_by(self._edition_origin())
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"

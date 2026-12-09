@@ -65,6 +65,8 @@ class EnvFactory(ABC):
     requires_episode_cap: ClassVar[bool] = False
     #: Workflow edition this env was authored against (see :func:`rlmesh.current_workflow_edition`).
     #: ``None`` runs at the oldest edition this build knows; nothing at deploy time overrides it.
+    edition: ClassVar[str | None] = None
+    #: The older name for :attr:`edition`, still accepted; declaring both differently is an error.
     workflow_edition: ClassVar[str | None] = None
     #: Framework bridge pinned by a framework-specific subclass; ``None`` is numpy.
     _bridge: ClassVar[ValueBridge | None] = None

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 __all__ = [
     "WorkflowEditionWarning",
     "current_workflow_edition",
+    "edition_declared_by",
     "resolve_workflow_edition",
 ]
 
@@ -41,12 +42,32 @@ def validate_workflow_edition(edition: str) -> str:
     return str(load_native("validate_workflow_edition")(edition))
 
 
+def edition_declared_by(source: object) -> str | None:
+    """The edition ``source`` declares as ``edition``, or under the older name ``workflow_edition``.
+
+    Raises:
+        ValueError: If both are set to different editions.
+    """
+
+    def named(name: str) -> str | None:
+        value = getattr(source, name, None)
+        return value if isinstance(value, str) and value.strip() else None
+
+    edition, older = named("edition"), named("workflow_edition")
+    if edition is not None and older is not None and edition.strip() != older.strip():
+        raise ValueError(
+            f"edition = {edition!r} and workflow_edition = {older!r} declare different "
+            "editions; declare one, as edition"
+        )
+    return edition if edition is not None else older
+
+
 def resolve_workflow_edition(declared: str | None = None) -> str:
     """The workflow edition a participant runs at.
 
     Args:
-        declared: The in-source declaration (``EnvFactory.workflow_edition`` /
-            ``Model.workflow_edition``).
+        declared: The in-source declaration (``EnvFactory.edition`` /
+            ``Model.edition``; see :func:`edition_declared_by`).
 
     Returns:
         ``declared``, else the oldest edition this build knows; validated

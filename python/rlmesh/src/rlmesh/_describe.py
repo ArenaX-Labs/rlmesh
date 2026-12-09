@@ -469,13 +469,12 @@ def _collect_peer_info() -> Mapping[str, Any]:
 
 def _wire_identity(obj: object) -> dict[str, Any]:
     """The wire generation, wire revision and workflow edition a peer serving ``obj`` runs at."""
-    from ._editions import resolve_workflow_edition
+    from ._editions import edition_declared_by, resolve_workflow_edition
     from ._load_native import load_native
 
     info = load_native("build_info")()
     source = obj if isinstance(obj, type) or inspect.isroutine(obj) else type(obj)
-    declared = getattr(source, "workflow_edition", None)
-    edition = resolve_workflow_edition(declared if isinstance(declared, str) else None)
+    edition = resolve_workflow_edition(edition_declared_by(source))
     return {
         "protocol_generation": str(info.protocol_generation),
         "session_wire_revision": int(load_native("SESSION_WIRE_REVISION")),

@@ -76,7 +76,8 @@ impl<F: EnvFactory> ErasedFactory for Factory<'_, F> {
     }
 
     fn local_edition(&self) -> Result<String> {
-        crate::editions::resolve_workflow_edition(F::workflow_edition().as_deref())
+        let declared = crate::editions::declared_edition(F::edition(), F::workflow_edition())?;
+        crate::editions::resolve_workflow_edition(declared.as_deref())
     }
 }
 
