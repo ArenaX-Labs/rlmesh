@@ -26,8 +26,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-#: The first workflow edition whose lanes run in processes when no lane mode is set.
-PROCESS_LANES_EDITION = "2026.12"
+#: Each workflow edition's lane mode when none is set; every edition this build knows has one.
+LANE_DEFAULT = {"2026.12": "process"}
 LANE_MODE_VAR = "RLMESH_LANE_MODE"
 LANE_MODES = ("thread", "process")
 _SHARED_INTERPRETER = (
@@ -136,7 +136,7 @@ def choose_lane_mode(
         if blocker is not None:
             raise LaneModeError(f"lane mode process: {blocker}")
         return target
-    if blocker is None and edition < PROCESS_LANES_EDITION:
+    if blocker is None and LANE_DEFAULT[edition] == "thread":
         blocker = (
             f"workflow edition {edition} serves lanes on threads unless "
             f"{LANE_MODE_VAR}=process"

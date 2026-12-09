@@ -66,8 +66,9 @@ def describe_json(
     ``json.loads`` round-trip) when baking into OCI metadata. ``served_env`` is
     an env already built from ``obj`` (the one a server hosts): its spaces are
     read directly instead of constructing a second representative env.
-    ``runtime.workflow_edition`` is the class's declaration, else the current
-    edition; an edition this build does not know raises :class:`ValueError`.
+    ``runtime.workflow_edition`` is the class's declaration, else the oldest
+    edition this build knows; an edition this build does not know raises
+    :class:`ValueError`.
     """
     entrypoint: str | None = None
     if isinstance(obj, str):
@@ -929,12 +930,15 @@ def _check_runtime(
         from ._editions import validate_workflow_edition
 
         validate_workflow_edition(str(edition))
-    except ValueError:
+    except ValueError as exc:
+        text = str(exc)
+        hint = text.split("; ", 1)[1] if "provisional name" in text else ""
         report.warnings.append(
             f"{where}runtime: the image declares workflow edition {edition}, which "
             "this rlmesh build does not know; a runtime that reads the driver "
-            "defaults an image publishes drives it with the image's own, and an "
-            "older one refuses it"
+            "defaults an image publishes runs it on those values, and one built "
+            "before them refuses an edition it does not know"
+            + (f" ({hint})" if hint else "")
         )
         return
     report.passed.append(

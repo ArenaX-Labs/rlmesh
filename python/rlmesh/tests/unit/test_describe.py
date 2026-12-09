@@ -1077,3 +1077,17 @@ def test_check_labels_warns_about_an_edition_this_build_does_not_know() -> None:
     report = check_labels({DESCRIBE_LABEL: json.dumps(envelope)})
     assert report.ok, report
     assert any("2099.01" in message for message in report.warnings), report
+
+
+def test_check_labels_points_a_2026_10_label_at_2026_12() -> None:
+    import json
+
+    from rlmesh._describe import DESCRIBE_LABEL, check_labels
+
+    envelope = json.loads(_valid_describe())
+    envelope["runtime"]["workflow_edition"] = "2026.10"
+    report = check_labels({DESCRIBE_LABEL: json.dumps(envelope)})
+    assert report.ok, report
+    assert any(
+        m.endswith("which replaces it: declare 2026.12)") for m in report.warnings
+    ), report

@@ -604,8 +604,8 @@ def test_a_factory_spec_carries_the_factory_declaration(
     from rlmesh._bootstrap.loaders import declared_edition
 
     module = ModuleType("fake_declaring_factory")
-    module.Factory = type("Factory", (), {"workflow_edition": "2026.10"})  # type: ignore[attr-defined]
+    module.Factory = type("Factory", (), {"workflow_edition": "2026.12"})  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "fake_declaring_factory", module)
     spec = {"kind": "factory", "entrypoint": "fake_declaring_factory:Factory"}
-    assert declared_edition(spec) == "2026.10"
+    assert declared_edition(spec) == "2026.12"
     assert declared_edition({"kind": "gym", "id": "CartPole-v1"}) is None

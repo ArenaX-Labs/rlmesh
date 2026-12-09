@@ -28,9 +28,8 @@ process instead. Choose it for an environment that loads a large model itself,
 one that already releases the interpreter lock, or one that holds something
 only one process can have, such as a fixed port. ``RLMESH_LANE_MODE=process``
 asks for child processes and fails at startup, saying why, where they cannot
-run. Process lanes are the default from workflow edition 2026.12. An
-environment that declares an earlier edition keeps thread lanes unless it sets
-``RLMESH_LANE_MODE=process``. A startup line says which mode is in use and why.
+run. Process lanes are workflow edition 2026.12's default. A startup line says
+which mode is in use and why.
 
 A factory's ``prepare()`` runs once here before any child starts, then again
 in each child, so it must be safe to run again. The server waits for the
@@ -653,14 +652,14 @@ def serve_env(
     hf source is the only case that needs it passed explicitly. ``device`` places
     the incoming action (torch/jax only). The endpoint runs at
     the source's :attr:`EnvFactory.workflow_edition
-    <rlmesh.EnvFactory.workflow_edition>`, else the current edition. Heavy imports stay inside this call so
+    <rlmesh.EnvFactory.workflow_edition>`, else the oldest edition this build knows. Heavy imports stay inside this call so
     importing the authoring base stays cheap. A one-line serving status is
     printed once the env answers, with the address a peer dials.
 
     ``lane_mode`` decides how ``num_envs > 1`` lanes run: ``"process"`` (one
     child process per lane), ``"thread"`` (threads of this process), or
-    ``None``, which reads ``RLMESH_LANE_MODE``. With neither set, it picks
-    processes from workflow edition 2026.12 when a child can import the
+    ``None``, which reads ``RLMESH_LANE_MODE``. With neither set, it takes the
+    edition's lane default, processes at 2026.12, when a child can import the
     source by ``module:qualname``, the make arguments survive a JSON round
     trip, no ``vectorization_mode`` is set and the platform is not Windows,
     and threads otherwise. A factory's ``prepare()`` runs once here before

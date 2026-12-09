@@ -81,7 +81,7 @@ _format_ is shared.
     "framework_versions": { "numpy": "...", "torch": "..." },
     "protocol_generation": "rlmesh-realtime-v1",
     "session_wire_revision": 2,
-    "workflow_edition": "2026.10"
+    "workflow_edition": "2026.12"
   }
 }
 ```
@@ -97,7 +97,7 @@ _format_ is shared.
   `session_wire_revision` (the wire revision inside that generation; gated by
   equality), and `workflow_edition` (the edition the described peer runs at,
   resolved when the envelope is generated: the class's `workflow_edition`, else
-  the build's current edition). The edition name is information: a reader never
+  the oldest edition the build knows). The edition name is information: a reader never
   decides behaviour from it. Describing a class that declares an edition the
   build does not know fails. Because `runtime` is the generating machine's, a
   label baked on a laptop describes the laptop; the platform fails a label

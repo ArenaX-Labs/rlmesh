@@ -212,7 +212,7 @@ async fn a_runner_drives_its_own_env_and_model() {
         &contract,
         1,
         false,
-        rlmesh::binding::runtime::DriverDefaults::of(rlmesh_proto::Edition::E2026_10),
+        rlmesh::binding::runtime::DriverDefaults::of(rlmesh_proto::Edition::E2026_12),
     );
     model
         .route_setup()
@@ -262,7 +262,7 @@ async fn a_runner_drives_its_own_env_and_model() {
         &contract,
         1,
         false,
-        rlmesh::binding::runtime::DriverDefaults::of(rlmesh_proto::Edition::E2026_10),
+        rlmesh::binding::runtime::DriverDefaults::of(rlmesh_proto::Edition::E2026_12),
     );
     spec.close_model_on_end = true;
     RuntimeDriver::new(

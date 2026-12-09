@@ -63,7 +63,7 @@ fn a_model_type_describes_its_declarations_without_constructing() {
     assert_eq!(runtime["language"], "rust");
     assert_eq!(
         runtime["workflow_edition"],
-        rlmesh_proto::CURRENT_WORKFLOW_EDITION
+        rlmesh_proto::Edition::undeclared().name()
     );
     assert!(runtime.get("supported_workflow_editions").is_none());
     assert_eq!(

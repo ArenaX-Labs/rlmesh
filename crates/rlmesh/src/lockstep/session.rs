@@ -295,8 +295,8 @@ pub(crate) async fn lockstep_transport(
 /// Env-side options.
 #[derive(Clone, Debug, Default)]
 pub struct ServeOptions {
-    /// The workflow edition the env declares, already resolved (`None`: this
-    /// build's current).
+    /// The workflow edition the env declares, already resolved (`None`: the oldest
+    /// edition this build knows).
     pub workflow_edition: Option<String>,
     /// Values to publish in place of the declared edition's row.
     #[doc(hidden)]
@@ -327,10 +327,10 @@ fn env_info(
     let workflow_edition = declared
         .map(str::trim)
         .filter(|edition| !edition.is_empty())
-        .unwrap_or(rlmesh_proto::CURRENT_WORKFLOW_EDITION)
+        .unwrap_or(rlmesh_proto::Edition::undeclared().name())
         .to_string();
     let edition = rlmesh_proto::Edition::parse(&workflow_edition)
-        .unwrap_or_else(|_| rlmesh_proto::Edition::current());
+        .unwrap_or_else(|_| rlmesh_proto::Edition::undeclared());
     let contract = env.contract();
     let mode = rlmesh_proto::core::v1::AutoresetMode::try_from(
         crate::data::env_contract_to_proto(&contract).autoreset_mode,

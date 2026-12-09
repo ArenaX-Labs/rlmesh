@@ -18,7 +18,7 @@ const REFUSAL_PREFIX_CHARS: usize = 100;
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/runtime/2026.10")
+        .join("tests/fixtures/runtime/2026.12")
         .join(format!("{name}.json"))
 }
 
@@ -39,7 +39,7 @@ fn assert_frozen(name: &str, record: &Value) {
     assert_eq!(
         got,
         want,
-        "{name}: workflow edition 2026.10 behavior changed (this is a sealed-edition break, not a \
+        "{name}: workflow edition 2026.12 behavior changed (this is a sealed-edition break, not a \
          golden to update); the fix is a new edition, never an edit of {}",
         path.display()
     );
@@ -250,7 +250,7 @@ fn every_edition_defaults_field_is_pinned_by_a_scenario() {
         driver_owned_reset_modes,
         success_info_keys,
         conformance_warning_info_key,
-    } = *rlmesh_proto::defaults(Edition::E2026_10);
+    } = *rlmesh_proto::defaults(Edition::E2026_12);
 
     assert_eq!(default_max_episode_steps, 100_000);
     assert_eq!(trial_index_option_key, "trial_index");

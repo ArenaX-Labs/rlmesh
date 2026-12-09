@@ -69,7 +69,7 @@ class Factory(rlmesh.EnvFactory):
         return Busy(work)
 
 
-class DeclaresEarlier(Factory):
+class DeclaresProvisionalName(Factory):
     workflow_edition = "2026.10"
 
 

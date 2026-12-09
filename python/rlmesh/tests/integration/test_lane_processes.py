@@ -223,16 +223,15 @@ def test_one_lane_serves_in_this_process(serve: Any) -> None:
     assert "lanes" not in served.output()
 
 
-def test_the_lane_mode_follows_the_declared_edition_unless_set(serve: Any) -> None:
-    current = serve(2, None)
-    earlier = serve(2, None, "DeclaresEarlier")
-    asked = serve(2, "process", "DeclaresEarlier")
-    assert len(set(_lane_pids(_client(current.address)))) == 2
-    assert set(_lane_pids(_client(earlier.address))) == {earlier.proc.pid}
-    assert len(set(_lane_pids(_client(asked.address)))) == 2
-    assert "2 lanes in 2 processes" in current.output()
-    assert "2 lanes on threads" in earlier.output()
-    assert "2 lanes in 2 processes" in asked.output()
+def test_an_undeclared_env_runs_its_lanes_in_processes_and_2026_10_is_refused(
+    serve: Any,
+) -> None:
+    undeclared = serve(2, None)
+    assert len(set(_lane_pids(_client(undeclared.address)))) == 2
+    assert "2 lanes in 2 processes" in undeclared.output()
+    renamed = serve(2, None, "DeclaresProvisionalName")
+    assert renamed.proc.wait(60) != 0
+    assert "declare 2026.12" in renamed.output()
 
 
 def test_prepare_finishes_once_before_any_lane_process_runs_its_own(

@@ -37,9 +37,9 @@ impl PyServeOptions {
     }
 }
 
-/// The bare `YYYY.MM` workflow edition this build runs at when nothing declares
-/// one: the value to paste into a declaration, the same on every build of a
-/// release line.
+/// The newest `YYYY.MM` workflow edition this build knows: the value to paste
+/// into a declaration, the same on every build of a release line. A participant
+/// that declares none runs at the oldest edition this build knows instead.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 pub fn current_workflow_edition() -> &'static str {
@@ -76,9 +76,9 @@ impl PyBuildInfo {
         rlmesh::build_info().session_wire_revision
     }
 
-    /// The bare `YYYY.MM` workflow edition this build runs at when nothing
-    /// declares one; what `current_workflow_edition()` returns, on a release,
-    /// prerelease and source build alike.
+    /// The newest `YYYY.MM` workflow edition this build knows; what
+    /// `current_workflow_edition()` returns, on a release, prerelease and source
+    /// build alike.
     #[getter]
     fn workflow_edition(&self) -> &'static str {
         rlmesh::build_info().workflow_edition
@@ -121,7 +121,7 @@ pub fn validate_workflow_edition(edition: &str) -> PyResult<String> {
 }
 
 /// The workflow edition a participant runs at: its declaration `declared`,
-/// else `current_workflow_edition()`; validated and trimmed.
+/// else the oldest edition this build knows; validated and trimmed.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (declared=None))]

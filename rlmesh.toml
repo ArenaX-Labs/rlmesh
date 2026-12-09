@@ -3,7 +3,7 @@ status = "alpha"
 package_family = "0.2"
 
 [workflow]
-# TODO: 2026.10 and 2026.12 are provisional
+# TODO: 2026.12 is provisional
 current_edition = "2026.12"
 
 [workflow.dropped_editions]
@@ -14,10 +14,6 @@ status = "sealed"
 spec = "docs/editions/2026.06.md"
 sealed_in = "0.1.0"
 spec_sha256 = "a3dcf2195f6b35819c91192396e94a445c039278d99e20db81fa2a2fe43664a2"
-
-[workflow.editions."2026.10"]
-status = "provisional"
-spec = "docs/editions/2026.10.md"
 
 [workflow.editions."2026.12"]
 status = "provisional"

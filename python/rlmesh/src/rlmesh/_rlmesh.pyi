@@ -353,9 +353,9 @@ class BuildInfo:
     @property
     def workflow_edition(self) -> builtins.str:
         r"""
-        The bare `YYYY.MM` workflow edition this build runs at when nothing
-        declares one; what `current_workflow_edition()` returns, on a release,
-        prerelease and source build alike.
+        The newest `YYYY.MM` workflow edition this build knows; what
+        `current_workflow_edition()` returns, on a release, prerelease and source
+        build alike.
         """
     @property
     def build_source(self) -> builtins.str:
@@ -1323,9 +1323,9 @@ def build_info() -> BuildInfo:
 
 def current_workflow_edition() -> builtins.str:
     r"""
-    The bare `YYYY.MM` workflow edition this build runs at when nothing declares
-    one: the value to paste into a declaration, the same on every build of a
-    release line.
+    The newest `YYYY.MM` workflow edition this build knows: the value to paste
+    into a declaration, the same on every build of a release line. A participant
+    that declares none runs at the oldest edition this build knows instead.
     """
 
 def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...
@@ -1389,7 +1389,7 @@ def resolve_execution_horizon(explicit: typing.Optional[builtins.int] = None, lo
 def resolve_workflow_edition(declared: typing.Optional[builtins.str] = None) -> builtins.str:
     r"""
     The workflow edition a participant runs at: its declaration `declared`,
-    else `current_workflow_edition()`; validated and trimmed.
+    else the oldest edition this build knows; validated and trimmed.
     """
 
 def run_cli(args: list[str]) -> int: ...

@@ -3204,7 +3204,7 @@ typedef struct RLMeshDescribeJsonOptions {
  * builds. The Value result is an owned Dict, JSON is owned RLMeshBytes.
  * served_env NULL/0 = None; non-NULL/0 is an invalid empty list. At most one
  * served form may be set. It replaces the default build and is never closed.
- * The edition is the type's declaration, else the build's current one. */
+ * The edition is the type's declaration, else the oldest one the build knows. */
 RLMESH_API RLMeshStatus rlmesh_model_vtable_describe(const RLMeshModelVtable* vtable,
                                                      const RLMeshDescribeOptions* options,
                                                      RLMeshValue** out);

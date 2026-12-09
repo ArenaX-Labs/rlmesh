@@ -1916,7 +1916,7 @@ class ModelBase(Generic[ObsT, ActT]):
         is not read. Keep the session on a private network.
 
         The model declares its workflow edition in the session's roster:
-        :attr:`workflow_edition`, else the current edition.
+        :attr:`workflow_edition`, else the oldest edition this build knows.
         """
         self._calls.check_open("serve()")
         self._require_device_support()

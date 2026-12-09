@@ -27,10 +27,11 @@ class WorkflowEditionWarning(UserWarning):
 
 
 def current_workflow_edition() -> str:
-    """The bare ``YYYY.MM`` edition this build runs at when nothing declares one.
+    """The newest ``YYYY.MM`` edition this build knows.
 
     The value to paste into a declaration (``"2026.12"``), the same on a release,
-    prerelease and source build.
+    prerelease and source build. A participant that declares none runs at the
+    oldest edition this build knows instead, so a new edition never moves it.
     """
     return str(load_native("current_workflow_edition")())
 
@@ -48,8 +49,8 @@ def resolve_workflow_edition(declared: str | None = None) -> str:
             ``Model.workflow_edition``).
 
     Returns:
-        ``declared``, else :func:`current_workflow_edition`; validated and
-        trimmed.
+        ``declared``, else the oldest edition this build knows; validated
+        and trimmed.
 
     Raises:
         ValueError: If the winner names an edition this build does not know.

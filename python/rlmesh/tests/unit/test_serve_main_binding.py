@@ -348,16 +348,14 @@ def test_lane_mode_rule(
 
     target = f"{__name__}:LaneFactory"
     assert _choose(LaneFactory, None) == target
-    assert _choose(LaneFactory, "process", edition="2026.10") == target
     assert capsys.readouterr().err == ""
-    assert _choose(LaneFactory, None, edition="2026.10") is None
     assert _choose(Local, None) is None
     assert _choose(LaneFactory(), None) is None
     assert _choose(LaneFactory, None, seed=object()) is None
     assert _choose(LaneFactory, None, pair=(1, 2)) is None
     assert _choose(LaneFactory, "thread") is None
     lines = capsys.readouterr().err.splitlines()
-    assert len(lines) == 6
+    assert len(lines) == 5
     assert all(line.startswith("RLMesh lanes: 4 lanes on threads") for line in lines)
     assert _choose(LaneFactory, None, vectorization_mode="sync") is None
     assert "one vector environment" in capsys.readouterr().err
@@ -417,3 +415,19 @@ def test_a_lane_reraises_what_its_child_env_raised() -> None:
     assert type(odd) is EnvironmentException and str(odd).endswith("bad byte")
     plain = _as_raised(wire("ValueError", "step failed: nope"), "step")
     assert type(plain) is ValueError and str(plain) == "nope"
+
+
+def test_every_edition_this_build_knows_sets_its_lane_default() -> None:
+    from rlmesh._editions import validate_workflow_edition
+    from rlmesh._process_lanes import LANE_DEFAULT
+
+    known = set()
+    for year in range(2026, 2041):
+        for month in range(1, 13):
+            name = f"{year}.{month:02d}"
+            try:
+                known.add(validate_workflow_edition(name))
+            except ValueError:
+                pass
+    assert known and known == set(LANE_DEFAULT)
+    assert set(LANE_DEFAULT.values()) <= {"thread", "process"}
