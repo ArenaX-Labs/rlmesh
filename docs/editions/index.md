@@ -15,12 +15,12 @@ import rlmesh
 class MyEnv(rlmesh.EnvFactory):
     # What rlmesh.current_workflow_edition() printed on the build you
     # authored against. Leave it here until you deliberately move it.
-    workflow_edition = "2026.10"
+    workflow_edition = "2026.12"
 
     def make(self): ...
 ```
 
-A participant runs at its declaration, else the build's current edition (`rlmesh.current_workflow_edition()`). The declaration is in source: `EnvFactory.workflow_edition` / `Model.workflow_edition` in Python, `EnvFactory::workflow_edition` / `Policy::workflow_edition` in Rust, the factory attributes or model vtable in C. A plain env, which has no type to declare on, declares nothing. A blank value declares nothing. The declaration is validated when the participant runs or serves, and every language resolves the same way. Every build of a release line, release, prerelease or source build, has the same current edition: the bare `YYYY.MM`.
+A participant runs at its declaration, else the oldest edition its build knows, so adding an edition never moves a participant that declares none. `rlmesh.current_workflow_edition()` names the newest, the one to declare in new source. The declaration is in source: `EnvFactory.workflow_edition` / `Model.workflow_edition` in Python, `EnvFactory::workflow_edition` / `Policy::workflow_edition` in Rust, the factory attributes or model vtable in C. A plain env, which has no type to declare on, declares nothing. A blank value declares nothing. The declaration is validated when the participant runs or serves, and every language resolves the same way. Every build of a release line, release, prerelease or source build, knows the same editions, named by the bare `YYYY.MM`.
 
 `rlmesh describe` stamps the resolved edition into the image's describe label at build time, so an image always carries one, and nothing at deploy time changes it: no environment variable or flag overrides an edition, so a running image behaves as the edition it was written against.
 
@@ -37,7 +37,7 @@ An env publishes its `driver_defaults`: what a driver assumes for this env when 
 | `driver_resets`             | Issues the env's resets when `true`. The env leaves them to itself when `false`.                                                                                                                                     |
 | `success_info_keys`         | Reads an episode's outcome from the first of these `info` keys that holds a bool or a number.                                                                                                                        |
 
-A driver applies what the env publishes. An env built before these values were published sends none, and a driver applies the 2026.10 values to it, deciding `driver_resets` from the env's autoreset mode. Those are the values every such env declared, whatever edition the driver itself runs at.
+A driver applies what the env publishes. An env built before these values were published sends none, and a driver applies the 2026.12 values to it, deciding `driver_resets` from the env's autoreset mode. Those are the values every such env used, and they stay the fallback when later editions are added.
 
 All four are always present and never null. An edition that wants no effective step bound publishes a large one. These four fields are permanent. A later edition may add an optional field, but it may not drop one of these or change its type, because every build from the release that introduced them requires them.
 
@@ -45,7 +45,7 @@ An edition name a participant does not know is never a reason to refuse it: the 
 
 Everything else an edition decides stays with the participant that declares it.
 
-`rlmesh check-image` warns about an image whose edition the target does not know. A runtime that reads published driver defaults runs it. A runtime from before they were published refuses it.
+`rlmesh check-image` warns about an image whose edition the target does not know, older or newer. A runtime that reads published driver defaults runs it on those values. A runtime from before they were published refuses an edition it does not know.
 
 ## Adding a Default
 
@@ -72,7 +72,7 @@ stateDiagram-v2
     Sealed --> Sealed: spec immutable, known through its release line
 ```
 
-Before 1.0, a new minor may drop a sealed edition. `[workflow.dropped_editions]` in `rlmesh.toml` names each one with its reason, and the record stays so its spec checksum is still verified. 0.2 drops `2026.06`, the 0.1 edition, because 0.2 replaces the 0.1 gRPC protocol with realtime sessions; see [upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
+A released edition is never removed. A participant that declares no edition runs at the oldest one its build knows, so removing that edition would change what every undeclared participant runs at. The one exception is the 0.1 edition: 0.2 drops `2026.06` because it replaces the 0.1 gRPC protocol with realtime sessions; see [upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/). `[workflow.dropped_editions]` in `rlmesh.toml` records it with that reason, and the record stays so its spec checksum is still verified.
 
 ## Enforcement
 
@@ -80,5 +80,5 @@ Before 1.0, a new minor may drop a sealed edition. `[workflow.dropped_editions]`
 
 ## Editions
 
-- [2026.10](2026.10.md) (provisional; seals at 0.2.0)
+- [2026.12](2026.12.md) (provisional; seals at 0.2.0). The 0.2 prereleases called it `2026.10`.
 - [2026.06](2026.06.md) (sealed at 0.1.0; dropped in 0.2); [post-release errata](2026.06-errata.md)

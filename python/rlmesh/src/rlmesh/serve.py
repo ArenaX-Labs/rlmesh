@@ -7,8 +7,8 @@ or a bare predict / make-env callable. Serves as ``RLMESH_NAME`` (default
 ``0.0.0.0:7447``, hosted here); point your Dockerfile ``ENTRYPOINT`` here
 instead of hand-writing a serve loop.
 
-Every option has a command-line flag and an ``RLMESH_*`` environment variable,
-so a container is configured through its environment alone; a flag wins over
+Every option has an ``RLMESH_*`` environment variable, and most have a
+command-line flag, so a container is configured through its environment alone; a flag wins over
 its variable, and a value that does not parse stops the process at startup,
 naming the variable. A served model's batching (:class:`rlmesh.BatchOptions`)
 is ``--max-batch-size`` / ``RLMESH_MAX_BATCH_SIZE``, ``--batch-window-ms`` /
@@ -17,6 +17,34 @@ is ``--max-batch-size`` / ``RLMESH_MAX_BATCH_SIZE``, ``--batch-window-ms`` /
 ``RLMESH_MAX_IN_FLIGHT_BATCHES`` and ``--batch-records`` /
 ``RLMESH_BATCH_RECORDS``; one left unset takes ``BatchOptions``' default.
 ``python -m rlmesh.serve --help`` lists them all.
+
+An environment served with more than one lane (``RLMESH_NUM_ENVS``) runs each
+lane in a child process of its own, so the lanes step in parallel even when
+the environment holds the Python interpreter lock. Each lane is a full process
+with its own interpreter, simulator and render context. CPU and memory grow
+with the lane count, so size the container for that many simulators running
+at once. ``RLMESH_LANE_MODE=thread`` serves the lanes on threads of this
+process instead. Choose it for an environment that loads a large model itself,
+one that already releases the interpreter lock, or one that holds something
+only one process can have, such as a fixed port. ``RLMESH_LANE_MODE=process``
+asks for child processes and fails at startup, saying why, where they cannot
+run. Process lanes are workflow edition 2026.12's default. A startup line says
+which mode is in use and why.
+
+A factory's ``prepare()`` runs once here before any child starts, then again
+in each child, all at once, so it must be safe to run again and by several
+processes at once. The server waits for the
+children for as long as they run, then serves. A child that exits before it
+is ready stops the server with exit status 1, naming the lane, after its own
+output. A child that exits while serving fails the call in progress on its
+lane, stops the endpoint, and the process exits 1; a child that exits 0
+once the server's own shutdown has begun, as when a supervisor signals every
+process, is a clean stop. On shutdown each child
+closes its environment, and the server stops any still running after 15
+seconds. A child also stops when the server goes away, however it ended,
+once its environment call in progress returns. On Linux the kernel kills it
+at once, even in a call that never returns, and a server killed that way
+leaves its ``rlmesh-lanes-*`` directory of ready files in the temp directory.
 
 Whoever launched the process ends it. SIGTERM drains: the env or model call
 in progress finishes, the env is closed, and the process exits 0; a driver
@@ -30,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import json
 import os
 import sys
@@ -150,6 +179,17 @@ _READY_FILE_VAR = "RLMESH_READY_FILE"
 
 class _NoHostIdentityError(ValueError):
     """An all-interfaces address served without a launch identity."""
+
+
+class _LaneModeValueError(ValueError):
+    """A lane mode that is neither ``thread`` nor ``process``."""
+
+
+#: The ``--env`` text the command line resolved the served source from, which a lane's
+#: child process can resolve again.
+_entrypoint_text: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "rlmesh_serve_entrypoint", default=None
+)
 
 
 def _refuse_unlaunched_wide_bind(address: str) -> None:
@@ -450,15 +490,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "vectorization_mode",
                 "framework",
                 "device",
+                "lane_mode",
             } & binding.keys()
             if control_collisions:
                 parser.error(
                     f"{', '.join(sorted(control_collisions))} control serving, not "
                     "env construction; set RLMESH_NUM_ENVS / RLMESH_VECTORIZATION_MODE "
-                    "/ --framework / --device instead of passing "
+                    "/ RLMESH_LANE_MODE / --framework / --device instead of passing "
                     "them in RLMESH_MAKE_KWARGS / --kwargs-json"
                 )
             env = resolve_entrypoint(args.env, label="env entrypoint")
+            _entrypoint_text.set(args.env)
             _mark("imports")
             binding = render_binding(env, _render_size(parser)) | binding
             serve_env(
@@ -468,6 +510,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vectorization_mode=vectorization_mode,
                 framework=args.framework,
                 device=args.device,
+                lane_mode=None,
                 **binding,
             )
         else:
@@ -480,8 +523,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 binding=binding,
                 batching=batching,
             )
-    except _NoHostIdentityError as exc:
+    except (_NoHostIdentityError, _LaneModeValueError) as exc:
         parser.error(str(exc))
+    except Exception as exc:
+        # Set only once lanes run in processes; `python -m rlmesh.serve` runs this module as __main__.
+        lanes = sys.modules.get("rlmesh._process_lanes")
+        if lanes is None:
+            raise
+        if isinstance(exc, lanes.LaneModeError):
+            parser.error(str(exc))
+        if not isinstance(exc, lanes.LaneExitedError):
+            raise
+        print(f"RLMesh stopped: {exc}", file=sys.stderr, flush=True)
+        return 1
     except KeyboardInterrupt:
         # The serve loop has already drained by now; report the SIGINT exit status, not 0
         # (an interrupt during startup served nothing).
@@ -583,6 +637,7 @@ def serve_env(
     vectorization_mode: str | None = None,
     framework: str | None = None,
     device: object | None = None,
+    lane_mode: str | None = None,
     **make_kwargs: object,
 ) -> None:
     """Serve an environment at the participant address ``address`` (blocking).
@@ -600,9 +655,22 @@ def serve_env(
     hf source is the only case that needs it passed explicitly. ``device`` places
     the incoming action (torch/jax only). The endpoint runs at
     the source's :attr:`EnvFactory.workflow_edition
-    <rlmesh.EnvFactory.workflow_edition>`, else the current edition. Heavy imports stay inside this call so
+    <rlmesh.EnvFactory.workflow_edition>`, else the oldest edition this build knows. Heavy imports stay inside this call so
     importing the authoring base stays cheap. A one-line serving status is
     printed once the env answers, with the address a peer dials.
+
+    ``lane_mode`` decides how ``num_envs > 1`` lanes run: ``"process"`` (one
+    child process per lane), ``"thread"`` (threads of this process), or
+    ``None``, which reads ``RLMESH_LANE_MODE``. With neither set, it takes the
+    edition's lane default, processes at 2026.12, when a child can import the
+    source by ``module:qualname``, the make arguments survive a JSON round
+    trip, no ``vectorization_mode`` is set and the platform is not Windows,
+    and threads otherwise. A factory's ``prepare()`` runs once here before
+    any child starts, then again in each child at once, so it must be safe
+    to run again and by several processes at once. Each process lane is a full process
+    with its own interpreter, simulator and render context, so CPU and memory
+    grow with the lane count. See :mod:`rlmesh.serve` for when to choose
+    threads and how the children start and stop.
     """
     from rlmesh import EnvServer
 
@@ -610,6 +678,38 @@ def serve_env(
 
     _refuse_unlaunched_wide_bind(address)
     framework = _normalize_framework(framework)
+    named = "lane_mode"
+    if lane_mode is None:
+        named, lane_mode = (
+            "RLMESH_LANE_MODE",
+            os.environ.get("RLMESH_LANE_MODE") or None,
+        )
+    if lane_mode not in (None, "thread", "process"):
+        raise _LaneModeValueError(
+            f"{named} must be 'thread' or 'process', got {lane_mode!r}"
+        )
+    if num_envs > 1:
+        from ._editions import resolve_workflow_edition
+        from ._process_lanes import choose_lane_mode
+
+        declared = getattr(env_source, "workflow_edition", None)
+        target = choose_lane_mode(
+            env_source,
+            num_envs=num_envs,
+            lane_mode=lane_mode,
+            edition=resolve_workflow_edition(
+                declared if isinstance(declared, str) else None
+            ),
+            vectorization_mode=vectorization_mode,
+            make_kwargs=make_kwargs,
+            entrypoint=_entrypoint_text.get(),
+            device=device,
+        )
+        if target is not None:
+            _serve_lane_processes(
+                env_source, address, target, num_envs, framework, device, make_kwargs
+            )
+            return
     gym_vectorized = num_envs > 1 and vectorization_mode is not None
     tags: object | None = None
     if hasattr(env_source, "make"):
@@ -667,6 +767,49 @@ def serve_env(
     _stamp_startup("env", env_source, env)
     with _serving_line():
         server.serve()
+
+
+def _serve_lane_processes(
+    env_source: object,
+    address: str,
+    target: str,
+    num_envs: int,
+    framework: str | None,
+    device: object | None,
+    make_kwargs: dict[str, object],
+) -> None:
+    from rlmesh import EnvServer
+
+    from ._editions import declaring
+    from ._process_lanes import ProcessLanes
+
+    if hasattr(env_source, "make"):
+        # On-disk setup (downloads, caches) finishes once, here, before the children run it again.
+        factory = env_source() if isinstance(env_source, type) else env_source
+        prepare = getattr(factory, "prepare", None)
+        if callable(prepare):
+            prepare()
+    lanes = ProcessLanes()
+    try:
+        envs = lanes.start(
+            target, num_envs, make_kwargs, framework=framework, device=device
+        )
+        with declaring(getattr(env_source, "workflow_edition", None)):
+            server = EnvServer(cast("Any", envs), address)
+        lanes.watch(server)
+        _mark("env")
+        _stamp_startup("env", env_source, envs)
+        with _serving_line():
+            try:
+                server.serve()
+            except Exception as exc:
+                if lanes.failure is not None:
+                    raise lanes.failure from exc
+                raise
+    finally:
+        lanes.stop()
+    if lanes.failure is not None:
+        raise lanes.failure
 
 
 if __name__ == "__main__":

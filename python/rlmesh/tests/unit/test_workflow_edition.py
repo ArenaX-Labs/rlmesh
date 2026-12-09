@@ -9,9 +9,25 @@ from rlmesh._editions import (
     declared_edition,
     declaring,
     resolve_workflow_edition,
+    validate_workflow_edition,
 )
 
 UNKNOWN_EDITION = "2099.01"
+
+
+def _known() -> list[str]:
+    known = []
+    for name in (
+        f"{year}.{month:02d}" for year in range(2026, 2041) for month in range(1, 13)
+    ):
+        try:
+            known.append(validate_workflow_edition(name))
+        except ValueError:
+            pass
+    return known
+
+
+OLDEST = min(_known())
 
 EDITION = current_workflow_edition()
 
@@ -22,20 +38,24 @@ def test_every_build_reports_the_bare_edition() -> None:
     assert rlmesh.build_info().workflow_edition == EDITION
 
 
-@pytest.mark.parametrize("declared", [None, "  ", f" {EDITION} "])
-def test_the_declaration_else_the_current_edition(declared: str | None) -> None:
-    assert resolve_workflow_edition(declared) == EDITION
+@pytest.mark.parametrize("declared", [None, "  "])
+def test_no_declaration_runs_at_the_oldest_known_edition(declared: str | None) -> None:
+    assert resolve_workflow_edition(declared) == OLDEST
+
+
+def test_a_declaration_runs_at_itself() -> None:
+    assert resolve_workflow_edition(f" {EDITION} ") == EDITION
 
 
 def test_the_environment_declares_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RLMESH_WORKFLOW_EDITION", UNKNOWN_EDITION)
-    assert resolve_workflow_edition(None) == EDITION
+    assert resolve_workflow_edition(None) == OLDEST
 
 
 def test_an_unknown_edition_is_refused_naming_the_known_ones_and_the_remedy() -> None:
     pattern = (
         rf'workflow edition "{UNKNOWN_EDITION}" is unknown to this rlmesh build, '
-        rf"which knows {re.escape(EDITION)}; upgrade the rlmesh runtime"
+        rf"which knows (?:[0-9.]+, )*{re.escape(EDITION)}; upgrade the rlmesh runtime"
     )
     with pytest.raises(ValueError, match=pattern):
         _ = resolve_workflow_edition(UNKNOWN_EDITION)

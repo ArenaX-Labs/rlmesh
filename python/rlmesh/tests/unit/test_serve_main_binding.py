@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import enum
 import inspect
 from typing import Any, cast
 
@@ -21,9 +22,11 @@ def _capture_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         vectorization_mode: str | None = None,
         framework: object = None,
         device: object = None,
+        lane_mode: str | None = None,
         **binding: object,
     ) -> None:
         captured["env"] = env
+        captured["lane_mode"] = lane_mode
         captured["address"] = address
         captured["num_envs"] = num_envs
         captured["vectorization_mode"] = vectorization_mode
@@ -210,7 +213,7 @@ def test_serve_env_serves_factory_lanes_and_keeps_tags(
         def make(self) -> object:
             return _GymEnv()
 
-    serve.serve_env(_Factory, "127.0.0.1:1", num_envs=2)
+    serve.serve_env(_Factory, "127.0.0.1:1", num_envs=2, lane_mode="thread")
     assert isinstance(captured["env"], list)
     assert len(captured["env"]) == 2
     assert all(isinstance(lane, _GymEnv) for lane in captured["env"])
@@ -276,3 +279,171 @@ def test_resolve_model_enforces_required_param_with_empty_binding() -> None:
 
     with pytest.raises(MissingParamError, match="checkpoint"):
         serve._resolve_model(_Req, None)
+
+
+def test_serve_env_reads_the_lane_mode_variable_below_its_keyword(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Server:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def serve(self) -> None:
+            pass
+
+    monkeypatch.setattr(rlmesh, "EnvServer", Server)
+    monkeypatch.setattr(serve, "_stamp_startup", lambda *a, **k: None)
+    monkeypatch.setenv("RLMESH_LANE_MODE", "thread")
+    serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2)
+    assert "the lane mode is thread" in capsys.readouterr().err
+    monkeypatch.setenv("RLMESH_LANE_MODE", "fork")
+    with pytest.raises(ValueError, match="RLMESH_LANE_MODE must be"):
+        serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2)
+    serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2, lane_mode="thread")
+    with pytest.raises(ValueError, match="lane_mode must be"):
+        serve.serve_env(LaneFactory, "127.0.0.1:1/env", lane_mode="fork")
+    monkeypatch.setattr(serve, "resolve_entrypoint", lambda *a, **k: LaneFactory)
+    with pytest.raises(SystemExit) as refused:
+        serve.main(["--env", "pkg:Env", "--address", "127.0.0.1:1"])
+    assert refused.value.code == 2
+    assert "RLMESH_LANE_MODE must be" in capsys.readouterr().err
+
+
+class LaneFactory(rlmesh.EnvFactory):
+    def make(self) -> object:
+        return object()
+
+
+LANE_FACTORY = LaneFactory()
+
+
+class _Mode(enum.IntEnum):
+    HARD = 1
+
+
+def _choose(
+    source: object,
+    lane_mode: str | None,
+    edition: str = "2026.12",
+    vectorization_mode: str | None = None,
+    entrypoint: str | None = None,
+    device: object | None = None,
+    **make_kwargs: object,
+) -> str | None:
+    from rlmesh._process_lanes import choose_lane_mode
+
+    return choose_lane_mode(
+        source,
+        num_envs=4,
+        lane_mode=lane_mode,
+        edition=edition,
+        vectorization_mode=vectorization_mode,
+        make_kwargs=make_kwargs,
+        entrypoint=entrypoint,
+        device=device,
+    )
+
+
+def test_lane_mode_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from rlmesh._process_lanes import LaneModeError
+
+    class Local(rlmesh.EnvFactory):
+        def make(self) -> object:
+            return object()
+
+    target = f"{__name__}:LaneFactory"
+    assert _choose(LaneFactory, None) == target
+    assert capsys.readouterr().err == ""
+    assert _choose(Local, None) is None
+    assert _choose(LaneFactory(), None) is None
+    assert _choose(LaneFactory, None, seed=object()) is None
+    assert _choose(LaneFactory, None, pair=(1, 2)) is None
+    assert _choose(LaneFactory, "thread") is None
+    assert _choose(LaneFactory, None, levels=[{"mode": _Mode.HARD}]) is None
+    assert _choose(LaneFactory, None, nested={"a": [1, {"b": (2,)}]}) is None
+    assert _choose(LaneFactory, None, device=0) is None
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 8
+    assert all(line.startswith("RLMesh lanes: 4 lanes on threads") for line in lines)
+    assert _choose(LaneFactory, None, vectorization_mode="sync") is None
+    assert "one vector environment" in capsys.readouterr().err
+    assert _choose(LaneFactory, "thread", vectorization_mode="sync") is None
+    assert "one vector environment" in capsys.readouterr().err
+    assert (
+        _choose(LaneFactory, None, device="cuda:0", nested={"a": [1.5, None]}) == target
+    )
+    capsys.readouterr()
+    assert _choose(LaneFactory(), None, entrypoint=f"{__name__}:LaneFactory") is None
+    assert _choose(LANE_FACTORY, None, entrypoint=f"{__name__}:LANE_FACTORY") == (
+        f"{__name__}:LANE_FACTORY"
+    )
+    capsys.readouterr()
+    with pytest.raises(LaneModeError, match="lane mode process"):
+        _choose(Local, "process")
+    with pytest.raises(LaneModeError, match="lane mode process"):
+        _choose(LaneFactory, "process", seed=object())
+    monkeypatch.setattr("sys.platform", "win32")
+    assert _choose(LaneFactory, None) is None
+    with pytest.raises(LaneModeError, match="Windows"):
+        _choose(LaneFactory, "process")
+
+
+def test_one_lane_takes_the_path_it_always_took(tmp_path: Any) -> None:
+    import subprocess
+    import sys
+
+    script = """
+import sys, threading, rlmesh, rlmesh.serve as serve
+from test_serve_main_binding import LaneFactory
+class Server:
+    def __init__(self, *args, **kwargs): pass
+    def serve(self): pass
+rlmesh.EnvServer = Server
+before = threading.active_count()
+serve.serve_env(LaneFactory, "127.0.0.1:0/env")
+print("rlmesh._process_lanes" in sys.modules, threading.active_count() - before)
+"""
+    from pathlib import Path
+
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.split() == ["False", "0"]
+
+
+def test_a_lane_reraises_what_its_child_env_raised() -> None:
+    from rlmesh._process_lanes import _as_raised  # pyright: ignore[reportPrivateUsage]
+    from rlmesh._rlmesh import EnvironmentException
+
+    def wire(name: str, message: str) -> Exception:
+        typed = type(name, (EnvironmentException,), {"__str__": BaseException.__str__})
+        return cast("Exception", typed(message))
+
+    missing = _as_raised(wire("KeyError", "step failed: 'gripper'"), "step")
+    assert type(missing) is KeyError and str(missing) == "'gripper'"
+    odd = _as_raised(wire("UnicodeDecodeError", "step failed: bad byte"), "step")
+    assert type(odd) is EnvironmentException and str(odd).endswith("bad byte")
+    plain = _as_raised(wire("ValueError", "step failed: nope"), "step")
+    assert type(plain) is ValueError and str(plain) == "nope"
+
+
+def test_every_edition_this_build_knows_sets_its_lane_default() -> None:
+    from rlmesh._editions import validate_workflow_edition
+    from rlmesh._process_lanes import LANE_DEFAULT
+
+    known = set()
+    for year in range(2026, 2041):
+        for month in range(1, 13):
+            name = f"{year}.{month:02d}"
+            try:
+                known.add(validate_workflow_edition(name))
+            except ValueError:
+                pass
+    assert known and known == set(LANE_DEFAULT)
+    assert set(LANE_DEFAULT.values()) <= {"thread", "process"}

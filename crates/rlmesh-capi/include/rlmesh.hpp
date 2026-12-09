@@ -556,7 +556,7 @@ inline std::string_view to_string(BuildSource source) {
 struct BuildInfo {
   std::string_view version{};
   std::string_view protocol_generation{};
-  std::string_view workflow_edition{};  ///< the bare YYYY.MM edition this build runs at
+  std::string_view workflow_edition{};  ///< the newest bare YYYY.MM edition this build knows
   BuildSource build_source = BuildSource::Package;
   std::optional<std::string_view> git{};
   uint32_t session_wire_revision = 0;  ///< 0 from a library built before the field
@@ -598,8 +598,8 @@ auto operator<<(Stream& out, const BuildInfo& info) -> decltype(out << std::stri
   return out << to_string(info);
 }
 
-/// The bare `YYYY.MM` workflow edition this build runs at: the value to
-/// declare.
+/// The newest bare `YYYY.MM` workflow edition this build knows: the value to
+/// declare. A participant that declares none runs at the oldest this build knows.
 inline std::string_view current_workflow_edition() {
   return detail::sv(rlmesh_current_workflow_edition());
 }

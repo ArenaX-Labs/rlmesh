@@ -35,7 +35,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
             routes: Mutex::default(),
             released: tokio::sync::Notify::new(),
             describe,
-            workflow_edition: rlmesh_proto::CURRENT_WORKFLOW_EDITION.to_string(),
+            workflow_edition: rlmesh_proto::Edition::undeclared().name().to_string(),
             flights: Arc::default(),
             closing: std::sync::atomic::AtomicBool::new(false),
             closed: watch::channel(None).0,
@@ -72,12 +72,12 @@ impl<H: ModelHandler + 'static> ModelService<H> {
     }
 
     /// Declares the workflow edition the model runs at, already resolved
-    /// (`None`: this build's current).
+    /// (`None`: [`rlmesh_proto::Edition::undeclared`]).
     pub fn declaring(mut self, workflow_edition: Option<&str>) -> Self {
         self.workflow_edition = workflow_edition
             .map(str::trim)
             .filter(|edition| !edition.is_empty())
-            .unwrap_or(rlmesh_proto::CURRENT_WORKFLOW_EDITION)
+            .unwrap_or(rlmesh_proto::Edition::undeclared().name())
             .to_string();
         self
     }

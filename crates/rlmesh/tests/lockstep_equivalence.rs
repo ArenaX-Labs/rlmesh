@@ -314,7 +314,7 @@ async fn drive_managed(
         env_component_id: "catalog-env".into(),
         model_component_id: "served-model".into(),
         driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
-            rlmesh_proto::Edition::E2026_10,
+            rlmesh_proto::Edition::E2026_12,
         ),
         env_contract: rlmesh::binding::data::env_contract_to_proto(&contract),
         num_envs: contract.num_envs as usize,

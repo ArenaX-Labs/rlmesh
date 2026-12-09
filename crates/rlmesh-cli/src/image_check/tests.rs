@@ -438,9 +438,20 @@ fn edition_table() {
         [
             "editions: the image declares workflow edition 2031.01, which the target platform \
           does not know (it knows [\"2026.06\", \"2026.10\"]); a runtime that reads the \
-          driver defaults an image publishes drives it with the image's own, and an older one \
-          refuses it"
+          driver defaults an image publishes runs it on those values, and one built before \
+          them refuses an edition it does not know"
         ]
+    );
+    let provisional = check_editions(
+        &runtime(Some(PROTOCOL_GENERATION), Some("2026.10")),
+        &EditionTarget::this_build(),
+    );
+    assert!(provisional.ok(), "{provisional:?}");
+    assert!(
+        provisional.warnings[0].ends_with(
+            "(2026.10 was the provisional name of 2026.12, which replaces it: declare 2026.12)"
+        ),
+        "{provisional:?}"
     );
     let this_build = check_editions(
         &runtime(Some(PROTOCOL_GENERATION), Some("2031.01")),
@@ -651,12 +662,10 @@ fn a_local_check_names_this_build_and_no_platform() {
         .unwrap_or_else(|| panic!("{report:?}"));
     assert_eq!(
         unknown,
-        &format!(
-            "editions: the image declares workflow edition 2099.01, which this rlmesh build \
-             does not know (it knows [{CURRENT_WORKFLOW_EDITION:?}]); a runtime that reads the \
-             driver defaults an image publishes drives it with the image's own, and an older \
-             one refuses it"
-        )
+        "editions: the image declares workflow edition 2099.01, which this rlmesh build does \
+         not know (it knows [\"2026.12\"]); a runtime that reads the driver defaults an image \
+         publishes runs it on those values, and one built before them refuses an edition it does \
+         not know"
     );
     let every = report
         .failed

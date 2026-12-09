@@ -158,7 +158,7 @@ impl EnvClientCore {
             num_envs: 1,
             env_id: crate::mint_id(),
             episode_ids: vec![String::new()],
-            workflow_edition: rlmesh_proto::CURRENT_WORKFLOW_EDITION.to_string(),
+            workflow_edition: rlmesh_proto::Edition::undeclared().name().to_string(),
             request_timeout: None,
             closed: false,
             warned_shadowed_info_key: false,
@@ -251,8 +251,8 @@ impl EnvClientCore {
         self.closed
     }
 
-    /// The workflow edition the env declares (a robot view declares none:
-    /// this build's current edition).
+    /// The workflow edition the env declares (a robot view declares none: the
+    /// oldest edition this build knows).
     pub fn workflow_edition(&self) -> &str {
         &self.workflow_edition
     }

@@ -7,9 +7,10 @@ use std::sync::RwLock;
 /// Identity of the realtime session wire used by this build.
 pub const PROTOCOL_GENERATION: &str = "rlmesh-realtime-v1";
 
-/// The workflow edition this build runs at when nothing declares one: a bare
-/// `YYYY.MM`, the same on every build of a release line.
-pub const CURRENT_WORKFLOW_EDITION: &str = "2026.10";
+/// The newest workflow edition this build knows: the one to declare in new source,
+/// a bare `YYYY.MM`, the same on every build of a release line. A participant that
+/// declares nothing runs at [`Edition::undeclared`], not this.
+pub const CURRENT_WORKFLOW_EDITION: &str = "2026.12";
 
 /// How this build was made: `release`, `package`, or `git`.
 pub const BUILD_SOURCE: &str = env!("RLMESH_BUILD_SOURCE");
@@ -20,25 +21,39 @@ pub const BUILD_GIT: &str = env!("RLMESH_BUILD_GIT");
 /// A workflow edition this build knows: one row of behavioural defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Edition {
-    /// The `2026.10` edition.
-    E2026_10,
+    /// The `2026.12` edition.
+    E2026_12,
 }
 
 impl Edition {
     /// Every edition this build knows, oldest first.
-    pub const ALL: &'static [Edition] = &[Edition::E2026_10];
+    pub const ALL: &'static [Edition] = &[Edition::E2026_12];
 
     /// The edition's `YYYY.MM` name.
     pub const fn name(&self) -> &'static str {
         match self {
-            Edition::E2026_10 => "2026.10",
+            Edition::E2026_12 => "2026.12",
         }
     }
 
-    /// The edition this build runs at when nothing declares one
-    /// ([`CURRENT_WORKFLOW_EDITION`]).
+    /// The newest edition this build knows ([`CURRENT_WORKFLOW_EDITION`]): the one to
+    /// declare in new source.
     pub fn current() -> Edition {
         Edition::parse(CURRENT_WORKFLOW_EDITION).expect("CURRENT_WORKFLOW_EDITION names an arm")
+    }
+
+    /// The edition a participant that declares none runs at: the oldest this build
+    /// knows, so adding an edition never moves an undeclared participant.
+    pub fn undeclared() -> Edition {
+        let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
+        Edition::parse(undeclared_in(&names)).expect("undeclared_in picks a known name")
+    }
+
+    /// What a participant that declares no edition is told, when declaring one would
+    /// change its defaults: `None` while the oldest and current editions are the same.
+    pub fn undeclared_notice() -> Option<String> {
+        let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
+        undeclared_notice_in(&names)
     }
 
     /// Resolve an edition name to the edition it names.
@@ -54,6 +69,25 @@ impl Edition {
             .find(|edition| edition.name() == name)
             .ok_or_else(|| UnknownEdition(name.to_string()))
     }
+}
+
+/// The edition an undeclared participant runs at among `known`, oldest first.
+pub fn undeclared_in<'a>(known: &[&'a str]) -> &'a str {
+    known
+        .first()
+        .copied()
+        .expect("a build knows at least one edition")
+}
+
+/// The notice for an undeclared participant among `known`, oldest first.
+pub fn undeclared_notice_in(known: &[&str]) -> Option<String> {
+    let (oldest, newest) = (undeclared_in(known), *known.last()?);
+    (oldest != newest).then(|| {
+        format!(
+            "no workflow edition declared; using {oldest}, the oldest this build knows; \
+             declare edition = \"{newest}\" for the current one"
+        )
+    })
 }
 
 impl std::fmt::Display for Edition {
@@ -82,15 +116,29 @@ impl std::fmt::Display for UnknownEdition {
             .join(", ");
         write!(
             f,
-            "workflow edition {:?} is unknown to this rlmesh build, which knows {known}; \
-             upgrade the rlmesh runtime to a release that knows {:?}, or rebuild the image on \
-             a release whose edition this runtime knows",
-            self.0, self.0,
-        )
+            "workflow edition {:?} is unknown to this rlmesh build, which knows {known}; ",
+            self.0
+        )?;
+        match renamed_edition_hint(&self.0) {
+            Some(hint) => f.write_str(hint),
+            None => write!(
+                f,
+                "upgrade the rlmesh runtime to a release that knows {:?}, or rebuild the image \
+                 on a release whose edition this runtime knows",
+                self.0
+            ),
+        }
     }
 }
 
 impl std::error::Error for UnknownEdition {}
+
+/// What to declare instead of an edition name a release once used and replaced.
+pub fn renamed_edition_hint(name: &str) -> Option<&'static str> {
+    (name.trim() == "2026.10").then_some(
+        "2026.10 was the provisional name of 2026.12, which replaces it: declare 2026.12",
+    )
+}
 
 /// The defaults one [`Edition`] promises: the values a participant would
 /// otherwise hardcode, so changing one is a new edition rather than an edit to
@@ -120,7 +168,7 @@ pub struct EditionDefaults {
     pub conformance_warning_info_key: &'static str,
 }
 
-static DEFAULTS_2026_10: EditionDefaults = EditionDefaults {
+static DEFAULTS_2026_12: EditionDefaults = EditionDefaults {
     default_max_episode_steps: 100_000,
     trial_index_option_key: "trial_index",
     driver_owned_reset_modes: &[
@@ -134,7 +182,7 @@ static DEFAULTS_2026_10: EditionDefaults = EditionDefaults {
 /// The defaults row of `edition`.
 pub const fn defaults(edition: Edition) -> &'static EditionDefaults {
     match edition {
-        Edition::E2026_10 => &DEFAULTS_2026_10,
+        Edition::E2026_12 => &DEFAULTS_2026_12,
     }
 }
 
@@ -243,6 +291,7 @@ pub fn update_peer_info_override(edit: impl FnOnce(&mut PeerInfoOverride)) {
 /// Build advisory [`PeerInfo`](core::v1::PeerInfo) diagnostics for a handshake.
 pub fn peer_info(component: &str) -> core::v1::PeerInfo {
     let mut extra = HashMap::new();
+    // The newest edition this build knows, a build fact; the edition a participant runs at rides its attach.
     extra.insert(
         "rlmesh.workflow.edition".to_string(),
         CURRENT_WORKFLOW_EDITION.to_string(),
@@ -509,7 +558,37 @@ fn meta_bool_at(value: &spaces::v1::MetaValue, lane: usize) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CURRENT_WORKFLOW_EDITION, Edition, defaults};
+    use super::{CURRENT_WORKFLOW_EDITION, Edition, defaults, undeclared_in, undeclared_notice_in};
+
+    #[test]
+    fn an_undeclared_participant_runs_at_the_oldest_edition_the_build_knows() {
+        assert_eq!(undeclared_in(&["2026.12"]), "2026.12");
+        assert_eq!(undeclared_in(&["2026.12", "2027.06"]), "2026.12");
+        assert_eq!(Edition::undeclared(), Edition::ALL[0]);
+        assert_eq!(undeclared_notice_in(&["2026.12"]), None);
+        let notice = undeclared_notice_in(&["2026.12", "2027.06"]).expect("a notice");
+        assert!(
+            notice.contains("using 2026.12") && notice.contains("edition = \"2027.06\""),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn the_provisional_name_points_at_the_edition_that_replaced_it() {
+        let message = Edition::parse("2026.10").expect_err("unknown").to_string();
+        assert!(
+            message.ends_with(
+                "; 2026.10 was the provisional name of 2026.12, which replaces it: declare 2026.12"
+            ),
+            "{message}"
+        );
+        assert!(
+            !Edition::parse("2099.01")
+                .expect_err("unknown")
+                .to_string()
+                .contains("provisional")
+        );
+    }
 
     #[test]
     fn every_edition_has_a_row_and_parses_by_its_name() {
@@ -521,6 +600,12 @@ mod tests {
             assert_eq!(edition.to_string(), edition.name());
         }
         assert_eq!(Edition::ALL.last(), Some(&Edition::current()));
+        assert!(
+            Edition::ALL
+                .windows(2)
+                .all(|pair| pair[0].name() < pair[1].name()),
+            "Edition::ALL must ascend: the undeclared edition is its first"
+        );
         assert_eq!(
             Edition::parse(&format!("  {CURRENT_WORKFLOW_EDITION}  ")),
             Ok(Edition::current())

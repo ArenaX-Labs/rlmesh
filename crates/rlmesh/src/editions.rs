@@ -3,15 +3,16 @@
 //! An edition is declared in source and never negotiated or overridden at deploy time. A
 //! participant runs at its type's declaration
 //! ([`Policy::workflow_edition`](crate::Policy::workflow_edition),
-//! [`EnvFactory::workflow_edition`](crate::EnvFactory::workflow_edition)), else this build's
-//! [`current_workflow_edition`]. A plain env declares nothing.
+//! [`EnvFactory::workflow_edition`](crate::EnvFactory::workflow_edition)), else the oldest
+//! edition this build knows, so a new edition never moves a participant that declares none.
+//! A plain env declares nothing.
 //!
 //! A blank value declares nothing. An edition this build does not know is the ValueError class.
 
 use crate::{Error, Result};
 
-/// The bare `YYYY.MM` workflow edition this build runs at when nothing declares
-/// one: the value to paste into a declaration.
+/// The newest `YYYY.MM` workflow edition this build knows: the value to paste into a
+/// declaration. A participant that declares none runs at the oldest instead.
 pub fn current_workflow_edition() -> &'static str {
     rlmesh_proto::CURRENT_WORKFLOW_EDITION
 }
@@ -28,16 +29,21 @@ pub fn validate_workflow_edition(edition: &str) -> Result<String> {
 }
 
 /// The edition a participant runs at: its in-source declaration `declared`,
-/// else [`current_workflow_edition`]. A blank declaration declares nothing.
+/// else the oldest edition this build knows. A blank declaration declares nothing.
 ///
 /// # Errors
 /// [`Error::InvalidArgument`] for an edition this build does not know.
 pub fn resolve_workflow_edition(declared: Option<&str>) -> Result<String> {
-    validate_workflow_edition(
-        declared
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(rlmesh_proto::CURRENT_WORKFLOW_EDITION),
-    )
+    match declared.filter(|value| !value.trim().is_empty()) {
+        Some(declared) => validate_workflow_edition(declared),
+        None => {
+            if let Some(notice) = rlmesh_proto::Edition::undeclared_notice() {
+                static NOTICED: std::sync::Once = std::sync::Once::new();
+                NOTICED.call_once(|| tracing::warn!("{notice}"));
+            }
+            Ok(rlmesh_proto::Edition::undeclared().name().to_string())
+        }
+    }
 }
 
 /// What a driver assumes for an env when the run does not say otherwise: the
@@ -185,11 +191,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_declaration_else_the_current_edition() {
-        let current = current_workflow_edition();
-        for declared in [None, Some("  "), Some(" 2026.10 ")] {
-            assert_eq!(resolve_workflow_edition(declared).unwrap(), current);
+    fn the_declaration_else_the_oldest_known_edition() {
+        let oldest = rlmesh_proto::Edition::ALL[0].name();
+        for declared in [None, Some("  ")] {
+            assert_eq!(resolve_workflow_edition(declared).unwrap(), oldest);
         }
+        assert_eq!(
+            resolve_workflow_edition(Some(" 2026.12 ")).unwrap(),
+            "2026.12"
+        );
+        let renamed = resolve_workflow_edition(Some("2026.10")).unwrap_err();
+        assert!(renamed.to_string().contains("declare 2026.12"), "{renamed}");
         let err = resolve_workflow_edition(Some("2099.01")).unwrap_err();
         assert!(err.to_string().contains("\"2099.01\""), "{err}");
     }
@@ -219,6 +231,15 @@ mod tests {
                 "{edition} changes the trial-index key: env/wire.rs (lane fan-out of grouped \
                  resets), run/plan.rs and doctor/env.rs still send TRIAL_INDEX_OPTION, so read \
                  the published key there too"
+            );
+            assert_eq!(
+                rlmesh_proto::defaults(*edition).conformance_warning_info_key,
+                rlmesh_proto::defaults(rlmesh_proto::Edition::current())
+                    .conformance_warning_info_key,
+                "{edition} changes the conformance-warning key: env/wire.rs \
+                 (inject_conformance_warnings) and the Python server's py_environment.rs \
+                 (inject_conformance_warnings) still write the current edition's key, so \
+                 write the published key there too"
             );
         }
     }

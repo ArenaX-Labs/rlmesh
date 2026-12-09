@@ -64,7 +64,7 @@ class EnvFactory(ABC):
     #: ``max_episode_steps`` is refused before its first reset.
     requires_episode_cap: ClassVar[bool] = False
     #: Workflow edition this env was authored against (see :func:`rlmesh.current_workflow_edition`).
-    #: ``None`` runs at the current edition; nothing at deploy time overrides it.
+    #: ``None`` runs at the oldest edition this build knows; nothing at deploy time overrides it.
     workflow_edition: ClassVar[str | None] = None
     #: Framework bridge pinned by a framework-specific subclass; ``None`` is numpy.
     _bridge: ClassVar[ValueBridge | None] = None
@@ -140,7 +140,14 @@ class EnvFactory(ABC):
         return cls.tags
 
     def prepare(self) -> None:  # noqa: B027
-        """Optional: one-time setup before ``make()``."""
+        """Optional: setup before ``make()``.
+
+        It can run more than once: ``describe`` runs it for each build, and a
+        server whose lanes run in processes runs it once before starting them
+        and again in each lane's process, where the lanes run theirs at the
+        same time. Make it safe to run again, and by several processes at
+        once, for example by skipping a download that is already on disk.
+        """
 
     @classmethod
     def describe(cls) -> dict[str, Any]:

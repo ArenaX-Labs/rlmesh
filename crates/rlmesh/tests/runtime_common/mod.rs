@@ -526,7 +526,7 @@ pub fn one_episode_spec() -> RuntimeSessionSpec {
         env_component_id: "env-1".to_string(),
         model_component_id: "model-1".to_string(),
         driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
-            rlmesh_proto::Edition::E2026_10,
+            rlmesh_proto::Edition::E2026_12,
         ),
         env_contract: EnvContract {
             spec: Some(EnvSpec {
@@ -680,7 +680,7 @@ pub fn vector_spec(num_envs: usize, max_episodes: u64) -> RuntimeSessionSpec {
         env_component_id: "env-vec".to_string(),
         model_component_id: "model-vec".to_string(),
         driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
-            rlmesh_proto::Edition::E2026_10,
+            rlmesh_proto::Edition::E2026_12,
         ),
         env_contract: EnvContract {
             spec: Some(EnvSpec {
