@@ -117,7 +117,11 @@ async fn a_prefetch_across_a_next_step_roll_delivers_the_terminal_step_once() {
         vec![(vec![], (0, 0)), (vec![], (1, 0)), (vec![(2, 0)], (3, 0))]
     );
     assert_eq!(delivered_steps(&episodes[0].1), vec![0, 1, 2, 3]);
-    assert_eq!(episodes[1].1, vec![(vec![], (4, 0))]);
+    assert_eq!(
+        episodes[1].1,
+        vec![(vec![], (4, 0)), (vec![], (5, 0))],
+        "the new episode plans on its reset observation at step 4, then prefetches at 5"
+    );
 }
 
 #[tokio::test]
@@ -190,6 +194,64 @@ async fn a_lockstep_vector_lane_plays_what_it_would_play_alone() {
         rows.iter().any(|&rows| rows < lengths.len()),
         "lanes that drift apart predict on their own: {rows:?}"
     );
+}
+
+fn assert_each_episode_plans_on_its_own_observations(
+    env: &EchoVectorEnv,
+    lane: usize,
+    length: usize,
+    chunk: usize,
+) {
+    let episodes = env.lane_played(lane);
+    let complete: Vec<&Vec<u8>> = episodes.iter().filter(|e| e.len() == length).collect();
+    assert!(
+        complete.len() >= 3,
+        "lane {lane} rolled at least twice: {episodes:?}"
+    );
+    let reset_observation = (lane as u8).wrapping_mul(50);
+    for (index, episode) in complete.iter().enumerate() {
+        assert_eq!(
+            episode[0], reset_observation,
+            "lane {lane}, episode {index}: its first action comes from a plan on its own reset \
+             observation, not the rest of a chunk planned on the previous episode's final one: \
+             {episodes:?}"
+        );
+        assert_eq!(
+            **episode,
+            played_alone(lane as u8, length, chunk),
+            "lane {lane}, episode {index}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_single_lane_next_step_route_replans_on_each_new_episode() {
+    let (length, chunk) = (4, 3);
+    let env = EchoVectorEnv::new(0, vec![length]);
+    let model = EchoModel {
+        chunk,
+        ..Default::default()
+    };
+    echo_run(env.clone(), model, 4).await;
+    assert_each_episode_plans_on_its_own_observations(&env, 0, length, chunk);
+}
+
+#[tokio::test]
+async fn a_lane_endpoint_replans_each_lane_on_its_new_episode() {
+    let (lengths, chunk) = ([4, 5], 3);
+    let env = EchoVectorEnv::new(0, lengths.to_vec());
+    let model = EchoModel {
+        chunk,
+        ..Default::default()
+    };
+    echo_run_with(env.clone(), model.clone(), 8, true).await;
+    assert!(
+        model.rows.lock().unwrap().iter().all(|&rows| rows == 1),
+        "a lane endpoint predicts one lane at a time"
+    );
+    for (lane, &length) in lengths.iter().enumerate() {
+        assert_each_episode_plans_on_its_own_observations(&env, lane, length, chunk);
+    }
 }
 
 #[tokio::test]
@@ -353,6 +415,24 @@ async fn a_leftover_chunk_frame_never_crosses_a_next_step_autoreset() {
         .unwrap();
 
     assert_eq!(report.total_episodes, 3);
-    let predicts = model.predicts.load(Ordering::SeqCst);
-    assert_eq!(predicts, 3, "one fresh plan per episode, got {predicts}");
+    let lifecycle = model
+        .lifecycle
+        .lock()
+        .expect("lifecycle lock poisoned")
+        .clone();
+    let mut planned: Vec<(String, usize)> = Vec::new();
+    for (_, ids) in lifecycle.iter().filter(|(call, _)| *call == "predict") {
+        let id = ids.join(",");
+        match planned.last_mut() {
+            Some((last, count)) if *last == id => *count += 1,
+            _ => planned.push((id, 1)),
+        }
+    }
+    let counts: Vec<usize> = planned.iter().map(|(_, count)| *count).collect();
+    assert_eq!(
+        counts,
+        [2, 2, 1],
+        "each episode plans on its reset observation, and again on the final one the env rolls \
+         past; none acts on a frame planned in the episode before: {lifecycle:?}"
+    );
 }

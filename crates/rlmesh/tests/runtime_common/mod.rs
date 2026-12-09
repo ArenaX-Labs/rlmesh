@@ -981,9 +981,10 @@ impl RuntimeEnv for EndlessEnv {
     }
 }
 
-/// A lockstep vector env under `NEXT_STEP` autoreset whose observation byte mixes the lane, its
-/// step in the episode and the action it last acted on, so feeding a lane any other action changes
-/// what it observes next. `played` holds, per lane, the actions each episode acted on.
+/// A vector env under `NEXT_STEP` autoreset whose observation byte mixes the lane, its step in the
+/// episode and the action it last acted on, so feeding a lane any other action changes what it
+/// observes next. `played` holds, per lane, the actions each episode acted on. A request that names
+/// lanes (`env_indices`) resets or steps only those, as a lane endpoint does.
 #[derive(Clone)]
 pub struct EchoVectorEnv {
     pub first_lane: u8,
@@ -1006,11 +1007,11 @@ impl EchoVectorEnv {
         self.played.lock().expect("played lock poisoned")[lane].clone()
     }
 
-    fn observation(&self, lanes: &[(usize, u8, bool)]) -> Vec<Bytes> {
-        let bytes: Vec<u8> = lanes
+    fn observation(&self, lanes: &[(usize, u8, bool)], named: &[usize]) -> Vec<Bytes> {
+        let bytes: Vec<u8> = named
             .iter()
-            .enumerate()
-            .map(|(lane, &(step, last, _))| {
+            .map(|&lane| {
+                let (step, last, _) = lanes[lane];
                 (self.first_lane + lane as u8)
                     .wrapping_mul(50)
                     .wrapping_add((step as u8).wrapping_mul(7))
@@ -1019,19 +1020,28 @@ impl EchoVectorEnv {
             .collect();
         vec![Bytes::from(bytes)]
     }
+
+    fn named(&self, env_indices: &[u32]) -> Vec<usize> {
+        if env_indices.is_empty() {
+            (0..self.terminal_after.len()).collect()
+        } else {
+            env_indices.iter().map(|&lane| lane as usize).collect()
+        }
+    }
 }
 
 #[async_trait]
 impl RuntimeEnv for EchoVectorEnv {
-    async fn reset(&mut self, _request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+    async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        let named = self.named(&request.env_indices);
         let mut lanes = self.lanes.lock().expect("lane lock poisoned");
-        lanes.iter_mut().for_each(|lane| *lane = (0, 0, false));
         let mut played = self.played.lock().expect("played lock poisoned");
-        played
-            .iter_mut()
-            .for_each(|episodes| episodes.push(Vec::new()));
+        for &lane in &named {
+            lanes[lane] = (0, 0, false);
+            played[lane].push(Vec::new());
+        }
         Ok(RuntimeEnvReset {
-            observation: self.observation(&lanes),
+            observation: self.observation(&lanes, &named),
             infos: None,
             endpoint_total_ns: None,
             phases: EndpointPhases::default(),
@@ -1039,17 +1049,18 @@ impl RuntimeEnv for EchoVectorEnv {
     }
 
     async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
-        let n = self.terminal_after.len();
+        let named = self.named(&request.env_indices);
+        let n = named.len();
         let actions = request.action.first().expect("one action leaf");
         assert_eq!(
             actions.len(),
             n,
-            "a lockstep step carries one action per lane"
+            "a step carries one action per lane it names"
         );
         let mut lanes = self.lanes.lock().expect("lane lock poisoned");
         let mut played = self.played.lock().expect("played lock poisoned");
         let mut terminated = vec![false; n];
-        for lane in 0..n {
+        for (row, &lane) in named.iter().enumerate() {
             let (step, last, rolling) = &mut lanes[lane];
             if *rolling {
                 *rolling = false;
@@ -1061,16 +1072,16 @@ impl RuntimeEnv for EchoVectorEnv {
             played[lane]
                 .last_mut()
                 .expect("an episode in progress")
-                .push(actions[lane]);
-            *last = actions[lane];
+                .push(actions[row]);
+            *last = actions[row];
             *step += 1;
             if *step >= self.terminal_after[lane] {
-                terminated[lane] = true;
+                terminated[row] = true;
                 *rolling = true;
             }
         }
         Ok(RuntimeEnvStep {
-            observation: self.observation(&lanes),
+            observation: self.observation(&lanes, &named),
             rewards: vec![1.0; n],
             terminated,
             truncated: vec![false; n],
@@ -1141,8 +1152,21 @@ impl ModelHandler for EchoModel {
 }
 
 pub async fn echo_run(env: EchoVectorEnv, model: EchoModel, max_episodes: u64) {
+    echo_run_with(env, model, max_episodes, false).await;
+}
+
+/// [`echo_run`], with each lane its own endpoint when `subset_step` is set.
+pub async fn echo_run_with(
+    env: EchoVectorEnv,
+    model: EchoModel,
+    max_episodes: u64,
+    subset_step: bool,
+) {
     let history = model.wants_history;
-    let spec = vector_spec(env.terminal_after.len(), max_episodes);
+    let spec = RuntimeSessionSpec {
+        subset_step,
+        ..vector_spec(env.terminal_after.len(), max_episodes)
+    };
     let contract = contract(&spec);
     RuntimeDriver::new(
         spec,

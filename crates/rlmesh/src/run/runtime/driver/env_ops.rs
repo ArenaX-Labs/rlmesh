@@ -471,7 +471,13 @@ where
             let completions = std::mem::take(&mut groups[gid].pending_completed);
             self.fan_out_completions(completions).await;
             let pending_roll = std::mem::take(&mut groups[gid].pending_roll);
-            drop_lane_replays(&mut groups[gid], pending_roll.iter().copied());
+            if groups[gid].per_lane.is_empty() {
+                // The env ignored the action this step and started a new episode, so the rest of a
+                // chunk planned on the old episode's final observation must not reach it.
+                drop_group_replay(&mut groups[gid]);
+            } else {
+                drop_lane_replays(&mut groups[gid], pending_roll.iter().copied());
+            }
             self.queue_evictions(gid, &groups[gid], state, pending_roll.iter().copied());
             let roll_ids = episode_ids_with_roll(
                 state.episode_ids_at(&positions),
@@ -525,11 +531,7 @@ where
                          discarded and the group re-plans. Turn prefetch off to replay per lane.",
                     );
                 }
-                group.replay.clear();
-                group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
-                    PredictState::InFlight { .. } => PredictState::InFlight { stale: true },
-                    _ => PredictState::None,
-                };
+                drop_group_replay(group);
             } else {
                 drop_lane_replays(
                     group,
@@ -610,6 +612,14 @@ where
         )
         .await
     }
+}
+
+fn drop_group_replay<E>(group: &mut Group<E>) {
+    group.replay.clear();
+    group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
+        PredictState::InFlight { .. } => PredictState::InFlight { stale: true },
+        _ => PredictState::None,
+    };
 }
 
 fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Iterator<Item = u32>) {
