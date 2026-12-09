@@ -898,7 +898,7 @@ impl RuntimeHooks for HookRelay {
                             seed,
                             steps,
                             reward,
-                            outcome: Some(outcome),
+                            outcome,
                             predict_ms,
                             step_ms,
                             elapsed_s,

@@ -359,9 +359,11 @@ def _env_spec(
             env, close = _build_env(obj, spec, target, catalog_fn, branch)
         except Exception as exc:
             return _badge(exc)
-    try:
-        if runtime is not None:
+    if runtime is not None:
+        # Best effort: the block is omitted when the env's autoreset mode cannot be read.
+        with contextlib.suppress(Exception):
             _record_driver_defaults(runtime, env)
+    try:
         if _is_vector_env(env):
             return {
                 "observation_space": _space_dict(env.single_observation_space),
@@ -920,7 +922,7 @@ def _check_runtime(
     if not edition:
         report.not_checked.append(
             f"{where}runtime: describe carries no workflow_edition (built with an "
-            "older rlmesh); the session checks it when the image runs"
+            "older rlmesh)"
         )
         return
     try:

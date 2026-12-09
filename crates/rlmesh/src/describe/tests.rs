@@ -276,3 +276,103 @@ fn a_failed_build_is_a_badge_not_a_failed_call() {
     );
     assert!(envelope.get("env_contracts").is_none());
 }
+
+struct Rolling {
+    lanes: u64,
+}
+
+impl crate::VectorEnv for Rolling {
+    fn num_envs(&self) -> u64 {
+        self.lanes
+    }
+    fn single_observation_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn single_action_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn reset(
+        &mut self,
+        _: Option<crate::VectorSeed>,
+        _: Option<&InfoDict>,
+    ) -> Result<(Value, InfoDict)> {
+        Ok((Value::None, InfoDict::new()))
+    }
+    fn step(&mut self, _: Value) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
+        Ok((
+            Value::None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            InfoDict::new(),
+        ))
+    }
+    fn metadata(&self) -> Option<crate::Metadata> {
+        Some(
+            [("autoreset_mode", Value::from("NextStep"))]
+                .into_iter()
+                .collect(),
+        )
+    }
+}
+
+#[derive(Default)]
+struct RollingFactory {
+    lanes: u64,
+}
+
+impl EnvFactory for RollingFactory {
+    fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
+        Ok(MadeEnv::vector(Rolling { lanes: self.lanes }))
+    }
+}
+
+fn driver_resets(envelope: &Json) -> &Json {
+    &envelope["runtime"]["driver_defaults"]["driver_resets"]
+}
+
+#[test]
+fn a_factory_label_carries_the_driver_defaults_of_its_served_shape() {
+    let scalar =
+        json(&describe_json(Describable::env_factory::<Branched>(), Default::default()).unwrap());
+    let defaults = &scalar["runtime"]["driver_defaults"];
+    assert_eq!(defaults["default_max_episode_steps"], 100_000, "{scalar}");
+    assert_eq!(defaults["trial_index_option_key"], "trial_index");
+    assert_eq!(*driver_resets(&scalar), true);
+    for (lanes, issued) in [(4, false), (1, true)] {
+        let vector =
+            json(&describe_json(&mut RollingFactory { lanes }, Default::default()).unwrap());
+        assert_eq!(*driver_resets(&vector), issued, "{lanes} lanes: {vector}");
+    }
+    let broken =
+        json(&describe_json(Describable::env_factory::<Broken>(), Default::default()).unwrap());
+    assert!(broken["runtime"].get("driver_defaults").is_none());
+}
+
+#[test]
+fn a_served_envelope_carries_the_driver_defaults_of_its_shape() {
+    let space: Space = Discrete::new(2, DiscreteOptions::default()).unwrap().into();
+    let contract = crate::specs::EnvContract::new(
+        "Rolling-v0".into(),
+        space.spec().clone(),
+        space.spec().clone(),
+        None,
+        4,
+        None,
+        rlmesh_spaces::AutoresetMode::NextStep,
+    );
+    for (vector, issued) in [(true, false), (false, true)] {
+        let envelope = json(
+            &crate::env::envelope::env_envelope(
+                &contract,
+                None,
+                None,
+                &crate::env::envelope::DescribingHost::rust(),
+                None,
+                vector,
+            )
+            .unwrap(),
+        );
+        assert_eq!(*driver_resets(&envelope), issued, "{envelope}");
+    }
+}

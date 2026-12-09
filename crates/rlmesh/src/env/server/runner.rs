@@ -149,7 +149,6 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
             let mut adapter = WireLaneAdapter::new(wire_lanes)
                 .map_err(|err| Error::invalid_argument(err.to_string()))?;
             adapter.track_abandoned(Arc::clone(&shared.abandoned));
-            adapter.declare_edition(&parts.workflow_edition);
             drive(adapter, runner, parts)
         }
         Served::Vector(env) => {
@@ -162,9 +161,11 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
                 lock(&shared.abandoned).push(thread);
                 (actor, Runner::None)
             };
-            let adapter = WireEnvAdapter::new(SyncVector::new(actor, &contract)?);
-            adapter.declare_edition(&parts.workflow_edition);
-            drive(adapter, runner, parts)
+            drive(
+                WireEnvAdapter::new(SyncVector::new(actor, &contract)?),
+                runner,
+                parts,
+            )
         }
     }
 }

@@ -500,7 +500,7 @@ pub fn check_editions(runtime: &DescribeRuntime, target: &EditionTarget) -> Chec
     {
         None => report.not_checked.push(
             "editions: describe carries no workflow_edition (built with an rlmesh before the \
-             field); the session checks it when the image runs"
+             field)"
                 .to_owned(),
         ),
         Some(edition) if target.editions.is_none() => report.not_checked.push(format!(

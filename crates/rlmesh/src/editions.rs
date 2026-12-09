@@ -59,7 +59,10 @@ pub struct DriverDefaults {
 }
 
 impl DriverDefaults {
-    /// The row of `edition`, deciding resets from the env's autoreset mode.
+    /// The row of `edition`, deciding resets from the env's autoreset mode: what an env
+    /// publishes. A driver never builds defaults from an edition name; it reads what the
+    /// env published, else [`DriverDefaults::unpublished`].
+    #[doc(hidden)]
     pub fn of(edition: rlmesh_proto::Edition) -> Self {
         let row = rlmesh_proto::defaults(edition);
         Self {
@@ -75,11 +78,20 @@ impl DriverDefaults {
         }
     }
 
-    /// What a driver applies for an env that publishes none: the row of 2026.10, the last
-    /// edition before envs published their driver defaults, whatever this build's current
-    /// edition is.
+    /// What a driver applies for an env that publishes none: the values every env used
+    /// before envs published their driver defaults. They are written out here, not read
+    /// from an edition, so they never move when editions are added.
     pub fn unpublished() -> Self {
-        Self::of(rlmesh_proto::Edition::E2026_10)
+        use rlmesh_proto::core::v1::AutoresetMode;
+        Self {
+            default_max_episode_steps: 100_000,
+            trial_index_option_key: "trial_index".to_string(),
+            driver_resets: None,
+            success_info_keys: ["is_success", "success", "task_success"]
+                .map(str::to_string)
+                .to_vec(),
+            reset_modes: &[AutoresetMode::Disabled, AutoresetMode::Unspecified],
+        }
     }
 
     /// What an env at `edition` whose autoreset mode is `mode` publishes.
@@ -180,6 +192,35 @@ mod tests {
         }
         let err = resolve_workflow_edition(Some("2099.01")).unwrap_err();
         assert!(err.to_string().contains("\"2099.01\""), "{err}");
+    }
+
+    #[test]
+    fn the_unpublished_fallback_is_fixed_values_that_never_follow_an_edition() {
+        use rlmesh_proto::core::v1::AutoresetMode;
+        let fallback = DriverDefaults::unpublished();
+        assert_eq!(fallback.default_max_episode_steps, 100_000);
+        assert_eq!(fallback.trial_index_option_key, "trial_index");
+        assert_eq!(fallback.driver_resets, None);
+        assert_eq!(
+            fallback.success_info_keys,
+            ["is_success", "success", "task_success"]
+        );
+        assert!(fallback.driver_resets(AutoresetMode::Disabled));
+        assert!(fallback.driver_resets(AutoresetMode::Unspecified));
+        assert!(!fallback.driver_resets(AutoresetMode::NextStep));
+    }
+
+    #[test]
+    fn every_edition_sends_the_trial_ordinal_under_the_key_the_runtime_hardcodes() {
+        for edition in rlmesh_proto::Edition::ALL {
+            assert_eq!(
+                rlmesh_proto::defaults(*edition).trial_index_option_key,
+                crate::run::runtime::TRIAL_INDEX_OPTION,
+                "{edition} changes the trial-index key: env/wire.rs (lane fan-out of grouped \
+                 resets), run/plan.rs and doctor/env.rs still send TRIAL_INDEX_OPTION, so read \
+                 the published key there too"
+            );
+        }
     }
 
     #[test]

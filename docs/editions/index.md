@@ -28,22 +28,22 @@ A participant runs at its declaration, else the build's current edition (`rlmesh
 
 A participant never reads another participant's edition to decide what to do. It reads the values the other participant publishes. An edition decides only what a participant publishes, and what it does itself, when its author did not say.
 
-An env publishes its `driver_defaults`: what a driver assumes for this env when the run does not say otherwise. The env fills them from its declared edition, and sends them with its handshake and in its describe envelope.
+An env publishes its `driver_defaults`: what a driver assumes for this env when the run does not say otherwise. The env fills them from its declared edition, and sends them with its handshake and in its describe envelope. The describe label states them for the env's default serving shape. A running env's handshake states them for the shape it is served in, and a driver uses the handshake.
 
-| Field                       | What the driver does with it                                                                               |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `default_max_episode_steps` | Truncates an episode at this many steps when the run sets no bound and the driver issues the env's resets. |
-| `trial_index_option_key`    | Sends the trial ordinal under this reset option, when the env declares that option.                        |
-| `driver_resets`             | Issues the env's resets when `true`. The env leaves them to itself when `false`.                           |
-| `success_info_keys`         | Reads an episode's outcome from the first of these `info` keys that holds a bool or a number.              |
+| Field                       | What the driver does with it                                                                                                                                                                                         |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default_max_episode_steps` | When the run sets no bound: truncates an episode at this many steps if the driver issues the env's resets, and fails the run at this many steps if the env issues its own, since the driver cannot truncate it then. |
+| `trial_index_option_key`    | Sends the trial ordinal under this reset option, when the env declares that option.                                                                                                                                  |
+| `driver_resets`             | Issues the env's resets when `true`. The env leaves them to itself when `false`.                                                                                                                                     |
+| `success_info_keys`         | Reads an episode's outcome from the first of these `info` keys that holds a bool or a number.                                                                                                                        |
 
 A driver applies what the env publishes. An env built before these values were published sends none, and a driver applies the 2026.10 values to it, deciding `driver_resets` from the env's autoreset mode. Those are the values every such env declared, whatever edition the driver itself runs at.
 
-These four fields are permanent. A later edition may add an optional field, but it may not drop one of these or change its type, because every build from the release that introduced them requires them.
+All four are always present and never null. An edition that wants no effective step bound publishes a large one. These four fields are permanent. A later edition may add an optional field, but it may not drop one of these or change its type, because every build from the release that introduced them requires them.
 
 An edition name a participant does not know is never a reason to refuse it: the name travels as information. Published values that do not parse are a reason. A driver refuses an env whose `driver_defaults` is not an object, or has a missing or malformed field, naming it. A participant still refuses its own declaration of an edition its build does not know, when it serves or is described.
 
-Everything else an edition decides stays with the participant that declares it. An env reports conformance warnings under its own edition's key.
+Everything else an edition decides stays with the participant that declares it.
 
 `rlmesh check-image` warns about an image whose edition the target does not know. A runtime that reads published driver defaults runs it. A runtime from before they were published refuses it.
 

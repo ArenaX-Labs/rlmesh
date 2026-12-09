@@ -452,9 +452,20 @@ fn gym_env_carries_the_driver_defaults_its_env_publishes_and_refuses_broken_ones
     assert_eq!(absent.driver_defaults, None);
     assert_eq!(
         absent.driver_defaults(),
-        DriverDefaults::of(rlmesh_proto::Edition::E2026_10),
-        "an env that publishes nothing was built before 2026.12 and declares 2026.10"
+        DriverDefaults::unpublished(),
+        "an env that publishes nothing gets the values every env used before defaults were published"
     );
+
+    let extended = serde_json::json!({
+        "default_max_episode_steps": 3,
+        "trial_index_option_key": "slot",
+        "driver_resets": false,
+        "success_info_keys": ["won"],
+        "added_by_a_later_edition": {"any": "value"},
+    });
+    let read = GymEnvInfo::from_attr(&attr(&format!(r#","driver_defaults":{extended}"#)))
+        .expect("an optional field a later edition adds is accepted");
+    assert_eq!(read.driver_defaults().default_max_episode_steps, 3);
 
     for not_an_object in ["null", "[]", "3"] {
         let err = GymEnvInfo::from_attr(&attr(&format!(r#","driver_defaults":{not_an_object}"#)))
