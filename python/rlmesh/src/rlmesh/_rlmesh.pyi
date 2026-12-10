@@ -87,6 +87,7 @@ __all__ = [
     "V2Robot",
     "V2Samples",
     "Value",
+    "adapters_convert_rotation",
     "adapters_join_check",
     "adapters_render_size",
     "adapters_resolve",
@@ -1304,6 +1305,8 @@ class V2Samples:
         """
 
 def _set_python_peer_info(*, language: str | None = None, language_version: str | None = None, package_version: str | None = None, os: str | None = None, os_version: str | None = None, arch: str | None = None, framework_versions: dict[str, str] | None = None, extra: dict[str, str] | None = None) -> None: ...
+
+def adapters_convert_rotation(values: bytes, from_encoding: str, to_encoding: str) -> bytes: ...
 
 def adapters_join_check(env_tags_json: str, observation_space: object, action_space: object) -> list[Advisory]: ...
 

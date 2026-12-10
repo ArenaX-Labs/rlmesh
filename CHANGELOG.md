@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `rlmesh.adapters.convert_rotation(value, from_encoding, to_encoding, *, reference=None)` converts rotations between the encodings adapters use, on NumPy arrays, single or batched. It runs the adapters' own conversion code, so an environment that tracks its own pose can compose and report orientations without scipy. `"matrix"` is a `(..., 3, 3)` rotation matrix, so you compose with `@`; a matrix input that is not a rotation is refused, as a `post_rotate` value is. A quaternion result takes the sign nearer to `reference`, so passing the previous quaternion keeps a reported orientation continuous. `axis_angle` to a quaternion uses the half-angle formula, so a rotation vector past pi keeps its negative scalar part and converts back to itself; an adapter keeps its matrix path for that pair. `RotationForm` names the encodings it accepts.
+
 ### Fixed
 
 - An actuator's `invert` keeps a continuous command within its range. It reflects the value, `low + high - value`, within the env actuator's range (by default the action space's bounds), else the model's, where it used to negate it. A model declaring `range=(0, 1), invert=True` against a `(0, 1)` gripper sent `-0.3` for `0.3`, and now sends `0.7`. On a range symmetric about zero, such as `(-1, 1)`, nothing changes.

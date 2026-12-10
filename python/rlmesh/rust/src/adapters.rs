@@ -790,6 +790,41 @@ fn envelope_space_view(space: &Bound<'_, PyDict>) -> PyResult<SpaceView> {
     })
 }
 
+/// Re-encode rotations: `values` holds a whole number of rotations in `from_encoding` as
+/// little-endian `float64` bytes, and the result is the same in `to_encoding`. The adapters'
+/// codec, so a conversion here equals the one a resolved adapter applies.
+#[cfg_attr(
+    feature = "stub-gen",
+    gen_stub_pyfunction(
+        module = "rlmesh._rlmesh",
+        python = r#"
+def adapters_convert_rotation(values: bytes, from_encoding: str, to_encoding: str) -> bytes: ...
+"#
+    )
+)]
+#[pyfunction]
+pub fn adapters_convert_rotation<'py>(
+    py: Python<'py>,
+    values: &[u8],
+    from_encoding: &str,
+    to_encoding: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    if !values.len().is_multiple_of(8) {
+        return Err(PyValueError::new_err(
+            "rotation values must be float64 bytes (a multiple of 8)",
+        ));
+    }
+    let (chunks, _) = values.as_chunks::<8>();
+    let decoded: Vec<f64> = chunks
+        .iter()
+        .map(|chunk| f64::from_le_bytes(*chunk))
+        .collect();
+    let converted = rlmesh_adapters::v1::convert_rotation(&decoded, from_encoding, to_encoding)
+        .map_err(PyValueError::new_err)?;
+    let bytes: Vec<u8> = converted.iter().flat_map(|v| v.to_le_bytes()).collect();
+    Ok(PyBytes::new(py, &bytes))
+}
+
 /// Validate and canonicalize a spec's JSON through the Rust serde codec.
 ///
 /// `side` is `"env"` (EnvTags) or `"model"` (ModelSpec). Returns the canonical JSON. With

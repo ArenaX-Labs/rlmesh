@@ -550,6 +550,9 @@
     "rlmesh.adapters.RotationEncoding": {
       "description": "Rotation encoding vocabulary (quat_xyzw, quat_wxyz, axis_angle, rot6d, rot6d_rowmajor, euler_xyz)."
     },
+    "rlmesh.adapters.RotationForm": {
+      "description": "What convert_rotation accepts: a RotationEncoding, or \"matrix\" for a (..., 3, 3) rotation matrix."
+    },
     "rlmesh.adapters.RotationTransform": {
       "description": "An in-process callable repacking a rotation block for a CustomEncoding."
     },

@@ -19,6 +19,7 @@ dev = [
   "rlmesh-api-surface",
   "rlmesh-system",
   "rlmesh-system-fixtures",
+  "scipy",
 ]
 mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "mcap==1.6.0"]
 

@@ -1529,6 +1529,7 @@
       "Resample",
       "Rotation",
       "RotationEncoding",
+      "RotationForm",
       "RotationTransform",
       "Split",
       "StackPad",
@@ -1538,6 +1539,7 @@
       "Text",
       "TextTag",
       "Timing",
+      "convert_rotation",
       "resolve",
       "resolve_from_contract",
       "tag"
@@ -2365,6 +2367,11 @@
         "signature": "RotationEncoding = Literal['quat_xyzw', 'quat_wxyz', 'axis_angle', 'rot6d', 'rot6d_rowmajor', 'euler_xyz', 'gravity_xyz']",
         "stability": "Stable"
       },
+      "RotationForm": {
+        "kind": "type alias",
+        "signature": "RotationForm = RotationEncoding | Literal['matrix']",
+        "stability": "Stable"
+      },
       "RotationTransform": {
         "kind": "type alias",
         "signature": "RotationTransform = Callable[['NumpyArray'], 'ArrayLike']",
@@ -2565,6 +2572,11 @@
           }
         },
         "signature": "Timing(execution: int | None = None)",
+        "stability": "Stable"
+      },
+      "convert_rotation": {
+        "kind": "function",
+        "signature": "convert_rotation(value: ArrayLike, from_encoding: RotationForm, to_encoding: RotationForm, *, reference: ArrayLike | None = None) -> NDArray[np.float64]",
         "stability": "Stable"
       },
       "resolve": {
