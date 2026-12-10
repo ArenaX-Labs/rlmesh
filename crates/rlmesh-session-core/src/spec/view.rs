@@ -6,8 +6,7 @@
 //!   `at`: R's `{from}/x` is the view's `{at}/x`, and keeps its robot,
 //!   channel and frame. Robots without a place are outside the view.
 //! - Its pose is the static pose of R's `frame` (default `base`) in the
-//!   scene frame `world`: data for [`crate::spec::frames::between`], never
-//!   a transform the binder applies.
+//!   scene frame `world`: data, never a transform the binder applies.
 //! - v0.2 refuses a second place for one robot, a place on another robot's
 //!   frame (every pose's parent is `world`), and, once maps are declared,
 //!   two parts at one view path or one exceeding the path length or depth limits.

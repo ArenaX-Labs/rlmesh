@@ -102,7 +102,6 @@ __all__ = [
     "env_address",
     "episode_seed",
     "eval_report",
-    "frames_between",
     "identity_key",
     "is_v2_address",
     "launch_identity",
@@ -1349,8 +1348,6 @@ def env_address(text: str) -> str: ...
 def episode_seed(base_seed: int, seed_key: str, slot: int) -> int: ...
 
 def eval_report(paths: list[str]) -> tuple[str, str]: ...
-
-def frames_between(a_xyz: typing.Sequence[float], a_quat_xyzw: typing.Sequence[float], b_xyz: typing.Sequence[float], b_quat_xyzw: typing.Sequence[float]) -> tuple[list[float], list[float]]: ...
 
 def identity_key(identity: str) -> str: ...
 

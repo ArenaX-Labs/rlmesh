@@ -1134,19 +1134,6 @@ def test_publish_checks_fields_dtypes_and_sizes(host: rlmesh.Host) -> None:
             robot.add("elbow", {"kind": "text"})
 
 
-def test_frames_between_composes_two_placed_poses() -> None:
-    from rlmesh.frames import between
-
-    eye = {
-        "at": "eyes/left",
-        "pose": {"xyz": [0.035, 0.0, 0.30], "quat_xyzw": [0, 0, 0, 1]},
-    }
-    arm = {"xyz": [0.40, -0.20, 0.0], "quat_xyzw": [0, 0, 0.7071068, 0.7071068]}
-    t = between(eye, arm)
-    assert t["xyz"] == pytest.approx([0.2, 0.365, 0.3])
-    assert t["quat_xyzw"] == pytest.approx([0, 0, -(0.5**0.5), 0.5**0.5])
-
-
 LOBBY_ARM = {
     "arm": {
         "kind": "joints",
