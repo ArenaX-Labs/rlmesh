@@ -45,6 +45,7 @@ pub use rlmesh_session_core::spec::role::frames::{
     Attr, FRAMES, FrameLaw, FrameRef, PROVENANCES, Provenance, REFERENCES, ReferenceLaw,
 };
 pub use rotation_literal::RotationLiteral;
+pub(crate) use rotation_literal::rotation_fault;
 pub use rotations::RotationEncoding;
 pub use strict::{
     FramePolicy, RolePolicy, reject_bare_fields_env, reject_bare_fields_model,

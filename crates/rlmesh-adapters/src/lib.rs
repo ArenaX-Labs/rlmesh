@@ -22,6 +22,7 @@ mod error;
 mod join;
 mod keys;
 mod lower;
+mod rotations;
 mod space_json;
 mod space_view;
 mod spec;
@@ -53,6 +54,7 @@ pub mod v1 {
         ActionPlan, ActionSegment, Binding as ResolvedAdapter, CropPlan, CustomPlan, HistoryWindow,
         ImagePlan, ObsPlan, PreviousAction, StatePiece, StatePlan, TextPlan,
     };
+    pub use crate::rotations::convert_rotation;
     pub use crate::space_json::{
         SpaceJsonError, space_dtype_name, space_kind_name, space_spec_from_json, space_spec_to_json,
     };

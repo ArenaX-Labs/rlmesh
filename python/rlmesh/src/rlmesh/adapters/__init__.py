@@ -43,6 +43,10 @@ express (e.g. control-space conversion requiring a kinematic model),
 subclass :class:`AdapterBase` to provide a fully custom adapter that is
 interchangeable with resolved ones.
 
+:func:`convert_rotation` converts rotations between these encodings on NumPy
+arrays, with the same code the adapters use. An environment that tracks its own
+pose uses it to compose and report orientations without another library.
+
 Resolution and plan application run in the native ``rlmesh-adapters`` core;
 this package holds spec construction and serialization, entrypoint trust
 gating, custom callables, and the custom-adapter base class.
@@ -88,6 +92,7 @@ from .constants import (
     TORSO,
 )
 from .resolver import AdapterResolutionError, resolve, resolve_from_contract
+from .rotations import RotationForm, convert_rotation
 from .specs import (
     ROTATION_DIMS,
     Action,
@@ -193,6 +198,7 @@ __all__ = [
     "Resample",
     "Rotation",
     "RotationEncoding",
+    "RotationForm",
     "RotationTransform",
     "Split",
     "StackPad",
@@ -202,6 +208,7 @@ __all__ = [
     "Text",
     "TextTag",
     "Timing",
+    "convert_rotation",
     "resolve",
     "resolve_from_contract",
     "tag",

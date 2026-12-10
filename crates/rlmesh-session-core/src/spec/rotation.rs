@@ -2,7 +2,8 @@
 //!
 //! `quat_xyzw` is canonical. `quat_xyzw ↔ quat_wxyz` is a sign-preserving component permutation
 //! and is automatic; every other re-encoding needs `allow: rotation`. `gravity_xyz` is a target
-//! only: it discards yaw, so nothing converts from it. [`convert`] states the sign conventions.
+//! only: it discards yaw, so nothing converts from it. [`convert`] states the sign conventions;
+//! [`axis_angle_to_quat`] is the exact inverse of its quaternion-to-`axis_angle` direction.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -391,6 +392,26 @@ pub fn convert_with(
     }
 }
 
+/// Re-encodes a run of `axis_angle` rotations as the quaternions (`to`, either order) whose own
+/// rotation vectors they are: `[axis · sin(θ/2), cos(θ/2)]`. Converting one back to `axis_angle`
+/// with [`convert`] returns the input for any angle below 2π, so an angle past π keeps its
+/// negative scalar part. [`convert`] goes through the matrix for this pair instead, which folds an
+/// angle past π and gives some angles above 2π/3 the other sign; the adapters keep that.
+pub fn axis_angle_to_quat(values: &[f64], to: Rotation, out: &mut Vec<f64>) {
+    let (rotvecs, _) = values.as_chunks::<3>();
+    for value in rotvecs {
+        let angle = (value[0] * value[0] + value[1] * value[1] + value[2] * value[2]).sqrt();
+        let q = if angle <= EPS {
+            [0.0, 0.0, 0.0, 1.0]
+        } else {
+            let (s, c) = math::sin_cos(angle / 2.0);
+            let k = s / angle;
+            [value[0] * k, value[1] * k, value[2] * k, c]
+        };
+        put_quat(q, to, out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +458,25 @@ mod tests {
             &mut out,
         );
         assert_eq!(out, [0.0, 0.0, 0.0, -1.0], "sign kept");
+    }
+
+    #[test]
+    fn a_rotation_vector_past_pi_keeps_its_quaternion_and_comes_back() {
+        use Rotation::{AxisAngle, QuatWxyz, QuatXyzw};
+        for angle in [PI - 1e-6, PI, PI + 1e-6, 1.5 * PI, FRAC_PI_2, 0.0] {
+            let axis = [0.48, -0.6, 0.64];
+            let rotvec = axis.map(|c| c * angle);
+            let mut quat = Vec::new();
+            axis_angle_to_quat(&rotvec, QuatXyzw, &mut quat);
+            assert_eq!(quat[3] < 0.0, angle > PI, "{angle}: {quat:?}");
+            assert!(close(&one(&quat, QuatXyzw, AxisAngle), &rotvec), "{angle}");
+            let mut wxyz = Vec::new();
+            axis_angle_to_quat(&rotvec, QuatWxyz, &mut wxyz);
+            assert!(
+                close(&wxyz, &[quat[3], quat[0], quat[1], quat[2]]),
+                "{angle}"
+            );
+        }
     }
 
     #[test]

@@ -25,6 +25,30 @@ struct RotationLiteralWire {
     value: Vec<f64>,
 }
 
+/// Why `matrix` is not a rotation, within `|M^T M - I|` and `|det - 1|` of 1e-4 per entry, or
+/// `None` when it is one. The text continues a sentence naming the value.
+pub(crate) fn rotation_fault(matrix: &Matrix) -> Option<String> {
+    let entry = |row: usize, col: usize| matrix[row][col];
+    for left in 0..3 {
+        for right in 0..3 {
+            let dot: f64 = (0..3).map(|row| entry(row, left) * entry(row, right)).sum();
+            let want = if left == right { 1.0 } else { 0.0 };
+            if (dot - want).abs() > ORTHONORMAL_TOL {
+                return Some("is not a rotation (its columns are not orthonormal)".to_owned());
+            }
+        }
+    }
+    let det = entry(0, 0) * (entry(1, 1) * entry(2, 2) - entry(1, 2) * entry(2, 1))
+        - entry(0, 1) * (entry(1, 0) * entry(2, 2) - entry(1, 2) * entry(2, 0))
+        + entry(0, 2) * (entry(1, 0) * entry(2, 1) - entry(1, 1) * entry(2, 0));
+    if (det - 1.0).abs() > ORTHONORMAL_TOL {
+        return Some(format!(
+            "has determinant {det} (a rotation has 1; a reflection is not supported)"
+        ));
+    }
+    None
+}
+
 fn from_columns(c0: [f64; 3], c1: [f64; 3]) -> Matrix {
     let c2 = [
         c0[1] * c1[2] - c0[2] * c1[1],
@@ -82,29 +106,9 @@ impl TryFrom<RotationLiteralWire> for RotationLiteral {
             encoding: wire.encoding,
             value: wire.value,
         };
-        let matrix = literal.matrix();
-        let entry = |row: usize, col: usize| matrix[row][col];
-        for left in 0..3 {
-            for right in 0..3 {
-                let dot: f64 = (0..3).map(|row| entry(row, left) * entry(row, right)).sum();
-                let want = if left == right { 1.0 } else { 0.0 };
-                if (dot - want).abs() > ORTHONORMAL_TOL {
-                    return Err(format!(
-                        "post_rotate: {:?} value {:?} is not a rotation (its columns are \
-                         not orthonormal)",
-                        literal.encoding.as_str(),
-                        literal.value
-                    ));
-                }
-            }
-        }
-        let det = entry(0, 0) * (entry(1, 1) * entry(2, 2) - entry(1, 2) * entry(2, 1))
-            - entry(0, 1) * (entry(1, 0) * entry(2, 2) - entry(1, 2) * entry(2, 0))
-            + entry(0, 2) * (entry(1, 0) * entry(2, 1) - entry(1, 1) * entry(2, 0));
-        if (det - 1.0).abs() > ORTHONORMAL_TOL {
+        if let Some(fault) = rotation_fault(&literal.matrix()) {
             return Err(format!(
-                "post_rotate: {:?} value {:?} has determinant {det} (a rotation has 1; \
-                 a reflection is not supported)",
+                "post_rotate: {:?} value {:?} {fault}",
                 literal.encoding.as_str(),
                 literal.value
             ));

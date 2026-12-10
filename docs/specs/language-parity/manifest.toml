@@ -12606,6 +12606,40 @@ status = "present"
 path = "rlmesh::adapters::Rotation::value"
 params = {}
 
+["rlmesh.adapters:RotationForm"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:RotationForm".rust]
+status = "missing"
+gap = "G-32"
+
+["rlmesh.adapters:RotationForm".c]
+status = "missing"
+gap = "G-32"
+
+["rlmesh.adapters:RotationForm".cpp]
+status = "missing"
+gap = "G-32"
+
+["rlmesh.adapters:convert_rotation"]
+area = "adapters"
+rule = ["R-4"]
+parameters = { "value" = {}, "from_encoding" = {}, "to_encoding" = {}, "reference" = { "default" = "None" } }
+
+["rlmesh.adapters:convert_rotation".rust]
+status = "missing"
+gap = "G-32"
+
+["rlmesh.adapters:convert_rotation".c]
+status = "missing"
+gap = "G-32"
+
+["rlmesh.adapters:convert_rotation".cpp]
+status = "missing"
+gap = "G-32"
+
 ["rlmesh.adapters:RotationEncoding"]
 area = "adapters"
 rule = ["R-4"]

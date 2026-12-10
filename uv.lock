@@ -1392,6 +1392,8 @@ dev = [
     { name = "rlmesh-system" },
     { name = "rlmesh-system-fixtures" },
     { name = "ruff" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
 mujoco = [
     { name = "mcap" },
@@ -1418,6 +1420,7 @@ dev = [
     { name = "rlmesh-system", editable = "tools/rlmesh_system" },
     { name = "rlmesh-system-fixtures", editable = "tools/rlmesh_system_fixtures" },
     { name = "ruff", specifier = "==0.14.9" },
+    { name = "scipy" },
 ]
 mujoco = [
     { name = "mcap", specifier = "==1.6.0" },
