@@ -243,6 +243,8 @@ pub(super) fn plan_action(
                 labels: None,
                 model_labels: None,
                 binarize: false,
+                working_range: None,
+                binary_levels: (-1.0, 1.0),
                 clip: None,
                 frame: None,
                 reference: None,
@@ -304,6 +306,8 @@ pub(super) fn plan_action(
                     labels: env_component.labels.clone(),
                     model_labels: None,
                     binarize: false,
+                    working_range: None,
+                    binary_levels: (-1.0, 1.0),
                     clip: None,
                     frame: None,
                     reference: None,
@@ -453,18 +457,52 @@ pub(super) fn plan_action(
                 .clone()
                 .or_else(|| env_component.labels.clone()),
             binarize,
+            working_range: finite(env_component.range).or(finite(model_component.range)),
+            binary_levels: finite(env_component.range)
+                .filter(|(low, high)| low + high != 0.0)
+                .unwrap_or((-1.0, 1.0)),
             clip,
             frame,
             reference,
             part: bound.part,
             fill: None,
         });
+        if let Some(segment) = segments.last() {
+            stuck_binary_advisory(role, segment, advisories);
+        }
     }
     Ok(ActionPlan {
         segments,
         clip,
         in_dim,
     })
+}
+
+/// Warns when a thresholded binary command's split lies outside its working range, so every value
+/// in that range lands on one side.
+fn stuck_binary_advisory(role: &str, segment: &ActionSegment, advisories: &mut Vec<Advisory>) {
+    let Some((low, high)) = segment.working_range else {
+        return;
+    };
+    let width = segment.stop - segment.start;
+    for (index, split, open) in crate::spec::role::apply::stuck_splits(segment) {
+        let element = if width > 1 {
+            format!(" element {index}")
+        } else {
+            String::new()
+        };
+        let at = split.map_or("nowhere".to_owned(), |split| format!("{split}"));
+        advisories.push(Advisory::caution(format!(
+            "action role {}{element}: its binary split is at {at}, outside its range \
+             ({low}, {high}), so the command is always {}",
+            quoted(role),
+            if open { "open" } else { "closed" }
+        )));
+    }
+}
+
+fn finite(range: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    range.filter(|(low, high)| low.is_finite() && high.is_finite())
 }
 
 fn check_polarity(
@@ -514,7 +552,11 @@ fn check_polarity(
             quoted(env_polarity.as_str())
         ),
     )?;
-    Ok(Some(env.range.map_or(0.0, |(low, high)| low + high)))
+    Ok(Some(
+        finite(env.range)
+            .or(finite(model.range))
+            .map_or(0.0, |(low, high)| low + high),
+    ))
 }
 
 fn check_unit(
@@ -741,6 +783,30 @@ mod tests {
         assert!(plan.segments[0].model_invert);
         assert_eq!(plan.segments[0].scale, None);
         assert!(!plan.segments[0].invert);
+    }
+
+    #[test]
+    fn the_working_range_is_the_envs_else_the_models_and_levels_follow_the_env() {
+        let mut model_gripper = component("action/gripper");
+        model_gripper.range = Some((0.0, 1.0));
+        let mut env_gripper = component("action/gripper");
+        env_gripper.range = Some((0.0, 2.0));
+        let both = plan(
+            &layout(vec![model_gripper.clone()]),
+            &layout(vec![env_gripper]),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(both.segments[0].working_range, Some((0.0, 2.0)));
+        assert_eq!(both.segments[0].binary_levels, (0.0, 2.0));
+        let model_only = plan(
+            &layout(vec![model_gripper]),
+            &layout(vec![component("action/gripper")]),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(model_only.segments[0].working_range, Some((0.0, 1.0)));
+        assert_eq!(model_only.segments[0].binary_levels, (-1.0, 1.0));
     }
 
     #[test]

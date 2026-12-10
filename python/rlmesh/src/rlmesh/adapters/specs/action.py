@@ -40,15 +40,26 @@ class Actuator:
         offset: Optional addend applied after ``scale`` (``value * scale +
             offset``), a float or a per-axis sequence like ``scale``: the stand
             pose a joint-position target is expressed around. Keyword-only.
-        invert: Negate the model value for this role (equivalent to
-            ``scale=-1`` but explicit; the common gripper-sign correction).
-        threshold: Subtract this from the value, recentering the decision
-            boundary -- typically paired with ``binary`` so the snap splits at
-            ``threshold`` instead of zero.
-        binary: Whether the component encodes a binary decision (resolved
-            adapters snap the value to a definite side after range mapping:
-            ``>= 0`` opens (``+1``), below closes (``-1``); a value exactly on the
-            boundary opens rather than emitting an undefined ``0``).
+        invert: Reverse the command, the common gripper-sign correction. On a
+            continuous command it reflects the value within its range, ``low +
+            high - value``: the env actuator's ``range`` (by default the action
+            space's bounds), else the model's. That is negation on a range
+            symmetric about zero, such as ``(-1, 1)``, and with no finite range.
+            On a ``binary`` command it swaps the sides, as a sign change.
+        threshold: Subtract this from the value, so a ``binary`` command
+            switches where the corrected value crosses zero instead of at the
+            range's middle. ``invert`` counts as a sign change here, so a
+            threshold splits where it would on a range symmetric about zero.
+            Requires ``binary``.
+        binary: Whether the component encodes a binary decision. Resolved
+            adapters snap it to ``+1`` (open) or ``-1`` (close), or to the high
+            or low end of the env actuator's range when that range is not
+            symmetric about zero. With no ``threshold`` on either side, the
+            split is the middle of the range ``invert`` uses: zero on a range
+            symmetric about zero or with no finite range, ``0.5`` on ``(0,
+            1)``. A value exactly on a ``threshold`` opens; with no
+            ``threshold``, a value exactly on the split is passed through
+            unsnapped.
         clip: Clamp this actuator's mapped value to its declared ``range``. The
             per-component safety clamp the global ``Action.clip`` cannot give a
             mixed-range action: a global clip applies one bound to every dim, so
@@ -86,7 +97,8 @@ class Actuator:
             takes (after the env's own ``invert``/``scale``). When both sides
             declare one, the command must arrive the right way round through
             both sides' ``invert`` and ``scale``, or resolution is refused
-            unless the model allows ``"flip_gripper"``. Keyword-only.
+            unless the model allows ``"flip_gripper"``, which then reverses the
+            command as ``invert`` does. Keyword-only.
         unit: The SI size (metres, or radians for a rotation) of one unit of
             this delta command (``action/delta_eef_*``): ``0.05`` for a
             controller whose ``1.0`` moves 5 cm, ``1.0`` for one that takes

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- An actuator's `invert` keeps a continuous command within its range. It reflects the value, `low + high - value`, within the env actuator's range (by default the action space's bounds), else the model's, where it used to negate it. A model declaring `range=(0, 1), invert=True` against a `(0, 1)` gripper sent `-0.3` for `0.3`, and now sends `0.7`. On a range symmetric about zero, such as `(-1, 1)`, nothing changes.
+- A `binary` actuator on an env range that is not symmetric about zero snaps to the range's ends, `0` and `1` for a `(0, 1)` gripper, where it sent `-1` and `+1`. With no `threshold`, it splits at the middle of the range, so a binary `(0, 1)` gripper both opens and closes; it could only ever open. A declared `threshold` splits where it did, with `invert` still a sign change for the decision. On a range symmetric about zero nothing changes.
+- A `flip_gripper` polarity reversal reverses a command as `invert` does, within the same range, so a binary gripper bridged by polarity closes on an asymmetric range. It reflected within the env's range only and could only ever open there.
+- A binary command whose `threshold` puts its split outside the range raises a `caution` advisory naming the actuator and the split, and `explain()` marks it `always open` or `always closed`.
+- `Adapter.explain()` shows what these apply when the range is not symmetric about zero: `invert within (0.0, 2.0)` on a continuous command, and `snap to 0.0 or 1.0, split at 0.5` on a binary one.
+
 ## [0.2.0-alpha.6] - 2026-12-09
 
 Served Python environments step their lanes in parallel, one process per lane. Workflow edition `2026.12` replaces `2026.10`, an environment publishes the defaults a driver applies to it, and an author declares an edition as `edition`. This release is wire revision 2, as 0.2.0-alpha.2 to 0.2.0-alpha.5 are. A driver on this release runs environments built on any of them. A driver from an earlier release refuses an environment built on this one, so upgrade what drives your environments first (see Breaking).

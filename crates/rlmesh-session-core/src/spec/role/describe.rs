@@ -195,8 +195,14 @@ fn describe_segment(segment: &ActionSegment) -> String {
     if let Some(offset) = segment.model_offset {
         model_affine.push(format!("+{}", number(offset)));
     }
+    let invert = match segment.working_range {
+        Some(range) if range.0 + range.1 != 0.0 && !segment.binarize => {
+            format!("invert within {}", quoted_range(range))
+        }
+        _ => "invert".to_owned(),
+    };
     if segment.model_invert {
-        model_affine.push("invert".to_owned());
+        model_affine.push(invert.clone());
     }
     if let Some(threshold) = segment.model_threshold {
         model_affine.push(format!("-{}", number(threshold)));
@@ -221,13 +227,49 @@ fn describe_segment(segment: &ActionSegment) -> String {
         let _ = write!(note, " (+{})", number(offset));
     }
     if segment.invert {
-        note.push_str(" (invert)");
+        let _ = write!(note, " ({invert})");
     }
     if let Some(threshold) = segment.threshold {
         let _ = write!(note, " (-{threshold})");
     }
     if segment.binarize {
-        note.push_str(" (sign)");
+        let thresholded = segment.threshold.is_some() || segment.model_threshold.is_some();
+        let middle = match segment.working_range {
+            Some((low, high)) if !thresholded && low + high != 0.0 => Some((low + high) / 2.0),
+            _ => None,
+        };
+        let (low, high) = segment.binary_levels;
+        match middle {
+            None if (low, high) == (-1.0, 1.0) => note.push_str(" (sign)"),
+            None => {
+                let _ = write!(note, " (snap to {} or {})", number(low), number(high));
+            }
+            Some(middle) => {
+                let _ = write!(
+                    note,
+                    " (snap to {} or {}, split at {})",
+                    number(low),
+                    number(high),
+                    number(middle)
+                );
+            }
+        }
+    }
+    if let Some(range) = segment.working_range {
+        for (index, split, open) in crate::spec::role::apply::stuck_splits(segment) {
+            let element = if segment.stop - segment.start > 1 {
+                format!(" element {index}")
+            } else {
+                String::new()
+            };
+            let at = split.map_or("nowhere".to_owned(), number);
+            let _ = write!(
+                note,
+                " (always {}{element}: split at {at} is outside {})",
+                if open { "open" } else { "closed" },
+                quoted_range(range)
+            );
+        }
     }
     if let Some(clip) = segment.clip {
         let _ = write!(note, " (clip to {})", quoted_range(clip));
