@@ -254,6 +254,246 @@ def test_env_gripper_invert_and_binary_flips_model_sign():
     np.testing.assert_allclose(result, [-1.0], rtol=1e-6)
 
 
+def _gripper(
+    env: adapt.Actuator,
+    model: adapt.Actuator,
+    low: float = -np.inf,
+    high: float = np.inf,
+) -> adapt.Adapter:
+    return resolve(
+        Env(
+            tags=adapt.EnvTags(
+                observation={"instruction": adapt.TextTag(role=adapt.INSTRUCTION)},
+                action=adapt.Action(env),
+            ),
+            obs_space=gym.spaces.Dict({"instruction": text_space()}),
+            action_space=box(1, low=low, high=high),
+        ),
+        adapt.ModelSpec(
+            input={"instruction": adapt.Text(role=adapt.INSTRUCTION)},
+            output=adapt.Action(model),
+        ),
+    )
+
+
+def _actions(adapter: adapt.Adapter, values: list[float]) -> list[float]:
+    return [
+        float(adapter.transform_action(np.array([value], dtype=np.float32))[0])
+        for value in values
+    ]
+
+
+@pytest.mark.parametrize(
+    ("env_range", "expected"),
+    [
+        ((-1.0, 1.0), [1.0, 0.4, -1.0]),
+        ((0.0, 1.0), [1.0, 0.7, 0.0]),
+        ((0.0, 2.0), [2.0, 1.4, 0.0]),
+    ],
+)
+def test_a_model_invert_reflects_within_the_env_range(
+    env_range: tuple[float, float], expected: list[float]
+) -> None:
+    adapter = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=env_range),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    )
+    sent = _actions(adapter, [0.0, 0.3, 1.0])
+    np.testing.assert_allclose(sent, expected, atol=1e-6)
+    assert all(env_range[0] <= value <= env_range[1] for value in sent), sent
+
+
+def test_an_env_invert_reflects_within_its_range_and_two_inverts_cancel() -> None:
+    env_inverts = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
+    )
+    np.testing.assert_allclose(
+        _actions(env_inverts, [0.0, 0.3, 1.0]), [1.0, 0.7, 0.0], atol=1e-6
+    )
+    both_invert = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    )
+    np.testing.assert_allclose(
+        _actions(both_invert, [0.0, 0.3, 1.0]), [0.0, 0.3, 1.0], atol=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    ("env_range", "expected"),
+    [((-1.0, 1.0), [1.0, 1.0, -1.0, -1.0]), ((0.0, 1.0), [1.0, 1.0, 0.0, 0.0])],
+)
+def test_an_inverted_binary_gripper_snaps_to_the_env_range_at_its_middle(
+    env_range: tuple[float, float], expected: list[float]
+) -> None:
+    adapter = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=env_range),
+        adapt.Actuator(
+            adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True, binary=True
+        ),
+    )
+    np.testing.assert_allclose(
+        _actions(adapter, [0.0, 0.3, 0.6, 1.0]), expected, atol=1e-6
+    )
+
+
+def test_an_env_binary_gripper_on_zero_to_one_sends_zero_or_one() -> None:
+    adapter = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
+    )
+    np.testing.assert_allclose(
+        _actions(adapter, [0.1, 0.3, 0.6, 1.0]), [0.0, 0.0, 1.0, 1.0], atol=1e-6
+    )
+
+
+def test_a_threshold_on_zero_to_one_splits_there_and_sends_zero_or_one() -> None:
+    adapter = _gripper(
+        adapt.Actuator(
+            adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True, threshold=0.25
+        ),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
+    )
+    np.testing.assert_allclose(
+        _actions(adapter, [0.1, 0.3, 1.0]), [0.0, 1.0, 1.0], atol=1e-6
+    )
+
+
+def test_an_inverted_env_threshold_keeps_its_split_and_sends_the_range_ends() -> None:
+    adapter = _gripper(
+        adapt.Actuator(
+            adapt.ACTION_GRIPPER,
+            dim=1,
+            range=(0.0, 1.0),
+            binary=True,
+            invert=True,
+            threshold=-0.5,
+        ),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
+    )
+    np.testing.assert_allclose(
+        _actions(adapter, [0.2, 0.4, 0.6, 0.8]), [1.0, 1.0, 0.0, 0.0], atol=1e-6
+    )
+
+
+def test_explain_shows_what_invert_and_the_snap_apply() -> None:
+    continuous = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 2.0)),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    ).explain()
+    assert "(model invert within (0.0, 2.0))" in continuous, continuous
+    binary = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    ).explain()
+    assert "(model invert)" in binary, binary
+    assert "(snap to 0.0 or 1.0, split at 0.5)" in binary, binary
+    symmetric = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0), binary=True),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    ).explain()
+    assert "(model invert)" in symmetric and "(sign)" in symmetric, symmetric
+
+
+def _flip_gripper(
+    env: adapt.Actuator,
+    model: adapt.Actuator,
+    low: float = -np.inf,
+    high: float = np.inf,
+) -> adapt.Adapter:
+    return resolve(
+        Env(
+            tags=adapt.EnvTags(
+                observation={"instruction": adapt.TextTag(role=adapt.INSTRUCTION)},
+                action=adapt.Action(env),
+            ),
+            obs_space=gym.spaces.Dict({"instruction": text_space()}),
+            action_space=box(1, low=low, high=high),
+        ),
+        adapt.ModelSpec(
+            input={"instruction": adapt.Text(role=adapt.INSTRUCTION)},
+            output=adapt.Action(model),
+            allow=("flip_gripper",),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("env_range", "expected", "split"),
+    [
+        ((0.0, 1.0), [1.0, 1.0, 0.0, 0.0], "split at 0.5"),
+        ((0.0, 2.0), [2.0, 2.0, 0.0, 0.0], "split at 1.0"),
+    ],
+)
+def test_a_polarity_flip_closes_a_binary_gripper_as_invert_does(
+    env_range: tuple[float, float], expected: list[float], split: str
+) -> None:
+    flipped = _flip_gripper(
+        adapt.Actuator(
+            adapt.ACTION_GRIPPER, dim=1, range=env_range, binary=True, polarity="close"
+        ),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), polarity="open"),
+    )
+    inverted = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=env_range, binary=True),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    )
+    values = [0.1, 0.3, 0.6, 0.9]
+    np.testing.assert_allclose(_actions(flipped, values), expected, atol=1e-6)
+    np.testing.assert_allclose(_actions(inverted, values), expected, atol=1e-6)
+    assert split in flipped.explain(), flipped.explain()
+
+
+def test_a_polarity_flip_reflects_within_the_models_range_when_the_env_has_none() -> (
+    None
+):
+    adapter = _flip_gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, polarity="close"),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), polarity="open"),
+    )
+    np.testing.assert_allclose(
+        _actions(adapter, [0.0, 0.3, 1.0]), [1.0, 0.7, 0.0], atol=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "expected"),
+    [(-1.0, 1.0, [0.0, -0.3, -1.0]), (0.0, 1.0, [1.0, 0.7, 0.0])],
+)
+def test_invert_uses_a_range_taken_from_the_action_space_bounds(
+    low: float, high: float, expected: list[float]
+) -> None:
+    adapter = _gripper(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, invert=True),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1),
+        low=low,
+        high=high,
+    )
+    np.testing.assert_allclose(_actions(adapter, [0.0, 0.3, 1.0]), expected, atol=1e-6)
+
+
+def test_a_binary_split_outside_the_range_is_advised() -> None:
+    adapter = _gripper(
+        adapt.Actuator(
+            adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True, threshold=0.5
+        ),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    )
+    np.testing.assert_allclose(
+        _actions(adapter, [0.1, 0.3, 0.6, 0.9]), [0.0, 0.0, 0.0, 0.0], atol=1e-6
+    )
+    notes = [str(note) for note in adapter.advisories()]
+    stuck = [note for note in notes if "binary split is at -0.5" in note]
+    assert stuck and "always closed" in stuck[0], notes
+    assert [note.severity for note in adapter.advisories() if str(note) in stuck] == [
+        "caution"
+    ]
+    assert (
+        "(always closed: split at -0.5 is outside (0.0, 1.0))" in adapter.explain()
+    ), adapter.explain()
+
+
 def test_env_per_actuator_clip_clamps_mixed_ranges() -> None:
     env = Env(
         tags=adapt.EnvTags(

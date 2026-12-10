@@ -56,6 +56,7 @@ pub(super) fn apply_affine(
     axis_offset: Option<&[f64]>,
     invert: bool,
     threshold: Option<f64>,
+    reflect: f64,
 ) {
     if scale.is_none()
         && axis_scale.is_none()
@@ -72,8 +73,10 @@ pub(super) fn apply_affine(
     let sign = if invert { -1.0 } else { 1.0 };
     for (i, entry) in value.iter_mut().enumerate() {
         let s = sign * scale.unwrap_or(1.0) * axis(axis_scale, i, 1.0);
-        let o =
-            sign * (offset.unwrap_or(0.0) + axis(axis_offset, i, 0.0)) - threshold.unwrap_or(0.0);
+        // `invert` reflects about the range's centre: `reflect - value`, with `reflect` its `low + high`.
+        let o = sign * (offset.unwrap_or(0.0) + axis(axis_offset, i, 0.0))
+            + if invert { reflect } else { 0.0 }
+            - threshold.unwrap_or(0.0);
         *entry = convert::affine(f64::from(*entry), 0, &[s], &[o]) as f32;
     }
 }
@@ -121,6 +124,7 @@ impl StatePlan {
                     piece.axis_offset.as_deref(),
                     false,
                     None,
+                    0.0,
                 );
                 state.extend(value);
                 continue;
@@ -198,6 +202,7 @@ impl StatePlan {
                 piece.axis_offset.as_deref(),
                 false,
                 None,
+                0.0,
             );
             state.extend(value);
         }

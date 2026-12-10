@@ -141,6 +141,14 @@ Under 2026.06 the state truncation and the dropped output bound silently and the
 
 What a resolve tolerated or applied (an allowed fit, a zero-filled optional input) is returned to the caller in `RunResult.advisories` whether the model runs in process or is served, instead of only being logged. On a session the driver asks for them on resolve (`ModelResolve.reads_advisories`) and the model answers them on `ModelResolved.advisories`.
 
+### Action Corrections
+
+`invert` on a continuous actuator reflects the value within its working range, `low + high - value`. The working range is the env actuator's (by default the action space's bounds), else the model's. On a range symmetric about zero, such as `(-1, 1)`, that is negation, as it is with no finite range. A `flip_gripper` polarity reversal reverses the command the same way, in the continuous value, the binary decision and the snap.
+
+A `binary` actuator is decided with `invert` as a sign change and both sides' `threshold` subtracted, as on a symmetric range. With no `threshold`, its split is the working range's middle. It snaps to `-1` and `+1`, or to the env range's ends when that range is not symmetric about zero. A `threshold` that puts the split outside the working range is reported as a `caution` advisory and in `explain()`. [Env tags](../env_tags.v1.md#binary-decisions) gives the steps.
+
+So on a range symmetric about zero every pairing sends what it did under 2026.06, and no `invert` or binary snap sends a value outside an asymmetric env range. `scale` is a plain multiplier: a negative `scale` on a range that is not symmetric can still leave it.
+
 ### Rotation Encodings
 
 A rotation conversion between encodings computes in 64-bit floating point; 2026.06 rounded through 32-bit. Reordering a quaternion between `quat_wxyz` and `quat_xyzw` is a permutation of its components that keeps the input's sign and norm, with no canonicalisation to `w ≥ 0`; 2026.06 sent the reorder through a rotation matrix, which could flip the sign. A quaternion produced from any other encoding has the sign the largest-diagonal method gives, as in 2026.06. Both changes can shift trajectories bit-for-bit against 2026.06. A model that needs a canonical quaternion sign declares it in its spec.

@@ -491,18 +491,25 @@ pub struct Actuator {
     pub encoding: Option<ActionEncoding>,
     /// Optional `(low, high)` range of the component values.
     pub range: Option<(f64, f64)>,
-    /// Whether the component encodes a binary decision (resolved adapters snap the value to a
-    /// definite side after range mapping: `>= 0` opens (`+1`), below closes (`-1`); a value exactly
-    /// on the boundary opens rather than emitting an undefined `0`).
+    /// Whether the component encodes a binary decision. Resolved adapters snap it to `+1` (open) or
+    /// `-1` (close), or to the high or low end of the env actuator's range when that range is not
+    /// symmetric about zero. With no `threshold` on either side, the split is the middle of the
+    /// range `invert` uses: zero on a range symmetric about zero or with no finite range, `0.5` on
+    /// `(0, 1)`. A value exactly on a `threshold` opens; with no `threshold`, a value exactly on the
+    /// split is passed through unsnapped.
     pub binary: bool,
     /// Optional multiplier applied to the model value for this role: one float, or a sequence with
     /// one value per axis in this side's own `labels` order (serialized as `axis_scale`).
     pub scale: Option<AxisValue>,
-    /// Negate the model value for this role (equivalent to `scale=-1` but explicit; the common
-    /// gripper-sign correction).
+    /// Reverse the command, the common gripper-sign correction. On a continuous command it reflects
+    /// the value within its range, `low + high - value`: the env actuator's `range` (by default the
+    /// action space's bounds), else the model's. That is negation on a range symmetric about zero,
+    /// such as `(-1, 1)`, and with no finite range. On a `binary` command it swaps the sides, as a
+    /// sign change.
     pub invert: bool,
-    /// Subtract this from the value, recentering the decision boundary -- typically paired with
-    /// `binary` so the snap splits at `threshold` instead of zero.
+    /// Subtract this from the value, so a `binary` command switches where the corrected value
+    /// crosses zero instead of at the range's middle. `invert` counts as a sign change here, so a
+    /// threshold splits where it would on a range symmetric about zero. Requires `binary`.
     pub threshold: Option<f64>,
     /// Clamp this actuator's mapped value to its declared `range`. The per-component safety clamp
     /// the global `Action.clip` cannot give a mixed-range action: a global clip applies one bound
@@ -547,7 +554,8 @@ pub struct Actuator {
     /// `"close"`. On a model, the convention its raw output speaks; on an env, the one its
     /// simulator takes. When both sides declare one, the command must arrive the right way round
     /// through both sides' `invert` and `scale`, or resolution is refused unless the model allows
-    /// `"flip_gripper"`. Omitted from the wire when unset.
+    /// `"flip_gripper"`, which then reverses the command as `invert` does. Omitted from the wire
+    /// when unset.
     pub polarity: Option<String>,
     /// The SI size (metres, or radians for a rotation) of one unit of this delta command
     /// (`action/delta_eef_*`). When both sides declare one, a model unit must be the same step

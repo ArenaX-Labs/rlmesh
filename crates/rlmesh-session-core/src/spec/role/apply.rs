@@ -18,6 +18,7 @@ mod state;
 use crate::spec::apply::{ApplyError, Tensor, encode};
 use crate::wire::part::DType;
 
+pub(in crate::spec::role) use action::stuck_splits;
 pub use geometry::convert_rotation_with;
 pub use image::Codec;
 

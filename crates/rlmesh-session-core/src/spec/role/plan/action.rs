@@ -31,15 +31,16 @@ pub struct ActionSegment {
     pub model_axis_scale: Option<Vec<f64>>,
     /// The model's offset per axis.
     pub model_axis_offset: Option<Vec<f64>>,
-    /// The model negates its output.
+    /// The model reflects its output within `working_range` (negates it when there is none).
     pub model_invert: bool,
     /// The model's binary decision boundary.
     pub model_threshold: Option<f64>,
     /// The `convert_units` factor, applied after the model-side corrections:
     /// the model's unit over the env's, net of the gain between them.
     pub unit_factor: Option<f64>,
-    /// The `flip_gripper` reflection, applied after `unit_factor`: a value `v`
-    /// becomes `flip - v` (the env range's `low + high`, else 0).
+    /// The `flip_gripper` reflection, applied after `unit_factor`. It reverses the command as
+    /// `invert` does: `low + high - v` within `working_range`, a sign change with none and in a
+    /// binary decision. The value is that `low + high`.
     pub flip: Option<f64>,
     /// Env-side scalar corrections, applied after the model-side ones in the order
     /// scale, offset, invert, threshold, `binarize`, then `clip`.
@@ -50,7 +51,7 @@ pub struct ActionSegment {
     pub axis_scale: Option<Vec<f64>>,
     /// The env's offset per axis.
     pub axis_offset: Option<Vec<f64>>,
-    /// The env negates the command.
+    /// The env reflects the command within `working_range` (negates it when there is none).
     pub invert: bool,
     /// The env's binary decision boundary.
     pub threshold: Option<f64>,
@@ -61,8 +62,15 @@ pub struct ActionSegment {
     pub labels: Option<Vec<String>>,
     /// The model output's labels.
     pub model_labels: Option<Vec<String>>,
-    /// The command snaps to ±1.
+    /// The command snaps to one of `binary_levels`.
     pub binarize: bool,
+    /// The finite range the value is in once the format is bridged: the env's, else the
+    /// model's. On a continuous command `invert` gives `low + high - value`; a binary command
+    /// with no threshold splits at its middle. `None` keeps zero as the centre.
+    pub working_range: Option<(f64, f64)>,
+    /// The values a binary command snaps to: `(-1, 1)`, or the env's finite range when it is
+    /// not symmetric about zero.
+    pub binary_levels: (f64, f64),
     /// Env-side per-actuator clamp bounds (the actuator's `range`), applied last.
     /// `None` means no per-component clamp (the global `ActionPlan.clip` still runs).
     pub clip: Option<(f64, f64)>,
