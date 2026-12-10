@@ -26,9 +26,8 @@
 //!   reporting through [`StartSchedule`]. On the wall clock the grid is phased just after one
 //!   sampled input's publication ([`PhaseAlign`]). If `predict` fails, the controller stops
 //!   sending and releases its leases; the edge holds, then goes safe. If its robot or the host
-//!   is lost, the run stops with [`RunError::Lost`]; in a scene's run a lost robot may rejoin,
-//!   and the loop continues without a lease until the run is re-armed. A run on a session that
-//!   is not armed waits for it ([`RunEvent::WaitingToArm`], [`Controller::waiting`]).
+//!   is lost, the run stops with [`RunError::Lost`]. A run on a session that is not armed waits
+//!   for it ([`RunEvent::WaitingToArm`], [`Controller::waiting`]).
 //! - **Shadow runs** ([`RunMode::Shadow`]). A start that cannot command (no lease held) still
 //!   runs `predict` and packs its actions, so a failing model or a refused action ends the run as
 //!   it would while commanding; nothing is sent. The run commands from the first start whose
@@ -2380,9 +2379,6 @@ impl Controller {
                 break Ok(());
             }
             if let Some(reason) = self.lost() {
-                if reason.code == ReasonCode::SceneEnded && self.stopped_here() {
-                    break Ok(());
-                }
                 break Err(RunError::Lost(reason));
             }
             if let Some(why) = self.rebinder.sources().failed.clone() {
@@ -2631,32 +2627,13 @@ impl Controller {
     }
 
     /// Why the session is gone for this controller: the host, or its
-    /// robot's roster entry left absent. In a scene's run a lost robot may
-    /// rejoin: only the run closing ends it.
+    /// robot's roster entry left absent.
     pub fn lost(&self) -> Option<Reason> {
         self.participant.host_lost().or_else(|| {
             self.participant.authority_view().with(|view| {
-                let view = view?;
-                if let Some(scene) = &view.scene {
-                    return scene.closing.clone();
-                }
-                let robot = view.participant(&self.binding().robot)?;
+                let robot = view?.participant(&self.binding().robot)?;
                 (!robot.present).then(|| robot.left.clone().unwrap_or_default())
             })
-        })
-    }
-
-    #[cfg(not(feature = "fleet"))]
-    #[allow(clippy::unused_self)]
-    fn stopped_here(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "fleet")]
-    fn stopped_here(&self) -> bool {
-        self.participant.authority_view().with(|view| {
-            view.and_then(|v| v.scene.as_ref())
-                .is_some_and(|scene| crate::lobby::stopped_here(&scene.run))
         })
     }
 

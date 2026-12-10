@@ -82,7 +82,7 @@ const dir = `${out}/rlmesh`;
 mkdirSync(dir);
 cpSync("javascript/rlmesh/dist", `${dir}/dist`, {
   recursive: true,
-  filter: (f) => !f.endsWith(".node") && !/[\\/]fleet\.js(\.map)?$/.test(f),
+  filter: (f) => !f.endsWith(".node"),
 });
 cpSync("javascript/rlmesh/README.md", `${dir}/README.md`);
 const { private: _, scripts: __, devDependencies: ___, ...rest } = source;

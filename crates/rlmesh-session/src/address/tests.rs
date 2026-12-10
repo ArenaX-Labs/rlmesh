@@ -157,7 +157,7 @@ fn old_forms_raise_an_upgrade_error_with_the_new_form() {
         "fe80::1/x",
         "a/b/c",
         "bad name",
-        "_lobby/x",
+        "_internal/x",
     ] {
         assert!(Address::participant(bad).is_err(), "{bad:?}");
     }
@@ -813,7 +813,7 @@ fn no_parse_error_repeats_the_key() {
         participant(format!("h:1#{key}/t/s/p")),
         participant(format!("h:1#{key}/a/b/c/d")),
         participant(format!("h:1#{key}/bad!name/p")),
-        participant(format!("h:1#{key}/_lobby/p")),
+        participant(format!("h:1#{key}/_internal/p")),
         participant(format!("h:1#{key}/s/bad!name")),
         participant(format!("h:1/s#{key}/bad!name")),
         session(format!("h:1#{key}/t/s")),

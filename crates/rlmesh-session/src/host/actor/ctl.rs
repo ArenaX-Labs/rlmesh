@@ -17,14 +17,10 @@ use tracing::{debug, info, warn};
 use zenoh::query::Query;
 
 use crate::authority::{Applied as Accepted, Identity};
-#[cfg(feature = "fleet")]
-use crate::host::actor::LobbyWaiting;
 use crate::host::actor::Outcome;
 use crate::host::actor::publish::asks_for_view;
 use crate::host::peer::Peer;
 use crate::host::{HostActor, lock};
-#[cfg(feature = "fleet")]
-use crate::lobby::is_lobby_verb;
 
 const UNSEALED: &str = "this session requires authenticated participants (feature auth.sealed): \
                         attach through the handshake with the session's address";
@@ -80,22 +76,6 @@ impl HostActor {
             Admit::Pending => None,
             Admit::Execute => None,
         };
-        #[cfg(feature = "fleet")]
-        let lobby_key = (
-            peer.participant.clone(),
-            peer.identity.generation,
-            request_id,
-        );
-        #[cfg(feature = "fleet")]
-        if admitted.is_none()
-            && let Some(waiting) = self.lobby.get_mut(&lobby_key)
-            && Arc::ptr_eq(&waiting.peer, &peer)
-        {
-            if let Some(earlier) = waiting.query.replace(query) {
-                Self::discard(earlier);
-            }
-            return;
-        }
         if admitted.is_none()
             && let Some(waiting) = self
                 .waiting
@@ -142,44 +122,6 @@ impl HostActor {
                         return;
                     }
                     Outcome::Reply(result, leases, keys) => (result, leases, keys),
-                    #[cfg(feature = "fleet")]
-                    Outcome::Lobby(result) => {
-                        let encoded = self.answer_lobby(&peer.participant, result, request_id);
-                        lock(&peer.requests).complete(request_id, encoded.clone());
-                        let sealed =
-                            lock(&peer.down).seal(Kind::CtlReply, &self.keys.ctl(), &encoded);
-                        match sealed {
-                            Ok(sealed) => Self::reply(query, sealed),
-                            Err(err) => {
-                                warn!(participant = %peer.participant, %err, "reply not sealed")
-                            }
-                        }
-                        return;
-                    }
-                    #[cfg(feature = "fleet")]
-                    Outcome::Later(answer) => {
-                        lock(&peer.requests).begin(request_id);
-                        let done = self.lobby_done.clone();
-                        let key = lobby_key.clone();
-                        let task = tokio::spawn(async move {
-                            let result = answer.await.unwrap_or_else(|_| {
-                                Err(CtlError::new(
-                                    CtlStatus::Expired,
-                                    "the lobby dropped this request: send it again",
-                                ))
-                            });
-                            let _ = done.send((key, result));
-                        });
-                        self.lobby.insert(
-                            lobby_key,
-                            LobbyWaiting {
-                                peer: peer.clone(),
-                                query: Some(query),
-                                task: task.abort_handle(),
-                            },
-                        );
-                        return;
-                    }
                 };
                 let encoded = match result {
                     Err(err) if !self.in_effect(&peer) => self.refusal(err, request_id),
@@ -188,7 +130,6 @@ impl HostActor {
                         result,
                         (leases, keys),
                         request_id,
-                        (None, None),
                         declares,
                     ),
                 };
@@ -230,12 +171,6 @@ impl HostActor {
             }
         }
         debug!(from = %request.from, command = ?request.command, "ctl");
-        #[cfg(feature = "fleet")]
-        if is_lobby_verb(&request.command)
-            && let Some(lobby) = self.config.lobby.clone()
-        {
-            return self.lobby_verb(peer, lobby.as_ref(), request.command);
-        }
         let generation = peer.identity.generation;
         match &request.command {
             Command::KeysAck(ack) => {
@@ -362,7 +297,7 @@ impl HostActor {
         keys: Vec<IssuedKey>,
         request_id: u64,
     ) -> Vec<u8> {
-        self.answer_with(to, result, (leases, keys), request_id, (None, None), false)
+        self.answer_with(to, result, (leases, keys), request_id, false)
     }
 
     pub(super) fn answer_with(
@@ -371,10 +306,6 @@ impl HostActor {
         result: Result<(), CtlError>,
         (leases, keys): (Vec<Lease>, Vec<IssuedKey>),
         request_id: u64,
-        (assignment, run): (
-            Option<crate::wire::Assignment>,
-            Option<crate::wire::RunState>,
-        ),
         parts: bool,
     ) -> Vec<u8> {
         let state = self.snapshot();
@@ -386,8 +317,8 @@ impl HostActor {
                 leases,
                 request_id,
                 keys,
-                assignment,
-                run,
+                assignment: None,
+                run: None,
             });
         }
         codec::encode_reply(&CtlReply {
@@ -396,8 +327,8 @@ impl HostActor {
             leases,
             request_id,
             keys,
-            assignment,
-            run,
+            assignment: None,
+            run: None,
         })
     }
 }

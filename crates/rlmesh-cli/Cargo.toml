@@ -28,7 +28,6 @@ name = "docker-credential-rlmesh"
 path = "src/bin/docker_credential_rlmesh.rs"
 
 [features]
-fleet = ["rlmesh-session/fleet"]
 cockpit = ["dep:rlmesh-cockpit"]
 
 [dependencies]

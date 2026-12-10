@@ -84,8 +84,7 @@ typedef struct rlmesh_device_robot_config_t {
 #define RLMESH_DEVICE_TOKEN 2
 #define RLMESH_DEVICE_QUERY 3
 #define RLMESH_DEVICE_PUBLISH 4
-/* Drop every subscription and token: the robot moves to another session (the
- * lobby, or a run) on the same host. */
+/* Drop every subscription and token: the robot starts over. */
 #define RLMESH_DEVICE_RESET 5
 /* Close every session to the host, however healthy it looks: replies stopped. */
 #define RLMESH_DEVICE_RECONNECT 6
@@ -129,8 +128,7 @@ typedef struct rlmesh_device_action_t {
 
 typedef struct rlmesh_device_robot_status_t {
   /* 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running,
-   * 5 waiting to retry, 6 waiting in the lobby for a run, 7 stopped (another
-   * process of this device took its name). */
+   * 5 waiting to retry. */
   uint8_t phase;
   /* Why it last started over: 0 never, 1 no reply (none its signed state), 2 the
    * handshake failed (another host's key), 3 refused (refused_status, the proto's
@@ -149,14 +147,9 @@ typedef struct rlmesh_device_robot_status_t {
   uint64_t chunks_accepted;
   /* The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal. */
   uint8_t estop;
-  /* Whether it is in a run it joined from the lobby. */
-  uint8_t in_run;
   /* Every home address failed in a row: look for the home (mDNS, TXT id ==
    * rlmesh_device_robot_home_id) and give it rlmesh_device_robot_add_home. */
   uint8_t home_unreachable;
-  /* Why it last left a run: 0 never, 1 the run closed, 2 the run lost it, 3
-   * superseded (it stopped). */
-  uint8_t left;
   /* Why the edges last refused a chunk, this attach: 0 none, or a code
    * rlmesh_device_refusal_name names. */
   uint8_t last_refusal;

@@ -4,11 +4,8 @@ import io
 import json
 import os
 import re
-import shutil
-import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -1132,127 +1129,6 @@ def test_publish_checks_fields_dtypes_and_sizes(host: rlmesh.Host) -> None:
             added["wrist/ft"].due()
         with pytest.raises(rlmesh.SessionException, match="add its parts before"):
             robot.add("elbow", {"kind": "text"})
-
-
-LOBBY_ARM = {
-    "arm": {
-        "kind": "joints",
-        "count": 2,
-        "fields": ["pos"],
-        "hz": 100,
-        "command": "position",
-        "safe": "stop",
-        "hold_max_ms": 200,
-    }
-}
-LOBBY_HOLD = {
-    "hz": 20,
-    "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]}},
-    "actions": {
-        "arm": {
-            "kind": "joints",
-            "at": "arm",
-            "command": "position",
-            "hz": 20,
-            "chunk": 2,
-        }
-    },
-}
-
-
-def _free_base() -> int:
-    for _ in range(64):
-        with (
-            socket.socket() as tcp,
-            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
-        ):
-            tcp.bind(("127.0.0.1", 0))
-            port = int(tcp.getsockname()[1])
-            try:
-                udp.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
-    raise RuntimeError("no free local port")
-
-
-@pytest.fixture
-def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    state = tempfile.mkdtemp(prefix="rlmd-", dir="/tmp")
-    monkeypatch.setenv("RLMESH_STATE_DIR", state)
-    base = _free_base()
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "rlmesh",
-            "host",
-            "--lobby",
-            "--no-record",
-            "--listen",
-            f"127.0.0.1:{base}",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    try:
-        assert proc.stdout is not None
-        line = proc.stdout.readline()
-        assert "rlmesh host on" in line, line
-        yield f"127.0.0.1:{base}"
-    finally:
-        proc.terminate()
-        proc.wait(timeout=WAIT)
-        shutil.rmtree(state, ignore_errors=True)
-
-
-@pytest.mark.skipif(
-    not hasattr(_rlmesh, "V2Scene"), reason="the lobby and scenes need a fleet build"
-)
-def test_a_scene_runs_a_lobby_robot_and_a_python_controller_on_one_machine(
-    daemon: str, tmp_path: Path
-) -> None:
-    from rlmesh.realtime import _fleet
-
-    scene_file = tmp_path / "bench.toml"
-    scene_file.write_text(
-        '[scene]\nformat = 1\nname = "bench"\nwait = "20s"\n\n'
-        '[members.arm]\nrole = "robot"\n\n'
-        '[members.pilot]\nrole = "controller"\ndevice = "local"\n'
-    )
-
-    def robot() -> str | None:
-        lobby = rlmesh.Robot("arm", timeout=3 * WAIT)
-        part = lobby.add("arm", LOBBY_ARM["arm"])
-        with _fleet.wait_in_lobby(lobby, home=daemon, timeout=3 * WAIT) as arm:
-            while _fleet.leaving(arm) is None:
-                part.publish(pos=np.zeros(2, dtype=np.float32))
-                time.sleep(0.01)
-            return _fleet.leaving(arm)
-
-    thread, out = in_thread(robot)
-    with _fleet.run_scene(scene_file, home=daemon) as scene:
-        assert scene.wait_until("binding", timeout=WAIT)["members"][0] == {
-            "name": "arm",
-            "stage": "declared",
-            "error": None,
-        }
-        assert scene.address is not None
-        with rlmesh.Controller(
-            LOBBY_HOLD, session=scene.address, name="pilot"
-        ) as controller:
-            controller.bind("arm")
-            assert scene.wait_until("running", timeout=WAIT)["error"] is None
-            stats = controller.run(lambda obs: {"arm": np.zeros((2, 2))}, duration=1.0)
-            assert stats["starts"] > 0
-            with pytest.raises(rlmesh.SessionRefused, match="arm is in run") as busy:
-                _fleet.run_scene(scene_file, home=daemon)
-            assert busy.value.status == "ROBOT_BUSY"
-        assert scene.stop()["stage"] == "ended"
-    thread.join(WAIT)
-    assert not raised(out)
-    assert out == ["scene_ended"]
 
 
 EYE = {

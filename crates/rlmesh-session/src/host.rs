@@ -52,12 +52,6 @@ use tracing::{info, warn};
 
 use crate::authority::{Access, Authority, AuthorityConfig, AuthorityEvent, DeviceAccess};
 use crate::error::SessionError;
-#[cfg(feature = "fleet")]
-use crate::host::actor::LobbyDone;
-#[cfg(feature = "fleet")]
-use crate::host::actor::LobbyKey;
-#[cfg(feature = "fleet")]
-use crate::host::actor::LobbyWaiting;
 use crate::host::actor::{Link, Waiting};
 use crate::host::history::{HistoryStore, HistorySync};
 use crate::host::peer::{SharedPeers, on_heartbeat_sample, on_report_sample};
@@ -65,8 +59,6 @@ use crate::metrics::ParticipantHealth;
 use crate::transport::{
     CONTROL_CONGESTION, CONTROL_PRIORITY, RESENT_CONGESTION, TrafficClass, Transport,
 };
-#[cfg(feature = "fleet")]
-use crate::wire::ReasonCode;
 
 const HEARTBEAT_QUEUE: usize = 4096;
 const PRESENCE_QUERY: Duration = Duration::from_millis(500);
@@ -115,16 +107,12 @@ enum Change {
     Revoke(String),
     /// A robot name's new pin, or none.
     Pin(ParticipantId, Option<Pin>),
-    /// The scene closes: the reason's code, who, and why.
-    #[cfg(feature = "fleet")]
-    Close(ReasonCode, String, String),
 }
 
 impl SessionHost {
     /// Declares the host's queryables, subscribers and liveliness token, and
     /// starts its task. The authority snapshot is queryable once this
     /// returns.
-    #[allow(clippy::needless_update)]
     pub async fn start(transport: Transport, config: HostConfig) -> Result<Self, SessionError> {
         config.validate()?;
         let keys = SessionKeys::new(&config.tenant, config.session);
@@ -143,10 +131,6 @@ impl SessionHost {
                 seal: config.seal.clone(),
                 access: access.clone(),
                 rearm_robots: config.rearm_robots,
-                places: config.places.clone(),
-                #[cfg(feature = "fleet")]
-                scene: config.scene.clone(),
-                ..AuthorityConfig::default()
             },
         );
         let epoch = Arc::new(AtomicU64::new(authority.epoch().0));
@@ -255,8 +239,6 @@ impl SessionHost {
         let (events, _) = broadcast::channel(256);
         let cancel = CancellationToken::new();
         let (access_tx, access_rx) = mpsc::unbounded_channel();
-        #[cfg(feature = "fleet")]
-        let (lobby_done, lobby_answers) = mpsc::unbounded_channel::<LobbyDone>();
 
         let identity = config.identity.clone();
         let history_sync = config
@@ -296,12 +278,6 @@ impl SessionHost {
             waiting: HashMap::new(),
             failed: Vec::new(),
             last_keep: None,
-            #[cfg(feature = "fleet")]
-            lobby: HashMap::new(),
-            #[cfg(feature = "fleet")]
-            lobby_done,
-            #[cfg(feature = "fleet")]
-            lobby_answers,
             quiet: crate::quiet::Quiet::default(),
             leased: std::collections::HashSet::new(),
             datagram: datagram.map(actor::DatagramSession::new),
@@ -390,26 +366,6 @@ impl SessionHost {
     /// [`SessionError::Closed`] once the host stopped.
     pub async fn pin(&self, robot: &ParticipantId, pin: Option<Pin>) -> Result<(), SessionError> {
         self.change(Change::Pin(robot.clone(), pin)).await
-    }
-
-    #[cfg(feature = "fleet")]
-    /// Closes the scene this session runs, in one
-    /// revision: DISARMED (ESTOP stays) with `code` (`SCENE_ENDED`, or
-    /// `SCENE_FAILED` with the error in `detail`) and `by`, every lease
-    /// ended with it, and `scene.closing` set in the state and every device
-    /// view, so robots detach and return to the lobby.
-    ///
-    /// # Errors
-    /// [`SessionError::Config`] outside a scene; [`SessionError::Closed`]
-    /// once the host stopped.
-    pub async fn close_scene(
-        &self,
-        code: ReasonCode,
-        by: &str,
-        detail: &str,
-    ) -> Result<(), SessionError> {
-        self.change(Change::Close(code, by.to_string(), detail.to_string()))
-            .await
     }
 
     async fn change(&self, change: Change) -> Result<(), SessionError> {
@@ -509,16 +465,6 @@ struct HostActor {
     failed: Vec<GrantId>,
     /// Host clock at the last Keep.
     last_keep: Option<i64>,
-    /// Lobby verbs waiting for their answer (a long poll), by sender
-    /// generation and request id.
-    #[cfg(feature = "fleet")]
-    lobby: HashMap<LobbyKey, LobbyWaiting>,
-    /// Where a waiting lobby verb's answer comes back to the host task.
-    #[cfg(feature = "fleet")]
-    lobby_done: mpsc::UnboundedSender<LobbyDone>,
-    /// Those answers, for the host task's loop.
-    #[cfg(feature = "fleet")]
-    lobby_answers: mpsc::UnboundedReceiver<LobbyDone>,
     /// Warnings held back while their subject's last one is recent.
     quiet: crate::quiet::Quiet,
     /// Participants a lease has bound (holders and their robots): losing one

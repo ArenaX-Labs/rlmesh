@@ -33,8 +33,6 @@
 //! - **Reasons**: every mode change records a [`Reason`], every lease ending goes into a bounded
 //!   ring of [`LeaseEnd`]s, and `last_stop` marks the last entry into SAFE, DISARMED or ESTOP. An
 //!   embodiment's `EnterSafe` ends that robot's leases and holds it until a `Rearm` names it.
-//! - **Places** ([`AuthorityConfig::places`]) go out in every snapshot; a declaration whose placed
-//!   paths collide is refused (`INCOMPATIBLE`).
 //! - In virtual clock mode the authority also runs the tick barrier ([`crate::virtual_clock`]),
 //!   drained with [`Authority::take_ticks`].
 
@@ -52,7 +50,7 @@ use crate::wire::version::PROTOCOL_MINOR;
 use crate::wire::{
     AuthoritySnapshot, BindingRecord, ChannelId, ClockMapping, ClockMode, Demand, Epoch,
     FenceError, Fingerprint, HeldRobot, LastStop, Lease, LeaseEnd, LeaseToken, Mode, ParticipantId,
-    ParticipantInfo, Place, Reason, SessionId,
+    ParticipantInfo, Reason, SessionId,
 };
 
 use crate::virtual_clock::{VirtualClock, VirtualConfig};
@@ -63,17 +61,11 @@ mod binding;
 mod event;
 mod leases;
 mod mode;
-#[cfg(not(feature = "fleet"))]
-mod no_scene;
 mod parts;
 mod roster;
-#[cfg(feature = "fleet")]
-pub mod scene;
 mod verbs;
 pub use access::{Access, DeviceAccess, Verb};
 pub use event::{AuthorityEvent, DetachReason};
-#[cfg(feature = "fleet")]
-pub use scene::{Member, SceneConfig};
 
 const ENDED: usize = 16;
 
@@ -97,12 +89,6 @@ pub struct AuthorityConfig {
     /// Whether a robot that went safe, restarted or came back from a loss may be leased again
     /// at once. Off by default: it waits for a `Rearm` naming it. Other robots never stop for it.
     pub rearm_robots: bool,
-    /// Where each placed robot's parts appear in the view: one binding drives several robots
-    /// through it.
-    pub places: Vec<Place>,
-    /// The scene this session runs, when a daemon started it for one.
-    #[cfg(feature = "fleet")]
-    pub scene: Option<SceneConfig>,
 }
 
 /// Which parts a session seals (encrypts) rather than signs.
@@ -144,9 +130,6 @@ impl Default for AuthorityConfig {
             seal: SealPolicy::None,
             access: Access::default(),
             rearm_robots: false,
-            places: Vec::new(),
-            #[cfg(feature = "fleet")]
-            scene: None,
         }
     }
 }
@@ -201,8 +184,6 @@ pub struct Authority {
     clock: Option<VirtualClock>,
     ticks: Vec<VirtualTick>,
     held: BTreeMap<ParticipantId, Reason>,
-    #[cfg(feature = "fleet")]
-    scene: scene::SceneState,
 }
 
 impl Authority {
@@ -243,8 +224,6 @@ impl Authority {
             clock,
             ticks: Vec::new(),
             held: BTreeMap::new(),
-            #[cfg(feature = "fleet")]
-            scene: scene::SceneState::default(),
         }
     }
 
@@ -370,8 +349,8 @@ impl Authority {
             mode_reason: self.mode_reason.clone(),
             ended: self.ended.iter().cloned().collect(),
             last_stop: self.last_stop,
-            places: self.config.places.clone(),
-            scene: self.scene_info(),
+            places: Vec::new(),
+            scene: None,
             held: self
                 .held
                 .iter()

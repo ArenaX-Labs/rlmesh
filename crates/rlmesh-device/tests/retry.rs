@@ -27,7 +27,6 @@ fn robot(homes: &[(&str, u16)]) -> Box<Robot> {
         credential: Credential::new(StaticKeypair::from_private(&mut key), [7; 32]),
         robot_json: MAP.to_owned(),
         heartbeat_ms: 50,
-        lobby: false,
         homes: homes.iter().map(|(h, p)| ((*h).to_owned(), *p)).collect(),
         home_id: "rlm-test".to_owned(),
     })

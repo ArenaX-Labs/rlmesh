@@ -1,4 +1,4 @@
-//! Runtime changes of the device table and robot pins, and closing a scene.
+//! Runtime changes of the device table and robot pins.
 
 use crate::wire::{ParticipantId, Role};
 use rlmesh_session_core::auth::{Device, LOCAL_DEVICE, Pin};
@@ -9,8 +9,6 @@ use crate::error::SessionError;
 #[cfg(doc)]
 use crate::host::SessionHost;
 use crate::host::{HostActor, OsRng};
-#[cfg(feature = "fleet")]
-use crate::wire::ReasonCode;
 
 impl HostActor {
     pub(super) async fn set_access(
@@ -68,25 +66,6 @@ impl HostActor {
         if let Err(err) = self.auth.issuer().reauthorize(&mut OsRng, &access, now) {
             warn!(%err, "stream keys");
         }
-    }
-
-    #[cfg(feature = "fleet")]
-    pub(super) async fn close_scene(
-        &mut self,
-        code: ReasonCode,
-        by: &str,
-        detail: &str,
-    ) -> Result<(), SessionError> {
-        if self.config.scene.is_none() {
-            return Err(SessionError::Config("this session runs no scene".into()));
-        }
-        let events = self.authority.close_scene(code, by, detail, self.now());
-        if events.is_empty() {
-            self.publish().await;
-        } else {
-            self.record(events).await;
-        }
-        Ok(())
     }
 
     pub(super) async fn pin(&mut self, robot: &ParticipantId, pin: Option<Pin>) {

@@ -45,18 +45,12 @@ impl Authority {
                 .or_default()
                 .push(lease.channel);
         }
-        let mut stops_run = None;
         for (holder, channels) in &lapsed {
             let why = self.reason(ReasonCode::HeartbeatLapse, holder, "");
             self.release_holder(holder, channels, &why, &mut events);
-            if self.scene_member(holder) {
-                stops_run.get_or_insert(why);
-            }
         }
-        match (stops_run, lapsed.keys().next()) {
-            (Some(why), _) => self.enter_safe(why, &mut events),
-            (None, Some(holder)) => self.settle_after_release(holder, "holder lapsed", &mut events),
-            (None, None) => {}
+        if let Some(holder) = lapsed.keys().next() {
+            self.settle_after_release(holder, "holder lapsed", &mut events);
         }
         // Never shorter than the lease grace, which a holder may count on.
         let hint = i64::try_from(self.config.lease_grace_ns).unwrap_or(i64::MAX);
@@ -107,10 +101,9 @@ impl Authority {
         if !self.is_attached(id) {
             return;
         }
-        let in_scene = self.scene_lost(id);
         self.seen.remove(id);
         let held = self.reason(ReasonCode::HolderLost, id, "");
-        let released = self.release_holder(id, &self.held_by(id), &held, events);
+        self.release_holder(id, &self.held_by(id), &held, events);
         let robot = self.parts.values().any(|p| &p.owner == id);
         events.push(AuthorityEvent::Detached {
             participant: id.clone(),
@@ -136,21 +129,8 @@ impl Authority {
             self.settle_after_release(id, "its robot was lost", events);
         } else {
             self.roster.remove(id);
-            self.forget(id, !in_scene);
-            if in_scene && released {
-                self.enter_safe(held, events);
-            } else {
-                self.settle_after_release(id, "holder lost", events);
-            }
-        }
-        if in_scene && self.mode == Mode::Armed {
-            let code = if robot {
-                ReasonCode::RobotLost
-            } else {
-                ReasonCode::HolderLost
-            };
-            let why = self.reason(code, id, "");
-            self.set_mode(Mode::Safe, why, events);
+            self.forget(id);
+            self.settle_after_release(id, "holder lost", events);
         }
         if robot && matches!(self.mode, Mode::Armed | Mode::Active) {
             let why = self.reason(ReasonCode::RobotLost, id, "");
@@ -180,7 +160,7 @@ impl Authority {
         self.contract.remove(id);
         self.roster.remove(id);
         self.seen.remove(id);
-        self.forget(id, true);
+        self.forget(id);
         self.recompute_demands(events);
         events.push(AuthorityEvent::Detached {
             participant: id.clone(),
@@ -190,10 +170,8 @@ impl Authority {
         self.barrier_gone(id, self.now_ns);
     }
 
-    fn forget(&mut self, id: &ParticipantId, binding: bool) {
-        if binding {
-            self.bindings.remove(id);
-        }
+    fn forget(&mut self, id: &ParticipantId) {
+        self.bindings.remove(id);
         self.needed.retain(|(p, _), _| p != id);
         self.held.remove(id);
         self.ended.retain(|e| &e.lease.holder != id);

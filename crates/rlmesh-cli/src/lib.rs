@@ -9,8 +9,6 @@ mod eval_run;
 mod host;
 mod host_identity;
 pub mod image_check;
-#[cfg(feature = "fleet")]
-mod lobby;
 mod manifest;
 mod pair;
 mod platform;
@@ -19,10 +17,6 @@ mod provision;
 mod publish;
 mod registry;
 mod render;
-#[cfg(feature = "fleet")]
-mod satellite;
-#[cfg(feature = "fleet")]
-mod scene;
 #[cfg(unix)]
 mod sys;
 pub mod variant;
@@ -104,8 +98,6 @@ pub async fn run_cli_in(
         | Command::Registry(cli::RegistryArgs {
             command: cli::RegistryCommand::Publish(_),
         }) => None,
-        #[cfg(feature = "fleet")]
-        Command::Scene(_) | Command::Lobby(_) => None,
         _ => match ProfileStore::load(&settings) {
             Ok(profiles) => Some(profiles),
             Err(error) => {
@@ -218,10 +210,6 @@ pub async fn run_cli_in(
             Ok(2)
         }
         Command::Devices(args) => devices::devices(&args, stdout).map(|()| 0),
-        #[cfg(feature = "fleet")]
-        Command::Scene(args) => scene::scene(&args, stdout).await,
-        #[cfg(feature = "fleet")]
-        Command::Lobby(args) => scene::lobby(&args, stdout).await.map(|()| 0),
         Command::Pair(args) => pair::pair(&args, stdout).await.map(|()| 0),
         Command::Doctor(args) => doctor::doctor(&args, stdout, stdout_style),
         Command::Bench(args) => doctor::bench(&args, stdout, stdout_style),

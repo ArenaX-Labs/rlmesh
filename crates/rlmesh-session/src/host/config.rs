@@ -7,14 +7,10 @@ use std::time::Duration;
 use crate::wire::{ParticipantId, SessionId, TenantId};
 use rlmesh_session_core::auth::{Device, HostIdentity, Pin};
 
-#[cfg(feature = "fleet")]
-use crate::authority::SceneConfig;
 use crate::authority::SealPolicy;
 use crate::clock::{Clock, MonotonicClock, OffsetEstimatorConfig};
 use crate::error::SessionError;
 use crate::host::OsRng;
-#[cfg(feature = "fleet")]
-use crate::lobby::LobbyService;
 use crate::virtual_clock::VirtualConfig;
 #[cfg(doc)]
 use crate::{authority::AuthorityConfig, host::SessionHost};
@@ -93,19 +89,6 @@ pub struct HostConfig {
     /// Whether a robot that went safe, restarted or came back from a loss
     /// may be leased again at once ([`AuthorityConfig::rearm_robots`]).
     pub rearm_robots: bool,
-    /// Where each placed robot's parts appear in the session's view: one binding drives
-    /// every placed robot. Empty by default:
-    /// no view.
-    pub places: Vec<crate::wire::Place>,
-    /// The scene this session runs: its member table and
-    /// its identity. `None` by default: an ordinary session.
-    #[cfg(feature = "fleet")]
-    pub scene: Option<SceneConfig>,
-    /// The home daemon's lobby, on its `_lobby` session
-    /// only: the lobby verbs go to it. `None` by default: the session
-    /// refuses them.
-    #[cfg(feature = "fleet")]
-    pub lobby: Option<Arc<dyn LobbyService>>,
     /// Answers `Keep` (the cockpit's Keep): keeps the session's recent
     /// recording, and says where. `None` by default: refused UNSUPPORTED. A
     /// recording [`crate::server::SessionServer`] sets it.
@@ -158,11 +141,6 @@ impl HostConfig {
             devices: Vec::new(),
             pins: BTreeMap::new(),
             rearm_robots: false,
-            places: Vec::new(),
-            #[cfg(feature = "fleet")]
-            scene: None,
-            #[cfg(feature = "fleet")]
-            lobby: None,
             keep: None,
             datagram: None,
             datagram_strict: false,
@@ -216,11 +194,7 @@ impl std::fmt::Debug for HostConfig {
             .field("devices", &self.devices)
             .field("pins", &self.pins)
             .field("rearm_robots", &self.rearm_robots)
-            .field("places", &self.places)
             .field("datagram", &self.datagram.as_ref().map(|d| d.port()));
-        #[cfg(feature = "fleet")]
-        f.field("scene", &self.scene)
-            .field("lobby", &self.lobby.is_some());
         f.finish_non_exhaustive()
     }
 }

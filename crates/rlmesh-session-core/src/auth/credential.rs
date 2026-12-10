@@ -49,12 +49,6 @@ impl Credential {
         Self::new(local_keypair(secret), host_static)
     }
 
-    /// The same device's key against another host's static key: a robot's IK with a satellite's
-    /// run host, whose key its `Join` names.
-    pub fn with_host(&self, host_static: [u8; 32]) -> Self {
-        Self::new(self.device.clone(), host_static)
-    }
-
     /// The device's static public key.
     pub fn device_public(&self) -> &[u8; 32] {
         self.device.public()

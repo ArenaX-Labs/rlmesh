@@ -29,8 +29,6 @@ mod credentials;
 mod host_keys;
 mod hosting;
 
-#[cfg(feature = "fleet")]
-pub use credentials::remember_credential;
 pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_auth, write_private};
 #[cfg(feature = "record")]
 pub use hosting::host_recording_at;
@@ -50,8 +48,6 @@ use rlmesh_session_core::auth::{Credential, HostIdentity};
 use zeroize::Zeroizing;
 
 use crate::address::credentials::hosted_key;
-#[cfg(feature = "fleet")]
-use crate::address::credentials::remembered;
 use crate::address::host_keys::filed_key;
 use crate::address::hosting::{
     listening, local_host, local_host_keyed, open_client, or_not_session,
@@ -582,7 +578,7 @@ pub struct SessionAddress {
     pub key: Option<AddressKey>,
     /// What its participants attach with, ahead of the key and any found
     /// by `base`: a paired machine's device key against the host its host
-    /// file names, or against a satellite's run host.
+    /// file names.
     pub credential: Option<Credential>,
 }
 
@@ -602,20 +598,10 @@ impl SessionAddress {
         })
     }
 
-    /// The credential its participants attach with: its own, else the one
-    /// this process was given for its session (`remember_credential`,
-    /// feature `fleet`), else see [`credential`].
+    /// The credential its participants attach with: its own, else see
+    /// [`credential`].
     pub fn credential(&self) -> Result<Credential, SessionError> {
         if let Some(credential) = self.credential.clone() {
-            return Ok(credential);
-        }
-        #[cfg(feature = "fleet")]
-        if let Some(credential) = remembered()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(self.base, self.session))
-            .cloned()
-        {
             return Ok(credential);
         }
         credential(self.base, self.key.as_ref())
@@ -773,14 +759,6 @@ impl SessionAddress {
 
     fn filed(&self) -> Option<std::path::PathBuf> {
         if self.credential.is_some() || self.key.is_some() || hosted_key(self.base).is_some() {
-            return None;
-        }
-        #[cfg(feature = "fleet")]
-        if remembered()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&(self.base, self.session))
-        {
             return None;
         }
         filed_key(self.base).ok().flatten().map(|filed| filed.path)

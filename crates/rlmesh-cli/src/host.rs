@@ -14,8 +14,6 @@ use rlmesh_session::address::{
 use rlmesh_session::auth::HostIdentity;
 use rlmesh_session::auth::address::{base32, unbase32};
 use rlmesh_session::authority::SealPolicy;
-#[cfg(feature = "fleet")]
-use rlmesh_session::discovery;
 use rlmesh_session::pairing::PairService;
 use rlmesh_session::record::Rolling;
 use rlmesh_session::server::SessionServer;
@@ -28,8 +26,6 @@ use zeroize::Zeroizing;
 
 use crate::cli::HostArgs;
 use crate::devices::{DEVICES, Pin, Table};
-#[cfg(feature = "fleet")]
-use crate::lobby::Home;
 
 /// The host's own keys in the state directory.
 pub const HOST_KEY: &str = "host.key";
@@ -175,24 +171,13 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
     let recordings = recordings(args)?;
     let server = Arc::new(match &recordings {
         Some(dir) => {
-            SessionServer::start_recording(
-                transport.clone(),
-                config.clone(),
-                rolling(args, dir.clone()),
-            )
-            .await?
+            SessionServer::start_recording(transport.clone(), config, rolling(args, dir.clone()))
+                .await?
         }
-        None => SessionServer::start(transport.clone(), config.clone()).await?,
+        None => SessionServer::start(transport.clone(), config).await?,
     });
     server.limit_sessions(usize::try_from(args.max_sessions).unwrap_or(usize::MAX));
     let service = Arc::new(PairService::start(&transport, identity.clone()).await?);
-    #[cfg(feature = "fleet")]
-    let fleet = match args.lobby {
-        true => Some(Fleet::start(&server, &dir, config, base, stderr).await?),
-        false => None,
-    };
-    #[cfg(not(feature = "fleet"))]
-    drop(config);
     let (apply, mut applying) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(4);
     #[cfg(unix)]
     let local = crate::pair::serve_local(crate::pair::Local {
@@ -258,14 +243,7 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
         {
             let _ = writeln!(stderr, "rlmesh host: robot pins not written: {err:#}");
         }
-        if let Some(table) = reload(&dir, &server, &mut applied, &mut refused, stderr).await {
-            #[cfg(feature = "fleet")]
-            if let Some(fleet) = &fleet {
-                fleet.home.devices_changed(&table);
-            }
-            #[cfg(not(feature = "fleet"))]
-            drop(table);
-        }
+        reload(&dir, &server, &mut applied, &mut refused, stderr).await;
         if let Some(done) = now {
             let _ = done.send(());
         }
@@ -274,10 +252,6 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
     {
         local.abort();
         let _ = std::fs::remove_file(dir.join(crate::pair::SOCKET));
-    }
-    #[cfg(feature = "fleet")]
-    if let Some(fleet) = fleet {
-        fleet.stop();
     }
     server.shutdown().await;
     transport.close().await?;
@@ -322,17 +296,16 @@ async fn reload(
     applied: &mut (Table, i64),
     refused: &mut Option<String>,
     stderr: &mut impl Write,
-) -> Option<Table> {
+) {
     match Table::read(dir) {
         Ok(table) if table != applied.0 || crate::devices::today() != applied.1 => {
             let Ok((devices, pins)) = table.host() else {
-                return None;
+                return;
             };
             server.set_devices(devices, pins).await;
             let _ = writeln!(stderr, "rlmesh host: {DEVICES} applied");
-            *applied = (table.clone(), crate::devices::today());
+            *applied = (table, crate::devices::today());
             *refused = None;
-            return Some(table);
         }
         Ok(_) => *refused = None,
         Err(err) => {
@@ -341,51 +314,6 @@ async fn reload(
                 let _ = writeln!(stderr, "rlmesh host: {DEVICES} not applied: {err}");
             }
             *refused = Some(err);
-        }
-    }
-    None
-}
-
-#[cfg(feature = "fleet")]
-struct Fleet {
-    home: Arc<Home>,
-    satellite: Vec<tokio::task::JoinHandle<()>>,
-    advertised: Option<discovery::Advertisement>,
-}
-
-#[cfg(feature = "fleet")]
-impl Fleet {
-    async fn start(
-        server: &Arc<SessionServer>,
-        dir: &Path,
-        config: HostConfig,
-        base: SocketAddr,
-        stderr: &mut impl Write,
-    ) -> Result<Self> {
-        let identity = config.identity.clone();
-        let home = Home::start(server, dir.to_path_buf(), config, advertised(base)).await?;
-        let satellite = crate::satellite::Satellite::start(
-            server.clone(),
-            rlmesh_session::pairing::hosts_dir(),
-            &identity.host_id(),
-            advertised(base),
-        );
-        let advertised = discovery::advertise(&identity.host_id(), base)
-            .map_err(|err| {
-                let _ = writeln!(stderr, "rlmesh host: not advertised over mDNS: {err}");
-            })
-            .ok();
-        Ok(Self {
-            home,
-            satellite,
-            advertised,
-        })
-    }
-
-    fn stop(self) {
-        drop(self.advertised);
-        for task in self.satellite {
-            task.abort();
         }
     }
 }

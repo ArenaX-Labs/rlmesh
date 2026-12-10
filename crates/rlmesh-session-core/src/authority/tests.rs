@@ -5,8 +5,6 @@ mod leases;
 mod mode;
 mod parts;
 mod roster;
-#[cfg(feature = "fleet")]
-mod scene;
 
 use super::*;
 

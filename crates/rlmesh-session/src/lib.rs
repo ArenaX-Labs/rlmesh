@@ -33,7 +33,6 @@
 //! - `record` (feature `record`): MCAP recording and playback.
 //! - [`report`]: observer telemetry.
 //! - [`pairing`]: machine pairing with the host.
-//! - With the unreleased `fleet` feature: `discovery`, `lobby` and `scene`.
 //! - [`sdk`]: what the language bindings share.
 //! - [`transport`]: one Zenoh session per traffic class.
 //! - [`logging`]: the Zenoh log target every tracing subscriber must cap at
@@ -54,15 +53,11 @@ pub mod chunk;
 pub mod clock;
 pub mod controller;
 pub use rlmesh_session_core::crypto;
-#[cfg(feature = "fleet")]
-pub mod discovery;
 pub mod edge;
 pub mod error;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 pub mod host;
-#[cfg(feature = "fleet")]
-pub mod lobby;
 pub mod logging;
 pub mod media;
 pub mod metrics;
@@ -73,8 +68,6 @@ mod quiet;
 pub mod record;
 pub mod report;
 pub mod sample;
-#[cfg(feature = "fleet")]
-pub mod scene;
 pub mod sdk;
 pub mod server;
 pub use rlmesh_session_core::lease;

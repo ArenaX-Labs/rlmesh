@@ -27,7 +27,6 @@ impl Authority {
     ) -> Result<Applied, CtlError> {
         self.now_ns = now_ns;
         let mut applied = Applied::default();
-        self.scene_refuses(&request.command)?;
         let from = request.from;
         match request.command {
             Command::Attach {
@@ -222,31 +221,12 @@ impl Authority {
         self.config
             .access
             .check_attach(&sender.device, &roles, priority)?;
-        self.scene_admit(&from, sender, &roles, priority)?;
         if self
             .roster
             .get(&from)
             .is_some_and(|p| p.generation != sender.generation)
         {
-            if self.scene_member(&from) {
-                let before = applied.events.len();
-                self.lose(&from, &mut applied.events);
-                let mut at = 0;
-                applied.events.retain(|event| {
-                    at += 1;
-                    at <= before
-                        || !matches!(event, AuthorityEvent::Detached { participant, .. } if participant == &from)
-                });
-            }
             self.replace_generation(&from, &mut applied.events);
-        }
-        let left = self
-            .roster
-            .get(&from)
-            .and_then(|p| p.left.clone())
-            .filter(|_| self.scene_rejoining(&from));
-        if left.is_none() {
-            self.rejoined(&from);
         }
         self.roster.insert(
             from.clone(),
@@ -261,7 +241,7 @@ impl Authority {
                 requires,
                 workflow_edition,
                 present: true,
-                left,
+                left: None,
                 device: sender.device.clone(),
                 generation: sender.generation,
             },
@@ -299,7 +279,6 @@ impl Authority {
     ) -> Result<(), CtlError> {
         self.require_attached(&from)?;
         self.config.access.check_verb(&sender.device, Verb::Arm)?;
-        self.scene_arm_ready()?;
         match self.mode {
             Mode::Disarmed | Mode::Safe => {
                 self.epoch = self.epoch.next();
@@ -335,7 +314,6 @@ impl Authority {
     ) -> Result<(), CtlError> {
         self.require_attached(&from)?;
         self.config.access.check_verb(&sender.device, Verb::Arm)?;
-        self.scene_arm_ready()?;
         match self.mode {
             Mode::Armed | Mode::Active => {}
             Mode::Estop if self.estop_latched => {

@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-#[cfg(not(feature = "fleet"))]
 use rlmesh_device::provision::Record;
 use rlmesh_device::robot::{
     Action, Config, Fault, Phase, Robot, SUB_COMMANDS, SUB_KEYS, SUB_VIEW, SUB_VIEW_SEALED,
@@ -284,7 +283,6 @@ impl World {
             credential,
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
             homes: vec![(self.base.ip().to_string(), self.base.port())],
             home_id: String::new(),
         })
@@ -1157,9 +1155,8 @@ async fn a_provisioned_board_joins_with_its_device_key() {
     );
 }
 
-#[cfg(not(feature = "fleet"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_provisioned_board_joins_its_homes_default_session_without_the_lobby() {
+async fn a_provisioned_board_joins_its_homes_default_session() {
     let private = [0x43_u8; 32];
     let board = Device {
         id: "board-eye-1".into(),
@@ -1266,7 +1263,6 @@ async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_d
             credential: AddressKey::of(&world.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
             homes: vec![(world.base.ip().to_string(), world.base.port())],
             home_id: String::new(),
         })
@@ -1428,7 +1424,6 @@ async fn a_controller_reading_a_boards_part_gets_its_lease_and_the_plan_applies(
             credential: AddressKey::of(&world.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
             homes: vec![(world.base.ip().to_string(), world.base.port())],
             home_id: String::new(),
         })
@@ -1836,7 +1831,6 @@ impl World {
             credential: AddressKey::of(&self.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
             homes: vec![(self.base.ip().to_string(), self.base.port())],
             home_id: String::new(),
         })

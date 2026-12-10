@@ -10,8 +10,6 @@ mod grant;
 mod handshake;
 mod health;
 mod keys;
-#[cfg(feature = "fleet")]
-mod lobby;
 mod publish;
 
 use std::sync::Arc;
@@ -34,8 +32,6 @@ use crate::clock::OffsetEstimator;
 use crate::edge::core::Rejection;
 use crate::host::peer::Peer;
 use crate::host::{AccessChange, Change, HostActor};
-#[cfg(feature = "fleet")]
-use crate::lobby::LobbyResult;
 use crate::metrics::LinkStats;
 
 const HEALTH_PERIOD: Duration = Duration::from_secs(1);
@@ -61,19 +57,6 @@ pub(super) struct Link {
 type Fifo<T> = zenoh::handlers::FifoChannelHandler<T>;
 type Queries = zenoh::query::Queryable<Fifo<Query>>;
 
-#[cfg(feature = "fleet")]
-pub(super) type LobbyKey = (ParticipantId, u32, u64);
-
-#[cfg(feature = "fleet")]
-pub(super) type LobbyDone = (LobbyKey, LobbyResult);
-
-#[cfg(feature = "fleet")]
-pub(super) struct LobbyWaiting {
-    peer: Arc<Peer>,
-    query: Option<Query>,
-    task: tokio::task::AbortHandle,
-}
-
 pub(super) struct Waiting {
     peer: Arc<Peer>,
     request: crate::wire::Request,
@@ -90,12 +73,6 @@ enum Outcome {
     Drop,
     /// A grant waiting for its robots: answered once they acknowledged.
     Deferred(GrantId),
-    /// A lobby verb, answered now.
-    #[cfg(feature = "fleet")]
-    Lobby(LobbyResult),
-    /// A lobby verb answered later (a long poll).
-    #[cfg(feature = "fleet")]
-    Later(tokio::sync::oneshot::Receiver<LobbyResult>),
 }
 
 impl Outcome {
@@ -197,7 +174,6 @@ impl HostActor {
                 Some((id, heartbeat, t2)) = heartbeats.recv() => {
                     self.on_heartbeat(id, heartbeat, t2);
                 }
-                Some(done) = self.lobby_answer() => self.finish_lobby(done).await,
                 Some((change, done)) = access.recv() => {
                     let applied = match change {
                         Change::Access(device, entry) => self.set_access(&device, entry).await,
@@ -206,10 +182,6 @@ impl HostActor {
                         Change::Pin(robot, pin) => {
                             self.pin(&robot, pin).await;
                             Ok(())
-                        }
-                        #[cfg(feature = "fleet")]
-                        Change::Close(code, by, detail) => {
-                            self.close_scene(code, &by, &detail).await
                         }
                     };
                     let _ = done.send(applied);
@@ -257,21 +229,6 @@ impl HostActor {
         debug!(session = %self.config.session, "session host stopped");
     }
 
-    #[cfg(feature = "fleet")]
-    async fn lobby_answer(&mut self) -> Option<LobbyDone> {
-        self.lobby_answers.recv().await
-    }
-
-    #[cfg(not(feature = "fleet"))]
-    async fn lobby_answer(&mut self) -> Option<std::convert::Infallible> {
-        std::future::pending().await
-    }
-
-    #[cfg(not(feature = "fleet"))]
-    async fn finish_lobby(&mut self, never: std::convert::Infallible) {
-        match never {}
-    }
-
     fn now(&self) -> i64 {
         self.config.clock.now_ns()
     }
@@ -310,14 +267,6 @@ impl HostActor {
                 }
                 AuthorityEvent::Detached { participant, .. } => {
                     self.links.remove(participant);
-                    #[cfg(feature = "fleet")]
-                    self.lobby.retain(|(id, _, _), waiting| {
-                        let keep = id != participant;
-                        if !keep {
-                            waiting.task.abort();
-                        }
-                        keep
-                    });
                     let failed = self.auth.issuer().detach(participant);
                     self.failed.extend(failed);
                     if let Ok(mut peers) = self.peers.write()

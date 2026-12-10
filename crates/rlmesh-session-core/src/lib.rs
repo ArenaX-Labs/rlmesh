@@ -121,8 +121,6 @@ pub mod crypto;
 pub mod datagram;
 pub mod edge;
 pub mod lease;
-#[cfg(feature = "fleet")]
-pub mod lobby;
 pub mod schedule;
 pub mod spec;
 pub mod stream;

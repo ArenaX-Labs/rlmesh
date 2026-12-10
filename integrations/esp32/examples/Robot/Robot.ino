@@ -23,9 +23,7 @@ const char* const kPhases[] = {"reading the host",
                                "attaching",
                                "declaring parts",
                                "running",
-                               "retrying",
-                               "waiting for a run (lobby)",
-                               "stopped: another board has its name"};
+                               "retrying"};
 const char* const kFaults[] = {
     "",
     "no reply from the host",
@@ -99,8 +97,7 @@ void report() {
   rlmesh_device_robot_status_t s = robot.status();
   if (s.phase != lastPhase) {
     lastPhase = s.phase;
-    Serial.printf("%8lu ms  %s%s", (unsigned long)millis(), s.in_run ? "run: " : "",
-                  kPhases[s.phase < 8 ? s.phase : 5]);
+    Serial.printf("%8lu ms  %s", (unsigned long)millis(), kPhases[s.phase < 6 ? s.phase : 5]);
     if (s.fault != 0 && s.fault < 6) {
       Serial.printf(" (last: %s", kFaults[s.fault]);
       if (s.fault == 3) Serial.printf(", status %u", s.refused_status);

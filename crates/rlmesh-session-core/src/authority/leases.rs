@@ -100,7 +100,7 @@ impl Authority {
             if let Some(why) = self.held.get(&part.owner) {
                 return Err(CtlError::new(
                     CtlStatus::NotReady,
-                    held_refusal(&part.owner, why, self.scene_run()),
+                    held_refusal(&part.owner, why),
                 ));
             }
             self.config
@@ -449,7 +449,7 @@ impl Authority {
                     CtlStatus::NotReady,
                     format!(
                         "{}; a hand-back never clears that",
-                        held_refusal(robot, why, self.scene_run())
+                        held_refusal(robot, why)
                     ),
                 );
             }
@@ -522,7 +522,7 @@ impl Authority {
         channels: &[ChannelId],
         why: &Reason,
         events: &mut Vec<AuthorityEvent>,
-    ) -> bool {
+    ) {
         let mut parts = Vec::with_capacity(channels.len());
         for channel in channels {
             if let Some(lease) = self.leases.remove(channel) {
@@ -532,15 +532,13 @@ impl Authority {
                 self.end(lease, why.clone(), events);
             }
         }
-        let released = !parts.is_empty();
-        if released {
+        if !parts.is_empty() {
             events.push(AuthorityEvent::HolderLost {
                 holder: holder.clone(),
                 code: why.code,
                 parts,
             });
         }
-        released
     }
 
     pub(super) fn held_by(&self, holder: &ParticipantId) -> Vec<ChannelId> {

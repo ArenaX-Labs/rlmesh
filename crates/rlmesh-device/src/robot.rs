@@ -12,16 +12,15 @@ use rlmesh_session_core::datagram::{
     self, Arrivals, Header as DatagramHeader, Kind as DatagramKind,
 };
 use rlmesh_session_core::edge::{EdgeConfig, EdgeCore, EdgeTick, Rejection};
-use rlmesh_session_core::lobby::{self, LOBBY_SESSION, Leave, Lobby, WAIT_RETRY};
 use rlmesh_session_core::wire::codec;
 use rlmesh_session_core::wire::version::{
     LINK_DATAGRAM, PROTOCOL_MINOR, SPEC_VERSION, VIEW_DEVICE, VIEW_DEVICE_LEAN, VIEW_DEVICE_SEALED,
 };
 use rlmesh_session_core::wire::{
-    AuthorityView, ChannelId, ChannelPriority, ChunkTiming, ClockMode, Command, CtlError,
-    CtlStatus, DatagramRoutes, DatagramStats, DeviceView, Epoch, Health, Heartbeat, Join, Mode,
-    PartSpec, ParticipantId, Plan, PriorityClass, Reason, ReasonCode, Role, Sample, SessionId,
-    SessionKeys, StreamSpec, TenantId, TimingSample, Unread,
+    ChannelId, ChannelPriority, ChunkTiming, ClockMode, Command, CtlStatus, DatagramRoutes,
+    DatagramStats, DeviceView, Epoch, Health, Heartbeat, Mode, PartSpec, ParticipantId, Plan,
+    PriorityClass, Reason, ReasonCode, Role, Sample, SessionId, SessionKeys, StreamSpec, TenantId,
+    TimingSample, Unread,
 };
 
 /// How long a query waits for its reply before the transport gives up.
@@ -88,9 +87,6 @@ pub struct Config {
     pub robot_json: String,
     /// The heartbeat period.
     pub heartbeat_ms: u32,
-    /// Wait in the home's lobby for runs: `tenant` and `session` are then the lobby's, and
-    /// each run's come with its join.
-    pub lobby: bool,
     /// The home's addresses (`host`, port), tried in order: the address's one, or a
     /// provisioned board's stored ones.
     pub homes: Vec<(String, u16)>,
@@ -131,7 +127,6 @@ impl Config {
             ),
             robot_json,
             heartbeat_ms,
-            lobby: cfg!(feature = "fleet"),
             homes,
             home_id: record.host_id.clone(),
         })
@@ -196,8 +191,6 @@ pub enum Phase {
     Declare,
     Running,
     Retry,
-    Waiting,
-    Stopped,
 }
 
 /// Why the robot last started over.
@@ -531,23 +524,14 @@ pub struct Tick {
 /// The robot.
 pub struct Robot {
     config: Config,
-    tenant: TenantId,
-    session: SessionId,
     keys: SessionKeys,
     routes: Routes,
-    lobby: Option<Lobby>,
-    run: Option<Join>,
-    wait: Option<(Asked, u64, Command)>,
     target: (String, u16),
     home_at: usize,
     stored: usize,
-    run_targets: Vec<(String, u16)>,
-    run_at: usize,
-    credential: Credential,
     home_unreachable: bool,
     backoff_ms: u32,
     refused_ms: u32,
-    left: Option<(Leave, u64, Option<u32>, u32)>,
     paths: Vec<String>,
     phase: Phase,
     out: Vec<Action>,
@@ -674,20 +658,9 @@ impl Robot {
         crate::heap::room();
         let paths = crate::map::paths(&config.robot_json)
             .ok_or_else(|| ConfigError::Map(String::from("not a JSON object of parts")))?;
-        let (tenant, session) = if config.lobby {
-            (
-                TenantId::new(crate::address::TENANT)
-                    .map_err(|_| ConfigError::Map(String::from("tenant")))?,
-                SessionId::named(LOBBY_SESSION),
-            )
-        } else {
-            (config.tenant.clone(), config.session)
-        };
-        let keys = SessionKeys::new(&tenant, session);
+        let keys = SessionKeys::new(&config.tenant, config.session);
         let routes = Routes::new(&keys, &config.name);
-        let lobby = config.lobby.then(|| Lobby::new(config.name.clone()));
         let target = config.homes.first().cloned().ok_or(ConfigError::NoHome)?;
-        let credential = config.credential.clone();
         let stored = config.homes.len();
         let name = config.name.clone();
         let robot = Box::<Self>::new_uninit();
@@ -700,23 +673,14 @@ impl Robot {
                 streamed: alloc::vec![[Streamed::default(); 2]; paths.len()],
                 paths,
                 config,
-                tenant,
-                session,
                 keys,
                 routes,
-                lobby,
-                run: None,
-                wait: None,
                 target,
                 home_at: 0,
                 stored,
-                run_targets: Vec::new(),
-                run_at: 0,
-                credential,
                 home_unreachable: false,
                 backoff_ms: RETRY_MS,
                 refused_ms: RETRY_MS,
-                left: None,
                 phase: Phase::Host,
                 out: Vec::with_capacity(16),
                 started: false,
@@ -828,17 +792,6 @@ impl Robot {
             self.retry_at = now_us;
             self.retarget_home();
         }
-    }
-
-    /// Why it last left a run: closing, lost or superseded, with the view's revision, the
-    /// generation the view listed for it, and its own.
-    pub fn left(&self) -> Option<&(Leave, u64, Option<u32>, u32)> {
-        self.left.as_ref()
-    }
-
-    /// Whether it is in a run it joined from the lobby.
-    pub fn in_run(&self) -> bool {
-        self.run.is_some()
     }
 
     /// Signed device views received, over every attach.
@@ -1064,9 +1017,6 @@ impl Robot {
         if !self.out.is_empty() || !self.started {
             return Some(0);
         }
-        if self.phase == Phase::Stopped {
-            return None;
-        }
         if self.pending.is_none() && self.link.is_some() && !self.queue.is_empty() {
             return Some(0);
         }
@@ -1074,7 +1024,7 @@ impl Robot {
         let mut at = |t: u64| due = Some(due.map_or(t, |d| d.min(t)));
         match self.phase {
             Phase::Retry => at(self.retry_at),
-            Phase::Running | Phase::Waiting => {
+            Phase::Running => {
                 at(self.next_heartbeat);
                 at(self.last_heard + u64::from(HOST_LOST_MS) * 1000);
             }
@@ -1087,7 +1037,6 @@ impl Robot {
             .waiting
             .iter()
             .chain(self.pending.as_ref().map(|p| &p.query))
-            .chain(self.wait.as_ref().map(|w| &w.0))
         {
             at(asked.deadline);
         }
@@ -1117,9 +1066,6 @@ impl Robot {
     }
 
     fn run(&mut self, now_us: u64) {
-        if self.phase == Phase::Stopped {
-            return;
-        }
         self.expire_queries(now_us);
         if !self.started {
             self.started = true;
@@ -1166,12 +1112,10 @@ impl Robot {
         }
         match self.phase {
             Phase::Retry if now_us >= self.retry_at => self.ask_host(now_us),
-            Phase::Running | Phase::Waiting
-                if now_us >= self.last_heard + u64::from(HOST_LOST_MS) * 1000 =>
-            {
+            Phase::Running if now_us >= self.last_heard + u64::from(HOST_LOST_MS) * 1000 => {
                 self.fail(Fault::HostLost, now_us);
             }
-            Phase::Running | Phase::Waiting if now_us >= self.next_heartbeat => {
+            Phase::Running if now_us >= self.next_heartbeat => {
                 self.heartbeat(now_us);
             }
             _ => {}
@@ -1346,9 +1290,6 @@ impl Robot {
         if self.pending.as_ref().is_some_and(|p| p.query.id == id) {
             return self.ctl_reply(payload, now_us);
         }
-        if self.wait.as_ref().is_some_and(|w| w.0.id == id) {
-            return self.wait_reply(payload, now_us);
-        }
         if self.waiting.is_none_or(|w| w.id != id) {
             return;
         }
@@ -1431,9 +1372,6 @@ impl Robot {
         if self.pending.as_ref().is_some_and(|p| p.query.id == id) {
             return self.ctl_unanswered(now_us);
         }
-        if self.wait.as_ref().is_some_and(|w| w.0.id == id) {
-            return self.send_wait(now_us);
-        }
         if self.waiting.is_none_or(|w| w.id != id) {
             return;
         }
@@ -1450,7 +1388,6 @@ impl Robot {
             .waiting
             .iter_mut()
             .chain(self.pending.as_mut().map(|p| &mut p.query))
-            .chain(self.wait.as_mut().map(|w| &mut w.0))
             .find(|a| a.id == id);
         if let Some(asked) = asked {
             *asked = Asked::new(id, asked.timeout_ms, now_us);
@@ -1462,7 +1399,6 @@ impl Robot {
         let expired = [
             self.waiting.and_then(due),
             self.pending.as_ref().and_then(|p| due(p.query)),
-            self.wait.as_ref().and_then(|w| due(w.0)),
         ];
         for id in expired.into_iter().flatten() {
             self.query_done(id, now_us);
@@ -1596,7 +1532,6 @@ impl Robot {
         }
         self.views += 1;
         self.last_heard = now_us;
-        self.check_leave(now_us);
         true
     }
 
@@ -2012,10 +1947,6 @@ impl Robot {
         }
     }
 
-    fn query(&mut self, class: u8, key: String, payload: Option<Vec<u8>>) -> u32 {
-        self.query_for(class, key, payload, QUERY_MS)
-    }
-
     fn query_for(
         &mut self,
         class: u8,
@@ -2048,10 +1979,10 @@ impl Robot {
 
     #[inline(never)]
     fn start(&mut self, host_instance: u64, rng: &mut dyn Rng, now_us: u64) {
-        let session = self.session.to_string();
-        let started = self.credential.start(
+        let session = self.config.session.to_string();
+        let started = self.config.credential.start(
             rng,
-            self.tenant.as_str(),
+            self.config.tenant.as_str(),
             &session,
             host_instance,
             &self.config.name,
@@ -2187,8 +2118,7 @@ impl Robot {
         if carried {
             self.observe_link(&view, now);
             self.observe(view, now);
-            self.check_leave(now_us);
-            if self.phase == Phase::Stopped || self.pending.is_none() && self.link.is_none() {
+            if self.pending.is_none() && self.link.is_none() {
                 return;
             }
         } else {
@@ -2210,15 +2140,6 @@ impl Robot {
             self.attaches = self.attaches.saturating_add(1);
         }
         match (self.phase, &pending.command) {
-            (Phase::Attach, Command::Attach { .. }) if self.in_lobby() => {
-                self.phase = Phase::Waiting;
-                self.fault = None;
-                self.reached_home();
-                self.next_heartbeat = now_us;
-                self.last_heard = now_us;
-                self.wait = None;
-                self.send_wait(now_us);
-            }
             (Phase::Attach, Command::Attach { .. }) => {
                 self.phase = Phase::Declare;
                 self.queue.push_front(Command::DeclareParts {
@@ -2236,9 +2157,7 @@ impl Robot {
                 self.phase = Phase::Running;
                 self.fault = None;
                 self.refused_ms = RETRY_MS;
-                if self.run.is_none() {
-                    self.reached_home();
-                }
+                self.reached_home();
                 self.next_heartbeat = now_us;
                 self.last_heard = now_us;
             }
@@ -2422,27 +2341,11 @@ impl Robot {
         {
             self.out.push(Action::Reconnect);
         }
-        let joining = self.phase != Phase::Running;
         let unreachable = matches!(fault, Fault::NoReply | Fault::Handshake)
             && matches!(self.phase, Phase::Host | Phase::Handshake);
-        if self.run.is_some() && joining && unreachable && self.run_at + 1 < self.run_targets.len()
-        {
-            self.run_at += 1;
-            self.target = self.run_targets[self.run_at].clone();
-            self.fault = Some(fault);
-            return self.rejoin_here();
-        }
-        if let Some(join) = self.run.take() {
-            if joining && let Some(lobby) = self.lobby.as_mut() {
-                lobby.failed(&join.run, fault_error(&fault));
-            }
-            self.fault = Some(fault);
-            return self.enter_lobby(false);
-        }
         let refused = matches!(fault, Fault::Refused(..));
         self.fault = Some(fault);
-        let (tenant, session) = (self.tenant.clone(), self.session);
-        self.move_to(tenant, session);
+        self.restart();
         self.phase = Phase::Retry;
         let mut pause = RETRY_MS;
         if refused {
@@ -2472,11 +2375,9 @@ impl Robot {
 
     fn retarget_home(&mut self) {
         let home = self.config.homes[self.home_at % self.config.homes.len()].clone();
-        self.credential = self.config.credential.clone();
         if home != self.target {
             self.target = home;
-            let (tenant, session) = (self.tenant.clone(), self.session);
-            self.move_to(tenant, session);
+            self.restart();
             self.phase = Phase::Retry;
         }
     }
@@ -2484,11 +2385,6 @@ impl Robot {
     fn reached_home(&mut self) {
         self.home_unreachable = false;
         self.backoff_ms = RETRY_MS;
-    }
-
-    fn rejoin_here(&mut self) {
-        let (tenant, session) = (self.tenant.clone(), self.session);
-        self.move_to(tenant, session);
     }
 
     fn reset_session(&mut self) {
@@ -2501,7 +2397,6 @@ impl Robot {
         self.initiator = None;
         self.link = None;
         self.pending = None;
-        self.wait = None;
         self.queue.clear();
         self.hint = None;
         self.parts.clear();
@@ -2514,174 +2409,13 @@ impl Robot {
         self.spare = self.view.take().or_else(|| self.spare.take());
     }
 
-    fn in_lobby(&self) -> bool {
-        self.lobby.is_some() && self.run.is_none()
-    }
-
-    fn send_wait(&mut self, now_us: u64) {
-        let ctl = self.keys.ctl();
-        let epoch = self.epoch();
-        let Some(link) = self.link.as_mut() else {
-            return;
-        };
-        let sealed = match self.wait.take() {
-            Some((_, request, command)) => link
-                .resend(&ctl, request, epoch, &command)
-                .map(|sealed| (request, command, sealed)),
-            None => {
-                let Some(lobby) = self.lobby.as_ref() else {
-                    return;
-                };
-                let command = Command::LobbyWait(lobby.wait());
-                link.request(&ctl, epoch, &command)
-                    .map(|(request, sealed)| (request, command, sealed))
-            }
-        };
-        let Ok((request, command, sealed)) = sealed else {
-            return self.fail(Fault::Internal, now_us);
-        };
-        let timeout = u32::try_from(WAIT_RETRY.as_millis()).unwrap_or(u32::MAX);
-        let query = self.ask(ctl, Some(sealed), timeout, now_us);
-        self.wait = Some((query, request, command));
-    }
-
-    #[inline(never)]
-    fn wait_reply(&mut self, payload: &[u8], now_us: u64) {
-        let now = ns(now_us);
-        let ctl = self.keys.ctl();
-        let Some(mut bytes) = copied(payload) else {
-            return self.drop(Received::Reply, Dropped::NoMemory);
-        };
-        let mut view = self.spare();
-        let (Some(link), Some((_, request, _))) = (self.link.as_mut(), self.wait.as_ref()) else {
-            self.spare = Some(view);
-            return;
-        };
-        let answer = link.reply_view_into(&ctl, &mut bytes, *request, now, &mut view, false);
-        let (reply, carried) = match answer {
-            Ok(ReplyOutcome::Answer(answer)) => *answer,
-            Ok(_) => {
-                self.spare = Some(view);
-                return;
-            }
-            Err(err) => {
-                self.spare = Some(view);
-                return self.drop(Received::Reply, Dropped::of(&err));
-            }
-        };
-        self.last_heard = now_us;
-        self.wait = None;
-        if carried {
-            self.observe_link(&view, now);
-            self.observe(view, now);
-        } else {
-            self.spare = Some(view);
-        }
-        if let Err(refusal) = reply.result {
-            if refusal.status == CtlStatus::Expired {
-                return self.send_wait(now_us);
-            }
-            return self.fail(Fault::Refused(refusal.status, refusal.message), now_us);
-        }
-        self.refused_ms = RETRY_MS;
-        let taken = match (reply.assignment, self.lobby.as_mut()) {
-            (Some(assignment), Some(lobby)) => lobby.take(assignment),
-            _ => return self.send_wait(now_us),
-        };
-        match taken {
-            Ok(join) => self.enter_run(join),
-            Err(_) => self.send_wait(now_us),
-        }
-    }
-
-    fn check_leave(&mut self, now_us: u64) {
-        if self.run.is_none() || self.phase != Phase::Running {
-            return;
-        }
-        let Some(view) = self.view.as_ref() else {
-            return;
-        };
-        let current = view.generation(&self.config.name);
-        let leave = lobby::leave(view.closing(), current, self.generation);
-        if let Some(why) = &leave {
-            self.left = Some((why.clone(), view.revision, current, self.generation));
-        }
-        match leave {
-            None => {}
-            Some(Leave::Closing(_)) => self.enter_lobby(true),
-            Some(Leave::Lost) => self.enter_lobby(false),
-            Some(Leave::Superseded) => self.stop(),
-        }
-        let _ = now_us;
-    }
-
-    fn detach(&mut self) {
-        let ctl = self.keys.ctl();
-        let epoch = self.epoch();
-        if let Some(link) = self.link.as_mut()
-            && let Ok((_, sealed)) = link.request(&ctl, epoch, &Command::Detach)
-        {
-            self.query(CLASS_CONTROL, ctl, Some(sealed));
-        }
-    }
-
-    fn move_to(&mut self, tenant: TenantId, session: SessionId) {
+    fn restart(&mut self) {
         self.reset_session();
         self.out.push(Action::Reset);
         self.subscribed = alloc::vec![false; self.paths.len()];
-        self.keys = SessionKeys::new(&tenant, session);
-        self.routes = Routes::new(&self.keys, &self.config.name);
-        self.tenant = tenant;
-        self.session = session;
         self.seqs.clear();
         self.started = false;
         self.phase = Phase::Host;
-    }
-
-    fn enter_lobby(&mut self, detach: bool) {
-        if detach {
-            self.detach();
-        }
-        self.run = None;
-        self.run_targets.clear();
-        self.target = self.config.homes[self.home_at % self.config.homes.len()].clone();
-        self.credential = self.config.credential.clone();
-        if let Ok(tenant) = TenantId::new(crate::address::TENANT) {
-            self.move_to(tenant, SessionId::named(LOBBY_SESSION));
-        }
-    }
-
-    fn enter_run(&mut self, join: Join) {
-        self.detach();
-        let Ok(tenant) = TenantId::new(&join.tenant) else {
-            if let Some(lobby) = self.lobby.as_mut() {
-                lobby.failed(
-                    &join.run,
-                    CtlError::new(CtlStatus::InvalidRequest, "the join's tenant isn't one"),
-                );
-            }
-            return self.enter_lobby(false);
-        };
-        let session = join.session;
-        self.run_targets = join
-            .addresses
-            .iter()
-            .filter_map(|a| crate::address::host_port(a))
-            .collect();
-        self.run_at = 0;
-        if let Some(first) = self.run_targets.first() {
-            self.target = first.clone();
-            self.credential = self.config.credential.with_host(join.host_key);
-        }
-        self.run = Some(join);
-        self.move_to(tenant, session);
-    }
-
-    fn stop(&mut self) {
-        self.reset_session();
-        self.out.push(Action::Reset);
-        self.run = None;
-        self.phase = Phase::Stopped;
     }
 }
 
@@ -2732,20 +2466,6 @@ fn apply_latch(edge: &mut Edge, latch: Latch) {
         .set_local_estop(latch.latched.then_some(latch.code));
 }
 
-fn fault_error(fault: &Fault) -> CtlError {
-    match fault {
-        Fault::Refused(status, message) => CtlError::new(*status, message.clone()),
-        Fault::Handshake => CtlError::new(
-            CtlStatus::Unauthenticated,
-            "the run's host failed the handshake",
-        ),
-        Fault::NoReply | Fault::HostLost => {
-            CtlError::new(CtlStatus::NotPresent, "no reply from the run's host")
-        }
-        Fault::Internal => CtlError::new(CtlStatus::InvalidRequest, "the robot failed to join"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2766,7 +2486,6 @@ mod tests {
                 r#"{"eyes": {"kind": "joints", "names": ["pan"], "fields": ["pos"], "hz": 50}}"#,
             ),
             heartbeat_ms: 50,
-            lobby: false,
             homes: alloc::vec![(String::from("127.0.0.1"), 7447)],
             home_id: String::new(),
         })
@@ -2817,14 +2536,14 @@ mod tests {
         let identity = HostIdentity::generate(&mut rng).expect("identity");
         let mut robot = robot();
         robot.config.credential = identity.local_credential();
-        let session = robot.session.to_string();
-        let mut auth = HostAuth::new(&identity, robot.tenant.as_str(), &session, 7);
+        let session = robot.config.session.to_string();
+        let mut auth = HostAuth::new(&identity, robot.config.tenant.as_str(), &session, 7);
         let (initiator, hello) = robot
             .config
             .credential
             .start(
                 &mut rng,
-                robot.tenant.as_str(),
+                robot.config.tenant.as_str(),
                 &session,
                 7,
                 &robot.config.name,

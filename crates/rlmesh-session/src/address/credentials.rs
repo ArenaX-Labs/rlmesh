@@ -1,45 +1,17 @@
-//! Credentials for a session: remembered, paired, from the address's key or the
-//! daemon's, and the private files they live in.
+//! Credentials for a session: paired, from the address's key or the daemon's,
+//! and the private files they live in.
 
-#[cfg(feature = "fleet")]
-use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use rlmesh_session_core::auth::AddressKey;
 use rlmesh_session_core::auth::Credential;
 use zeroize::Zeroizing;
 
-#[cfg(feature = "fleet")]
-use crate::address::SessionAddress;
 use crate::address::host_keys::filed_key;
 use crate::address::hosting::local_hosts;
 use crate::error::SessionError;
 use crate::transport::LinkAuth;
-#[cfg(feature = "fleet")]
-use crate::wire::SessionId;
 use crate::wire::{CtlError, CtlStatus};
-
-#[cfg(feature = "fleet")]
-type Remembered = HashMap<(SocketAddr, SessionId), Credential>;
-
-#[cfg(feature = "fleet")]
-pub(super) fn remembered() -> &'static std::sync::Mutex<Remembered> {
-    static REMEMBERED: std::sync::OnceLock<std::sync::Mutex<Remembered>> =
-        std::sync::OnceLock::new();
-    REMEMBERED.get_or_init(Default::default)
-}
-
-/// Keeps `credential` for `address`'s session in this process, so its text
-/// (which never carries a device key) joins with it too: a satellite's run,
-/// whose address a binding passes to its controller as text.
-// TODO: kept until the process exits; forget ended runs if a long-lived
-#[cfg(feature = "fleet")]
-pub fn remember_credential(address: &SessionAddress, credential: Credential) {
-    remembered()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert((address.base, address.session), credential);
-}
 
 fn paired(base: SocketAddr) -> Option<Credential> {
     crate::pairing::hosts_dir().and_then(|dir| crate::pairing::paired_credential(&dir, base))

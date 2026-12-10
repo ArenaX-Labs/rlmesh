@@ -619,9 +619,6 @@ function sample(
 
 type OnHandover = (group: string, from: string, to: string) => void;
 
-/** @internal What the unreleased lobby (fleet.ts) reaches into `Robot` for; set by the class. */
-export const robots = {} as { adopt(native: NativeRobot, onHandover?: OnHandover, timeout?: number): Robot; native(robot: Robot): NativeRobot };
-
 /**
  * One robot: its map declared, its parts published, its commands served. The robot's control loop
  * publishes its sensors and asks `due` what to dispatch on each control tick. `onHandover(group,
@@ -631,11 +628,6 @@ export const robots = {} as { adopt(native: NativeRobot, onHandover?: OnHandover
 export class Robot implements AsyncDisposable {
   private fields = new Map<string, NativeField[]>();
   private kinds = new Map<string, string>();
-
-  static {
-    robots.adopt = (native, onHandover, timeout) => new Robot(native, onHandover, timeout);
-    robots.native = (robot) => robot.native;
-  }
 
   private constructor(
     private native: NativeRobot,

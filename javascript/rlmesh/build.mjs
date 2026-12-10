@@ -7,8 +7,6 @@
 //   dist/rlmesh_bg.wasm, dist/*.d.ts
 //   dist/rlmesh.{platform}-{arch}.node  the native addon (`mise run build:js:native`; kept across builds,
 //                     and refused by dist/node.js unless its version is this package's)
-//   dist/fleet.js     dist/node.js plus the unreleased lobby and scenes (src/fleet.ts), for the native
-//                     tests only: no export condition names it, and npm-pack leaves it out
 //
 // Needs pkg/ (wasm-bindgen + wasm-opt output): `mise run build:js` builds it first. --node-only
 // bundles dist/node.js alone (the native addon's tests), with no wasm toolchain.
@@ -32,7 +30,6 @@ const worker = { ...common, entryPoints: ['src/worker.ts'], platform: 'neutral',
 mkdirSync('dist', { recursive: true });
 for (const f of readdirSync('dist')) if (!f.endsWith('.node')) rmSync(`dist/${f}`, { recursive: true, force: true });
 await esbuild.build({ ...node, entryPoints: ['src/node.ts'], outfile: 'dist/node.js' });
-await esbuild.build({ ...node, entryPoints: ['src/fleet.ts'], outfile: 'dist/fleet.js' });
 await esbuild.build({ ...common, entryPoints: ['src/managed/index.ts'], outfile: 'dist/managed.js', platform: 'neutral' });
 await esbuild.build({ ...common, entryPoints: ['src/managed/node.ts'], outfile: 'dist/managed.node.js', platform: 'node' });
 if (nodeOnly) process.exit(0);

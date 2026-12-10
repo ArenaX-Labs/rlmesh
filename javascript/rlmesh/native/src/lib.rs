@@ -721,34 +721,6 @@ pub async fn connect_robot(
     })
 }
 
-#[cfg(feature = "fleet")]
-/// Waits in the lobby of the home daemon `home` names (`null`: this
-/// machine's rlmeshd) as robot `name` until a run assigns it, then joins the
-/// run and declares `robot_json`. A refused join (its pin, another map) is
-/// reported to the daemon by the next wait, which goes on waiting;
-/// `timeout_s` (`null`: none) bounds it all.
-#[napi]
-pub async fn robot_from_lobby(
-    home: Option<String>,
-    name: String,
-    robot_json: String,
-    timeout_s: Option<f64>,
-) -> Result<NativeRobot> {
-    let wait = timeout_s.map(timeout).transpose()?;
-    let (robot, address) = sdk::robot_from_lobby(home.as_deref(), &name, &robot_json, wait)
-        .await
-        .map_err(|err| match err {
-            rlmesh_session::edge::EdgeError::Session(err) => session_err(err),
-            other => exception(other.to_string()),
-        })?;
-    Ok(NativeRobot {
-        name,
-        robot: Arc::new(Mutex::new(Some(Arc::new(robot)))),
-        keeper: Mutex::new(None),
-        encoder: Mutex::new(None),
-        session: EmbeddedHost::joined(address),
-    })
-}
 
 impl NativeRobot {
     fn robot(&self) -> Result<Arc<Robot>> {
@@ -1037,17 +1009,6 @@ impl NativeRobot {
     }
 }
 
-#[cfg(feature = "fleet")]
-#[napi]
-impl NativeRobot {
-    /// Why this robot should leave its scene's run (`scene_ended`,
-    /// `scene_failed`, `robot_lost`, `superseded`); `null` while it is in
-    /// the run, and outside a scene.
-    #[napi(getter)]
-    pub fn leaving(&self) -> Result<Option<String>> {
-        Ok(sdk::leaving(self.robot()?.participant()).map(|l| sdk::leave_name(&l)))
-    }
-}
 
 #[napi(object)]
 pub struct RefusalInfo {
@@ -1055,148 +1016,13 @@ pub struct RefusalInfo {
     pub message: String,
 }
 
-#[cfg(feature = "fleet")]
-#[napi(object)]
-pub struct MemberInfo {
-    pub name: String,
-    pub stage: String,
-    pub error: Option<RefusalInfo>,
-}
 
-#[cfg(feature = "fleet")]
-#[napi(object)]
-pub struct RunInfo {
-    pub run: String,
-    pub version: f64,
-    pub stage: String,
-    pub members: Vec<MemberInfo>,
-    pub error: Option<RefusalInfo>,
-}
 
-#[cfg(feature = "fleet")]
-fn refusal(e: &Option<rlmesh_session::wire::CtlError>) -> Option<RefusalInfo> {
-    e.as_ref().map(|e| RefusalInfo {
-        status: sdk::status_name(e.status),
-        message: e.message.clone(),
-    })
-}
 
-#[cfg(feature = "fleet")]
-fn run_info(state: &rlmesh_session::wire::RunState) -> RunInfo {
-    RunInfo {
-        run: state.run.clone(),
-        // Exact below 2^53.
-        #[allow(clippy::cast_precision_loss)]
-        version: state.version as f64,
-        stage: sdk::run_stage_name(state.stage),
-        members: state
-            .members
-            .iter()
-            .map(|m| MemberInfo {
-                name: m.name.to_string(),
-                stage: sdk::member_stage_name(m.stage),
-                error: refusal(&m.error),
-            })
-            .collect(),
-        error: refusal(&state.error),
-    }
-}
 
-#[cfg(feature = "fleet")]
-#[napi]
-pub struct NativeScene {
-    run: String,
-    scene: tokio::sync::Mutex<Option<sdk::SceneRun>>,
-}
 
-#[cfg(feature = "fleet")]
-/// Runs the scene file's text `scene_toml` on the home daemon `home` names
-/// (`null`: this machine's rlmeshd), waiting up to `timeout_s` for it
-/// (`manual_arm`: wait for `arm()`). A refused scene is `SessionRefused`
-/// with its code.
-#[napi]
-pub async fn run_scene(
-    home: Option<String>,
-    scene_toml: String,
-    manual_arm: bool,
-    timeout_s: f64,
-) -> Result<NativeScene> {
-    let wait = timeout(timeout_s)?;
-    let scene = sdk::SceneRun::start(home.as_deref(), &scene_toml, manual_arm, wait)
-        .await
-        .map_err(session_err)?;
-    Ok(NativeScene {
-        run: scene.run().to_string(),
-        scene: tokio::sync::Mutex::new(Some(scene)),
-    })
-}
 
-#[cfg(feature = "fleet")]
-impl NativeScene {
-    async fn with<T>(
-        &self,
-        f: impl AsyncFnOnce(&sdk::SceneRun) -> std::result::Result<T, SessionError>,
-    ) -> Result<T> {
-        let scene = self.scene.lock().await;
-        let scene = scene
-            .as_ref()
-            .ok_or_else(|| exception(format!("run {} is closed", self.run)))?;
-        f(scene).await.map_err(session_err)
-    }
-}
 
-#[cfg(feature = "fleet")]
-#[napi]
-impl NativeScene {
-    #[napi(getter)]
-    pub fn run(&self) -> String {
-        self.run.clone()
-    }
-
-    #[napi]
-    pub async fn address(&self) -> Result<Option<String>> {
-        self.with(async |s| s.address().await).await
-    }
-
-    #[napi]
-    pub async fn status(&self) -> Result<RunInfo> {
-        Ok(run_info(&self.with(async |s| s.status().await).await?))
-    }
-
-    #[napi]
-    pub async fn wait_until(&self, stage: String, timeout_s: f64) -> Result<RunInfo> {
-        let stage = sdk::run_stage(&stage).map_err(invalid)?;
-        let wait = timeout(timeout_s)?;
-        Ok(run_info(
-            &self
-                .with(async move |s| s.wait_until(stage, wait).await)
-                .await?,
-        ))
-    }
-
-    #[napi]
-    pub async fn arm(&self) -> Result<RunInfo> {
-        Ok(run_info(&self.with(async |s| s.arm().await).await?))
-    }
-
-    #[napi]
-    pub async fn stop(&self, timeout_s: f64) -> Result<RunInfo> {
-        let wait = timeout(timeout_s)?;
-        Ok(run_info(
-            &self.with(async move |s| s.stop(wait).await).await?,
-        ))
-    }
-
-    #[napi]
-    pub async fn close(&self, timeout_s: f64) -> Result<()> {
-        let wait = timeout(timeout_s)?;
-        let taken = self.scene.lock().await.take();
-        match taken {
-            Some(scene) => scene.close(wait).await.map_err(session_err),
-            None => Ok(()),
-        }
-    }
-}
 
 #[napi(object)]
 pub struct InputAge {

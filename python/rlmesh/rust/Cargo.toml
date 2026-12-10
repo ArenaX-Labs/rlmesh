@@ -32,7 +32,6 @@ abi3-py311 = ["pyo3/abi3-py311"]
 cli = ["dep:rlmesh-cli"]
 stub-gen = ["dep:pyo3-stub-gen"]
 # Unreleased; never in a release wheel.
-fleet = ["rlmesh-cli?/fleet", "rlmesh-session/fleet"]
 
 # The Linux ARM wheel omits the cockpit window.
 [target.'cfg(not(all(target_os = "linux", target_arch = "aarch64")))'.dependencies]

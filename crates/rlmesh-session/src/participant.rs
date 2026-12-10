@@ -107,10 +107,6 @@ struct Shared {
     /// This participant's clock when the host's liveliness went away
     /// (`i64::MIN` while it is present).
     host_lost_ns: AtomicI64,
-    /// This participant's clock when the host last authenticated itself
-    /// (its handshake, then each heartbeat echo).
-    #[cfg(feature = "fleet")]
-    host_heard_ns: AtomicI64,
     /// The last completed exchange, sent with the next heartbeat.
     completed: Mutex<Option<TimingSample>>,
     /// The newest seq received per subscribed channel.
@@ -163,26 +159,6 @@ impl Participant {
             .link
             .get()
             .map(|link| lock(link).accept().generation)
-    }
-
-    /// The host instance this process's handshake authenticated (a restarted host is
-    /// another instance).
-    #[cfg(feature = "fleet")]
-    pub fn host_instance(&self) -> Option<u64> {
-        self.shared
-            .link
-            .get()
-            .map(|link| lock(link).accept().host_instance)
-    }
-
-    /// How long since the host last authenticated itself: the handshake,
-    /// then each heartbeat echo. Its liveliness token is unsigned; this is
-    /// not.
-    #[cfg(feature = "fleet")]
-    pub fn host_unheard(&self) -> Duration {
-        let heard = self.shared.host_heard_ns.load(Ordering::Relaxed);
-        let ago = self.shared.clock.now_ns().saturating_sub(heard);
-        Duration::from_nanos(u64::try_from(ago).unwrap_or(0))
     }
 
     /// The session's keys.

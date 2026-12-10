@@ -1158,15 +1158,6 @@ class V2Robot:
     group.
     """
     @property
-    def leaving(self) -> typing.Optional[builtins.str]:
-        r"""
-        Why this robot should leave its scene's run: the run is closing (its
-        reason, `scene_ended` or `scene_failed`), the host lost it
-        (`robot_lost`: wait in the lobby again, where its run re-sends its
-        join), or another process took its name over (`superseded`: stop).
-        `None` while it is in the run, and outside a scene.
-        """
-    @property
     def name(self) -> builtins.str:
         r"""
         The robot's participant id.
@@ -1200,15 +1191,6 @@ class V2Robot:
         `robot_json` (the authored map) and starts its publishers and
         edges. When the host drops it (a network gap past its presence
         grace) it joins again on its own.
-        """
-    @staticmethod
-    def from_lobby(home: typing.Optional[builtins.str], name: builtins.str, robot_json: builtins.str, timeout_s: typing.Optional[builtins.float] = None) -> V2Robot:
-        r"""
-        Waits in the lobby of the home daemon `home` names (`None`: this
-        machine's rlmeshd) as robot `name` until a run assigns it, then joins
-        the run and declares `robot_json`. A refused join (its pin, another
-        map) is reported to the daemon by the next wait, which goes on
-        waiting; `timeout_s` (`None`: none) bounds it all.
         """
     def parts(self) -> builtins.list[builtins.dict[builtins.str, typing.Any]]:
         r"""

@@ -27,7 +27,6 @@ image = { workspace = true, features = ["jpeg"] }
 jpeg-encoder = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true, optional = true }
-mdns-sd = { workspace = true, optional = true }
 mcap = { workspace = true, optional = true }
 rand = { workspace = true }
 rlmesh-session-core = { workspace = true }
@@ -80,8 +79,6 @@ gateway = [
   "dep:tracing-subscriber",
   "tokio/net",
 ]
-# Unreleased: off in every release; CI builds and tests it.
-fleet = ["dep:mdns-sd", "rlmesh-session-core/fleet"]
 record = ["dep:mcap"]
 
 [target.'cfg(unix)'.dependencies]

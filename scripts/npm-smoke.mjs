@@ -133,7 +133,6 @@ for (const tgz of [mainTgz, ...present.map(platformTgz)].filter((f) => tarballs.
   const before = errors.length;
   if (pkg.version !== version) fail(`${tgz}: version ${pkg.version}, not ${version}`);
   if (pkg.private) fail(`${tgz}: marked private`);
-  for (const f of files.filter((f) => /(^|\/)fleet\.js(\.map)?$/.test(f))) fail(`${tgz}: packs ${f}`);
   for (const l of LICENSES) if (!files.includes(l)) fail(`${tgz}: no ${l}`);
 
   if (tgz === mainTgz) {

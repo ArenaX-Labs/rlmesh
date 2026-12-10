@@ -19,9 +19,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 # Not `workspace = true`: that entry keeps the default features (std).
-rlmesh-session-core = { version = "=0.2.0-alpha.6", path = "../rlmesh-session-core", default-features = false, features = [
-  "fleet",
-] }
+rlmesh-session-core = { version = "=0.2.0-alpha.6", path = "../rlmesh-session-core", default-features = false }
 rlmesh-tether = { version = "=0.2.0-alpha.6", path = "../rlmesh-tether" }
 zeroize = { version = "1", default-features = false }
 bytes = { version = "1.9", default-features = false }
@@ -32,14 +30,9 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 zenoh = { workspace = true }
 
-[[example]]
-name = "lobby_board"
-required-features = ["fleet"]
-
 [features]
 default = ["std"]
 std = ["rlmesh-session-core/std"]
-fleet = ["rlmesh-session/fleet"]
 
 [lints]
 workspace = true

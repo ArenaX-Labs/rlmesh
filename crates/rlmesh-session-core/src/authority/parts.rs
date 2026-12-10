@@ -42,18 +42,6 @@ impl Authority {
             ));
         }
         let fingerprint = crate::spec::normalise::fingerprint(&declared);
-        self.scene_keeps_map(from, &fingerprint)?;
-        if !self.config.places.is_empty() {
-            let mut session: Vec<PartSpec> = self
-                .parts
-                .values()
-                .filter(|p| &p.owner != from)
-                .cloned()
-                .collect();
-            session.extend(declared.iter().cloned());
-            crate::spec::view::parts(&session, &self.config.places)
-                .map_err(|why| CtlError::new(CtlStatus::Incompatible, why))?;
-        }
         let current: BTreeMap<&str, &PartSpec> = self
             .parts
             .values()
@@ -118,7 +106,6 @@ impl Authority {
         if let Some(info) = self.roster.get_mut(from) {
             info.left = None;
         }
-        self.rejoined(from);
         for spec in self
             .parts
             .values()

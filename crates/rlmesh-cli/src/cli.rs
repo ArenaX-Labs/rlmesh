@@ -69,12 +69,6 @@ pub enum Command {
     /// rlmeshd, and provision boards over USB; it applies a change at once.
     #[command(visible_alias = "device")]
     Devices(DevicesArgs),
-    /// Check, run, stop and arm scenes on their robots' home rlmeshd.
-    #[cfg(feature = "fleet")]
-    Scene(SceneArgs),
-    /// List the robots waiting in the home rlmeshd's lobby.
-    #[cfg(feature = "fleet")]
-    Lobby(HomeArgs),
     /// Pair this machine with a robot's rlmeshd (shows a code to type on
     /// the robot), or, on the robot, approve a machine by its code.
     Pair(PairArgs),
@@ -618,10 +612,6 @@ pub struct HostArgs {
     /// stops.
     #[arg(long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_sessions: u32,
-    /// Also host the lobby and run scenes (unreleased).
-    #[cfg(feature = "fleet")]
-    #[arg(long)]
-    pub lobby: bool,
 }
 
 /// How boards carry their realtime parts (`rlmesh host --board-data`).
@@ -814,89 +804,6 @@ pub enum DevicesCommand {
         #[arg(long, value_name = "CLASS")]
         max: Option<String>,
     },
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene`.
-#[derive(Args, Debug)]
-pub struct SceneArgs {
-    /// rlmeshd's state directory (default: `rlmesh/daemon` in the user
-    /// state directory).
-    #[arg(long, value_name = "DIR", env = "RLMESH_STATE_DIR", global = true)]
-    pub state_dir: Option<std::path::PathBuf>,
-    #[command(subcommand)]
-    pub command: SceneCommand,
-}
-
-#[cfg(feature = "fleet")]
-#[derive(Subcommand, Debug)]
-pub enum SceneCommand {
-    /// Check a scene file offline, as a run's first stage will: its
-    /// format, members, places and security, and its robots and
-    /// controllers against the device table and pins. Prints every problem
-    /// with its line and fix, and exits 1 if there is one.
-    Check {
-        /// The scene file.
-        #[arg(value_name = "SCENE.TOML")]
-        file: std::path::PathBuf,
-    },
-    /// Run a scene on its robots' home rlmeshd and follow its stages until
-    /// it ends; Ctrl-C stops it.
-    Run(RunArgs),
-    /// Stop a run.
-    Stop(RunIdArgs),
-    /// Arm a run that waits for an explicit arm (`--arm manual`, or after a
-    /// lost member rejoined), or re-arm one robot of a running run.
-    Arm(ArmArgs),
-}
-
-#[cfg(feature = "fleet")]
-/// Where the home rlmeshd is.
-#[derive(Args, Debug)]
-pub struct HomeArgs {
-    /// The home daemon (`rig-pi.local`, `10.0.0.5:7447`, or the host id
-    /// this machine paired with, `rlm-3f9a2c`, found again over mDNS when
-    /// its address changed; default: this machine's).
-    #[arg(long, value_name = "HOST")]
-    pub home: Option<String>,
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene run`.
-#[derive(Args, Debug)]
-pub struct RunArgs {
-    /// The scene file.
-    #[arg(value_name = "SCENE.TOML")]
-    pub file: std::path::PathBuf,
-    /// `manual`: wait for `rlmesh scene arm` even when the scene arms itself.
-    #[arg(long, value_name = "auto|manual", default_value = "auto")]
-    pub arm: String,
-    #[command(flatten)]
-    pub home: HomeArgs,
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene stop`.
-#[derive(Args, Debug)]
-pub struct RunIdArgs {
-    /// The run (`r-7k2m`), as `rlmesh scene run` printed it.
-    pub run: String,
-    #[command(flatten)]
-    pub home: HomeArgs,
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene arm`.
-#[derive(Args, Debug)]
-pub struct ArmArgs {
-    /// The run (`r-7k2m`), as `rlmesh scene run` printed it.
-    pub run: String,
-    /// Re-arm this robot alone: it stopped on its own (a fault, a restart)
-    /// and the run went on without it.
-    #[arg(value_name = "ROBOT")]
-    pub robot: Option<String>,
-    #[command(flatten)]
-    pub home: HomeArgs,
 }
 
 /// Flags for `rlmesh pair`.
