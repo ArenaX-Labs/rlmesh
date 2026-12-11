@@ -99,9 +99,9 @@ pub struct RlmeshDeviceRobotStatus {
     /// 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running, 5 waiting
     /// to retry.
     pub phase: u8,
-    /// Why it last started over: 0 never, 1 no reply, 2 the host's state unsigned, 3 the
-    /// handshake failed (another host's key), 4 refused (`refused_status`, the proto's
-    /// `CtlStatus` number), 5 the host lost, 6 internal.
+    /// Why it last started over: 0 never, 1 no reply (none its signed state), 2 the handshake
+    /// failed (another host's key), 3 refused (`refused_status`, the proto's `CtlStatus`
+    /// number), 4 the host lost, 5 internal.
     pub fault: u8,
     /// The host's status code for a refusal.
     pub refused_status: u8,
