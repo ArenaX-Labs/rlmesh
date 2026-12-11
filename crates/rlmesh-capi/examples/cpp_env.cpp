@@ -70,7 +70,7 @@ class PointReach {
 };
 }  // namespace
 int main(int argc, char** argv) try {
-  const std::string address = argc > 1 ? argv[1] : ":5555/env";
+  const std::string address = argc > 1 ? argv[1] : ":7447/env";
   const bool describe = address == "--describe";
   using namespace rlmesh::adapters;
   ImageTag camera_tag{};

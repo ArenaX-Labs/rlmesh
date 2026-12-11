@@ -272,12 +272,11 @@ for compiler in "${compilers[@]}"; do
       -c crates/rlmesh-capi/tests/cpp_review.cpp -o "$tmp/cpp_review.o"
     bg $compiler "${flags[@]}" -c crates/rlmesh-capi/tests/cpp_surface.cpp -o "$tmp/cpp_surface.o"
     bg $compiler "${flags[@]}" -c crates/rlmesh-capi/tests/cpp_options.cpp -o "$tmp/cpp_options.o"
-    bg $compiler "${flags[@]}" -c crates/rlmesh-capi/examples/cpp_dict_model.cpp -o "$tmp/cpp_dict_model.o"
     examples=(cpp_core cpp_errors cpp_cancel cpp_runtime cpp_spaces cpp_parity cpp_box_cleanup cpp_output_cleanup cpp_constants cpp_span cpp_review)
     for example in "${examples[@]}"; do
       bg $compiler "${flags[@]}" "crates/rlmesh-capi/tests/$example.cpp" "${link[@]}" -o "$tmp/$example"
     done
-    for example in cpp_model cpp_env; do
+    for example in cpp_model cpp_env cpp_dict_model; do
       bg $compiler "${flags[@]}" "crates/rlmesh-capi/examples/$example.cpp" "${link[@]}" -o "$tmp/$example"
     done
     bg $compiler "${flags[@]}" tests/parity/cpp_runner.cpp "${link[@]}" -o "$tmp/parity/cpp"
@@ -308,6 +307,12 @@ for compiler in "${compilers[@]}"; do
     "$tmp/c_header_cpp" | python scripts/check-native-runtime.py c++ "$standard"
     "$target/e2e_harness" "$tmp/cpp_model" "run report: episodes=3 steps=6"
     "$target/e2e_env_harness" "$tmp/cpp_env"
+    coproc reach { "$tmp/cpp_env" :0/env; }
+    reach_pid=$reach_PID reach_out=${reach[0]} reach_in=${reach[1]}
+    IFS= read -r listening <&"$reach_out"
+    "$tmp/cpp_dict_model" "${listening#listening on }" 3 | grep 'episodes=3 steps=6'
+    exec {reach_in}>&-
+    wait "$reach_pid"
     if [ "$standard" = 20 ]; then
       "$tmp/cpp_designated"
     fi
