@@ -2019,20 +2019,11 @@ namespace RLMesh.Interop
         [NativeTypeName("size_t")]
         public UIntPtr struct_size;
 
-        [NativeTypeName("size_t")]
-        public UIntPtr predict_concurrency;
-
-        [NativeTypeName("_Bool")]
-        public byte has_predict_concurrency;
-
-        [NativeTypeName("uint8_t[7]")]
-        public fixed byte _reserved[7];
-
         [NativeTypeName("_Bool")]
         public byte no_signal_handlers;
 
         [NativeTypeName("uint8_t[7]")]
-        public fixed byte _reserved1[7];
+        public fixed byte _reserved[7];
     }
 
     internal unsafe partial struct RLMeshModelServeOptions
