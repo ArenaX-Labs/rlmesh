@@ -104,7 +104,7 @@ The binding is a client of a session, not a full participant runtime:
   commandable parts, arm, disarm and e-stop the session, and estimate its
   clock.
 - **It cannot** serve environments, declare robot parts, run an edge for
-  hardware, publish samples, or bind a policy map (the gateway's binding is
+  hardware, publish samples, or bind a controller spec (the gateway's binding is
   an identity binding over the parts; one member of a command group is
   leased at a time). A robot's edge must run next to the robot, where a
   process stall can be bounded: never in a tab.

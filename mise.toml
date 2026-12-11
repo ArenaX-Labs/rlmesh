@@ -361,7 +361,7 @@ echo "$out $(wc -c <"$out" | tr -d ' ') bytes"
 '''
 
 [tasks."test:js:native"]
-description = "Run javascript/rlmesh's native tests: a Node host, robots and policies in one session over the addon (the twin of test_v2_session.py)"
+description = "Run javascript/rlmesh's native tests: a Node host, robots and controllers in one session over the addon (the twin of test_v2_session.py)"
 depends = ["setup:js"]
 run = [
   "mise run build:js:native",
@@ -371,7 +371,7 @@ run = [
 ]
 
 [tasks."bench:js:native"]
-description = "Benchmark the Node binding against Python's rlmesh.realtime: a 1 kHz robot loop and a 50 Hz policy with a camera, in one process each (BENCH_SECONDS, default 10)"
+description = "Benchmark the Node binding against Python's rlmesh.realtime: a 1 kHz robot loop and a 50 Hz controller with a camera, in one process each (BENCH_SECONDS, default 10)"
 depends = ["setup:js"]
 run = [
   "mise run build:js:native",
