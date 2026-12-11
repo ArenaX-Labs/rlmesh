@@ -182,10 +182,10 @@ cancellation do not depend on the caller pumping a SynchronizationContext.
 
 ## Packaging, NativeAOT and allocation gates
 
-`mise run csharp:pack` builds both Release assemblies, the nupkg and portable
-symbol snupkg into `target/csharp-pkg`; `mise run csharp:upm` also assembles the
-Unity package from that nupkg's netstandard2.1 DLL. Native inputs come from C
-release tarballs in `target/capi-pkg`, with a local Linux build fallback for
+`python csharp/tools/run.py pack` builds both Release assemblies, the nupkg and
+portable symbol snupkg into `target/csharp-pkg`; its `upm` mode also assembles
+the Unity package from that nupkg's netstandard2.1 DLL. Native inputs come from
+C release tarballs in `target/capi-pkg`, with a local Linux build fallback for
 iteration. Local partial packages are supported; `--require-all` refuses a
 missing RID for final release assembly. Version comes from Cargo's workspace.
 

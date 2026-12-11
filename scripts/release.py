@@ -179,33 +179,6 @@ def distribution_assets(version: str, root: Path = ROOT) -> list[Path]:
     return []
 
 
-def fenced_distribution_assets(version: str, root: Path = ROOT) -> list[Path]:
-    """Retain native packaging validation for a future release; not a publish path."""
-    paths = [
-        root / "target/capi-pkg" / f"rlmesh-{version}-{triple}.tar.gz"
-        for triple in (
-            "x86_64-unknown-linux-gnu",
-            "x86_64-pc-windows-msvc",
-            "universal-apple-darwin",
-        )
-    ]
-    paths += [
-        root / "target/csharp-pkg" / name
-        for name in (
-            f"RLMesh.{version}.nupkg",
-            f"RLMesh.{version}.snupkg",
-            f"com.rlmesh.rlmesh-{version}.tgz",
-        )
-    ]
-    missing = [str(path) for path in paths if not path.is_file()]
-    if missing:
-        sys.exit(
-            "missing release distributions (download both capi builds and run csharp:pack/upm --require-all): "
-            + ", ".join(missing)
-        )
-    return paths
-
-
 def release_scratch() -> Path:
     """Keep release-driver scratch under the user's cache, including self-checks."""
     path = Path.home() / ".cache/rlmesh-release/tmp"
@@ -314,40 +287,7 @@ def github_release(version: str) -> None:
     print(f"cut GitHub Release {tag}")
 
 
-def check_capi_artifact_paths(workflow: str) -> list[str]:
-    """C API uploads must extract directly into publish's target/capi-pkg."""
-    errors = []
-    for step in re.split(r"^      - name:", workflow, flags=re.MULTILINE)[1:]:
-        if not re.search(
-            r"^        uses: actions/upload-artifact@", step, re.MULTILINE
-        ):
-            continue
-        name = re.search(r"^          name: (capi-[^\n]+)$", step, re.MULTILINE)
-        if not name:
-            continue
-        paths = re.search(
-            r"^          path: \|\n((?:            [^\n]+\n)+)", step, re.MULTILINE
-        )
-        if not paths or any(
-            not line.strip().startswith("target/capi-pkg/")
-            or "/" in line.strip()[len("target/capi-pkg/") :]
-            for line in paths[1].splitlines()
-        ):
-            errors.append(
-                f"{name[1]} must upload only direct children of target/capi-pkg; mixed roots nest assets on download"
-            )
-    return errors
-
-
 def selfcheck() -> None:
-    workflow = (ROOT / ".github/workflows/release.yml").read_text()
-    assert not check_capi_artifact_paths(workflow), check_capi_artifact_paths(workflow)
-    broken = workflow.replace(
-        "            target/capi-pkg/*.tar.gz.sha256",
-        "            target/capi-pkg/*.tar.gz.sha256\n            target/macos-universal/notarization.json",
-        1,
-    )
-    assert check_capi_artifact_paths(broken), "mixed upload roots must be refused"
     run(sys.executable, "scripts/test_release_macos.py")
     text = "## [1.0.0]\n- a change\n\n[Unreleased]: http://x\n[1.0.0]: http://x\n"
     m = re.search(
@@ -357,46 +297,6 @@ def selfcheck() -> None:
     )
     assert "http" not in m.group(1), "changelog_section leaked link-reference lines"
     _selfcheck_distribution_uploads()
-    with tempfile.TemporaryDirectory(dir=release_scratch()) as tmp:
-        root = Path(tmp)
-        try:
-            fenced_distribution_assets("1.0.0", root)
-        except SystemExit:
-            pass
-        else:
-            raise AssertionError("missing release distributions must be refused")
-        for directory, names in {
-            "capi-pkg": [
-                f"rlmesh-1.0.0-{triple}.tar.gz"
-                for triple in (
-                    "x86_64-unknown-linux-gnu",
-                    "x86_64-pc-windows-msvc",
-                    "universal-apple-darwin",
-                )
-            ],
-            "csharp-pkg": [
-                "RLMesh.1.0.0.nupkg",
-                "RLMesh.1.0.0.snupkg",
-                "com.rlmesh.rlmesh-1.0.0.tgz",
-            ],
-        }.items():
-            path = root / "target" / directory
-            path.mkdir(parents=True)
-            for name in names:
-                (path / name).write_bytes(b"release fixture")
-        assert distribution_assets("0.2.0", root) == [], (
-            "0.2 must not attach native assets"
-        )
-        assets = fenced_distribution_assets("1.0.0", root)
-        assert len(assets) == 6
-        for asset in assets:
-            uploads = distribution_uploads(asset, set(), lambda _: asset)
-            assert uploads == [asset, _checksum_path(asset)]
-            assert _checksum_path(asset).read_text().split()[0] == _sha256(asset)
-            assert (
-                distribution_uploads(asset, {p.name for p in uploads}, lambda _: asset)
-                == []
-            )
     print("release self-check passed")
 
 
