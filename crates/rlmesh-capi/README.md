@@ -74,6 +74,8 @@ int main(void) {
 
 [`examples/`](examples) holds more programs, all built and run by `mise run test:cxx`.
 
+To tag an env for model adapters, parse the tags with `rlmesh_env_tags_from_json` and set the result as `RLMeshEnvServerOptions.tags`, or as `RLMeshEnvFactoryAttributes.tags` for a factory. [Env tags](../../docs/specs/env_tags.v1.md) is the grammar of that JSON.
+
 ## Development
 
 - `mise run dev:heavy -- mise run test:cxx` compiles the headers as C11, C++98, C++17 and C++20, builds and runs every example, and runs the Gymnasium gate against Python.

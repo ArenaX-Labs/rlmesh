@@ -28,11 +28,7 @@ One rule keeps the set honest: an in-repo example shares the repo environment. I
 
 Commits follow the [Conventional Commits](https://www.conventionalcommits.org) format: `type(scope): summary`, with `!` after the type or scope for breaking changes (`feat(proto)!: ...`). Common types are `feat`, `fix`, `perf`, `refactor`, `docs`, `chore`, `ci`, `test`, and `build`.
 
-The changelog is hand-written. `mise run changelog:draft` reads these messages and appends draft bullets under `## [Unreleased]`: `feat`, `fix`, `perf`, and `refactor` commits become draft entries; `chore`, `ci`, `test`, and `build` commits are skipped. You then rewrite each bullet by hand and delete every `<!-- DRAFT -->` marker before the release ships. Write summaries that read well in release notes. Squash-merged pull requests must keep a conventional title, since that title becomes the commit message. Draft pending entries with:
-
-```bash
-mise run changelog:draft
-```
+Write summaries that read well in release notes. Squash-merged pull requests must keep a conventional title, since that title becomes the commit message. Maintainers write the changelog from these titles when they cut a release, as [Curate the changelog](docs/release.md#curate-the-changelog) describes.
 
 ## Local Setup
 
@@ -46,15 +42,14 @@ Building the Rust crates requires the Protocol Buffers compiler `protoc`, becaus
 
 ## Checks
 
-Run these before opening a pull request:
+While you iterate, run the tests for what you changed: Rust tests for the crates changed since `origin/main` and their dependents, plus the Python tests when your change can reach them. Before you open a pull request, run the static checks too:
 
 ```bash
+mise run test:affected
 mise run check
-mise run test:ci
-mise run release:check
 ```
 
-Use targeted tests while iterating, then run the full checks before asking for review. If a check cannot be run locally, explain why in the PR template. Test layers and system profiles are described in [docs/testing.md](docs/testing.md).
+CI runs the full test suite once the pull request is ready for review. If a check cannot be run locally, explain why in the PR template. Test layers and system profiles are described in [docs/testing.md](docs/testing.md).
 
 For cross-language API changes, follow [When parity:check or parity:fixtures fails](docs/testing.md#when-paritycheck-or-parityfixtures-fails), including manifest mappings and shared behavioural fixtures.
 

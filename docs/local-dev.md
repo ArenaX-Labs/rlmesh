@@ -67,7 +67,18 @@ mise run test:python:unit
 mise run test:python:integration
 ```
 
-On `uv run` and `mise run setup:python`, uv rebuilds the native extension when Rust sources or the commit change (the commit is part of its stamp, see [dev builds](#dev-builds)). `mise run test` syncs once before its Rust, Python and C/C++ suites start, so all three load one build, stamped like the C library they test against. The Python lint and format tasks run `uv run --no-sync`, so a commit's hooks never rebuild it with the tree half staged, and stop first with one line saying to run `mise run setup:python` when `.venv` lacks a locked dev dependency (a new worktree's is empty), rather than fall back to whatever ruff is on PATH; `test:affected`, which holds the heavy lock, syncs it instead; the git hooks installed by `setup:hooks` rebuild an existing build on checkout and merge when Rust sources changed. Otherwise the editable install keeps loading the last in-tree build: when a source build was stamped from a commit other than the checkout's HEAD, rlmesh warns once, on first use of the native core, to run `mise run build:python:develop` (set `RLMESH_STALE_CHECK=0` to skip the check; installed wheels are never checked). See [testing](testing.md) for the full test layering.
+The editable install loads the last native extension built in this tree. It is rebuilt at these points:
+
+- `uv run` and `mise run setup:python` rebuild it when Rust sources or the commit change. The commit is part of its stamp (see [dev builds](#dev-builds)).
+- `mise run test` syncs once before its Rust, Python and C/C++ suites start, so all three load one build, stamped like the C library they test against.
+- `mise run test:affected` syncs it under the heavy lock it holds.
+- The git hooks that `setup:hooks` installs rebuild an existing build on checkout and merge when Rust sources changed.
+
+The Python lint and format tasks run `uv run --no-sync`, so a commit's hooks never rebuild the extension with the tree half staged. When `.venv` lacks a locked dev dependency, as in a new worktree, they stop with one line saying to run `mise run setup:python` rather than fall back to whatever ruff is on PATH.
+
+At any other time the last build stays loaded. When a source build was stamped from a commit other than the checkout's HEAD, rlmesh warns once, on first use of the native core, to run `mise run build:python:develop`. Set `RLMESH_STALE_CHECK=0` to skip the check. Installed wheels are never checked.
+
+See [testing](testing.md) for the full test layering.
 
 ## Worktrees and Limited Compute
 
@@ -124,10 +135,4 @@ The user docs and the Python API reference are published at [rlmesh.dev/docs](ht
 
 ## Release Gate
 
-Before publishing a release from a local machine, run:
-
-```bash
-mise run release:check
-```
-
-Publishing stays manual. See [release](release.md) for the maintainer release process.
+The release gate is `mise run release:check`. [Release check](testing.md#release-check) says what it runs, and [release](release.md) describes the release process.
