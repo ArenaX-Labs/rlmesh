@@ -59,7 +59,7 @@ docker build -t my-model:latest .
 docker build --label "$(docker run --rm --entrypoint rlmesh my-model:latest describe my_pkg:Policy --label)" -t my-model:latest .
 ```
 
-The describe envelope's `runtime` block carries `protocol_generation`, `session_wire_revision` and `workflow_edition` (the edition the described peer runs at: the class declaration, else the oldest edition that build knows). Describing a class that declares an edition the build does not know fails. See `docs/specs/describe.v1.md`. `python -m rlmesh._describe` is the module behind both commands: `TARGET [--label]`, `--check-entrypoint MODULE:CLASS`, `--check IMAGE`, `--check-labels FILE`, each with `--json`.
+The describe envelope's `runtime` block carries `protocol_generation`, `session_wire_revision` and `workflow_edition` (the edition the described peer runs at: the class declaration, else the oldest edition that build knows). Describing a class that declares an edition the build does not know fails. See the [describe envelope reference](https://rlmesh.dev/docs/reference/describe-v1/). `python -m rlmesh._describe` is the module behind both commands: `TARGET [--label]`, `--check-entrypoint MODULE:CLASS`, `--check IMAGE`, `--check-labels FILE`, each with `--json`.
 
 ## Environment
 
