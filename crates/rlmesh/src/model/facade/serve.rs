@@ -20,7 +20,7 @@ pub(super) fn serve_blocking(
         name,
         options,
         cancel,
-        ext,
+        ext: _,
         batching,
     } = options;
     if cancel.as_ref().is_some_and(crate::ext::CancelToken::take) {
@@ -42,26 +42,12 @@ pub(super) fn serve_blocking(
     shared.admit()?;
     let serve = options.unwrap_or_default();
     serve.validate()?;
-    let ext = ext.unwrap_or_default();
-    if ext.predict_concurrency == Some(0) {
-        return Err(Error::invalid_argument(
-            "predict_concurrency must be at least 1",
-        ));
-    }
     let tokens: Vec<_> = cancel.into_iter().chain(dropped).collect();
-    {
-        if ext.predict_concurrency.is_some() {
-            return Err(Error::invalid_argument(
-                "predict_concurrency: a session model runs one forward at a time (gone in \
-                 rlmesh 0.2 for a session address)",
-            ));
-        }
-        let edition =
-            crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
-        let join = serve.close_timeout.unwrap_or(SESSION_JOIN);
-        let batching = batching.unwrap_or_default();
-        serve_session(shared, address, edition, batching, join, foreground, tokens)
-    }
+    let edition =
+        crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
+    let join = serve.close_timeout.unwrap_or(SESSION_JOIN);
+    let batching = batching.unwrap_or_default();
+    serve_session(shared, address, edition, batching, join, foreground, tokens)
 }
 
 const SESSION_JOIN: Duration = Duration::from_secs(30);

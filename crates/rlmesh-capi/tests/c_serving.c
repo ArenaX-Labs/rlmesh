@@ -202,16 +202,10 @@ typedef struct OldFactoryOptions {
   const RLMeshValue* make_kwargs;
   RLMeshExtCancelToken* cancel;
 } OldFactoryOptions;
-typedef struct OldModelOptions {
-  size_t struct_size;
-  size_t predict_concurrency;
-  bool has_predict_concurrency;
-  uint8_t reserved[sizeof(size_t) - 1];
-} OldModelOptions;
 _Static_assert(RLMESH_ENV_FACTORY_SERVE_OPTIONS_MIN_SIZE == sizeof(OldFactoryOptions),
                "factory ABI5 minimum");
-_Static_assert(RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE == sizeof(OldModelOptions),
-               "model pre-signal-options minimum");
+_Static_assert(RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE == sizeof(RLMeshExtModelServeOptions),
+               "model ext minimum");
 _Static_assert(RLMESH_EXT_ENV_FACTORY_SERVE_OPTIONS_MIN_SIZE ==
                    sizeof(RLMeshExtEnvFactoryServeOptions),
                "new ext minimum");
@@ -226,13 +220,11 @@ _Static_assert(sizeof(RLMeshEnvFactoryServeOptions) ==
                    offsetof(RLMeshEnvFactoryServeOptions, ext) + sizeof(void*),
                "factory no tail padding");
 #endif
-_Static_assert(sizeof(RLMeshExtModelServeOptions) == sizeof(OldModelOptions) + sizeof(size_t),
-               "model no tail padding");
+_Static_assert(sizeof(RLMeshExtModelServeOptions) == 2 * sizeof(size_t), "model no tail padding");
 #if SIZE_MAX == UINT64_MAX
 _Static_assert(sizeof(OldFactoryOptions) == 32 && sizeof(RLMeshEnvFactoryServeOptions) == 48,
                "factory 64-bit layout");
-_Static_assert(sizeof(OldModelOptions) == 24 && sizeof(RLMeshExtModelServeOptions) == 32,
-               "model 64-bit layout");
+_Static_assert(sizeof(RLMeshExtModelServeOptions) == 16, "model 64-bit layout");
 _Static_assert(sizeof(RLMeshExtEnvFactoryServeOptions) == 16, "host ext 64-bit layout");
 #endif
 
@@ -618,16 +610,15 @@ int main(int argc, char** argv) {
       RLMeshModelServeOptions opts = RLMESH_MODEL_SERVE_OPTIONS_INIT;
       RLMeshExtModelServeOptions ext = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
       ext.no_signal_handlers = c.no_handlers;
-      OldModelOptions old = {sizeof(old), 0, false, {0}};
-      opts.ext = !strcmp(argv[1], "old-signals") ? (const RLMeshExtModelServeOptions*)&old : &ext;
+      opts.ext = &ext;
       opts.cancel = state.cancel;
       RLMeshExtModelServeOptions invalid = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
       ((unsigned char*)&invalid)[offsetof(RLMeshExtModelServeOptions, no_signal_handlers)] = 2;
       opts.ext = &invalid;
       CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
-      invalid.struct_size = RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE + 2;
+      invalid.struct_size = RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE - 1;
       CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_INVALID_ARGUMENT);
-      opts.ext = !strcmp(argv[1], "old-signals") ? (const RLMeshExtModelServeOptions*)&old : &ext;
+      opts.ext = &ext;
       CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_CANCELLED);
       rlmesh_model_free(model);
       stop(host);

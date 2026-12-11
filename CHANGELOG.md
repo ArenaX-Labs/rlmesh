@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `rlmesh host` loses `--tcp-notsent-lowat`.
 - `rlmesh.frames` and its one function, `between(a, b)`, which composed the poses of two placed robots: no release build gives a robot a place.
 - An ESP32 board no longer looks for its host over mDNS when none of its provisioned addresses answers: it keeps trying them, and a host on a new address needs the board provisioned again. `rlmesh_device_robot_home_id`, `rlmesh_device_robot_add_home` and `rlmesh_device_robot_status_t.home_unreachable` are gone from `rlmesh_device.h`.
+- `predict_concurrency` leaves the model serve extras: Rust `ext::ModelServeOptions::predict_concurrency`, C `RLMeshExtModelServeOptions.predict_concurrency` and `has_predict_concurrency`, and C++ `ext::ModelServeOptions::with_predict_concurrency`. A session-served model runs one forward at a time, and `Model::serve` refused every set value.
 
 ### Fixed
 

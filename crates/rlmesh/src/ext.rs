@@ -213,13 +213,9 @@ pub struct EnvServerOptions {
 }
 
 /// The Rust- and C-only fields of a model serve, reached through
-/// [`ModelServeOptions::ext`](crate::ModelServeOptions::ext).
+/// [`ModelServeOptions::ext`](crate::ModelServeOptions::ext). Rust has none.
 #[derive(Clone, Debug, Default)]
-pub struct ModelServeOptions {
-    /// How many Join-stream requests the served model processes at once per connection;
-    /// `None` is the build's default cap. `Some(0)` is the ValueError class.
-    pub predict_concurrency: Option<usize>,
-}
+pub struct ModelServeOptions {}
 
 /// `EnvTags` from its wire JSON (the form
 /// [`EnvTags::to_dict`](crate::adapters::EnvTags::to_dict) writes), checked for unknown

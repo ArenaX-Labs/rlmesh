@@ -3105,14 +3105,10 @@ typedef struct RLMeshModelOptions {
 
 typedef struct RLMeshExtModelServeOptions {
   size_t struct_size;
-  size_t predict_concurrency;
-  bool has_predict_concurrency;
-  uint8_t _reserved[sizeof(size_t) - 1];
   bool no_signal_handlers; /* false installs handlers */
-  uint8_t _reserved1[sizeof(size_t) - 1];
+  uint8_t _reserved[sizeof(size_t) - 1];
 } RLMeshExtModelServeOptions;
-#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT \
-  {sizeof(RLMeshExtModelServeOptions), 0, false, {0}, false, {0}}
+#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT {sizeof(RLMeshExtModelServeOptions), false, {0}}
 
 typedef struct RLMeshModelServeOptions {
   size_t struct_size;
@@ -3165,8 +3161,7 @@ RLMESH_API int64_t rlmesh_predict_seed(int64_t episode_seed, uint64_t predict_in
 
 #define RLMESH_MODEL_SERVE_OPTIONS_MIN_SIZE offsetof(RLMeshModelServeOptions, name)
 
-#define RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE \
-  offsetof(RLMeshExtModelServeOptions, no_signal_handlers)
+#define RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE sizeof(RLMeshExtModelServeOptions)
 
 /* ---- Describe (facade) -------------------------------------------------- */
 

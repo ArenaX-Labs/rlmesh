@@ -437,18 +437,11 @@ typedef struct RLMeshEnvFactoryServeOptions {
 ```c
 typedef struct RLMeshExtModelServeOptions {
   size_t struct_size;
-  const char* token;
-  size_t predict_concurrency;
-  bool has_predict_concurrency;
+  bool no_signal_handlers; /* false: install ENV-11's handlers */
   uint8_t _reserved[sizeof(size_t) - 1];
-  /* Appended after ABI 5; starts exactly at the ABI-5 sizeof. */
-  bool no_signal_handlers;                /* false: install ENV-11's handlers, as today */
-  uint8_t _reserved1[sizeof(size_t) - 1];
 } RLMeshExtModelServeOptions;
-#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT \
-  {sizeof(RLMeshExtModelServeOptions), NULL, 0, false, {0}, false, {0}}
-#define RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE \
-  offsetof(RLMeshExtModelServeOptions, no_signal_handlers)
+#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT {sizeof(RLMeshExtModelServeOptions), false, {0}}
+#define RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE sizeof(RLMeshExtModelServeOptions)
 ```
 
 - **Contract.** With `no_signal_handlers` true, `rlmesh_model_serve`

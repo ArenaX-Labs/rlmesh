@@ -632,25 +632,13 @@ fn close_stops_a_running_serve_which_then_returns_ok() {
 }
 
 #[test]
-fn serve_refuses_a_v1_address_and_a_zero_predict_concurrency() {
+fn serve_refuses_a_v1_address() {
     let model = Model::new(|_obs: Value| Ok(Value::Int(0)), ModelOptions::default()).unwrap();
     let error = model
         .serve("tcp://127.0.0.1:0", ModelServeOptions::default())
         .unwrap_err();
     assert_eq!(error.class(), ErrorClass::ValueError);
     assert!(error.to_string().contains("v1 model endpoint"), "{error}");
-    let error = model
-        .serve(
-            ":0/policy",
-            ModelServeOptions {
-                ext: Some(crate::ext::ModelServeOptions {
-                    predict_concurrency: Some(0),
-                }),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-    assert_eq!(error.class(), ErrorClass::ValueError);
 }
 
 #[tokio::test(flavor = "multi_thread")]

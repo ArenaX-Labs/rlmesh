@@ -4328,7 +4328,6 @@ struct EnvServerOptions {
   }
 };
 struct ModelServeOptions {
-  std::optional<size_t> predict_concurrency{};
   bool no_signal_handlers = false;
   ModelServeOptions& with_no_signal_handlers(bool value) & {
     no_signal_handlers = value;
@@ -4336,14 +4335,6 @@ struct ModelServeOptions {
   }
   ModelServeOptions with_no_signal_handlers(bool value) && {
     no_signal_handlers = value;
-    return std::move(*this);
-  }
-  ModelServeOptions& with_predict_concurrency(std::optional<size_t> value) & {
-    predict_concurrency = std::move(value);
-    return *this;
-  }
-  ModelServeOptions with_predict_concurrency(std::optional<size_t> value) && {
-    predict_concurrency = std::move(value);
     return std::move(*this);
   }
 };
@@ -5459,9 +5450,6 @@ class Model {
     RLMeshExtModelServeOptions extra = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
     if (options.ext) {
       extra.no_signal_handlers = options.ext->no_signal_handlers;
-      extra.has_predict_concurrency = options.ext->predict_concurrency.has_value();
-      if (options.ext->predict_concurrency)
-        extra.predict_concurrency = *options.ext->predict_concurrency;
       c.ext = &extra;
     }
     detail::check_status(rlmesh_model_serve(raw(), std::string(address).c_str(), &c));

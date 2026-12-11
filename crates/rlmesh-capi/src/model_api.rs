@@ -244,11 +244,8 @@ pub struct RLMeshModelOptions {
 #[derive(Clone, Copy)]
 pub struct RLMeshExtModelServeOptions {
     pub struct_size: usize,
-    pub predict_concurrency: usize,
-    pub has_predict_concurrency: bool,
-    pub _reserved: [u8; std::mem::size_of::<usize>() - 1],
     pub no_signal_handlers: bool,
-    pub _reserved1: [u8; std::mem::size_of::<usize>() - 1],
+    pub _reserved: [u8; std::mem::size_of::<usize>() - 1],
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -904,11 +901,7 @@ pub unsafe extern "C" fn rlmesh_model_serve(
             let ext = ext
                 .map(|e| -> Result<_, CapiError> {
                     no_signal_handlers = e.no_signal_handlers;
-                    Ok(rlmesh::ext::ModelServeOptions {
-                        predict_concurrency: e
-                            .has_predict_concurrency
-                            .then_some(e.predict_concurrency),
-                    })
+                    Ok(rlmesh::ext::ModelServeOptions {})
                 })
                 .transpose()?;
             rlmesh::ModelServeOptions {

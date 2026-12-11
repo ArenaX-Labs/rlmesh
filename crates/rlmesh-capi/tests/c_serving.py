@@ -25,7 +25,7 @@ def command(process: subprocess.Popen[str], mode: str) -> None:
         process.stdin.write("i\n")
         process.stdin.flush()
         read_checked(process)
-    if mode not in {"signals", "old-signals"}:
+    if mode != "signals":
         process.stdin.write("q\n")
         process.stdin.flush()
     stdout, _ = process.communicate(timeout=15)
@@ -33,7 +33,7 @@ def command(process: subprocess.Popen[str], mode: str) -> None:
 
 
 def probe(binary: str, mode: str) -> None:
-    if mode in {"no-signals", "signals", "old-signals"}:
+    if mode in {"no-signals", "signals"}:
         process = subprocess.Popen(
             [binary, mode, ":0/host"],
             stdin=subprocess.PIPE,
@@ -54,7 +54,6 @@ if __name__ == "__main__":
     for case in (
         "no-signals",
         "signals",
-        "old-signals",
     ):
         probe(sys.argv[1], case)
         print(f"C serving probe: {case} OK", flush=True)

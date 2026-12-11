@@ -113,10 +113,8 @@ input!(
     has_close_timeout_seconds
 );
 input!(
-    crate::model_api::RLMeshExtModelServeOptions;
-    first_appended = no_signal_handlers;
-    appended = [no_signal_handlers, _reserved1];
-    bools = [has_predict_concurrency, no_signal_handlers]
+    crate::model_api::RLMeshExtModelServeOptions,
+    no_signal_handlers
 );
 input!(crate::model_api::RLMeshModelOptions, trust_entrypoints);
 input!(crate::run_results::RLMeshRunResultSaveOptions);
