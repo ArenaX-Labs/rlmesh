@@ -525,19 +525,6 @@ pub async fn open_listener(
     base: SocketAddr,
     password: Option<&zeroize::Zeroizing<String>>,
 ) -> Result<(Transport, SocketAddr), SessionError> {
-    open_listener_with(base, password, TransportTuning::default()).await
-}
-
-/// [`open_listener`] with `tuning` for every session (its `link` is the
-/// gate `password` makes).
-///
-/// # Errors
-/// As [`open_listener`].
-pub async fn open_listener_with(
-    base: SocketAddr,
-    password: Option<&zeroize::Zeroizing<String>>,
-    tuning: TransportTuning,
-) -> Result<(Transport, SocketAddr), SessionError> {
     #[cfg(unix)]
     crate::transport::allow_listener_files();
     let dictionary = password.map(dictionary).transpose()?;
@@ -548,7 +535,7 @@ pub async fn open_listener_with(
                 password: password.clone(),
                 dictionary: Some(dictionary),
             }),
-        ..tuning
+        ..TransportTuning::default()
     };
     let open = |base| TransportConfig::host_tcp(base).with_tuning(tuning.clone());
     let opened = if base.port() == 0 {

@@ -601,12 +601,6 @@ pub struct HostArgs {
     /// participant keep TCP. Boards re-attach to switch.
     #[arg(long, value_enum, env = "RLMESH_BOARD_DATA", default_value_t)]
     pub board_data: BoardData,
-    /// Bound the bytes each accepted TCP link may hold unsent
-    /// (`TCP_NOTSENT_LOWAT`, Linux only): what a slow link can't take waits
-    /// in the host's queues, where stale samples are dropped, instead of in
-    /// the socket. Off by default; for measuring lossy links.
-    #[arg(long, value_name = "BYTES", value_parser = clap::value_parser!(u32).range(1..))]
-    pub tcp_notsent_lowat: Option<u32>,
     /// Host at most this many sessions: the default one and those its
     /// participants name. A session no participant attaches to within 10 s
     /// stops.
@@ -880,32 +874,24 @@ mod tests {
 
         use super::{BoardData, Cli, Command};
         let host = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.command) {
-            Ok(Command::Host(host)) => Ok((host.board_data, host.tcp_notsent_lowat)),
+            Ok(Command::Host(host)) => Ok(host.board_data),
             Ok(_) => Err("not host".to_string()),
             Err(err) => Err(err.to_string()),
         };
-        assert_eq!(host(&["rlmesh", "host"]), Ok((BoardData::Udp, None)));
+        assert_eq!(host(&["rlmesh", "host"]), Ok(BoardData::Udp));
         assert_eq!(
             host(&["rlmesh", "host", "--board-data", "tcp"]),
-            Ok((BoardData::Tcp, None))
+            Ok(BoardData::Tcp)
         );
         assert_eq!(
-            host(&[
-                "rlmesh",
-                "host",
-                "--board-data",
-                "udp",
-                "--tcp-notsent-lowat",
-                "4096"
-            ]),
-            Ok((BoardData::Udp, Some(4096)))
+            host(&["rlmesh", "host", "--board-data", "udp"]),
+            Ok(BoardData::Udp)
         );
         assert_eq!(
             host(&["rlmesh", "host", "--board-data", "udp-only"]),
-            Ok((BoardData::UdpOnly, None))
+            Ok(BoardData::UdpOnly)
         );
         assert!(host(&["rlmesh", "host", "--board-data", "quic"]).is_err());
-        assert!(host(&["rlmesh", "host", "--tcp-notsent-lowat", "0"]).is_err());
     }
 
     /// An in-process host reads RLMESH_BOARD_DATA as `rlmesh host` does:

@@ -17,7 +17,6 @@ use rlmesh_session::authority::SealPolicy;
 use rlmesh_session::pairing::PairService;
 use rlmesh_session::record::Rolling;
 use rlmesh_session::server::SessionServer;
-use rlmesh_session::transport::TransportTuning;
 #[cfg(unix)]
 use rlmesh_session::wire::PairInfo;
 use rlmesh_session::wire::{Role, TenantId};
@@ -157,11 +156,7 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
         config.seal = SealPolicy::All;
     }
     config.health_log = None;
-    let tuning = TransportTuning {
-        notsent_lowat: args.tcp_notsent_lowat,
-        ..TransportTuning::default()
-    };
-    let (transport, base) = address::open_listener_with(base, None, tuning)
+    let (transport, base) = address::open_listener(base, None)
         .await
         .with_context(|| format!("could not listen on {base} (is a host already there?)"))?;
     let board_data = rlmesh_session::host::BoardData::from(args.board_data);

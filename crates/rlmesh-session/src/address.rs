@@ -33,8 +33,7 @@ pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_aut
 #[cfg(feature = "record")]
 pub use hosting::host_recording_at;
 pub use hosting::{
-    HostingOptions, Placed, connect, host_at, host_at_with, open_listener, open_listener_with,
-    place, place_with,
+    HostingOptions, Placed, connect, host_at, host_at_with, open_listener, place, place_with,
 };
 
 use std::fmt;

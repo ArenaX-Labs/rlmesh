@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Removed
 
 - `rlmesh devices move` loses `--board-id` and `--no-board-id`, and a `devices.toml` robot pin is its `device` alone: a table with a `board_id` key is refused when the host loads it, so delete the key. They pinned the board behind a USB tether, which is gone with the unreleased `RLMeshTether` Arduino library.
+- `rlmesh host` loses `--tcp-notsent-lowat`.
 - An ESP32 board no longer looks for its host over mDNS when none of its provisioned addresses answers: it keeps trying them, and a host on a new address needs the board provisioned again. `rlmesh_device_robot_home_id`, `rlmesh_device_robot_add_home` and `rlmesh_device_robot_status_t.home_unreachable` are gone from `rlmesh_device.h`.
 
 ### Fixed
