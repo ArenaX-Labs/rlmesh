@@ -829,126 +829,30 @@ self`) reads its declarations from the policy, as the native getters do:
 Model failures raise `ModelException` per P-1 ([rules](rules.md#python-changes)); the capacity refusal
 stays builtin `RuntimeError`.
 
-## Historical implementation differences
-
-This section records the original parity migration. The session-only serving
-contract above supersedes references to endpoint tokens and old transport options.
+## Current differences
 
 ### Rust
 
-- Authoring is `ModelHandler` / `ModelWorker` / `PredictFn`
-  (`rs/model/handler.rs`, `rs/model/worker.rs`,
-  `rs/model/predict_fn.rs`), not `Policy` + `Model` (G-6). Add `Policy`,
-  `Model`, `ModelOptions`, `Corners`, `with_context`, `SpecArg`, `NO_ADAPTER`,
-  `rlmesh::types::{PredictContext, BatchPredictContext, EpisodeState}`; move
-  the old types to `binding` (R-25) and add `binding::Model::try_new` with
-  runtime corner declarations for the Python and C bindings.
-- `run_local(self)` / `serve(self)` consume the worker
-  (`rs/model/worker.rs`) and a run fires `on_close`
-  (G-2, X-7). Target: `&self`, close only on `close()`,
-  last Drop, or serve stop.
-- `PredictFn::allow_fusion` defaults to `false`
-  (`rs/model/predict_fn.rs`); target `true`.
-- `EpisodeInfo { episode_id, seed }` (`rs/model/types.rs`) has no
-  `predict_index`, `predict_seed` or `state`. Move the store (today in
-  `py/_models/_episodes.py` and `capi/model.rs`) into the facade
-  `Model`.
-- The `PredictFn` seam carries no `env_id` (`rs/model/predict_fn.rs`)
-  and `reset_adapter` returns on empty ids (`rs/model/engine.rs`).
-  Add `env_id` per predict and `on_route_reset(env_id)` /
-  `on_route_release(env_id)`; not a wire change.
-- No `load`, `from_config`, `describe` or `spec` on a model; `native_chunk`
-  and `allow_fusion` exist only on the `PredictFn` seam
-  (`rs/model/predict_fn.rs`), and `workflow_edition` only on
-  `RunLocalOptions` (`rs/model/worker.rs`) and serve options.
-- `ext::ModelServeOptions { predict_concurrency }` sits behind
-  `ModelServeOptions::ext` (MDL-20, `rs/ext.rs`). `Model::serve` refuses
-  `Some(0)` with `Error::InvalidArgument`, and refuses any other set value
-  too, because a session-served model runs one forward at a time
-  (`rs/model/facade/serve.rs`). There are no endpoint tokens (RMT-5).
-  `ModelServeOptions::cancel` stops the server (`rs/model/facade.rs`).
-- `RouteConfig::new` takes `customs: Box<dyn CustomTransform>`
-  (`rs/model/predict_fn.rs`, trait at
-  `crates/rlmesh-adapters/src/apply.rs`), but the facade has no
-  entrypoint registry, so routes pass `NoCustoms` (`apply.rs`) and a
-  trusted custom input fails late at apply. Target: MDL-11.
-- The engine runs corners and hooks through `spawn_blocking`
-  (`rs/model/engine.rs`), so a policy's sync rlmesh call there is
-  refused by R-16's async-context probe. Target: the Model's call queue runs
-  them on plain library threads with the driving flag clear (R-16
-  "Library-run callbacks"; Lifetime).
-- The engine's chunk refusals are `Error::Model`: `take_prefix`'s
-  wrong-length chunk (`rs/model/engine.rs`) and the empty chunk
-  become `Error::InvalidArgument` (Fallback rules, MDL-P10), and
-  `check_horizon_doors`'s "declares native_chunk but defines no chunk
-  corner" moves to construction, after `load`, as
-  `Error::Type` (Load, MDL-P5).
-- An undeclared-K short chunk warns once per endpoint through
-  `tracing::warn!`, behind an endpoint-wide `AtomicBool`
-  (`rs/model/engine.rs`). Target: R-23's `RuntimeWarning` through
-  the warning handler, with Python's text, once per episode (Fallback rules,
-  MDL-P11).
-- `Model::serve` bounds the session serve and the model's close with
-  `ServeOptions::close_timeout`, and `None` means 30 s (`SESSION_JOIN`,
-  `rs/model/facade/serve.rs`), not ENV-7's 5 s cap. The doc comment on
-  `ModelServeOptions::options` says 5 s (`rs/model/facade.rs`).
-- `bind_async` / `BoundModelServer` (`rs/model/worker.rs`),
-  `run_local_cancellable_async`, `run_local_hooked_async` move to
-  `binding` until replaced (R-25).
+- `Model::serve` refuses any set `ext.predict_concurrency`: `Some(0)`
+  because it must be at least 1, and any other value because a
+  session-served model runs one forward at a time
+  (`rs/model/facade/serve.rs`). The field stays in `ext::ModelServeOptions`
+  (MDL-20, `rs/ext.rs`).
+- `Model::serve` bounds the session join, the serve and the model's close
+  with `ServeOptions::close_timeout`, and `None` means 30 s (`SESSION_JOIN`,
+  `rs/model/facade/serve.rs`), not ENV-7's 5 s cap. Python's served model
+  also takes 30 s (`serve` in `pyrs/model.rs`). The doc comments on
+  `ServeOptions::close_timeout` (`rs/serve_options.rs`) and
+  `ModelServeOptions::options` (`rs/model/facade.rs`) say 5 s.
 
 ### C
 
-- One batched callback `int predict(user_data, obs, out_actions[num_envs])`
-  plus `void on_episode_end(user_data, env_id, episode_id /* NULL = all */)`
-  and `void on_close` (`h`). Target: the vtable above.
-- `RLMeshEpisode { id, seeded, seed, predict_index, predict_seed }`
-  (`h`), `predict_seed` 0 when unseeded. Target:
-  `RLMeshPredictContext` with Python names, `has_*` fields and `struct_size`.
-- The store evicts the least-recently-used episode at 4,096 and fires
-  `on_episode_end` for it (`capi/model.rs`; G-3). Target: never
-  evict; refuse past 65,536 with `RLMESH_ERR_RUNTIME`; entries only for
-  `context_corners`.
-- `rlmesh_model_new(vtable, user_data, out)` (`h`) has no options
-  (X-6). Missing: `rlmesh_model_close`, `_clone`, `_from_config`,
-  `_describe`, `rlmesh_model_vtable_describe`, `_spec`, `_allow_fusion`, `_native_chunk`,
-  `_workflow_edition`, `rlmesh_predict_seed`, `rlmesh_episode_state_*`.
-- `CModelHandler` implements `ModelHandler` directly (`capi/model.rs`);
-  a spec reaches C only as JSON through `rlmesh_adapter_resolve` (`h`), and
-  a C model never fuses (default per-observation `predict_grouped`,
-  `rs/model/handler.rs`). Target: route through the facade `Model`.
-- `rlmesh_model_cancel` is terminal and the one allowed re-entry
-  (`h`); a cancelled serve returns `RLMESH_OK` after `on_close`.
-  Target: removed; R-18's `RLMeshExtCancelToken` in
-  `RLMeshModelServeOptions.cancel` (and Running's options), and a cancelled
-  serve returns `RLMESH_ERR_CANCELLED` after `close` (X-8).
-- `rlmesh_model_serve(model, bind_address, const RLMeshServeOptions*)`
-  (`h`) carries `token` and `predict_concurrency` inline. Target:
-  `const RLMeshModelServeOptions*`, with both in `RLMeshExtModelServeOptions`
-  (MDL-20). Its `close_timeout_ms` of 0 ("unset") reach
-  the server as `None`, waiting indefinitely (`h`,
-  `capi/model.rs`). Target: an unset timeout in Env's
-  `RLMeshServeOptions` takes ENV-7's 5 s cap, applied by the facade (Serve).
-- `rlmesh_model_free` (`h`) does not close first. Target: the last
-  reference closes.
-- C callbacks are dispatched through `spawn_blocking`
-  (`capi/model.rs`). Target: plain library threads with the driving
-  flag clear, through the facade `Model`'s call queue (R-16 "Library-run
-  callbacks"), so a C callback may make sync rlmesh calls.
+- `rlmesh_model_serve` with no close timeout takes the facade's 30 s, as in
+  Rust.
 
 ### C++
 
-- `Model::from_predict` / `from_predict_batch` return `Result<Model>` and
-  `from_predict` refuses `num_envs != 1` (`hpp`). Target: the
-  templated constructor detecting members, throwing (D-5), Python's spec-less
-  dispatch.
-- `Episode`, `Batch`, `Request` (`hpp`). Target:
-  `types::PredictContext` and per-corner parameters.
-- Hooks are chained setters `on_episode_end(EpisodeEndFn(env_id, episode_id))`
-  and `on_close` (`hpp`) whose failures have nowhere to go
-  (`hpp`). Target: `ModelOptions` fields; throws propagate (R-12).
-- `Model::cancel()` (`hpp`) and `Status serve(bind_address, …)`
-  (`hpp`). Target: `ModelServeOptions::cancel` (R-18) and
-  `void serve(address, const ModelServeOptions& = {})`.
+- `Model::serve` with no close timeout takes the facade's 30 s, as in Rust.
 
 ## Decisions
 

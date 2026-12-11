@@ -952,108 +952,23 @@ Nothing else in this area changes Python: the target matches its shapes,
 defaults, validation, state machine, SIGINT handling and describe
 publication.
 
-## Historical implementation differences
-
-The following notes describe the earlier implementation. In 0.2, session-only
-serving removes endpoint tokens, transport helpers, remote shutdown, idle/drain
-timeouts and response compression. ServeOptions retains close timeout and
-workflow edition. The manifest records the current surface.
+## Current differences
 
 ### Rust
 
-- Replace the async request/result `Env` / `VectorEnv` (`Send + Sync`,
-  required `env_contract`, `reset_subset`, `take_last_phases`;
-  `rs/env.rs`, request types `crates/rlmesh-spaces/src/request.rs`)
-  with the sync Gymnasium traits; the server derives the contract
-  (`pyrs/server/py_environment.rs`). Python has no partial vector
-  reset, so `reset_subset` goes.
-- `render` returns an image `Value`, not PNG bytes
-  (`crates/rlmesh-spaces/src/render.rs`).
-- `EnvContract`: public fields become accessors; `render_mode` `""` → `None`;
-  spaces stop being `Option`; add `env`, `spec`, `to_dict`; hide
-  `autoreset_mode`, which the server now derives from
-  `metadata["autoreset_mode"]` (ENV-27) instead of the author setting it;
-  drop `PartialEq` (Python has no `__eq__`, R-10; construction step 7's lane
-  comparison becomes crate-private) and `Default` (only the library builds a
-  contract, ENV-2); move to `rlmesh::specs`
-  (`crates/rlmesh-spaces/src/types.rs`, `rs/lib.rs`).
-- `EnvServer<E>` builder + `VectorEnvServer` + `BoundEnvServer` (async
-  `bind` / `serve`, `rs/env/server.rs`) collapse into one non-generic
-  `EnvServer`: `new` / `lanes` / `vector`, std listeners, own runtime on own
-  threads (as `pyrs/server/py_env_server.rs`), sync methods plus async
-  twins, `Drop` as ENV-10 (outside a runtime `shutdown()`; inside one,
-  trigger and detach). Today drop does not stop the server and
-  `shutdown_trigger` does not join.
-- Add the construction checks (expected branch, lane contract at
-  construction rather than bind, one-lane vector, tag re-validation) and
-  `close_env_on_shutdown`; today the close hook always runs
-  (`rs/env/server.rs`).
-- Keep served value validation in the rewritten server. Today it lives in
-  `WireEnvAdapter` / `WireLaneAdapter` (`rs/env/wire.rs`), which every
-  Rust and C server binds through (`rs/env/server.rs`,
-  `capi/env_server.rs`); the new `EnvServer` applies the same checks to the
-  values its sync lanes produce and receive. One change: range-warning
-  deduplication moves from once per server (one `Conformance` per
-  `WireLaneAdapter`, shared by all lanes, `rs/env/wire.rs`) to once
-  per lane, as Python's per-`PyEnvironment` set
-  (`pyrs/server/py_environment.rs`); a vector env stays once for
-  all its lanes.
-- `ServeOptions`: None drain / close mean wait forever
-  (`rs/serve_options.rs`) → 5 s cap (ENV-7); `token`,
-  `predict_concurrency`, `peer_info_extra` leave it: the env-side
-  `token` and `peer_info_extra` go to `ext::EnvServerOptions` (ENV-12), the
-  model's `token` and `predict_concurrency` to [Model](model.md)'s
-  `ext::ModelServeOptions` (MDL-20); drop
-  `PartialEq, Eq`; validate in the consuming call (today accepted, refused at
-  negotiation). `From<ServeOptions>` becomes the session serve options (R-25).
-  A configured token that cannot travel in an HTTP header is
-  `Error::Server` today (`rs/serve_options.rs`) → `ext.token` fails
-  with `Error::InvalidArgument` (C `RLMESH_ERR_INVALID_ARGUMENT`; step 8);
-  the variable's failures keep the `Internal` class.
-- Foreground `serve()` installs ENV-11's SIGINT / SIGTERM handling, saving
-  the previous dispositions and restoring them on return (so not through
-  `tokio::signal`, whose handlers cannot be removed); today no native server
-  installs any (only the Python binding's foreground serve does,
-  `pyrs/server/py_env_server.rs`, and never removes its
-  SIGTERM handler, ENV-P8).
-- Add `trial_index`, `EnvFactory`, `EnvFactoryExt`, `MadeEnv`, `TagParam`,
-  `Variant`, `VariantOptions`, `VectorSeed`, `EnvServerOptions`,
-  `EnvFactoryServeOptions`, `ServedEnv` (G-14).
-  `TRIAL_INDEX_OPTION` (`rs/lib.rs`),
-  `LaneEnv`, request/result types, `EndpointPhases` and `RenderFrame`
-  (`rs/lib.rs`, obsolete once `render` returns a `Value`) move to
-  `binding` (R-25); `VectorEnvServer` and `BoundEnvServer` are removed with
-  the collapse above. `rlmesh::env` also exports `lane_skew_ns` (with
-  `EndpointPhases`, `rs/env.rs`) and the `#[doc(hidden)] pub`
-  `WireEnvAdapter` / `WireLaneAdapter` (`rs/env.rs`), which the Python
-  binding serves through (`pyrs/server/py_env_server.rs`): all three move
-  to `binding`, and the two adapters are removed once the binding serves
-  through the new `EnvServer`.
+- A vector env's range warnings are deduplicated per lane: `Conformance`
+  keys them by lane, kind and path (`rs/env/wire.rs`). Python keys them by
+  kind and path in one `PyEnvironment` (`pyrs/server/py_environment.rs`), so
+  its vector env warns once for all its lanes.
 
 ### C
 
-- A callback that returns nonzero without setting an error fails with the
-  text `{kind} callback failed` (`callback_error`, `capi/ffi.rs`), not R-12's
-  `callback failed with status <n>`. A served env's client then reads
-  `step failed: env callback failed` (ENV-35).
+- A vector env's range warnings are deduplicated per lane, as in Rust: a C
+  server serves through the facade's `EnvServer` (`capi/env_server.rs`).
 
 ### C++
 
-- C++17 `Result<T>` wrapper (`hpp`) → exceptions (D-5).
-- `class Environment` (`hpp`, a virtual base) → detected classes wrapped
-  by `rlmesh::Env`; add `rlmesh::VectorEnv`. Remove `ResetArgs` /
-  `ResetOutput` / `StepOutput` (`hpp`) and `EnvConfig`
-  (`hpp`).
-- `EnvServer::create` / `bind` / `describe_json` / `cancel`
-  (`hpp`) → constructors plus `address`, `env_contract`, `serve`,
-  `start`, `wait`, `shutdown`; destructor = `shutdown()`; `describe_json`
-  becomes `rlmesh::ext::describe_json(const EnvServer&)` (COR-16).
-- `ServeOptions` uses `std::chrono::milliseconds` with 0 = unset
-  (`hpp`) → `std::optional<std::chrono::duration<double>>`; add
-- Add `rlmesh::EnvFactoryBase`, `rlmesh::EnvFactory<F>`, `ServedEnv`,
-  `MadeEnv`, `TagParam`, `Variant`,
-  `VectorSeed`, `EnvServerOptions`, `EnvFactoryServeOptions`,
-  `specs::EnvContract`, `trial_index` (G-14).
+- A vector env's range warnings are deduplicated per lane, as in Rust.
 
 ## Decisions
 
