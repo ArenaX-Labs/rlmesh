@@ -357,3 +357,18 @@ def test_dict_contains_checks_box_shape_inside_namedtuple() -> None:
     space = spaces.Dict({"array": spaces.Box(0, 1, [2, 1])})
     assert not space.contains(Child([0, 1]))
     assert space.contains(Child([[0], [1]]))
+
+
+def test_a_failed_gymnasium_import_is_the_error_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from rlmesh import spaces
+
+    spec = spaces.Discrete(3).spec
+    monkeypatch.setitem(sys.modules, "gymnasium", None)
+    monkeypatch.setitem(sys.modules, "gym", None)
+
+    with pytest.raises(ImportError, match="gymnasium"):
+        spec.to_gym_space()

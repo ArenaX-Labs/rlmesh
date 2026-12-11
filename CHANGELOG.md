@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A binary command whose `threshold` puts its split outside the range raises a `caution` advisory naming the actuator and the split, and `explain()` marks it `always open` or `always closed`.
 - `Adapter.explain()` shows what these apply when the range is not symmetric about zero: `invert within (0.0, 2.0)` on a continuous command, and `snap to 0.0 or 1.0, split at 0.5` on a binary one.
 - `rlmesh eval run` gives a split workload of an environment that takes no trial index its planned seeds, where it passed the workload's first slot as a trial base. The seeds are the same, and the run no longer warns `trial_index_base is set but the env contract declares no such reset option` once per environment.
+- A space conversion that cannot import `gymnasium` raises `gymnasium`'s own error, such as a NumPy that failed to load. It raised `No module named 'gym'` whenever the legacy `gym` package was not installed too.
 
 ## [0.2.0-alpha.6] - 2026-12-09
 

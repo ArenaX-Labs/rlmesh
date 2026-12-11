@@ -66,6 +66,9 @@ fn flatten_f64_into<'py>(obj: &Bound<'py, PyAny>, out: &mut Vec<f64>) -> PyResul
     Ok(())
 }
 
+/// `gymnasium`, or `gym` where only that imports. When neither does, the error
+/// is `gymnasium`'s.
 pub fn import_gym<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
-    py.import("gymnasium").or_else(|_| py.import("gym"))
+    py.import("gymnasium")
+        .or_else(|err| py.import("gym").map_err(|_| err))
 }
