@@ -19,14 +19,14 @@ use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, Result, Status, tokio};
 use napi_derive::napi;
 use rlmesh::lockstep::GymError;
-use rlmesh::realtime::{self, BoundPolicy, LockstepPolicy, LockstepRunError, RunSettings};
+use rlmesh::realtime::{self, BoundController, LockstepController, LockstepRunError, RunSettings};
 use rlmesh_session::address::{Address, LEASE_GRACE};
 use rlmesh_session::controller::sleep_until;
 use rlmesh_session::edge::{Due, Rejection, Robot};
 use rlmesh_session::record::{RecordError, Recorder};
-use rlmesh_session::sdk::{self, BindPolicyError, EmbeddedHost, ErrorKind};
+use rlmesh_session::sdk::{self, BindControllerError, EmbeddedHost, ErrorKind};
 use rlmesh_session::spec::apply::{Tensor, Value};
-use rlmesh_session::spec::{BindError, Policy, RunOptions};
+use rlmesh_session::spec::{BindError, ControllerSpec, RunOptions};
 use rlmesh_session::wire::{Encoding, PartSpec, PriorityClass, ReasonCode, RobotClock};
 use rlmesh_session::{
     Clock, Controller, ControllerError, Observation, ObserveError, Predictor, Resume, RunError,
@@ -144,15 +144,15 @@ fn lockstep_err(err: GymError) -> Error {
 
 fn realtime_bind_err(err: realtime::BindError) -> Error {
     match err {
-        realtime::BindError::Policy(err) => bind_policy_err(err),
+        realtime::BindError::Controller(err) => bind_controller_err(err),
         realtime::BindError::Lockstep(err) => lockstep_bind_err(err),
     }
 }
 
-fn bind_policy_err(err: BindPolicyError) -> Error {
+fn bind_controller_err(err: BindControllerError) -> Error {
     match err {
-        BindPolicyError::Policy(_) => binding_refused(err.to_string()),
-        BindPolicyError::Controller(err) => controller_err(err),
+        BindControllerError::Spec(_) => binding_refused(err.to_string()),
+        BindControllerError::Controller(err) => controller_err(err),
     }
 }
 
@@ -1467,7 +1467,7 @@ impl Predictor for JsPredictor {
 #[derive(Clone)]
 enum Driving {
     Wall(Arc<Controller>),
-    Lockstep(Arc<LockstepPolicy>),
+    Lockstep(Arc<LockstepController>),
 }
 
 #[napi]
@@ -1502,7 +1502,7 @@ pub async fn bind_policy(
     let address = session.address().clone();
     let (driving, published) = match options.publishes_json.as_deref() {
         Some(publishes) => {
-            let (controller, published) = sdk::bind_policy_publishing(
+            let (controller, published) = sdk::bind_controller_publishing(
                 &address,
                 &name,
                 &policy_json,
@@ -1512,22 +1512,22 @@ pub async fn bind_policy(
                 wait,
             )
             .await
-            .map_err(bind_policy_err)?;
+            .map_err(bind_controller_err)?;
             (
                 Driving::Wall(Arc::new(controller)),
                 Some(Arc::new(published)),
             )
         }
         None => {
-            let policy = Policy::parse(&policy_json).map_err(|why| {
-                bind_policy_err(BindPolicyError::Policy(format!("{name}: {why}")))
+            let spec = ControllerSpec::parse(&policy_json).map_err(|why| {
+                bind_controller_err(BindControllerError::Spec(format!("{name}: {why}")))
             })?;
-            let bound = realtime::bind(&address, &name, &policy, &run_options, class, wait)
+            let bound = realtime::bind(&address, &name, &spec, &run_options, class, wait)
                 .await
                 .map_err(realtime_bind_err)?;
             let driving = match bound {
-                BoundPolicy::Wall(controller) => Driving::Wall(Arc::new(controller)),
-                BoundPolicy::Lockstep(policy) => Driving::Lockstep(Arc::new(policy)),
+                BoundController::Wall(controller) => Driving::Wall(Arc::new(controller)),
+                BoundController::Lockstep(controller) => Driving::Lockstep(Arc::new(controller)),
             };
             (driving, None)
         }
@@ -1968,7 +1968,7 @@ impl NativePolicy {
             self.closing.store(true, Ordering::Relaxed);
             match driving {
                 Driving::Wall(controller) => {
-                    detached = sdk::close_policy(controller).await.map_err(session_err);
+                    detached = sdk::close_controller(controller).await.map_err(session_err);
                 }
                 Driving::Lockstep(policy) => {
                     policy.stop();
