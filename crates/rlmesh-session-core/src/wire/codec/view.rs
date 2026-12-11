@@ -6,7 +6,7 @@ use super::part::{duration_ns, part_from_pb, part_to_pb};
 use super::pb;
 use super::reader::Fields;
 use super::state::{
-    clock_to_pb, demand_to_pb, last_stop_to_pb, lease_to_pb, reason_code_from_pb, reason_code_to_pb,
+    clock_to_pb, demand_to_pb, lease_to_pb, reason_code_from_pb, reason_code_to_pb,
 };
 use crate::prelude::*;
 
@@ -15,7 +15,7 @@ use core::time::Duration;
 use bytes::Bytes;
 use prost::Message as _;
 
-use crate::wire::authority::{ClockMapping, ClockMode, LastStop, Lease, Mode, PriorityClass};
+use crate::wire::authority::{ClockMapping, ClockMode, Lease, Mode, PriorityClass};
 use crate::wire::contract::{Demand, Plan};
 use crate::wire::datagram::{DatagramRoute, DatagramRoutes};
 use crate::wire::error::{Unread, WireError};
@@ -34,7 +34,6 @@ pub(super) fn view_to_pb(view: &DeviceView) -> pb::DeviceView {
         revision: view.revision,
         mode: mode_to_pb(view.mode) as i32,
         mode_reason: reason_code_to_pb(view.mode_reason),
-        last_stop: Some(last_stop_to_pb(view.last_stop)),
         host_ns: view.host_ns,
         clock_mode: clock_mode_to_pb(view.clock_mode) as i32,
         tick_ns: view.tick_ns,
@@ -150,7 +149,6 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
     into.epoch = Epoch(0);
     into.revision = 0;
     into.mode_reason = reason_code_from_pb(0);
-    into.last_stop = LastStop::default();
     into.host_ns = 0;
     into.tick_ns = 0;
     into.generation = 0;
@@ -166,7 +164,6 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
             3 => into.revision = value.u64(VIEW)?,
             4 => mode = value.i32(VIEW)?,
             5 => into.mode_reason = reason_code_from_pb(value.i32(VIEW)?),
-            6 => last_stop_into(value.bytes(VIEW)?, &mut into.last_stop)?,
             7 => into.host_ns = value.i64(VIEW)?,
             8 => clock_mode = value.i32(VIEW)?,
             9 => into.tick_ns = value.u64(VIEW)?,
@@ -302,19 +299,6 @@ fn mode_of(raw: i32) -> Result<Mode, WireError> {
 
 fn fingerprint(raw: Option<&[u8]>, what: &'static str) -> Result<Fingerprint, WireError> {
     Fingerprint::from_slice(raw.unwrap_or_default()).ok_or(unread(Unread::Malformed(what)))
-}
-
-fn last_stop_into(buf: &[u8], into: &mut LastStop) -> Result<(), WireError> {
-    const M: &str = "last stop";
-    let mut fields = Fields::new(buf, M);
-    while let Some((tag, value)) = fields.next_field()? {
-        match tag {
-            1 => into.epoch = Epoch(value.u64(M)?),
-            2 => into.revision = value.u64(M)?,
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 fn lease_into(buf: &[u8], into: &mut Lease) -> Result<(), WireError> {

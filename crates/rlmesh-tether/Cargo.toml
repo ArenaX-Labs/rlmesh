@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-tether"
-description = "Internal RLMesh crate (unstable Rust API): the serial tether a small board without a network uses to be a robot through a computer. COBS framing, CRC-16 and frame encoding, sans-IO and allocation-free, so Rust firmware can use it as-is."
+description = "Internal RLMesh crate (unstable Rust API): USB provisioning for a networked board. COBS framing, CRC-16 and frame encoding, sans-IO and allocation-free, so Rust firmware can use it as-is."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
@@ -17,18 +17,6 @@ publish = true
 
 [dev-dependencies]
 serde_json = { workspace = true }
-
-[features]
-# Unreleased: off in every release; CI builds and tests it.
-board = []
-
-[[test]]
-name = "vectors"
-required-features = ["board"]
-
-[[example]]
-name = "board_check"
-required-features = ["board"]
 
 [lints]
 workspace = true

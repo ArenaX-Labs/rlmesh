@@ -200,7 +200,6 @@ impl Participant {
                 spec_version: SPEC_VERSION,
                 robot_json: robot_json.to_string(),
                 seal,
-                board_id: None,
             })
             .await?
             .0;

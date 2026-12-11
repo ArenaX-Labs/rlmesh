@@ -768,20 +768,14 @@ pub enum DevicesCommand {
         /// The device.
         device: String,
     },
-    /// Pin a robot name to another device (or board); its embodiment is
-    /// detached, and an active session goes SAFE.
+    /// Pin a robot name to another device; its embodiment is detached, and an
+    /// active session goes SAFE.
     Move {
         /// The robot name.
         robot: String,
         /// The device that embodies it from now on (`local`: this machine).
         #[arg(long, value_name = "DEVICE")]
         to: String,
-        /// The tethered board behind that device, 16 hex digits.
-        #[arg(long, value_name = "ID", conflicts_with = "no_board_id")]
-        board_id: Option<String>,
-        /// The robot has no board behind the device any more.
-        #[arg(long)]
-        no_board_id: bool,
     },
     /// Remove a robot name's pin; its embodiment is detached.
     Unpin {

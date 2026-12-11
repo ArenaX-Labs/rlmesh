@@ -176,7 +176,12 @@ pub unsafe extern "C" fn rlmesh_device_record_valid(record: *const u8, len: usiz
 
 #[cfg(test)]
 mod tests {
-    use rlmesh_tether::provision::{self as wire, Addresses, Prov, Provision};
+    extern crate std;
+
+    use rlmesh_tether::cobs::Decoder;
+    use rlmesh_tether::frame::{Frame, MAX_DECODED};
+    use rlmesh_tether::msg::Receiver;
+    use rlmesh_tether::provision::{self as wire, Addresses, Prov, Provision, record_crc};
 
     use super::*;
 
@@ -234,5 +239,124 @@ mod tests {
         let rc = unsafe { rlmesh_device_provision_stored(p, 1, &mut data, &mut len) };
         assert_eq!(rc, RLMESH_DEVICE_ERR_ARG);
         unsafe { rlmesh_device_provision_free(p) };
+    }
+
+    fn unhex(v: &serde_json::Value) -> Vec<u8> {
+        let s = v.as_str().expect("hex");
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn record(msg: &serde_json::Value) -> Vec<u8> {
+        let mut out = alloc::vec![
+            2,
+            u8::try_from(msg["flags"].as_u64().expect("flags")).unwrap()
+        ];
+        out.extend(unhex(&msg["host_key"]));
+        for field in ["host_id", "name"] {
+            let b = unhex(&msg[field]);
+            out.push(u8::try_from(b.len()).unwrap());
+            out.extend(b);
+        }
+        let addresses = msg["addresses"].as_array().expect("addresses");
+        out.push(u8::try_from(addresses.len()).unwrap());
+        for a in addresses {
+            let b = unhex(a);
+            out.push(u8::try_from(b.len()).unwrap());
+            out.extend(b);
+        }
+        out
+    }
+
+    fn store(wire_bytes: &[u8], payload: &[u8], name: &str) {
+        let key = [7_u8; 32];
+        let mut p = core::ptr::null_mut();
+        let rc =
+            unsafe { rlmesh_device_provision_new(key.as_ptr(), 4, core::ptr::null(), 0, &mut p) };
+        assert_eq!(rc, RLMESH_DEVICE_OK, "{name}");
+        let (mut data, mut len) = (core::ptr::null(), 0);
+        let mut stores = 0;
+        for &b in wire_bytes {
+            let kind = unsafe { rlmesh_device_provision_push(p, b, &mut data, &mut len) };
+            if kind == RLMESH_DEVICE_PROVISION_NONE {
+                continue;
+            }
+            assert_eq!(kind, RLMESH_DEVICE_PROVISION_STORE, "{name}");
+            assert_eq!(
+                unsafe { core::slice::from_raw_parts(data, len) },
+                payload,
+                "{name}"
+            );
+            stores += 1;
+            let rc = unsafe { rlmesh_device_provision_stored(p, 1, &mut data, &mut len) };
+            assert_eq!(rc, RLMESH_DEVICE_OK, "{name}");
+            let reply = unsafe { core::slice::from_raw_parts(data, len) };
+            let mut decoder = Decoder::<MAX_DECODED>::new();
+            let frame = reply
+                .iter()
+                .find_map(|&b| decoder.push(b).and_then(Result::ok).map(<[u8]>::to_vec))
+                .expect("a confirmation");
+            let frame = Frame::parse(&frame).expect("a frame");
+            match wire::decode(&frame, Receiver::Bridge).expect("valid") {
+                Prov::Provisioned {
+                    status,
+                    record_crc: crc,
+                } => {
+                    assert_eq!((status, crc), (0, record_crc(payload)), "{name}");
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        assert_eq!(stores, 1, "{name}: one atomic store");
+        unsafe { rlmesh_device_provision_free(p) };
+    }
+
+    #[test]
+    fn the_provisioning_vectors_through_the_c_abi() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../rlmesh-tether/tests/vectors.json"
+        );
+        let all: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("vectors")).expect("json");
+        assert_eq!(all["schema"], 1);
+        let mut records = 0;
+        for v in all["provision"].as_array().expect("provision") {
+            if v["msg"]["type"] != "PROVISION" {
+                continue;
+            }
+            let name = v["name"].as_str().expect("name");
+            let payload = record(&v["msg"]);
+            let valid = unsafe { rlmesh_device_record_valid(payload.as_ptr(), payload.len()) };
+            assert_eq!(valid, 1, "{name}");
+            store(&unhex(&v["wire"]), &payload, name);
+            records += 1;
+        }
+        assert!(records > 0);
+        let mut rejected = 0;
+        for v in all["provision_rejections"].as_array().expect("rejections") {
+            if v["type"] != wire::ty::PROVISION || v["receiver"] != "board" {
+                continue;
+            }
+            let payload = unhex(&v["payload"]);
+            let valid = unsafe { rlmesh_device_record_valid(payload.as_ptr(), payload.len()) };
+            assert_eq!(valid, 0, "{}", v["name"]);
+            rejected += 1;
+        }
+        for v in all["provision_write_rejections"]
+            .as_array()
+            .expect("rejections")
+        {
+            if v["msg"]["type"] != "PROVISION" {
+                continue;
+            }
+            let payload = record(&v["msg"]);
+            let valid = unsafe { rlmesh_device_record_valid(payload.as_ptr(), payload.len()) };
+            assert_eq!(valid, 0, "{}", v["name"]);
+            rejected += 1;
+        }
+        assert!(rejected > 0);
     }
 }

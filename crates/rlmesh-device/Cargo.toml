@@ -26,6 +26,7 @@ bytes = { version = "1.9", default-features = false }
 
 [dev-dependencies]
 rlmesh-session = { workspace = true, features = ["record"] }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 zenoh = { workspace = true }

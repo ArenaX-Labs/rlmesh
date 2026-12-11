@@ -16,8 +16,8 @@ use rlmesh_session_core::datagram;
 use rlmesh_session_core::spec::normalise;
 use rlmesh_session_core::wire::version::SPEC_VERSION;
 use rlmesh_session_core::wire::{
-    ChannelId, ClockMapping, ClockMode, Demand, DeviceView, Epoch, Fingerprint, LastStop, Lease,
-    LeaseToken, Member, Mode, ParticipantId, Plan, PriorityClass, ReasonCode, ViewGrid, codec,
+    ChannelId, ClockMapping, ClockMode, Demand, DeviceView, Epoch, Fingerprint, Lease, LeaseToken,
+    Member, Mode, ParticipantId, Plan, PriorityClass, ReasonCode, ViewGrid, codec,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -271,10 +271,6 @@ fn device_view() -> DeviceView {
         revision: 12,
         mode: Mode::Active,
         mode_reason: ReasonCode::FirstLease,
-        last_stop: LastStop {
-            epoch: Epoch(2),
-            revision: 9,
-        },
         host_ns: 1_250_000_000,
         clock_mode: ClockMode::Wall,
         tick_ns: 0,

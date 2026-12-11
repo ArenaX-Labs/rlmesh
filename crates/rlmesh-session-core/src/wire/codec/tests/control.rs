@@ -16,7 +16,6 @@ fn a_device_view_decodes_on_its_own_path() {
         revision: state.revision,
         mode: state.mode,
         mode_reason: ReasonCode::FirstLease,
-        last_stop: state.last_stop,
         host_ns: state.host_ns,
         clock_mode: ClockMode::Wall,
         tick_ns: 0,
@@ -123,7 +122,6 @@ fn control_messages_round_trip() {
             spec_version: 1,
             robot_json: r#"{"arm": {"kind": "x/arm"}}"#.into(),
             seal: Vec::new(),
-            board_id: Some([0xb0, 0xb1, 0, 0xb3, 0xb4, 0, 0, 0xb7]),
         },
         Command::DeclareBinding {
             fingerprint: Fingerprint::from(9),
@@ -585,7 +583,7 @@ fn prost_view(buf: &[u8]) -> Result<DeviceView, WireError> {
     use crate::wire::codec::convert::{collect, fingerprint_from_pb};
     use crate::wire::codec::part::part_from_pb;
     use crate::wire::codec::state::{
-        clock_from_pb, demand_from_pb, last_stop_from_pb, lease_from_pb, reason_code_from_pb,
+        clock_from_pb, demand_from_pb, lease_from_pb, reason_code_from_pb,
     };
     let v = pb::DeviceView::decode(buf)?;
     Ok(DeviceView {
@@ -594,7 +592,6 @@ fn prost_view(buf: &[u8]) -> Result<DeviceView, WireError> {
         revision: v.revision,
         mode: mode_from_pb(v.mode)?,
         mode_reason: reason_code_from_pb(v.mode_reason),
-        last_stop: last_stop_from_pb(v.last_stop),
         host_ns: v.host_ns,
         clock_mode: clock_mode_from_pb(v.clock_mode)?,
         tick_ns: v.tick_ns,
@@ -648,10 +645,6 @@ fn full_view() -> DeviceView {
         revision: state.revision,
         mode: Mode::Active,
         mode_reason: ReasonCode::FirstLease,
-        last_stop: LastStop {
-            epoch: Epoch(2),
-            revision: 4,
-        },
         host_ns: -7,
         clock_mode: ClockMode::Virtual,
         tick_ns: 10,

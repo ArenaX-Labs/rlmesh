@@ -68,7 +68,6 @@ impl Authority {
                 spec_version,
                 robot_json,
                 seal,
-                board_id: _,
             } => {
                 self.declare_parts(&from, spec_version, &robot_json, &seal, &mut applied.events)?
             }

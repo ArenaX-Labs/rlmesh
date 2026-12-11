@@ -27,19 +27,6 @@ use crate::wire::ids::{ChannelId, Epoch, LeaseToken, ParticipantId};
 use crate::wire::key::KeysAck;
 use crate::wire::view::{DeviceView, ViewReply};
 
-fn board_id_to_pb(id: Option<&[u8; 8]>) -> Bytes {
-    id.map_or_else(Bytes::new, |id| Bytes::copy_from_slice(id))
-}
-
-fn board_id_from_pb(what: &'static str, raw: &[u8]) -> Result<Option<[u8; 8]>, WireError> {
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    raw.try_into()
-        .map(Some)
-        .map_err(|_| WireError::malformed(what, format!("a {}-byte board_id", raw.len())))
-}
-
 /// Encodes a control verb.
 pub fn encode_request(request: &Request) -> Vec<u8> {
     request_to_pb(request).encode_to_vec()
@@ -335,12 +322,10 @@ fn request_to_pb(r: &Request) -> pb::CtlRequest {
             spec_version,
             robot_json,
             seal,
-            board_id,
         } => Verb::DeclareParts(pb::DeclareParts {
             spec_version: *spec_version,
             robot_json: robot_json.clone(),
             seal: seal.clone(),
-            board_id: board_id_to_pb(board_id.as_ref()),
         }),
         Command::DeclareBinding {
             fingerprint,
@@ -455,7 +440,6 @@ fn request_from_pb(r: pb::CtlRequest) -> Result<Request, WireError> {
             spec_version: d.spec_version,
             robot_json: d.robot_json,
             seal: d.seal,
-            board_id: board_id_from_pb("declare parts", &d.board_id)?,
         },
         Verb::DeclareBinding(b) => Command::DeclareBinding {
             fingerprint: fingerprint_from_pb("declare binding", &b.fingerprint)?,

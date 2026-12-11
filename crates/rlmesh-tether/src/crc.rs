@@ -1,6 +1,6 @@
 //! CRC-16/CCITT-FALSE for frames: polynomial 0x1021, initial value
-//! 0xFFFF, no reflection, no final XOR. Bitwise, so an AVR board carries
-//! no table. Also CRC-32/ISO-HDLC for the map.
+//! 0xFFFF, no reflection, no final XOR. Also CRC-32/ISO-HDLC for a stored
+//! record.
 
 /// The CRC's initial value.
 pub const INIT: u16 = 0xFFFF;

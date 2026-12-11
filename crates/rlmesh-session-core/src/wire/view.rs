@@ -8,8 +8,8 @@ use crate::prelude::*;
 use core::time::Duration;
 
 use crate::wire::authority::{
-    AuthoritySnapshot, ClockMapping, ClockMode, CtlError, FenceError, LastStop, Lease, Mode,
-    ReasonCode, fence,
+    AuthoritySnapshot, ClockMapping, ClockMode, CtlError, FenceError, Lease, Mode, ReasonCode,
+    fence,
 };
 use crate::wire::contract::Demand;
 use crate::wire::datagram::DatagramRoutes;
@@ -113,8 +113,6 @@ pub struct DeviceView {
     pub mode: Mode,
     /// Why the mode is what it is (the code only).
     pub mode_reason: ReasonCode,
-    /// The last entry into SAFE, DISARMED or ESTOP.
-    pub last_stop: LastStop,
     /// Host session clock when it was taken.
     pub host_ns: i64,
     /// How session time advances.
@@ -151,7 +149,6 @@ impl DeviceView {
             revision: 0,
             mode: Mode::Disarmed,
             mode_reason: ReasonCode::default(),
-            last_stop: LastStop::default(),
             host_ns: 0,
             clock_mode: ClockMode::default(),
             tick_ns: 0,
@@ -222,7 +219,6 @@ impl DeviceView {
             revision: state.revision,
             mode: state.mode,
             mode_reason: state.mode_reason.code,
-            last_stop: state.last_stop,
             host_ns: state.host_ns,
             clock_mode: state.clock_mode,
             tick_ns: state.tick_ns,

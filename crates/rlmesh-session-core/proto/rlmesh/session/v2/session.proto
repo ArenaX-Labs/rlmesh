@@ -298,8 +298,6 @@ message DeviceView {
   Mode mode = 4;
   // The code only; the full Reason stays in AuthorityState.
   ReasonCode mode_reason = 5;
-  // The tether latch-release anchor.
-  LastStop last_stop = 6;
   int64 host_ns = 7;
   ClockMode clock_mode = 8;
   uint64 tick_ns = 9;
@@ -708,8 +706,6 @@ message DeclareParts {
   // The part paths this robot process can seal (default none): what its runtime can do, so it
   // stays out of the map and its fingerprint.
   repeated string seal = 3;
-  // A tethered board's id (8 bytes); empty for none.
-  bytes board_id = 4;
 }
 
 // Controller -> host.

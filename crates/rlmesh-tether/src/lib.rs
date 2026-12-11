@@ -1,18 +1,13 @@
-//! The serial tether: a board without a
-//! network speaks framed messages over a byte link to a computer, and the
-//! computer is the RLMesh robot for it.
+//! USB provisioning for a networked board: the framing, checksums and
+//! messages `rlmesh devices provision` and the board exchange over a serial
+//! link, with no allocation and no I/O.
 //!
-//! This crate is the byte layer both ends share, with no allocation and no I/O:
-//!
-//! - [`crc`]: CRC-16/CCITT-FALSE over a frame, CRC-32 over the map;
+//! - [`crc`]: CRC-16/CCITT-FALSE over a frame, CRC-32 over a stored record;
 //! - [`cobs`]: COBS encoding without a copy of the source, and a byte-at-a-time decoder into
 //!   a fixed buffer;
 //! - [`frame`]: `type | seq | payload | crc` frames on top of both;
-//! - [`msg`]: the messages, with exact lengths and reserved-bit checks (a board link's only
-//!   with feature `board`);
-//! - `pack` (feature `board`): a part's dense cable form against the session's 8-byte aligned
-//!   layout;
-//! - [`provision`]: a networked board's USB provisioning, on the same framing.
+//! - [`msg`]: the errors and receivers every message shares;
+//! - [`provision`]: the provisioning messages, with exact lengths and reserved-bit checks.
 
 #![no_std]
 #![warn(missing_docs)]
@@ -21,6 +16,4 @@ pub mod cobs;
 pub mod crc;
 pub mod frame;
 pub mod msg;
-#[cfg(feature = "board")]
-pub mod pack;
 pub mod provision;

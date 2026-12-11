@@ -287,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn tether_frames_and_noise_are_ignored() {
+    fn other_frames_and_noise_are_ignored() {
         let mut board = Responder::new(&[7; 32], 4, None);
         let mut ping = alloc::vec![0];
         rlmesh_tether::frame::write(0x85, 0, &[&[1]], |b| ping.push(b));

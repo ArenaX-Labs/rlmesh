@@ -11,7 +11,6 @@
 //!
 //! [robots.gimbal-1]
 //! device = "laptop-josh"      # "local": this machine
-//! board_id = "0011223344556677"
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,10 +83,6 @@ pub struct Entry {
 pub struct Pin {
     /// The device that embodies it.
     pub device: String,
-    /// A tethered board's id behind that device, 16 hex digits: the host refuses a
-    /// `DeclareParts` from another board.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board_id: Option<String>,
 }
 
 /// The class a `max_priority` names (`None`: observer).
@@ -100,17 +95,6 @@ pub fn class(name: &str) -> Result<Option<PriorityClass>> {
         "safety" => bail!("safety is reserved for the robot's own machine (local)"),
         other => bail!("max_priority {other:?}: observer, scripted, model or operator"),
     })
-}
-
-fn board_id(hex: &str) -> Option<[u8; 8]> {
-    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut id = [0; 8];
-    for (i, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(id)
 }
 
 fn role(name: &str) -> Result<Role> {
@@ -262,20 +246,10 @@ impl Table {
         let mut pins = BTreeMap::new();
         for (robot, pin) in &self.robots {
             let name = ParticipantId::new(robot).with_context(|| format!("{DEVICES}: {robot}"))?;
-            let board_id = pin
-                .board_id
-                .as_ref()
-                .map(|id| {
-                    board_id(id).with_context(|| {
-                        format!("{DEVICES}: robot {robot}: board_id {id:?} is not 16 hex digits")
-                    })
-                })
-                .transpose()?;
             pins.insert(
                 name,
                 HostPin {
                     device: pin.device.clone(),
-                    board_id,
                 },
             );
         }
@@ -398,10 +372,7 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
                 )?;
             }
             for (robot, pin) in &table.robots {
-                match &pin.board_id {
-                    Some(board) => writeln!(stdout, "robot {robot}: {} board {board}", pin.device)?,
-                    None => writeln!(stdout, "robot {robot}: {}", pin.device)?,
-                }
+                writeln!(stdout, "robot {robot}: {}", pin.device)?;
             }
         }
         DevicesCommand::Allow {
@@ -434,12 +405,7 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
             Ok(())
         })?,
         DevicesCommand::Revoke { device } => edit(&dir, |table| table.revoke(device))?,
-        DevicesCommand::Move {
-            robot,
-            to,
-            board_id,
-            no_board_id,
-        } => edit(&dir, |table| {
+        DevicesCommand::Move { robot, to } => edit(&dir, |table| {
             if to != LOCAL_DEVICE && !table.devices.contains_key(to) {
                 bail!("{to} is not in {DEVICES}");
             }
@@ -448,9 +414,6 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
                 .get_mut(robot)
                 .with_context(|| format!("{robot} is not pinned"))?;
             pin.device.clone_from(to);
-            if board_id.is_some() || *no_board_id {
-                pin.board_id.clone_from(board_id);
-            }
             Ok(())
         })?,
         DevicesCommand::Unpin { robot } => edit(&dir, |table| {

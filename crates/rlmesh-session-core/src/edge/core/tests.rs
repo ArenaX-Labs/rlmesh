@@ -104,7 +104,6 @@ impl Fixture {
                 spec_version: SPEC_VERSION,
                 robot_json: robot_map(hold_last),
                 seal: Vec::new(),
-                board_id: None,
             },
         );
         let channels: Vec<ChannelId> = auth

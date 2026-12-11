@@ -1,5 +1,5 @@
-//! USB provisioning of a networked board: the tether's framing
-//! carries a device key one way and the home host's details the other.
+//! USB provisioning of a networked board: the framing carries a device key
+//! one way and the home host's details the other.
 
 use crate::frame::{self, Frame, MAX_PAYLOAD};
 use crate::msg::{MsgError, Receiver};
@@ -55,7 +55,7 @@ pub mod status {
 pub struct DeviceInfo<'a> {
     /// The library's version.
     pub lib_version: u16,
-    /// As in `HELLO`: 0 unknown, 1 AVR, 2 ARM Cortex-M, 3 RISC-V, 4 Xtensa.
+    /// The board's architecture: 0 unknown, 1 AVR, 2 ARM Cortex-M, 3 RISC-V, 4 Xtensa.
     pub arch: u8,
     /// [`device_flags`].
     pub flags: u8,

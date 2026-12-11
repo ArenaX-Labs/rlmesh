@@ -5454,6 +5454,7 @@ dependencies = [
  "rlmesh-session",
  "rlmesh-session-core",
  "rlmesh-tether",
+ "serde_json",
  "tempfile",
  "tokio",
  "zenoh",

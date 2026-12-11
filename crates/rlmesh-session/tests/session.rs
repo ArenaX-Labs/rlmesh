@@ -3,9 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use rlmesh_session::auth::{
-    self, Credential, Device, HostIdentity, LOCAL_DEVICE, Link, Pin, ReplyOutcome,
-};
+use rlmesh_session::auth::{self, Credential, Device, HostIdentity, Link, ReplyOutcome};
 use rlmesh_session::authority::DeviceAccess;
 use rlmesh_session::crypto::sealed::Header;
 use rlmesh_session::crypto::{
@@ -2023,7 +2021,6 @@ async fn a_grant_that_outlives_its_call_stays_pending_and_resolves_with_its_keys
         spec_version: rlmesh_session::wire::version::SPEC_VERSION,
         robot_json: raw_camera(),
         seal: Vec::new(),
-        board_id: None,
     };
     robot.call(2, declare).await.result.expect("declared");
     let mut config = world.config(
@@ -2314,7 +2311,6 @@ async fn a_robot_that_asks_gets_its_signed_view_and_one_that_does_not_gets_none(
         spec_version: rlmesh_session::wire::version::SPEC_VERSION,
         robot_json: r#"{"cam": {"kind": "camera", "width": 64, "height": 48, "hz": 10}}"#.into(),
         seal: Vec::new(),
-        board_id: None,
     };
     let declared = board.call_view(2, declare).await;
     declared.result.expect("declared");
@@ -2326,37 +2322,6 @@ async fn a_robot_that_asks_gets_its_signed_view_and_one_that_does_not_gets_none(
         board.link.reply(&board.ctl, &mut reply, 3, 0).is_err(),
         "no state for the full decoder"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_board_other_than_the_pinned_one_is_refused_at_declare() {
-    let board = [0xb0, 0xb1, 0, 0xb3, 0xb4, 0, 0, 0xb7];
-    let world = World::start_with(|c| {
-        let pin = Pin {
-            device: LOCAL_DEVICE.into(),
-            board_id: Some(board),
-        };
-        c.pins.insert(robot_id(), pin);
-    })
-    .await;
-    let mut robot = world.raw("robot", Role::Embodiment).await;
-    let declare = |board_id| Command::DeclareParts {
-        spec_version: rlmesh_session::wire::version::SPEC_VERSION,
-        robot_json: raw_camera(),
-        seal: Vec::new(),
-        board_id,
-    };
-    for (id, other) in [(2, Some([1; 8])), (3, None)] {
-        let refused = robot.call(id, declare(other)).await.result;
-        assert_eq!(
-            refused.expect_err("another board").status,
-            CtlStatus::NotAuthorized
-        );
-    }
-    assert!(world.host.snapshot().parts.is_empty());
-    let declared = robot.call(4, declare(Some(board))).await;
-    declared.result.expect("its own board");
-    assert!(!declared.state.parts.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

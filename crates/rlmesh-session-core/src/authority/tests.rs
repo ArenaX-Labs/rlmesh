@@ -181,6 +181,5 @@ fn declare(json: &str) -> Command {
         spec_version: SPEC_VERSION,
         robot_json: json.into(),
         seal: Vec::new(),
-        board_id: None,
     }
 }

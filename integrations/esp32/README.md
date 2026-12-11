@@ -270,4 +270,4 @@ zenoh-pico's license and notice.
 session host and controller send two distinct action targets; the board loop
 asserts their values, applies them, and publishes them back for the controller
 to verify. It also checks joining, heartbeat echoes, and transport failures.
-No hardware is needed. For a board without Wi-Fi, see [RLMeshTether](../arduino).
+No hardware is needed.

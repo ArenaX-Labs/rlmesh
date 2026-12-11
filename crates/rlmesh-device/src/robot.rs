@@ -2109,7 +2109,6 @@ impl Robot {
                     spec_version: SPEC_VERSION,
                     robot_json: self.config.robot_json.clone(),
                     seal: self.paths.clone(),
-                    board_id: None,
                 });
             }
             (Phase::Declare, Command::DeclareParts { .. }) => {

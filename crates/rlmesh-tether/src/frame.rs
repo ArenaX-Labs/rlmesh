@@ -15,7 +15,7 @@ pub const MAX_PAYLOAD: usize = MAX_DECODED - 4;
 /// One decoded, CRC-checked frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame<'a> {
-    /// The message type. Below 0x80 board → bridge, from 0x80 bridge →
+    /// The message type. Below 0x80 board → computer, from 0x80 computer →
     /// board.
     pub ty: u8,
     /// The sender's frame counter, for loss accounting only.
@@ -56,7 +56,7 @@ impl<'a> Frame<'a> {
 /// # Panics
 ///
 /// When the payload is empty, longer than [`MAX_PAYLOAD`], or in more than
-/// 4 pieces. `msg::write` (feature `board`) checks lengths and returns an error
+/// 4 pieces. [`crate::provision::write`] checks lengths and returns an error
 /// first, so only a direct caller can hit this.
 pub fn write(ty: u8, seq: u8, payload: &[&[u8]], mut out: impl FnMut(u8)) {
     let len: usize = payload.iter().map(|p| p.len()).sum();

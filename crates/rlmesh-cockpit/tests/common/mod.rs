@@ -100,7 +100,6 @@ impl World {
                 spec_version: SPEC_VERSION,
                 robot_json: ROBOT.into(),
                 seal: Vec::new(),
-                board_id: None,
             },
         )
         .expect("declare");

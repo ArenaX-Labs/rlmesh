@@ -152,9 +152,6 @@ pub struct Candidate {
 pub struct Pin {
     /// The device that embodies it, checked at every handshake.
     pub device: String,
-    /// The tethered board behind that device, checked at every `DeclareParts`; `None` leaves
-    /// the board unchecked (a native board, or a tethered one pinned by its device alone).
-    pub board_id: Option<[u8; 8]>,
 }
 
 /// One host instance's handshakes: see the module docs.
@@ -231,34 +228,6 @@ impl HostAuth {
                 self.pins.remove(robot)
             }
         }
-    }
-
-    /// Whether `robot`, embodied by `device`, may declare its parts from the board `board_id`:
-    /// its pin names no board, or this one.
-    ///
-    /// # Errors
-    /// `NOT_AUTHORIZED` for another board, or none.
-    pub fn check_board(
-        &self,
-        robot: &ParticipantId,
-        device: &str,
-        board_id: Option<&[u8; 8]>,
-    ) -> Result<(), CtlError> {
-        let Some(want) = self.pins.get(robot).and_then(|p| p.board_id.as_ref()) else {
-            return Ok(());
-        };
-        if board_id == Some(want) {
-            return Ok(());
-        }
-        let hex = |id: &[u8; 8]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let got = board_id.map_or_else(|| "none".to_string(), hex);
-        Err(refused(
-            CtlStatus::NotAuthorized,
-            format!(
-                "board on {device} is {got}, expected {robot}'s {}",
-                hex(want)
-            ),
-        ))
     }
 
     /// The instance these handshakes are bound to.

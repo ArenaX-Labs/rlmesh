@@ -32,8 +32,6 @@ for crate in "${crates[@]}"; do
     exit 1
   fi
 done
-echo "==> rlmesh-tether --features board builds without std for $bare"
-cargo clippy -q -p rlmesh-tether --no-default-features --features board --target "$bare" -- -D warnings -D clippy::disallowed_methods
 echo "==> rlmesh-device links as a static library for $bare"
 cargo build -q -p rlmesh-device --no-default-features --target "$bare"
 echo "OK: ${crates[*]} sans-IO"

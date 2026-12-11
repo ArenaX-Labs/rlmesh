@@ -232,13 +232,7 @@ fn enroll(dir: &Path, key: &[u8; 32], name: &str, max: Option<&str>) -> Result<(
         if let Some(max) = max {
             entry.max_priority = max.into();
         }
-        table.robots.insert(
-            name.into(),
-            Pin {
-                device: id.clone(),
-                board_id: None,
-            },
-        );
+        table.robots.insert(name.into(), Pin { device: id.clone() });
         Ok((id, enrolled))
     })
 }
@@ -447,7 +441,6 @@ mod tests {
             table.robots["eye-3"],
             Pin {
                 device: "eye-3".into(),
-                board_id: None
             }
         );
 
@@ -505,7 +498,6 @@ mod tests {
                 "spare".into(),
                 Pin {
                     device: "eye-1".into(),
-                    board_id: None,
                 },
             );
             table.revoked.insert("gimbal-left".into());

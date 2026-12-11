@@ -345,10 +345,7 @@ async fn pin_first_embodiments(
         for (robot, device) in new {
             let _ = writeln!(stderr, "rlmesh host: pinned robot {robot} to {device}");
             // TODO: a tethered robot's first embodiment pins its device
-            table.robots.entry(robot).or_insert(Pin {
-                device,
-                board_id: None,
-            });
+            table.robots.entry(robot).or_insert(Pin { device });
         }
         Ok(())
     })

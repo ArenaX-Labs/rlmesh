@@ -190,16 +190,6 @@ impl HostActor {
                 return self.mint(peer, request).await;
             }
             Command::Keep { .. } => return self.keep(peer, request, now),
-            Command::DeclareParts { board_id, .. } => {
-                if let Err(err) = self.auth.check_board(
-                    &peer.participant,
-                    &peer.identity.device,
-                    board_id.as_ref(),
-                ) {
-                    info!(status = ?err.status, "ctl refused: {}", err.message);
-                    return Outcome::refused(err);
-                }
-            }
             _ => {}
         }
         let attaching = matches!(request.command, Command::Attach { .. });

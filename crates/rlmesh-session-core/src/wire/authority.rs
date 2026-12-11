@@ -727,9 +727,6 @@ pub enum Command {
         robot_json: String,
         /// The part paths this robot process can seal.
         seal: Vec<String>,
-        /// A tethered board's id, checked against the
-        /// robot's pin.
-        board_id: Option<[u8; 8]>,
     },
     /// A controller's binding. A changed fingerprint voids the controller's
     /// leases and re-issues them under fresh tokens.

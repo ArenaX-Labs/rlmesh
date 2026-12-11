@@ -269,43 +269,6 @@ fn unknown_keys_stale_instances_and_taken_names_are_refused() {
 }
 
 #[test]
-fn a_pin_with_a_board_refuses_another_board_at_declare() {
-    let (_, mut auth) = host();
-    let skull = pid("skull");
-    let board = [0xb0, 0xb1, 0, 0xb3, 0xb4, 0, 0, 0xb7];
-    auth.pin(
-        &skull,
-        Some(Pin {
-            device: "rig-pi".into(),
-            board_id: Some(board),
-        }),
-    );
-    assert!(auth.check_board(&skull, "rig-pi", Some(&board)).is_ok());
-    for other in [Some(&[1; 8]), None] {
-        let err = auth
-            .check_board(&skull, "rig-pi", other)
-            .expect_err("refused");
-        assert_eq!(err.status, CtlStatus::NotAuthorized);
-    }
-    let err = auth
-        .check_board(&skull, "rig-pi", Some(&[1; 8]))
-        .expect_err("refused");
-    assert_eq!(
-        err.message,
-        "board on rig-pi is 0101010101010101, expected skull's b0b100b3b40000b7"
-    );
-    auth.pin(
-        &skull,
-        Some(Pin {
-            device: "rig-pi".into(),
-            board_id: None,
-        }),
-    );
-    assert!(auth.check_board(&skull, "rig-pi", Some(&[1; 8])).is_ok());
-    assert!(auth.check_board(&pid("eye-l"), "eye-l", None).is_ok());
-}
-
-#[test]
 fn only_a_newer_generation_takes_effect() {
     let (identity, mut auth) = host();
     let local = identity.local_credential();

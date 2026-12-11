@@ -1,45 +1,33 @@
-//! The messages: the errors and receivers every tether frame
-//! shares, and, with the `board` feature (unreleased), typed views over a
-//! board link's payloads and their encoding. Lengths are exact; reserved
-//! bits must be zero.
-
-#[cfg(feature = "board")]
-mod board;
-#[cfg(feature = "board")]
-pub use board::*;
+//! The errors and receivers every message shares. Lengths are exact;
+//! reserved bits must be zero.
 
 /// Why a frame's payload isn't a valid message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MsgError {
     /// An unknown `type`.
     UnknownType,
-    /// A `HELLO` without the magic.
+    /// A message without the magic.
     Magic,
-    /// A `HELLO` of another protocol version (checked before its length).
+    /// A message of another protocol version (checked before its length).
     Version(u8),
     /// Not the message's exact length.
     Length,
     /// A reserved bit is set.
     Reserved,
-    /// A field out of range (`max` 0, a name or note too long, a slice too
-    /// long).
+    /// A field out of range (a name or address too long, too many addresses).
     Range,
-    /// `STATE` or `COMMAND` for a part the receiver doesn't know.
-    UnknownPart,
-    /// A message type that travels the other way: a bridge hearing a
-    /// bridge message (an echoing adapter), or a board hearing a board one.
+    /// A message type that travels the other way: the computer hearing its
+    /// own messages (an echoing adapter), or a board hearing a board one.
     Direction,
-    /// `HELLO.name` isn't UTF-8.
+    /// A name isn't UTF-8.
     Utf8,
 }
 
-/// Which end is receiving: it decides which message types are valid, and
-/// what `dense_len` looks up (sample lengths on the bridge, command lengths
-/// on the board).
+/// Which end is receiving: it decides which message types are valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receiver {
-    /// The computer: accepts board → bridge types (below 0x80).
+    /// The computer: accepts board → computer types (below 0x80).
     Bridge,
-    /// The board: accepts bridge → board types (0x80 and up).
+    /// The board: accepts computer → board types (0x80 and up).
     Board,
 }
