@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A release build has no episode collection: the cockpit's episode controls, `rlmesh cockpit --record-dir` and `--dataset`, and the `collected/` dataset they write are fenced behind the unreleased `collect` feature.
 - `rlmesh devices move` loses `--board-id` and `--no-board-id`, and a `devices.toml` robot pin is its `device` alone: a table with a `board_id` key is refused when the host loads it, so delete the key. They pinned the board behind a USB tether, which is gone with the unreleased `RLMeshTether` Arduino library.
 - `rlmesh host` loses `--tcp-notsent-lowat`.
+- `rlmesh.frames` and its one function, `between(a, b)`, which composed the poses of two placed robots: no release build gives a robot a place.
 - An ESP32 board no longer looks for its host over mDNS when none of its provisioned addresses answers: it keeps trying them, and a host on a new address needs the board provisioned again. `rlmesh_device_robot_home_id`, `rlmesh_device_robot_add_home` and `rlmesh_device_robot_status_t.home_unreachable` are gone from `rlmesh_device.h`.
 
 ### Fixed
