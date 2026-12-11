@@ -9,8 +9,7 @@ The 0.2 releases do not publish this package to npm. Build it from source as
 describes.
 
 - **Node 22+ and Electron** run a session host, robots and policies in-process
-  over a native addon. npm installs the addon for your platform as an optional
-  dependency (`@rlmesh/linux-x64`, `@rlmesh/darwin-arm64`, …).
+  over a native addon, built with `mise run build:js:native`.
 - **Browsers** join a session through `rlmesh-gateway` with `connect()`, over
   the session core compiled to wasm.
 

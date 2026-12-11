@@ -83,7 +83,7 @@ included.
 | `robot.due("arm").value` (NumPy array)             | `robot.due('arm').value` (`{ dtype, shape, data }`)                |
 | `robot.arm()`, `estop(reason)`, `clear_estop()`    | `await robot.arm()`, `estop(reason)`, `clearEstop()`               |
 | `robot.now_ns()` (`time.monotonic_ns()`)           | `robot.nowNs()` (`process.hrtime.bigint()`)                        |
-| `Policy(map, session=host).bind(robot, **opts)`    | `await new Policy(map, { session: host }).bind(robot, opts)`       |
+| `Controller(spec, session=host).bind(robot, **kw)` | `await new Policy(map, { session: host }).bind(robot, opts)`       |
 | `policy.bind("sim").run(predict, episodes=20)`     | `await (await policy.bind('sim')).run(predict, { episodes: 20 })`  |
 | `policy.binding` (the table bound)                 | `policy.binding`                                                   |
 | `obs["q"]`, `obs.meta.time_ns`                     | `obs.inputs.q`, `obs.meta.timeNs`                                  |
@@ -103,8 +103,6 @@ included.
 | `read_recording(path)`                             | `await readRecording(path)`                                        |
 | `SessionRefused`, `BindingRefused`, `StartSkipped` | the same classes; `ValueError` is `RangeError`                     |
 
-The rules are R-30 in the [parity spec](specs/language-parity/rules.md).
-
 ### Not yet in Node
 
 These parts of `rlmesh.realtime` have no Node counterpart yet:
@@ -120,7 +118,7 @@ These parts of `rlmesh.realtime` have no Node counterpart yet:
   `robot.command(path)`. A held robot is re-armed from Python or the cockpit.
 - **A timeout per bind.** Python's `policy.bind(..., timeout=)`; in Node,
   `bind` waits for the `Policy`'s own `timeout`.
-- **A two-argument `predict`.** Python's `predict(obs, policy)`; in Node,
+- **A two-argument `predict`.** Python's `predict(obs, controller)`; in Node,
   `predict` takes the observation only. Close over the policy instead.
 
 ## Lockstep robots
@@ -253,10 +251,9 @@ mise run bench:js:native   # the same 1 kHz robot and 50 Hz policy, in Node and 
 `test:js:native` bundles `dist/node.js` alone (`build.mjs --node-only`), so it
 needs no wasm toolchain.
 
-The addon has no npm dependencies. On linux-x64 it is 15.3 MB stripped (6.8
-MB gzipped). The release workflow builds one per platform (`mise run
-release:js:native`: linux-x64 and linux-arm64 against glibc 2.28, win32-x64,
-and darwin-x64 and darwin-arm64 on macOS) and packs each as
-`@rlmesh/{platform}-{arch}` (`mise run release:js:package`). `rlmesh` names
-them all as optional dependencies at its own version, and npm installs the
-one for your platform.
+The addon has no npm dependencies. On linux-x64 it is 15.0 MB stripped (6.8
+MB gzipped). `mise run release:js:native` builds one per platform (linux-x64
+and linux-arm64 against glibc 2.28, win32-x64, and darwin-x64 and darwin-arm64
+on macOS), and `mise run release:js:package` packs each as
+`@rlmesh/{platform}-{arch}`, with `rlmesh` naming them all as optional
+dependencies at its own version. The release workflow runs neither.
