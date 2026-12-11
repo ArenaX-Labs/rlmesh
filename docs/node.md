@@ -6,9 +6,7 @@ Status: Experimental (protocol v2). The `rlmesh` npm package
 (`javascript/rlmesh`) is not on npm yet: the release workflow's npm steps are
 fenced. Its pre-releases will install with `npm install rlmesh@next` (npm's
 `latest` is a deprecated `0.0.1` placeholder). Until then, build from source to
-experiment. CI builds the addon for linux-x64 and runs the native tests below
-when the binding, its examples or the session crates change. The API may
-change.
+experiment. The API may change.
 
 In Node 22+ and Electron's main process, `rlmesh` runs real-time sessions
 in-process: a session host, robots with their edges, and bound policies, on
