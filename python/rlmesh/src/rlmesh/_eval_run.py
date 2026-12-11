@@ -25,10 +25,15 @@ def main() -> int:
 
     settled: set[str] = set()
 
-    def report(workload: dict[str, Any], **fields: object) -> None:
+    def report(workload: dict[str, Any], **fields: Any) -> None:
         settled.add(workload["id"])
         with status_path.open("a") as status:
             status.write(json.dumps({"workload": workload["id"], **fields}) + "\n")
+        if fields["status"] == "done":
+            outcome = f"{fields['successes']}/{fields['episodes']} succeeded"
+        else:
+            outcome = f"failed: {fields['error']}"
+        print(f"eval run: {workload['id']}: {outcome}", file=sys.stderr, flush=True)
 
     for index, model in enumerate(plan["models"]):
         mine = [
@@ -36,11 +41,6 @@ def main() -> int:
         ]
         if not mine:
             continue
-        print(
-            f"eval run: {model['label']}: {len(mine)} workloads on {model['image']}",
-            file=sys.stderr,
-            flush=True,
-        )
         try:
             _run_model(plan, model, mine, job, out, report)
         except Exception as error:
@@ -209,7 +209,12 @@ def _persist(
             )
             recorder.export(partial)
         partial.rename(bundle)
-        report(workload, status="done", episodes=result.num_episodes)
+        report(
+            workload,
+            status="done",
+            episodes=result.num_episodes,
+            successes=sum(e.success is True for e in result.episodes),
+        )
 
 
 def _pinned(images: dict[str, str], image: str) -> str:

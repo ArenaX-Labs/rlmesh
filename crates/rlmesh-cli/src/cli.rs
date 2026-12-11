@@ -278,20 +278,50 @@ pub enum EvalCommand {
     Cancel(EvalIdArgs),
     /// Print per-task, per-suite and overall success of saved result bundles.
     Report(EvalReportArgs),
-    /// Run an evaluation request on this machine, in Docker.
+    /// Run an evaluation on this machine, in Docker: models and an env by name,
+    /// or an `eval submit` request file.
     Run(EvalRunArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct EvalRunArgs {
-    /// Path to the request JSON (`-` reads stdin), the file `eval submit` takes.
-    pub request: String,
-    /// Resolve catalog names (`prebuilt/<model>/<env>`, `prebuilt/<env>`): a
-    /// local build `rlmesh-<model>-<env>:TAG` when there is one (TAG is
-    /// `latest` unless given), else the registry's image.
-    #[arg(long, value_name = "TAG", num_args = 0..=1, default_missing_value = "latest")]
-    pub catalog: Option<String>,
-    /// `docker run --gpus` for the images whose package declares a GPU, e.g. `all`.
+    /// One or more models, then the env: catalog names (`smolvla/libero`,
+    /// `libero`) or image references (`docker://IMAGE`, a digest, a registry
+    /// path).
+    #[arg(
+        value_name = "NAME",
+        required_unless_present = "file",
+        conflicts_with = "file"
+    )]
+    pub names: Vec<String>,
+    /// The `eval submit` request file (`-` reads stdin), in place of names.
+    #[arg(short = 'f', long, value_name = "PATH")]
+    pub file: Option<String>,
+    /// A scenario (`GROUP/SCENARIO`) or a whole group of the env; repeatable.
+    /// Needed for an env that offers scenarios.
+    #[arg(long = "task", value_name = "TASK", conflicts_with = "file")]
+    pub tasks: Vec<String>,
+    /// Episodes per task.
+    #[arg(short = 'n', long, default_value_t = 5, value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "file")]
+    pub episodes: i64,
+    /// Env containers each task's episodes split over; one per episode when
+    /// not given.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "file")]
+    pub workers: Option<i64>,
+    /// The seed base every episode's seed derives from; 0 when not given.
+    #[arg(long, conflicts_with = "file")]
+    pub seed: Option<i64>,
+    /// A checkpoint the model's package declares; needs exactly one model.
+    #[arg(long, conflicts_with = "file")]
+    pub checkpoint: Option<String>,
+    /// The tag of the local build a catalog name resolves to.
+    #[arg(long, default_value = "latest")]
+    pub tag: String,
+    /// Print the request the arguments build, as `eval submit` takes it, and exit.
+    #[arg(long)]
+    pub print_request: bool,
+    /// `docker run --gpus` for the images whose package declares a GPU; `all`
+    /// when not given and Docker here has GPUs.
     #[arg(long)]
     pub gpus: Option<String>,
     /// A `docker run -v` mount for every container, e.g. a checkpoint store

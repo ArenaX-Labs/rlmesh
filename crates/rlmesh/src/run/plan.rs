@@ -738,6 +738,17 @@ struct Scenario {
     params: Option<Map<String, Value>>,
 }
 
+/// The scenarios `env` offers by group, each as the `<group>/<scenario>` a
+/// `taskId` names, in the env's order: its package's `scenarioGroups`, else
+/// its describe catalog, where an id without a group is in `tasks`. Empty for
+/// an env without scenarios.
+pub fn scenarios(env: &ImageEntry) -> Vec<(String, Vec<String>)> {
+    scenario_groups(env)
+        .into_iter()
+        .map(|(group, scenarios)| (group, scenarios.into_iter().map(|(_, s)| s.key).collect()))
+        .collect()
+}
+
 fn scenario_groups(env: &ImageEntry) -> Vec<(String, Vec<(String, Scenario)>)> {
     let mut groups: Vec<(String, Vec<(String, Scenario)>)> = Vec::new();
     let packaged = list(&env.package["scenarioGroups"]);

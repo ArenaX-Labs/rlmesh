@@ -186,7 +186,7 @@ def test_eval_run_resume_keeps_a_bundle_renamed_into_place_before_its_verdict(
 
 
 def test_eval_run_gives_a_shard_without_a_trial_index_its_plan_seeds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     routes: list[dict[str, Any]] = []
 
@@ -230,6 +230,10 @@ def test_eval_run_gives_a_shard_without_a_trial_index_its_plan_seeds(
     assert _eval_run.main() == 0
     picked = [(r["seeds"], r["base_seed"], r["trial_index_base"]) for r in routes]
     assert picked == [(None, 0, 0), ([7], 0, 0)]
+    assert capsys.readouterr().err.splitlines() == [
+        "eval run: w0: 1/1 succeeded",
+        "eval run: w1: 1/1 succeeded",
+    ]
 
 
 def _job(tmp_path: Path, pending: list[str], max_envs: int = 2) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-//! `rlmesh eval run`: an evaluation request on this machine, in Docker.
+//! `rlmesh eval run`: an evaluation on this machine, in Docker.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -14,6 +14,7 @@ use crate::check::{describe_run_args, docker_inspect, python_command, run_descri
 use crate::cli::EvalRunArgs;
 use crate::image_check::{DESCRIBE_LABEL, ImageConfig, PACKAGE_LABEL};
 
+const CATALOG_PREFIX: &str = "prebuilt/";
 const CATALOG_REGISTRY: &str = "registry.rlmesh.dev";
 const INDEX_SCHEMA: &str = "rlmesh.eval-run.v1";
 const RUN_MODULE: &str = "rlmesh._eval_run";
@@ -23,24 +24,32 @@ pub(crate) fn eval_run(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<i32> {
-    let document = crate::platform::read_request(&args.request)?;
+    let mut resolver = Resolver::new(&args.tag);
+    let document = match &args.file {
+        Some(path) => crate::platform::read_request(path)?,
+        None => {
+            let Some((env, models @ [_, ..])) = args.names.split_last() else {
+                bail!("name one or more models, then the env");
+            };
+            let env = request_name(env);
+            let offered = plan::scenarios(resolver.entry(true, &env, stderr)?);
+            build_request(args, models, &env, &offered)?
+        }
+    };
+    if args.print_request {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&document)?)?;
+        return Ok(0);
+    }
     let request = EvalRequest::parse(&document)?;
-    let (images, ids) = resolve_images(&request, args.catalog.as_deref(), stderr)?;
+    let (images, ids) = resolver.all(&request, stderr)?;
     let plan = plan::compile(&request, &images)?;
     for warning in &plan.warnings {
         writeln!(stderr, "warning: {warning}")?;
     }
-    if args.gpus.is_none() {
-        let needs = plan
-            .models
-            .iter()
-            .filter(|m| m.gpu)
-            .map(|m| &m.model)
-            .chain(plan.workloads.iter().filter(|w| w.env_gpu).map(|w| &w.env));
-        if let Some(name) = needs.into_iter().next() {
-            bail!("{name} needs a GPU (its package declares resourceClass gpu); pass --gpus all");
-        }
-    }
+    let gpus = match &args.gpus {
+        Some(gpus) => Some(gpus.clone()),
+        None => default_gpus(&plan, stderr)?,
+    };
 
     let index_path = args.out.join("index.json");
     if index_path.exists() {
@@ -88,7 +97,7 @@ pub(crate) fn eval_run(
             plan.workloads.len(),
             plan.workloads.len() - pending.len()
         )?;
-        let (verdicts, exit) = run_workloads(args, &plan, &ids, &pending)?;
+        let (verdicts, exit) = run_workloads(args, gpus.as_deref(), &plan, &ids, &pending)?;
         status.extend(verdicts);
         runner = exit_code(exit);
     }
@@ -127,6 +136,152 @@ pub(crate) fn eval_run(
         )?;
     }
     Ok(runner.unwrap_or(i32::from(!failed.is_empty())))
+}
+
+/// The request a model or env name stands for: an image reference as given,
+/// else a catalog name.
+fn request_name(name: &str) -> String {
+    let reference = name.starts_with("docker://")
+        || name.starts_with("sha256:")
+        || name.contains("@sha256:")
+        || name
+            .split_once('/')
+            .is_some_and(|(host, _)| host.contains(['.', ':']) || host == "localhost");
+    match reference {
+        true => name.strip_prefix("docker://").unwrap_or(name).to_string(),
+        false => format!("{CATALOG_PREFIX}{}", shown(name)),
+    }
+}
+
+/// A request name as a person typed it.
+fn shown(name: &str) -> &str {
+    name.strip_prefix(CATALOG_PREFIX).unwrap_or(name)
+}
+
+fn build_request(
+    args: &EvalRunArgs,
+    models: &[String],
+    env: &str,
+    offered: &[(String, Vec<String>)],
+) -> Result<Value> {
+    if args.checkpoint.is_some() && models.len() != 1 {
+        bail!("--checkpoint needs exactly one model, not {}", models.len());
+    }
+    let models: Vec<Value> = models
+        .iter()
+        .map(|model| {
+            let mut entry = json!({"model": request_name(model)});
+            if let Some(checkpoint) = &args.checkpoint {
+                entry["checkpoint"] = json!(checkpoint);
+            }
+            entry
+        })
+        .collect();
+    let tasks: Vec<Value> = expand_tasks(env, offered, &args.tasks)?
+        .into_iter()
+        .map(|task| {
+            let mut entry = json!({"taskId": task, "env": env, "episodes": args.episodes});
+            if let Some(workers) = args.workers {
+                entry["workers"] = json!(workers);
+            }
+            if let Some(seed) = args.seed {
+                entry["seed"] = json!(seed);
+            }
+            entry
+        })
+        .collect();
+    Ok(json!({"models": models, "tasks": tasks}))
+}
+
+/// The task ids `asked` names on an env offering `offered`: a scenario as
+/// given, a group as each of its scenarios. An env without scenarios runs
+/// one task named after it.
+fn expand_tasks(
+    env: &str,
+    offered: &[(String, Vec<String>)],
+    asked: &[String],
+) -> Result<Vec<String>> {
+    let display = shown(env);
+    if offered.is_empty() {
+        return Ok(match asked.is_empty() {
+            true => vec![display.to_string()],
+            false => asked.to_vec(),
+        });
+    }
+    let listing = || {
+        let groups: Vec<String> = offered
+            .iter()
+            .map(|(group, scenarios)| {
+                let first = scenarios[..scenarios.len().min(4)].join(", ");
+                match scenarios.len() {
+                    0..=4 => format!("  {group}: {first}"),
+                    all => format!("  {group}: {first}, ... ({all} in all)"),
+                }
+            })
+            .collect();
+        groups.join("\n")
+    };
+    if asked.is_empty() {
+        bail!(
+            "environment {display} marks no default task; pass --task with one of its groups \
+             or scenarios:\n{}",
+            listing()
+        );
+    }
+    let mut tasks: Vec<String> = Vec::new();
+    for task in asked {
+        let bare = offered
+            .iter()
+            .flat_map(|(group, scenarios)| {
+                scenarios.iter().filter(move |s| {
+                    s.strip_prefix(group.as_str())
+                        .and_then(|s| s.strip_prefix('/'))
+                        == Some(task)
+                })
+            })
+            .count();
+        let scenario = bare == 1
+            || offered
+                .iter()
+                .any(|(_, scenarios)| scenarios.contains(task));
+        let found = match offered.iter().find(|(group, _)| group == task) {
+            _ if scenario => vec![task.clone()],
+            Some((_, scenarios)) => scenarios.clone(),
+            None => bail!(
+                "environment {display} has no single scenario or group {task:?}; it offers:\n{}",
+                listing()
+            ),
+        };
+        for task in found {
+            if !tasks.contains(&task) {
+                tasks.push(task);
+            }
+        }
+    }
+    Ok(tasks)
+}
+
+/// `all` when an image of the plan needs a GPU and Docker here has one.
+fn default_gpus(plan: &Plan, stderr: &mut impl Write) -> Result<Option<String>> {
+    let mut needs = plan
+        .models
+        .iter()
+        .filter(|m| m.gpu)
+        .map(|m| &m.model)
+        .chain(plan.workloads.iter().filter(|w| w.env_gpu).map(|w| &w.env));
+    let Some(name) = needs.next() else {
+        return Ok(None);
+    };
+    let info = docker(&["info", "--format", "{{json .}}"]).unwrap_or_default();
+    if !has_gpus(&serde_json::from_str(&info).unwrap_or_default()) {
+        bail!("{name} needs a GPU (its package declares resourceClass gpu); pass --gpus all");
+    }
+    writeln!(
+        stderr,
+        "eval run: {} needs a GPU; running with --gpus all",
+        shown(name)
+    )?;
+    Ok(Some("all".into()))
 }
 
 fn exit_code(exit: std::process::ExitStatus) -> Option<i32> {
@@ -240,6 +395,7 @@ fn write_index(
 
 fn run_workloads(
     args: &EvalRunArgs,
+    gpus: Option<&str>,
     plan: &Plan,
     ids: &BTreeMap<String, String>,
     pending: &[&str],
@@ -254,7 +410,7 @@ fn run_workloads(
         "seeds": route_seeds(plan),
         "pending": pending,
         "out": args.out,
-        "gpus": args.gpus,
+        "gpus": gpus,
         "volumes": args.volumes,
         "maxEnvs": args.max_envs,
         "status": status_path,
@@ -288,102 +444,214 @@ fn route_seeds(plan: &Plan) -> BTreeMap<&str, Vec<i64>> {
         .collect()
 }
 
-fn resolve_images(
-    request: &EvalRequest,
-    catalog: Option<&str>,
-    stderr: &mut impl Write,
-) -> Result<(Images, BTreeMap<String, String>)> {
-    let mut images = Images::default();
-    let mut ids = BTreeMap::new();
-    for model in &request.models {
-        if !images.models.contains_key(&model.model) {
-            let image = catalog_image(&model.model, catalog);
-            let config = inspect(&image, &mut ids, stderr)?;
-            images.models.insert(
-                model.model.clone(),
-                ImageEntry {
-                    package: package_label(&image, &config)?,
-                    image,
-                    describe: Value::Null,
-                },
-            );
-        }
-    }
-    for task in &request.tasks {
-        if !images.envs.contains_key(&task.env) {
-            let image = catalog_image(&task.env, catalog);
-            let config = inspect(&image, &mut ids, stderr)?;
-            images.envs.insert(
-                task.env.clone(),
-                ImageEntry {
-                    package: package_label(&image, &config)?,
-                    describe: describe(&image, &ids[&image], &config, stderr)?,
-                    image,
-                },
-            );
-        }
-    }
-    Ok((images, ids))
+/// What a request's model and env names run, resolved once each.
+struct Resolver<'a> {
+    tag: &'a str,
+    labelled: Option<Vec<Labelled>>,
+    images: Images,
+    ids: BTreeMap<String, String>,
 }
 
-fn catalog_image(name: &str, catalog: Option<&str>) -> String {
-    let (Some(local_tag), Some(path)) = (catalog, name.strip_prefix("prebuilt/")) else {
-        return name.to_string();
+/// A local image whose package label names a catalog entry.
+struct Labelled {
+    image: String,
+    name: String,
+    id: String,
+}
+
+impl<'a> Resolver<'a> {
+    fn new(tag: &'a str) -> Self {
+        Self {
+            tag,
+            labelled: None,
+            images: Images::default(),
+            ids: BTreeMap::new(),
+        }
+    }
+
+    fn all(
+        mut self,
+        request: &EvalRequest,
+        stderr: &mut impl Write,
+    ) -> Result<(Images, BTreeMap<String, String>)> {
+        for model in &request.models {
+            self.entry(false, &model.model, stderr)?;
+        }
+        for task in &request.tasks {
+            self.entry(true, &task.env, stderr)?;
+        }
+        Ok((self.images, self.ids))
+    }
+
+    fn entry(&mut self, env: bool, name: &str, stderr: &mut impl Write) -> Result<&ImageEntry> {
+        if !self.resolved(env).contains_key(name) {
+            let image = self.pin(if env { "env" } else { "model" }, name, stderr)?;
+            let id = &self.ids[&image];
+            let config = docker_inspect(id)?;
+            let entry = ImageEntry {
+                package: package_label(&image, &config)?,
+                describe: match env {
+                    true => describe(&image, id, &config, stderr)?,
+                    false => Value::Null,
+                },
+                image,
+            };
+            self.resolved(env).insert(name.to_string(), entry);
+        }
+        Ok(&self.resolved(env)[name])
+    }
+
+    fn resolved(&mut self, env: bool) -> &mut BTreeMap<String, ImageEntry> {
+        match env {
+            true => &mut self.images.envs,
+            false => &mut self.images.models,
+        }
+    }
+
+    fn pin(&mut self, kind: &str, name: &str, stderr: &mut impl Write) -> Result<String> {
+        if self.labelled.is_none() && name.starts_with(CATALOG_PREFIX) {
+            self.labelled = Some(labelled_images()?);
+        }
+        let labelled = self.labelled.as_deref().unwrap_or_default();
+        let (image, how) = locate(name, self.tag, labelled, |image| image_id(image).is_some())?;
+        let id = image_id(&image);
+        let pulling = if id.is_none() { ", pulling" } else { "" };
+        writeln!(
+            stderr,
+            "eval run: {kind} {} -> {image} ({how}{pulling})",
+            shown(name)
+        )?;
+        let id = match id {
+            Some(id) => id,
+            None => {
+                pull(&image)?;
+                image_id(&image).with_context(|| format!("docker pull {image} left no image"))?
+            }
+        };
+        self.ids.insert(image.clone(), id);
+        Ok(image)
+    }
+}
+
+/// The image a request name runs, and how it was found. A catalog name
+/// (`prebuilt/<name>`) is the local image whose package label names it at
+/// `tag`, else a local image of exactly `<name>`, else the registry's; any
+/// other name is an image reference as given.
+fn locate(
+    name: &str,
+    tag: &str,
+    labelled: &[Labelled],
+    exists: impl Fn(&str) -> bool,
+) -> Result<(String, &'static str)> {
+    let Some(path) = name.strip_prefix(CATALOG_PREFIX) else {
+        return Ok((
+            name.strip_prefix("docker://").unwrap_or(name).to_string(),
+            "as given",
+        ));
     };
     if path.contains('@') {
-        return format!("{CATALOG_REGISTRY}/{name}");
+        return Ok((format!("{CATALOG_REGISTRY}/{name}"), "registry"));
     }
-    let (repo, tag) = match path.rsplit_once(':') {
+    let (repo, own_tag) = match path.rsplit_once(':') {
         Some((repo, tag)) => (repo, Some(tag)),
         None => (path, None),
     };
-    let local = format!(
-        "rlmesh-{}:{}",
-        repo.replace('/', "-"),
-        tag.unwrap_or(local_tag)
-    );
-    if docker_inspect(&local).is_ok() {
-        return local;
+    let label = repo.replace('/', "-");
+    let want = own_tag.unwrap_or(tag);
+    let mut builds: Vec<&Labelled> = labelled
+        .iter()
+        .filter(|l| l.name == label && l.image.rsplit_once(':').is_some_and(|(_, t)| t == want))
+        .collect();
+    if builds
+        .iter()
+        .any(|l| !l.image.starts_with(CATALOG_REGISTRY))
+    {
+        builds.retain(|l| !l.image.starts_with(CATALOG_REGISTRY));
     }
-    format!(
-        "{CATALOG_REGISTRY}/prebuilt/{repo}:{}",
-        tag.unwrap_or("latest")
-    )
+    builds.sort_by(|a, b| a.image.cmp(&b.image));
+    if builds.iter().any(|l| l.id != builds[0].id) {
+        let images: Vec<&str> = builds.iter().map(|l| l.image.as_str()).collect();
+        bail!(
+            "several local images are {label}:{want} by their {PACKAGE_LABEL} label ({}); \
+             name one as docker://IMAGE",
+            images.join(", ")
+        );
+    }
+    if let Some(build) = builds.first() {
+        return Ok((build.image.clone(), "local build"));
+    }
+    if exists(path) {
+        return Ok((path.to_string(), "local image"));
+    }
+    Ok((
+        format!(
+            "{CATALOG_REGISTRY}/prebuilt/{repo}:{}",
+            own_tag.unwrap_or("latest")
+        ),
+        "registry",
+    ))
 }
 
-fn inspect(
-    image: &str,
-    ids: &mut BTreeMap<String, String>,
-    stderr: &mut impl Write,
-) -> Result<ImageConfig> {
-    if !ids.contains_key(image) {
-        let id = match image_id(image) {
-            Some(id) => id,
-            None => {
-                pull(image, stderr)?;
-                image_id(image).with_context(|| format!("docker pull {image} left no image"))?
-            }
-        };
-        ids.insert(image.to_string(), id);
+fn labelled_images() -> Result<Vec<Labelled>> {
+    let filter = format!("label={PACKAGE_LABEL}");
+    let listed = docker(&[
+        "image",
+        "ls",
+        "--filter",
+        &filter,
+        "--format",
+        "{{.Repository}}:{{.Tag}}",
+    ])?;
+    let images: Vec<&str> = listed.lines().filter(|i| !i.contains("<none>")).collect();
+    if images.is_empty() {
+        return Ok(Vec::new());
     }
-    docker_inspect(&ids[image])
+    let format = format!("{{{{.Id}}}} {{{{json (index .Config.Labels \"{PACKAGE_LABEL}\")}}}}");
+    let mut inspect = vec!["image", "inspect", "--format", &format];
+    inspect.extend(&images);
+    let inspected = docker(&inspect)?;
+    let mut labelled = Vec::new();
+    for (image, line) in images.iter().zip(inspected.lines()) {
+        let (id, label) = line.split_once(' ').unwrap_or_default();
+        let package: Value = serde_json::from_str::<String>(label)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        if let Some(name) = package["name"].as_str() {
+            labelled.push(Labelled {
+                image: (*image).to_string(),
+                name: name.to_string(),
+                id: id.to_string(),
+            });
+        }
+    }
+    Ok(labelled)
+}
+
+fn docker(args: &[&str]) -> Result<String> {
+    let output = Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .context("running docker (is it installed?)")?;
+    if !output.status.success() {
+        bail!(
+            "docker {} failed: {}",
+            args[..2].join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn image_id(image: &str) -> Option<String> {
-    let output = Command::new("docker")
-        .args(["image", "inspect", "--format", "{{.Id}}", image])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    docker(&["image", "inspect", "--format", "{{.Id}}", image])
+        .ok()
+        .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty())
 }
 
-fn pull(image: &str, stderr: &mut impl Write) -> Result<()> {
-    writeln!(stderr, "eval run: pulling {image}")?;
+fn pull(image: &str) -> Result<()> {
     let pulled = Command::new("docker")
         .args(["pull", image])
         .stdin(Stdio::null())
@@ -394,6 +662,20 @@ fn pull(image: &str, stderr: &mut impl Write) -> Result<()> {
         bail!("docker pull {image} failed");
     }
     Ok(())
+}
+
+/// Whether Docker here can run `--gpus`: an `nvidia` runtime, or a CDI NVIDIA GPU.
+fn has_gpus(info: &Value) -> bool {
+    info["Runtimes"].get("nvidia").is_some()
+        || info["DiscoveredDevices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|d| {
+                d["ID"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("nvidia.com/gpu"))
+            })
 }
 
 fn package_label(image: &str, config: &ImageConfig) -> Result<Value> {
@@ -421,6 +703,8 @@ fn describe(image: &str, id: &str, config: &ImageConfig, stderr: &mut impl Write
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
 
     fn workload(episodes: u64) -> Workload {
@@ -477,6 +761,197 @@ mod tests {
             got.is_some_and(|why| why.contains("no image ids")),
             "{got:?}"
         );
+    }
+
+    fn run_args(argv: &[&str]) -> EvalRunArgs {
+        let argv = ["rlmesh", "eval", "run"].iter().chain(argv);
+        match crate::cli::Cli::try_parse_from(argv).unwrap().command {
+            crate::cli::Command::Eval(crate::cli::EvalArgs {
+                command: crate::cli::EvalCommand::Run(args),
+            }) => args,
+            _ => unreachable!(),
+        }
+    }
+
+    fn noop_scenarios() -> Vec<(String, Vec<String>)> {
+        let catalog: Vec<Value> = [
+            "box4-disc2",
+            "box4-disc2/slow",
+            "box4-disc2/flaky",
+            "box2-multi",
+            "box2-multi/slow",
+        ]
+        .iter()
+        .map(|id| json!({"id": id, "params": {}}))
+        .collect();
+        plan::scenarios(&ImageEntry {
+            describe: json!({"variants": {"catalog": catalog}}),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn arguments_build_the_request_eval_submit_takes() {
+        let args = run_args(&[
+            "smolvla/libero",
+            "docker://pi0:dev",
+            "libero",
+            "--task",
+            "libero_spatial/3",
+            "-n",
+            "50",
+            "--workers",
+            "5",
+            "--seed",
+            "7",
+        ]);
+        let offered = vec![(
+            "libero_spatial".to_string(),
+            vec!["libero_spatial/3".to_string()],
+        )];
+        let (models, env) = args.names.split_at(2);
+        let request = build_request(&args, models, &request_name(&env[0]), &offered).unwrap();
+        assert_eq!(
+            request,
+            json!({
+                "models": [{"model": "prebuilt/smolvla/libero"}, {"model": "pi0:dev"}],
+                "tasks": [{"taskId": "libero_spatial/3", "env": "prebuilt/libero",
+                           "episodes": 50, "workers": 5, "seed": 7}],
+            })
+        );
+        EvalRequest::parse(&request).unwrap();
+
+        let args = run_args(&["noop/base", "noop", "--checkpoint", "best"]);
+        let request = build_request(&args, &args.names[..1], "prebuilt/noop", &[]).unwrap();
+        assert_eq!(
+            request["models"],
+            json!([{"model": "prebuilt/noop/base", "checkpoint": "best"}])
+        );
+        assert_eq!(
+            request["tasks"],
+            json!([{"taskId": "noop", "env": "prebuilt/noop", "episodes": 5}])
+        );
+
+        let args = run_args(&["a", "b", "noop", "--checkpoint", "best"]);
+        let refused = build_request(&args, &args.names[..2], "prebuilt/noop", &[]).unwrap_err();
+        assert!(
+            refused.to_string().contains("exactly one model"),
+            "{refused}"
+        );
+        assert!(
+            crate::cli::Cli::try_parse_from(["rlmesh", "eval", "run", "-f", "r.json", "-n", "3"])
+                .is_err()
+        );
+        assert!(crate::cli::Cli::try_parse_from(["rlmesh", "eval", "run"]).is_err());
+    }
+
+    #[test]
+    fn a_task_names_a_scenario_or_expands_a_group() {
+        let offered = noop_scenarios();
+        let tasks = |asked: &[&str]| {
+            let asked: Vec<String> = asked.iter().map(|t| t.to_string()).collect();
+            expand_tasks("prebuilt/noop", &offered, &asked)
+        };
+        for (asked, want) in [
+            (&["box4-disc2"][..], &["box4-disc2"][..]),
+            (&["box4-disc2/slow"], &["box4-disc2/slow"]),
+            (&["tasks"], &["tasks/box4-disc2", "tasks/box2-multi"]),
+            (
+                &["box2-multi", "tasks"],
+                &["box2-multi", "tasks/box4-disc2", "tasks/box2-multi"],
+            ),
+        ] {
+            assert_eq!(tasks(asked).unwrap(), want, "{asked:?}");
+        }
+        for (asked, says) in [
+            (&[][..], "marks no default task"),
+            (&["slow"], "no single scenario or group \"slow\""),
+            (&["box9"], "box4-disc2: box4-disc2/slow, box4-disc2/flaky"),
+        ] {
+            let error = tasks(asked).unwrap_err().to_string();
+            assert!(error.contains(says), "{asked:?}: {error}");
+        }
+        assert_eq!(expand_tasks("prebuilt/hello", &[], &[]).unwrap(), ["hello"]);
+    }
+
+    #[test]
+    fn a_name_is_a_reference_a_labelled_local_build_a_local_image_or_the_registry() {
+        let labelled = |image: &str, name: &str, id: &str| Labelled {
+            image: image.into(),
+            name: name.into(),
+            id: id.into(),
+        };
+        let local = [
+            labelled("rlmesh-noop-env:dev", "noop", "sha256:env"),
+            labelled("rlmesh-noop-env:latest", "noop", "sha256:old"),
+            labelled(
+                "registry.rlmesh.dev/prebuilt/noop:latest",
+                "noop",
+                "sha256:pulled",
+            ),
+            labelled("rlmesh-noop-base:dev", "noop-base", "sha256:base"),
+            labelled("mine/noop-base:dev", "noop-base", "sha256:base"),
+            labelled("a:dev", "twice", "sha256:a"),
+            labelled("b:dev", "twice", "sha256:b"),
+        ];
+        let exists = |image: &str| image == "hello:1";
+        let found = |name: &str, tag: &str| locate(&request_name(name), tag, &local, exists);
+        for (name, tag, image, how) in [
+            ("noop", "dev", "rlmesh-noop-env:dev", "local build"),
+            ("noop", "latest", "rlmesh-noop-env:latest", "local build"),
+            ("noop:dev", "latest", "rlmesh-noop-env:dev", "local build"),
+            ("noop/base", "dev", "mine/noop-base:dev", "local build"),
+            (
+                "noop/base",
+                "latest",
+                "registry.rlmesh.dev/prebuilt/noop/base:latest",
+                "registry",
+            ),
+            ("hello:1", "dev", "hello:1", "local image"),
+            ("docker://hello:1", "dev", "hello:1", "as given"),
+            (
+                "ghcr.io/acme/env:1",
+                "dev",
+                "ghcr.io/acme/env:1",
+                "as given",
+            ),
+            (
+                "prebuilt/noop@sha256:abc",
+                "dev",
+                "registry.rlmesh.dev/prebuilt/noop@sha256:abc",
+                "registry",
+            ),
+            ("noop@sha256:abc", "dev", "noop@sha256:abc", "as given"),
+        ] {
+            assert_eq!(
+                found(name, tag).unwrap(),
+                (image.to_string(), how),
+                "{name} at {tag}"
+            );
+        }
+        let error = found("twice", "dev").unwrap_err().to_string();
+        assert!(error.contains("a:dev, b:dev"), "{error}");
+        assert_eq!(request_name("sha256:abc"), "sha256:abc");
+        assert_eq!(request_name("prebuilt/noop"), "prebuilt/noop");
+    }
+
+    #[test]
+    fn docker_has_gpus_through_the_nvidia_runtime_or_a_cdi_device() {
+        for (info, want) in [
+            (json!({"Runtimes": {"runc": {}, "nvidia": {}}}), true),
+            (
+                json!({"Runtimes": {"runc": {}}, "DiscoveredDevices": [{"Source": "cdi", "ID": "nvidia.com/gpu=all"}]}),
+                true,
+            ),
+            (
+                json!({"Runtimes": {"runc": {}}, "DiscoveredDevices": [{"Source": "cdi", "ID": "vendor.com/fpga=0"}]}),
+                false,
+            ),
+            (json!({"Runtimes": {"runc": {}}}), false),
+            (Value::Null, false),
+        ] {
+            assert_eq!(has_gpus(&info), want, "{info}");
+        }
     }
 
     #[test]

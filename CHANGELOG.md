@@ -9,10 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Breaking
 
 - **The session wire is revision 3.** A build on revision 2 (0.2.0-alpha.2 to 0.2.0-alpha.6) and one on revision 3 refuse each other by name. Migration: rebuild images and reflash boards on this release.
+- **`rlmesh eval run` takes models and an environment by name.** Before: `rlmesh eval run REQUEST --catalog[=TAG]` ran a request file, and a `prebuilt/...` name ran the local image `rlmesh-<model>-<env>:TAG` when one existed, so a local build under another image name, such as `rlmesh-noop-env`, was passed over for the registry's. After: `rlmesh eval run MODEL... ENV --task TASK` builds the request, `-f REQUEST` runs a request file, and a catalog name runs the local image whose `dev.rlmesh.package` label names it at `--tag` (`latest` by default), else a local image of that reference, else the registry's. Migration: pass a request file as `-f REQUEST`, and `--tag TAG` where you passed `--catalog=TAG`.
 
 ### Added
 
 - `rlmesh.adapters.convert_rotation(value, from_encoding, to_encoding, *, reference=None)` converts rotations between the encodings adapters use, on NumPy arrays, single or batched. It runs the adapters' own conversion code, so an environment that tracks its own pose can compose and report orientations without scipy. `"matrix"` is a `(..., 3, 3)` rotation matrix, so you compose with `@`; a matrix input that is not a rotation is refused, as a `post_rotate` value is. A quaternion result takes the sign nearer to `reference`, so passing the previous quaternion keeps a reported orientation continuous. `axis_angle` to a quaternion uses the half-angle formula, so a rotation vector past pi keeps its negative scalar part and converts back to itself; an adapter keeps its matrix path for that pair. `RotationForm` names the encodings it accepts.
+- `rlmesh eval run` expands `--task GROUP` into the group's scenarios, and maps `-n`, `--workers`, `--seed` and `--checkpoint` onto the request's fields. `--print-request` prints the request, as `rlmesh eval submit` takes it, and exits. An image whose package declares `resourceClass: gpu` runs with `--gpus all` when Docker on the machine has GPUs. The run prints what each name resolved to and a line per workload as it finishes.
 
 ### Changed
 
