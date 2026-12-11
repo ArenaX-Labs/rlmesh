@@ -40,7 +40,7 @@ pub(crate) fn eval_run(
         writeln!(stdout, "{}", serde_json::to_string_pretty(&document)?)?;
         return Ok(0);
     }
-    let request = EvalRequest::parse(&document)?;
+    let request = one_worker_per_task(EvalRequest::parse(&document)?);
     let (images, ids) = resolver.all(&request, stderr)?;
     let plan = plan::compile(&request, &images)?;
     for warning in &plan.warnings {
@@ -136,6 +136,14 @@ pub(crate) fn eval_run(
         )?;
     }
     Ok(runner.unwrap_or(i32::from(!failed.is_empty())))
+}
+
+/// `request` with every task that names no `workers` on one env container.
+fn one_worker_per_task(mut request: EvalRequest) -> EvalRequest {
+    for task in &mut request.tasks {
+        task.workers.get_or_insert(1);
+    }
+    request
 }
 
 /// The request a model or env name stands for: an image reference as given,
@@ -843,6 +851,63 @@ mod tests {
                 .is_err()
         );
         assert!(crate::cli::Cli::try_parse_from(["rlmesh", "eval", "run"]).is_err());
+    }
+
+    #[test]
+    fn a_local_task_runs_on_one_env_container_and_draws_the_seeds_of_any_split() {
+        let catalog: Vec<Value> = ["box4-disc2", "box4-disc2/slow"]
+            .iter()
+            .map(|id| json!({"id": id, "params": {}}))
+            .collect();
+        let images = Images {
+            models: [("m".to_string(), ImageEntry::default())].into(),
+            envs: [(
+                "e".to_string(),
+                ImageEntry {
+                    describe: json!({"variants": {"catalog": catalog}}),
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        };
+        let typed = json!({
+            "models": [{"model": "m"}],
+            "tasks": [{"taskId": "box4-disc2", "env": "e", "episodes": 4},
+                      {"taskId": "box4-disc2/slow", "env": "e", "episodes": 4, "seed": 7}],
+        });
+        let mut split = typed.clone();
+        for task in split["tasks"].as_array_mut().unwrap() {
+            task["workers"] = json!(4);
+        }
+        let compile = |document: &Value, local: bool| {
+            let request = EvalRequest::parse(document).unwrap();
+            let request = if local {
+                one_worker_per_task(request)
+            } else {
+                request
+            };
+            plan::compile(&request, &images).unwrap()
+        };
+        let seeds = |plan: &Plan| {
+            let mut tasks: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+            for w in &plan.workloads {
+                tasks
+                    .entry(w.task.clone())
+                    .or_default()
+                    .extend(w.episode_seeds());
+            }
+            tasks.values_mut().for_each(|s| s.sort_unstable());
+            tasks
+        };
+        let local = compile(&typed, true);
+        assert_eq!(local.workloads.len(), 2);
+        for (name, plan) in [
+            ("--workers 4", compile(&split, true)),
+            ("platform default", compile(&typed, false)),
+        ] {
+            assert_eq!(plan.workloads.len(), 8, "{name}");
+            assert_eq!(seeds(&plan), seeds(&local), "{name}");
+        }
     }
 
     #[test]

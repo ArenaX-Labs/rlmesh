@@ -304,8 +304,8 @@ pub struct EvalRunArgs {
     /// Episodes per task.
     #[arg(short = 'n', long, default_value_t = 5, value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "file")]
     pub episodes: i64,
-    /// Env containers each task's episodes split over; one per episode when
-    /// not given.
+    /// Env containers each task's episodes split over; 1 when not given, where
+    /// the platform starts one per episode.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "file")]
     pub workers: Option<i64>,
     /// The seed base every episode's seed derives from; 0 when not given.
