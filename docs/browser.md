@@ -1,11 +1,15 @@
 # The browser binding and its gateway
 
-This binding is not built in CI and lags the Python API.
+Status: unreleased. A release of RLMesh has no browser support. It is fenced
+behind the `gateway` cargo feature of `rlmesh-session` and `rlmesh-cli`:
 
-Status: Experimental (protocol v2). The `rlmesh` npm package
-(`javascript/rlmesh`) is fenced for 0.2: CI builds and tests it, but the release
-workflow does not publish npm packages. Build from source to experiment; the API
-may change.
+- CI builds and tests the Rust side in its fenced test pass. That covers
+  `rlmesh-gateway`, the browser token store and `rlmesh pair --browser`.
+- CI does not build or test the wasm module or the `rlmesh` npm package
+  (`javascript/rlmesh`), and the release workflow does not publish them.
+  They may lag the Python API.
+
+Build from source to try it. The API may change.
 
 A browser page cannot open a v2 session's own transport: it has no raw TCP
 or UDP, so neither Zenoh nor gRPC can run there. The browser binding is
@@ -191,6 +195,16 @@ revoke` detaches exactly that browser.
 
 ## Running it
 
+Both `rlmesh` binaries in a browser pairing need the feature: the one that
+runs `pair --browser`, and the robot's rlmeshd, which refuses a browser
+pairing without it.
+
+```sh
+cargo build --release -p rlmesh-cli --features gateway
+```
+
+The demo and the tests build what they need:
+
 ```sh
 mise run demo:web     # the example robot and the gateway; open the http://127.0.0.1:18080/#t=… it prints
 mise run test:js      # wasm tests under Node, the .wasm checks, strict tsc, JS unit tests
@@ -201,9 +215,7 @@ mise run check:sans-io
 The tools (wasm-bindgen 0.2.129, which must equal the crate pin, and
 binaryen's wasm-opt) are scoped in `javascript/mise.toml` with their own
 lock, like the C# tools: `setup:js` installs them, the wasm32 Rust target
-and the npm dev dependencies, and no other check needs them. The CI
-`browser` job runs the browser gates only when the wasm, gateway,
-session-core, wire or JS inputs change.
+and the npm dev dependencies, and no other check needs them.
 
 The sans-IO crate (`rlmesh-session-core`: the wire, the spec and the state
 machines) carries its own `clippy.toml` that bans `Instant::now`,

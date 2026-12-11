@@ -47,6 +47,8 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [features]
 default = ["std"]
+# Unreleased: the browser pairing kind, for the session's browser gateway.
+gateway = []
 std = [
   "blake2/std",
   "blake3/std",

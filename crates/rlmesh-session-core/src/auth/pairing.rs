@@ -29,7 +29,13 @@ pub const WRONG_CODES: u32 = 5;
 /// The kind a laptop pairs as.
 pub const MACHINE: &str = "machine";
 /// The kind a browser token pairs as, for the gateway that holds its key.
+#[cfg(feature = "gateway")]
 pub const BROWSER: &str = "browser";
+const KINDS: &[&str] = &[
+    MACHINE,
+    #[cfg(feature = "gateway")]
+    BROWSER,
+];
 /// The longest name a laptop may give.
 pub const MAX_NAME: usize = 64;
 
@@ -300,13 +306,13 @@ impl Pairings {
                 let Ok(nonce) = codec::decode_pair_nonce(opened.body) else {
                     return Answer::Once(refusal(CtlStatus::InvalidRequest, "a malformed nonce"));
                 };
-                if ![MACHINE, BROWSER].contains(&nonce.kind.as_str())
+                if !KINDS.contains(&nonce.kind.as_str())
                     || nonce.name.is_empty()
                     || nonce.name.len() > MAX_NAME
                 {
                     return Answer::Once(refusal(
                         CtlStatus::InvalidRequest,
-                        "a machine or browser pairs with a name of 1 to 64 bytes",
+                        "a known kind pairs with a name of 1 to 64 bytes",
                     ));
                 }
                 match linked.commit.reveal(&nonce.ni) {
@@ -595,9 +601,8 @@ impl core::fmt::Debug for Pairing {
 }
 
 impl Pairing {
-    /// Starts exchange `exchange` (16 random bytes) with `device`, the key this machine (or the
-    /// browser token it holds) will attach with, under the name `name`, as `kind` ([`MACHINE`]
-    /// or [`BROWSER`]).
+    /// Starts exchange `exchange` (16 random bytes) with `device`, the key it will attach with,
+    /// under the name `name`, as `kind` ([`MACHINE`] or another kind this build pairs).
     ///
     /// # Errors
     /// [`PairError::Handshake`].
@@ -897,12 +902,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_machine_or_browser_with_a_name_of_1_to_64_bytes_may_pair() {
+    fn only_a_known_kind_with_a_name_of_1_to_64_bytes_may_pair() {
         let long = "a".repeat(MAX_NAME);
         let over = "a".repeat(MAX_NAME + 1);
         for (i, (name, kind, accepted)) in [
             (long.as_str(), MACHINE, true),
-            ("a", BROWSER, true),
+            ("a", "browser", cfg!(feature = "gateway")),
             ("", MACHINE, false),
             (over.as_str(), MACHINE, false),
             ("a", "robot", false),

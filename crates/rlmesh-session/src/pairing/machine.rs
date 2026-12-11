@@ -40,7 +40,7 @@ fn pair_failed(err: PairError) -> SessionError {
 }
 
 /// Pairs this machine with the rlmeshd at `base` as `name`, of `kind`
-/// ([`pairing::MACHINE`], or [`pairing::BROWSER`] for a browser token):
+/// ([`pairing::MACHINE`], or another kind this build pairs):
 /// `show` gets the code to type on the robot (`rlmesh pair approve`), and
 /// the result arrives once the owner has.
 ///

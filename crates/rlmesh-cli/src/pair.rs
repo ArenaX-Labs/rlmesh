@@ -9,21 +9,26 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use rlmesh_session::address::Address;
-use rlmesh_session::auth::pairing::{BROWSER, MACHINE};
-use rlmesh_session::pairing::{self, BrowserToken, HostFile};
+use rlmesh_session::auth::pairing::MACHINE;
+use rlmesh_session::pairing::{self, HostFile, Paired};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{PairArgs, PairCommand};
+
+#[cfg(feature = "gateway")]
+mod browser;
 
 const PAIRED_DAYS: i64 = 180;
 
 /// The local channel's socket in rlmeshd's state directory.
 pub const SOCKET: &str = "pair.sock";
 fn default_cap(kind: &str) -> &'static str {
-    if kind == BROWSER { "model" } else { "operator" }
+    match kind {
+        #[cfg(feature = "gateway")]
+        rlmesh_session::auth::pairing::BROWSER => "model",
+        _ => "operator",
+    }
 }
-
-const GATEWAY_PORT: u16 = 18080;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -77,17 +82,23 @@ pub async fn pair(args: &PairArgs, stdout: &mut impl Write) -> Result<()> {
         }
         None => {
             let host = args.host.as_deref().context("name the robot's host")?;
-            pair_machine(host, args.name.as_deref(), args.browser, stdout).await
+            #[cfg(feature = "gateway")]
+            if args.browser {
+                return browser::pair(host, args.name.as_deref(), stdout).await;
+            }
+            pair_machine(host, args.name.as_deref(), stdout).await
         }
     }
 }
 
-async fn pair_machine(
+/// Pairs with the rlmeshd at `host` as `name`, of `kind`: the address it
+/// dialed, and what rlmeshd approved.
+async fn pair_as(
     host: &str,
-    name: Option<&str>,
-    browser: bool,
+    name: &str,
+    kind: &'static str,
     stdout: &mut impl Write,
-) -> Result<()> {
+) -> Result<(String, Paired)> {
     let address = Address::session(host)?;
     let Some(named) = address.host.clone() else {
         bail!("{host:?} names no host: give the robot's, as robot.local or 10.0.0.5:7447");
@@ -98,38 +109,25 @@ async fn pair_machine(
         ..named
     }
     .to_string();
-    let name = match (name, browser) {
-        (Some(name), _) => name.to_string(),
-        (None, true) => "browser".into(),
-        (None, false) => hostname().unwrap_or_else(|| "machine".into()),
-    };
-    let kind = if browser { BROWSER } else { MACHINE };
     writeln!(
         stdout,
         "pairing with rlmeshd at {dialed} as {name} ({kind})"
     )?;
     stdout.flush()?;
-    let paired = pairing::pair(base, &name, kind, |sas| {
+    let paired = pairing::pair(base, name, kind, |sas| {
         let _ = writeln!(stdout, "Confirm on the robot: rlmesh pair approve {sas}");
         let _ = stdout.flush();
     })
     .await?;
-    if browser {
-        let token = pairing::new_token()?;
-        let path = pairing::browsers_path()
-            .context("no home directory for ~/.config/rlmesh/browsers.toml")?;
-        BrowserToken::new(&paired, &token).add(&path)?;
-        writeln!(
-            stdout,
-            "paired a browser with {} as device {} ({}); this machine's rlmesh-gateway \
-             serves it, its page opened as (shown once):\n\
-             http://127.0.0.1:{GATEWAY_PORT}/#t={token}",
-            paired.info.host_id,
-            paired.info.device,
-            path.display()
-        )?;
-        return Ok(());
-    }
+    Ok((dialed, paired))
+}
+
+async fn pair_machine(host: &str, name: Option<&str>, stdout: &mut impl Write) -> Result<()> {
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => hostname().unwrap_or_else(|| "machine".into()),
+    };
+    let (dialed, paired) = pair_as(host, &name, MACHINE, stdout).await?;
     let file = HostFile::new(&paired, &dialed);
     let dir = pairing::hosts_dir().context("no home directory for ~/.config/rlmesh/hosts")?;
     let path = file.write(&dir)?;

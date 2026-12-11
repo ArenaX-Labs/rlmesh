@@ -807,6 +807,7 @@ pub struct PairArgs {
     /// Pair a browser token instead: a device of its own (default cap
     /// model), which this machine's rlmesh-gateway attaches its browser
     /// with. Prints the token once.
+    #[cfg(feature = "gateway")]
     #[arg(long)]
     pub browser: bool,
     #[command(subcommand)]
@@ -815,14 +816,13 @@ pub struct PairArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PairCommand {
-    /// On the robot: list the machines and browsers waiting, and approve
-    /// the one showing CODE (typed, or asked for).
+    /// On the robot: list the machines waiting, and approve the one
+    /// showing CODE (typed, or asked for).
     Approve {
         /// The 6-digit code the machine shows.
         code: Option<String>,
         /// The highest class it may attach and lease at: observer,
-        /// scripted, model or operator (default operator for a machine,
-        /// model for a browser).
+        /// scripted, model or operator (default operator for a machine).
         #[arg(long, value_name = "CLASS")]
         max: Option<String>,
         /// rlmeshd's state directory (default: `rlmesh/daemon` in the user
@@ -916,5 +916,16 @@ mod tests {
             .to_string();
         let ours = Session::parse("quic", "--board-data <BOARD_DATA>").expect_err("refused");
         assert!(cli.contains(&ours), "{cli:?} vs {ours:?}");
+    }
+
+    #[test]
+    fn only_a_gateway_build_pairs_a_browser() {
+        use clap::Parser;
+
+        let refused = super::Cli::try_parse_from(["rlmesh", "pair", "robot.local", "--browser"])
+            .err()
+            .map(|err| err.kind());
+        let want = (!cfg!(feature = "gateway")).then_some(clap::error::ErrorKind::UnknownArgument);
+        assert_eq!(refused, want);
     }
 }

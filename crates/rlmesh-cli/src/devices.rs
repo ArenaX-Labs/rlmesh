@@ -53,7 +53,7 @@ pub struct Table {
 pub struct Entry {
     /// Its static X25519 public key, base32.
     pub public_key: String,
-    /// What it is (`machine`, `board`, `browser`), as pairing records it.
+    /// What it is (`machine`, `board`), as pairing records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// The robot name a board was provisioned under, which it may pin.
@@ -68,7 +68,8 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<Vec<String>>,
     /// `embodiment`, `controller` (an observer always may attach); by its kind when
-    /// absent: a board embodies, a browser controls, a machine does both.
+    /// absent: a board embodies, a machine (or an entry of no kind) does both,
+    /// and another kind is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
     /// The day (`YYYY-MM-DD`, UTC) from which it may no longer attach; it never
@@ -191,8 +192,12 @@ impl Entry {
             Some(roles) => roles.iter().map(|r| role(r)).collect::<Result<_>>()?,
             None => match self.kind.as_deref() {
                 Some("board") => vec![Role::Embodiment],
-                Some("browser") => vec![Role::Controller],
-                _ => vec![Role::Embodiment, Role::Controller],
+                #[cfg(feature = "gateway")]
+                Some(rlmesh_session::auth::pairing::BROWSER) => vec![Role::Controller],
+                None | Some(rlmesh_session::auth::pairing::MACHINE) => {
+                    vec![Role::Embodiment, Role::Controller]
+                }
+                Some(kind) => bail!("kind {kind:?} has no default roles: list its roles"),
             },
         };
         access.roles.push(Role::Observer);
@@ -457,6 +462,42 @@ mod tests {
         assert_eq!(ids, ["new"], "the expired device is dropped");
         table.devices.get_mut("new").expect("new").expires = Some("someday".into());
         assert!(table.host().is_err(), "a bad date is refused");
+    }
+
+    #[test]
+    fn only_a_kind_this_build_pairs_has_default_roles() {
+        let access = |kind: &str| {
+            Entry {
+                public_key: String::new(),
+                kind: Some(kind.into()),
+                name: None,
+                max_priority: "model".into(),
+                parts: None,
+                verbs: None,
+                roles: None,
+                expires: None,
+            }
+            .access()
+            .map(|a| a.roles)
+        };
+        assert_eq!(
+            access("machine").expect("machine"),
+            [Role::Embodiment, Role::Controller, Role::Observer]
+        );
+        assert_eq!(
+            access("board").expect("board"),
+            [Role::Embodiment, Role::Observer]
+        );
+        assert!(access("robot").is_err());
+        let browser = access("browser");
+        if cfg!(feature = "gateway") {
+            assert_eq!(
+                browser.expect("browser"),
+                [Role::Controller, Role::Observer]
+            );
+        } else {
+            assert!(browser.is_err());
+        }
     }
 
     #[test]

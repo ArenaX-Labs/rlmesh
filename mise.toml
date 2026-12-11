@@ -1,6 +1,6 @@
 [vars]
-fenced_test = "rlmesh-cockpit/collect,rlmesh-session/gateway"
-fenced_lint = "rlmesh-cockpit/collect,rlmesh-session/gateway"
+fenced_test = "rlmesh-cli/gateway,rlmesh-cockpit/collect"
+fenced_lint = "rlmesh-cli/gateway,rlmesh-cockpit/collect"
 
 [tools]
 rust = { version = "1.99", components = "rustfmt,clippy" }
@@ -269,7 +269,7 @@ wait_for = ["setup:python"]
 run = '''
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" &&
   cargo nextest run --workspace --all-targets -E 'not (binary(parity_fixtures) | binary(parity_defaults))' &&
-  cargo nextest run -p rlmesh-cockpit -p rlmesh-session --all-targets --features {{vars.fenced_test}} &&
+  cargo nextest run -p rlmesh-cli -p rlmesh-cockpit -p rlmesh-session -p rlmesh-session-core --all-targets --features {{vars.fenced_test}} &&
   cargo test --workspace --doc
 '''
 

@@ -918,6 +918,25 @@ async fn a_machine_pairs_by_the_code_typed_on_the_robot_and_attaches_at_its_cap(
         })
         .await
         .expect("attached as laptop-josh");
+}
+
+#[cfg(all(unix, feature = "gateway"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_token_pairs_as_a_device_of_its_own_at_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tempfile::tempdir().expect("tempdir");
+    let daemon = Daemon::spawn(state.path(), None);
+    let robot = std::net::SocketAddr::from(([127, 0, 0, 1], daemon.base.port()));
+    let laptop = tempfile::tempdir().expect("tempdir");
+    let approve = |code: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rlmesh"))
+            .args(["pair", "approve", code])
+            .env("RLMESH_STATE_DIR", state.path())
+            .output()
+            .expect("rlmesh pair approve")
+    };
+    let enrolled =
+        || std::fs::read_to_string(state.path().join("devices.toml")).unwrap_or_default();
 
     let mut pair = Command::new(env!("CARGO_BIN_EXE_rlmesh"))
         .args(["pair", &robot.to_string(), "--browser", "--name", "web"])
@@ -955,7 +974,7 @@ async fn a_machine_pairs_by_the_code_typed_on_the_robot_and_attaches_at_its_cap(
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
-    let found = rlmesh_session::pairing::BrowserToken::find(&browsers, &token)
+    let found = rlmesh_session::gateway::BrowserToken::find(&browsers, &token)
         .expect("readable")
         .expect("the token's entry");
     let browser = daemon

@@ -4,7 +4,7 @@
 //! - **Token:** every socket needs one, carried in the WebSocket subprotocol list as
 //!   `rlmesh.token.<token>` next to `rlmesh.v2`, never in the URL. The gateway answers with
 //!   `rlmesh.v2` only, never echoes the token, and keeps only token hashes
-//!   ([`pairing::token_hash`]). A token is either this machine's page token
+//!   ([`token_hash`]). A token is either this machine's page token
 //!   (`RLMESH_GATEWAY_TOKEN` or `--token-file`; the page gets it in its URL fragment), whose
 //!   browser attaches with the gateway's own credential at `--max-priority` at most, or a
 //!   browser token paired with the host (`rlmesh pair HOST --browser`), a device of its own
@@ -27,7 +27,7 @@ use tracing::warn;
 
 use crate::auth::Credential;
 use crate::crypto::Key;
-use crate::pairing::{self, BrowserToken};
+use crate::gateway::{BrowserToken, token_hash};
 
 /// The subprotocol the gateway selects: the session protocol generation.
 pub const SUBPROTOCOL: &str = "rlmesh.v2";
@@ -50,7 +50,7 @@ pub enum Origins {
 /// The checks every upgrade and connection gets.
 #[derive(Debug, Clone)]
 pub struct Policy {
-    /// The hash of this machine's page token ([`pairing::token_hash`]), if
+    /// The hash of this machine's page token ([`token_hash`]), if
     /// it has one.
     pub page: Option<[u8; 32]>,
     /// The browser tokens paired on this machine ([`BrowserToken`]), read
@@ -193,7 +193,7 @@ impl Policy {
             .find_map(|p| p.strip_prefix(TOKEN_PREFIX))
             .ok_or(Reject::MissingToken)?;
         if let Some(page) = self.page
-            && Key::from_bytes(page).ct_eq(&Key::from_bytes(pairing::token_hash(got)))
+            && Key::from_bytes(page).ct_eq(&Key::from_bytes(token_hash(got)))
         {
             return Ok(Bearer::Page);
         }
@@ -319,7 +319,7 @@ mod tests {
 
     fn policy() -> Policy {
         Policy {
-            page: Some(pairing::token_hash(TOK)),
+            page: Some(token_hash(TOK)),
             browsers: None,
             origins: Origins::List(default_origins("127.0.0.1".parse().unwrap(), 18080, false)),
             max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,

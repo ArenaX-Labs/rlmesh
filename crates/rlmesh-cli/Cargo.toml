@@ -29,6 +29,8 @@ path = "src/bin/docker_credential_rlmesh.rs"
 
 [features]
 cockpit = ["dep:rlmesh-cockpit"]
+# Unreleased: `rlmesh pair HOST --browser`, for the browser gateway.
+gateway = ["rlmesh-session/gateway"]
 
 [dependencies]
 anyhow = { workspace = true }

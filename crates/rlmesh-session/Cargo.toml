@@ -77,6 +77,7 @@ gateway = [
   "dep:tokio-rustls",
   "dep:tower-http",
   "dep:tracing-subscriber",
+  "rlmesh-session-core/gateway",
   "tokio/net",
 ]
 record = ["dep:mcap"]
