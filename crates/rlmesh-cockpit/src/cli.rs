@@ -7,9 +7,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rlmesh_session::SessionAddress;
-use rlmesh_session::record::Rolling;
 use rlmesh_session::wire::{ParticipantId, PriorityClass, Role};
 
+use crate::ui::LiveBar;
 use crate::{CockpitApp, Feed, Model, ModelConfig, Replay};
 
 /// The RLMesh cockpit: live channels, declared vs measured rates, why each
@@ -35,15 +35,10 @@ pub struct CockpitArgs {
     /// How long to wait for the session host, in seconds.
     #[arg(long, default_value_t = 10.0)]
     pub timeout: f64,
-    /// The recordings directory of a host on this machine (`rlmesh host
-    /// --record-dir`), for episodes; the host's default when absent.
-    #[arg(long, value_name = "DIR")]
-    pub record_dir: Option<PathBuf>,
-    /// The dataset episodes are collected into (`collected/{dataset}/`
-    /// under the recordings directory).
+    /// Where episodes go.
     #[cfg(feature = "collect")]
-    #[arg(long, default_value = "default")]
-    pub dataset: String,
+    #[command(flatten)]
+    pub collect: crate::collect::Args,
 }
 
 // The address may carry its key: `Debug` leaves it out.
@@ -58,10 +53,9 @@ impl std::fmt::Debug for CockpitArgs {
             .field("address_file", &self.address_file)
             .field("replay", &self.replay)
             .field("id", &self.id)
-            .field("timeout", &self.timeout)
-            .field("record_dir", &self.record_dir);
+            .field("timeout", &self.timeout);
         #[cfg(feature = "collect")]
-        debug.field("dataset", &self.dataset);
+        debug.field("collect", &self.collect);
         debug.finish()
     }
 }
@@ -171,18 +165,17 @@ async fn live(args: &CockpitArgs, address: &SessionAddress) -> Result<(), Error>
         }
     });
     let feed = Feed::start(participant, wake).await?;
-    let recordings = args.record_dir.clone().or_else(Rolling::default_dir);
-    #[cfg(feature = "collect")]
-    let dataset = args.dataset.clone();
-    #[cfg(not(feature = "collect"))]
-    let dataset = String::new();
+    let bar = LiveBar {
+        #[cfg(feature = "collect")]
+        episodes: crate::collect::Episodes::new(&args.collect),
+        ..LiveBar::default()
+    };
     window(format!("RLMesh cockpit · {address}"), move |cc| {
         let _ = ctx.set(cc.egui_ctx.clone());
         Ok(CockpitApp::new(
             feed,
             Model::new(me, ModelConfig::default()),
-            recordings.map(Rolling::new),
-            dataset,
+            bar,
         ))
     })
 }

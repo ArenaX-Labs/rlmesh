@@ -3,14 +3,9 @@
 //! verbs the operator asked for (live only).
 
 use std::path::{Path, PathBuf};
-#[cfg(feature = "collect")]
-use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "collect")]
-use rlmesh_session::record::Episode;
-use rlmesh_session::record::{self, Rolling};
-use rlmesh_session::wire::SessionId;
+use rlmesh_session::record;
 
 use crate::feed::Feed;
 use crate::model::{Model, ModelConfig, Verb};
@@ -35,24 +30,8 @@ struct Live {
     model: Model,
     history: History,
     paused: Option<(Replay, Instant)>,
-    recordings: Option<Rolling>,
-    #[cfg_attr(not(feature = "collect"), allow(dead_code))]
-    dataset: String,
     bar: LiveBar,
-    #[cfg(feature = "collect")]
-    episode: Option<(SystemTime, i64)>,
     action: Option<LiveAction>,
-}
-
-impl Live {
-    fn session(&self) -> Option<(SessionId, &Rolling)> {
-        let session = self.model.snapshot()?.session;
-        let rolling = self.recordings.as_ref()?;
-        rolling
-            .session_dir(session)
-            .is_dir()
-            .then_some((session, rolling))
-    }
 }
 
 /// The cockpit window.
@@ -62,21 +41,15 @@ pub struct CockpitApp {
 }
 
 impl CockpitApp {
-    /// A window over a live `feed`; `recordings` is the recordings root
-    /// the host records into, when it is on this machine (Keep and
-    /// episodes, collected into `dataset`).
-    pub fn new(feed: Feed, model: Model, recordings: Option<Rolling>, dataset: String) -> Self {
+    /// A window over a live `feed`, its live bar starting as `bar`.
+    pub fn new(feed: Feed, model: Model, bar: LiveBar) -> Self {
         Self {
             source: Source::Live(Box::new(Live {
                 feed,
                 model,
                 history: History::new(History::WINDOW, History::MAX_BYTES),
                 paused: None,
-                recordings,
-                dataset,
-                bar: LiveBar::default(),
-                #[cfg(feature = "collect")]
-                episode: None,
+                bar,
                 action: None,
             })),
             ui: UiState::default(),
@@ -111,6 +84,11 @@ impl eframe::App for CockpitApp {
             Source::Live(live) => {
                 live.feed.drain(&mut live.model, Some(&mut live.history));
                 let now_ns = live.feed.now_ns();
+                #[cfg(feature = "collect")]
+                live.bar.episodes.tick(
+                    live.model.snapshot().map(|s| s.session),
+                    live.model.session_ns(now_ns),
+                );
                 match live.action.take() {
                     Some(LiveAction::Pause) => {
                         let replay = live
@@ -119,47 +97,12 @@ impl eframe::App for CockpitApp {
                         live.paused = Some((replay, Instant::now()));
                     }
                     Some(LiveAction::Resume) => live.paused = None,
-                    Some(LiveAction::Keep) => {
-                        live.feed.send(Verb::Keep);
-                        live.bar.note = None;
-                    }
+                    Some(LiveAction::Keep) => live.feed.send(Verb::Keep),
                     #[cfg(feature = "collect")]
-                    Some(LiveAction::Start) => {
-                        live.episode = Some((SystemTime::now(), live.model.session_ns(now_ns)));
-                        live.bar.note = None;
-                    }
-                    #[cfg(feature = "collect")]
-                    Some(LiveAction::Finish { success }) => {
-                        let started = live.episode.take();
-                        live.bar.note = live.session().zip(started).map(
-                            |((session, rolling), (wall, start_ns))| {
-                                let episode = Episode {
-                                    task: live.bar.task.clone(),
-                                    start_ns,
-                                    end_ns: live.model.session_ns(now_ns),
-                                    success: Some(success),
-                                };
-                                record::collect(rolling, session, &live.dataset, &episode, wall)
-                                    .map(|dir| format!("episode in {}", dir.display()))
-                                    .map_err(|err| format!("episode not collected: {err}"))
-                            },
-                        );
-                    }
-                    #[cfg(feature = "collect")]
-                    Some(LiveAction::Discard) => {
-                        live.episode = None;
-                        live.bar.note = Some(Ok("episode discarded".into()));
-                    }
+                    Some(LiveAction::Episode(action)) => live.bar.episodes.act(action),
                     None => {}
                 }
                 live.bar.paused = live.paused.is_some();
-                live.bar.local = live.session().is_some();
-                #[cfg(feature = "collect")]
-                {
-                    live.bar.episode_s = live
-                        .episode
-                        .map(|(_, start)| (live.model.session_ns(now_ns) - start) as f64 * 1e-9);
-                }
                 self.ui.paused = live.paused.is_some();
                 let view = match &mut live.paused {
                     Some((replay, last)) => {

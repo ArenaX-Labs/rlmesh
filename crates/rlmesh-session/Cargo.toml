@@ -68,6 +68,8 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 
 [features]
 default = ["record"]
+# Unreleased: episodes collected from the rolling recordings.
+collect = ["record"]
 gateway = [
   "dep:axum",
   "dep:blake3",

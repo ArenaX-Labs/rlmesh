@@ -2,6 +2,8 @@
 
 pub mod app;
 pub mod cli;
+#[cfg(feature = "collect")]
+pub mod collect;
 pub mod feed;
 pub mod meter;
 pub mod model;

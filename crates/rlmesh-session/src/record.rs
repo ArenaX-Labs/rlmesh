@@ -24,6 +24,8 @@
 //! log-time order; [`summarize`] checks one.
 
 mod capture;
+#[cfg(feature = "collect")]
+pub mod episode;
 mod reader;
 mod rolling;
 mod writer;
@@ -33,7 +35,7 @@ pub use reader::{
     DecodedSample, Field, LeaseChange, Recorded, RecordedMessage, SampleDecoder, Samples, Summary,
     TopicSummary, decode_samples, mcap_files, read, samples, summarize,
 };
-pub use rolling::{Episode, Rolling, collect, keep};
+pub use rolling::{Rolling, keep};
 
 use std::path::PathBuf;
 

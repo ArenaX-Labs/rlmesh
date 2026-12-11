@@ -39,7 +39,8 @@ egui_kittest = { workspace = true, features = ["wgpu"] }
 image = { workspace = true, features = ["png"] }
 
 [features]
-collect = []
+# Unreleased: episodes collected from the live bar.
+collect = ["rlmesh-session/collect"]
 
 [lints]
 workspace = true

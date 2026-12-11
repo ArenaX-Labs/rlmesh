@@ -157,15 +157,9 @@ pub enum LiveAction {
     Resume,
     /// Keep the host's recent recording as an incident.
     Keep,
-    /// Start an episode of `LiveBar::task`.
+    /// An episode control.
     #[cfg(feature = "collect")]
-    Start,
-    /// End the episode and collect it, a success or not.
-    #[cfg(feature = "collect")]
-    Finish { success: bool },
-    /// End the episode and drop it.
-    #[cfg(feature = "collect")]
-    Discard,
+    Episode(crate::collect::Action),
 }
 
 /// What the live bar shows and edits.
@@ -173,83 +167,14 @@ pub enum LiveAction {
 pub struct LiveBar {
     /// Showing the recent history, not the session now.
     pub paused: bool,
-    /// The host records into this machine's recordings directory, so
-    /// episodes work.
-    pub local: bool,
-    /// The next or running episode's task.
+    /// The episode controls.
     #[cfg(feature = "collect")]
-    pub task: String,
-    /// Seconds into the running episode.
-    #[cfg(feature = "collect")]
-    pub episode_s: Option<f64>,
-    /// The last Keep's or episode's answer.
-    pub note: Option<Result<String, String>>,
+    pub episodes: crate::collect::Episodes,
 }
 
-#[cfg(feature = "collect")]
-fn episode_controls(
-    ui: &mut egui::Ui,
-    bar: &mut LiveBar,
-    local_only: &str,
-    action: &mut Option<LiveAction>,
-) {
-    ui.separator();
-    match bar.episode_s {
-        None => {
-            ui.add_enabled(
-                bar.local,
-                egui::TextEdit::singleline(&mut bar.task)
-                    .hint_text("task")
-                    .desired_width(260.0),
-            )
-            .on_hover_text("The episode's task, as a controller is told it");
-            if ui
-                .add_enabled(bar.local, Button::new("Start episode"))
-                .on_hover_text("Collect from now until Success, Fail or Discard")
-                .on_disabled_hover_text(local_only)
-                .clicked()
-            {
-                *action = Some(LiveAction::Start);
-            }
-        }
-        Some(seconds) => {
-            ui.label(
-                RichText::new(format!("EPISODE {seconds:.1} s"))
-                    .strong()
-                    .color(tone_color(Tone::Bad)),
-            );
-            ui.label(RichText::new(&bar.task).weak());
-            if ui
-                .add(Button::new("Success").fill(tone_color(Tone::Good)))
-                .clicked()
-            {
-                *action = Some(LiveAction::Finish { success: true });
-            }
-            if ui
-                .button("Fail")
-                .on_hover_text("Collected, marked failed")
-                .clicked()
-            {
-                *action = Some(LiveAction::Finish { success: false });
-            }
-            if ui
-                .button("Discard")
-                .on_hover_text("A bad take: not collected")
-                .clicked()
-            {
-                *action = Some(LiveAction::Discard);
-            }
-        }
-    }
-}
-
-/// A live session's bar: pause or resume, Keep (a host verb), and, with `collect`
-/// (unreleased), the episode controls (start with a task; success, fail or
-/// discard).
+/// A live session's bar: pause or resume, and Keep (a host verb).
 pub fn live_bar(ui: &mut egui::Ui, bar: &mut LiveBar) -> Option<LiveAction> {
     let mut action = None;
-    #[cfg(feature = "collect")]
-    let local_only = "The host does not record into this machine's recordings";
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let (label, tone) = if bar.paused {
@@ -283,15 +208,8 @@ pub fn live_bar(ui: &mut egui::Ui, bar: &mut LiveBar) -> Option<LiveAction> {
             action = Some(LiveAction::Keep);
         }
         #[cfg(feature = "collect")]
-        episode_controls(ui, bar, local_only, &mut action);
-        match &bar.note {
-            Some(Ok(note)) => {
-                ui.label(RichText::new(note).weak());
-            }
-            Some(Err(why)) => {
-                ui.label(RichText::new(why).color(tone_color(Tone::Warn)));
-            }
-            None => {}
+        if let Some(episode) = bar.episodes.controls(ui) {
+            action = Some(LiveAction::Episode(episode));
         }
     });
     ui.add_space(4.0);

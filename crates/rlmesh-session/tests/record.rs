@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use rlmesh_session::auth::Credential;
 use rlmesh_session::edge::{EdgeConfig, Robot};
 use rlmesh_session::record::{
-    Episode, RECORDING_METADATA, RecordError, Recorded, RecordedMessage, Recorder, Rolling,
-    collect, decode_samples, keep, read, samples as samples_of, summarize,
+    RECORDING_METADATA, RecordError, Recorded, RecordedMessage, Recorder, Rolling, decode_samples,
+    keep, read, samples as samples_of, summarize,
 };
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
@@ -519,8 +519,7 @@ async fn a_recording_server_rolls_self_contained_segments_and_still_ends_session
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rolling_capture_keeps_its_budget_incidents_and_episodes_and_pauses_below_the_free_space_floor()
- {
+async fn rolling_capture_keeps_its_budget_and_incidents_and_pauses_below_the_free_space_floor() {
     let world = World::start().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rolling = Rolling::new(dir.path());
@@ -538,18 +537,8 @@ async fn rolling_capture_keeps_its_budget_incidents_and_episodes_and_pauses_belo
         .await;
     robot.declare_parts(FT).await.expect("declare");
     let publisher = robot.publisher("ft").await.expect("publisher");
-    let started = std::time::SystemTime::now();
     publish_ft(&robot, &publisher, 500).await;
     let kept = keep(&rolling, world.session, "keep").expect("kept on request");
-    let episode = Episode {
-        task: "hold".into(),
-        start_ns: 0,
-        end_ns: 1,
-        success: Some(true),
-    };
-    let collected =
-        collect(&rolling, world.session, "test set", &episode, started).expect("collected");
-    collect(&rolling, world.session, "test set", &episode, started).expect("again");
     robot.estop("test").await.expect("estop");
     publish_ft(&robot, &publisher, 500).await;
     let stats = recorder.finish().await.expect("finish");
@@ -578,10 +567,7 @@ async fn rolling_capture_keeps_its_budget_incidents_and_episodes_and_pauses_belo
             .any(|m| matches!(m.message, Recorded::Sample(_)))
     );
 
-    assert!(collected.starts_with(dir.path().join("collected").join("test_set")));
-    let json = std::fs::read_to_string(collected.join("episode.json")).expect("episode.json");
-    assert!(json.contains(r#""task": "hold""#), "{json}");
-    let samples = decode_samples(&read(&collected).expect("read the episode"));
+    let samples = decode_samples(&read(&kept).expect("read the kept incident"));
     let ft = samples
         .iter()
         .find(|s| s.topic == "robot/ft")
@@ -592,8 +578,8 @@ async fn rolling_capture_keeps_its_budget_incidents_and_episodes_and_pauses_belo
         .map(|f| (f.name.as_str(), f.bytes.len()))
         .collect();
     assert_eq!(fields, [("force", 12), ("torque", 12)]);
-    let mut streamed: Vec<_> = samples_of(&collected)
-        .expect("stream the episode")
+    let mut streamed: Vec<_> = samples_of(&kept)
+        .expect("stream the kept incident")
         .collect::<Result<_, _>>()
         .expect("every segment reads");
     let mut whole = samples.clone();
@@ -622,4 +608,45 @@ async fn rolling_capture_keeps_its_budget_incidents_and_episodes_and_pauses_belo
     assert_eq!((stats.segments, stats.messages), (0, 0), "{stats:?}");
     assert!(stats.paused_drops > 0, "{stats:?}");
     assert!(segments(full.path(), world.session).is_empty());
+}
+
+#[cfg(feature = "collect")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_links_its_take_and_its_outcome_into_its_dataset() {
+    use rlmesh_session::record::episode::{Episode, collect};
+
+    let world = World::start().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rolling = Rolling::new(dir.path());
+    rolling.segment = Duration::from_millis(100);
+    rolling.min_free_bytes = 0;
+    let observer = world
+        .join("recorder", Role::Observer, PriorityClass::Scripted)
+        .await;
+    let recorder = Recorder::start_rolling(Arc::new(observer), rolling.clone(), world.session)
+        .await
+        .expect("recorder");
+    let robot = world
+        .join("robot", Role::Embodiment, PriorityClass::Scripted)
+        .await;
+    robot.declare_parts(FT).await.expect("declare");
+    let publisher = robot.publisher("ft").await.expect("publisher");
+    let started = std::time::SystemTime::now();
+    publish_ft(&robot, &publisher, 500).await;
+    let episode = Episode {
+        task: "hold".into(),
+        start_ns: 0,
+        end_ns: 1,
+        success: Some(true),
+    };
+    let collected =
+        collect(&rolling, world.session, "test set", &episode, started).expect("collected");
+    collect(&rolling, world.session, "test set", &episode, started).expect("again");
+    recorder.finish().await.expect("finish");
+
+    assert!(collected.starts_with(dir.path().join("collected").join("test_set")));
+    let json = std::fs::read_to_string(collected.join("episode.json")).expect("episode.json");
+    assert!(json.contains(r#""task": "hold""#), "{json}");
+    let samples = decode_samples(&read(&collected).expect("read the episode"));
+    assert!(samples.iter().any(|s| s.topic == "robot/ft"), "{samples:?}");
 }
