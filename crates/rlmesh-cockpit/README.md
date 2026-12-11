@@ -66,6 +66,12 @@ cargo run --release -p rlmesh-cockpit --features collect -- ADDRESS [--record-di
 
 With the host on this machine, the live bar collects episodes. Type the task and press **Start episode**, then **Success**, **Fail** or **Discard**. Discard drops a bad take. A success or a failure links the host's recording of the take into `collected/DATASET/UNIXMS/`, with an `episode.json` that holds its task, start, end and outcome. `--dataset` names the dataset (default `default`), and `--record-dir` names the host's recordings directory when it is not the default. Nothing purges a collected take.
 
+Export the takes as one LeRobot dataset, an episode per take. Failed takes are left out unless `--include-failed`:
+
+```sh
+python -m rlmesh.realtime.lerobot ~/.local/share/rlmesh/recordings/collected/default ./ur10e-sweeps --repo-id me/ur10e-sweeps --fps 30
+```
+
 ## What it shows
 
 - **Live channels** (left): the robot path tree, each part's kind, latest value (numbers with a 10 s plot, or a camera thumbnail), age since capture and seq gaps. Commandable parts list their `_applied` stream: what the edge dispatched on each tick.

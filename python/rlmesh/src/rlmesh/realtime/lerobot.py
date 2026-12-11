@@ -7,7 +7,8 @@
   ``rolling/{session}/``, or an incident it kept), written as one episode of
   ``task``; or
 - a collected dataset, ``collected/{dataset}`` under the recordings
-  directory: one episode per take (its segments and an ``episode.json`` with
+  directory, which only a cockpit built with the unreleased ``collect``
+  feature writes: one episode per take (its segments and an ``episode.json`` with
   ``task``, ``start_ns``, ``end_ns`` and ``success``).
 
 Each episode is resampled at ``fps`` on capture time (session time, as the
