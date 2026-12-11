@@ -1,11 +1,11 @@
-// A Node robot and a Node policy in one session; the policy holds the arm where it is for two seconds.
+// A Node robot and a Node controller in one session; the controller holds the arm where it is for two seconds.
 //
 //   mise run build:js:native && (cd javascript/rlmesh && node build.mjs --node-only)
 //   node examples/node/hold.mjs
 //
 // Plain try/finally runs on Node 22; on Node 24 `await using` closes each one for you.
 import { readFileSync } from 'node:fs';
-import { Host, Policy, Rate, Robot } from '../../javascript/rlmesh/dist/node.js';
+import { Host, Controller, Rate, Robot } from '../../javascript/rlmesh/dist/node.js';
 
 const UR10E = JSON.parse(readFileSync(new URL('../../crates/rlmesh-session-core/tests/fixtures/robots/ur10e.json', import.meta.url), 'utf8'));
 const JOINTS = ['shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint', 'wrist_1_joint', 'wrist_2_joint', 'wrist_3_joint'];
@@ -17,7 +17,7 @@ const HOLD = {
 
 const host = await Host.open();
 const robot = await Robot.connect('ur10e', UR10E, { session: host });
-const policy = new Policy(HOLD, { session: host, name: 'hold' });
+const controller = new Controller(HOLD, { session: host, name: 'hold' });
 let running = true;
 try {
   await robot.arm();
@@ -36,9 +36,9 @@ try {
     }
   })();
 
-  await policy.bind('ur10e');
-  console.log(String(policy.binding));
-  const stats = await policy.run(
+  await controller.bind('ur10e');
+  console.log(String(controller.binding));
+  const stats = await controller.run(
     async (obs) => {
       const arm = new Float32Array(60); // [chunk 10, 6 joints]
       for (let k = 0; k < 10; k++) arm.set(obs.inputs.q.data, k * 6);
@@ -52,7 +52,7 @@ try {
   console.log('edge:', robot.edgeStats('arm'));
 } finally {
   running = false;
-  await policy.close();
+  await controller.close();
   await robot.close();
   await host.close();
 }

@@ -7,7 +7,7 @@ Status: Experimental (protocol v2). The `rlmesh` npm package
 source](#building-and-testing). The API may change.
 
 In Node 22+ and Electron's main process, `rlmesh` runs real-time sessions
-in-process: a session host, robots with their edges, and bound policies, on
+in-process: a session host, robots with their edges, and bound controllers, on
 the session's own transport (Zenoh, one session per traffic class). It is
 Python's `rlmesh.realtime`, one to one, over a Node-API addon
 (`javascript/rlmesh/native`, napi-rs) that binds `rlmesh-session`
@@ -21,15 +21,15 @@ the session itself.
 
 `examples/node/hold.mjs` runs it end to end (`node examples/node/hold.mjs`
 after `mise run build:js:native` and `node javascript/rlmesh/build.mjs
---node-only`): the conformance UR10e, faked, and a policy that holds the arm.
+--node-only`): the conformance UR10e, faked, and a controller that holds the arm.
 Its core:
 
 ```js
-import { Host, Policy, Rate, Robot } from "rlmesh";
+import { Host, Controller, Rate, Robot } from "rlmesh";
 
 const host = await Host.open();
 const robot = await Robot.connect("ur10e", UR10E, { session: host });
-const policy = new Policy(HOLD, { session: host, name: "hold" });
+const controller = new Controller(HOLD, { session: host, name: "hold" });
 try {
   await robot.arm();
   // The robot's control loop: publish its sensors, play what its edge says is due.
@@ -42,9 +42,9 @@ try {
       await rate.sleep();
     }
   })();
-  await policy.bind("ur10e");
-  console.log(String(policy.binding)); // the binding table
-  await policy.run(
+  await controller.bind("ur10e");
+  console.log(String(controller.binding)); // the binding table
+  await controller.run(
     async (obs) => {
       const arm = new Float32Array(60); // [chunk 10, 6 joints]
       for (let k = 0; k < 10; k++) arm.set(obs.inputs.q.data, k * 6);
@@ -53,17 +53,17 @@ try {
     { duration: 5 },
   );
 } finally {
-  await policy.close();
+  await controller.close();
   await robot.close();
   await host.close();
 }
 ```
 
 On Node 24 and later, `await using host = await Host.open()` (and the same
-for `Robot`, `Policy` and `SessionRecorder`) closes each one at the end of the
+for `Robot`, `Controller` and `SessionRecorder`) closes each one at the end of the
 block instead of the `finally`.
 
-`Robot`, `Policy` and `SessionRecorder` place their session by the hosting
+`Robot`, `Controller` and `SessionRecorder` place their session by the hosting
 rule, as in Python. A `Host` or its address is joined. An empty session (`''`,
 a robot's default) joins the local host on `RLMESH_PORT` (7447 by default),
 and a loopback `:port` joins whatever listens there. When nothing listens, the
@@ -74,34 +74,34 @@ included.
 
 ## How it maps to Python
 
-| Python (`rlmesh.realtime`)                         | Node (`rlmesh`)                                                    |
-| -------------------------------------------------- | ------------------------------------------------------------------ |
-| `with Host() as host`                              | `const host = await Host.open()` … `await host.close()`            |
-| `Robot(name, parts, session=host)`                 | `await Robot.connect(name, parts, { session: host })`              |
-| `Robot(name, parts)` (the local session)           | `await Robot.connect(name, parts)`                                 |
-| `robot.publish("arm", pos=q, vel=dq)`              | `robot.publish('arm', { pos: q, vel: dq })`                        |
-| `robot.due("arm").value` (NumPy array)             | `robot.due('arm').value` (`{ dtype, shape, data }`)                |
-| `robot.arm()`, `estop(reason)`, `clear_estop()`    | `await robot.arm()`, `estop(reason)`, `clearEstop()`               |
-| `robot.now_ns()` (`time.monotonic_ns()`)           | `robot.nowNs()` (`process.hrtime.bigint()`)                        |
-| `Controller(spec, session=host).bind(robot, **kw)` | `await new Policy(map, { session: host }).bind(robot, opts)`       |
-| `policy.bind("sim").run(predict, episodes=20)`     | `await (await policy.bind('sim')).run(predict, { episodes: 20 })`  |
-| `policy.binding` (the table bound)                 | `policy.binding`                                                   |
-| `obs["q"]`, `obs.meta.time_ns`                     | `obs.inputs.q`, `obs.meta.timeNs`                                  |
-| `predict` returns `{"arm": array}`                 | `predict` returns (or resolves to) `{ arm: { data, shape } }`      |
-| `policy.run(predict, duration=5)`                  | `await policy.run(predict, { duration: 5 })`                       |
-| `policy.run(predict, mode=RunMode.SHADOW)`         | `await policy.run(predict, { mode: 'shadow' })`                    |
-| `policy.run(predict, resume=Resume.AUTO)`          | `await policy.run(predict, { resume: 'auto' })`                    |
-| `policy.clock` (`Clock.LOCKSTEP`)                  | `policy.clock` (`'lockstep'`)                                      |
-| `policy.run(predict, episodes=20, seed=7)`         | `await policy.run(predict, { episodes: 20, seed: 7 })`             |
-| `stats["episodes"][0]["return"]`                   | `stats.episodes[0].return`                                         |
-| `policy.resume()` → `["ur10e:arm"]`                | `policy.resume()` → `['ur10e:arm']`                                |
-| `policy.health(wait=True)["links"]["ur10e"]`       | `(await policy.health({ wait: true })).links['ur10e']`             |
-| `on_step=f` (`step.shadow`, `step.actions`)        | `onStep: f` (`step.shadow`, `step.actions`)                        |
-| `policy.acquire()` → `{"ur10e:arm": token}`        | `await policy.acquire()` → `{ 'ur10e:arm': token }` (`bigint`)     |
-| `Rate(500).sleep()`                                | `await new Rate(500).sleep()`                                      |
-| `with SessionRecorder(path, session=host)`         | `const rec = await SessionRecorder.start(path, { session: host })` |
-| `read_recording(path)`                             | `await readRecording(path)`                                        |
-| `SessionRefused`, `BindingRefused`, `StartSkipped` | the same classes; `ValueError` is `RangeError`                     |
+| Python (`rlmesh.realtime`)                         | Node (`rlmesh`)                                                       |
+| -------------------------------------------------- | --------------------------------------------------------------------- |
+| `with Host() as host`                              | `const host = await Host.open()` … `await host.close()`               |
+| `Robot(name, parts, session=host)`                 | `await Robot.connect(name, parts, { session: host })`                 |
+| `Robot(name, parts)` (the local session)           | `await Robot.connect(name, parts)`                                    |
+| `robot.publish("arm", pos=q, vel=dq)`              | `robot.publish('arm', { pos: q, vel: dq })`                           |
+| `robot.due("arm").value` (NumPy array)             | `robot.due('arm').value` (`{ dtype, shape, data }`)                   |
+| `robot.arm()`, `estop(reason)`, `clear_estop()`    | `await robot.arm()`, `estop(reason)`, `clearEstop()`                  |
+| `robot.now_ns()` (`time.monotonic_ns()`)           | `robot.nowNs()` (`process.hrtime.bigint()`)                           |
+| `Controller(spec, session=host).bind(robot, **kw)` | `await new Controller(spec, { session: host }).bind(robot, opts)`     |
+| `controller.bind("sim").run(predict, episodes=20)` | `await (await controller.bind('sim')).run(predict, { episodes: 20 })` |
+| `controller.binding` (the table bound)             | `controller.binding`                                                  |
+| `obs["q"]`, `obs.meta.time_ns`                     | `obs.inputs.q`, `obs.meta.timeNs`                                     |
+| `predict` returns `{"arm": array}`                 | `predict` returns (or resolves to) `{ arm: { data, shape } }`         |
+| `controller.run(predict, duration=5)`              | `await controller.run(predict, { duration: 5 })`                      |
+| `controller.run(predict, mode=RunMode.SHADOW)`     | `await controller.run(predict, { mode: 'shadow' })`                   |
+| `controller.run(predict, resume=Resume.AUTO)`      | `await controller.run(predict, { resume: 'auto' })`                   |
+| `controller.clock` (`Clock.LOCKSTEP`)              | `controller.clock` (`'lockstep'`)                                     |
+| `controller.run(predict, episodes=20, seed=7)`     | `await controller.run(predict, { episodes: 20, seed: 7 })`            |
+| `stats["episodes"][0]["return"]`                   | `stats.episodes[0].return`                                            |
+| `controller.resume()` → `["ur10e:arm"]`            | `controller.resume()` → `['ur10e:arm']`                               |
+| `controller.health(wait=True)["links"]["ur10e"]`   | `(await controller.health({ wait: true })).links['ur10e']`            |
+| `on_step=f` (`step.shadow`, `step.actions`)        | `onStep: f` (`step.shadow`, `step.actions`)                           |
+| `controller.acquire()` → `{"ur10e:arm": token}`    | `await controller.acquire()` → `{ 'ur10e:arm': token }` (`bigint`)    |
+| `Rate(500).sleep()`                                | `await new Rate(500).sleep()`                                         |
+| `with SessionRecorder(path, session=host)`         | `const rec = await SessionRecorder.start(path, { session: host })`    |
+| `read_recording(path)`                             | `await readRecording(path)`                                           |
+| `SessionRefused`, `BindingRefused`, `StartSkipped` | the same classes; `ValueError` is `RangeError`                        |
 
 ### Not yet in Node
 
@@ -109,23 +109,23 @@ These parts of `rlmesh.realtime` have no Node counterpart yet:
 
 - **Serving a lockstep robot.** A Node `Robot` runs on the wall clock;
   `Robot(..., clock=Clock.LOCKSTEP)` with `serve` and `serve_lockstep` is
-  Python's. A Node policy runs a lockstep robot served elsewhere (below).
+  Python's. A Node controller runs a lockstep robot served elsewhere (below).
 - **Builders.** Python's `parts`, `inputs` and `actions` modules
   (`parts.joints(...)`) return the plain dicts; Node takes those dicts as
   written.
 - **Holds and hand-backs.** `robot.rearm(name)`, `robot.held` and
-  `policy.held`, `policy.release(to="model")`, and `robot.part(path)` with
+  `controller.held`, `controller.release(to="model")`, and `robot.part(path)` with
   `robot.command(path)`. A held robot is re-armed from Python or the cockpit.
-- **A timeout per bind.** Python's `policy.bind(..., timeout=)`; in Node,
-  `bind` waits for the `Policy`'s own `timeout`.
+- **A timeout per bind.** Python's `controller.bind(..., timeout=)`; in Node,
+  `bind` waits for the `Controller`'s own `timeout`.
 - **A two-argument `predict`.** Python's `predict(obs, controller)`; in Node,
-  `predict` takes the observation only. Close over the policy instead.
+  `predict` takes the observation only. Close over the controller instead.
 
 ## Lockstep robots
 
-A policy follows its robot's clock, as in Python ([one policy on both
+A controller follows its robot's clock, as in Python ([one controller on both
 clocks](https://rlmesh.dev/docs/robots/clocks/)): `bind` learns it from what the
-robot declared on joining (`policy.clock`, `'wall'` or `'lockstep'`), and
+robot declared on joining (`controller.clock`, `'wall'` or `'lockstep'`), and
 `run` follows it. A lockstep robot (a Gym env served with Python's
 `rlmesh.EnvServer`, or a Python `Robot(..., clock=Clock.LOCKSTEP)`) runs by
 episodes, each from a reset seeded from `seed` as a model run seeds it, and
@@ -133,15 +133,15 @@ an env that declared the `trial_index` reset option gets each episode's
 ordinal in it:
 
 ```js
-const policy = new Policy(BALANCE, { session: "127.0.0.1:5555", name: "balance" });
-await policy.bind("cartpole");
-const stats = await policy.run(lean, { episodes: 10, seed: 7 }); // stats.clock === 'lockstep'
+const controller = new Controller(BALANCE, { session: "127.0.0.1:5555", name: "balance" });
+await controller.bind("cartpole");
+const stats = await controller.run(lean, { episodes: 10, seed: 7 }); // stats.clock === 'lockstep'
 for (const episode of stats.episodes) console.log(episode.return, episode.steps);
 ```
 
 `duration`, `mode: 'shadow'` and `resume` throw a `RangeError` on a lockstep
 robot, as `episodes` and `seed` do on the wall clock; `run` and `stats`
-resolve to `LockstepStats` or `PolicyStats`, told apart by `clock`. A Node
+resolve to `LockstepStats` or `ControllerStats`, told apart by `clock`. A Node
 `Robot` runs on the wall clock: serving a lockstep robot from Node is future
 work.
 
@@ -156,16 +156,16 @@ are encoded on a thread of the robot's own (encoding a 1280x720 frame takes
 about 6 ms, which on the JS thread would cost a 1 kHz loop one tick in four),
 so `publish` returns `null` for them at once.
 
-`policy.run` runs the run loop on a native thread of its own. At each
+`controller.run` runs the run loop on a native thread of its own. At each
 start it hands the observation to `predict` on the JS thread and waits for
 the answer; `predict` may be `async` (a model on another thread, a GPU
 call), and one inference is in flight at a time. If it throws or rejects, the
-policy stops sending, releases its leases, and `run` rejects with that error.
+controller stops sending, releases its leases, and `run` rejects with that error.
 
-A robot's control loop and a policy in the same process share the JS
+A robot's control loop and a controller in the same process share the JS
 thread: a long synchronous `predict` delays the robot's ticks. Run the model
 off the thread (a `worker_threads` Worker, an async runtime), or the robot
-and the policy in separate processes, as on real hardware.
+and the controller in separate processes, as on real hardware.
 
 ## Arrays
 
@@ -245,7 +245,7 @@ build. `connect` works without it.
 ```sh
 mise run build:js:native   # the addon, profile node (LTO, stripped)
 mise run test:js:native    # the twin of test_v2_session.py, in Node (the lockstep test runs a Python env through uv)
-mise run bench:js:native   # the same 1 kHz robot and 50 Hz policy, in Node and in Python
+mise run bench:js:native   # the same 1 kHz robot and 50 Hz controller, in Node and in Python
 ```
 
 `test:js:native` bundles `dist/node.js` alone (`build.mjs --node-only`), so it

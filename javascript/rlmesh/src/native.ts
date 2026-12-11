@@ -1,15 +1,15 @@
 // Real-time sessions (protocol v2) in-process, over the native addon (Node >= 22, Electron, Bun):
-// a host, robots and policies on Zenoh directly.
+// a host, robots and controllers on Zenoh directly.
 //
-//   import { Host, Robot, Policy, Rate } from 'rlmesh';
+//   import { Host, Robot, Controller, Rate } from 'rlmesh';
 //   const host = await Host.open();  // Node 24: `await using host = ...` closes it for you
 //   const robot = await Robot.connect('ur10e', UR10E, { session: host });  // no session: the local one
 //   await robot.arm();
-//   const policy = new Policy(HOLD, { session: host, name: 'hold' });
-//   await policy.bind('ur10e');
-//   console.log(String(policy.binding));                          // the binding table
+//   const controller = new Controller(HOLD, { session: host, name: 'hold' });
+//   await controller.bind('ur10e');
+//   console.log(String(controller.binding));                      // the binding table
 //   // robot loop: robot.publish('arm', { pos, vel, effort }); const due = robot.due('arm'); await rate.sleep();
-//   await policy.run((obs) => ({ arm: { data: holdQ(obs), shape: [10, 6] } }), { duration: 5 });
+//   await controller.run((obs) => ({ arm: { data: holdQ(obs), shape: [10, 6] } }), { duration: 5 });
 //
 // Times are `bigint` ns on `process.hrtime.bigint()`'s clock. `publish` copies its values before returning.
 
@@ -34,7 +34,7 @@ export interface Tensor {
   data: TypedArray;
 }
 
-/** What a policy sends per action entry: `[chunk, ...]` elements, row-major. The dtype follows the typed array unless given. */
+/** What a controller sends per action entry: `[chunk, ...]` elements, row-major. The dtype follows the typed array unless given. */
 export interface ActionArray {
   data: TypedArray | ArrayLike<number>;
   shape: number[];
@@ -55,7 +55,7 @@ export class SessionRefused extends SessionException {
   override name = 'SessionRefused';
   status = '';
 }
-/** The binder refused a policy: the message is the refuse-and-explain text. */
+/** The binder refused a controller: the message is the refuse-and-explain text. */
 export class BindingRefused extends SessionException {
   override name = 'BindingRefused';
   /** `[code, 'input' | 'action', entry]` per problem. */
@@ -69,7 +69,7 @@ export class StartSkipped extends SessionException {
   stale: string[] = [];
   gaps: string[] = [];
 }
-/** The session is gone for a policy's run: its robot's heartbeats lapsed or the host is gone. */
+/** The session is gone for a controller's run: its robot's heartbeats lapsed or the host is gone. */
 export class SessionLost extends SessionException {
   override name = 'SessionLost';
   /** `robot_lost` or `host_lost`. */
@@ -156,7 +156,7 @@ interface NativeHealth {
     lastSeqSeen: { part: string; seq: number }[];
   }[];
 }
-interface NativePolicy {
+interface NativeController {
   readonly name: string; readonly clock: string; readonly table: string; readonly tableJson: string; readonly fingerprint: string;
   publishedParts(): NativePart[];
   publish(path: string, fields: (string | Uint8Array)[], captureNs?: bigint | null): number | null;
@@ -195,7 +195,7 @@ export interface Addon {
   version?(): string;
   openHost(address: string, leaseGraceMs: number): Promise<NativeHost>;
   connectRobot(address: string, name: string, robotJson: string, timeoutS: number): Promise<NativeRobot>;
-  bindPolicy(address: string, name: string, policyJson: string, robot: string | null, options: object): Promise<NativePolicy>;
+  bindController(address: string, name: string, specJson: string, robot: string | null, options: object): Promise<NativeController>;
   NativeRate: new (hz: number) => NativeRate;
   startRecorder(address: string, path: string, name: string, timeoutS: number): Promise<NativeRecorder>;
   readRecording(path: string): Promise<RecordingSummary>;
@@ -481,7 +481,7 @@ export interface EdgeStats {
 /**
  * The session's live link health, as the host last published it (once a second): `epoch`,
  * `hostNs` (the host's clock when it published) and one link per attached participant, keyed by
- * its name. Durations are in ms, as in `PolicyStats` and `EdgeStats`.
+ * its name. Durations are in ms, as in `ControllerStats` and `EdgeStats`.
  */
 export interface SessionHealth {
   epoch: number;
@@ -513,7 +513,7 @@ export interface LinkHealth {
   clockRefused: { part: string; participant: string; errorMs: number; boundMs: number }[];
   /** Per part it publishes (`robot:path`): samples published and coalesced. */
   published: Record<string, { published: number; coalesced: number }>;
-  /** A bound policy's counters from its latest report. */
+  /** A bound controller's counters from its latest report. */
   run: {
     starts: number;
     completions: number;
@@ -821,7 +821,7 @@ export interface Meta {
   blank: Set<string>;
   /** The newest capture minus the oldest, across inputs. */
   skewNs: bigint;
-  /** Per stream, `[streamId, seqFirst, seqLast]`: the chunk's `based_on`, by the ids of the binding in force (`policy.binding`). */
+  /** Per stream, `[streamId, seqFirst, seqLast]`: the chunk's `based_on`, by the ids of the binding in force (`controller.binding`). */
   basedOn: [number, number, number][];
   timeNs: bigint;
 }
@@ -848,7 +848,7 @@ export class Observation {
 }
 
 /**
- * What `Policy.run` does with a start it cannot command (no lease held: the session not armed,
+ * What `Controller.run` does with a start it cannot command (no lease held: the session not armed,
  * preempted, its robot held). `'command'` (the default) skips it (`no_lease`). `'shadow'` still
  * calls `predict` and converts and checks its actions, then drops them: nothing reaches a robot.
  * A shadow run commands from the first start whose inputs were read with a lease held.
@@ -856,19 +856,19 @@ export class Observation {
 export type RunMode = 'command' | 'shadow';
 
 /**
- * What `Policy.run` does once a higher class took a part from it (an operator preempting it) and
+ * What `Controller.run` does once a higher class took a part from it (an operator preempting it) and
  * let go. `'manual'` (the default): the part stays parked, and the robot's part goes to its safe
- * behaviour, until `policy.resume()`; a robot never moves again because someone released a
+ * behaviour, until `controller.resume()`; a robot never moves again because someone released a
  * controller or their process died. `'auto'`: it is asked for again as soon as it is free.
  */
 export type Resume = 'manual' | 'auto';
 
 /**
- * Who owns a robot's time. `'wall'`: the world runs whether anyone acts or not, and a `Policy` drives
- * the robot for a `duration`. `'lockstep'`: time advances one step per action and waits for it, and
- * a `Policy` runs the robot by `episodes`. The robot chooses, and says so when it joins the session;
- * a policy learns it at `bind` (`Policy.clock`). Python's `rlmesh.realtime.Clock` (`Clock` here is a
- * gateway session's clock estimate).
+ * Who owns a robot's time. `'wall'`: the world runs whether anyone acts or not, and a `Controller`
+ * drives the robot for a `duration`. `'lockstep'`: time advances one step per action and waits for
+ * it, and a `Controller` runs the robot by `episodes`. The robot chooses, and says so when it joins
+ * the session; a controller learns it at `bind` (`Controller.clock`). Python's
+ * `rlmesh.realtime.Clock` (`Clock` here is a gateway session's clock estimate).
  */
 export type RobotClock = 'wall' | 'lockstep';
 
@@ -909,7 +909,7 @@ export class BindingTable {
   readonly replanHz: number;
 
   /** @internal */
-  constructor(native: NativePolicy) {
+  constructor(native: NativeController) {
     this.table = native.table;
     this.fingerprint = native.fingerprint;
     this.json = JSON.parse(native.tableJson);
@@ -923,7 +923,7 @@ export class BindingTable {
 }
 
 /** A wall-clock run's counters: starts, completions, skips by reason, chunks sent and latency. */
-export interface PolicyStats {
+export interface ControllerStats {
   clock: 'wall';
   /** The input whose publication the starts are phased just after (wall clock). */
   alignedTo: string | null;
@@ -940,13 +940,13 @@ export interface PolicyStats {
   latencyP99Ms: number | null;
   latencyMaxMs: number | null;
   drifting: boolean;
-  /** Per leased part refusing this policy's chunks for its clock, why. */
+  /** Per leased part refusing this controller's chunks for its clock, why. */
   clockRefused: string[];
-  /** What the policy waits for before it can command, else null. */
+  /** What the controller waits for before it can command, else null. */
   waiting: string | null;
-  /** The parts a higher class took, `robot:path`, kept from the policy until `resume()`. */
+  /** The parts a higher class took, `robot:path`, kept from the controller until `resume()`. */
   parked: string[];
-  /** Each input bound to a part, in policy order, since the policy was last bound. */
+  /** Each input bound to a part, in spec order, since the controller was last bound. */
   inputs: InputStats[];
 }
 
@@ -968,7 +968,7 @@ export interface Episode {
   truncated: boolean;
 }
 
-/** A lockstep run's counters (`Policy.run` on a lockstep robot). */
+/** A lockstep run's counters (`Controller.run` on a lockstep robot). */
 export interface LockstepStats {
   clock: 'lockstep';
   starts: number;
@@ -978,8 +978,8 @@ export interface LockstepStats {
   episodes: Episode[];
 }
 
-/** What `Policy.run` and `Policy.stats` return: told apart by `clock`. */
-export type RunStats = PolicyStats | LockstepStats;
+/** What `Controller.run` and `Controller.stats` return: told apart by `clock`. */
+export type RunStats = ControllerStats | LockstepStats;
 
 function runStats(s: NativeStats | NativeLockstepStats): RunStats {
   if (s.clock === 'lockstep') {
@@ -1012,7 +1012,7 @@ function runStats(s: NativeStats | NativeLockstepStats): RunStats {
 }
 
 /**
- * How one `Policy.run` runs. Each setting belongs to one clock, and the other clock's throw a
+ * How one `Controller.run` runs. Each setting belongs to one clock, and the other clock's throw a
  * `RangeError` at once: `duration`, `mode` and `resume` are the wall clock's, `episodes` and `seed`
  * lockstep's.
  */
@@ -1045,15 +1045,15 @@ export interface BindOptions {
 }
 
 /**
- * A policy map and, once bound, the controller that runs it. `priority` is the lease class it
+ * A controller: its spec and, once bound, the loop that runs it. `priority` is the lease class it
  * attaches with: `model` (default), `operator` (preempts models: teleop), `safety` or `scripted`.
  * `session` is placed as `Robot.connect` places it: `''` (the local session) or a loopback port with
- * nothing listening hosts the session in this process until the policy closes.
+ * nothing listening hosts the session in this process until the controller closes.
  */
-export class Policy implements AsyncDisposable {
-  private native: NativePolicy | null = null;
-  private readonly policyJson: string;
-  // A true private field: the address carries the session's key, which an inspected Policy must not show.
+export class Controller implements AsyncDisposable {
+  private native: NativeController | null = null;
+  private readonly specJson: string;
+  // A true private field: the address carries the session's key, which an inspected Controller must not show.
   readonly #address: string;
   readonly name: string;
   private readonly priority: Priority;
@@ -1062,13 +1062,13 @@ export class Policy implements AsyncDisposable {
   private fields = new Map<string, NativeField[]>();
 
   /**
-   * `publishes` declares parts of the policy's own to `publish` annotations on, in the robot map's
-   * form, none commandable: `{ target: { kind: 'x/target', hz: 30, fields: { xy: ['float32',
-   * [2]] } } }`. They appear under the policy's name (`tracker/target`): recorded, shown in the
-   * cockpit, readable by other policies, and never bound to this one.
+   * `publishes` declares parts of the controller's own to `publish` annotations on, in the robot
+   * map's form, none commandable: `{ target: { kind: 'x/target', hz: 30, fields: { xy: ['float32',
+   * [2]] } } }`. They appear under the controller's name (`tracker/target`): recorded, shown in the
+   * cockpit, readable by other controllers, and never bound to this one.
    */
   constructor(
-    policy: Record<string, unknown>,
+    spec: Record<string, unknown>,
     opts: {
       session: Host | string;
       name?: string;
@@ -1077,36 +1077,36 @@ export class Policy implements AsyncDisposable {
       publishes?: Record<string, unknown>;
     },
   ) {
-    this.policyJson = JSON.stringify(policy);
+    this.specJson = JSON.stringify(spec);
     this.publishesJson = opts.publishes ? JSON.stringify(opts.publishes) : undefined;
     this.#address = address(opts.session);
-    this.name = opts.name ?? 'policy';
+    this.name = opts.name ?? 'controller';
     this.priority = opts.priority ?? 'model';
     this.timeout = opts.timeout ?? 10;
   }
 
   /**
-   * Attach, bind to `robot`'s parts and declare the binding; resolves to the policy, to `run`
-   * (`(await policy.bind('ur10e')).run(predict)`). Rejects with `BindingRefused`; `binding` is the
-   * table bound.
-   * With no robot it binds the session's view of every robot, each under its name, so one policy
-   * drives several: its actions name their robot (`eye-1:eyes`).
+   * Attach, bind to `robot`'s parts and declare the binding; resolves to the controller, to `run`
+   * (`(await controller.bind('ur10e')).run(predict)`). Rejects with `BindingRefused`; `binding` is
+   * the table bound.
+   * With no robot it binds the session's view of every robot, each under its name, so one
+   * controller drives several: its actions name their robot (`eye-1:eyes`).
    *
-   * The robot's clock, as it declared it on joining, is the policy's (`clock`): a lockstep robot (a
-   * Gym env served with Python's `rlmesh.EnvServer`, say) is bound alone, and a binding that names
-   * several robots, any of them lockstep, rejects with `BindingRefused`, as does a lockstep robot
-   * for a policy that `publishes`.
+   * The robot's clock, as it declared it on joining, is the controller's (`clock`): a lockstep robot
+   * (a Gym env served with Python's `rlmesh.EnvServer`, say) is bound alone, and a binding that
+   * names several robots, any of them lockstep, rejects with `BindingRefused`, as does a lockstep
+   * robot for a controller that `publishes`.
    */
   async bind(robot?: string | null, opts: BindOptions = {}): Promise<this> {
-    if (this.native) throw new SessionException(`policy ${this.name} is already bound`);
+    if (this.native) throw new SessionException(`controller ${this.name} is already bound`);
     const positional = Object.entries(opts.names ?? {}).map(([entry, mode]) => {
       if (mode !== 'positional') {
-        throw new RangeError(`names: { ${entry}: '${mode}' }: only 'positional' is an override; joint name lists belong in the policy map`);
+        throw new RangeError(`names: { ${entry}: '${mode}' }: only 'positional' is an override; joint name lists belong in the controller spec`);
       }
       return entry;
     });
     this.native = await wait(() =>
-      native().bindPolicy(this.#address, this.name, this.policyJson, robot ?? null, {
+      native().bindController(this.#address, this.name, this.specJson, robot ?? null, {
         priority: this.priority,
         under: opts.under,
         at: opts.at,
@@ -1122,19 +1122,19 @@ export class Policy implements AsyncDisposable {
   }
 
   /**
-   * Publish one sample of one of the policy's own parts (`publishes`), after `bind`. Takes values
+   * Publish one sample of one of the controller's own parts (`publishes`), after `bind`. Takes values
    * the way `Robot.publish` does, and never blocks on the network. Returns the sample's seq, or
    * null when it was coalesced.
    */
   publish(path: string, value: PublishValue | Record<string, PublishValue>, opts: { captureNs?: bigint } = {}): number | null {
     const native = this.nat();
-    if (this.fields.size === 0) throw new RangeError(`policy ${this.name} publishes nothing: pass publishes`);
+    if (this.fields.size === 0) throw new RangeError(`controller ${this.name} publishes nothing: pass publishes`);
     const buffers = sample(this.name, this.fields, path, value);
     return call(() => native.publish(path, buffers, opts.captureNs ?? null));
   }
 
-  private nat(): NativePolicy {
-    if (!this.native) throw new SessionException(`policy ${this.name} is not bound: call bind() first`);
+  private nat(): NativeController {
+    if (!this.native) throw new SessionException(`controller ${this.name} is not bound: call bind() first`);
     return this.native;
   }
 
@@ -1148,14 +1148,14 @@ export class Policy implements AsyncDisposable {
     return call(() => this.nat().clock) as RobotClock;
   }
 
-  /** A policy start now; throws `StartSkipped` when one is skipped. */
+  /** A controller start now; throws `StartSkipped` when one is skipped. */
   observe(): Observation {
     return new Observation(call(() => this.nat().observe()));
   }
 
   /**
    * Send one timed chunk per action entry, computed from `observation`. Returns each entry's chunk
-   * seq, or null when this policy does not hold the part's lease.
+   * seq, or null when this controller does not hold the part's lease.
    */
   send(out: Actions, observation: Observation): Record<string, number | null> {
     const sent = call(() => this.nat().send(actions(out), observation.native));
@@ -1173,15 +1173,15 @@ export class Policy implements AsyncDisposable {
     return wait(() => this.nat().release());
   }
 
-  /** Whether this policy holds every lease its binding commands. */
+  /** Whether this controller holds every lease its binding commands. */
   get holds(): boolean {
     return call(() => this.nat().holds());
   }
 
   /**
-   * Run the policy on its robot's clock (`clock`); resolves to the run's counters, their `clock`
+   * Run the controller on its robot's clock (`clock`); resolves to the run's counters, their `clock`
    * saying which. The loop runs on a native thread; `predict(obs)` runs on this one. If `predict`
-   * throws or rejects, the policy stops commanding, releases its leases and the run rejects with
+   * throws or rejects, the controller stops commanding, releases its leases and the run rejects with
    * that error. `onStep(step)` is called after each completed start with its actions as the robot
    * receives them, marked `shadow`; if it throws, the run stops and rejects with that error. The two
    * clocks take different settings, and each throws a `RangeError` at once for the other's.
@@ -1191,15 +1191,15 @@ export class Policy implements AsyncDisposable {
    * episode's number exactly as a model run derives it, so the same seed runs the same episodes
    * through either; an env that declared the `trial_index` reset option gets each episode's 0-based
    * ordinal in it. One `predict` per chunk: a chunk of H actions is H steps, their rewards summed.
-   * The policy's action rate sets the session time a step stands for; nothing waits on real time,
+   * The controller's action rate sets the session time a step stands for; nothing waits on real time,
    * and no input is ever stale or missing. Resolves to `LockstepStats`.
    *
    * **Wall clock**: until `duration` seconds or `stop()`, `predict` at most at the replan rate with
    * one inference in flight (a start that falls while it runs is skipped, never queued); the robot
-   * holds, then goes safe, when the policy stops sending. With `mode: 'shadow'` a start that cannot
-   * command still calls `predict` (its own published parts keep flowing) and checks its actions,
-   * sending nothing until the policy holds a lease (`shadowing` and `commanding` events). Resolves
-   * to `PolicyStats`.
+   * holds, then goes safe, when the controller stops sending. With `mode: 'shadow'` a start that
+   * cannot command still calls `predict` (its own published parts keep flowing) and checks its
+   * actions, sending nothing until the controller holds a lease (`shadowing` and `commanding`
+   * events). Resolves to `ControllerStats`.
    */
   async run(predict: Predict, opts: RunOptions = {}): Promise<RunStats> {
     const nat = this.nat();
@@ -1259,7 +1259,7 @@ export class Policy implements AsyncDisposable {
   }
 
   /**
-   * Hand the parts a higher class took back to this policy (a `run()` in progress asks for them
+   * Hand the parts a higher class took back to this controller (a `run()` in progress asks for them
    * again, once their holder lets go); returns them, `robot:path`.
    */
   resume(): string[] {
@@ -1269,7 +1269,7 @@ export class Policy implements AsyncDisposable {
   /**
    * The session's live link health (`SessionHealth`). The first call subscribes and waits for the
    * host's first publication; later calls resolve to the newest at once, and `{ wait: true }` to
-   * the next one. A policy that only reads reads it too.
+   * the next one. A controller that only reads reads it too.
    */
   health(opts: HealthOptions = {}): Promise<SessionHealth> {
     return wait(async () => sessionHealth(await this.nat().health(opts.wait ?? false, opts.timeout ?? this.timeout)));
@@ -1277,7 +1277,7 @@ export class Policy implements AsyncDisposable {
 
   /**
    * The latest run's counters, their `clock` saying which: on the wall clock starts, completions,
-   * skips by reason, chunks sent and latency (`PolicyStats`); in lockstep starts, chunks and the
+   * skips by reason, chunks sent and latency (`ControllerStats`); in lockstep starts, chunks and the
    * episodes (`LockstepStats`).
    */
   stats(): RunStats {
@@ -1392,11 +1392,12 @@ export function readRecording(path: string): Promise<RecordingSummary> {
 }
 
 /**
- * Bind `policy` to `robot` (`null`: every robot's view) and drive it with `predict` on its clock:
- * until `duration`, or for `episodes` in lockstep. Shorthand for `Policy` + `bind` + `run`.
+ * Bind a controller of `spec` to `robot` (`null`: every robot's view) and drive it with `predict` on
+ * its clock: until `duration`, or for `episodes` in lockstep. Shorthand for `Controller` + `bind` +
+ * `run`.
  */
 export async function drive(
-  policy: Record<string, unknown>,
+  spec: Record<string, unknown>,
   robot: string | null,
   predict: Predict,
   opts: BindOptions & RunOptions & {
@@ -1407,7 +1408,7 @@ export async function drive(
     publishes?: Record<string, unknown>;
   },
 ): Promise<RunStats> {
-  await using p = new Policy(policy, opts);
-  // Awaited here: returning the run's promise would close the policy as the block exits, mid-run.
-  return await (await p.bind(robot, opts)).run(predict, opts);
+  await using c = new Controller(spec, opts);
+  // Awaited here: returning the run's promise would close the controller as the block exits, mid-run.
+  return await (await c.bind(robot, opts)).run(predict, opts);
 }

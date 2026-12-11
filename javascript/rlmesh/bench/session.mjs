@@ -13,7 +13,7 @@ const SECONDS = Number(process.env.BENCH_SECONDS ?? 10);
 const SPEC = new URL('../../../crates/rlmesh-session-core/tests/fixtures/', import.meta.url);
 const UR10E = JSON.parse(readFileSync(new URL('robots/ur10e.json', SPEC), 'utf8'));
 const JOINTS = ['shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint', 'wrist_1_joint', 'wrist_2_joint', 'wrist_3_joint'];
-const POLICY = {
+const HOLD = {
   hz: 50,
   inputs: {
     q: { kind: 'joints', at: 'arm', fields: ['pos'], names: JOINTS },
@@ -36,7 +36,7 @@ const cpu0 = process.cpuUsage();
 await using host = await rlmesh.Host.open();
 await using robot = await rlmesh.Robot.connect('ur10e', UR10E, { session: host });
 await robot.arm();
-await using policy = new rlmesh.Policy(POLICY, { session: host, name: 'bench' });
+await using controller = new rlmesh.Controller(HOLD, { session: host, name: 'bench' });
 
 let stop = false;
 const work = [];
@@ -73,9 +73,9 @@ const cameras = (async () => {
   }
 })();
 
-await policy.bind('ur10e');
+await controller.bind('ur10e');
 const hold = { arm: { data: new Float32Array(60), shape: [10, 6] } };
-const stats = await policy.run(
+const stats = await controller.run(
   (obs) => {
     hold.arm.data.set(obs.inputs.q.data);
     return hold;
@@ -86,7 +86,7 @@ stop = true;
 const missed = await control;
 await cameras;
 
-await policy.release();
+await controller.release();
 const n = 100_000;
 const zeros = new Float32Array(6);
 const t0 = process.hrtime.bigint();

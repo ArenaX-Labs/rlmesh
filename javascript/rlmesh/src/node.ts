@@ -1,7 +1,7 @@
 // `rlmesh` for Node >= 22 (the `default` export condition), and Electron's main process:
 //
-// - `Host`, `Robot`, `Policy`, `Rate`: sessions in-process over the native addon (native.ts), the
-//   twin of Python's `rlmesh.realtime`. Robots, policies and device loops belong here.
+// - `Host`, `Robot`, `Controller`, `Rate`: sessions in-process over the native addon (native.ts), the
+//   twin of Python's `rlmesh.realtime`. Robots, controllers and device loops belong here.
 // - `connect`: the browser's session through a gateway, class Workers on worker_threads, Node's
 //   global WebSocket, the wasm read from disk. Frames carry no ImageBitmap.
 
@@ -16,9 +16,9 @@ export * from './index.js';
 export {
   BindingRefused,
   BindingTable,
+  Controller,
   Host,
   Observation,
-  Policy,
   Rate,
   Robot,
   SessionException,
@@ -32,6 +32,7 @@ export {
   type ActionArray,
   type Actions,
   type BindOptions,
+  type ControllerStats,
   type DType,
   type Due,
   type EdgeClockRefusal,
@@ -43,7 +44,6 @@ export {
   type LinkHealth,
   type LockstepStats,
   type Meta,
-  type PolicyStats,
   type Predict,
   type RecordStats,
   type RecordingSummary,

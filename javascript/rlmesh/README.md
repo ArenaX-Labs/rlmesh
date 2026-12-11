@@ -8,7 +8,7 @@ The 0.2 releases do not publish this package to npm. Build it from source as
 [the Node binding](https://github.com/ArenaX-Labs/rlmesh/blob/main/docs/node.md#building-and-testing)
 describes.
 
-- **Node 22+ and Electron** run a session host, robots and policies in-process
+- **Node 22+ and Electron** run a session host, robots and controllers in-process
   over a native addon, built with `mise run build:js:native`.
 - **Browsers** join a session through `rlmesh-gateway` with `connect()`, over
   the session core compiled to wasm.

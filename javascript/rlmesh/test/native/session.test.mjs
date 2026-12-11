@@ -82,9 +82,9 @@ async function waitUntil(what, done, context = () => '') {
   }
 }
 
-function skipped(policy) {
+function skipped(controller) {
   try {
-    policy.observe();
+    controller.observe();
     return null;
   } catch (e) {
     return { reason: e.reason, waiting: e.waiting, stale: e.stale, gaps: e.gaps };
@@ -135,7 +135,7 @@ class FakeUR10e {
       for (let i = 0; i < wrist.length; i += 3) wrist[i] = frame % 255;
       this.robot.publish('wrist/cam', wrist);
       this.robot.publish('scene/cam', scene);
-      // Again with every frame: under load a policy that subscribes late can miss a task published
+      // Again with every frame: under load a controller that subscribes late can miss a task published
       // only once at start (it then waits on `prompt` for good).
       this.robot.publish('task', 'wave the arm');
       await rate.sleep();
@@ -162,19 +162,19 @@ afterEach(async () => {
   await host.close();
 });
 
-test('a Node policy drives a Node robot on loopback', async () => {
+test('a Node controller drives a Node robot on loopback', async () => {
   const seen = [];
   await using ur = await FakeUR10e.start(host);
-  await using policy = new rlmesh.Policy(SINE, { session: host, name: 'sine' });
-  assert.equal(await policy.bind('ur10e'), policy);
-  const binding = policy.binding;
-  assert.equal(policy.clock, 'wall');
-  await assert.rejects(policy.run(() => ({}), { episodes: 2 }), (e) => e instanceof RangeError && /episodes= is for a lockstep robot/.test(e.message));
+  await using controller = new rlmesh.Controller(SINE, { session: host, name: 'sine' });
+  assert.equal(await controller.bind('ur10e'), controller);
+  const binding = controller.binding;
+  assert.equal(controller.clock, 'wall');
+  await assert.rejects(controller.run(() => ({}), { episodes: 2 }), (e) => e instanceof RangeError && /episodes= is for a lockstep robot/.test(e.message));
   assert.match(String(binding), /wrist +in +wrist\/cam +bound +decode\(jpeg\) → crop\(640x480 → 96x96, bilinear\)/);
   assert.equal(binding.json.actions[0].chunk, 10);
   assert.equal(binding.fingerprint.length, 16);
 
-  const running = policy.run(
+  const running = controller.run(
     async (obs) => {
       seen.push(obs);
       const t0 = Number(obs.meta.timeNs) / 1e9;
@@ -184,10 +184,10 @@ test('a Node policy drives a Node robot on loopback', async () => {
     },
     { duration: 30 },
   );
-  const state = () => JSON.stringify({ stats: policy.stats(), skip: skipped(policy), recent: ur.log.slice(-5).map((d) => [d.mode, d.value && first(d)]) });
+  const state = () => JSON.stringify({ stats: controller.stats(), skip: skipped(controller), recent: ur.log.slice(-5).map((d) => [d.mode, d.value && first(d)]) });
   await waitUntil('the arm driven by the sine', () => ur.driven((d) => Math.abs(first(d)) <= 0.1001), state);
   await waitUntil('the gripper commanded', () => Math.abs(ur.gripper - 0.5) < 1e-6, state);
-  policy.stop();
+  controller.stop();
   const stats = await running;
   assert.equal(stats.clock, 'wall');
   assert.ok(stats.completions > 0 && stats.chunksSent > 0, JSON.stringify(stats));
@@ -197,7 +197,7 @@ test('a Node policy drives a Node robot on loopback', async () => {
   assert.ok(q.received > 0 && q.lost >= 0, JSON.stringify(stats.inputs));
   assert.deepEqual(stats.clockRefused, []);
   assert.ok(stats.waiting === null || typeof stats.waiting === 'string', String(stats.waiting));
-  assert.equal(policy.holds, false, 'a stopped run releases its leases');
+  assert.equal(controller.holds, false, 'a stopped run releases its leases');
 
   const obs = seen.at(-1);
   assert.deepEqual(Object.keys(obs.inputs).sort(), ['ft', 'prompt', 'q', 'wrist']);
@@ -226,7 +226,7 @@ test('a Node policy drives a Node robot on loopback', async () => {
   assert.ok(edge.lateMaxMs >= 0 && edge.gapMaxMs >= 0, JSON.stringify(edge));
 });
 
-test('drive binds and runs a policy in one call, closing it when the run ends', async () => {
+test('drive binds and runs a controller in one call, closing it when the run ends', async () => {
   await using ur = await FakeUR10e.start(host);
   const hold = () => ({ arm: { data: new Float32Array(60).map((_, i) => HOME[i % 6]), shape: [10, 6] }, gripper: { data: new Float64Array(10).fill(0.5), shape: [10, 1] } });
   const stats = await rlmesh.drive(SINE, 'ur10e', hold, { session: host, name: 'drive', duration: 1 });
@@ -241,13 +241,13 @@ test('the binding table and refusals match the conformance goldens', async () =>
   assert.equal(robot.parts['wrist/cam'], 'camera');
   assert.equal(rtde.name, 'ur10e_rtde');
   {
-    await using pi0 = new rlmesh.Policy(fixture('controllers', 'pi0_single'), { session: host, name: 'pi0_single' });
+    await using pi0 = new rlmesh.Controller(fixture('controllers', 'pi0_single'), { session: host, name: 'pi0_single' });
     const binding = (await pi0.bind('ur10e')).binding;
     assert.equal(binding.table.replace(/\n+$/, ''), golden('pi0_single__ur10e'));
     assert.ok(binding.warnings.length && binding.warnings[0].includes('gripper'));
   }
 
-  const refused = new rlmesh.Policy(fixture('controllers', 'force_controller'), { session: host, name: 'force_controller' });
+  const refused = new rlmesh.Controller(fixture('controllers', 'force_controller'), { session: host, name: 'force_controller' });
   const err = await refused.bind('ur10e_rtde').then(
     () => assert.fail('bound'),
     (e) => e,
@@ -260,15 +260,15 @@ test('the binding table and refusals match the conformance goldens', async () =>
   await refused.close();
 
   await assert.rejects(
-    new rlmesh.Policy(HOLD, { session: host, name: 'typo' }).bind('ur10e', { allow: ['resise'] }),
+    new rlmesh.Controller(HOLD, { session: host, name: 'typo' }).bind('ur10e', { allow: ['resise'] }),
     (e) => e instanceof rlmesh.BindingRefused && /unknown conversion/.test(e.message),
   );
 });
 
 test('an operator preempts the model, which stays stopped until resumed', async () => {
   await using ur = await FakeUR10e.start(host);
-  await using model = new rlmesh.Policy(HOLD, { session: host, name: 'model' });
-  await using operator = new rlmesh.Policy(HOLD, { session: host, name: 'teleop', priority: 'operator' });
+  await using model = new rlmesh.Controller(HOLD, { session: host, name: 'model' });
+  await using operator = new rlmesh.Controller(HOLD, { session: host, name: 'teleop', priority: 'operator' });
   await model.bind('ur10e');
   await operator.bind('ur10e');
   const running = model.run(() => hold(0.25), { duration: 30 });
@@ -326,8 +326,8 @@ test('an operator preempts the model, which stays stopped until resumed', async 
 
 test("a model set to resume on its own takes the arm back when the operator lets go", async () => {
   await using ur = await FakeUR10e.start(host);
-  await using model = new rlmesh.Policy(HOLD, { session: host, name: 'model' });
-  await using operator = new rlmesh.Policy(HOLD, { session: host, name: 'teleop', priority: 'operator' });
+  await using model = new rlmesh.Controller(HOLD, { session: host, name: 'model' });
+  await using operator = new rlmesh.Controller(HOLD, { session: host, name: 'teleop', priority: 'operator' });
   await model.bind('ur10e');
   await operator.bind('ur10e');
   await assert.rejects(model.run(() => hold(0.25), { resume: 'later' }), RangeError);
@@ -346,8 +346,8 @@ test("a model set to resume on its own takes the arm back when the operator lets
 test("a viewer reads every link's health, each robot's refusals by reason", async () => {
   await using one = await FakeUR10e.start(host);
   await using two = await FakeUR10e.start(host, 'ur10e-2');
-  await using model = new rlmesh.Policy(HOLD, { session: host, name: 'model' });
-  await using viewer = new rlmesh.Policy({ hz: 25, inputs: HOLD.inputs }, { session: host, name: 'viewer' });
+  await using model = new rlmesh.Controller(HOLD, { session: host, name: 'model' });
+  await using viewer = new rlmesh.Controller({ hz: 25, inputs: HOLD.inputs }, { session: host, name: 'viewer' });
   await model.bind('ur10e');
   await viewer.bind('ur10e-2');
   const running = model.run(() => hold(0.25), { duration: 30 });
@@ -384,7 +384,7 @@ test('a recorder writes the session to MCAP and reads it back', async () => {
     const recorder = await rlmesh.SessionRecorder.start(path, { session: host });
     {
       await using ur = await FakeUR10e.start(host);
-      await using model = new rlmesh.Policy(HOLD, { session: host, name: 'model' });
+      await using model = new rlmesh.Controller(HOLD, { session: host, name: 'model' });
       await model.bind('ur10e');
       const running = model.run(() => hold(0.25), { duration: 30 });
       await waitUntil('the model driving', () => ur.driven(() => true, 50));
@@ -446,7 +446,7 @@ test('a camera publishes frames it already encoded', async () => {
   }
 });
 
-test('a policy publishes annotations under its name and never binds them', async () => {
+test('a controller publishes annotations under its name and never binds them', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rlmesh-annotate-'));
   try {
     const path = join(dir, 'tracked.mcap');
@@ -457,7 +457,7 @@ test('a policy publishes annotations under its name and never binds them', async
         { eyes: { kind: 'joints', names: ['pan', 'tilt'], fields: ['pos'], hz: 200, command: 'position', safe: 'stop' } },
         { session: host },
       );
-      await using tracker = new rlmesh.Policy(
+      await using tracker = new rlmesh.Controller(
         { hz: 25, actions: { gaze: { kind: 'joints', at: 'eyes', command: 'position', hz: 50 } } },
         { session: host, name: 'tracker', publishes: { target: { kind: 'x/target', hz: 25, fields: { xy: ['float32', [2]] } } } },
       );
@@ -495,19 +495,19 @@ test('a shadow run predicts on a disarmed session, sends nothing, and commands o
       await rate.sleep();
     }
   })();
-  await using policy = new rlmesh.Policy(
+  await using controller = new rlmesh.Controller(
     { hz: 25, inputs: { q: { kind: 'joints', at: 'eyes', fields: ['pos'] } }, actions: { gaze: { kind: 'joints', at: 'eyes', command: 'position', hz: 50 } } },
     { session: host, name: 'tracker' },
   );
-  await policy.bind('eye-1');
+  await controller.bind('eye-1');
   const steps = [];
-  const run = policy.run(() => ({ gaze: { data: Float32Array.of(0.25, 0), shape: [1, 2] } }), {
+  const run = controller.run(() => ({ gaze: { data: Float32Array.of(0.25, 0), shape: [1, 2] } }), {
     duration: 60,
     mode: 'shadow',
     onStep: (step) => steps.push(step),
   });
-  await waitUntil('shadow predictions', () => policy.stats().shadowPredictions >= 10 && steps.length >= 10);
-  const stats = policy.stats();
+  await waitUntil('shadow predictions', () => controller.stats().shadowPredictions >= 10 && steps.length >= 10);
+  const stats = controller.stats();
   assert.equal(stats.chunksSent, 0);
   assert.equal(stats.skipped.no_lease, 0);
   const edge = eye.edgeStats('eyes');
@@ -517,17 +517,17 @@ test('a shadow run predicts on a disarmed session, sends nothing, and commands o
   assert.deepEqual(steps[0].seqs, { gaze: null });
   assert.deepEqual(steps[0].actions.gaze.pos.shape, [1, 2]);
   assert.equal(steps[0].actions.gaze.pos.data[0], 0.25);
-  const events = policy.events();
+  const events = controller.events();
   assert.ok(events.some((e) => e.kind === 'shadowing' && /DISARMED/.test(e.message)), JSON.stringify(events));
 
   await eye.arm();
   await waitUntil('the eye driven by the same run', () => driven.length >= 5);
-  assert.ok(policy.events().some((e) => e.kind === 'commanding'));
+  assert.ok(controller.events().some((e) => e.kind === 'commanding'));
   assert.ok(steps.some((s) => !s.shadow && typeof s.seqs.gaze === 'number'));
-  policy.stop();
+  controller.stop();
   const final = await run;
   assert.ok(final.chunksSent > 0 && final.shadowPredictions >= 10);
-  await assert.rejects(policy.run(() => ({}), { mode: 'sideways' }), RangeError);
+  await assert.rejects(controller.run(() => ({}), { mode: 'sideways' }), RangeError);
   stopped = true;
   await loop;
 });
@@ -535,11 +535,11 @@ test('a shadow run predicts on a disarmed session, sends nothing, and commands o
 test('a throwing predict releases the leases and the run rejects with its error', async () => {
   let calls = 0;
   await using _ur = await FakeUR10e.start(host);
-  await using policy = new rlmesh.Policy(HOLD, { session: host, name: 'crashy' });
-  await policy.bind('ur10e');
+  await using controller = new rlmesh.Controller(HOLD, { session: host, name: 'crashy' });
+  await controller.bind('ur10e');
   const crash = new Error('the model crashed');
   await assert.rejects(
-    policy.run(
+    controller.run(
       (obs) => {
         if (++calls === 3) throw crash;
         const arm = new Float32Array(60);
@@ -550,9 +550,9 @@ test('a throwing predict releases the leases and the run rejects with its error'
     ),
     (e) => e === crash,
   );
-  assert.equal(policy.holds, false);
-  assert.throws(() => policy.send({ arm: { data: new Float32Array(6), shape: [6] } }, policy.observe()), (e) => e instanceof RangeError && /expected \[10, 6\]/.test(e.message));
-  assert.throws(() => policy.send({ legs: { data: new Float32Array(60), shape: [10, 6] } }, policy.observe()), /not an action/);
+  assert.equal(controller.holds, false);
+  assert.throws(() => controller.send({ arm: { data: new Float32Array(6), shape: [6] } }, controller.observe()), (e) => e instanceof RangeError && /expected \[10, 6\]/.test(e.message));
+  assert.throws(() => controller.send({ legs: { data: new Float32Array(60), shape: [10, 6] } }, controller.observe()), /not an action/);
 });
 
 test('publish checks fields, dtypes and sizes', async () => {
@@ -576,8 +576,8 @@ test('publish checks fields, dtypes and sizes', async () => {
 test("the session's key is in the host's address, never in what inspecting shows", async () => {
   const key = host.address.split('#')[1];
   assert.ok(key && key.length > 52);
-  const policy = new rlmesh.Policy(HOLD, { session: host });
-  for (const shown of [inspect(host), inspect(policy), String(host), String(policy)]) assert.ok(!shown.includes(key), shown);
+  const controller = new rlmesh.Controller(HOLD, { session: host });
+  for (const shown of [inspect(host), inspect(controller), String(host), String(controller)]) assert.ok(!shown.includes(key), shown);
 });
 
 async function serveTrials() {
@@ -611,29 +611,29 @@ async function serveTrials() {
   };
 }
 
-test('a Node policy runs a lockstep env by episodes, each reset as a model run resets it', async () => {
+test('a Node controller runs a lockstep env by episodes, each reset as a model run resets it', async () => {
   await using env = await serveTrials();
   const box = { kind: 'gym/box', fields: { value: ['float32', [2]] } };
-  await using policy = new rlmesh.Policy({ hz: 10, inputs: { x: { ...box, at: 'obs' } }, actions: { a: { ...box, at: 'action' } } }, { session: env.base, name: 'p' });
-  await policy.bind('trials');
-  assert.equal(policy.clock, 'lockstep');
-  assert.equal(policy.holds, true, 'its lease is taken at bind');
+  await using controller = new rlmesh.Controller({ hz: 10, inputs: { x: { ...box, at: 'obs' } }, actions: { a: { ...box, at: 'action' } } }, { session: env.base, name: 'p' });
+  await controller.bind('trials');
+  assert.equal(controller.clock, 'lockstep');
+  assert.equal(controller.holds, true, 'its lease is taken at bind');
   const still = () => ({ a: { data: new Float32Array(2), shape: [1, 2] } });
   const played = [];
-  const stats = await policy.run(still, { episodes: 3, seed: 5, onStep: (step) => played.push(step.actions.a) });
+  const stats = await controller.run(still, { episodes: 3, seed: 5, onStep: (step) => played.push(step.actions.a) });
   assert.deepEqual(stats, {
     clock: 'lockstep',
     starts: 6,
     chunksSent: 6,
     episodes: Array(3).fill({ return: 2, steps: 2, terminated: true, truncated: false }),
   });
-  assert.deepEqual(policy.stats(), stats);
+  assert.deepEqual(controller.stats(), stats);
   assert.equal(played.length, 6);
   await waitUntil('three resets', () => env.resets.length === 3);
   const first = env.resets.splice(0);
   assert.deepEqual(first.map((r) => r.trial), [0, 1, 2]);
   assert.equal(new Set(first.map((r) => r.seed)).size, 3, JSON.stringify(first));
-  assert.deepEqual(await policy.run(still, { episodes: 3, seed: 5 }), stats);
+  assert.deepEqual(await controller.run(still, { episodes: 3, seed: 5 }), stats);
   await waitUntil('three resets again', () => env.resets.length === 3);
   assert.deepEqual(env.resets.splice(0), first);
 
@@ -643,10 +643,10 @@ test('a Node policy runs a lockstep env by episodes, each reset as a model run r
     [{ resume: 'auto' }, /resume= is for a wall-clock robot/],
     [{ episodes: 0 }, /episodes=0/],
   ]) {
-    await assert.rejects(policy.run(still, opts), (e) => e instanceof RangeError && says.test(e.message));
+    await assert.rejects(controller.run(still, opts), (e) => e instanceof RangeError && says.test(e.message));
   }
-  await assert.rejects(policy.acquire(), (e) => e instanceof rlmesh.SessionException && /runs in lockstep/.test(e.message));
-  assert.deepEqual(policy.events(), []);
+  await assert.rejects(controller.acquire(), (e) => e instanceof rlmesh.SessionException && /runs in lockstep/.test(e.message));
+  assert.deepEqual(controller.events(), []);
   assert.equal(env.resets.length, 0, 'nothing was reset');
 });
 
@@ -656,16 +656,16 @@ test('a robot with no session hosts the local one when nothing listens, and othe
   try {
     assert.ok(robot.address.startsWith(`127.0.0.1:${LOCAL_PORT}`) && robot.address.endsWith('/ur10e'), robot.address);
     assert.equal(await listening(LOCAL_PORT), true);
-    await using policy = new rlmesh.Policy(HOLD, { session: '', name: 'hold' });
-    await policy.bind('ur10e');
-    assert.equal(policy.binding.fingerprint.length, 16);
+    await using controller = new rlmesh.Controller(HOLD, { session: '', name: 'hold' });
+    await controller.bind('ur10e');
+    assert.equal(controller.binding.fingerprint.length, 16);
   } finally {
     await robot.close();
   }
   assert.equal(await listening(LOCAL_PORT), false, 'the robot stopped the session it hosted');
 });
 
-test('a recorder on a loopback port with nothing listening hosts the session a robot and a policy join', async () => {
+test('a recorder on a loopback port with nothing listening hosts the session a robot and a controller join', async () => {
   const port = await freePort();
   const session = `127.0.0.1:${port}`;
   const dir = mkdtempSync(join(tmpdir(), 'rlmesh-hosted-'));
@@ -675,11 +675,11 @@ test('a recorder on a loopback port with nothing listening hosts the session a r
     {
       await using ur = await FakeUR10e.start(session);
       assert.ok(ur.robot.address.startsWith(`${session}#`), ur.robot.address);
-      await using policy = new rlmesh.Policy(HOLD, { session, name: 'hold' });
-      await policy.bind('ur10e');
-      const stats = await policy.run((obs) => ({ arm: { data: new Float32Array(60).map((_, i) => obs.inputs.q.data[i % 6]), shape: [10, 6] } }), { duration: 1 });
+      await using controller = new rlmesh.Controller(HOLD, { session, name: 'hold' });
+      await controller.bind('ur10e');
+      const stats = await controller.run((obs) => ({ arm: { data: new Float32Array(60).map((_, i) => obs.inputs.q.data[i % 6]), shape: [10, 6] } }), { duration: 1 });
       assert.ok(stats.chunksSent > 0, JSON.stringify(stats));
-      await policy.close();
+      await controller.close();
       assert.equal(await listening(port), true, 'participants that joined leave the host running');
     }
     const stats = await recorder.close();

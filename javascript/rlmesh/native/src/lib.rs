@@ -1,9 +1,9 @@
 //! Node-API bindings for real-time sessions (protocol v2): an embedded session host, a robot, a bound
-//! policy on its robot's clock and an MCAP recorder. The `rlmesh` npm package wraps them (`src/native.ts`).
+//! controller on its robot's clock and an MCAP recorder. The `rlmesh` npm package wraps them (`src/native.ts`).
 //!
 //! Nothing here blocks the JS thread on the network: verbs that wait are `async` and run on the session
 //! runtime; `publish`, `due`, `observe` and `send` never wait. The run loop has a blocking thread of its own
-//! and hands each start to JS through a threadsafe function; JS answers with [`NativePolicy::reply`].
+//! and hands each start to JS through a threadsafe function; JS answers with [`NativeController::reply`].
 //!
 //! An error's message starts with a line naming its kind as JSON
 //! (`rlmesh:{"kind":"SessionRefused","status":"LEASE_BUSY"}`); the wrapper turns it into one of its error classes.
@@ -117,10 +117,10 @@ fn controller_err(err: ControllerError) -> Error {
     match err {
         ControllerError::Bind(err) => bind_err(err),
         ControllerError::Session(err) => session_err(err),
-        // Annotations ride the wall clock's session streams; a policy
+        // Annotations ride the wall clock's session streams; a controller
         // without them is bound through `realtime::bind`.
         ControllerError::Lockstep(robot) => binding_refused(format!(
-            "binding refused: robot {robot} runs in lockstep, and a policy that publishes \
+            "binding refused: robot {robot} runs in lockstep, and a controller that publishes \
              (publishes) runs on the wall clock only"
         )),
     }
@@ -1407,7 +1407,7 @@ enum Ran {
 }
 
 /// `predict`, called from the run loop's thread: the observation goes to JS
-/// and the thread waits for [`NativePolicy::reply`]. Each completed start
+/// and the thread waits for [`NativeController::reply`]. Each completed start
 /// goes to `on_step`, without waiting.
 struct JsPredictor {
     predict: PredictFn,
@@ -1435,7 +1435,7 @@ impl Predictor for JsPredictor {
             match self.replies.recv_timeout(Duration::from_millis(20)) {
                 Ok(reply) => return reply,
                 Err(RecvTimeoutError::Timeout) if !self.closing.load(Ordering::Relaxed) => {}
-                Err(_) => return Err("the policy closed while predict ran".into()),
+                Err(_) => return Err("the controller closed while predict ran".into()),
             }
         }
     }
@@ -1461,7 +1461,7 @@ enum Driving {
 }
 
 #[napi]
-pub struct NativePolicy {
+pub struct NativeController {
     name: String,
     controller: Mutex<Option<Driving>>,
     published: Option<Arc<rlmesh_session::edge::Published>>,
@@ -1473,17 +1473,17 @@ pub struct NativePolicy {
 /// Attaches as `name` at `options.priority` to the session `address`
 /// names, placed by the hosting rule, waits for `robot`'s parts
 /// (`null`: the session's view of every robot, each under its name), binds
-/// `policy_json` (the policy map) with the run-time options, and
+/// `spec_json` (the controller spec) with the run-time options, and
 /// declares the binding, on the robot's clock as it declared it: a
 /// lockstep robot is bound alone, through its exchange.
 #[napi]
-pub async fn bind_policy(
+pub async fn bind_controller(
     address: String,
     name: String,
-    policy_json: String,
+    spec_json: String,
     robot: Option<String>,
     options: BindOptions,
-) -> Result<NativePolicy> {
+) -> Result<NativeController> {
     let wait = timeout(options.timeout_s.unwrap_or(10.0))?;
     let class = priority(options.priority.as_deref().unwrap_or("model"))?;
     let run_options = run_options(&name, robot.as_deref(), &options)
@@ -1495,7 +1495,7 @@ pub async fn bind_policy(
             let (controller, published) = sdk::bind_controller_publishing(
                 &address,
                 &name,
-                &policy_json,
+                &spec_json,
                 publishes,
                 &run_options,
                 class,
@@ -1509,7 +1509,7 @@ pub async fn bind_policy(
             )
         }
         None => {
-            let spec = ControllerSpec::parse(&policy_json).map_err(|why| {
+            let spec = ControllerSpec::parse(&spec_json).map_err(|why| {
                 bind_controller_err(BindControllerError::Spec(format!("{name}: {why}")))
             })?;
             let bound = realtime::bind(&address, &name, &spec, &run_options, class, wait)
@@ -1522,7 +1522,7 @@ pub async fn bind_policy(
             (driving, None)
         }
     };
-    Ok(NativePolicy {
+    Ok(NativeController {
         name,
         controller: Mutex::new(Some(driving)),
         published,
@@ -1532,13 +1532,13 @@ pub async fn bind_policy(
     })
 }
 
-impl NativePolicy {
+impl NativeController {
     fn bound(&self) -> Result<Driving> {
         self.controller
             .lock()
             .ok()
             .and_then(|c| c.clone())
-            .ok_or_else(|| exception(format!("policy {} is closed", self.name)))
+            .ok_or_else(|| exception(format!("controller {} is closed", self.name)))
     }
 
     /// The wall clock's controller: a verb only it has (leases, sends,
@@ -1546,11 +1546,11 @@ impl NativePolicy {
     fn controller(&self) -> Result<Arc<Controller>> {
         match self.bound()? {
             Driving::Wall(controller) => Ok(controller),
-            Driving::Lockstep(policy) => Err(exception(format!(
-                "policy {} drives robot {}, which runs in lockstep: this call is for \
+            Driving::Lockstep(controller) => Err(exception(format!(
+                "controller {} drives robot {}, which runs in lockstep: this call is for \
                  wall-clock robots (run() steps a lockstep robot, its lease held for it)",
                 self.name,
-                policy.robot()
+                controller.robot()
             ))),
         }
     }
@@ -1558,13 +1558,13 @@ impl NativePolicy {
     fn binding(&self) -> Result<Arc<rlmesh_session::spec::bind::Binding>> {
         Ok(match self.bound()? {
             Driving::Wall(controller) => controller.binding(),
-            Driving::Lockstep(policy) => policy.binding(),
+            Driving::Lockstep(controller) => controller.binding(),
         })
     }
 }
 
 #[napi]
-impl NativePolicy {
+impl NativeController {
     #[napi(getter)]
     pub fn name(&self) -> String {
         self.name.clone()
@@ -1588,7 +1588,7 @@ impl NativePolicy {
             .collect()
     }
 
-    /// Publishes one sample of one of this policy's own parts from its
+    /// Publishes one sample of one of this controller's own parts from its
     /// fields in declaration order (packed bytes; a string for text),
     /// captured at `capture_ns` (now by default). Returns the sample's seq,
     /// or `null` when coalesced.
@@ -1601,7 +1601,7 @@ impl NativePolicy {
     ) -> Result<Option<i64>> {
         let published = self.published.as_ref().ok_or_else(|| {
             invalid(format!(
-                "policy {} publishes nothing: pass publishes to Policy",
+                "controller {} publishes nothing: pass publishes to Controller",
                 self.name
             ))
         })?;
@@ -1659,7 +1659,7 @@ impl NativePolicy {
             .collect())
     }
 
-    /// A policy start now. Throws `StartSkipped` when an input is missing,
+    /// A controller start now. Throws `StartSkipped` when an input is missing,
     /// stale (without `allow: hold`) or has a window gap.
     #[napi]
     pub fn observe(&self) -> Result<NativeObservation> {
@@ -1712,7 +1712,7 @@ impl NativePolicy {
         controller.release().await.map_err(session_err)
     }
 
-    /// Whether this policy holds every lease its binding commands (a
+    /// Whether this controller holds every lease its binding commands (a
     /// lockstep robot's, always: it is taken at bind).
     #[napi]
     pub fn holds(&self) -> Result<bool> {
@@ -1722,7 +1722,7 @@ impl NativePolicy {
         })
     }
 
-    /// Runs the policy on a thread of its own, on its robot's clock,
+    /// Runs the controller on a thread of its own, on its robot's clock,
     /// calling `predict(observation)` on the JS thread; each call is
     /// answered with `reply`. `on_step` gets each completed start. If a
     /// reply is an error, the leases are released and the run rejects with
@@ -1788,7 +1788,7 @@ impl NativePolicy {
             let mut slot = self.replies.lock().map_err(|_| exception("poisoned"))?;
             if slot.is_some() {
                 return Err(exception(format!(
-                    "policy {} is already running",
+                    "controller {} is already running",
                     self.name
                 )));
             }
@@ -1806,8 +1806,8 @@ impl NativePolicy {
                     .run(&mut predictor, settings.wall())
                     .map(|()| run_stats(&controller)),
             ),
-            Driving::Lockstep(policy) => Ran::Lockstep(
-                policy
+            Driving::Lockstep(controller) => Ran::Lockstep(
+                controller
                     .run(&mut predictor, &settings)
                     .map(|stats| lockstep_stats(&stats)),
             ),
@@ -1849,7 +1849,7 @@ impl NativePolicy {
             .lock()
             .ok()
             .and_then(|s| s.clone())
-            .ok_or_else(|| exception(format!("policy {} is not running", self.name)))?;
+            .ok_or_else(|| exception(format!("controller {} is not running", self.name)))?;
         sender
             .try_send(reply)
             .map_err(|_| exception("a reply with no start waiting for it"))
@@ -1859,7 +1859,7 @@ impl NativePolicy {
     pub fn stop(&self) -> Result<()> {
         match self.bound()? {
             Driving::Wall(controller) => controller.stop(),
-            Driving::Lockstep(policy) => policy.stop(),
+            Driving::Lockstep(controller) => controller.stop(),
         }
         Ok(())
     }
@@ -1882,7 +1882,7 @@ impl NativePolicy {
     pub fn stats(&self) -> Result<AnyStats> {
         Ok(match self.bound()? {
             Driving::Wall(controller) => Either::A(run_stats(&controller)),
-            Driving::Lockstep(policy) => Either::B(lockstep_stats(&policy.stats())),
+            Driving::Lockstep(controller) => Either::B(lockstep_stats(&controller.stats())),
         })
     }
 
@@ -1960,9 +1960,9 @@ impl NativePolicy {
                 Driving::Wall(controller) => {
                     detached = sdk::close_controller(controller).await.map_err(session_err);
                 }
-                Driving::Lockstep(policy) => {
-                    policy.stop();
-                    policy.close().await;
+                Driving::Lockstep(controller) => {
+                    controller.stop();
+                    controller.close().await;
                 }
             }
         }
