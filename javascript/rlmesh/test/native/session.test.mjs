@@ -241,20 +241,20 @@ test('the binding table and refusals match the conformance goldens', async () =>
   assert.equal(robot.parts['wrist/cam'], 'camera');
   assert.equal(rtde.name, 'ur10e_rtde');
   {
-    await using pi0 = new rlmesh.Policy(fixture('policies', 'pi0_single'), { session: host, name: 'pi0_single' });
+    await using pi0 = new rlmesh.Policy(fixture('controllers', 'pi0_single'), { session: host, name: 'pi0_single' });
     const binding = (await pi0.bind('ur10e')).binding;
     assert.equal(binding.table.replace(/\n+$/, ''), golden('pi0_single__ur10e'));
     assert.ok(binding.warnings.length && binding.warnings[0].includes('gripper'));
   }
 
-  const refused = new rlmesh.Policy(fixture('policies', 'force_policy'), { session: host, name: 'force_policy' });
+  const refused = new rlmesh.Policy(fixture('controllers', 'force_controller'), { session: host, name: 'force_controller' });
   const err = await refused.bind('ur10e_rtde').then(
     () => assert.fail('bound'),
     (e) => e,
   );
   assert.ok(err instanceof rlmesh.BindingRefused, String(err));
   assert.ok(err instanceof rlmesh.SessionException);
-  assert.equal(err.message.replace(/\n+$/, ''), golden('force_policy__ur10e_rtde__refused'));
+  assert.equal(err.message.replace(/\n+$/, ''), golden('force_controller__ur10e_rtde__refused'));
   assert.deepEqual(err.problems, [['incompatible', 'input', 'ft']]);
   assert.match(String((await refused.bind('ur10e')).binding), /wrist\/ft/);
   await refused.close();
@@ -313,7 +313,7 @@ test('an operator preempts the model, which stays stopped until resumed', async 
   const events = model.events().filter((e) => e.kind === 'parked');
   assert.deepEqual(
     events.map((e) => [e.part, e.by, e.message]),
-    [['ur10e:arm', 'teleop', 'ur10e:arm was taken by teleop at Operator; this policy stays stopped until policy.resume()']],
+    [['ur10e:arm', 'teleop', 'ur10e:arm was taken by teleop at Operator; this controller stays stopped until controller.resume()']],
   );
 
   assert.deepEqual(model.resume(), ['ur10e:arm']);
