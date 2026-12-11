@@ -118,7 +118,7 @@ pub enum ReasonCode {
     EdgeLeaseLapsed,
     /// Edge: a group handover took longer than `hold_max`.
     HandoverTimeout,
-    /// A device watchdog (a tethered board's link) fired.
+    /// The robot fell back on its own: a device watchdog fired.
     DeviceWatchdog,
     /// An embodiment's heartbeats lapsed.
     RobotLost,
