@@ -578,9 +578,8 @@ rlmesh_ext_cancel_token_free(RLMeshExtCancelToken*)` (NULL is a no-op;
     `void cancel()`.
 - **Per-call cancel** (X-12, fenced; approved by the user 2026-10-19). A `cancel`
   field reaches only the calls whose options carry one, and a
-  `cancel_handle()` token is shared by every call on its handle. Seven
+  `cancel_handle()` token is shared by every call on its handle. Four
   single calls gain an explicit per-call input:
-  `rlmesh_ext_session_reset` / `_predict` / `_step`,
   `rlmesh_ext_remote_env_reset` / `_step` and
   `rlmesh_ext_remote_vector_env_reset` / `_step`, each the unfenced call
   plus a borrowed `cancel` token. The call watches it beside its handle's
@@ -636,13 +635,9 @@ Applies to every C options struct, out-struct, vtable and lent struct.
 `struct_size` is the first field.
 
 - **Minimum.** Each struct has `RLMESH_<NAME>_MIN_SIZE`: its `sizeof` in ABI
-  5 (X-1), or in the first later generation that adds the struct. Structs
-  that already carry `struct_size` in ABI 4 (`RLMeshModelVtable`,
-  `h`, read at `capi/model.rs`; `RLMeshEnvVtable` and
-  `RLMeshEnvConfig`) change layout in ABI 5, so their
-  ABI-4 `sizeof` is not a minimum. A
+  5 (X-1), or in the first later generation that adds the struct. A
   `struct_size` below the minimum, including 0, is refused with
-  `RLMESH_ERR_INVALID_ARGUMENT`, so `= {0}` fails loudly instead of meaning
+  `RLMESH_ERR_INVALID_ARGUMENT` (`capi/abi/sizing.rs`), so `= {0}` fails loudly instead of meaning
   "zero episodes". Every field present at the minimum is mandatory to supply;
   a required field can only be added with an ABI bump.
 - **Whole fields only.** A field exists for this call only if
@@ -1004,7 +999,6 @@ is dropped natively.
   | `From<data::ProtocolError> for Error`                                                                        | `pub(crate) fn Error::from_protocol`        |
   | `From<rlmesh_adapters::v1::ApplyError> for Error`                                                            | `pub(crate) fn Error::from_apply`           |
   | `From<EnvError> for EnvironmentError`                                                                        | `pub(crate) fn EnvironmentError::from_wire` |
-  | `From<&ModelRouteContext> for AdapterContext`                                                                | moves with `ModelRouteContext` to `binding` |
   | `From<ConnectAddress> for RunLocalOptions`, `From<BindAddress> for ServeModelOptions` (`rs/model/worker.rs`) | removed with their types                    |
 
 - Top-level Rust exports to move (`rs/lib.rs`; the prelude re-exports
@@ -1128,24 +1122,28 @@ Each moves a native language onto the rules. Areas carry the details.
   (additive under `#[non_exhaustive]`) and replaces `Error`'s derived
   `PartialEq` / `Eq` with manual impls of the same meaning; `Clone` and
   `Debug` stay derived (R-12).
-- **X-2 One value type** (R-27). C `RLMeshValue` is a `SpaceValue` projection
-  today; it re-bases on core's `Value` tree. Core owns it.
-- **X-3 Typed metadata.** Info, reset options, tags and variants stop crossing
-  C and C++ as JSON (`options_json`, `info_json`, `adapter_tags_json`;
-  `h`; `hpp`).
-- **X-4 No sentinels** (R-13). 0 means unset today for `max_episodes`,
-  `max_episode_steps`, `max_episode_seconds`, `execution_horizon` and the serve
-  timeouts (`h`; `hpp`).
+- **X-2 One value type** (R-27). C `RLMeshValue` wraps core's `Value` tree
+  (`capi/value/handle.rs`). Core owns it.
+- **X-3 Typed metadata.** Info, reset options, tags and variants cross C and
+  C++ as typed handles (`RLMeshValue`, `RLMeshEnvTags`, `RLMeshVariant`),
+  never as JSON text (`h`, `hpp`).
+- **X-4 No sentinels** (R-13). `episodes`, `max_episode_steps`,
+  `max_episode_seconds`, `execution_horizon` and the serve close timeout
+  carry a `has_*` flag in C and are `std::optional` in C++, so 0 is a value
+  (`h`, `hpp`).
 - **X-5 C enums reserve 0** (R-9).
-- **X-6 Vtable constructors** take `(vtable, user_data, options, out)` (R-20);
-  today `rlmesh_env_new` takes the config before `user_data`.
+- **X-6 Vtable constructors** take `(vtable, user_data, options, out)` (R-20):
+  `rlmesh_env_new`, `rlmesh_vector_env_new`, `rlmesh_env_factory_new` and
+  `rlmesh_model_new` (`h`).
 - **X-7 A run borrows the model.** `RunLocalOptions::close_model` defaults to
   true (`rs/model/worker.rs`), `run_local` consumes the worker
   , and C and C++ inherit it. Target: close only on `close()`,
   Drop/free, or serve stop; `close()` is idempotent, waits for in-flight
   predicts and refuses later runs.
-- **X-8 One cancellation mechanism** (R-18). `rlmesh_model_cancel` is terminal
-  today (`h`) and remote clients have no interrupt.
+- **X-8 One cancellation mechanism** (R-18). C cancels through
+  `RLMeshExtCancelToken`: the `cancel` field of the run, model serve and
+  factory serve options, X-12's per-call inputs, and each remote client's
+  `cancel_handle` (`h`).
 - **X-9 Fencing** (R-25).
 - **X-10 C++17 with exceptions, tested also at C++20** (D-5). Callbacks throw; a `noexcept`
   trampoline catches and maps the caught C++ class to
@@ -1159,9 +1157,9 @@ Each moves a native language onto the rules. Areas carry the details.
   `rlmesh_ext_callback_set_error_payload`; the wrapper rethrows it from
   `rlmesh_ext_last_error_take_payload` (R-12).
 - **X-12 Per-call cancel inputs** (R-18; C ABI addition,
-  Approved by the user, 2026-10-19). Seven `rlmesh_ext_` variants of the
-  session and remote-client
-  `reset` / `predict` / `step` calls take an explicit `cancel` token,
+  Approved by the user, 2026-10-19). Four `rlmesh_ext_` variants of the
+  remote env and remote vector env `reset` / `step` calls take an explicit
+  `cancel` token,
   subscribed once at native admission; C++ `rlmesh::ext` overloads; for C
   and C++ hosts (a future Unreal host among them; no in-repo code calls
   them yet). Contract and tests:

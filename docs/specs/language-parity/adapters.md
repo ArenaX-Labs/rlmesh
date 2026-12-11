@@ -719,7 +719,7 @@ Shared native engine in every language:
 | ADP-P5  | `tag(validate=True)` on a vector env (`py/_server.py` `_is_vector_env`) validates against `single_observation_space` / `single_action_space` instead of `observation_space` / `action_space` (`pyad/tag.py`), which are batched or absent while tags describe one lane. The serve path keeps `validate=not is_vector` (`py/_server.py`).                                                                                                                                                                                | A vector-env tag that failed against the batched spaces, or against missing ones, now checks the lane spaces                              |
 | ADP-P6  | `tag` raises `AdapterResolutionError` when `tags.to_metadata()` refuses the tags (`pyad/tag.py`, unguarded when `validate=False`), as the validate path already does (`pyad/tag.py`).                                                                                                                                                                                                                                                                                                                                   | `AdapterResolutionError` is a `ValueError`; `except ValueError` keeps matching                                                            |
 | ADP-P7  | `Advisory` gets `__eq__` and `__hash__` over `(severity, message)` (`#[pyclass(frozen, eq, hash)]` on `PyAdvisory` with `#[derive(PartialEq, Eq, Hash)]` on it, which needs `Hash` added to the derives of `AdvisorySeverity` and of the core `Advisory`, `crates/rlmesh-spaces/src/advisory.rs`). Today `PyAdvisory` defines neither (`pyrs/adapters.rs`), so it compares by identity, and so does `RunResult ==` over its `advisories` (`py/_models/_eval.py`). Both are now value equality in every language (D-16). | Equal advisories now compare equal and hash alike; still hashable                                                                         |
-| ADP-P8  | The resolver refuses an unknown `State` / `Concat` `dtype` with `AdapterResolutionError`, as it already does for `Image` (`core/lower.rs`). Today it copies the text into the plan, so every step fails with `ValueError` at apply. The fix is in core, so Python and the native engines change together (D-16).                                                                                                                                                                                                        | A misspelt state dtype fails at resolve instead of at the first step; still a `ValueError`                                                |
+| ADP-P8  | Settled: the resolver refuses an unknown `Image`, `State` or `Concat` `dtype` with `AdapterResolutionError` when it lowers the spec (`dtype`, `core/lower.rs`). Python and the native engines resolve through the same core `resolve` (D-16).                                                                                                                                                                                                                                                                           | A misspelt dtype fails at resolve; still a `ValueError`                                                                                   |
 | ADP-P9  | `ModelSpec.to_json` and `EnvTags.to_json` call the facade's JSON formatter (ADP-5) through the binding instead of `json.dumps(self.to_dict(), sort_keys=True, allow_nan=False)` (`pyad/specs/model.py`, `pyad/specs/env_tags.py`), whose text depends on Python's defaults: `', '` / `': '` separators, `\uXXXX` escapes for non-ASCII (`ensure_ascii`) and Python float repr (`1e-05`). Every language then emits the same bytes (D-16).                                                                               | The text changes (whitespace, non-ASCII, float spelling); the parsed value is unchanged and `from_json` reads both forms. Changelog entry |
 | ADP-P10 | `_check_inverses` skips an encoding equal (`==`, dataclass equality) to one already seen, instead of one with the same `id` (`pyad/resolver.py`), so its arms run as often as natively (ADP-6 distinctness).                                                                                                                                                                                                                                                                                                            | Two separately built but equal encodings (same callables) are probed once instead of twice                                                |
 
@@ -727,72 +727,16 @@ Shared native engine in every language:
 
 ### Rust
 
-- No `rlmesh::adapters` on the facade (`rs/lib.rs`); everything lives
-  in core `rlmesh_adapters::v1` under other names: core `State` is `Concat`
-  (`core/spec/model/state.rs`), core `ConcatPart` covers
-  `State`/`Constant`/`Previous`, `SplitLayout` is `Split`
-  (`core/spec/env_tags.rs`), `RotationLiteral` is `Rotation`
-  (`core/spec/rotation_literal.rs`), core `Custom` holds only an entrypoint
-  (`core/spec/model/custom.rs`). Add facade types with Python's names (ADP-1).
-- `EnvTags`, keys and `PartialEq` only in core (`core/spec/env_tags.rs`,
-  `core/keys.rs`); add `observation_roles` and the dict/json/metadata
-  pairs.
-- Dict nodes are `BTreeMap`s (`core/spec/model.rs`,
-  `core/spec/env_tags.rs`): authored order is lost (ADP-5).
-- Tolerant string fields (`resample`, `crop_mode`, `channel_order`,
-  `core/spec/model/image.rs`; `dtype`, `image.rs`,
-  `core/spec/model/state.rs`), `FrameRef` strings
-  (`crates/rlmesh-session-core/src/spec/role/frames.rs`) and `AcceptSet` entries
-  (`core/spec/accept_set.rs`) become `Tolerant<E>` over closed enums
-  (ADP-4).
-- Callables exist only as binding holes (`CustomTransform`,
-  `EncodingTransform`); add `ObsTransform` / `RotationTransform`.
-- No `check_inverse` in core resolve (`core/lower.rs`); Python defaults
-  it on (`pyad/resolver.py`).
-- No `Adapter`, `AdapterBase`, `wrap_predict` or per-step apply on the facade.
-- `Advisory` and `AdvisorySeverity` are in `rlmesh-spaces`
-  (`crates/rlmesh-spaces/src/advisory.rs`, severity and struct), not the
-  facade; `Advisory` derives no `Hash` (ADP-P7), and its derived
-  `Debug` prints `Advisory { severity: Info, … }`, not Python's repr; it
-  becomes hand-written (ADP-28).
-- An env can already publish tags by hand in `env_contract()` metadata
-  (`rs/env.rs`); missing is `tag`'s merge and validation (`Tagged<E>`).
-- No ValueError variant (`rs/error.rs`); adopt R-21.
-- A tagged env with no spec is served raw: `ModelHandler::route_setup`
-  defaults to `None` (`rs/model/handler.rs`). Refuse unless `NO_ADAPTER`
-  ([Model](model.md)).
+- No public rotation conversion: `rlmesh.adapters.convert_rotation` and its
+  `RotationForm` have no facade counterpart (G-32).
 
 ### C
 
-- Section labelled experimental (`h`); relabel Stable when parity lands.
-- `rlmesh_adapter_resolve` takes spec and tag JSON plus a `trust_entrypoints`
-  flag with no importer (`h`). Replace with the handle forms; the
-  flag moves to `RLMeshResolveOptions`, backed by the registry (ADP-11,
-  MDL-11).
-- Renames and removals: `RLMeshAdapterPlan` → `RLMeshAdapter`;
-  `rlmesh_adapter_plan_describe` → `rlmesh_adapter_explain` (`h`);
-  `rlmesh_adapter_plan_referenced_obs_keys` removed (`h`); drop the "per-step
-  apply is not yet exposed" notes (`h`, `capi/adapters.rs`).
-- A resolution failure returns `RLMESH_ERR_INVALID_VALUE`
-  (`capi/adapters.rs`), bad JSON `INVALID_ARGUMENT`; both
-  become R-21's `INVALID_ARGUMENT` + `ADAPTER_RESOLUTION_ERROR`.
-- `rlmesh_contract_adapter_tags_json` returns an empty buffer with `RLMESH_OK`
-  for an untagged env (`capi/adapters.rs`); Python raises
-  (`pyad/resolver.py`). Replace with
-  `rlmesh_adapters_resolve_from_contract`.
-- Tags are a JSON field, `RLMeshEnvConfig.adapter_tags_json` (`h`), always
-  validated, advisories dropped. Replace with
-  `rlmesh_adapters_tag` (X-3).
-- No spec structs, `ModelSpec` / `EnvTags` handles, per-step apply,
-  `wrap_predict` or vtable adapter (G-13).
-- `RLMeshModelVtable` has no spec (`h`) and `CModelHandler` no route
-  setup (`capi/model.rs`); a tagged env is served raw ([Model](model.md)).
+- No public rotation conversion (G-32).
 
 ### C++
 
-- No `rlmesh::adapters`; tags are `EnvConfig::adapter_tags_json`
-  (`hpp`); `Model` takes no spec (`hpp`). Everything in the table is
-  missing (G-13).
+- No public rotation conversion (G-32).
 
 ## Decisions
 

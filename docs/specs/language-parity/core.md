@@ -262,14 +262,6 @@ text of an author's env or model failure follows COR-27 (COR-P11).
   `environment error:`, `model error:` and `internal error:` prefixes
   (Environment and Model text becomes `[CODE] message`, P-1); timeout text
   becomes `operation timed out after {:?}` (COR-5).
-- **Wire error text.** The model server sends `message: error.to_string()`,
-  today's prefixed `Display`
-  (`model error: …`, `internal error: …`); once `Display` is R-22's
-  `[CODE] message`, the client would read `[INTERNAL] [INTERNAL] bad`. It
-  sends `ModelError.message` (or `EnvironmentError.message`) for an
-  Environment- or Model-class error and the R-22 text for any other
-  (COR-27). The env server already sends the raw message
-  (`rs/env/wire.rs`).
 - **`Error::is_recoverable()`** returns true for `Timeout` and `Connection`
   (`rs/error.rs`), which no Python exception reports (COR-4).
 - **Authoring.** Add `Error::environment` / `environment_recoverable` beside

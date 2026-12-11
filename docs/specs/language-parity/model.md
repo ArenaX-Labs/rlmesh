@@ -224,29 +224,23 @@ Normative in every language; the table illustrates them.
   C `has_native_chunk` with `native_chunk = 0`), a horizon above K, a chunk of
   the wrong length and an empty chunk at a horizon above 1 all fail with the
   ValueError class (`Error::InvalidArgument`, `RLMESH_ERR_INVALID_ARGUMENT`,
-  `rlmesh::ValueError`), as Python's local Session raises `ValueError` for each
-  (`py/_models/_eval.py`;
-  the bridges' de-chunk path checks K the same way, `py/_models/base.py`,
-  but it never runs for raw `Value`, MDL-6). That is the class wherever the
-  chunk is replayed in the process running the model: a local Session,
-  `Model.run`'s in-process engine and a served model's engine alike. Today
-  the native engine raises `Error::Model` for the wrong-length and empty
-  chunk (`rs/model/engine.rs`), so Python's `Model.run` raises
-  `RuntimeError("model error: …")` (`pyrs/types.rs`); both align (Rust
-  current differences, MDL-P10). Across the wire the runtime sees R-21's
-  Model class (R-12).
+  `rlmesh::ValueError`). The engine checks each chunk in `take_prefix`
+  (`rs/model/engine/corners.rs`) and the facade model in `chunk_lane`
+  (`rs/model/bridge.rs`), and Python raises `ValueError` (`pyrs/types.rs`).
+  The bridges' de-chunk path checks K the same way (`py/_models/base.py`),
+  but it never runs for raw `Value` (MDL-6). That is the class wherever the
+  chunk is replayed in the process running the model: `Model.run`'s
+  in-process engine and a served model's engine alike. Across the wire the
+  runtime sees R-21's Model class (R-12).
 - `native_chunk = None` (undeclared) is elastic: the runtime replays the
-  prefix `min(len(chunk), execution_horizon)` (`py/_models/base.py`;
-  an empty chunk at a horizon above 1 is the ValueError class, above). A chunk
-  shorter than the horizon warns `RuntimeWarning` (R-23) with Python's text
-  (`rs/model/engine/corners.rs`), at most once per episode: Python's Session
-  warns once per `ChunkReplay`, which it rebuilds at connect and at every
-  episode boundary (`py/_models/_eval.py`). Natively the engine
-  keys that once-flag by the lane's episode (`episode_id`; once per route for
-  an anonymous lane). Today it warns once per endpoint through `tracing::warn!`
-  (`rs/model/engine.rs`), so Python's `Model.run` emits no Python
-  warning (Rust current differences, MDL-P11). R-23's default handler then
-  prints each distinct message once per process.
+  prefix `min(len(chunk), execution_horizon)` (`take_prefix`,
+  `rs/model/engine/corners.rs`). An empty chunk at a horizon above 1 is the
+  ValueError class, above. A chunk shorter than the horizon warns
+  `RuntimeWarning` (R-23) with the text of `short_chunk_text`
+  (`rs/model/engine/corners.rs`), at most once per episode. The engine keys
+  that once-flag by the lane's episode (`episode_id`), or by route for an
+  anonymous lane (`warn_key`). R-23's default handler then prints each
+  distinct message once per process.
 - `allow_fusion` (default `true`) lets a grouped predict put lanes from
   different envs into one batched-corner call.
 
@@ -287,8 +281,7 @@ Python's behaviour, the target everywhere.
   values, or a `Tensor` (or `Dict` of tensors) with leading axis K. A 0-d
   tensor or any other leaf, a `Tuple` included, is one frame
   (`crates/rlmesh-adapters/src/stateful.rs`). This is the native
-  `split_chunk` rule; Python's local Session splits any iterable today, a
-  tuple included, and aligns (MDL-P9).
+  `split_chunk` rule, and Python follows it (MDL-P9).
 
 ### Episode store
 
@@ -816,44 +809,22 @@ self`) reads its declarations from the policy, as the native getters do:
   getters read the policy type's (Authoring), so the wrapper class's
   defaults are an accident. The wrapped object's `reset` hook and its
   no-`load` construction stay as they are (Authoring, MDL-10).
-- **MDL-P9** Python's local chunk split follows the native `split_chunk`
-  rule (Dispatch by route kind): it splits a `list` into its items, an array
-  or tensor along its leading axis (a 0-d one is one frame) and a mapping
-  per field; a tuple, a string or bytes, a scalar and any other value are
-  one frame. Today `_chunk.split_chunk` calls `list(raw_action)` on every
-  iterable that is not a string, bytes or mapping,
-  so a returned tuple is split into frames,
-  while the native rule keeps `Value::Tuple` whole
-  (`crates/rlmesh-adapters/src/stateful.rs`) and the same model
-  replays differently in a local session and when served. The bridges'
-  de-chunk helpers follow the same rule: `_first_frame` returns a tuple
-  whole and `_chunk_len` measures a tuple as one frame
-  (`py/_models/base.py` treat a tuple as the frame axis
-  today, although `_first_frame` documents byte-consistency with the native
-  `split_chunk`), so de-chunk at horizon 1, local replay and native
-  `split_chunk` agree. Changelog entry: a model returning a tuple as a chunk
-  now replays (and de-chunks) it as one frame; return a list of frames
-  instead. Justification: D-16; one chunk rule for local and served replay
-  and for de-chunking.
-- **MDL-P10** `Model.run` (the in-process native engine) raises `ValueError`
-  for a chunk that is not exactly the declared `native_chunk` frames and for
-  an empty chunk at a horizon above 1, as a local Session already does.
-  Today the engine raises
-  `Error::Model` for both (`rs/model/engine.rs`), which Python
-  surfaces as `RuntimeError("model error: …")` (`pyrs/types.rs`), and as
-  `ModelException` after P-1. RUN-P1 covers only the horizon checks before
-  dialing. Changelog entry: these chunk failures in `Model.run` are now
-  `ValueError`. Justification: D-16; one class per refusal on both loops
-  (Fallback rules).
-- **MDL-P11** `Model.run` and `serve` warn `RuntimeWarning` through R-23's
-  handler when an undeclared-K model returns a chunk shorter than the
-  horizon, at most once per episode, with the Session's text. Today the
-  engine only logs `tracing::warn!` once per endpoint
-  (`rs/model/engine.rs`), so neither emits a Python warning, while a
-  local Session warns once per episode (`py/_models/_eval.py`).
-  Changelog entry: `Model.run` and
-  `serve` may now emit this `RuntimeWarning`. Justification: R-23, D-13; one
-  once-scope on both loops (Fallback rules).
+- **MDL-P9** Settled: chunk replay and de-chunking follow the native
+  `split_chunk` rule (Dispatch by route kind). A `list` splits into its
+  items, an array or tensor along its leading axis (a 0-d one is one frame)
+  and a mapping per field. A tuple, a string or bytes, a scalar and any
+  other value are one frame (`split_frames`, `rs/model/bridge.rs`, as
+  `split_chunk` in `crates/rlmesh-adapters/src/stateful.rs`). The bridges'
+  `_first_frame` returns a tuple whole and `_chunk_len` measures a tuple as
+  one frame (`py/_models/base.py`).
+- **MDL-P10** Settled: `Model.run` raises `ValueError` for a chunk that is
+  not exactly the declared `native_chunk` frames and for an empty chunk at a
+  horizon above 1 (`take_prefix`, `rs/model/engine/corners.rs`;
+  `pyrs/types.rs`). RUN-P1 covers only the horizon checks before dialing.
+- **MDL-P11** Settled: `Model.run` and `serve` warn `RuntimeWarning` through
+  R-23's handler when an undeclared-K model returns a chunk shorter than the
+  horizon, at most once per episode (`take_prefix`,
+  `rs/model/engine/corners.rs`; `chunk_lane`, `rs/model/bridge.rs`).
 
 Model failures raise `ModelException` per P-1 ([rules](rules.md#python-changes)); the capacity refusal
 stays builtin `RuntimeError`.
@@ -890,18 +861,12 @@ contract above supersedes references to endpoint tokens and old transport option
   and `allow_fusion` exist only on the `PredictFn` seam
   (`rs/model/predict_fn.rs`), and `workflow_edition` only on
   `RunLocalOptions` (`rs/model/worker.rs`) and serve options.
-- `ServeOptions::token` and `ServeModelOptions::token` (two fields, nested one
-  wins, `rs/model/worker.rs`) and
-  `ServeOptions::predict_concurrency` (`rs/serve_options.rs`, `0`
-  clamped to 1) → one
-  `ext::ModelServeOptions { token, predict_concurrency }` behind
-  `ModelServeOptions::ext` (MDL-20), with `Some(0)` refused.
-  `RLMESH_MODEL_ENDPOINT_TOKEN` keeps winning (`rs/serve_options.rs`).
-  Every token failure is `Error::Server` today (`rs/serve_options.rs`):
-  the variable's failures become `Error::Internal` and a configured `ext.token`
-  that cannot travel in an HTTP header becomes `Error::InvalidArgument`
-  (Serve, as Env's step 8).
-  `serve` takes no cancel today; add `ModelServeOptions::cancel`.
+- `ext::ModelServeOptions { predict_concurrency }` sits behind
+  `ModelServeOptions::ext` (MDL-20, `rs/ext.rs`). `Model::serve` refuses
+  `Some(0)` with `Error::InvalidArgument`, and refuses any other set value
+  too, because a session-served model runs one forward at a time
+  (`rs/model/facade/serve.rs`). There are no endpoint tokens (RMT-5).
+  `ModelServeOptions::cancel` stops the server (`rs/model/facade.rs`).
 - `RouteConfig::new` takes `customs: Box<dyn CustomTransform>`
   (`rs/model/predict_fn.rs`, trait at
   `crates/rlmesh-adapters/src/apply.rs`), but the facade has no
@@ -923,10 +888,10 @@ contract above supersedes references to endpoint tokens and old transport option
   (`rs/model/engine.rs`). Target: R-23's `RuntimeWarning` through
   the warning handler, with Python's text, once per episode (Fallback rules,
   MDL-P11).
-- `ModelWorker::serve` passes `None` drain and close timeouts through as
-  "wait indefinitely" (`rs/serve_options.rs`);
-  only Python's binding applies the 5 s cap (`pyrs/model.rs`).
-  Target: the facade's `Model::serve` applies ENV-7's caps (Serve).
+- `Model::serve` bounds the session serve and the model's close with
+  `ServeOptions::close_timeout`, and `None` means 30 s (`SESSION_JOIN`,
+  `rs/model/facade/serve.rs`), not ENV-7's 5 s cap. The doc comment on
+  `ModelServeOptions::options` says 5 s (`rs/model/facade.rs`).
 - `bind_async` / `BoundModelServer` (`rs/model/worker.rs`),
   `run_local_cancellable_async`, `run_local_hooked_async` move to
   `binding` until replaced (R-25).

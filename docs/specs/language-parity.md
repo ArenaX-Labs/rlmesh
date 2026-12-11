@@ -114,7 +114,7 @@ settled; reversing one is a spec change.
 
 Five additive changes land in v0.2 because the user asked for them for C and
 C++ hosts (2026-10-19): X-12, X-13 and X-15 let a C or C++ engine host cancel
-one session or remote-client call from a worker, keep the factory envelope
+one remote-client call from a worker, keep the factory envelope
 while serving in the background, and serve a model from its own thread without
 signal handlers. No in-repo code calls them yet: the Unreal plugin serves a
 plain `EnvServer`
@@ -136,20 +136,6 @@ addition drops the feature that needs it from v0.2 (R-16), not its safety.
 /* Fenced (R-25). Each is its unfenced call plus `cancel`: NULL = exactly the
  * unfenced call; otherwise borrowed for the call and watched beside the
  * handle's own token, subscribed once at admission. */
-RLMESH_API RLMeshStatus rlmesh_ext_session_reset(RLMeshSession* session, const int64_t* seed,
-                                                 const int64_t* trial_index,
-                                                 const RLMeshExtCancelToken* cancel,
-                                                 RLMeshValue** out_observation,
-                                                 RLMeshValue** out_info);
-RLMESH_API RLMeshStatus rlmesh_ext_session_predict(RLMeshSession* session,
-                                                   const RLMeshValue* observation,
-                                                   const RLMeshExtCancelToken* cancel,
-                                                   RLMeshValue** out_action);
-RLMESH_API RLMeshStatus rlmesh_ext_session_step(RLMeshSession* session, const RLMeshValue* action,
-                                                const RLMeshExtCancelToken* cancel,
-                                                RLMeshValue** out_observation, double* out_reward,
-                                                bool* out_terminated, bool* out_truncated,
-                                                RLMeshValue** out_info);
 RLMESH_API RLMeshStatus rlmesh_ext_remote_env_reset(RLMeshRemoteEnv* remote_env,
                                                     const int64_t* seed, const RLMeshValue* options,
                                                     const RLMeshExtCancelToken* cancel,
@@ -184,9 +170,9 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   call made with that token, at its start.
 - **Subscribed once, at admission.** The call subscribes its handle token
   and `cancel` together, once, after native admission: after the NULL,
-  closed, busy and overlap checks pass (the capi handle's `try_lock`,
-  `Session::call`'s `context.busy()`) and before any
-  env, model or network work. A call refused at admission subscribes
+  closed, busy and overlap checks pass (the capi handle's `try_lock` in
+  `capi/remote_api.rs`, then the client's open check in `admit`,
+  `rs/env/client.rs`) and before any env, model or network work. A call refused at admission subscribes
   nothing, so a firing pending on its token stays pending for that token's
   next call (R-18's idle `cancel()`); subscribing earlier would lose it,
   because `CancelToken::subscribe` takes the pending flag (`rs/ext.rs`).
@@ -213,30 +199,25 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   calls cancels both, as R-18 says of `cancel` fields: a firing while
   either is subscribed advances the token's generation, which every live
   subscription sees.
-- **Why these seven, explicit.** Every other cancellable call already has
-  an explicit input: `rlmesh_run`, `rlmesh_model_run`, the session
-  constructors, `rlmesh_session_run`, `rlmesh_env_factory_serve`,
-  X-13's start and `rlmesh_model_serve` carry a `cancel` options field. The
-  single calls with fixed signatures are the gap, and v0.2's consumers need
-  only these seven: an engine host stepping a session or a remote env from a
-  worker and cancelling that one step. Other handle calls (`contract`, the edition reads, remote
+- **Why these four, explicit.** Every other cancellable call already has
+  an explicit input: `rlmesh_run`, `rlmesh_model_run`,
+  `rlmesh_env_factory_serve`, X-13's start and `rlmesh_model_serve` carry a
+  `cancel` options field. The single calls with fixed signatures are the gap,
+  and v0.2's consumers need only these four: an engine host stepping a
+  remote env from a worker and cancelling that one step. Other handle calls (`contract`, the edition reads, remote
   `render`, `close`, `shutdown`; dials stay uncancellable, RMT-6) keep only
   their handle token. A thread-local scope would have to capture the
   subscription at admission and carry it through every watcher anyway, so it
   would only hide an explicit argument while adding ambient state that
   callbacks and reused workers must save and clear (Lessons, "no ambient TLS").
-- **Implementation note.** The capi passes `cancel` to crate-private
-  `binding` entry points beside the public facade calls: `Session::call`
-  already takes `cancel: Option<CancelToken>` and chains it after the
-  session's token (`reset`, `predict` and `step` pass
-  `None` today); the remote clients' `cancellable` builds its `CancelWatch`
-  from the handle token alone (`rs/env/client.rs`) and gains the extra
-  token. A session over a factory makes its env lazily inside the call
-  today; that make moves behind admission and the subscription, so a
-  firing during it cancels the call like any other, and a call refused at
-  admission makes nothing. No public Rust API changes (Rust cancels by
-  dropping futures and through `cancel` fields), and `CallbackFrame` needs
-  no change, since no thread state exists.
+- **Implementation note.** The capi passes `cancel` to the `binding` entry
+  points in `rs/binding/calls.rs`, which call the remote clients'
+  `reset_cancel` and `step_cancel`. The client's `admit` subscribes its
+  handle token and `cancel` together (`rs/env/client.rs`), and
+  `cancellable` watches both through one `CancelWatch`
+  (`rs/env/client/client_core.rs`). No public Rust API changes: Rust
+  cancels by dropping futures and through `cancel` fields. `CallbackFrame`
+  needs no change, since no thread state exists.
 - **Sizing (R-19), conventions (R-20).** No struct and no `user_data`;
   `cancel` follows the last input that precedes the first output, so
   `rlmesh_ext_remote_vector_env_step` keeps `capacity` (an input) after
@@ -246,10 +227,6 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
 
   ```cpp
   namespace rlmesh::ext {
-  ResetResult reset(Session&, const CancelToken&, std::optional<int64_t> seed = {},
-                    std::optional<int64_t> trial_index = {});
-  Value predict(Session&, const CancelToken&, const Value& observation);
-  StepResult step(Session&, const CancelToken&, const Value& action);
   ResetResult reset(RemoteEnv&, const CancelToken&, std::optional<int64_t> seed = {},
                     const std::optional<InfoDict>& options = {});
   StepResult step(RemoteEnv&, const CancelToken&, const Value& action);
@@ -259,23 +236,21 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   }
   ```
 
-- **Tests** (E-3 Cancellation, in C and C++), each driven by a scripted
-  env blocking on a barrier: a `cancel` fired mid-call fails
-  `rlmesh_ext_session_step` and leaves the session usable; a `cancel` fired
-  after the call returned leaves a next call with NULL or another token
-  unaffected and fails the next call with the same token at its start,
-  once (completion, R-18's idle firing); a second thread's overlapping call
-  is refused with the RuntimeError class, its token then fired, and the
-  first call completes normally (admission);
-  a token fired before an overlapping call that is then refused still fails
-  that token's next admitted call at its start (no lost firing); a token
-  fired between admission and the watcher's start, through a test hook,
-  cancels the call; a call that fails with another error releases its
-  subscription; one worker thread running a call with token A and then a
-  call with none is unaffected by firing A; the handle token and `cancel`
-  each cancel when fired alone; a NULL `cancel` behaves as the unfenced
-  call; the remote variants cancel a blocked remote `step` with the
-  connection still usable.
+- **Tests** (E-3 Cancellation, `crates/rlmesh-capi/examples/cpp_cancel.cpp`
+  and `crates/rlmesh-capi/examples/c_remote.c`), driven by a scripted env
+  that blocks on a gate:
+  - A `cancel` fired while a remote `step` is blocked fails that step, and
+    the connection stays usable.
+  - A second call that overlaps the blocked one is refused with the
+    RuntimeError class. A token fired before that refusal still fails the
+    token's next admitted call at its start, once.
+  - A token fired while no call is in flight fails the next call with that
+    token at its start, once. A call with no token is unaffected.
+  - The handle token and `cancel` each cancel when fired alone, and a firing
+    during the env's own callback reports `Cancelled` for scalar and vector
+    clients.
+  - A NULL `cancel` behaves as the unfenced call, and a closed client fails
+    with the RuntimeError class.
 
 ### X-13 Background factory serve
 
