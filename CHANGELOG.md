@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Changed
 
 - `RunHooks.transform_observation` and `transform_action` run on a `Model.bind` as on `Model.run`: `reset` and `step` return the transformed observation, an action passed to `step(action)` is transformed too, and `on_run_end` gets the `runner.transform_observation` and `runner.transform_action` telemetry rows. A transform that raises ends the binding's episode. A viewer's skip or quit now ends a binding's episode at the step a run's would end, one step later than before.
+- A `SandboxEnv` or `SandboxModel` given an explicit `docker://` or `image://` source prints no `rlmesh: resolved` line, since nothing was resolved. A bare source still prints one.
 
 ### Removed
 

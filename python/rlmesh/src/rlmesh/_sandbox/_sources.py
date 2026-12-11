@@ -79,7 +79,7 @@ def resolve_source_kind(
       prebuilt only when the image exists locally (``docker image inspect``, no
       auto-pull); otherwise an error naming both ``docker://`` and ``gym://``.
 
-    The resolved kind is always logged. An explicit ``gym://`` / ``docker://``
+    A bare source's resolved kind is logged. An explicit ``gym://`` / ``docker://``
     scheme overrides the bare-source guess.
     """
     value = source.strip()
@@ -92,7 +92,6 @@ def resolve_source_kind(
             ref = value[len(scheme) :].strip()
             if not ref:
                 raise ValueError(f"{scheme} source must include an image tag")
-            _log_resolution(source, "prebuilt", f"explicit {scheme}{ref}")
             return "prebuilt", ref
     if "://" in value:
         raise ValueError(f"unsupported sandbox source scheme: {source!r}")

@@ -296,6 +296,20 @@ def test_gym_module_id_with_colon_routes_to_build_not_docker() -> None:
     assert _sources._is_image_shaped("registry/img:v1.2") is True
 
 
+def test_an_explicit_image_source_is_used_without_a_resolution_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        _sources, "docker_image_exists", lambda *_a: pytest.fail("never probed")
+    )
+    assert _sources.resolve_source_kind("docker://sha256:abcd") == (
+        "prebuilt",
+        "sha256:abcd",
+    )
+    assert _sources.resolve_source_kind("image://m:latest") == ("prebuilt", "m:latest")
+    assert capsys.readouterr().err == ""
+
+
 def test_tagless_name_with_local_image_resolves_to_prebuilt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
