@@ -721,7 +721,6 @@ pub async fn connect_robot(
     })
 }
 
-
 impl NativeRobot {
     fn robot(&self) -> Result<Arc<Robot>> {
         self.robot
@@ -1009,20 +1008,11 @@ impl NativeRobot {
     }
 }
 
-
 #[napi(object)]
 pub struct RefusalInfo {
     pub status: String,
     pub message: String,
 }
-
-
-
-
-
-
-
-
 
 #[napi(object)]
 pub struct InputAge {
