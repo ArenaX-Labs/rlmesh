@@ -1,7 +1,7 @@
 """The Python binding's costs on loopback, the twin of bench/session.mjs (same scenario, same output).
 
 The robot's loops run on threads, as test_v2_session.py's FakeUR10e does; the
-policy runs on the main thread.
+controller runs on the main thread.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ JOINTS = [
     "wrist_2_joint",
     "wrist_3_joint",
 ]
-POLICY = {
+HOLD = {
     "hz": 50,
     "inputs": {
         "q": {"kind": "joints", "at": "arm", "fields": ["pos"], "names": JOINTS},
@@ -61,7 +61,9 @@ def quantiles(xs: list[float]) -> dict[str, float]:
 
 def main() -> None:
     cpu0 = resource.getrusage(resource.RUSAGE_SELF)
-    with realtime.Host() as host, realtime.Robot("ur10e", UR10E, session=host) as robot:
+    with realtime.Host() as host, realtime.Robot("ur10e", session=host) as robot:
+        parts = {path: robot.add(path, part) for path, part in UR10E.items()}
+        robot.connect()
         robot.arm()
         stop = threading.Event()
         work: list[float] = []
@@ -75,15 +77,16 @@ def main() -> None:
             force = np.array([0, 0, 9.8], dtype=np.float32)
             torque = np.zeros(3, dtype=np.float32)
             gripper = np.ones(1, dtype=np.float32)
+            arm = parts["arm"]
             while not stop.is_set():
                 t0 = time.perf_counter_ns()
-                robot.publish("arm", pos=q, vel=zeros, effort=zeros)
-                robot.publish("wrist/ft", force=force, torque=torque)
-                robot.publish("gripper", gripper)
-                due = robot.due("arm")
-                if due is not None and isinstance(due.value, np.ndarray):
-                    q = due.value
-                robot.due("gripper")
+                arm.publish(pos=q, vel=zeros, effort=zeros)
+                parts["wrist/ft"].publish(force=force, torque=torque)
+                parts["gripper"].publish(gripper)
+                target = arm.due()
+                if isinstance(target, np.ndarray):
+                    q = target
+                parts["gripper"].due()
                 work.append((time.perf_counter_ns() - t0) / 1e3)
                 late.append(rate.sleep() / 1e3)
             missed.append(rate.missed)
@@ -93,33 +96,33 @@ def main() -> None:
             scene = np.zeros((720, 1280, 3), dtype=np.uint8)
             rate = realtime.Rate(30)
             while not stop.is_set():
-                robot.publish("wrist/cam", wrist)
-                robot.publish("scene/cam", scene)
-                robot.publish("task", "hold the arm")
+                parts["wrist/cam"].publish(wrist)
+                parts["scene/cam"].publish(scene)
+                parts["task"].publish("hold the arm")
                 rate.sleep()
 
         threads = [threading.Thread(target=f, daemon=True) for f in (control, cameras)]
         for t in threads:
             t.start()
-        with realtime.Policy(POLICY, session=host, name="bench") as policy:
-            policy.bind("ur10e")
+        with realtime.Controller(HOLD, session=host, name="bench") as controller:
+            controller.bind("ur10e")
             hold = np.zeros((10, 6), dtype=np.float32)
 
             def predict(obs: realtime.Observation) -> dict[str, np.ndarray]:
                 hold[:] = obs["q"]
                 return {"arm": hold}
 
-            stats = policy.run(predict, duration=SECONDS)
+            stats = controller.run(predict, duration=SECONDS)
             stop.set()
             for t in threads:
                 t.join()
 
-            policy.release()
+            controller.release()
             n = 100_000
             zeros = np.zeros(6, dtype=np.float32)
             t0 = time.perf_counter_ns()
             for _ in range(n):
-                robot.publish("arm", pos=HOME, vel=zeros, effort=zeros)
+                parts["arm"].publish(pos=HOME, vel=zeros, effort=zeros)
             publish_us = (time.perf_counter_ns() - t0) / 1e3 / n
 
     cpu = resource.getrusage(resource.RUSAGE_SELF)
