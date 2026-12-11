@@ -1,10 +1,7 @@
 # RLMesh for Unity — Experimental
 
-**Experimental; Unity support not yet verified on IL2CPP.** Do not claim Unity
-support until all three [Unity release gates](../../docs/unity-release-checklist.md)
-pass. This package has licence-free .NET tests; this development host has no
-Unity installation or licence. The verification Editor is pinned in
-[`ProjectVersion.txt`](ProjectVersion.txt).
+**Experimental.** Unity is not released with 0.2. The verification Editor is
+pinned in [`ProjectVersion.txt`](ProjectVersion.txt).
 
 `com.rlmesh.unity` serves a scene through `EnvServer.Start()`. Python, Rust,
 C and C++ clients can drive it over the same RLMesh wire as the Unreal plugin.
@@ -160,6 +157,4 @@ core UPM directory or tarball, stages the integration/sample and builds the
 native client used to wedge a real served callback. It does not package the
 core. Run it through `mise run dev:heavy -- …`.
 
-Follow the [release checklist](../../docs/unity-release-checklist.md) for the
-three Unity gates and dispatch-only GameCI workflow. Passing .NET tests or
-NativeAOT does not establish Mono Editor or IL2CPP support.
+Passing .NET tests or NativeAOT does not establish Mono Editor or IL2CPP support.

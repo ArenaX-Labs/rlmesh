@@ -47,8 +47,7 @@ than wrapping, so an old owner token can never become current again.
 `test:csharp` also compiles the Unity integration's engine-free core as C# 9 /
 netstandard2.1 and runs its dispatcher/preflight tests and Python-driven fake
 main loop. `integrations/unity/**` changes select this suite in `test:affected`
-and the conditional C# CI path. Actual Editor/IL2CPP verification is the separate
-[Unity release gate](unity-release-checklist.md), requiring a Unity licence.
+and the conditional C# CI path. Unity is not released with 0.2.
 
 ```sh
 mise run csharp:interop:generate
