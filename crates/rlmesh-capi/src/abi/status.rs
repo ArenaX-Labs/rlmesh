@@ -910,6 +910,19 @@ mod tests {
     }
 
     #[test]
+    fn a_callback_failing_without_an_error_names_its_status() {
+        let _frame = CallbackFrame::enter();
+        let rlmesh::Error::Internal(text) = crate::ffi::callback_error("hook", 4) else {
+            panic!("a hook failure is the RLMeshException class");
+        };
+        assert_eq!(text, "callback failed with status 4");
+        let rlmesh::Error::Environment(env) = crate::ffi::callback_error("env", -2) else {
+            panic!("an env failure is the Environment class");
+        };
+        assert_eq!(env.message, "callback failed with status -2");
+    }
+
+    #[test]
     fn adapter_resolution_is_a_value_error_with_its_own_class() {
         let status = guard(|| Err(rlmesh::Error::adapter_resolution("no bridge").into()));
         assert_eq!(status, RLMeshStatus::InvalidArgument);
@@ -943,12 +956,12 @@ mod payload_tests {
             let _inner = CallbackFrame::enter();
             store_last_error_class("inner", RLMeshErrorClass::ValueError as i32);
             rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
-            let error = crate::ffi::callback_error("context");
+            let error = crate::ffi::callback_error("context", 1);
             assert_eq!(error.class(), ErrorClass::ValueError);
             drop(error);
         }
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        let error = crate::ffi::callback_error("context");
+        let error = crate::ffi::callback_error("context", 1);
         assert_eq!(error.class(), ErrorClass::TypeError);
         assert_eq!(error.to_string(), "outer");
         drop(frame);
@@ -977,7 +990,7 @@ mod payload_tests {
             let _frame = CallbackFrame::enter();
             rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
             store_last_error_class("bad", RLMeshErrorClass::TypeError as i32);
-            crate::ffi::callback_error("context")
+            crate::ffi::callback_error("context", 1)
         };
         let clone = error.clone();
         assert_eq!(guard(|| Err(error.into())), RLMeshStatus::Type);

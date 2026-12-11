@@ -304,7 +304,7 @@ int main(void) {
   CHECK(rlmesh_run(RLMESH_RANDOM_SAMPLE, rlmesh_env_target(env), &o, &result) ==
         RLMESH_ERR_INTERNAL);
   CHECK(result == NULL && rlmesh_last_error_class() == RLMESH_ERROR_CLASS_RLMESH_EXCEPTION);
-  CHECK(strcmp(rlmesh_last_error_message(), "hook callback failed") == 0);
+  CHECK(strcmp(rlmesh_last_error_message(), "callback failed with status 4") == 0);
   rlmesh_run_hooks_free(stale_hooks);
   o.close_env = true;
   o.hooks = NULL;

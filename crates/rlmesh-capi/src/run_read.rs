@@ -402,7 +402,7 @@ pub unsafe extern "C" fn rlmesh_frame_sources_new(
                 let status = unsafe { f(captured.user as *mut c_void, &mut out) };
                 let value = unsafe { ffi::take(out) };
                 if status != 0 {
-                    return Err(ffi::callback_error("context"));
+                    return Err(ffi::callback_error("context", status));
                 }
                 value.ok_or_else(|| rlmesh::Error::Type("render callback returned no Value".into()))
             })

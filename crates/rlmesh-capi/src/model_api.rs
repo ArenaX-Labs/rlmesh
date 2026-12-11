@@ -295,7 +295,7 @@ fn status(s: i32) -> rlmesh::Result<()> {
     if s == 0 {
         Ok(())
     } else {
-        Err(ffi::callback_error("model"))
+        Err(ffi::callback_error("model", s))
     }
 }
 fn action(s: i32, out: *mut RLMeshValue) -> rlmesh::Result<Value> {

@@ -64,7 +64,7 @@ impl RunContext for Context {
         };
         let value = unsafe { ffi::take(out) };
         if status != 0 {
-            return Err(ffi::callback_error("context"));
+            return Err(ffi::callback_error("context", status));
         }
         value.ok_or_else(|| rlmesh::Error::Type("read callback returned no Value".into()))
     }
@@ -87,7 +87,7 @@ impl RunContext for Context {
             Some(unsafe { Box::from_raw(out) })
         };
         if status != 0 {
-            return Err(ffi::callback_error("context"));
+            return Err(ffi::callback_error("context", status));
         }
         Ok(value
             .ok_or_else(|| rlmesh::Error::Type("frame_sources callback returned no handle".into()))?
@@ -109,7 +109,7 @@ impl RunContext for Context {
             Some(unsafe { Box::from_raw(out) })
         };
         if status != 0 {
-            return Err(ffi::callback_error("context"));
+            return Err(ffi::callback_error("context", status));
         }
         out.map(|p| {
             rlmesh::binding::env_contract_from_wire(
@@ -125,11 +125,11 @@ impl RunContext for Context {
             .map_err(|_| rlmesh::Error::Runtime("context callback is already active".into()))?;
         let mut n = 0;
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        if unsafe {
+        let status = unsafe {
             self.v.num_envs.expect("validated context callback")(self.user as *mut c_void, &mut n)
-        } != 0
-        {
-            return Err(ffi::callback_error("context"));
+        };
+        if status != 0 {
+            return Err(ffi::callback_error("context", status));
         }
         Ok(n)
     }
@@ -368,7 +368,7 @@ fn callback(s: i32) -> rlmesh::Result<()> {
     if s == 0 {
         Ok(())
     } else {
-        Err(ffi::callback_error("hook"))
+        Err(ffi::callback_error("hook", s))
     }
 }
 impl RunHooks for Hooks {

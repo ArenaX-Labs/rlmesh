@@ -171,7 +171,7 @@ fn callback(status: i32) -> rlmesh::Result<()> {
     if status == 0 {
         Ok(())
     } else {
-        Err(ffi::callback_error("env"))
+        Err(ffi::callback_error("env", status))
     }
 }
 fn read_outputs(
