@@ -68,6 +68,50 @@ Throw `rlmesh::RecoverableEnvironmentException` from `ResetEnv` or `StepEnv` to 
 
 See the [C++ guide](https://rlmesh.dev/docs/languages/cpp/) for spaces, values and the rest of the API.
 
+### Optional members
+
+Override these to give the environment a rendered frame, metadata and adapter tags. An environment that overrides none of them serves its spaces, `ResetEnv` and `StepEnv` only.
+
+| Member          | Default     | What it does                                                                                                                     |
+| --------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `RenderMode()`  | No mode     | Names the render mode clients see, such as `"rgb_array"`.                                                                        |
+| `RenderEnv()`   | No frame    | Returns the current frame for a client's `render` call. It runs on the game thread, and only when `RenderMode()` returns a mode. |
+| `EnvMetadata()` | No metadata | Returns metadata that clients receive with the spaces. Declare the reset options that `ResetEnv` reads here.                     |
+| `Tags()`        | No tags     | Says what each observation key and action component means.                                                                       |
+
+A model that declares a spec needs no code for an environment with tags. RLMesh resolves an adapter from the tags and the spec, and the adapter resizes images, packs state vectors and maps the action back.
+
+This environment renders a frame, reads the `trial_index` reset option, and tags a camera image, a position and a position command:
+
+```cpp
+	std::optional<std::string> RenderMode() const override { return "rgb_array"; }
+	std::optional<rlmesh::Value> RenderEnv() override { return Frame(); }
+
+	std::optional<rlmesh::Metadata> EnvMetadata() const override
+	{
+		return rlmesh::Metadata{
+			{std::string(rlmesh::ENV_RESET_OPTIONS_KEY), rlmesh::Value::list({"trial_index"})}};
+	}
+
+	std::optional<rlmesh::adapters::EnvTags> Tags() const override
+	{
+		namespace adapters = rlmesh::adapters;
+		adapters::ImageTag Camera{};
+		Camera.role = adapters::IMAGE_PRIMARY;
+		adapters::StateTag Position{};
+		Position.role = adapters::EEF_POS;
+		adapters::Actuator Move{};
+		Move.role = adapters::ACTION_DELTA_POS;
+		Move.dim = 3;
+		adapters::Action Command{};
+		Command.components = {Move};
+		return adapters::EnvTags(
+			adapters::ObsNode::dict({{"camera", Camera}, {"eef_pos", Position}}), Command);
+	}
+```
+
+`ResetEnv` reads the option with `rlmesh::trial_index(Options)`.
+
 ## Layout
 
 ```
@@ -75,10 +119,10 @@ RLMesh.uplugin
 Source/RLMeshUnreal/              the RLMeshUnreal runtime module
   Public/RLMeshEnvComponent.h     serve an env from an actor component
   Public/RLMeshReachTargetComponent.h   the example env
-  Public/RLMeshGameThreadEnv.h    hands server calls to the game thread (no Unreal headers)
+  Public/RLMeshGameThreadEnv.h    serves an env whose calls run on the game thread (no Unreal headers)
   Public/RLMeshIncludes.h         includes rlmesh.hpp as a third-party header
 Source/ThirdParty/rlmesh/         the unpacked RLMesh package (not committed)
-Tests/                            a standalone test of RLMeshGameThreadEnv.h
+Tests/                            standalone tests of RLMeshGameThreadEnv.h
 ```
 
 The module is named `RLMeshUnreal` rather than `RLMesh` because Unreal defines a `<MODULE>_API` export macro per module, and `RLMESH_API` is already the RLMesh C library's own.

@@ -239,12 +239,18 @@ if [ "$windows_host" = 1 ]; then
     -I integrations/unreal/RLMesh/Source/RLMeshUnreal/Public \
     -I crates/rlmesh-capi/examples integrations/unreal/RLMesh/Tests/game_thread_gate.cpp \
     "${link[@]}" -o "$tmp/unreal_gate"
+  $CXX "${flags[@]}" -Wshadow -Wconversion -Wsign-conversion -fno-rtti \
+    -I integrations/unreal/RLMesh/Source/RLMeshUnreal/Public \
+    integrations/unreal/RLMesh/Tests/game_thread_scene.cpp "${link[@]}" -o "$tmp/unreal_scene"
   echo "==> C++ on sessions: the Gymnasium gate's rows against Python 0.2 ($CXX)"
   RLMESH_NATIVE_GATE="$(cygpath -am "$tmp/cpp_gate")" uv run --no-sync pytest -q -p no:cacheprovider \
     python/rlmesh/tests/conformance/native_gate.py
   echo "==> The Unreal plugin's game-thread env on sessions: the same rows ($CXX)"
   RLMESH_NATIVE_GATE="$(cygpath -am "$tmp/unreal_gate")" uv run --no-sync pytest -q -p no:cacheprovider \
     python/rlmesh/tests/conformance/native_gate.py
+  echo "==> The Unreal plugin's game-thread env: a Python model with a spec resolves an adapter and runs ($CXX)"
+  uv run --no-sync python integrations/unreal/RLMesh/Tests/game_thread_scene.py \
+    "$(cygpath -am "$tmp/unreal_scene")"
   echo "==> test:cxx OK (Windows Unreal subset)"
   exit 0
 fi
@@ -337,6 +343,9 @@ bg $CXX -std=c++17 "${warn[@]}" -pedantic-errors "${cxx_quiet[@]}" -Wshadow -Wco
   -Wsign-conversion -fno-rtti -I "$inc" -I integrations/unreal/RLMesh/Source/RLMeshUnreal/Public \
   -I crates/rlmesh-capi/examples integrations/unreal/RLMesh/Tests/game_thread_gate.cpp \
   "${link[@]}" -o "$tmp/unreal_gate"
+bg $CXX -std=c++17 "${warn[@]}" -pedantic-errors "${cxx_quiet[@]}" -Wshadow -Wconversion \
+  -Wsign-conversion -fno-rtti -I "$inc" -I integrations/unreal/RLMesh/Source/RLMeshUnreal/Public \
+  integrations/unreal/RLMesh/Tests/game_thread_scene.cpp "${link[@]}" -o "$tmp/unreal_scene"
 joined
 echo "==> C++ on sessions: the Gymnasium gate's rows against Python 0.2 ($CXX)"
 RLMESH_NATIVE_GATE="$tmp/cpp_gate" uv run --no-sync pytest -q -p no:cacheprovider \
@@ -344,4 +353,6 @@ RLMESH_NATIVE_GATE="$tmp/cpp_gate" uv run --no-sync pytest -q -p no:cacheprovide
 echo "==> The Unreal plugin's game-thread env on sessions: the same rows ($CXX)"
 RLMESH_NATIVE_GATE="$tmp/unreal_gate" uv run --no-sync pytest -q -p no:cacheprovider \
   python/rlmesh/tests/conformance/native_gate.py
+echo "==> The Unreal plugin's game-thread env: a Python model with a spec resolves an adapter and runs ($CXX)"
+uv run --no-sync python integrations/unreal/RLMesh/Tests/game_thread_scene.py "$tmp/unreal_scene"
 echo "==> test:cxx OK"
