@@ -1,13 +1,11 @@
 """Python in the loop: the bench2 T1/T2 shape through ``rlmesh.realtime``.
 
-The Rust ``session_bench`` (``crates/rlmesh-session/examples``) on the same
-shape, with Python on both sides: an embodiment process (the session host,
+Python on both sides: an embodiment process (the session host,
 a Python robot publishing force/torque at 1 kHz and an optional 640x480 raw
 camera at 20 Hz, ticking its edge every 1 ms) and a controller process (a
 Python controller replanning every 10 ms with chunks of 1 ms actions, through
 ``Controller.run``). Every timestamp is ``CLOCK_MONOTONIC``, shared by both
-processes. Its Rust baseline is ``session_bench both --controller bound``,
-the same bound controller with a Rust predictor and a Rust robot.
+processes.
 
     python examples/python/v2/session_bench.py both --camera raw --duration-s 30
 
