@@ -185,3 +185,180 @@ fn a_binding_reaches_a_served_env_and_refuses_what_it_cannot_drive() {
     assert_eq!(error.class(), ErrorClass::ValueError);
     server.shutdown().unwrap();
 }
+
+#[derive(Default)]
+struct Shifted(Arc<Mutex<Vec<i64>>>, i64, u32);
+
+impl Env for Shifted {
+    fn observation_space(&self) -> Space {
+        Discrete::new(10, DiscreteOptions::default())
+            .unwrap()
+            .into()
+    }
+    fn action_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn reset(&mut self, seed: Option<i64>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        (self.1, self.2) = (seed.unwrap_or_default() % 3, 0);
+        Ok((Value::Int(self.1), InfoDict::new()))
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        let Some(Value::Int(action)) = action else {
+            return Err(Error::invalid_argument("no action"));
+        };
+        self.0.lock().unwrap().push(action);
+        self.1 += 1 + action;
+        self.2 += 1;
+        let ended = self.2 >= 3;
+        Ok((
+            Value::Int(self.1),
+            action as f64,
+            ended,
+            false,
+            InfoDict::new(),
+        ))
+    }
+}
+
+struct Chunked(Arc<Mutex<Vec<i64>>>);
+
+impl crate::Policy for Chunked {
+    const CORNERS: crate::Corners = crate::Corners::PREDICT.union(crate::Corners::PREDICT_CHUNK);
+    fn predict(&mut self, _: Value) -> Result<Value> {
+        Err(Error::Internal("a chunked run predicts chunks".into()))
+    }
+    fn predict_chunk(&mut self, observation: Value, _: u32) -> Result<Value> {
+        let Value::Int(observation) = observation else {
+            return Err(Error::invalid_argument("not an int"));
+        };
+        self.0.lock().unwrap().push(observation);
+        Ok(Value::List(vec![
+            Value::Int(observation % 2),
+            Value::Int((observation + 1) % 2),
+        ]))
+    }
+}
+
+#[derive(Default)]
+struct Transforms(Vec<String>);
+
+impl RunHooks for Transforms {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<()> {
+        self.0.push(format!("episode_start {episode} {seed:?}"));
+        Ok(())
+    }
+    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+        self.0.push(format!(
+            "step {} {} obs={} action={} reward={} terminated={} final={:?}",
+            event.episode,
+            event.step,
+            crate::env::factory::py_repr(&event.observation),
+            crate::env::factory::py_repr(&event.action),
+            event.reward,
+            event.terminated,
+            event.final_observation,
+        ));
+        Ok(())
+    }
+    fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
+        self.0.push(format!(
+            "episode_end {} steps={} reward={}",
+            result.index, result.steps, result.reward
+        ));
+        Ok(())
+    }
+    fn on_run_end(&mut self, result: &RunResult) -> Result<()> {
+        for row in &result.telemetry {
+            if row.op.starts_with("runner.transform") {
+                self.0
+                    .push(format!("telemetry {} count={}", row.op, row.count));
+            }
+        }
+        Ok(())
+    }
+    fn transform_observation(
+        &mut self,
+        episode: i64,
+        step: i64,
+        observation: &Value,
+    ) -> Result<Option<Value>> {
+        self.0.push(format!(
+            "transform_observation {episode} {step} {observation:?}"
+        ));
+        let Value::Int(observation) = observation else {
+            return Ok(None);
+        };
+        Ok(Some(Value::Int(observation + 1)))
+    }
+    fn transform_action(
+        &mut self,
+        episode: i64,
+        step: i64,
+        action: &Value,
+    ) -> Result<Option<Value>> {
+        self.0
+            .push(format!("transform_action {episode} {step} {action:?}"));
+        let Value::Int(action) = action else {
+            return Ok(None);
+        };
+        Ok(Some(Value::Int(1 - action)))
+    }
+}
+
+#[test]
+fn hook_transforms_give_a_stepped_binding_the_episodes_of_a_run() {
+    let seeds = vec![4, 5];
+    let episodes = |bind: bool| {
+        let (seen, sent) = (Arc::default(), Arc::default());
+        let model = Model::new(Chunked(Arc::clone(&seen)), ModelOptions::default()).unwrap();
+        let mut env = Shifted(Arc::clone(&sent), 0, 0);
+        let mut hooks = Transforms::default();
+        if bind {
+            let options = BindOptions {
+                hooks: Some(&mut hooks),
+                execution_horizon: Some(2),
+                ..Default::default()
+            };
+            let mut binding = model.bind(&mut env, options).unwrap();
+            for &seed in &seeds {
+                binding.reset(Some(seed), None).unwrap();
+                while !binding.done() {
+                    binding.step(None).unwrap();
+                }
+            }
+            binding.close().unwrap();
+        } else {
+            let options = RunOptions {
+                seeds: Some(seeds.clone()),
+                hooks: Some(&mut hooks),
+                execution_horizon: Some(2),
+                ..Default::default()
+            };
+            model.run(&mut env, options).unwrap();
+        }
+        let seen = seen.lock().unwrap().clone();
+        let sent = sent.lock().unwrap().clone();
+        (seen, sent, hooks.0)
+    };
+    let run = episodes(false);
+    let bind = episodes(true);
+    assert_eq!(
+        run.0,
+        vec![2, 5, 3, 6],
+        "the model sees each transformed observation"
+    );
+    assert_eq!(
+        run.1,
+        vec![1, 0, 0, 0, 1, 1],
+        "the env receives each transformed action"
+    );
+    assert_eq!(bind, run);
+    assert!(
+        bind.2.ends_with(&[
+            "telemetry runner.transform_action count=6".to_string(),
+            "telemetry runner.transform_observation count=6".to_string(),
+        ]),
+        "{:#?}",
+        bind.2
+    );
+}

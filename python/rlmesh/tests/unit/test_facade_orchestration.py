@@ -121,6 +121,7 @@ def test_viewer_truncation_evicts_model_state_before_the_next_reset() -> None:
     with model.bind(NeverDone()) as binding:
         binding._view = cast(ViewerDriver, Skip())
         binding.reset()
+        assert binding.step()[3] is False
         assert binding.step()[3] is True
         assert len(ended) == 1
         assert binding.done
@@ -441,6 +442,87 @@ def test_a_transform_returns_an_image_in_the_env_framework() -> None:
     assert (seen[0] == 255).all(), "the model sees the transformed image"
 
 
+@pytest.mark.parametrize("path", ["run", "bind"])
+def test_hook_transforms_give_a_stepped_binding_the_episodes_of_a_run(
+    path: str,
+) -> None:
+    env, seen, log = Counter(), [], []
+
+    class Chunk(rlmesh.Model):
+        def predict(self, observation: object) -> int:
+            raise AssertionError("a chunked run predicts chunks")
+
+        def predict_chunk(self, observation: object) -> list[int]:
+            seen.append(int(cast("int", observation)))
+            return [int(cast("int", observation)), 9]
+
+    class Double(rlmesh.RunHooks):
+        def transform_observation(
+            self, observation: Any, *, episode: int, step: int
+        ) -> Any:
+            log.append(("double", episode, step, int(observation)))
+            return int(observation) * 2
+
+    class Shift(rlmesh.RunHooks):
+        def transform_observation(
+            self, observation: Any, *, episode: int, step: int
+        ) -> Any:
+            log.append(("shift", episode, step, int(observation)))
+            return int(observation) + 1
+
+        def transform_action(self, action: Any, *, episode: int, step: int) -> Any:
+            log.append(("action", episode, step, int(action)))
+            return (int(action) + 1) % 10
+
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            final = event.final_observation
+            log.append(
+                (
+                    "step",
+                    event.episode,
+                    event.step,
+                    (int(event.observation), int(event.action), event.reward),
+                    None if final is None else int(final),
+                )
+            )
+
+        def on_run_end(self, result: rlmesh.RunResult) -> None:
+            ops = {row.op: row.count for row in result.telemetry}
+            log.append(
+                (
+                    "telemetry",
+                    ops.get("runner.transform_observation"),
+                    ops.get("runner.transform_action"),
+                )
+            )
+
+    hooks = [Double(), Shift()]
+    model = Chunk()
+    if path == "run":
+        model.run(env, seeds=[1, 2], hooks=hooks, execution_horizon=2)
+    else:
+        with model.bind(env, hooks=hooks, execution_horizon=2) as binding:
+            for seed in (1, 2):
+                binding.reset(seed=seed)
+                while not binding.done:
+                    binding.step()
+
+    assert seen == [1, 5] * 2, "the model sees each observation as both hooks left it"
+    assert env.actions == [2, 0, 6] * 2, "the env receives each transformed action"
+    steps = [entry for entry in log if entry[0] == "step"]
+    assert steps == [
+        ("step", episode, step, sent, final)
+        for episode in (0, 1)
+        for step, sent, final in [
+            (0, (1, 2, 0.0), None),
+            (1, (3, 0, 0.0), None),
+            (2, (5, 6, 0.0), 3),
+        ]
+    ]
+    assert log[:3] == [("double", 0, 0, 0), ("shift", 0, 0, 0), ("action", 0, 0, 1)]
+    assert log[-1] == ("telemetry", 6, 6)
+
+
 def test_a_raising_transform_aborts_the_run_with_its_own_exception() -> None:
     class Broken(rlmesh.RunHooks):
         def transform_action(self, action: Any, *, episode: int, step: int) -> Any:
@@ -448,6 +530,12 @@ def test_a_raising_transform_aborts_the_run_with_its_own_exception() -> None:
 
     with pytest.raises(ZeroDivisionError, match="perturbation failed"):
         rlmesh.Model(lambda obs: 0).run(Counter(), episodes=1, hooks=Broken())
+    env = Counter()
+    with rlmesh.Model(lambda obs: 0).bind(env, hooks=Broken()) as binding:
+        binding.reset()
+        with pytest.raises(ZeroDivisionError, match="perturbation failed"):
+            binding.step()
+        assert binding.done and env.actions == []
 
 
 def test_run_routes_split_the_trials_and_a_failed_route_fails_alone() -> None:

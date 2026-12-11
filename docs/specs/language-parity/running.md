@@ -333,10 +333,10 @@ this file that borrows a context takes `const RLMeshRunContext*`.
 Python's Experimental `transform_observation(observation, *, episode, step)`
 and `transform_action(action, *, episode, step)` replace one lane's
 observation before the model sees it and its action before the env receives it
-(`None` keeps it), once per env step and on `run` only. Rust carries them to
-the run as `#[doc(hidden)]` `RunHooks` binding plumbing (R-25), with the
-runtime's batch-aware `RuntimeHooks::transform_*` underneath; C and C++ have
-no counterpart in v0.2.
+(`None` keeps it), once per env step, on `run` and `bind` alike. Rust carries
+them to the run and the binding as `#[doc(hidden)]` `RunHooks` binding
+plumbing (R-25), with the runtime's batch-aware `RuntimeHooks::transform_*`
+underneath a run; C and C++ have no counterpart in v0.2.
 
 ```c
 typedef struct RLMeshRunHooksVtable {

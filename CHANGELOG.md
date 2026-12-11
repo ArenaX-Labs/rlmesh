@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - `rlmesh.adapters.convert_rotation(value, from_encoding, to_encoding, *, reference=None)` converts rotations between the encodings adapters use, on NumPy arrays, single or batched. It runs the adapters' own conversion code, so an environment that tracks its own pose can compose and report orientations without scipy. `"matrix"` is a `(..., 3, 3)` rotation matrix, so you compose with `@`; a matrix input that is not a rotation is refused, as a `post_rotate` value is. A quaternion result takes the sign nearer to `reference`, so passing the previous quaternion keeps a reported orientation continuous. `axis_angle` to a quaternion uses the half-angle formula, so a rotation vector past pi keeps its negative scalar part and converts back to itself; an adapter keeps its matrix path for that pair. `RotationForm` names the encodings it accepts.
 
+### Changed
+
+- `RunHooks.transform_observation` and `transform_action` run on a `Model.bind` as on `Model.run`: `reset` and `step` return the transformed observation, an action passed to `step(action)` is transformed too, and `on_run_end` gets the `runner.transform_observation` and `runner.transform_action` telemetry rows. A transform that raises ends the binding's episode. A viewer's skip or quit now ends a binding's episode at the step a run's would end, one step later than before.
+
 ### Removed
 
 - `rlmesh devices move` loses `--board-id` and `--no-board-id`, and a `devices.toml` robot pin is its `device` alone: a table with a `board_id` key is refused when the host loads it, so delete the key. They pinned the board behind a USB tether, which is gone with the unreleased `RLMeshTether` Arduino library.

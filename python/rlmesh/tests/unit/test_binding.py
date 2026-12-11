@@ -144,6 +144,7 @@ def test_viewer_skip_truncates_episode_without_failing() -> None:
     binding = rlmesh.Model(lambda obs: 0).bind(_ForeverEnv())
     binding._view = cast(ViewerDriver, _SkipDriver())
     binding.reset(seed=0)
+    assert binding.step()[3] is False
     _obs, _reward, terminated, truncated, _info = binding.step()
     assert truncated is True
     assert terminated is False
@@ -155,6 +156,7 @@ def test_viewer_quit_truncates_the_episode() -> None:
     binding = rlmesh.Model(lambda obs: 0).bind(_ForeverEnv())
     binding._view = cast(ViewerDriver, _QuitDriver())
     binding.reset()
+    assert binding.step()[3] is False
     assert binding.step()[3] is True
     assert binding.done is True
     binding.close()

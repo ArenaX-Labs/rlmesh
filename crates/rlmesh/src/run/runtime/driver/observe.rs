@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 
-use super::telemetry::{SRC_TRANSFORM_OBS, record_history_rows, record_transform};
+use super::telemetry::{SRC_TRANSFORM_OBS, lock_agg, record_history_rows, record_transform};
 use super::{
     EnvPhase, Group, HISTORY_BACKLOG_CAP, PredictState, RuntimeDriver, RuntimeEnv, RuntimeError,
 };
@@ -59,7 +59,7 @@ where
                 .get_or_insert_with(|| raw.unwrap_or_default());
         }
         if event.raw_observation.is_some() {
-            record_transform(telemetry, SRC_TRANSFORM_OBS, started);
+            record_transform(&mut lock_agg(telemetry), SRC_TRANSFORM_OBS, started);
         }
         let mut msg =
             state.predict_request_at(&positions, event.observation.clone(), phase, &self.contract);

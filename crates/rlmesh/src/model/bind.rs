@@ -27,8 +27,6 @@ struct Episode {
 pub struct BoundStep {
     /// The next observation.
     pub observation: SpaceValue,
-    /// The action applied.
-    pub action: SpaceValue,
     /// The step's reward.
     pub reward: f64,
     /// Whether the env reported a terminal state.
@@ -37,9 +35,6 @@ pub struct BoundStep {
     pub truncated: bool,
     /// The step's info.
     pub info: Option<MetaMap>,
-    /// The model's predict this step took (zero for a replayed or given
-    /// action).
-    pub predict: std::time::Duration,
     /// The env's step round trip.
     pub env: std::time::Duration,
 }
@@ -171,8 +166,13 @@ impl Binding {
         Ok((value, reset_info))
     }
 
-    /// One env step: `action`, or the model's (the next of its chunk).
-    pub async fn step(&mut self, action: Option<SpaceValue>) -> Result<BoundStep> {
+    /// The action the next step applies: `action`, or the model's (the next
+    /// of its chunk), with the predict it took (zero for a replayed or given
+    /// action).
+    pub async fn act(
+        &mut self,
+        action: Option<SpaceValue>,
+    ) -> Result<(SpaceValue, std::time::Duration)> {
         let episode = match &mut self.episode {
             Some(episode) if !episode.done => episode,
             Some(_) => {
@@ -182,50 +182,53 @@ impl Binding {
             }
             None => return Err(Error::Runtime("reset before the first step".into())),
         };
-        let mut predict = std::time::Duration::ZERO;
-        let action = match action {
-            Some(action) => {
-                episode.replay.clear();
-                action
-            }
-            None => match episode.replay.pop_front() {
-                Some(action) => action,
-                None => {
-                    let observation = ModelObservation {
-                        observation: Some(episode.observation.clone()),
-                        route: ModelRouteContext {
-                            env_id: self.env_id.clone(),
-                            episodes: vec![episode.info.clone()],
-                            ..Default::default()
-                        },
-                        num_envs: 1,
-                        env_contract: Some(Arc::clone(&self.contract)),
-                        history: std::mem::take(&mut episode.history),
-                        step: Some(episode.step),
-                    };
-                    let started = std::time::Instant::now();
-                    let frames = self.handler.predict_chunked(observation).await?;
-                    predict = started.elapsed();
-                    episode.replay = frames
-                        .replay
-                        .into_iter()
-                        .filter_map(|frame| frame.into_iter().next())
-                        .collect();
-                    frames
-                        .actions
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| Error::model("the model returned no action"))?
-                }
+        if let Some(action) = action {
+            episode.replay.clear();
+            return Ok((action, std::time::Duration::ZERO));
+        }
+        if let Some(action) = episode.replay.pop_front() {
+            return Ok((action, std::time::Duration::ZERO));
+        }
+        let observation = ModelObservation {
+            observation: Some(episode.observation.clone()),
+            route: ModelRouteContext {
+                env_id: self.env_id.clone(),
+                episodes: vec![episode.info.clone()],
+                ..Default::default()
             },
+            num_envs: 1,
+            env_contract: Some(Arc::clone(&self.contract)),
+            history: std::mem::take(&mut episode.history),
+            step: Some(episode.step),
         };
+        let started = std::time::Instant::now();
+        let frames = self.handler.predict_chunked(observation).await?;
+        let predict = started.elapsed();
+        episode.replay = frames
+            .replay
+            .into_iter()
+            .filter_map(|frame| frame.into_iter().next())
+            .collect();
+        let action = frames
+            .actions
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::model("the model returned no action"))?;
+        Ok((action, predict))
+    }
+
+    /// One env step under `action`.
+    pub async fn step(&mut self, action: &SpaceValue) -> Result<BoundStep> {
+        if !self.episode.as_ref().is_some_and(|episode| !episode.done) {
+            return Err(Error::Runtime("reset before the first step".into()));
+        }
         let space = self
             .contract
             .action_space
             .as_ref()
             .ok_or_else(|| Error::Internal("the env has no action space".into()))?;
-        crate::model::types::check_actions_conform(space, std::slice::from_ref(&action))?;
-        let leaves = encode_leaf_slab(std::slice::from_ref(&action), space)
+        crate::model::types::check_actions_conform(space, std::slice::from_ref(action))?;
+        let leaves = encode_leaf_slab(std::slice::from_ref(action), space)
             .map_err(|e| Error::invalid_argument(e.to_string()))?;
         let started = std::time::Instant::now();
         let step = self
@@ -253,14 +256,36 @@ impl Binding {
         }
         Ok(BoundStep {
             observation,
-            action,
             reward: step.rewards.first().copied().unwrap_or(0.0),
             terminated,
             truncated,
             info: step.info,
-            predict,
             env,
         })
+    }
+
+    /// Puts `observation` in place of the live episode's latest one: the
+    /// next predict, and the history row of its step, carry it.
+    pub fn replace_observation(&mut self, observation: &SpaceValue) -> Result<()> {
+        let space = self
+            .contract
+            .observation_space
+            .as_ref()
+            .ok_or_else(|| Error::Internal("the env has no observation space".into()))?;
+        let leaves = encode_leaf_slab(std::slice::from_ref(observation), space)
+            .map_err(|e| Error::invalid_argument(e.to_string()))?;
+        let Some(episode) = self.episode.as_mut().filter(|episode| !episode.done) else {
+            return Err(Error::Runtime("no live episode to observe".into()));
+        };
+        if let Some(row) = episode
+            .history
+            .last_mut()
+            .filter(|row| row.step == episode.step)
+        {
+            row.observation = Some(leaves.clone());
+        }
+        episode.observation = leaves;
+        Ok(())
     }
 
     pub(crate) fn renderer(&self) -> Arc<dyn Fn() -> Result<crate::Value> + Send + Sync> {

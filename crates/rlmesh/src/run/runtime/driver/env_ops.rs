@@ -193,7 +193,7 @@ where
                 .await
                 .map_err(|err| transform_failed("transform_action", err))?;
             if let Some(action) = transformed {
-                record_transform(telemetry, SRC_TRANSFORM_ACTION, started);
+                record_transform(&mut lock_agg(telemetry), SRC_TRANSFORM_ACTION, started);
                 action_event.raw_action = action_event.action.replace(action);
             }
             let action = action_event.action.clone().unwrap_or_default();

@@ -27,11 +27,11 @@ pub(super) const SRC_RESET: Source = Source {
     op: "env.reset",
     component: "env",
 };
-pub(super) const SRC_TRANSFORM_OBS: Source = Source {
+pub(crate) const SRC_TRANSFORM_OBS: Source = Source {
     op: "runner.transform_observation",
     component: "runner",
 };
-pub(super) const SRC_TRANSFORM_ACTION: Source = Source {
+pub(crate) const SRC_TRANSFORM_ACTION: Source = Source {
     op: "runner.transform_action",
     component: "runner",
 };
@@ -40,8 +40,8 @@ pub(super) const SRC_ROUND: Source = Source {
     component: "runner",
 };
 
-pub(super) fn record_transform(telemetry: &Mutex<Aggregator>, source: Source, started: Instant) {
-    lock_agg(telemetry).record(Sample::dur(source, metrics::RPC_TOTAL, started.elapsed()));
+pub(crate) fn record_transform(telemetry: &mut Aggregator, source: Source, started: Instant) {
+    telemetry.record(Sample::dur(source, metrics::RPC_TOTAL, started.elapsed()));
 }
 
 pub(super) fn leaf_bytes(leaves: &[Bytes]) -> u64 {

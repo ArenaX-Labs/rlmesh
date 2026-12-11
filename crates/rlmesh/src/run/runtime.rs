@@ -18,6 +18,7 @@ pub use driver::{
     EagerScheduler, EnvResetRequest, EnvStepRequest, PredictScheduler, RuntimeDriver, RuntimeEnv,
     RuntimeEnvReset, RuntimeEnvStep, RuntimeError,
 };
+pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 pub use hooks::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, LogEvent, LogLevel,
     NoopRuntimeHooks, ObservationEmittedEvent, RunDirective, RuntimeEnvContext, RuntimeHooks,

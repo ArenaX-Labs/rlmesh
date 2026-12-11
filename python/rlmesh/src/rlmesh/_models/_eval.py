@@ -493,9 +493,11 @@ class RunHooks:
         """Replace one lane's observation before the model sees it (Experimental).
 
         Return the replacement, in the observation's own space, or ``None`` to
-        keep it (the default). Runs on ``run`` only, not on a manual
-        :meth:`Model.bind <rlmesh.Model.bind>`. An exception aborts the run.
-        :meth:`on_step` reports the observation the model saw.
+        keep it (the default). Runs for each reset and each step that does not
+        end the episode, on ``run`` and on a :meth:`Model.bind
+        <rlmesh.Model.bind>` alike; on a binding, ``reset`` and ``step`` return
+        the replacement. An exception aborts the run, or ends a binding's
+        episode. :meth:`on_step` reports the observation the model saw.
 
         Args:
             observation: The lane's observation, decoded as the env's framework.
@@ -507,7 +509,8 @@ class RunHooks:
     def transform_action(self, action: Any, *, episode: int, step: int) -> Any | None:
         """Replace one lane's action before the env receives it (Experimental).
 
-        As :meth:`transform_observation`, once per env step, so a hook that
+        As :meth:`transform_observation`, once per env step, also for an action
+        passed to :meth:`Binding.step <rlmesh.Binding.step>`, so a hook that
         keeps the episode's recent actions can delay them, drop one (send the
         previous action again) or freeze them for a burst. :meth:`on_step`
         reports the action the env received.

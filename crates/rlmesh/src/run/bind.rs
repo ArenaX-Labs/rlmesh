@@ -11,6 +11,8 @@ use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
 use super::native::OwnedMadeEnv;
 use super::options::{BindOptions, check_horizon};
+use super::runtime::telemetry::{Aggregator, Horizon, Source};
+use super::runtime::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 use super::targets::{EnvKind, EnvTarget, ModelKind, ModelTarget};
 use super::{EpisodeResult, LoopbackEnv, RunContext, RunHooks, RunResult, StepEvent};
 use crate::model::handler::ModelHandler;
@@ -58,6 +60,25 @@ struct Track<'a> {
     step_ms: Vec<f64>,
     info: InfoDict,
     last: Value,
+    telemetry: Aggregator,
+}
+
+type Transform = fn(&mut dyn RunHooks, i64, i64, &Value) -> Result<Option<Value>>;
+
+impl Track<'_> {
+    fn transform(
+        &mut self,
+        source: Source,
+        call: Transform,
+        value: &Value,
+    ) -> Result<Option<Value>> {
+        let started = Instant::now();
+        let replaced = call(&mut *self.hooks, self.index, self.steps, value)?;
+        if replaced.is_some() {
+            record_transform(&mut self.telemetry, source, started);
+        }
+        Ok(replaced)
+    }
 }
 
 /// A model bound to one env lane; see [`Model::bind`](crate::Model::bind).
@@ -298,6 +319,7 @@ impl<'a> Binding<'a> {
             step_ms: Vec::new(),
             info: InfoDict::new(),
             last: Value::None,
+            telemetry: Aggregator::default(),
         });
         track.hooks.on_run_start(self.context.clone())?;
         Ok(())
@@ -400,8 +422,11 @@ impl<'a> Binding<'a> {
             track.predict_ms.clear();
             track.step_ms.clear();
             track.info = info.clone();
-            track.last = observation.clone();
             track.hooks.on_episode_start(track.index, seed)?;
+        }
+        let observation = self.transform_observation(observation)?;
+        if let Some(track) = &mut self.track {
+            track.last = observation.clone();
             self.context.frame(&super::RunFrame {
                 observation: &observation,
                 episode: track.index,
@@ -419,7 +444,6 @@ impl<'a> Binding<'a> {
 
     /// One env step under `action`, or the model's when `None`:
     /// `(observation, reward, terminated, truncated, info)`.
-    // TODO: apply the hooks' transform_observation / transform_action in the bind engine.
     pub fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
         if self.done() {
             return Err(Error::Runtime(
@@ -432,10 +456,15 @@ impl<'a> Binding<'a> {
             })
             .transpose()?;
         let mut inner = self.engine()?;
-        let out = self.drive(inner.step(action));
+        let planned = self.drive(inner.act(action));
+        self.inner = Some(inner);
+        let (action, predict) = planned?;
+        let (action, hooked) = self.transform_action(action)?;
+        let mut inner = self.engine()?;
+        let out = self.drive(inner.step(&action));
         self.inner = Some(inner);
         let step = out?;
-        let observation = space_codec::value_from_space(
+        let mut observation = space_codec::value_from_space(
             self.contract().observation_space().wire(),
             step.observation,
         )?;
@@ -443,39 +472,19 @@ impl<'a> Binding<'a> {
             .info
             .map_or_else(Metadata::new, meta_codec::metadata_from_wire);
         let mut truncated = step.truncated;
-        if let Some(track) = &mut self.track {
-            let action = space_codec::value_from_space(
-                self.contract
-                    .as_ref()
-                    .expect("a binding connects at creation")
-                    .action_space()
-                    .wire(),
-                step.action,
-            )?;
-            let before = std::mem::replace(&mut track.last, observation.clone());
-            let predict_ms = step.predict.as_secs_f64() * 1000.0;
-            let step_ms = step.env.as_secs_f64() * 1000.0;
+        let predict_ms = predict.as_secs_f64() * 1000.0;
+        let step_ms = step.env.as_secs_f64() * 1000.0;
+        if let Some((track, action)) = self.track.as_mut().zip(hooked) {
             track.steps += 1;
             track.reward += step.reward;
             track.predict_ms.push(predict_ms);
             track.step_ms.push(step_ms);
             track.info = info.clone();
-            let outcome = outcome_word(step.terminated, step.truncated, &info, &track.success_keys);
-            self.context.frame(&super::RunFrame {
-                observation: &observation,
-                episode: track.index,
-                seed: track.seed,
-                steps: track.steps,
-                reward: track.reward,
-                outcome,
-                predict_ms,
-                step_ms,
-                elapsed_s: track.started.elapsed().as_secs_f64(),
-            })?;
             if self.context.directive()? != super::runtime::RunDirective::Continue {
                 truncated = true;
             }
             let context: Arc<dyn RunContext> = self.context.clone();
+            let before = std::mem::replace(&mut track.last, Value::None);
             track.hooks.on_step(&StepEvent {
                 read: super::read::read_fn(context, before.clone()),
                 episode: track.index,
@@ -492,10 +501,98 @@ impl<'a> Binding<'a> {
                 final_observation: (step.terminated || truncated).then(|| observation.clone()),
             })?;
         }
-        if step.terminated || truncated {
+        let ended = step.terminated || truncated;
+        if !ended {
+            observation = self.transform_observation(observation)?;
+        }
+        if let Some(track) = &mut self.track {
+            track.last = observation.clone();
+            self.context.frame(&super::RunFrame {
+                observation: &observation,
+                episode: track.index,
+                seed: track.seed,
+                steps: track.steps,
+                reward: track.reward,
+                outcome: outcome_word(step.terminated, step.truncated, &info, &track.success_keys),
+                predict_ms,
+                step_ms,
+                elapsed_s: track.started.elapsed().as_secs_f64(),
+            })?;
+        }
+        if ended {
             self.end_episode(step.terminated, truncated)?;
         }
         Ok((observation, step.reward, step.terminated, truncated, info))
+    }
+
+    /// The hooks' observation in place of `observation`, which the model's
+    /// next predict then sees.
+    fn transform_observation(&mut self, observation: Value) -> Result<Value> {
+        let Some(track) = &mut self.track else {
+            return Ok(observation);
+        };
+        let replaced = track
+            .transform(
+                SRC_TRANSFORM_OBS,
+                |hooks, episode, step, value| hooks.transform_observation(episode, step, value),
+                &observation,
+            )
+            .and_then(|replaced| {
+                let Some(replaced) = replaced else {
+                    return Ok(observation);
+                };
+                let space = self
+                    .contract
+                    .as_ref()
+                    .expect("a binding connects at creation")
+                    .observation_space();
+                let wire = space_codec::value_to_space(space.wire(), &replaced)?;
+                self.inner
+                    .as_mut()
+                    .ok_or_else(closed_error)?
+                    .replace_observation(&wire)?;
+                Ok(replaced)
+            });
+        replaced.map_err(|error| self.abort(error))
+    }
+
+    /// The hooks' action in place of `action`, and, with hooks, that action
+    /// as they see it.
+    fn transform_action(
+        &mut self,
+        action: rlmesh_spaces::SpaceValue,
+    ) -> Result<(rlmesh_spaces::SpaceValue, Option<Value>)> {
+        let Some(track) = &mut self.track else {
+            return Ok((action, None));
+        };
+        let space = self
+            .contract
+            .as_ref()
+            .expect("a binding connects at creation")
+            .action_space()
+            .wire();
+        let replaced = space_codec::value_from_space(space, action.clone()).and_then(|value| {
+            match track.transform(
+                SRC_TRANSFORM_ACTION,
+                |hooks, episode, step, value| hooks.transform_action(episode, step, value),
+                &value,
+            )? {
+                Some(value) => Ok((space_codec::value_to_space(space, &value)?, Some(value))),
+                None => Ok((action, Some(value))),
+            }
+        });
+        replaced.map_err(|error| self.abort(error))
+    }
+
+    /// Ends the live episode without a result, as a failed hook ends a run's.
+    fn abort(&mut self, error: Error) -> Error {
+        if !self.done.swap(true, std::sync::atomic::Ordering::AcqRel)
+            && let Ok(mut inner) = self.engine()
+        {
+            let _ = self.drive(inner.end());
+            self.inner = Some(inner);
+        }
+        error
     }
 
     fn end_episode(&mut self, terminated: bool, truncated: bool) -> Result<()> {
@@ -637,6 +734,9 @@ impl<'a> Binding<'a> {
             let episodes = track.episodes;
             result = result.and(track.hooks.on_run_end(&RunResult {
                 episodes,
+                telemetry: super::results::telemetry_rows(
+                    &track.telemetry.snapshot(Horizon::Session),
+                ),
                 ..RunResult::default()
             }));
         }

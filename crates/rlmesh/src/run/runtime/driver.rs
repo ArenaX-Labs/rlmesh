@@ -52,6 +52,8 @@ mod predict;
 mod run;
 mod telemetry;
 
+pub(crate) use telemetry::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
+
 /// A reset of the requested lanes (all of them when `env_indices` is
 /// empty): their seeds and options, positional to the lanes.
 pub struct EnvResetRequest {
