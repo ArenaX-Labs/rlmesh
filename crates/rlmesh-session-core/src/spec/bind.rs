@@ -23,24 +23,24 @@
 //!
 //! Lease availability is not part of binding.
 //!
-//! In a scene, a run that names no robot binds against the
-//! view ([`crate::spec::view`]): selectors resolve from the view root, a
+//! In a session of several robots, a run that names no robot binds against
+//! the view ([`crate::spec::view`]): selectors resolve from the view root, a
 //! qualified selector (`gimbal-1:servos`) in that robot's own map, and actions
-//! may target any placed robot, aligned by `t0` only. Lockstep sessions keep
+//! may target any of its robots, aligned by `t0` only. Lockstep sessions keep
 //! every action on one robot.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
 
 use crate::wire::part::{DType, FieldSpec, PartSpec};
-use crate::wire::{AuthoritySnapshot, ParticipantId, ParticipantInfo, Place};
+use crate::wire::{AuthoritySnapshot, ParticipantId, ParticipantInfo};
 
 use crate::spec::controller::{Action, ControllerSpec, Entry, Input, RunOptions};
 use crate::spec::explain::hz;
 use crate::spec::kinds::Kind;
 use crate::spec::normalise::attrs;
 use crate::spec::selector::Selector;
-use crate::spec::view::{self, VIEW};
+use crate::spec::view::{self, Place, VIEW};
 
 mod action;
 mod image;
@@ -246,14 +246,11 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// What a controller binds against: every robot's parts and, when the session
-/// runs a scene, its place table.
+/// What a controller binds against: every robot's parts and who is present.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Target<'a> {
     /// Every declared part.
     pub parts: &'a [PartSpec],
-    /// Where each placed robot's parts appear in the view.
-    pub places: &'a [Place],
     /// Who is in the session (empty: unknown, every robot counts as
     /// present).
     pub roster: &'a [ParticipantInfo],
@@ -264,7 +261,6 @@ impl<'a> Target<'a> {
     pub fn of(state: &'a AuthoritySnapshot) -> Self {
         Self {
             parts: &state.parts,
-            places: &state.places,
             roster: &state.roster,
         }
     }
@@ -319,8 +315,8 @@ pub fn waiting_before_any(spec: &ControllerSpec, options: &RunOptions) -> Option
 }
 
 /// Binds `spec` against `target` with the run-time `options`: against
-/// its view when it has places and `options` names no robot, else against
-/// one robot.
+/// its view ([`view`](mod@view)) when it has several robots and `options`
+/// names none, else against one robot.
 pub fn bind_in(
     spec: &ControllerSpec,
     target: &Target<'_>,
@@ -334,17 +330,15 @@ pub fn bind_in(
             owners.push(&part.owner);
         }
     }
-    let implicit;
-    let places: &[Place] =
-        if target.places.is_empty() && options.robot.is_none() && owners.len() > 1 {
-            implicit = view::each_at_its_name(&owners);
-            &implicit
-        } else {
-            target.places
-        };
-    let view = match options.robot {
-        None if !places.is_empty() => Some(view::parts(parts, places).map_err(BindError::Options)?),
-        _ => None,
+    let places: Vec<Place> = if options.robot.is_none() && owners.len() > 1 {
+        view::each_at_its_name(&owners)
+    } else {
+        Vec::new()
+    };
+    let view = if places.is_empty() {
+        None
+    } else {
+        Some(view::parts(parts, &places).map_err(BindError::Options)?)
     };
     let robot = match (&options.robot, owners.as_slice()) {
         (None, _) if view.is_some() => {
@@ -382,7 +376,7 @@ pub fn bind_in(
     let binder = Binder {
         parts,
         view: view.as_deref(),
-        places: if view.is_some() { places } else { &[] },
+        places: &places,
         roster: target.roster,
         ..Binder::new(spec, options, robot)
     };

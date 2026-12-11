@@ -31,10 +31,6 @@ use crate::wire::report::{ParticipantReport, PublisherCounters, RunCounters};
 use crate::wire::sample::{
     Applied, EdgeMode, HistoryQuery, Sample, SampleBatch, SampleMeta, SeqRange,
 };
-use crate::wire::scene::{
-    Assignment, DeviceRecord, HostOrder, HostStarted, Join, LobbyWait, MemberStage, MemberState,
-    Place, Pose, RobotPin, RunStage, RunState, SceneInfo, StopOrder,
-};
 use crate::wire::tick::{Step, TickState, VirtualTick};
 use crate::wire::timing::EndpointTiming;
 use crate::wire::view::{DeviceView, Member, ViewGrid, ViewReply};
@@ -223,16 +219,6 @@ fn snapshot() -> AuthoritySnapshot {
             epoch: Epoch(2),
             revision: 5,
         },
-        places: vec![Place {
-            robot: pid("ur10e"),
-            at: "arm".into(),
-            from: String::new(),
-            frame: "base".into(),
-            pose: Pose {
-                xyz: [0.4, -0.2, 0.0],
-                quat_xyzw: [0.0, 0.0, 0.6, 0.8],
-            },
-        }],
         held: vec![HeldRobot {
             robot: pid("ur10e"),
             reason: Reason {
@@ -244,13 +230,6 @@ fn snapshot() -> AuthoritySnapshot {
                 verified: true,
             },
         }],
-        scene: Some(Box::new(SceneInfo {
-            run: "r-7k2m".into(),
-            name: "eyeball-rig".into(),
-            fingerprint: Fingerprint::from(0x5ce5),
-            closing: Some(Reason::new(ReasonCode::SceneEnded)),
-            rejoin_until_ns: Some(60),
-        })),
     }
 }
 

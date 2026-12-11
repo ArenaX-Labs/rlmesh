@@ -34,7 +34,6 @@ fn a_device_view_decodes_on_its_own_path() {
             id: pid("op"),
             generation: 3,
         }],
-        closing: Some(Reason::new(ReasonCode::SceneEnded)),
         datagram: None,
     };
     let bytes = encode_view(&view);
@@ -74,8 +73,6 @@ fn a_device_view_decodes_on_its_own_path() {
         leases: state.leases.clone(),
         request_id: 13,
         keys: Vec::new(),
-        assignment: None,
-        run: None,
     };
     let bytes = encode_view_reply(&reply);
     g.add("view_reply", &bytes);
@@ -87,8 +84,6 @@ fn a_device_view_decodes_on_its_own_path() {
         leases: Vec::new(),
         request_id: 14,
         keys: Vec::new(),
-        assignment: None,
-        run: None,
     });
     let read = decode_view_reply(&full).expect("decode");
     assert_eq!((read.request_id, read.view), (14, None));
@@ -200,32 +195,6 @@ fn control_messages_round_trip() {
                 seq: 9,
             }],
         },
-        Command::LobbyWait(LobbyWait {
-            run: "r-7k2m".into(),
-            last: Some(CtlError::new(CtlStatus::NotAuthorized, "board on rig-pi")),
-        }),
-        Command::RunScene {
-            scene_toml: "[scene]\nformat = 1\n".into(),
-            manual_arm: true,
-        },
-        Command::SceneStatus {
-            run: "r-7k2m".into(),
-            after: 4,
-        },
-        Command::StopScene {
-            run: "r-7k2m".into(),
-        },
-        Command::ArmScene {
-            run: "r-7k2m".into(),
-        },
-        Command::HostStarted(HostStarted {
-            run: "r-7k2m".into(),
-            result: Ok(([5; 32], vec!["10.0.0.2:7447".into()])),
-        }),
-        Command::HostStarted(HostStarted {
-            run: "r-7k2m".into(),
-            result: Err(CtlError::new(CtlStatus::NotPresent, "no GPU")),
-        }),
         Command::Keep {
             label: "eye-2 froze".into(),
         },
@@ -276,11 +245,7 @@ fn control_messages_round_trip() {
         Err(CtlError::new(CtlStatus::Unauthenticated, "unknown key")),
         Err(CtlError::new(CtlStatus::NotAuthorized, "bound to eye-3")),
         Err(CtlError::new(CtlStatus::Expired, "below the window")),
-        Err(CtlError::new(CtlStatus::RobotBusy, "arm is in run r-7k2m")),
-        Err(CtlError::new(
-            CtlStatus::NotPresent,
-            "eye-l is not in the lobby",
-        )),
+        Err(CtlError::new(CtlStatus::NotPresent, "it is not attached")),
     ] {
         let reply = CtlReply {
             result,
@@ -288,106 +253,12 @@ fn control_messages_round_trip() {
             state: state.clone(),
             request_id: 11,
             keys: Vec::new(),
-            assignment: None,
-            run: None,
         };
         assert_eq!(
             decode_reply(g.add("reply", &encode_reply(&reply))).expect("decode"),
             reply
         );
     }
-    let session = SessionId::named("wire-goldens");
-    let assignments = [
-        Assignment::Join(Join {
-            run: "r-7k2m".into(),
-            session,
-            robot: pid("eye-l"),
-            addresses: vec!["10.0.0.2:7447".into(), "rig-pi.local:7447".into()],
-            host_key: [6; 32],
-            host_id: "rlm-3f9a2c".into(),
-            tenant: "local".into(),
-        }),
-        Assignment::Host(HostOrder {
-            run: "r-7k2m".into(),
-            session,
-            scene_toml: "[scene]".into(),
-            devices: vec![DeviceRecord {
-                id: "laptop-josh".into(),
-                public_key: [8; 32],
-                max_priority: Some(PriorityClass::Model),
-                parts: vec!["**".into()],
-                verbs: vec!["arm".into()],
-            }],
-            pins: vec![
-                RobotPin {
-                    robot: pid("skull"),
-                    device: "local".into(),
-                    board_id: Some([1, 2, 3, 4, 5, 6, 7, 8]),
-                },
-                RobotPin {
-                    robot: pid("eye-l"),
-                    device: "eye-l".into(),
-                    board_id: None,
-                },
-            ],
-        }),
-        Assignment::Stop(StopOrder {
-            run: "r-7k2m".into(),
-            reason: Reason {
-                code: ReasonCode::SceneFailed,
-                detail: "home daemon lost".into(),
-                ..Reason::default()
-            },
-        }),
-    ];
-    let run = RunState {
-        run: "r-7k2m".into(),
-        version: 7,
-        stage: RunStage::Rejoining,
-        members: vec![MemberState {
-            name: pid("eye-l"),
-            stage: MemberStage::Lost,
-            error: Some(CtlError::new(CtlStatus::Incompatible, "a changed map")),
-        }],
-        error: None,
-        session: Some(session),
-        addresses: vec!["10.0.0.3:7447".into()],
-        host_key: Some([9; 32]),
-        scene_fingerprint: Some(Fingerprint::from(0x5ce5)),
-    };
-    let replies = assignments.into_iter().map(|a| (Some(a), None)).chain([
-        (None, Some(run)),
-        (
-            None,
-            Some(RunState {
-                run: "r-7k2m".into(),
-                version: 1,
-                stage: RunStage::Checking,
-                members: Vec::new(),
-                error: None,
-                session: None,
-                addresses: Vec::new(),
-                host_key: None,
-                scene_fingerprint: None,
-            }),
-        ),
-    ]);
-    for (assignment, run) in replies {
-        let reply = CtlReply {
-            result: Ok(()),
-            state: state.clone(),
-            leases: Vec::new(),
-            request_id: 12,
-            keys: Vec::new(),
-            assignment,
-            run,
-        };
-        assert_eq!(
-            decode_reply(g.add("reply", &encode_reply(&reply))).expect("decode"),
-            reply
-        );
-    }
-
     for wire_revision in [0, WIRE_REVISION] {
         let hello = HandshakeRequest {
             participant: pid("op"),
@@ -715,7 +586,6 @@ fn prost_view(buf: &[u8]) -> Result<DeviceView, WireError> {
     use crate::wire::codec::part::part_from_pb;
     use crate::wire::codec::state::{
         clock_from_pb, demand_from_pb, last_stop_from_pb, lease_from_pb, reason_code_from_pb,
-        reason_from_pb,
     };
     let v = pb::DeviceView::decode(buf)?;
     Ok(DeviceView {
@@ -746,7 +616,6 @@ fn prost_view(buf: &[u8]) -> Result<DeviceView, WireError> {
                 generation: m.generation,
             })
         })?,
-        closing: v.closing.map(reason_from_pb),
         datagram: v.datagram.map(|d| DatagramRoutes {
             probe: u16::try_from(d.probe).expect("a route id"),
             routes: d
@@ -819,14 +688,6 @@ fn full_view() -> DeviceView {
                 generation,
             })
             .collect(),
-        closing: Some(Reason {
-            code: ReasonCode::SceneEnded,
-            by: "op".into(),
-            detail: "the run ended".into(),
-            at_ns: 5,
-            revision: 9,
-            verified: true,
-        }),
         datagram: Some(DatagramRoutes {
             probe: 3,
             routes: vec![
@@ -928,12 +789,6 @@ fn a_hostile_or_oversized_view_is_refused_unread() {
         refused(&robot(vec![0x82, 0x01, 0x03, 0x0a, 0x01, b'/'])),
         Some(Unread::Malformed("participant id"))
     );
-    let mut view = full_view();
-    view.closing.as_mut().expect("closing").detail = "x".repeat(MAX_VIEW_TEXT + 1);
-    assert_eq!(
-        refused(&encode_view(&view)),
-        Some(Unread::TooLarge("reason"))
-    );
     assert_eq!(refused(&[0x10, 0x01]), Some(Unread::Malformed("robot")));
     assert_eq!(
         refused(&robot(vec![0x20, 0x63])),
@@ -959,7 +814,6 @@ fn a_view_decoded_into_the_one_held_keeps_its_buffers() {
             v.clocks.as_ptr(),
             v.members.as_ptr(),
             v.members[0].id.as_str().as_ptr(),
-            v.closing.as_ref().map(|c| c.detail.as_ptr()),
         )
     };
     let before = buffers(&held);
@@ -1058,8 +912,6 @@ fn every_message_a_board_decodes_is_refused_unread_when_it_holds_too_much() {
         leases: Vec::new(),
         request_id: 0,
         keys: Vec::new(),
-        assignment: None,
-        run: None,
     });
     let hint = decode_unauthenticated(&refusal).expect("a hint");
     assert_eq!(
@@ -1143,21 +995,6 @@ fn key_deliveries_and_a_boards_view_reply_carry_every_key_order_and_route() {
         leases: state.leases.clone(),
         request_id: 21,
         keys,
-        assignment: Some(Assignment::Stop(StopOrder {
-            run: "r-1".into(),
-            reason: Reason::new(ReasonCode::SceneEnded),
-        })),
-        run: Some(RunState {
-            run: "r-1".into(),
-            version: 1,
-            stage: RunStage::Checking,
-            members: Vec::new(),
-            error: None,
-            session: None,
-            addresses: Vec::new(),
-            host_key: None,
-            scene_fingerprint: None,
-        }),
     };
     assert_eq!(
         decode_view_reply(&encode_view_reply(&reply)).expect("decode"),
@@ -1188,8 +1025,6 @@ fn an_unauthenticated_hint_is_cut_at_a_character_boundary() {
         leases: Vec::new(),
         request_id: 0,
         keys: Vec::new(),
-        assignment: None,
-        run: None,
     });
     let hint = decode_unauthenticated(&refusal).expect("a hint");
     assert_eq!(hint.message, "x".repeat(255));
@@ -1356,7 +1191,6 @@ fn a_view_at_every_cap_a_board_holds_decodes() {
             })
             .collect(),
     });
-    view.closing.as_mut().expect("closing").detail = "x".repeat(1024);
     assert_eq!(
         decode_view(&encode_view(&view)).expect("at every cap"),
         view

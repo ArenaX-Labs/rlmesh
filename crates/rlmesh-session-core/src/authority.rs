@@ -349,8 +349,6 @@ impl Authority {
             mode_reason: self.mode_reason.clone(),
             ended: self.ended.iter().cloned().collect(),
             last_stop: self.last_stop,
-            places: Vec::new(),
-            scene: None,
             held: self
                 .held
                 .iter()

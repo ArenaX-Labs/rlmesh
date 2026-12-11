@@ -17,7 +17,7 @@ pub(crate) static VERSION_LINE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `0.2.0 (dev build of 1a2b3c4d5e6f) · edition 2026.12 · session wire 2`.
+/// `0.2.0 (dev build of 1a2b3c4d5e6f) · edition 2026.12 · session wire 3`.
 pub(crate) fn version_line(
     version: &str,
     source: BuildSource,

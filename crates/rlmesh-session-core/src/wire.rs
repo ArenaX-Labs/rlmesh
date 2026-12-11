@@ -11,7 +11,7 @@
 //!   ([`part`]), delivery contracts ([`contract`]), samples and history queries ([`sample`]),
 //!   timed action chunks ([`action`]), virtual-mode ticks ([`tick`]), the lockstep fast path
 //!   ([`lockstep`]), served models ([`model`]), endpoint timing ([`timing`]), machine pairing
-//!   ([`pair`]), the lobby and scenes ([`scene`]) and one robot's device view ([`view`]).
+//!   ([`pair`]) and one robot's device view ([`view`]).
 //! - [`codec`]: the only module that knows the byte encoding.
 //!
 //! # Encoding
@@ -49,7 +49,6 @@ pub mod part;
 pub mod path;
 pub mod report;
 pub mod sample;
-pub mod scene;
 pub mod tick;
 pub mod timing;
 pub mod version;
@@ -92,10 +91,6 @@ pub use part::{
 pub use path::PartPath;
 pub use report::{ParticipantReport, PublisherCounters, RunCounters};
 pub use sample::{Applied, EdgeMode, HistoryQuery, Sample, SampleBatch, SampleMeta, SeqRange};
-pub use scene::{
-    Assignment, DeviceRecord, HostOrder, HostStarted, Join, LobbyWait, MemberStage, MemberState,
-    Place, Pose, RobotPin, RunStage, RunState, SceneInfo, StopOrder,
-};
 pub use tick::{Step, TickState, VirtualTick};
 pub use timing::EndpointTiming;
 pub use view::{AuthorityView, DeviceView, Member, ViewGrid, ViewReply};

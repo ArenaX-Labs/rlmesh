@@ -100,13 +100,12 @@ impl<'a> Binder<'a> {
 
     fn undeclared(&self, slots: &[Slot<'a>]) -> Vec<ParticipantId> {
         let declared = |robot: &ParticipantId| self.parts.iter().any(|p| &p.owner == robot);
-        let placed = self.places.iter().map(|p| &p.robot);
         let named = slots
             .iter()
             .filter(|s| s.required() && s.selector.as_ref().is_some_and(|x| x.robot.is_some()))
             .map(|s| &s.robot);
         let mut robots: Vec<ParticipantId> = Vec::new();
-        for robot in placed.chain(named) {
+        for robot in named {
             if !declared(robot) && !robots.contains(robot) {
                 robots.push(robot.clone());
             }

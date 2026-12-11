@@ -314,7 +314,6 @@ fn device_view() -> DeviceView {
                 generation: 2,
             },
         ],
-        closing: None,
         datagram: None,
     }
 }

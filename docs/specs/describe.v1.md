@@ -80,7 +80,7 @@ _format_ is shared.
     "os": "linux", "os_version": "...", "arch": "x86_64",
     "framework_versions": { "numpy": "...", "torch": "..." },
     "protocol_generation": "rlmesh-realtime-v1",
-    "session_wire_revision": 2,
+    "session_wire_revision": 3,
     "workflow_edition": "2026.12"
   }
 }

@@ -74,7 +74,6 @@ pub(super) fn check(buf: &[u8], shape: &Shape) -> Result<(), WireError> {
 }
 
 const NAME: u16 = 128;
-const ADDRESS: u16 = 256;
 
 const EMPTY: Shape = Shape {
     message: "message",
@@ -95,85 +94,6 @@ pub(super) const CHUNK: Shape = Shape {
             shape: &EMPTY,
         },
     )],
-};
-
-const JOIN: Shape = Shape {
-    message: "join",
-    fields: &[(
-        4,
-        Field::Text {
-            max: 8,
-            len: ADDRESS,
-        },
-    )],
-};
-
-const DEVICE_RECORD: Shape = Shape {
-    message: "device record",
-    fields: &[
-        (4, Field::Text { max: 64, len: NAME }),
-        (5, Field::Text { max: 64, len: NAME }),
-    ],
-};
-
-const HOST_ORDER: Shape = Shape {
-    message: "host order",
-    fields: &[
-        (
-            4,
-            Field::Message {
-                max: 64,
-                shape: &DEVICE_RECORD,
-            },
-        ),
-        (
-            5,
-            Field::Message {
-                max: 64,
-                shape: &EMPTY,
-            },
-        ),
-    ],
-};
-
-pub(super) const ASSIGNMENT: Shape = Shape {
-    message: "assignment",
-    fields: &[
-        (
-            1,
-            Field::Message {
-                max: 1,
-                shape: &JOIN,
-            },
-        ),
-        (
-            2,
-            Field::Message {
-                max: 1,
-                shape: &HOST_ORDER,
-            },
-        ),
-    ],
-};
-
-pub(super) const RUN_STATE: Shape = Shape {
-    message: "run state",
-    fields: &[
-        (
-            4,
-            Field::Message {
-                max: 64,
-                shape: &EMPTY,
-            },
-        ),
-        (
-            7,
-            Field::Text {
-                max: 8,
-                len: ADDRESS,
-            },
-        ),
-    ],
 };
 
 const FIELD_SPEC: Shape = Shape {
@@ -485,8 +405,6 @@ mod tests {
         covers(&all, "Key", &KEY, &[]);
         covers(&all, "ActionChunk", &CHUNK, &[]);
         covers(&all, "PartSpec", &PART, &[]);
-        covers(&all, "Assignment", &ASSIGNMENT, &[]);
-        covers(&all, "RunState", &RUN_STATE, &[]);
         for unbounded in [
             "HeartbeatEcho",
             "EstopSignal",

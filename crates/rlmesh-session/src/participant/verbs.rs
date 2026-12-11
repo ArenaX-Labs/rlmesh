@@ -259,10 +259,8 @@ impl Participant {
             .0)
     }
 
-    /// Binds `spec` against every part in this participant's view,
-    /// or its scene's view when it carries places and `options` names no
-    /// robot: the binding table, or the refusal listing
-    /// every problem.
+    /// Binds `spec` against every part in this participant's view: the
+    /// binding table, or the refusal listing every problem.
     pub fn bind(&self, spec: &ControllerSpec, options: &RunOptions) -> Result<Binding, BindError> {
         if let Some(refusal) = names_itself(spec, options, &self.shared.id) {
             return Err(refusal);
@@ -280,7 +278,6 @@ impl Participant {
                         .collect();
                     let target = Target {
                         parts: &others,
-                        places: &state.places,
                         roster: &state.roster,
                     };
                     crate::spec::bind_in(spec, &target, options)

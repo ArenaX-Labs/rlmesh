@@ -25,12 +25,13 @@ pub const SPEC_VERSION: u32 = 1;
 /// pre-release speaks, so two builds of one version that cannot talk say so
 /// instead of timing out. Bumped on any wire-breaking change before 0.2.0
 /// freezes the protocol, frozen from then on. 0 on the wire means absent.
-pub const WIRE_REVISION: u32 = 2;
+pub const WIRE_REVISION: u32 = 3;
 
 const REVISIONS: &[&str] = &[
     "four ports: an earlier 0.2 pre-release",
     "negotiated editions: 0.2.0-alpha.1",
-    "declared editions",
+    "declared editions: 0.2.0-alpha.2 to 0.2.0-alpha.6",
+    "no lobby",
 ];
 
 /// What wire revision `revision` is (`"one port"`).
@@ -92,12 +93,6 @@ pub const VIEW_DEVICE_LEAN: &str = "view.device.lean";
 /// between those routes and their keys.
 pub const LINK_DATAGRAM: &str = "link.datagram";
 
-/// A host listing it may carry a scene's places in its authority state, and
-/// controllers that name no robot bind against their view ([`crate::spec::view`]).
-/// A binder that lacks it refuses to bind in a session whose state carries
-/// places unless given `robot=`.
-pub const SCENE_PLACES: &str = "scene.places";
-
 /// A hand-back: a release that names the participant its lease preempted
 /// (`ReleaseLease.to`), which takes the parts again (`LeaseEnd.to`). A holder
 /// asks for one only from a host that lists it. A participant lists it in
@@ -117,7 +112,6 @@ pub const FEATURES: &[&str] = &[
     VIEW_DEVICE,
     VIEW_DEVICE_SEALED,
     VIEW_DEVICE_LEAN,
-    SCENE_PLACES,
     LEASE_HANDBACK,
 ];
 
@@ -144,17 +138,17 @@ mod tests {
             host_revision_mismatch("the host at 10.0.0.2:7500", 0).as_deref(),
             Some(
                 "the host at 10.0.0.2:7500 speaks session wire revision 0 (four ports: an earlier \
-                 0.2 pre-release); this build speaks revision 2 (declared editions); rebuild both \
-                 from the same release"
+                 0.2 pre-release); this build speaks revision 3 (no lobby); rebuild both from the \
+                 same release"
             )
         );
         assert!(participant_revision_mismatch("eye-3", 0).is_some());
         assert_eq!(participant_revision_mismatch("eye-3", WIRE_REVISION), None);
         assert_eq!(
-            participant_revision_mismatch("eye-3", 3).as_deref(),
+            participant_revision_mismatch("eye-3", 4).as_deref(),
             Some(
-                "participant eye-3 speaks session wire revision 3 (a later pre-release); this \
-                 host speaks revision 2 (declared editions); rebuild both from the same release"
+                "participant eye-3 speaks session wire revision 4 (a later pre-release); this \
+                 host speaks revision 3 (no lobby); rebuild both from the same release"
             )
         );
     }
@@ -174,7 +168,6 @@ mod tests {
                 "view.device",
                 "view.device.sealed",
                 "view.device.lean",
-                "scene.places",
                 "lease.handback"
             ]
         );

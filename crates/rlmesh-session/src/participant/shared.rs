@@ -240,8 +240,6 @@ impl Shared {
                             leases,
                             request_id,
                             keys,
-                            assignment,
-                            run,
                             ..
                         } = *reply;
                         return Ok(CtlReply {
@@ -250,8 +248,6 @@ impl Shared {
                             leases,
                             request_id,
                             keys,
-                            assignment,
-                            run,
                         });
                     }
                     Ok(ReplyOutcome::Hint(refusal)) => hint = Some(refusal),

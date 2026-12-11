@@ -6,8 +6,7 @@ use rlmesh_session_core::spec::controller::Allow;
 use rlmesh_session_core::spec::{ControllerSpec, RunOptions, Target, bind, bind_in, normalise};
 use rlmesh_session_core::wire::version::SPEC_VERSION;
 use rlmesh_session_core::wire::{
-    ChannelId, ContractMode, PartSpec, ParticipantId, ParticipantInfo, Place, Pose, PriorityClass,
-    Role,
+    ChannelId, ContractMode, PartSpec, ParticipantId, ParticipantInfo, PriorityClass, Role,
 };
 
 fn fixtures() -> PathBuf {
@@ -872,7 +871,7 @@ fn fingerprints_follow_the_table() {
     );
 }
 
-fn eyeball_rig(extra: &[(&str, &str)]) -> (Vec<PartSpec>, Vec<Place>) {
+fn eyeball_rig() -> Vec<PartSpec> {
     let robots = [
         ("eye", "eye-l"),
         ("eye", "eye-r"),
@@ -880,7 +879,7 @@ fn eyeball_rig(extra: &[(&str, &str)]) -> (Vec<PartSpec>, Vec<Place>) {
         ("fixed_cam", "cam-1"),
     ];
     let mut parts: Vec<PartSpec> = Vec::new();
-    for (file, id) in robots.iter().chain(extra) {
+    for (file, id) in robots {
         for mut part in robot_as(file, id) {
             let next = parts
                 .iter()
@@ -891,35 +890,14 @@ fn eyeball_rig(extra: &[(&str, &str)]) -> (Vec<PartSpec>, Vec<Place>) {
             parts.push(part);
         }
     }
-    let place = |robot: &str, at: &str, frame: &str, xyz: [f64; 3], quat_xyzw: [f64; 4]| Place {
-        robot: ParticipantId::new(robot).expect("id"),
-        at: at.into(),
-        from: String::new(),
-        frame: frame.into(),
-        pose: Pose { xyz, quat_xyzw },
-    };
-    let identity = [0.0, 0.0, 0.0, 1.0];
-    let places = vec![
-        place("eye-l", "eyes/left", "", [0.035, 0.0, 0.30], identity),
-        place("eye-r", "eyes/right", "", [-0.035, 0.0, 0.30], identity),
-        place("skull", "skull", "", [0.0, 0.0, 0.22], identity),
-        place(
-            "cam-1",
-            "scene",
-            "cam_optical",
-            [0.0, -0.6, 0.5],
-            [-0.612_372_4, 0.0, 0.0, 0.790_569_4],
-        ),
-    ];
-    (parts, places)
+    parts
 }
 
 #[test]
-fn one_controller_binds_across_placed_robots() {
-    let (parts, places) = eyeball_rig(&[]);
+fn one_controller_binds_across_robots() {
+    let parts = eyeball_rig();
     let target = Target {
         parts: &parts,
-        places: &places,
         ..Target::default()
     };
     let b = bind_in(
@@ -958,43 +936,33 @@ fn one_controller_binds_across_placed_robots() {
 }
 
 #[test]
-fn a_view_refuses_ambiguous_unplaced_and_lockstep_spans() {
-    let (parts, places) = eyeball_rig(&[("ur10e", "ur10e")]);
+fn a_view_refuses_an_ambiguous_span() {
+    let parts = eyeball_rig();
     let target = Target {
         parts: &parts,
-        places: &places,
         ..Target::default()
     };
     let spans = ControllerSpec::parse(
-        r#"{"hz": 30, "actions": {
-            "gaze": {"kind": "joints", "at": "eyes/*/gaze"},
-            "arm": {"kind": "joints", "at": "ur10e:arm"}}}"#,
+        r#"{"hz": 30, "actions": {"gaze": {"kind": "joints", "at": "*/gaze"}}}"#,
     )
     .expect("controller");
     let refusal = match bind_in(&spans, &target, &RunOptions::named("spans")) {
         Err(BindError::Refused(refusal)) => *refusal,
         other => panic!("{other:?}"),
     };
-    assert_eq!(
-        codes(&refusal),
-        [
-            (Code::Ambiguous, "gaze".into()),
-            (Code::Incompatible, "arm".into())
-        ]
-    );
+    assert_eq!(codes(&refusal), [(Code::Ambiguous, "gaze".into())]);
     golden("spans__eyeball_rig__refused", &refusal.to_string());
 }
 
 #[test]
 fn a_views_refusal_names_a_part_as_its_robot_declared_it() {
-    let (parts, places) = eyeball_rig(&[]);
+    let parts = eyeball_rig();
     let target = Target {
         parts: &parts,
-        places: &places,
         ..Target::default()
     };
     let spec = ControllerSpec::parse(
-        r#"{"hz": 30, "actions": {"gaze": {"kind": "joints", "at": "eyes/left/gaze",
+        r#"{"hz": 30, "actions": {"gaze": {"kind": "joints", "at": "eye_l/gaze",
             "names": "positional", "count": 7}}}"#,
     )
     .expect("controller");
@@ -1626,7 +1594,6 @@ fn an_optional_entry_blanks_instead_of_binding_a_departed_robots_part() {
         let target = Target {
             parts: &parts,
             roster: &roster,
-            ..Target::default()
         };
         let b = bind_in(&spec, &target, &options).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(b.input("c").expect("c").status, status, "present {present}");
@@ -1640,36 +1607,9 @@ fn an_optional_entry_blanks_instead_of_binding_a_departed_robots_part() {
     let target = Target {
         parts: &parts,
         roster: &roster,
-        ..Target::default()
     };
     let b = bind_in(&required, &target, &options).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(b.input("c").expect("c").status, Status::Bound);
-}
-
-#[test]
-fn a_view_waits_for_a_placed_robot_that_has_declared_nothing() {
-    let (parts, mut places) = eyeball_rig(&[]);
-    places.push(Place {
-        robot: ParticipantId::new("eye-x").expect("id"),
-        at: "eyes/extra".into(),
-        ..places[0].clone()
-    });
-    let target = Target {
-        parts: &parts,
-        places: &places,
-        ..Target::default()
-    };
-    let spec = ControllerSpec::parse(
-        r#"{"hz": 30, "actions": {"gaze": {"kind": "joints", "at": "eyes/extra/gaze"}}}"#,
-    )
-    .expect("controller");
-    let err = bind_in(&spec, &target, &RunOptions::named("extra")).expect_err("waits");
-    assert_eq!(
-        err.waiting_for().as_deref(),
-        Some(
-            "robot eye-x to declare its parts; action \"gaze\" (kind joints, at \"eyes/extra/gaze\") needs it"
-        )
-    );
 }
 
 #[test]

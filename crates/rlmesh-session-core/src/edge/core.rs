@@ -566,9 +566,6 @@ impl EdgeCore {
         if view.mode() == Mode::Estop {
             return Err(Rejection::Estop);
         }
-        if view.closing().is_some() {
-            return Err(Rejection::NoLease);
-        }
         let lease = view.check_fence(chunk.channel, chunk.lease_token, chunk.epoch)?;
         if lease.holder != chunk.source {
             return Err(Rejection::WrongSource);

@@ -24,8 +24,7 @@
 //!   host.
 //! - [`role`]: the binder's Gym door, which binds a v1 `ModelSpec` to a
 //!   Gym env's tagged leaves by role, with the same conversions.
-//! - [`view`](mod@view): a scene's view, its placed robots' parts in one
-//!   path tree.
+//! - [`view`](mod@view): a session's robots' parts in one path tree.
 //!
 //! The generic core ([`wire`](crate::wire), `rlmesh-session` and its edge)
 //! works on streams and never interprets kinds; only this module does.

@@ -725,8 +725,6 @@ impl Leases {
                 leases: vec![lease.clone()],
                 request_id: 0,
                 keys: Vec::new(),
-                assignment: None,
-                run: None,
             };
             group.on_reply_some(&[lease.channel], &reply, estimate.as_ref(), now);
         }
@@ -2797,8 +2795,6 @@ mod tests {
             mode_reason: Reason::default(),
             ended,
             last_stop: LastStop::default(),
-            places: Vec::new(),
-            scene: None,
             held: Vec::new(),
         }
     }
@@ -2810,8 +2806,6 @@ mod tests {
             result,
             state,
             keys: Vec::new(),
-            assignment: None,
-            run: None,
         }
     }
 

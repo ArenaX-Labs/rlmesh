@@ -107,8 +107,6 @@ fn a_link_seals_verbs_and_heartbeats_and_takes_only_the_hosts_replies_and_broadc
         leases: Vec::new(),
         request_id,
         keys: Vec::new(),
-        assignment: None,
-        run: None,
     };
     let mut sealed = candidate
         .down
@@ -474,8 +472,6 @@ fn only_an_unauthenticated_plain_refusal_is_a_hint() {
             leases: Vec::new(),
             request_id: 1,
             keys: Vec::new(),
-            assignment: None,
-            run: None,
         })
     };
     let view_reply = |error: &CtlError| {
@@ -485,8 +481,6 @@ fn only_an_unauthenticated_plain_refusal_is_a_hint() {
             leases: Vec::new(),
             request_id: 1,
             keys: Vec::new(),
-            assignment: None,
-            run: None,
         })
     };
     assert_eq!(
@@ -620,8 +614,6 @@ fn a_view_reply_answers_its_own_request_and_names_any_other() {
             leases: Vec::new(),
             request_id,
             keys: Vec::new(),
-            assignment: None,
-            run: None,
         })
     };
     let mut ours = candidate

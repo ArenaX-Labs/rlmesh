@@ -122,7 +122,6 @@ fn session_transient(error: &SessionError) -> bool {
                 | CtlStatus::InvalidTransition
                 | CtlStatus::LeaseBusy
                 | CtlStatus::GroupBusy
-                | CtlStatus::RobotBusy
                 | CtlStatus::NotReady
                 | CtlStatus::NotPresent
         ),

@@ -9,14 +9,13 @@ use core::time::Duration;
 
 use crate::wire::authority::{
     AuthoritySnapshot, ClockMapping, ClockMode, CtlError, FenceError, LastStop, Lease, Mode,
-    Reason, ReasonCode, fence,
+    ReasonCode, fence,
 };
 use crate::wire::contract::Demand;
 use crate::wire::datagram::DatagramRoutes;
 use crate::wire::ids::{ChannelId, Epoch, Fingerprint, LeaseToken, ParticipantId};
 use crate::wire::key::IssuedKey;
 use crate::wire::part::PartSpec;
-use crate::wire::scene::{Assignment, RunState};
 
 /// What the edge, its fallback and a keyring read of the host's authority
 /// state: an [`AuthoritySnapshot`] or one robot's [`DeviceView`].
@@ -43,9 +42,6 @@ pub trait AuthorityView {
     fn grid(&self, channel: ChannelId) -> Option<Duration>;
     /// The generation of `who` (a view: present participants only).
     fn generation(&self, who: &ParticipantId) -> Option<u32>;
-    /// Why the scene run this session hosts is ending, once it is: detach
-    /// and return to the lobby.
-    fn closing(&self) -> Option<&Reason>;
 
     /// The lease on `channel`.
     fn lease(&self, channel: ChannelId) -> Option<&Lease> {
@@ -101,9 +97,6 @@ impl AuthorityView for AuthoritySnapshot {
     fn generation(&self, who: &ParticipantId) -> Option<u32> {
         self.participant(who).map(|p| p.generation)
     }
-    fn closing(&self) -> Option<&Reason> {
-        self.scene.as_ref()?.closing.as_ref()
-    }
 }
 
 /// One robot's slice of the authority state, on `host/view/{robot}`
@@ -142,8 +135,6 @@ pub struct DeviceView {
     pub demands: Vec<Demand>,
     /// Every present participant generation.
     pub members: Vec<Member>,
-    /// Set once the run is ending: detach and return to the lobby.
-    pub closing: Option<Reason>,
     /// Its routes on the host's datagram path, once it attached with
     /// [`LINK_DATAGRAM`](crate::wire::version::LINK_DATAGRAM) to a host that
     /// offered one (`None`: every part rides the session).
@@ -171,7 +162,6 @@ impl DeviceView {
             grids: Vec::new(),
             demands: Vec::new(),
             members: Vec::new(),
-            closing: None,
             datagram: None,
         }
     }
@@ -246,7 +236,6 @@ impl DeviceView {
             grids,
             demands,
             members,
-            closing: state.scene.as_ref().and_then(|s| s.closing.clone()),
             datagram: None,
         }
     }
@@ -268,10 +257,6 @@ pub struct ViewReply {
     pub request_id: u64,
     /// Keys for the caller, sealed with the reply.
     pub keys: Vec<IssuedKey>,
-    /// A `LobbyWait`'s order.
-    pub assignment: Option<Assignment>,
-    /// A run's state.
-    pub run: Option<RunState>,
 }
 
 /// One leased part's action grid under its lease's binding.
@@ -334,9 +319,6 @@ impl AuthorityView for DeviceView {
             .iter()
             .find(|m| &m.id == who)
             .map(|m| m.generation)
-    }
-    fn closing(&self) -> Option<&Reason> {
-        self.closing.as_ref()
     }
 }
 

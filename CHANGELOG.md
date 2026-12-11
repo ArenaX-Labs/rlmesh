@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Breaking
+
+- **The session wire is revision 3.** A build on revision 2 (0.2.0-alpha.2 to 0.2.0-alpha.6) and one on revision 3 refuse each other by name. Migration: rebuild images and reflash boards on this release.
+
 ### Added
 
 - `rlmesh.adapters.convert_rotation(value, from_encoding, to_encoding, *, reference=None)` converts rotations between the encodings adapters use, on NumPy arrays, single or batched. It runs the adapters' own conversion code, so an environment that tracks its own pose can compose and report orientations without scipy. `"matrix"` is a `(..., 3, 3)` rotation matrix, so you compose with `@`; a matrix input that is not a rotation is refused, as a `post_rotate` value is. A quaternion result takes the sign nearer to `reference`, so passing the previous quaternion keeps a reported orientation continuous. `axis_angle` to a quaternion uses the half-angle formula, so a rotation vector past pi keeps its negative scalar part and converts back to itself; an adapter keeps its matrix path for that pair. `RotationForm` names the encodings it accepts.

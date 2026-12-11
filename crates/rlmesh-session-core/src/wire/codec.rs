@@ -76,7 +76,6 @@ mod model;
 mod pair;
 mod part;
 mod reader;
-mod scene;
 mod state;
 mod stream;
 mod tick;
@@ -114,7 +113,7 @@ pub use stream::{
 pub use tick::{decode_history_query, decode_tick, encode_history_query, encode_tick};
 pub use view::{
     MAX_VIEW_CLOCKS, MAX_VIEW_DEMANDS, MAX_VIEW_GRIDS, MAX_VIEW_LEASES, MAX_VIEW_MEMBERS,
-    MAX_VIEW_PARTS, MAX_VIEW_TEXT, decode_view, decode_view_into, encode_view,
+    MAX_VIEW_PARTS, decode_view, decode_view_into, encode_view,
 };
 
 #[cfg(test)]

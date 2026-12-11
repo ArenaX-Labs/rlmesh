@@ -4,10 +4,9 @@ use super::bound;
 use super::convert::{clock_mode_to_pb, mode_to_pb};
 use super::part::{duration_ns, part_from_pb, part_to_pb};
 use super::pb;
-use super::reader::{Fields, Value};
+use super::reader::Fields;
 use super::state::{
-    clock_to_pb, demand_to_pb, last_stop_to_pb, lease_to_pb, reason_code_from_pb,
-    reason_code_to_pb, reason_to_pb,
+    clock_to_pb, demand_to_pb, last_stop_to_pb, lease_to_pb, reason_code_from_pb, reason_code_to_pb,
 };
 use crate::prelude::*;
 
@@ -16,9 +15,7 @@ use core::time::Duration;
 use bytes::Bytes;
 use prost::Message as _;
 
-use crate::wire::authority::{
-    ClockMapping, ClockMode, LastStop, Lease, Mode, PriorityClass, Reason, ReasonCode,
-};
+use crate::wire::authority::{ClockMapping, ClockMode, LastStop, Lease, Mode, PriorityClass};
 use crate::wire::contract::{Demand, Plan};
 use crate::wire::datagram::{DatagramRoute, DatagramRoutes};
 use crate::wire::error::{Unread, WireError};
@@ -63,7 +60,6 @@ pub(super) fn view_to_pb(view: &DeviceView) -> pb::DeviceView {
                 generation: m.generation,
             })
             .collect(),
-        closing: view.closing.as_ref().map(reason_to_pb),
         datagram: view.datagram.as_ref().map(|d| pb::DatagramRoutes {
             probe: u32::from(d.probe),
             routes: d
@@ -94,8 +90,6 @@ pub const MAX_VIEW_DEMANDS: usize = 2 * MAX_VIEW_PARTS;
 /// The most members one view lists: a session larger than this is more
 /// than a board keeps e-stop keys for.
 pub const MAX_VIEW_MEMBERS: usize = 64;
-/// The longest text in a view (the closing reason's).
-pub const MAX_VIEW_TEXT: usize = 1024;
 /// The most datagram routes in one view: a part's chunks, its samples and
 /// its `_applied` entries.
 pub const MAX_VIEW_ROUTES: usize = 3 * MAX_VIEW_PARTS;
@@ -151,7 +145,7 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
     room(&mut into.demands, n_demands, MAX_VIEW_DEMANDS, "demands")?;
     room(&mut into.members, n_members, MAX_VIEW_MEMBERS, "members")?;
 
-    let (mut robot, mut mode, mut clock_mode, mut closing) = (false, 0, 0, false);
+    let (mut robot, mut mode, mut clock_mode) = (false, 0, 0);
     let mut datagram = false;
     into.epoch = Epoch(0);
     into.revision = 0;
@@ -232,19 +226,6 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
                     generation: 0,
                 })?,
             )?,
-            17 => {
-                let reason = into.closing.get_or_insert_with(Reason::default);
-                if !closing {
-                    reason.code = ReasonCode::default();
-                    reason.by.clear();
-                    reason.detail.clear();
-                    reason.at_ns = 0;
-                    reason.revision = 0;
-                    reason.verified = false;
-                    closing = true;
-                }
-                reason_into(value.bytes(VIEW)?, reason)?;
-            }
             18 => {
                 let routes = into.datagram.get_or_insert_with(DatagramRoutes::default);
                 if !datagram {
@@ -259,9 +240,6 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
     }
     if !robot {
         return Err(unread(Unread::Malformed("robot")));
-    }
-    if !closing {
-        into.closing = None;
     }
     if !datagram {
         into.datagram = None;
@@ -522,32 +500,4 @@ fn route_from(buf: &[u8]) -> Result<DatagramRoute, WireError> {
 
 fn route_id(raw: u32) -> Result<u16, WireError> {
     u16::try_from(raw).map_err(|_| unread(Unread::Malformed("datagram route id")))
-}
-
-fn reason_into(buf: &[u8], into: &mut Reason) -> Result<(), WireError> {
-    const M: &str = "reason";
-    let text = |s: &mut String, value: Value<'_>| -> Result<(), WireError> {
-        let new = value.str(M)?;
-        if new.len() > MAX_VIEW_TEXT {
-            return Err(unread(Unread::TooLarge("reason")));
-        }
-        s.clear();
-        s.try_reserve_exact(new.len())
-            .map_err(|_| unread(Unread::NoMemory))?;
-        s.push_str(new);
-        Ok(())
-    };
-    let mut fields = Fields::new(buf, M);
-    while let Some((tag, value)) = fields.next_field()? {
-        match tag {
-            1 => into.code = reason_code_from_pb(value.i32(M)?),
-            2 => text(&mut into.by, value)?,
-            3 => text(&mut into.detail, value)?,
-            4 => into.at_ns = value.i64(M)?,
-            5 => into.revision = value.u64(M)?,
-            6 => into.verified = value.bool(M)?,
-            _ => {}
-        }
-    }
-    Ok(())
 }

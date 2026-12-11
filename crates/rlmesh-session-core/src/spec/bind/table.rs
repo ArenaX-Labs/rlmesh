@@ -2,8 +2,9 @@ use crate::prelude::*;
 
 use core::time::Duration;
 
+use crate::spec::view::Place;
 use crate::wire::part::PartSpec;
-use crate::wire::{ActionGrid, ChannelId, Fingerprint, ParticipantId, Place, StreamContract};
+use crate::wire::{ActionGrid, ChannelId, Fingerprint, ParticipantId, StreamContract};
 use serde_json::{Value, json};
 
 use crate::spec::canonical;

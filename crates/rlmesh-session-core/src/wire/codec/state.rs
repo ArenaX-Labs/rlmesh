@@ -7,7 +7,6 @@ use super::convert::{
 };
 use super::part::{duration_ns, part_from_pb, part_to_pb};
 use super::pb;
-use super::scene::{place_from_pb, place_to_pb, scene_info_from_pb, scene_info_to_pb};
 use crate::prelude::*;
 
 use core::time::Duration;
@@ -43,7 +42,7 @@ pub fn decode_binding(buf: &[u8]) -> Result<BindingRecord, WireError> {
     binding_from_pb(pb::BindingRecord::decode(buf)?)
 }
 
-const REASON_CODES: [(ReasonCode, pb::ReasonCode); 30] = [
+const REASON_CODES: [(ReasonCode, pb::ReasonCode); 28] = [
     (ReasonCode::Unspecified, pb::ReasonCode::Unspecified),
     (ReasonCode::Armed, pb::ReasonCode::Armed),
     (ReasonCode::Disarmed, pb::ReasonCode::Disarmed),
@@ -72,8 +71,6 @@ const REASON_CODES: [(ReasonCode, pb::ReasonCode); 30] = [
     (ReasonCode::HolderDetached, pb::ReasonCode::HolderDetached),
     (ReasonCode::Revoked, pb::ReasonCode::Revoked),
     (ReasonCode::AccessChanged, pb::ReasonCode::AccessChanged),
-    (ReasonCode::SceneEnded, pb::ReasonCode::SceneEnded),
-    (ReasonCode::SceneFailed, pb::ReasonCode::SceneFailed),
 ];
 
 pub(super) fn reason_code_to_pb(code: ReasonCode) -> i32 {
@@ -365,8 +362,6 @@ pub(super) fn state_to_pb(s: &AuthoritySnapshot) -> pb::AuthorityState {
         mode_reason: Some(reason_to_pb(&s.mode_reason)),
         ended: s.ended.iter().map(lease_end_to_pb).collect(),
         last_stop: Some(last_stop_to_pb(s.last_stop)),
-        places: s.places.iter().map(place_to_pb).collect(),
-        scene: s.scene.as_deref().map(scene_info_to_pb),
         held: s
             .held
             .iter()
@@ -409,11 +404,6 @@ pub(super) fn state_from_pb(s: pb::AuthorityState) -> Result<AuthoritySnapshot, 
         mode_reason: s.mode_reason.map(reason_from_pb).unwrap_or_default(),
         ended: collect(s.ended, lease_end_from_pb)?,
         last_stop: last_stop_from_pb(s.last_stop),
-        places: collect(s.places, place_from_pb)?,
-        scene: s
-            .scene
-            .map(|s| scene_info_from_pb(s).map(Box::new))
-            .transpose()?,
         held: collect(s.held, held_from_pb)?,
     })
 }

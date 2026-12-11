@@ -156,17 +156,6 @@ impl Authority {
                 self.require_attached(&from)?;
                 self.config.access.check_verb(&sender.device, Verb::Arm)?;
             }
-            Command::LobbyWait(_)
-            | Command::RunScene { .. }
-            | Command::SceneStatus { .. }
-            | Command::StopScene { .. }
-            | Command::HostStarted(_)
-            | Command::ArmScene { .. } => {
-                return Err(CtlError::new(
-                    CtlStatus::Unsupported,
-                    "a lobby verb: this session runs no lobby",
-                ));
-            }
         }
         if !applied.events.is_empty() {
             self.revision += 1;

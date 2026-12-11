@@ -3,7 +3,7 @@
   "inputs": {
     "image": {
       "kind": "camera",
-      "at": "/scene/cam"
+      "at": "cam-1:cam"
     },
     "left_gaze": {
       "kind": "joints",
@@ -15,17 +15,17 @@
   "actions": {
     "left": {
       "kind": "joints",
-      "at": "eyes/left/gaze",
+      "at": "eye-l:gaze",
       "names": ["pan", "tilt"]
     },
     "right": {
       "kind": "joints",
-      "at": "eyes/right/gaze",
+      "at": "eye-r:gaze",
       "names": ["pan", "tilt"]
     },
     "jaw": {
       "kind": "joints",
-      "at": "skull/jaw"
+      "at": "skull:jaw"
     }
   }
 }

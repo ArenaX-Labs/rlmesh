@@ -9,10 +9,6 @@ use super::convert::{
 use super::keys::{MAX_KEYS, MIN_KEY, decode_key, key_from_pb, key_to_pb};
 use super::pb;
 use super::reader::Fields;
-use super::scene::{
-    assignment_from_pb, assignment_to_pb, board_id_from_pb, board_id_to_pb, host_started_from_pb,
-    host_started_to_pb, run_state_from_pb, run_state_to_pb,
-};
 use super::state::{
     contract_from_pb, contract_to_pb, grid_from_pb, grid_to_pb, lease_from_pb, lease_to_pb,
     reason_code_from_pb, reason_code_to_pb, reason_from_pb, reason_to_pb, state_from_pb,
@@ -29,8 +25,20 @@ use crate::wire::authority::{Command, CtlError, CtlReply, CtlStatus, EstopSignal
 use crate::wire::error::{Unread, WireError};
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken, ParticipantId};
 use crate::wire::key::KeysAck;
-use crate::wire::scene::LobbyWait;
 use crate::wire::view::{DeviceView, ViewReply};
+
+fn board_id_to_pb(id: Option<&[u8; 8]>) -> Bytes {
+    id.map_or_else(Bytes::new, |id| Bytes::copy_from_slice(id))
+}
+
+fn board_id_from_pb(what: &'static str, raw: &[u8]) -> Result<Option<[u8; 8]>, WireError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    raw.try_into()
+        .map(Some)
+        .map_err(|_| WireError::malformed(what, format!("a {}-byte board_id", raw.len())))
+}
 
 /// Encodes a control verb.
 pub fn encode_request(request: &Request) -> Vec<u8> {
@@ -55,8 +63,6 @@ pub fn encode_reply(reply: &CtlReply) -> Vec<u8> {
         leases: reply.leases.iter().map(lease_to_pb).collect(),
         request_id: reply.request_id,
         keys: reply.keys.iter().map(key_to_pb).collect(),
-        assignment: reply.assignment.as_ref().map(assignment_to_pb),
-        run: reply.run.as_ref().map(run_state_to_pb),
         view: None,
     }
     .encode_to_vec()
@@ -76,8 +82,6 @@ pub fn encode_view_reply(reply: &ViewReply) -> Vec<u8> {
         leases: reply.leases.iter().map(lease_to_pb).collect(),
         request_id: reply.request_id,
         keys: reply.keys.iter().map(key_to_pb).collect(),
-        assignment: reply.assignment.as_ref().map(assignment_to_pb),
-        run: reply.run.as_ref().map(run_state_to_pb),
         view: reply.view.as_ref().map(view_to_pb),
     }
     .encode_to_vec()
@@ -101,8 +105,8 @@ const MAX_MESSAGE: usize = 1024;
 
 /// [`decode_view_reply`] with the reply's view decoded into `view`
 /// ([`decode_view_into`], its parts only when `parts`): the reply without it,
-/// and whether it carried one. The `state` is skipped unread; leases, keys, an assignment
-/// and a run are each capped, and vectors are allocated once and fallibly.
+/// and whether it carried one. The `state` is skipped unread; leases and keys are each
+/// capped, and vectors are allocated once and fallibly.
 ///
 /// # Errors
 /// [`WireError`]: malformed, or over a cap; `view` is then unspecified.
@@ -113,15 +117,13 @@ pub fn decode_view_reply_into(
 ) -> Result<(ViewReply, bool), WireError> {
     const M: &str = "ctl reply";
     let (mut status, mut message, mut request_id) = (0, "", 0);
-    let (mut carried, mut assignment, mut run) = (None, None, None);
+    let mut carried = None;
     let mut fields = Fields::new(buf, M);
     while let Some((tag, value)) = fields.next_field()? {
         match tag {
             1 => status = value.i32(M)?,
             2 => message = value.str(M)?,
             5 => request_id = value.u64(M)?,
-            7 => assignment = Some(value.bytes(M)?),
-            8 => run = Some(value.bytes(M)?),
             9 if carried.is_some() => {
                 return Err(WireError::unread(M, Unread::Malformed("two views")));
             }
@@ -133,20 +135,6 @@ pub fn decode_view_reply_into(
         lease_from_pb(pb::Lease::decode(l)?)
     })?;
     let keys = bound::each(buf, M, (6, MAX_KEYS, MIN_KEY), decode_key)?;
-    let assignment = match assignment {
-        Some(a) => {
-            bound::check(a, &bound::ASSIGNMENT)?;
-            Some(assignment_from_pb(pb::Assignment::decode(a)?)?)
-        }
-        None => None,
-    };
-    let run = match run {
-        Some(r) => {
-            bound::check(r, &bound::RUN_STATE)?;
-            Some(run_state_from_pb(pb::RunState::decode(r)?)?)
-        }
-        None => None,
-    };
     if message.len() > MAX_MESSAGE {
         return Err(WireError::unread(M, Unread::TooLarge("message")));
     }
@@ -163,8 +151,6 @@ pub fn decode_view_reply_into(
         leases,
         request_id,
         keys,
-        assignment,
-        run,
     };
     Ok((reply, carried.is_some()))
 }
@@ -214,10 +200,6 @@ struct ReplyWithoutView {
     request_id: u64,
     #[prost(message, repeated, tag = "6")]
     keys: Vec<pb::Key>,
-    #[prost(message, optional, tag = "7")]
-    assignment: Option<pb::Assignment>,
-    #[prost(message, optional, tag = "8")]
-    run: Option<pb::RunState>,
 }
 
 /// Decodes the host's answer (a `view`, if present, is skipped unread).
@@ -232,8 +214,6 @@ pub fn decode_reply(buf: &[u8]) -> Result<CtlReply, WireError> {
         leases: collect(reply.leases, lease_from_pb)?,
         request_id: reply.request_id,
         keys: collect(reply.keys, key_from_pb)?,
-        assignment: reply.assignment.map(assignment_from_pb).transpose()?,
-        run: reply.run.map(run_state_from_pb).transpose()?,
     })
 }
 
@@ -287,7 +267,6 @@ pub(super) fn status_to_pb(status: CtlStatus) -> pb::CtlStatus {
         CtlStatus::Unauthenticated => pb::CtlStatus::Unauthenticated,
         CtlStatus::NotAuthorized => pb::CtlStatus::NotAuthorized,
         CtlStatus::Expired => pb::CtlStatus::Expired,
-        CtlStatus::RobotBusy => pb::CtlStatus::RobotBusy,
         CtlStatus::NotPresent => pb::CtlStatus::NotPresent,
     }
 }
@@ -311,7 +290,6 @@ pub(super) fn status_from_pb(raw: i32, message: String) -> Result<(), CtlError> 
         Ok(pb::CtlStatus::Unauthenticated) => CtlStatus::Unauthenticated,
         Ok(pb::CtlStatus::NotAuthorized) => CtlStatus::NotAuthorized,
         Ok(pb::CtlStatus::Expired) => CtlStatus::Expired,
-        Ok(pb::CtlStatus::RobotBusy) => CtlStatus::RobotBusy,
         Ok(pb::CtlStatus::NotPresent) => CtlStatus::NotPresent,
         Ok(pb::CtlStatus::InvalidRequest | pb::CtlStatus::Unspecified) | Err(_) => {
             CtlStatus::InvalidRequest
@@ -435,24 +413,6 @@ fn request_to_pb(r: &Request) -> pb::CtlRequest {
             retired: ack.retired.clone(),
         }),
         Command::GetKeys => Verb::GetKeys(pb::GetKeys {}),
-        Command::LobbyWait(wait) => Verb::LobbyWait(pb::LobbyWait {
-            run: wait.run.clone(),
-            last: wait.last.as_ref().map(error_to_pb),
-        }),
-        Command::RunScene {
-            scene_toml,
-            manual_arm,
-        } => Verb::RunScene(pb::RunScene {
-            scene_toml: scene_toml.clone(),
-            manual_arm: *manual_arm,
-        }),
-        Command::SceneStatus { run, after } => Verb::SceneStatus(pb::SceneStatus {
-            run: run.clone(),
-            after: *after,
-        }),
-        Command::StopScene { run } => Verb::StopScene(pb::StopScene { run: run.clone() }),
-        Command::HostStarted(started) => Verb::HostStarted(host_started_to_pb(started)),
-        Command::ArmScene { run } => Verb::ArmScene(pb::ArmScene { run: run.clone() }),
         Command::Keep { label } => Verb::Keep(pb::Keep {
             label: label.clone(),
         }),
@@ -554,21 +514,6 @@ fn request_from_pb(r: pb::CtlRequest) -> Result<Request, WireError> {
             retired: ack.retired,
         }),
         Verb::GetKeys(_) => Command::GetKeys,
-        Verb::LobbyWait(w) => Command::LobbyWait(LobbyWait {
-            run: w.run,
-            last: w.last.map(error_from_pb),
-        }),
-        Verb::RunScene(r) => Command::RunScene {
-            scene_toml: r.scene_toml,
-            manual_arm: r.manual_arm,
-        },
-        Verb::SceneStatus(s) => Command::SceneStatus {
-            run: s.run,
-            after: s.after,
-        },
-        Verb::StopScene(s) => Command::StopScene { run: s.run },
-        Verb::HostStarted(h) => Command::HostStarted(host_started_from_pb(h)?),
-        Verb::ArmScene(a) => Command::ArmScene { run: a.run },
         Verb::Keep(k) => Command::Keep { label: k.label },
     };
     Ok(Request {

@@ -178,12 +178,6 @@ impl RunCall {
         }
     }
 
-    pub(crate) fn with_robot(&self, robot: &str) -> String {
-        let mut call = self.clone();
-        call.robot = Some(robot.into());
-        call.render()
-    }
-
     pub(crate) fn with_at(&self, entry: &str, path: &str) -> String {
         let mut call = self.clone();
         call.at.retain(|(e, _)| e != entry);

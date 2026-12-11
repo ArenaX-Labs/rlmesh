@@ -284,8 +284,6 @@ impl HostActor {
             leases: Vec::new(),
             request_id,
             keys: Vec::new(),
-            assignment: None,
-            run: None,
         })
     }
 
@@ -317,8 +315,6 @@ impl HostActor {
                 leases,
                 request_id,
                 keys,
-                assignment: None,
-                run: None,
             });
         }
         codec::encode_reply(&CtlReply {
@@ -327,8 +323,6 @@ impl HostActor {
             leases,
             request_id,
             keys,
-            assignment: None,
-            run: None,
         })
     }
 }
@@ -343,8 +337,6 @@ fn header(state: AuthoritySnapshot) -> AuthoritySnapshot {
         contract: BTreeMap::new(),
         demands: Vec::new(),
         ended: Vec::new(),
-        places: Vec::new(),
-        scene: None,
         held: Vec::new(),
         ..state
     }

@@ -1983,8 +1983,6 @@ async fn only_the_handshakes_keys_reach_the_host_and_only_its_signature_reaches_
                 leases: Vec::new(),
                 request_id: 0,
                 keys: Vec::new(),
-                assignment: None,
-                run: None,
             };
             move |query| {
                 let _ = zenoh::Wait::wait(
@@ -2524,7 +2522,7 @@ async fn a_host_admits_only_its_own_wire_revision_and_refuses_another() {
         refusal.message,
         format!(
             "participant later speaks session wire revision {} (a later pre-release); this host \
-             speaks revision {WIRE_REVISION} (declared editions); rebuild both from the same release",
+             speaks revision {WIRE_REVISION} (no lobby); rebuild both from the same release",
             WIRE_REVISION + 1
         )
     );

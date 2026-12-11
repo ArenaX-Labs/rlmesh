@@ -110,19 +110,6 @@ fn seq_is_per_token_and_void_or_invalid_chunks_are_rejected() {
     let stats = f.edge.stats();
     assert_eq!(stats.accepted, 2);
     assert_eq!(stats.rejected(Rejection::StaleSeq), 2);
-    if let Some(view) = f.snapshot.as_mut() {
-        view.scene = Some(Box::new(crate::wire::SceneInfo {
-            run: "r-7k2m".into(),
-            name: "rig".into(),
-            fingerprint: crate::wire::Fingerprint::from(7),
-            closing: Some(crate::wire::Reason::new(ReasonCode::SceneEnded)),
-            rejoin_until_ns: None,
-        }));
-    }
-    assert_eq!(
-        f.accept(f.chunk("operator", &human, 2, MS, 3), MS),
-        Err(Rejection::NoLease)
-    );
 }
 
 #[test]

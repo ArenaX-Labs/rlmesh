@@ -59,24 +59,7 @@ impl<'a> Binder<'a> {
         let kind = Kind::parse(&part.kind).unwrap_or(Kind::Custom);
         let path = self.part_name(part);
         let declared = self.declared(part).path.to_string();
-        if self.view.is_some() {
-            if !self.places.iter().any(|p| p.robot == part.owner) {
-                self.incompatible(
-                    slot,
-                    format!(
-                        "{}: {} is not placed in this scene's view.",
-                        slot.name(),
-                        part.owner
-                    ),
-                    vec![format!(
-                        "    fix: place {} in the scene, or bind it on its own: {}",
-                        part.owner,
-                        self.run.with_robot(part.owner.as_str())
-                    )],
-                );
-                return None;
-            }
-        } else if slot.robot != self.robot {
+        if self.view.is_none() && slot.robot != self.robot {
             self.incompatible(
                 slot,
                 format!(
