@@ -71,8 +71,8 @@ description = "Format all source files"
 depends = ["fmt:rust", "fmt:python", "fmt:proto", "fmt:config", "fmt:cxx"]
 
 [tasks."fmt:rust"]
-description = "Format Rust code"
-run = "cargo fmt --all"
+description = "Format Rust code, the javascript/ workspace included"
+run = ["cargo fmt --all", "cargo fmt --manifest-path javascript/Cargo.toml --all"]
 
 [tasks."fmt:python"]
 description = "Format Python code"
@@ -97,8 +97,8 @@ depends = [
 ]
 
 [tasks."fmt:check:rust"]
-description = "Check Rust formatting"
-run = "cargo fmt --all --check"
+description = "Check Rust formatting, the javascript/ workspace included"
+run = ["cargo fmt --all --check", "cargo fmt --manifest-path javascript/Cargo.toml --all --check"]
 
 [tasks."fmt:check:python"]
 description = "Check Python formatting"
@@ -135,7 +135,7 @@ run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff check --fix
 
 [tasks."lint"]
 description = "Lint source files without modifying them"
-depends = ["lint:rust", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
+depends = ["lint:rust", "lint:rust:js", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
 
 [tasks."lint:rust"]
 description = "Lint Rust code, and again with the fenced features (gateway, cockpit collect) on"
@@ -144,6 +144,10 @@ run = [
   "cargo clippy --workspace --all-targets -- -D warnings",
   "cargo clippy --workspace --all-targets --features {{vars.fenced_lint}} -- -D warnings",
 ]
+
+[tasks."lint:rust:js"]
+description = "Compile-check the Node addon and wasm crates (javascript/Cargo.toml, a workspace of its own) for the host"
+run = "cargo check --manifest-path javascript/Cargo.toml --workspace --all-targets"
 
 [tasks."lint:python"]
 description = "Lint Python code"

@@ -44,6 +44,8 @@ Run static checks without modifying source files:
 mise run check
 ```
 
+`check` also covers the `javascript/` workspace: it checks its formatting and compiles the Node addon and the wasm crate for this machine, with no browser tools.
+
 Run the default test set:
 
 ```bash
