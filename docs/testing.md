@@ -83,7 +83,7 @@ mise run test:ci
 
 To run the whole CI job on Depot compute instead of locally, including uncommitted changes, use `mise run ci:remote` (see [local development](local-dev.md#worktrees-and-limited-compute)).
 
-CI uses one required job, `Fast Checks`, on pull requests, pushes to `main`, and manual runs. It runs `check` and `test:ci`, verifies Rust and C/C++ packages, and repeats the C/C++ smoke under gcc (pull requests) or under both gcc and clang (pushes to `main` and manual runs); `test` itself already covers zig's clang with libc++. Package failures therefore fail the same required check as the rest of CI; there are no event-specific skipped jobs.
+CI runs two jobs on pull requests that are ready for review, pushes to `main` and manual runs. `Fast Checks` runs `check` and `test:ci`, then verifies the C/C++ packages under clang. On pushes to `main` and manual runs it also verifies the Rust packages and runs `test:cxx` again under clang. `Boards and sans-IO` runs `check:sans-io`, the ESP32 builds and `test:esp32:host` when their inputs change, and all of them on a manual run.
 
 Toolchain setup installs the committed `mise.lock` with `--locked`; CI does not regenerate it against changing upstream dependency metadata. Refresh the lock explicitly when updating tools.
 
