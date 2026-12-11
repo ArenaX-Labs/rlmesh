@@ -289,7 +289,7 @@ is `rlmesh_<t>_key_at` / `rlmesh_<t>_value_at`.
   optional ones as `Option` / NULL / `std::optional`.
 - An authored callback's error propagates unchanged within one process, as
   Python re-raises the author's own exception (`pyrs/model.rs`,
-  `pyrs/hooks.rs`): Rust returns the author's `Error` as is; C returns
+  `pyrs/facade.rs`): Rust returns the author's `Error` as is; C returns
   the class the callback set; the C++ wrapper rethrows the author's own
   exception object through the error payload channel below. Across the wire
   the peer sees R-21's Environment or Model class.
@@ -639,7 +639,7 @@ Applies to every C options struct, out-struct, vtable and lent struct.
   5 (X-1), or in the first later generation that adds the struct. Structs
   that already carry `struct_size` in ABI 4 (`RLMeshModelVtable`,
   `h`, read at `capi/model.rs`; `RLMeshEnvVtable` and
-  `RLMeshEnvConfig`, `capi/env.rs`) change layout in ABI 5, so their
+  `RLMeshEnvConfig`) change layout in ABI 5, so their
   ABI-4 `sizeof` is not a minimum. A
   `struct_size` below the minimum, including 0, is refused with
   `RLMESH_ERR_INVALID_ARGUMENT`, so `= {0}` fails loudly instead of meaning
@@ -866,7 +866,7 @@ rlmesh_warning_category_is_subclass(RLMeshWarningCategory cls,
 RLMeshWarningCategory base)`, as R-21's error-class pair; R-9 exception).
   Each native warning keeps the category Python
   uses for the same event: `RuntimeWarning` for a short chunk
-  (`py/_models/_chunk.py`), `UserWarning` for adapter notes
+  (`rs/model/engine/corners.rs`), `UserWarning` for adapter notes
   (`py/adapters/tag.py`), `execution_horizon` without a chunk corner
   (`py/_models/base.py`) and an undeclared `trial_index`
   (`py/_models/_eval.py`); `WorkflowEditionWarning` is the category
@@ -1004,7 +1004,7 @@ is dropped natively.
   | `From<data::ProtocolError> for Error`                                                                        | `pub(crate) fn Error::from_protocol`        |
   | `From<rlmesh_adapters::v1::ApplyError> for Error`                                                            | `pub(crate) fn Error::from_apply`           |
   | `From<EnvError> for EnvironmentError`                                                                        | `pub(crate) fn EnvironmentError::from_wire` |
-  | `From<&ModelRouteContext> for AdapterContext` (`rs/model/wire.rs`)                                           | moves with `ModelRouteContext` to `binding` |
+  | `From<&ModelRouteContext> for AdapterContext`                                                                | moves with `ModelRouteContext` to `binding` |
   | `From<ConnectAddress> for RunLocalOptions`, `From<BindAddress> for ServeModelOptions` (`rs/model/worker.rs`) | removed with their types                    |
 
 - Top-level Rust exports to move (`rs/lib.rs`; the prelude re-exports
@@ -1129,7 +1129,7 @@ Each moves a native language onto the rules. Areas carry the details.
   `PartialEq` / `Eq` with manual impls of the same meaning; `Clone` and
   `Debug` stay derived (R-12).
 - **X-2 One value type** (R-27). C `RLMeshValue` is a `SpaceValue` projection
-  today (`capi/env.rs`); it re-bases on core's `Value` tree. Core owns it.
+  today; it re-bases on core's `Value` tree. Core owns it.
 - **X-3 Typed metadata.** Info, reset options, tags and variants stop crossing
   C and C++ as JSON (`options_json`, `info_json`, `adapter_tags_json`;
   `h`; `hpp`).
@@ -1308,7 +1308,7 @@ partial), `—` matched already or does not apply, `open` not yet closed. File r
 | G-20 | Error classes collapsed (R-21): no Protocol, Type, Runtime, Os; Server maps to `TRANSPORT` (`capi/abi/status.rs`)                                                                                                                                                                                                         | ✓ (P-1–P-5) | ✓    | ✓    | ✓    |
 | G-21 | No warning channel (R-23)                                                                                                                                                                                                                                                                                                 | —           | ✓    | ✓    | ✓    |
 | G-22 | Cancellation: Rust re-exports `CancellationToken`; C `rlmesh_model_cancel` is terminal; no client interrupt                                                                                                                                                                                                               | —           | ✓    | ✓    | ✓    |
-| G-23 | `struct_size` missing on `RLMeshServeOptions` / `RLMeshRunOptions`, no minimum check anywhere (`capi/env.rs`, `capi/model.rs` refuse only 0)                                                                                                                                                                              | —           | —    | ✓    | —    |
+| G-23 | `struct_size` missing on `RLMeshServeOptions` / `RLMeshRunOptions`, no minimum check anywhere (`capi/model.rs` refuses only 0)                                                                                                                                                                                            | —           | —    | ✓    | —    |
 | G-24 | 0-as-unset sentinels (X-4)                                                                                                                                                                                                                                                                                                | —           | —    | ✓    | ✓    |
 | G-25 | C input enums use 0 as a real value (X-5)                                                                                                                                                                                                                                                                                 | —           | —    | ✓    | —    |
 | G-26 | C++17, `Result<T>`, `-fno-exceptions` (`hpp`)                                                                                                                                                                                                                                                                             | —           | —    | —    | ✓    |

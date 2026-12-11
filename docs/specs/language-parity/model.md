@@ -225,7 +225,7 @@ Normative in every language; the table illustrates them.
   the wrong length and an empty chunk at a horizon above 1 all fail with the
   ValueError class (`Error::InvalidArgument`, `RLMESH_ERR_INVALID_ARGUMENT`,
   `rlmesh::ValueError`), as Python's local Session raises `ValueError` for each
-  (`py/_models/_chunk.py`, `py/_models/_eval.py`;
+  (`py/_models/_eval.py`;
   the bridges' de-chunk path checks K the same way, `py/_models/base.py`,
   but it never runs for raw `Value`, MDL-6). That is the class wherever the
   chunk is replayed in the process running the model: a local Session,
@@ -239,7 +239,7 @@ Normative in every language; the table illustrates them.
   prefix `min(len(chunk), execution_horizon)` (`py/_models/base.py`;
   an empty chunk at a horizon above 1 is the ValueError class, above). A chunk
   shorter than the horizon warns `RuntimeWarning` (R-23) with Python's text
-  (`py/_models/_chunk.py`), at most once per episode: Python's Session
+  (`rs/model/engine/corners.rs`), at most once per episode: Python's Session
   warns once per `ChunkReplay`, which it rebuilds at connect and at every
   episode boundary (`py/_models/_eval.py`). Natively the engine
   keys that once-flag by the lane's episode (`episode_id`; once per route for
@@ -821,8 +821,8 @@ self`) reads its declarations from the policy, as the native getters do:
   or tensor along its leading axis (a 0-d one is one frame) and a mapping
   per field; a tuple, a string or bytes, a scalar and any other value are
   one frame. Today `_chunk.split_chunk` calls `list(raw_action)` on every
-  iterable that is not a string, bytes or mapping
-  (`py/_models/_chunk.py`), so a returned tuple is split into frames,
+  iterable that is not a string, bytes or mapping,
+  so a returned tuple is split into frames,
   while the native rule keeps `Value::Tuple` whole
   (`crates/rlmesh-adapters/src/stateful.rs`) and the same model
   replays differently in a local session and when served. The bridges'
@@ -837,8 +837,8 @@ self`) reads its declarations from the policy, as the native getters do:
   and for de-chunking.
 - **MDL-P10** `Model.run` (the in-process native engine) raises `ValueError`
   for a chunk that is not exactly the declared `native_chunk` frames and for
-  an empty chunk at a horizon above 1, as a local Session already does
-  (`py/_models/_chunk.py`). Today the engine raises
+  an empty chunk at a horizon above 1, as a local Session already does.
+  Today the engine raises
   `Error::Model` for both (`rs/model/engine.rs`), which Python
   surfaces as `RuntimeError("model error: …")` (`pyrs/types.rs`), and as
   `ModelException` after P-1. RUN-P1 covers only the horizon checks before
@@ -850,8 +850,8 @@ self`) reads its declarations from the policy, as the native getters do:
   horizon, at most once per episode, with the Session's text. Today the
   engine only logs `tracing::warn!` once per endpoint
   (`rs/model/engine.rs`), so neither emits a Python warning, while a
-  local Session warns once per episode (`py/_models/_chunk.py`,
-  `py/_models/_eval.py`). Changelog entry: `Model.run` and
+  local Session warns once per episode (`py/_models/_eval.py`).
+  Changelog entry: `Model.run` and
   `serve` may now emit this `RuntimeWarning`. Justification: R-23, D-13; one
   once-scope on both loops (Fallback rules).
 
@@ -893,7 +893,7 @@ contract above supersedes references to endpoint tokens and old transport option
 - `ServeOptions::token` and `ServeModelOptions::token` (two fields, nested one
   wins, `rs/model/worker.rs`) and
   `ServeOptions::predict_concurrency` (`rs/serve_options.rs`, `0`
-  clamped to 1 at `rs/model/server.rs`) → one
+  clamped to 1) → one
   `ext::ModelServeOptions { token, predict_concurrency }` behind
   `ModelServeOptions::ext` (MDL-20), with `Some(0)` refused.
   `RLMESH_MODEL_ENDPOINT_TOKEN` keeps winning (`rs/serve_options.rs`).
@@ -924,7 +924,7 @@ contract above supersedes references to endpoint tokens and old transport option
   the warning handler, with Python's text, once per episode (Fallback rules,
   MDL-P11).
 - `ModelWorker::serve` passes `None` drain and close timeouts through as
-  "wait indefinitely" (`rs/model/server.rs`, `rs/serve_options.rs`);
+  "wait indefinitely" (`rs/serve_options.rs`);
   only Python's binding applies the 5 s cap (`pyrs/model.rs`).
   Target: the facade's `Model::serve` applies ENV-7's caps (Serve).
 - `bind_async` / `BoundModelServer` (`rs/model/worker.rs`),

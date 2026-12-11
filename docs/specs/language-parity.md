@@ -185,7 +185,7 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
 - **Subscribed once, at admission.** The call subscribes its handle token
   and `cancel` together, once, after native admission: after the NULL,
   closed, busy and overlap checks pass (the capi handle's `try_lock`,
-  `Session::call`'s `context.busy()` in `rs/run/session.rs`) and before any
+  `Session::call`'s `context.busy()`) and before any
   env, model or network work. A call refused at admission subscribes
   nothing, so a firing pending on its token stays pending for that token's
   next call (R-18's idle `cancel()`); subscribing earlier would lose it,
@@ -228,7 +228,7 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
 - **Implementation note.** The capi passes `cancel` to crate-private
   `binding` entry points beside the public facade calls: `Session::call`
   already takes `cancel: Option<CancelToken>` and chains it after the
-  session's token (`rs/run/session.rs`; `reset`, `predict` and `step` pass
+  session's token (`reset`, `predict` and `step` pass
   `None` today); the remote clients' `cancellable` builds its `CancelWatch`
   from the handle token alone (`rs/env/client.rs`) and gains the extra
   token. A session over a factory makes its env lazily inside the call
