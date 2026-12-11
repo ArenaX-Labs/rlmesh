@@ -188,7 +188,7 @@ revoke` detaches exactly that browser.
   rejects with that reason instead of waiting out its timeout, and the
   socket does not retry.
 - **TLS:** `--tls-cert` and `--tls-key` serve https and wss with rustls (the
-  ring provider) on the same port; handshakes run off the accept loop with a
+  aws-lc-rs provider) on the same port; handshakes run off the accept loop with a
   10 s timeout. A page is cross-origin isolated (COOP/COEP/CORP are always
   sent), which enables `SharedArrayBuffer` for `latest()`, only in a secure
   context: loopback http qualifies, any other host needs TLS.
