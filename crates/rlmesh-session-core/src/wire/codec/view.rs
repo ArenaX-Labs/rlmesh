@@ -124,7 +124,7 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
     let mut fields = Fields::new(buf, VIEW);
     while let Some((tag, _)) = fields.next_field()? {
         if let Some(n) = tag
-            .checked_sub(11)
+            .checked_sub(10)
             .and_then(|i| counts.get_mut(usize::try_from(i).ok()?))
         {
             *n += 1;
@@ -164,16 +164,16 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
             3 => into.revision = value.u64(VIEW)?,
             4 => mode = value.i32(VIEW)?,
             5 => into.mode_reason = reason_code_from_pb(value.i32(VIEW)?),
-            7 => into.host_ns = value.i64(VIEW)?,
-            8 => clock_mode = value.i32(VIEW)?,
-            9 => into.tick_ns = value.u64(VIEW)?,
-            10 => into.generation = value.u32(VIEW)?,
-            11 if parts => {
+            6 => into.host_ns = value.i64(VIEW)?,
+            7 => clock_mode = value.i32(VIEW)?,
+            8 => into.tick_ns = value.u64(VIEW)?,
+            9 => into.generation = value.u32(VIEW)?,
+            10 if parts => {
                 let part = value.bytes(VIEW)?;
                 bound::check(part, &bound::PART)?;
                 into.parts.push(part_from_pb(pb::PartSpec::decode(part)?)?);
             }
-            12 => lease_into(
+            11 => lease_into(
                 value.bytes(VIEW)?,
                 next(&mut into.leases, &mut at[1], || Lease {
                     channel: ChannelId(0),
@@ -187,7 +187,7 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
                     key_id: 0,
                 })?,
             )?,
-            13 => clock_into(
+            12 => clock_into(
                 value.bytes(VIEW)?,
                 next(&mut into.clocks, &mut at[2], || ClockMapping {
                     participant: ParticipantId::unset(),
@@ -198,7 +198,7 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
                     drift_bound_ppm: 0.0,
                 })?,
             )?,
-            14 => grid_into(
+            13 => grid_into(
                 value.bytes(VIEW)?,
                 next(&mut into.grids, &mut at[3], || ViewGrid {
                     binding: Fingerprint::default(),
@@ -206,7 +206,7 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
                     dt: Duration::ZERO,
                 })?,
             )?,
-            15 => demand_into(
+            14 => demand_into(
                 value.bytes(VIEW)?,
                 next(&mut into.demands, &mut at[4], || Demand {
                     channel: ChannelId(0),
@@ -216,14 +216,14 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
                     acked: 0,
                 })?,
             )?,
-            16 => member_into(
+            15 => member_into(
                 value.bytes(VIEW)?,
                 next(&mut into.members, &mut at[5], || Member {
                     id: ParticipantId::unset(),
                     generation: 0,
                 })?,
             )?,
-            18 => {
+            16 => {
                 let routes = into.datagram.get_or_insert_with(DatagramRoutes::default);
                 if !datagram {
                     routes.probe = 0;
@@ -402,9 +402,9 @@ fn demand_into(buf: &[u8], into: &mut Demand) -> Result<(), WireError> {
             1 => into.channel = ChannelId(value.u32(M)?),
             2 => into.revision = value.u64(M)?,
             3 => plan = value.i32(M)?,
-            7 => hz = value.f64(M)?,
-            8 => into.retain = Duration::from_nanos(value.u64(M)?),
-            9 => into.acked = value.u64(M)?,
+            4 => hz = value.f64(M)?,
+            5 => into.retain = Duration::from_nanos(value.u64(M)?),
+            6 => into.acked = value.u64(M)?,
             _ => {}
         }
     }

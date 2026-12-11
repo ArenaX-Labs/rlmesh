@@ -111,10 +111,10 @@ pub fn decode_view_reply_into(
             1 => status = value.i32(M)?,
             2 => message = value.str(M)?,
             5 => request_id = value.u64(M)?,
-            9 if carried.is_some() => {
+            7 if carried.is_some() => {
                 return Err(WireError::unread(M, Unread::Malformed("two views")));
             }
-            9 => carried = Some(value.bytes(M)?),
+            7 => carried = Some(value.bytes(M)?),
             _ => {}
         }
     }

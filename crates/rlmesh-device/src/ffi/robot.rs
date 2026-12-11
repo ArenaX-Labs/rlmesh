@@ -1074,16 +1074,16 @@ fn status_code(status: CtlStatus) -> u8 {
         CtlStatus::StaleEpoch => 7,
         CtlStatus::StaleToken => 8,
         CtlStatus::LeaseBusy => 9,
-        CtlStatus::UnknownPath => 11,
-        CtlStatus::Unsupported => 12,
-        CtlStatus::Incompatible => 13,
-        CtlStatus::GroupBusy => 14,
-        CtlStatus::NotBound => 15,
-        CtlStatus::NotReady => 16,
-        CtlStatus::Unauthenticated => 17,
-        CtlStatus::NotAuthorized => 18,
-        CtlStatus::Expired => 19,
-        CtlStatus::NotPresent => 21,
+        CtlStatus::UnknownPath => 10,
+        CtlStatus::Unsupported => 11,
+        CtlStatus::Incompatible => 12,
+        CtlStatus::GroupBusy => 13,
+        CtlStatus::NotBound => 14,
+        CtlStatus::NotReady => 15,
+        CtlStatus::Unauthenticated => 16,
+        CtlStatus::NotAuthorized => 17,
+        CtlStatus::Expired => 18,
+        CtlStatus::NotPresent => 19,
     }
 }
 
@@ -1388,6 +1388,41 @@ mod tests {
     use super::*;
 
     static DRAWN: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn a_refused_status_is_the_number_the_host_sends() {
+        use rlmesh_session_core::wire::codec::encode_view_reply;
+        use rlmesh_session_core::wire::{CtlError, ViewReply};
+        for status in [
+            CtlStatus::InvalidRequest,
+            CtlStatus::NotAttached,
+            CtlStatus::Forbidden,
+            CtlStatus::InvalidTransition,
+            CtlStatus::EstopLatched,
+            CtlStatus::StaleEpoch,
+            CtlStatus::StaleToken,
+            CtlStatus::LeaseBusy,
+            CtlStatus::UnknownPath,
+            CtlStatus::Unsupported,
+            CtlStatus::Incompatible,
+            CtlStatus::GroupBusy,
+            CtlStatus::NotBound,
+            CtlStatus::NotReady,
+            CtlStatus::Unauthenticated,
+            CtlStatus::NotAuthorized,
+            CtlStatus::Expired,
+            CtlStatus::NotPresent,
+        ] {
+            let wire = encode_view_reply(&ViewReply {
+                result: Err(CtlError::new(status, "")),
+                view: None,
+                leases: Vec::new(),
+                request_id: 0,
+                keys: Vec::new(),
+            });
+            assert_eq!(wire[..2], [0x08, status_code(status)], "{status:?}");
+        }
+    }
 
     unsafe extern "C" fn random(buf: *mut u8, len: usize) -> c_int {
         for i in 0..len {
