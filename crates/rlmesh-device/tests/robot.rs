@@ -284,7 +284,6 @@ impl World {
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
             homes: vec![(self.base.ip().to_string(), self.base.port())],
-            home_id: String::new(),
         })
         .expect("a valid map")
     }
@@ -1264,7 +1263,6 @@ async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_d
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
             homes: vec![(world.base.ip().to_string(), world.base.port())],
-            home_id: String::new(),
         })
         .expect("a valid map")
     };
@@ -1425,7 +1423,6 @@ async fn a_controller_reading_a_boards_part_gets_its_lease_and_the_plan_applies(
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
             homes: vec![(world.base.ip().to_string(), world.base.port())],
-            home_id: String::new(),
         })
         .expect("a valid map");
         async move {
@@ -1832,7 +1829,6 @@ impl World {
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
             homes: vec![(self.base.ip().to_string(), self.base.port())],
-            home_id: String::new(),
         })
         .expect("a valid map")
     }

@@ -1,6 +1,4 @@
-#include <ESPmDNS.h>
 #include <Preferences.h>
-#include <ctype.h>
 #include <esp_wifi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,17 +51,6 @@ bool Robot::begin(const Provisioning& provisioning, const char* robotJson, uint3
 
 bool Robot::start(const rlmesh_device_robot_config_t& config) {
   end();
-  snprintf(mdnsName_, sizeof mdnsName_, "rlmesh-%s", config.name != nullptr ? config.name : "");
-  if (config.device_key != nullptr) {
-    uint8_t publicKey[32];
-    rlmesh_device_key_public(config.device_key, publicKey);
-    snprintf(mdnsName_, sizeof mdnsName_, "rlmesh-%02x%02x%02x%02x%02x%02x%02x%02x", publicKey[0],
-             publicKey[1], publicKey[2], publicKey[3], publicKey[4], publicKey[5], publicKey[6],
-             publicKey[7]);
-  }
-  for (char* c = mdnsName_; *c != '\0'; ++c) {
-    if (!isalnum(static_cast<unsigned char>(*c))) *c = '-';
-  }
   if (rlmesh_device_robot_new(&config, &robot_) != RLMESH_DEVICE_OK) {
     robot_ = nullptr;
     return false;
@@ -86,7 +73,6 @@ bool Robot::start(const rlmesh_device_robot_config_t& config) {
 void Robot::poll() {
   if (zenoh_ == nullptr) return;
   rlmesh_zenoh_poll(zenoh_);
-  discover();
   persistLatch();
   uint64_t due = rlmesh_device_robot_next_due(robot_, esp32::nowUs());
   TickType_t ticks =
@@ -99,22 +85,6 @@ void Robot::persistLatch() {
   if (latched == persisted_) return;
   storeLatch(latched == 1);
   persisted_ = latched;
-}
-
-void Robot::discover() {
-  const char* id = rlmesh_device_robot_home_id(robot_);
-  if (id == nullptr || id[0] == '\0' || !status().home_unreachable) return;
-  if (lastDiscovery_ != 0 && millis() - lastDiscovery_ < 30000) return;
-  lastDiscovery_ = millis();
-  if (!mdns_) mdns_ = MDNS.begin(mdnsName_);
-  int found = MDNS.queryService("rlmesh", "tcp");
-  for (int i = 0; i < found; ++i) {
-    if (MDNS.txt(i, "id") != id) continue;
-    char address[64];
-    snprintf(address, sizeof address, "%s:%u", MDNS.address(i).toString().c_str(),
-             unsigned(MDNS.port(i)));
-    rlmesh_device_robot_add_home(robot_, address, esp32::nowUs());
-  }
 }
 
 void Robot::end() {

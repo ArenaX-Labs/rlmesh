@@ -113,7 +113,8 @@ default) must be reachable: the board opens a connection per traffic class
 to it. When replies stop for five seconds the
 board closes its links and joins again, backing off to one attempt every 30
 seconds for as long as it runs: a host restart or a Wi-Fi drop never needs a
-reset.
+reset. A host that moves to an address the board does not have needs the board
+provisioned again over USB.
 
 ## Keep the loop on time
 

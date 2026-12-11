@@ -147,9 +147,6 @@ typedef struct rlmesh_device_robot_status_t {
   uint64_t chunks_accepted;
   /* The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal. */
   uint8_t estop;
-  /* Every home address failed in a row: look for the home (mDNS, TXT id ==
-   * rlmesh_device_robot_home_id) and give it rlmesh_device_robot_add_home. */
-  uint8_t home_unreachable;
   /* Why the edges last refused a chunk, this attach: 0 none, or a code
    * rlmesh_device_refusal_name names. */
   uint8_t last_refusal;
@@ -196,13 +193,6 @@ void rlmesh_device_robot_free(rlmesh_device_robot_t* robot);
 /* The host to connect to (owned by the robot), and in *port its port, which
  * every class dials. */
 const char* rlmesh_device_robot_host(const rlmesh_device_robot_t* robot, uint16_t* port);
-/* The home's host id ("rlm-…", owned by the robot), empty when not known: what
- * an mDNS answer's TXT id must equal. */
-const char* rlmesh_device_robot_home_id(const rlmesh_device_robot_t* robot);
-/* Another base address of the home ("host:port"), found by mDNS: tried next, at
- * once. */
-int rlmesh_device_robot_add_home(rlmesh_device_robot_t* robot, const char* address,
-                                 uint64_t now_us);
 /* The index of the part at path in the robot's map, or -1. */
 int rlmesh_device_robot_part(const rlmesh_device_robot_t* robot, const char* path);
 /* Runs the timers and hands out the next action: 1 with *out written, 0 when

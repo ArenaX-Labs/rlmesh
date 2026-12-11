@@ -117,9 +117,6 @@ pub struct RlmeshDeviceRobotStatus {
     pub chunks_accepted: u64,
     /// The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal.
     pub estop: u8,
-    /// Every home address failed in a row: look for the home (mDNS, by
-    /// `rlmesh_device_robot_home_id`) and give it `_add_home`.
-    pub home_unreachable: u8,
     /// Why the edges last refused a chunk, this attach: 0 none, or the code
     /// `rlmesh_device_refusal_name` names.
     pub last_refusal: u8,
@@ -182,7 +179,6 @@ pub struct DeviceRobot {
     rng: CRng,
     queue: VecDeque<Action>,
     host: Vec<u8>,
-    home_id: Vec<u8>,
     key: Vec<u8>,
     payload: Vec<u8>,
     value: Vec<u8>,
@@ -209,7 +205,6 @@ struct Target {
     credential: Credential,
     name: Option<String>,
     homes: Vec<(String, u16)>,
-    home_id: String,
 }
 
 unsafe fn target(address: Option<&str>, c: &RlmeshDeviceRobotConfig) -> Result<Target, c_int> {
@@ -220,7 +215,6 @@ unsafe fn target(address: Option<&str>, c: &RlmeshDeviceRobotConfig) -> Result<T
             credential: address.key.credential(),
             name: address.name,
             homes: alloc::vec![(address.host, address.port)],
-            home_id: String::new(),
         });
     }
     if c.device_key.is_null() {
@@ -251,7 +245,6 @@ unsafe fn target(address: Option<&str>, c: &RlmeshDeviceRobotConfig) -> Result<T
         credential: Credential::new(StaticKeypair::from_private(&mut private), record.host_key),
         name: Some(record.name.clone()),
         homes,
-        home_id: record.host_id.clone(),
     })
 }
 
@@ -302,18 +295,15 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
         robot_json: json.into(),
         heartbeat_ms: c.heartbeat_ms,
         homes: target.homes,
-        home_id: target.home_id,
     }) else {
         return RLMESH_DEVICE_ERR_CONFIG;
     };
     let host = nul(robot.host().0);
-    let home_id = nul(robot.home_id());
     let robot = Box::new(DeviceRobot {
         robot,
         rng: CRng(random),
         queue: VecDeque::with_capacity(16),
         host,
-        home_id,
         key: Vec::new(),
         payload: Vec::new(),
         value: Vec::new(),
@@ -1074,43 +1064,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_publish(
     }
 }
 
-/// The home's host id (`rlm-…`, NUL-terminated, owned by the robot), empty when not known:
-/// what an mDNS answer's TXT `id` must equal.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_home_id(robot: *const DeviceRobot) -> *const c_char {
-    // SAFETY: per the contract.
-    match unsafe { robot.as_ref() } {
-        Some(r) => r.home_id.as_ptr().cast(),
-        None => core::ptr::null(),
-    }
-}
-
-/// Another base address of the home (`host:port`, NUL-terminated), found by the platform
-/// (mDNS): tried next, at once.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`; `address` null or
-/// NUL-terminated.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_add_home(
-    robot: *mut DeviceRobot,
-    address: *const c_char,
-    now_us: u64,
-) -> c_int {
-    // SAFETY: per the contract.
-    let (Some(r), Some(address)) = (unsafe { robot_mut(robot) }, unsafe { text(address) }) else {
-        return RLMESH_DEVICE_ERR_ARG;
-    };
-    let Some((host, port)) = address::host_port(address) else {
-        return RLMESH_DEVICE_ERR_CONFIG;
-    };
-    r.robot.add_home(&host, port, now_us);
-    RLMESH_DEVICE_OK
-}
-
 fn status_code(status: CtlStatus) -> u8 {
     match status {
         CtlStatus::InvalidRequest => 2,
@@ -1414,7 +1367,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_status(
             epoch,
             echoes: robot.echoes(),
             chunks_accepted: robot.chunks_accepted(),
-            home_unreachable: u8::from(robot.home_unreachable()),
             estop: match robot.estop_reason().map(|r| r.code) {
                 None => 0,
                 Some(ReasonCode::EstopSignal) => 2,

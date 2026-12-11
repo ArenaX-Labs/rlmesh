@@ -90,13 +90,11 @@ pub struct Config {
     /// The home's addresses (`host`, port), tried in order: the address's one, or a
     /// provisioned board's stored ones.
     pub homes: Vec<(String, u16)>,
-    /// The home's host id (`rlm-…`), for discovery: empty when not known.
-    pub home_id: String,
 }
 
 impl Config {
     /// A board provisioned for its home: its device key, and the robot name, home's static
-    /// key, host id and addresses from the stored `record`.
+    /// key and addresses from the stored `record`.
     ///
     /// # Errors
     /// [`ConfigError::NoHome`] when the record has no usable address, or
@@ -128,7 +126,6 @@ impl Config {
             robot_json,
             heartbeat_ms,
             homes,
-            home_id: record.host_id.clone(),
         })
     }
 }
@@ -528,8 +525,6 @@ pub struct Robot {
     routes: Routes,
     target: (String, u16),
     home_at: usize,
-    stored: usize,
-    home_unreachable: bool,
     backoff_ms: u32,
     refused_ms: u32,
     paths: Vec<String>,
@@ -661,7 +656,6 @@ impl Robot {
         let keys = SessionKeys::new(&config.tenant, config.session);
         let routes = Routes::new(&keys, &config.name);
         let target = config.homes.first().cloned().ok_or(ConfigError::NoHome)?;
-        let stored = config.homes.len();
         let name = config.name.clone();
         let robot = Box::<Self>::new_uninit();
         Ok(Box::write(
@@ -677,8 +671,6 @@ impl Robot {
                 routes,
                 target,
                 home_at: 0,
-                stored,
-                home_unreachable: false,
                 backoff_ms: RETRY_MS,
                 refused_ms: RETRY_MS,
                 phase: Phase::Host,
@@ -763,35 +755,6 @@ impl Robot {
     /// Where it connects now: a host and its port (every class dials it).
     pub fn host(&self) -> (&str, u16) {
         (&self.target.0, self.target.1)
-    }
-
-    /// The home's host id, empty when not known.
-    pub fn home_id(&self) -> &str {
-        &self.config.home_id
-    }
-
-    /// Whether every home address failed in a row: time to look for it.
-    pub fn home_unreachable(&self) -> bool {
-        self.home_unreachable
-    }
-
-    /// Another address of the home, found by the platform (mDNS): tried next, at once.
-    pub fn add_home(&mut self, host: &str, port: u16, now_us: u64) {
-        let home = (String::from(host), port);
-        let at = match self.config.homes.iter().position(|h| *h == home) {
-            Some(at) => at,
-            None => {
-                self.config.homes.truncate(self.stored);
-                self.config.homes.push(home);
-                self.stored
-            }
-        };
-        if self.home_unreachable && self.phase == Phase::Retry {
-            self.home_unreachable = false;
-            self.home_at = at;
-            self.retry_at = now_us;
-            self.retarget_home();
-        }
     }
 
     /// Signed device views received, over every attach.
@@ -2359,14 +2322,12 @@ impl Robot {
             self.home_at = (self.home_at + 1) % self.config.homes.len();
             pause = 0;
             if self.home_at == 0 {
-                self.home_unreachable = true;
                 pause = self.backoff_ms;
                 self.backoff_ms = (self.backoff_ms * 2).min(MAX_BACKOFF_MS);
             }
             self.retarget_home();
             self.phase = Phase::Retry;
         } else if unreachable {
-            self.home_unreachable = true;
             pause = self.backoff_ms;
             self.backoff_ms = (self.backoff_ms * 2).min(MAX_BACKOFF_MS);
         }
@@ -2383,7 +2344,6 @@ impl Robot {
     }
 
     fn reached_home(&mut self) {
-        self.home_unreachable = false;
         self.backoff_ms = RETRY_MS;
     }
 
@@ -2487,7 +2447,6 @@ mod tests {
             ),
             heartbeat_ms: 50,
             homes: alloc::vec![(String::from("127.0.0.1"), 7447)],
-            home_id: String::new(),
         })
         .unwrap()
     }
