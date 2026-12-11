@@ -114,7 +114,7 @@ Checksums use BOM-free UTF-8, LF line endings and exactly one trailing newline.
 
 ## Editions
 
-| Edition               | Status                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------- |
-| [2026.12](2026.12.md) | Provisional. 0.2.0 seals it.                                                          |
-| [2026.06](2026.06.md) | Sealed at 0.1.0 and dropped in 0.2. See its [post-release errata](2026.06-errata.md). |
+| Edition               | Status                              |
+| --------------------- | ----------------------------------- |
+| [2026.12](2026.12.md) | Provisional. 0.2.0 seals it.        |
+| [2026.06](2026.06.md) | Sealed at 0.1.0 and dropped in 0.2. |
