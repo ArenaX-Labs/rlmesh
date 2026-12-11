@@ -5,7 +5,8 @@ use std::time::Duration;
 /// Lifecycle policy for a session server.
 #[derive(Debug, Clone, Default)]
 pub struct ServeOptions {
-    /// Maximum time the env or model close hook may take (default 5 s).
+    /// Maximum time the close may take. `None` is 5 s for an env server and 30 s
+    /// for a served model, where the same value also bounds joining the session.
     pub close_timeout: Option<Duration>,
 }
 impl ServeOptions {

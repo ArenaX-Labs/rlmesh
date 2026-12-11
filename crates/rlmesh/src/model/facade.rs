@@ -61,8 +61,8 @@ pub struct ModelServeOptions {
     /// The participant the model joins the session at `address` as: `serve("lab:7447",
     /// name: "policy")` is reached at `lab:7447/policy`.
     pub name: Option<String>,
-    /// The transport lifecycle policy; `None` drain and close timeouts take
-    /// a 5 s cap.
+    /// The lifecycle policy. A `None` close timeout is 30 s, and the same value
+    /// bounds joining the session.
     pub options: Option<ServeOptions>,
     /// Cancelling it stops the server (drain, close), and `serve` fails with
     /// the cancellation class.

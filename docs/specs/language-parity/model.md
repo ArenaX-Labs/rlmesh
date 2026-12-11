@@ -518,9 +518,11 @@ rules are Python's (`py/_models/base.py`,
 `pyrs/model.rs`; MDL-20):
 
 - **Options.** `options` is Env's shared `ServeOptions`, validated by `serve`
-  (R-6). `None` drain and close timeouts take Env's 5 s caps (ENV-7), as
-  Python's model serve does (`pyrs/model.rs`), applied in the
-  facade so every binding gets them (Rust and C current differences).
+  (R-6). An unset close timeout means 30 s for a served model, where an env
+  server takes 5 s (ENV-7). The same value bounds joining the session, the
+  serve and the model's close. Python's model serve does the same
+  (`pyrs/model.rs`), and the facade applies it for every binding
+  (`rs/model/facade/serve.rs`).
 - **Edition.** The endpoint declares the resolved workflow edition (COR-6;
   `options.workflow_edition` is the call's value, COR-P2) on every
   handshake; a floating one serves quietly (COR-7).
@@ -838,21 +840,14 @@ stays builtin `RuntimeError`.
   session-served model runs one forward at a time
   (`rs/model/facade/serve.rs`). The field stays in `ext::ModelServeOptions`
   (MDL-20, `rs/ext.rs`).
-- `Model::serve` bounds the session join, the serve and the model's close
-  with `ServeOptions::close_timeout`, and `None` means 30 s (`SESSION_JOIN`,
-  `rs/model/facade/serve.rs`), not ENV-7's 5 s cap. Python's served model
-  also takes 30 s (`serve` in `pyrs/model.rs`). The doc comments on
-  `ServeOptions::close_timeout` (`rs/serve_options.rs`) and
-  `ModelServeOptions::options` (`rs/model/facade.rs`) say 5 s.
 
 ### C
 
-- `rlmesh_model_serve` with no close timeout takes the facade's 30 s, as in
-  Rust.
+No difference recorded.
 
 ### C++
 
-- `Model::serve` with no close timeout takes the facade's 30 s, as in Rust.
+No difference recorded.
 
 ## Decisions
 
