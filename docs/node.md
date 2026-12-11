@@ -3,10 +3,8 @@
 This binding is not built in CI and lags the Python API.
 
 Status: Experimental (protocol v2). The `rlmesh` npm package
-(`javascript/rlmesh`) is not on npm yet: the release workflow's npm steps are
-fenced. Its pre-releases will install with `npm install rlmesh@next` (npm's
-`latest` is a deprecated `0.0.1` placeholder). Until then, build from source to
-experiment. The API may change.
+(`javascript/rlmesh`) is not published to npm, so [build it from
+source](#building-and-testing). The API may change.
 
 In Node 22+ and Electron's main process, `rlmesh` runs real-time sessions
 in-process: a session host, robots with their edges, and bound policies, on
