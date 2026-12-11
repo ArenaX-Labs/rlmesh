@@ -85,7 +85,7 @@ def _run_model(
                 runtime,
                 out,
                 report,
-                job["images"],
+                job,
             )
 
 
@@ -97,9 +97,11 @@ def _run_wave(
     runtime: Any,
     out: Path,
     report: Any,
-    images: dict[str, str],
+    job: dict[str, Any],
 ) -> None:
     import rlmesh
+
+    images, seeds = job["images"], job["seeds"]
 
     envs: list[tuple[dict[str, Any], Any]] = []
     results: list[rlmesh.RunResult | BaseException] = []
@@ -132,15 +134,13 @@ def _run_wave(
                     env,
                     dict(
                         episodes=w["episodes"],
-                        seeds=w["seeds"] or None,
+                        seeds=w["seeds"] or seeds.get(w["id"]),
                         base_seed=w["seed"],
                         seed_key=w["seedKey"],
                         max_episode_steps=w["maxEpisodeSteps"],
                         max_episode_seconds=None,
                         prefetch_lead=plan["prefetchLead"] or 0,
-                        # Walking ordinals from the workload's first global slot draws the plan's seeds
-                        # (Workload::episode_seeds); trialIndexBase is absent without a global ordinal.
-                        trial_index_base=w["seedSlotOffset"],
+                        trial_index_base=w["trialIndexBase"] or 0,
                         close_env=False,
                     ),
                 )

@@ -185,6 +185,53 @@ def test_eval_run_resume_keeps_a_bundle_renamed_into_place_before_its_verdict(
     assert report["models"][0]["overall"]["episodes"] == 2
 
 
+def test_eval_run_gives_a_shard_without_a_trial_index_its_plan_seeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routes: list[dict[str, Any]] = []
+
+    class Served:
+        def _run_routes(self, given: list[Any], **_: object) -> tuple[list, Any]:
+            routes.extend(options for _, options in given)
+            episode = EpisodeResult(
+                0, 7, 5, 1.0, terminated=True, truncated=False, success=True
+            )
+            return [rlmesh.RunResult((episode,)) for _ in given], None
+
+    class Model:
+        def __init__(self, image: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> Model:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def serve(self) -> None:
+            pass
+
+        def _served(self) -> Served:
+            return Served()
+
+    class Env:
+        def __init__(self, image: object, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(rlmesh, "SandboxModel", Model)
+    monkeypatch.setattr(rlmesh, "SandboxEnv", Env)
+    job = _job(tmp_path, ["w0", "w1"])
+    job["plan"]["workloads"][1]["trialIndexBase"] = None
+    job["seeds"] = {"w1": [7]}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(job)))
+    assert _eval_run.main() == 0
+    picked = [(r["seeds"], r["base_seed"], r["trial_index_base"]) for r in routes]
+    assert picked == [(None, 0, 0), ([7], 0, 0)]
+
+
 def _job(tmp_path: Path, pending: list[str], max_envs: int = 2) -> dict[str, Any]:
     workloads = [
         {
@@ -231,4 +278,5 @@ def _job(tmp_path: Path, pending: list[str], max_envs: int = 2) -> dict[str, Any
         "volumes": [],
         "maxEnvs": max_envs,
         "status": str(tmp_path / "status.jsonl"),
+        "seeds": {},
     }

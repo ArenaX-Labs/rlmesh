@@ -251,6 +251,7 @@ fn run_workloads(
     let job = json!({
         "plan": plan,
         "images": ids,
+        "seeds": route_seeds(plan),
         "pending": pending,
         "out": args.out,
         "gpus": args.gpus,
@@ -275,6 +276,16 @@ fn run_workloads(
         Err(_) => BTreeMap::new(),
     };
     Ok((verdicts, exit))
+}
+
+/// The runtime walks seeds from the trial base, so a workload whose slot offset is not its trial
+/// base runs its plan's seeds.
+fn route_seeds(plan: &Plan) -> BTreeMap<&str, Vec<i64>> {
+    plan.workloads
+        .iter()
+        .filter(|w| w.seeds.is_empty() && w.trial_index_base.unwrap_or(0) != w.seed_slot_offset)
+        .map(|w| (w.id.as_str(), w.episode_seeds()))
+        .collect()
 }
 
 fn resolve_images(
@@ -466,6 +477,32 @@ mod tests {
             got.is_some_and(|why| why.contains("no image ids")),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn a_shard_runs_its_plan_seeds_when_its_trial_base_does_not_carry_its_slot() {
+        let mut plan = Plan {
+            models: Vec::new(),
+            workloads: Vec::new(),
+            execution_horizon: None,
+            prefetch_lead: None,
+            warnings: Vec::new(),
+        };
+        for (id, offset, trial) in [
+            ("first", 0, None),
+            ("taken", 3, Some(3)),
+            ("not taken", 3, None),
+        ] {
+            plan.workloads.push(Workload {
+                id: id.into(),
+                seed_slot_offset: offset,
+                trial_index_base: trial,
+                ..workload(2)
+            });
+        }
+        let seeds = route_seeds(&plan);
+        assert_eq!(seeds.keys().copied().collect::<Vec<_>>(), ["not taken"]);
+        assert_eq!(seeds["not taken"], plan.workloads[2].episode_seeds());
     }
 
     #[cfg(unix)]
