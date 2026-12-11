@@ -1,83 +1,11 @@
 from __future__ import annotations
 
-import importlib
 import sys
 from collections.abc import Callable
 from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
-
-
-def test_load_environment_imports_registration_packages(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from rlmesh._bootstrap.loaders import load_environment
-
-    imported: list[str] = []
-    registration_module = ModuleType("fake_registration")
-
-    gymnasium = ModuleType("gymnasium")
-
-    def make(env_id: str, **kwargs: object) -> tuple[str, str, dict[str, object], bool]:
-        return env_id, "gymnasium", kwargs, "fake_registration" in imported
-
-    gymnasium.make = make  # type: ignore[attr-defined]
-
-    real_import = importlib.import_module
-
-    def import_module(name: str) -> ModuleType:
-        imported.append(name)
-        return real_import(name)
-
-    monkeypatch.setattr(importlib, "import_module", import_module)
-    monkeypatch.setitem(sys.modules, "fake_registration", registration_module)
-    monkeypatch.setitem(sys.modules, "gymnasium", gymnasium)
-
-    env = load_environment(
-        "CartPole-v1",
-        ["fake_registration"],
-        num_envs=1,
-        kwargs={"render_mode": "rgb_array"},
-    )
-
-    assert env == (
-        "CartPole-v1",
-        "gymnasium",
-        {"render_mode": "rgb_array"},
-        True,
-    )
-
-
-def test_load_environment_falls_back_to_gym_for_missing_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from rlmesh._bootstrap.loaders import load_environment
-
-    name_not_found = type("NameNotFound", (Exception,), {})
-
-    gymnasium = ModuleType("gymnasium")
-
-    def missing_make(env_id: str, **kwargs: object) -> object:
-        raise name_not_found(env_id)
-
-    gymnasium.make = missing_make  # type: ignore[attr-defined]
-
-    gym = ModuleType("gym")
-
-    def gym_make(env_id: str, **kwargs: object) -> tuple[str, str, dict[str, object]]:
-        return "gym", env_id, kwargs
-
-    gym.make = gym_make  # type: ignore[attr-defined]
-
-    monkeypatch.setitem(sys.modules, "gymnasium", gymnasium)
-    monkeypatch.setitem(sys.modules, "gym", gym)
-
-    assert load_environment("OnlyInGym-v0", [], num_envs=1) == (
-        "gym",
-        "OnlyInGym-v0",
-        {},
-    )
 
 
 def test_make_gym_environment_prefers_make_vec() -> None:
@@ -201,90 +129,6 @@ def test_load_env_from_spec_dispatches_gym(monkeypatch: pytest.MonkeyPatch) -> N
     assert env == ("CartPole-v1", {"render_mode": "rgb_array"})
 
 
-def test_load_env_entrypoint_imports_packages_and_forwards_kwargs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from rlmesh._bootstrap.loaders import load_env_entrypoint
-
-    imported: list[str] = []
-    registration_module = ModuleType("fake_env_registration")
-    env_module = ModuleType("fake_env_module")
-    captured: dict[str, object] = {}
-
-    def make_env(size: int) -> object:
-        captured["size"] = size
-        return SimpleNamespace(reset=lambda: None, step=lambda action: None)
-
-    env_module.factories = SimpleNamespace(make=make_env)  # type: ignore[attr-defined]
-
-    real_import = importlib.import_module
-
-    def import_module(name: str) -> ModuleType:
-        imported.append(name)
-        return real_import(name)
-
-    monkeypatch.setattr(importlib, "import_module", import_module)
-    monkeypatch.setitem(sys.modules, "fake_env_registration", registration_module)
-    monkeypatch.setitem(sys.modules, "fake_env_module", env_module)
-
-    env = load_env_entrypoint(
-        "fake_env_module:factories.make",
-        ["fake_env_registration"],
-        kwargs={"size": 3},
-    )
-
-    assert hasattr(env, "reset")
-    assert hasattr(env, "step")
-    assert captured == {"size": 3}
-    assert imported == ["fake_env_registration", "fake_env_module"]
-
-
-@pytest.mark.parametrize(
-    ("attr", "entrypoint", "exc", "match"),
-    [
-        (None, "fake_env_module", "EntrypointConstructionError", "module:callable"),
-        (
-            None,
-            "fake_env_module:missing",
-            "EntrypointConstructionError",
-            "could not resolve",
-        ),
-        (
-            object(),
-            "fake_env_module:value",
-            "EntrypointConstructionError",
-            "did not resolve to a callable",
-        ),
-        (
-            (lambda: object()),
-            "fake_env_module:make_env",
-            "TypeError",
-            "did not return an environment",
-        ),
-    ],
-)
-def test_load_env_entrypoint_rejects(
-    monkeypatch: pytest.MonkeyPatch,
-    attr: object,
-    entrypoint: str,
-    exc: str,
-    match: str,
-) -> None:
-    from rlmesh._bootstrap.loaders import (
-        EntrypointConstructionError,
-        load_env_entrypoint,
-    )
-
-    module = ModuleType("fake_env_module")
-    if attr is not None:
-        setattr(module, entrypoint.split(":", 1)[1], attr)
-    monkeypatch.setitem(sys.modules, "fake_env_module", module)
-
-    expected = TypeError if exc == "TypeError" else EntrypointConstructionError
-    with pytest.raises(expected, match=match):
-        load_env_entrypoint(entrypoint)
-
-
 def test_normalize_hf_env_returns_direct_env() -> None:
     from rlmesh._bootstrap.loaders import normalize_hf_env
 
@@ -405,45 +249,6 @@ def test_parse_entrypoint_rejects_missing_callable() -> None:
         parse_entrypoint("fake_model_module")
 
 
-def test_recipe_construction_error_is_catchable_as_import_error() -> None:
-    from rlmesh._bootstrap.loaders import EntrypointConstructionError
-
-    assert issubclass(EntrypointConstructionError, ImportError)
-    assert issubclass(EntrypointConstructionError, RuntimeError)
-
-
-def test_load_env_entrypoint_malformed_caught_as_import_error() -> None:
-    from rlmesh._bootstrap.loaders import (
-        EntrypointConstructionError,
-        load_env_entrypoint,
-    )
-
-    with pytest.raises(ImportError) as excinfo:
-        load_env_entrypoint("fake_env_module")
-    assert isinstance(excinfo.value, EntrypointConstructionError)
-
-
-def test_load_env_entrypoint_does_not_wrap_factory_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from rlmesh._bootstrap.loaders import (
-        EntrypointConstructionError,
-        load_env_entrypoint,
-    )
-
-    module = ModuleType("fake_env_module")
-
-    def boom(**_kwargs: object) -> object:
-        raise RuntimeError("boom-from-make")
-
-    module.boom = boom  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "fake_env_module", module)
-
-    with pytest.raises(RuntimeError, match="boom-from-make") as excinfo:
-        load_env_entrypoint("fake_env_module:boom")
-    assert not isinstance(excinfo.value, EntrypointConstructionError)
-
-
 def test_resolve_bootstrap_spec_reads_inline_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -456,34 +261,6 @@ def test_resolve_bootstrap_spec_reads_inline_payload(
     spec = resolve_bootstrap_spec([], prog="x")
 
     assert spec["kind"] == "gym"
-
-
-def test_load_environment_chains_lookup_error_with_suggestion(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from rlmesh._bootstrap.loaders import load_environment
-
-    name_not_found = type("NameNotFound", (Exception,), {})
-
-    gymnasium = ModuleType("gymnasium")
-
-    def missing_make(env_id: str, **kwargs: object) -> object:
-        raise name_not_found(
-            f"Environment {env_id} doesn't exist. Did you mean CartPole-v1?"
-        )
-
-    gymnasium.make = missing_make  # type: ignore[attr-defined]
-
-    monkeypatch.setitem(sys.modules, "gymnasium", gymnasium)
-    monkeypatch.setitem(sys.modules, "gym", None)  # type: ignore[arg-type]
-
-    with pytest.raises(ImportError) as excinfo:
-        load_environment("CartPole-v2", [], num_envs=1)
-
-    message = str(excinfo.value)
-    assert "Did you mean CartPole-v1?" in message
-    assert "Missing modules" not in message
-    assert isinstance(excinfo.value.__cause__, name_not_found)
 
 
 def test_import_packages_chains_and_quotes_cause() -> None:

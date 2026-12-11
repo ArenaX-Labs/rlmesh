@@ -21,9 +21,7 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 def sanitize_part(part: str) -> str:
     """A single path segment reduced to ``[A-Za-z0-9._-]`` (managed-layout safe).
 
-    Sibling of the lowercasing socket-name sanitizer
-    (``rlmesh._cli.serve_env._socket_label``); this one keeps case and dots
-    because bundle paths are user-facing camera/model names.
+    Keeps case and dots because bundle paths are user-facing camera/model names.
     """
     cleaned = _UNSAFE.sub("_", part).strip("._-")
     return cleaned or "unnamed"

@@ -39,7 +39,7 @@ DEFAULT_FIXTURE_DIR = ROOT / "tools" / "rlmesh_system_fixtures"
 DEFAULT_TRACE_DIR = SYSTEM_DIR / "traces"
 DEFAULT_WHEEL_DIR = ROOT / "python" / "rlmesh" / "dist"
 DEFAULT_WORK_DIR = ROOT / "target" / "python-validation"
-SERVER_ADDRESS_RE = re.compile(r"Server address:\s*(\S+)")
+SERVER_ADDRESS_RE = re.compile(r"RLMesh serving env on (\S+)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -547,33 +547,31 @@ def run_artifact_scenarios(
 def env_server_command(python: Path, scenario: ScenarioSpec) -> list[str]:
     env_spec = scenario.env
     mode = str(env_spec.get("mode", "entrypoint"))
-    kwargs_payload: object | None = env_spec.get("kwargs")
+    kwargs_payload: dict[str, object] | None = env_spec.get("kwargs")
     command = [
         str(python),
         "-u",
         "-m",
-        "rlmesh._cli.serve_env",
+        "rlmesh.serve",
+        "--address",
+        str(env_spec.get("address", "127.0.0.1:0")),
     ]
-    if env_spec.get("address") is not None:
-        command.extend(["--address", str(env_spec["address"])])
 
     if env_spec.get("fixture") is not None:
-        command.extend(["--entrypoint", "rlmesh_system_fixtures.registry:make_env"])
+        command.extend(["--env", "rlmesh_system_fixtures.registry:make_env"])
         fixture_kwargs: dict[str, object] = {"fixture": str(env_spec["fixture"])}
-        if env_spec.get("kwargs") is not None:
-            fixture_kwargs["kwargs"] = env_spec["kwargs"]
+        if kwargs_payload is not None:
+            fixture_kwargs["kwargs"] = kwargs_payload
         kwargs_payload = fixture_kwargs
-    elif env_spec.get("gym") is not None:
-        command.extend(["--env", str(env_spec["gym"])])
+    elif env_spec.get("gym") is not None or mode == "gym":
+        command.extend(["--env", "gymnasium:make"])
+        gym_id = env_spec.get("gym") or env_spec["id"]
+        kwargs_payload = {"id": str(gym_id), **(kwargs_payload or {})}
     elif mode == "entrypoint":
-        command.extend(["--entrypoint", str(env_spec["entrypoint"])])
-    elif mode == "gym":
-        command.extend(["--env", str(env_spec["id"])])
+        command.extend(["--env", str(env_spec["entrypoint"])])
     else:
         raise ValueError(f"unknown env mode {mode!r} for scenario {scenario.name!r}")
 
-    for package in env_spec.get("packages", ()):
-        command.extend(["--package", str(package)])
     if kwargs_payload is not None:
         command.extend(["--kwargs-json", json.dumps(kwargs_payload, sort_keys=True)])
     return command
@@ -583,7 +581,8 @@ def parse_server_address(line: str) -> str | None:
     match = SERVER_ADDRESS_RE.search(line)
     if match is None:
         return None
-    return match.group(1)
+    # The serving line redacts the key; a loopback session joins without one.
+    return match.group(1).replace("#…", "")
 
 
 def assert_trace_matches(baseline_path: Path, trace_path: Path, log_path: Path) -> None:

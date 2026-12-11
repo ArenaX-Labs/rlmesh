@@ -53,7 +53,7 @@ Real Gymnasium environments stay explicit:
 
 ```toml
 model = "gymnasium.pendulum_zero_numpy"
-env = { gym = "Pendulum-v1", packages = ["gymnasium"] }
+env = { gym = "Pendulum-v1" }
 ```
 
 IsaacSim and longer soak hooks are intentionally not part of this profile set yet; add them later as explicit profiles when the simulator launch contract is ready.

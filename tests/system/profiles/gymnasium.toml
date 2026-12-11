@@ -18,7 +18,7 @@ client = "numpy"
 model = "discrete.zero"
 seed = 42
 steps = 5
-env = { gym = "CartPole-v1", packages = ["gymnasium"] }
+env = { gym = "CartPole-v1" }
 
 [scenarios.pendulum-trace]
 kind = "trace"
@@ -27,4 +27,4 @@ client = "numpy"
 model = "gymnasium.pendulum_zero_numpy"
 seed = 42
 steps = 5
-env = { gym = "Pendulum-v1", packages = ["gymnasium"] }
+env = { gym = "Pendulum-v1" }

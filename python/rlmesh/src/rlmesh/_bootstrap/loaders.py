@@ -1,4 +1,4 @@
-"""Environment loaders shared by CLI and sandbox entrypoints."""
+"""Environment loaders shared by serving and sandbox entrypoints."""
 
 from __future__ import annotations
 
@@ -34,68 +34,10 @@ from .spec_resolution import (
 )
 
 if TYPE_CHECKING:
-    from rlmesh._server import EnvLike, VectorServerEnvLike
     from rlmesh.numpy import NumpyValue
     from rlmesh.params import ParamSpec
 
-    ServedEnv = EnvLike[Any, Any] | VectorServerEnvLike
-
 _HF_ENV_MODULE_COUNTER = itertools.count()
-
-
-def load_environment(
-    env_id: str,
-    package_names: Sequence[str],
-    num_envs: int,
-    vectorization_mode: str | None = None,
-    kwargs: Mapping[str, object] | None = None,
-) -> ServedEnv:
-    """Load a Gymnasium/Gym environment for the interactive CLI.
-
-    When every imported gym module rejects the id, the failure chains and quotes
-    the last lookup error -- gymnasium's ``NameNotFound`` carries the "Did you
-    mean ...?" suggestion -- instead of blaming a missing ``gym`` module. Missing
-    modules are only mentioned when no gym module imported at all.
-    """
-    import_errors: list[str] = []
-    lookup_errors: list[tuple[str, Exception]] = []
-    imports = list(package_names)
-    import_packages(imports)
-
-    for module_name in ("gymnasium", "gym"):
-        try:
-            module = importlib.import_module(module_name)
-        except ImportError:
-            import_errors.append(module_name)
-            continue
-
-        try:
-            return cast(
-                "ServedEnv",
-                make_gym_environment(
-                    module,
-                    env_id=env_id,
-                    kwargs=dict(kwargs or {}),
-                    num_envs=num_envs,
-                    vectorization_mode=vectorization_mode,
-                ),
-            )
-        except Exception as exc:
-            if is_env_lookup_error(exc):
-                lookup_errors.append((module_name, exc))
-                continue
-            raise
-
-    msg = f"Unable to load '{env_id}'."
-    if lookup_errors:
-        details = "; ".join(f"{name}: {exc}" for name, exc in lookup_errors)
-        msg = f"{msg} {details}"
-    if not lookup_errors and import_errors:
-        msg = f"{msg} Missing modules: {', '.join(import_errors)}."
-    if not imports:
-        msg = f"{msg} If the env is registered by another package, pass --package."
-    last_lookup_error = lookup_errors[-1][1] if lookup_errors else None
-    raise ImportError(msg) from last_lookup_error
 
 
 def load_env_from_spec(spec: Mapping[str, object]) -> object:
@@ -147,43 +89,11 @@ def load_factory_env(spec: Mapping[str, object]) -> object:
     )
 
 
-class EntrypointConstructionError(RuntimeError, ImportError):
-    """Raised when a ``module:callable`` entrypoint factory cannot be loaded.
-
-    Wraps the import/attribute/not-callable boundary of resolving a
-    ``module:callable`` factory; errors raised *inside* a loaded factory are not
-    wrapped. Subclasses ``ImportError`` so existing ``except ImportError`` callers of
-    ``rlmesh._serving.load_env_entrypoint`` still catch the bad-entrypoint case.
-    """
-
-
-def load_env_entrypoint(
-    entrypoint: str,
-    package_names: Sequence[str] = (),
-    kwargs: Mapping[str, object] | None = None,
-) -> ServedEnv:
-    """Load an environment from a ``module:callable`` factory entrypoint."""
-    try:
-        import_packages(package_names)
-        factory = resolve_entrypoint(entrypoint, label="env entrypoint")
-    except (ImportError, AttributeError, TypeError, ValueError) as exc:
-        raise EntrypointConstructionError(
-            f"could not load env entrypoint {entrypoint!r}: {exc}."
-        ) from exc
-    env = factory(**dict(kwargs or {}))
-    if not looks_like_env(env):
-        raise TypeError(
-            f"env entrypoint {entrypoint!r} did not return an environment "
-            "with reset(...) and step(...)"
-        )
-    return cast("ServedEnv", env)
-
-
 def load_gym_env(spec: Mapping[str, object]) -> object:
     """Load a Gymnasium/Gym environment from a sandbox bootstrap spec.
 
     Only a genuine lookup miss (the id is not registered) falls through to the
-    next gym module, mirroring :func:`load_environment`: a construction error is
+    next gym module: a construction error is
     raised as-is rather than re-running side-effecting construction against
     ``gym`` and blaming both modules.
     """

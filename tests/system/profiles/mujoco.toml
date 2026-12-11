@@ -24,4 +24,4 @@ client = "numpy"
 model = "mujoco.halfcheetah_zero_numpy"
 seed = 123
 steps = 10
-env = { gym = "HalfCheetah-v5", packages = ["gymnasium"] }
+env = { gym = "HalfCheetah-v5" }

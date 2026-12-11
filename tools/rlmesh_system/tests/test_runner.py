@@ -122,21 +122,27 @@ def test_env_server_command_supports_fixture_and_gym() -> None:
     fixture_command = runner.env_server_command(Path("/venv/bin/python"), fixture)
     gym_command = runner.env_server_command(Path("/venv/bin/python"), gym)
 
-    assert "--entrypoint" in fixture_command
+    assert fixture_command[1:6] == [
+        "-u",
+        "-m",
+        "rlmesh.serve",
+        "--address",
+        "127.0.0.1:0",
+    ]
     assert "rlmesh_system_fixtures.registry:make_env" in fixture_command
-    assert "--kwargs-json" in fixture_command
     assert any('"fixture": "counter"' in value for value in fixture_command)
-    assert "--env" in gym_command
-    assert "CartPole-v1" in gym_command
-    assert "--package" in gym_command
+    assert "gymnasium:make" in gym_command
+    assert any('"id": "CartPole-v1"' in value for value in gym_command)
 
 
 def test_parse_server_address() -> None:
     assert (
-        runner.parse_server_address("✓ Server address: 127.0.0.1:54321/env")
+        runner.parse_server_address(
+            "RLMesh serving env on 127.0.0.1:54321#…/env (startup: ready 0.1s)"
+        )
         == "127.0.0.1:54321/env"
     )
-    assert runner.parse_server_address("Waiting for client connection...") is None
+    assert runner.parse_server_address("RLMesh: the served model declares") is None
 
 
 def test_compare_warns_only_for_threshold_regressions(tmp_path: Path) -> None:
