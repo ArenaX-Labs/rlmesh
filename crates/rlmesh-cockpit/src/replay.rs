@@ -25,6 +25,7 @@ pub struct Replay {
     model: Model,
     next: usize,
     // TODO: one full model copy per 10 s; thin them out (or drop decoded
+    // thumbnails) if hour-long camera recordings use too much memory.
     checkpoints: Vec<(usize, Model)>,
     at_ns: i64,
     /// Advancing on [`Replay::tick`].

@@ -535,6 +535,8 @@ async fn watch_parts(
                         .callback(move |sample| {
                             let log_time = stamp.now();
                             // TODO: record verified chunks when the host
+                            // relays what its edges accepted (the heartbeat
+                            // relay above would carry it).
                             let data = payload_bytes(sample.payload());
                             if let Some(body) = unverified_body(&data) {
                                 on_chunk(&tx, &stamp, &topic, log_time, data.slice(body));

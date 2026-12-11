@@ -110,6 +110,7 @@ pub fn identity(dir: &Path) -> Result<HostIdentity> {
 }
 
 // TODO: one address per host; list every interface's when a robot is on
+// more than one network.
 pub fn advertised(base: SocketAddr) -> Vec<String> {
     if !base.ip().is_unspecified() {
         return vec![base.to_string()];

@@ -1,5 +1,7 @@
 //! `rlmesh devices provision`: a networked board's USB provisioning.
 // TODO: provisioning from a machine paired with the robot needs an enroll verb on
+// rlmeshd's pairing or ctl endpoint; add it when
+// boards are flashed away from the robot.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -252,6 +254,7 @@ pub fn provision(
         provision_on(&mut tty, dir, name, max, &home, stdout)
     }
     // TODO: no serial port off Unix; add one when boards are provisioned
+    // from Windows.
     #[cfg(not(unix))]
     {
         let _ = (dir, port, name, max, stdout);

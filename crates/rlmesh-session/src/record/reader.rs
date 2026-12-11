@@ -215,6 +215,7 @@ fn check_format(path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
 
 fn read_file(path: &Path) -> Result<Vec<RecordedMessage>, RecordError> {
     // TODO: reads the whole file into memory; stream it chunk by chunk when
+    // recordings outgrow RAM (long camera sessions, rolling segments).
     let bytes = std::fs::read(path).map_err(|source| RecordError::Io {
         path: path.to_path_buf(),
         source,

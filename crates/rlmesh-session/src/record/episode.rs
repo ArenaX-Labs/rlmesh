@@ -27,6 +27,8 @@ pub struct Episode {
 /// with its `episode.json`. Nothing purges collected episodes; returns
 /// the directory.
 // TODO: an episode longer than the rolling budget (30 min or 20 GB) loses
+// its purged start; link segments as they open while an episode runs when
+// takes get that long.
 pub fn collect(
     rolling: &Rolling,
     session: SessionId,

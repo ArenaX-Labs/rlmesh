@@ -48,6 +48,8 @@ fn usb_vendor(path: &Path) -> Option<String> {
 
 impl Tty {
     // TODO: the vendor id comes from Linux's sysfs only; on macOS every
+    // port is treated as a USB-UART bridge (DTR low), so a native-USB
+    // ESP32-S3 there needs IOKit's vendor id when one is provisioned on a Mac.
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new()
             .read(true)

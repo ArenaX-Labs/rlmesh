@@ -380,6 +380,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
 }
 
 // TODO: no free-space floor off unix; add GetDiskFreeSpaceExW when the
+// recorder runs on Windows hosts.
 #[cfg(not(unix))]
 fn free_bytes(_: &Path) -> Option<u64> {
     None

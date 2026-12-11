@@ -237,6 +237,7 @@ fn call(dir: &Path, ask: &Ask) -> Result<Answer> {
 }
 
 // TODO: the local channel is a Unix socket; give rlmeshd a named pipe when
+// it runs on Windows.
 #[cfg(not(unix))]
 fn call(_: &Path, _: &Ask) -> Result<Answer> {
     bail!("rlmeshd's local channel (pair approve, devices provision) needs Unix")
