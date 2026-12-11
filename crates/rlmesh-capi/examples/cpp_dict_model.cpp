@@ -7,8 +7,7 @@ std::vector<float> read_vec3(const rlmesh::Value& observation, const char* key) 
   const auto value = observation.as_dict().at(key).as_tensor();
   if (value.dtype() != rlmesh::DType::Float32 || value.size() != 3)
     throw rlmesh::TypeError(std::string(key) + " must be float32[3]");
-  const auto* data = reinterpret_cast<const float*>(value.buffer().data());
-  return {data, data + 3};
+  return rlmesh::ext::to_vector<float>(value);
 }
 }  // namespace
 int main(int argc, char** argv) try {
@@ -21,8 +20,7 @@ int main(int argc, char** argv) try {
         std::vector<float> action(3);
         for (size_t i = 0; i < 3; ++i)
           action[i] = std::clamp((target[i] - eef[i]) / 0.03f, -1.0f, 1.0f);
-        return rlmesh::Tensor(action.data(), action.size() * sizeof(float), {3},
-                              rlmesh::DType::Float32);
+        return rlmesh::ext::from_vector(action, {3});
       },
       rlmesh::ModelOptions{}.with_on_episode_end([](std::string_view id) {
         std::printf("episode %.*s done\n", static_cast<int>(id.size()), id.data());

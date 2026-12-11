@@ -9,16 +9,12 @@ class PointReach {
   std::vector<float> pos_{0, 0, 0}, target_{0, 0.2f, 0.3f};
   bool announce_;
   rlmesh::Value camera() const {
-    std::vector<uint8_t> pixels(8 * 8 * 3, 32);
-    return rlmesh::Tensor(pixels.data(), pixels.size(), {8, 8, 3}, rlmesh::DType::Uint8);
+    return rlmesh::ext::from_vector(std::vector<uint8_t>(8 * 8 * 3, 32), {8, 8, 3});
   }
   rlmesh::Value observe() const {
-    return rlmesh::Metadata{
-        {"camera", camera()},
-        {"eef_pos",
-         rlmesh::Tensor(pos_.data(), pos_.size() * sizeof(float), {3}, rlmesh::DType::Float32)},
-        {"target_pos", rlmesh::Tensor(target_.data(), target_.size() * sizeof(float), {3},
-                                      rlmesh::DType::Float32)}};
+    return rlmesh::Metadata{{"camera", camera()},
+                            {"eef_pos", rlmesh::ext::from_vector(pos_, {3})},
+                            {"target_pos", rlmesh::ext::from_vector(target_, {3})}};
   }
 
  public:
@@ -55,7 +51,7 @@ class PointReach {
     auto tensor = action->as_tensor();
     if (tensor.dtype() != rlmesh::DType::Float32 || tensor.size() != 3)
       throw rlmesh::TypeError("expected float32[3] action");
-    const auto* delta = reinterpret_cast<const float*>(tensor.buffer().data());
+    const auto delta = rlmesh::ext::to_vector<float>(tensor);
     double distance = 0;
     for (size_t i = 0; i < 3; ++i) {
       pos_[i] += 0.1f * delta[i];
