@@ -236,8 +236,8 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   }
   ```
 
-- **Tests** (E-3 Cancellation, `crates/rlmesh-capi/examples/cpp_cancel.cpp`
-  and `crates/rlmesh-capi/examples/c_remote.c`), driven by a scripted env
+- **Tests** (E-3 Cancellation, `crates/rlmesh-capi/tests/cpp_cancel.cpp`
+  and `crates/rlmesh-capi/tests/c_remote.c`), driven by a scripted env
   that blocks on a gate:
   - A `cancel` fired while a remote `step` is blocked fails that step, and
     the connection stays usable.
