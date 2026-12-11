@@ -149,7 +149,7 @@ IL2CPP release gate can establish Unity support.
 
 `mise run test:csharp` compiles the Unity-free core as C# 9/netstandard2.1 and
 runs dispatcher, reload-coordinator and Python-to-.NET end-to-end tests without
-Unity. `test:affected` selects these for any `integrations/unity/**` change.
+Unity. Neither `test:affected` nor CI runs them.
 
 `Tests~/Project` contains EditMode reload tests, a PlayMode component test and
 an IL2CPP smoke build script. `Tests~/prepare.py` consumes a separately built

@@ -5,14 +5,11 @@ is disabled. C# and Unity are not built or tested in CI. Packaging commands
 below produce local artifacts for development and future release gates.
 
 C# tools are scoped in `csharp/mise.toml` with a separate lock. Root `check`
-does not install dotnet or execute C# tasks. `test:affected` selects C#
-when its files or the C ABI header change, or reverse dependencies reach
-`rlmesh-capi`. That path runs interop staleness, assembly surface and tests.
-The existing Linux CI job uses this same planner to select conditional C# tool
-installation and tests. Neither `test` nor `test:ci` runs C#.
+does not install dotnet or execute C# tasks. `test`, `test:affected` and
+`test:ci` do not run C#.
 
-Every C# task enters through `csharp/tools/run.py`. The root tasks own the
-heavy-job lock; affected tests already hold it and invoke that runner directly.
+Every C# task enters through `csharp/tools/run.py`. The root tasks take the
+heavy-job lock.
 The C#-scoped zig 0.13.0 is also used for generated interop and C layout tests.
 `mise -C csharp install --locked dotnet zig` verifies the tool lock. The core
 dotnet backend resolves its SDK installer itself and writes no platform URLs;
@@ -46,14 +43,12 @@ than wrapping, so an old owner token can never become current again.
 
 `test:csharp` also compiles the Unity integration's engine-free core as C# 9 /
 netstandard2.1 and runs its dispatcher/preflight tests and Python-driven fake
-main loop. `integrations/unity/**` changes select this suite in `test:affected`
-and the conditional C# CI path. Unity is not released with 0.2.
+main loop. Unity is not released with 0.2.
 
 ```sh
 mise run csharp:interop:generate
 mise run check:csharp
 CXX="mise exec zig@0.13.0 -- zig c++" mise run dev:heavy -- mise run check
-mise run test:affected
 mise run test:csharp
 ```
 
@@ -199,8 +194,7 @@ input contract with synthetic libraries, actual NuGet/UPM file sets and symbols,
 then restores the nupkg into a new net10 console app with a fresh local-only feed
 and package cache. Python drives the served env with no inherited native loader
 path. There is no Unity requirement. `mise run test:csharp:aot` publishes the
-same serving harness with NativeAOT and exercises it from Python; the existing
-path-gated Linux CI job runs both after `test:csharp` prepares native/Python inputs.
+same serving harness with NativeAOT and exercises it from Python.
 
 `test:csharp` also runs E-3's Release allocation gate: 1,000 warm-up steps,
 10,000 measured steps between GC/finalizer checkpoints, at most two cumulative
