@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#MISE description="Check that rlmesh-proto's build stamp follows HEAD after git packs the branch ref, with and without a reflog, in a scratch repository"
+#MISE dir="{{ config_root }}"
+#USAGE arg "[source]" help="Checkout whose crates/rlmesh-proto to test (default: this one)"
+set -euo pipefail
+
+src="$(cd "${usage_source:-.}" && pwd)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/rlmesh-build-stamp.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+repo="$work/repo"
+
+mkdir -p "$repo/crates/dep/src"
+cp -R "$src/crates/rlmesh-proto" "$repo/crates/"
+cp "$src/Cargo.lock" "$src/rlmesh.toml" "$repo/"
+python3 - "$src/Cargo.toml" "$repo/Cargo.toml" <<'EOF'
+import re, sys
+text = open(sys.argv[1]).read()
+text = re.sub(r"default-members = \[.*?\]\n", "", text, flags=re.S)
+text = re.sub(r"members = \[[^\]]*\]", 'members = ["crates/rlmesh-proto", "crates/dep"]', text, count=1)
+open(sys.argv[2], "w").write(text)
+EOF
+printf '[package]\nname = "dep"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n\n[dependencies]\nrlmesh-proto = { path = "../rlmesh-proto" }\n' \
+  >"$repo/crates/dep/Cargo.toml"
+echo 'pub use rlmesh_proto as proto;' >"$repo/crates/dep/src/lib.rs"
+
+cd "$repo"
+export CARGO_TARGET_DIR="$repo/target"
+g() { git -c user.name=test -c user.email=test@example.com "$@"; }
+build() { cargo build -v --offline -p dep 2>&1; }
+stamp() { grep -h '^cargo:rustc-env=RLMESH_BUILD_GIT=' target/debug/build/rlmesh-proto-*/output | sed 's/.*=//'; }
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+expect_stamp() {
+  build >/dev/null
+  local head
+  head="$(git rev-parse --short=12 HEAD)"
+  [ "$(stamp)" = "$head" ] || fail "$1: stamp $(stamp), HEAD $head"
+}
+expect_fresh() {
+  build | grep -q 'Fresh rlmesh-proto ' || fail "$1: rlmesh-proto rebuilt"
+}
+
+git init -q -b main
+g add -A
+g commit -qm one
+git pack-refs --all
+[ ! -e .git/refs/heads/main ] || fail "the branch ref is still loose"
+expect_stamp "first build"
+expect_fresh "unchanged repository"
+g branch other
+expect_fresh "another branch created"
+g branch -D other >/dev/null
+echo two >note.txt
+g add note.txt
+g commit -qm two
+expect_stamp "commit on a packed branch"
+git pack-refs --all
+echo three >note.txt
+g commit -qam three
+git pack-refs --all
+expect_stamp "commit, then packed again"
+
+git config core.logAllRefUpdates false
+rm -rf .git/logs
+build >/dev/null
+expect_fresh "unchanged repository without a reflog"
+echo four >note.txt
+g commit -qam four
+expect_stamp "commit on a packed branch without a reflog"
+
+echo "build stamp follows HEAD"

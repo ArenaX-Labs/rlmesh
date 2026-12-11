@@ -14,14 +14,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // HEAD on a branch is a symbolic ref that commits never rewrite; the
         // branch ref (or packed-refs once packed) is what moves.
-        let mut refs = vec!["packed-refs".to_string()];
-        refs.extend(git_output(repo_root, &["symbolic-ref", "-q", "HEAD"]));
-        for name in refs {
-            if let Some(path) = git_output(repo_root, &["rev-parse", "--git-path", &name]) {
-                let path = repo_root.join(path);
-                if path.exists() {
-                    println!("cargo:rerun-if-changed={}", path.display());
-                }
+        if let Some(packed) = git_path(repo_root, "packed-refs").filter(|path| path.exists()) {
+            println!("cargo:rerun-if-changed={}", packed.display());
+        }
+        // A packed branch has no loose file until its next commit writes one. That commit
+        // appends to HEAD's reflog, or without a reflog changes the nearest directory under refs/.
+        if let (Some(branch), Some(refs)) = (
+            git_output(repo_root, &["symbolic-ref", "-q", "HEAD"]),
+            git_path(repo_root, "refs"),
+        ) && let Some(path) = git_path(repo_root, &branch)
+        {
+            let watch = if path.exists() {
+                Some(path)
+            } else {
+                git_path(repo_root, "logs/HEAD")
+                    .filter(|log| log.exists())
+                    .or_else(|| {
+                        path.ancestors()
+                            .find(|ancestor| ancestor.exists())
+                            .filter(|ancestor| ancestor.starts_with(&refs))
+                            .map(Path::to_path_buf)
+                    })
+            };
+            if let Some(watch) = watch {
+                println!("cargo:rerun-if-changed={}", watch.display());
             }
         }
     }
@@ -76,6 +92,10 @@ fn release_build_enabled() -> bool {
             "1" | "true" | "yes" | "on"
         )
     })
+}
+
+fn git_path(repo_root: &Path, name: &str) -> Option<PathBuf> {
+    git_output(repo_root, &["rev-parse", "--git-path", name]).map(|path| repo_root.join(path))
 }
 
 fn git_output(repo_root: &Path, args: &[&str]) -> Option<String> {
