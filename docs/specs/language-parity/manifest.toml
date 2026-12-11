@@ -19895,7 +19895,6 @@ c = [
   { path = "RLMeshExtEnvFactoryServeOptions::host_runtime_json", rule = "R-25" },
   { path = "RLMeshEnvFactoryServeOptions::ext", rule = "R-25" },
   { path = "RLMeshExtModelServeOptions::no_signal_handlers", rule = "R-25" },
-  { path = "RLMeshExtModelServeOptions::_reserved1", rule = "R-25" },
   { path = "RLMESH_EXT_ENV_SERVER_OPTIONS_INIT", rule = "R-25" },
   { path = "RLMESH_EXT_ENV_SERVER_OPTIONS_MIN_SIZE", rule = "R-25" },
   { path = "RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT", rule = "R-25" },
