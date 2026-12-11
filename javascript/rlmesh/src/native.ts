@@ -1284,7 +1284,7 @@ export class Controller implements AsyncDisposable {
     return runStats(call(() => this.nat().stats()));
   }
 
-  /** Take the events reported so far: `rate_drift`, `inference_pending`, `robot_held`, `clock_refused`, `waiting_to_arm`, `shadowing`, `commanding`, `input_lost`, `rebound`, `parked` (with `part` and `by`). */
+  /** Take the events reported so far: `rate_drift`, `inference_pending`, `robot_held`, `clock_refused`, `waiting_to_arm`, `shadowing`, `commanding`, `input_lost`, `rebound`, `parked` and `handed_back` (with `part` and `by`). */
   events(): Record<string, unknown>[] {
     return call(() => this.nat().events()).map((e) => Object.fromEntries(Object.entries(e).filter(([, v]) => v != null)));
   }

@@ -8,11 +8,13 @@ source](#building-and-testing). The API may change.
 
 In Node 22+ and Electron's main process, `rlmesh` runs real-time sessions
 in-process: a session host, robots with their edges, and bound controllers, on
-the session's own transport (Zenoh, one session per traffic class). It is
-Python's `rlmesh.realtime`, one to one, over a Node-API addon
-(`javascript/rlmesh/native`, napi-rs) that binds `rlmesh-session`
-(its edge included) and `rlmesh::realtime` directly, as PyO3 does. Every rule (normalisation, binding,
-conversions, leases, the edge, the run loop) runs in Rust.
+the session's own transport (Zenoh, one session per traffic class). It runs
+over a Node-API addon (`javascript/rlmesh/native`, napi-rs) that binds
+`rlmesh-session` (its edge included) and `rlmesh::realtime` directly, as
+Python's binding does, so every rule (normalisation, binding, conversions,
+leases, the edge, the run loop) runs in the same Rust. It has the hosts,
+robots, controllers, recorders and run loop of Python's `rlmesh.realtime`, on
+both clocks; [Not yet in Node](#not-yet-in-node) lists what it lacks.
 
 A page cannot do this: it has no raw TCP or UDP. Browsers join through
 `rlmesh-gateway` instead ([the browser binding](browser.md)); in Node the
@@ -74,48 +76,59 @@ included.
 
 ## How it maps to Python
 
-| Python (`rlmesh.realtime`)                         | Node (`rlmesh`)                                                       |
-| -------------------------------------------------- | --------------------------------------------------------------------- |
-| `with Host() as host`                              | `const host = await Host.open()` … `await host.close()`               |
-| `Robot(name, parts, session=host)`                 | `await Robot.connect(name, parts, { session: host })`                 |
-| `Robot(name, parts)` (the local session)           | `await Robot.connect(name, parts)`                                    |
-| `robot.publish("arm", pos=q, vel=dq)`              | `robot.publish('arm', { pos: q, vel: dq })`                           |
-| `robot.due("arm").value` (NumPy array)             | `robot.due('arm').value` (`{ dtype, shape, data }`)                   |
-| `robot.arm()`, `estop(reason)`, `clear_estop()`    | `await robot.arm()`, `estop(reason)`, `clearEstop()`                  |
-| `robot.now_ns()` (`time.monotonic_ns()`)           | `robot.nowNs()` (`process.hrtime.bigint()`)                           |
-| `Controller(spec, session=host).bind(robot, **kw)` | `await new Controller(spec, { session: host }).bind(robot, opts)`     |
-| `controller.bind("sim").run(predict, episodes=20)` | `await (await controller.bind('sim')).run(predict, { episodes: 20 })` |
-| `controller.binding` (the table bound)             | `controller.binding`                                                  |
-| `obs["q"]`, `obs.meta.time_ns`                     | `obs.inputs.q`, `obs.meta.timeNs`                                     |
-| `predict` returns `{"arm": array}`                 | `predict` returns (or resolves to) `{ arm: { data, shape } }`         |
-| `controller.run(predict, duration=5)`              | `await controller.run(predict, { duration: 5 })`                      |
-| `controller.run(predict, mode=RunMode.SHADOW)`     | `await controller.run(predict, { mode: 'shadow' })`                   |
-| `controller.run(predict, resume=Resume.AUTO)`      | `await controller.run(predict, { resume: 'auto' })`                   |
-| `controller.clock` (`Clock.LOCKSTEP`)              | `controller.clock` (`'lockstep'`)                                     |
-| `controller.run(predict, episodes=20, seed=7)`     | `await controller.run(predict, { episodes: 20, seed: 7 })`            |
-| `stats["episodes"][0]["return"]`                   | `stats.episodes[0].return`                                            |
-| `controller.resume()` → `["ur10e:arm"]`            | `controller.resume()` → `['ur10e:arm']`                               |
-| `controller.health(wait=True)["links"]["ur10e"]`   | `(await controller.health({ wait: true })).links['ur10e']`            |
-| `on_step=f` (`step.shadow`, `step.actions`)        | `onStep: f` (`step.shadow`, `step.actions`)                           |
-| `controller.acquire()` → `{"ur10e:arm": token}`    | `await controller.acquire()` → `{ 'ur10e:arm': token }` (`bigint`)    |
-| `Rate(500).sleep()`                                | `await new Rate(500).sleep()`                                         |
-| `with SessionRecorder(path, session=host)`         | `const rec = await SessionRecorder.start(path, { session: host })`    |
-| `read_recording(path)`                             | `await readRecording(path)`                                           |
-| `SessionRefused`, `BindingRefused`, `StartSkipped` | the same classes; `ValueError` is `RangeError`                        |
+| Python (`rlmesh.realtime`)                                   | Node (`rlmesh`)                                                       |
+| ------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `with Host() as host`                                        | `const host = await Host.open()` … `await host.close()`               |
+| `Robot(name, session=host)`, `add` each part, `connect()`    | `await Robot.connect(name, parts, { session: host })`                 |
+| `Robot(name)` (the local session)                            | `await Robot.connect(name, parts)`                                    |
+| `arm = robot.add("arm", part)`, `arm.publish(pos=q, vel=dq)` | `robot.publish('arm', { pos: q, vel: dq })`                           |
+| `arm.due()` (NumPy array), `arm.tick`                        | `robot.due('arm')` (`value`: `{ dtype, shape, data }`)                |
+| `arm.edge_stats()`                                           | `robot.edgeStats('arm')`                                              |
+| `robot.arm()`, `estop(reason)`, `clear_estop()`              | `await robot.arm()`, `estop(reason)`, `clearEstop()`                  |
+| `robot.now_ns()` (`time.monotonic_ns()`)                     | `robot.nowNs()` (`process.hrtime.bigint()`)                           |
+| `Controller(spec, session=host).bind(robot, **kw)`           | `await new Controller(spec, { session: host }).bind(robot, opts)`     |
+| `controller.bind("sim").run(predict, episodes=20)`           | `await (await controller.bind('sim')).run(predict, { episodes: 20 })` |
+| `controller.binding` (the table bound)                       | `controller.binding`                                                  |
+| `obs["q"]`, `obs.meta.time_ns`                               | `obs.inputs.q`, `obs.meta.timeNs`                                     |
+| `predict` returns `{"arm": array}`                           | `predict` returns (or resolves to) `{ arm: { data, shape } }`         |
+| `controller.run(predict, duration=5)`                        | `await controller.run(predict, { duration: 5 })`                      |
+| `controller.run(predict, mode=RunMode.SHADOW)`               | `await controller.run(predict, { mode: 'shadow' })`                   |
+| `controller.run(predict, resume=Resume.AUTO)`                | `await controller.run(predict, { resume: 'auto' })`                   |
+| `controller.clock` (`Clock.LOCKSTEP`)                        | `controller.clock` (`'lockstep'`)                                     |
+| `controller.run(predict, episodes=20, seed=7)`               | `await controller.run(predict, { episodes: 20, seed: 7 })`            |
+| `stats["episodes"][0]["return"]`                             | `stats.episodes[0].return`                                            |
+| `controller.resume()` → `["ur10e:arm"]`                      | `controller.resume()` → `['ur10e:arm']`                               |
+| `controller.health(wait=True)["links"]["ur10e"]`             | `(await controller.health({ wait: true })).links['ur10e']`            |
+| `on_step=f` (`step.shadow`, `step.actions`)                  | `onStep: f` (`step.shadow`, `step.actions`)                           |
+| `controller.acquire()` → `{"ur10e:arm": token}`              | `await controller.acquire()` → `{ 'ur10e:arm': token }` (`bigint`)    |
+| `Rate(500).sleep()`                                          | `await new Rate(500).sleep()`                                         |
+| `with SessionRecorder(path, session=host)`                   | `const rec = await SessionRecorder.start(path, { session: host })`    |
+| `read_recording(path)`                                       | `await readRecording(path)`                                           |
+| `SessionRefused`, `BindingRefused`, `StartSkipped`           | the same classes; `ValueError` is `RangeError`                        |
 
 ### Not yet in Node
 
 These parts of `rlmesh.realtime` have no Node counterpart yet:
 
 - **Serving a lockstep robot.** A Node `Robot` runs on the wall clock;
-  `Robot(..., clock=Clock.LOCKSTEP)` with `serve` and `serve_lockstep` is
-  Python's. A Node controller runs a lockstep robot served elsewhere (below).
-- **Builders.** Python's `parts`, `inputs` and `actions` modules
-  (`parts.joints(...)`) return the plain dicts; Node takes those dicts as
-  written.
-- **Holds and hand-backs.** `robot.rearm(name)`, `robot.held` and
-  `controller.held`, `controller.release(to="model")`, and `robot.part(path)` with
-  `robot.command(path)`. A held robot is re-armed from Python or the cockpit.
+  `Robot(..., clock=Clock.LOCKSTEP)` with `serve` is Python's. A Node
+  controller runs a lockstep robot served elsewhere (below).
+- **Builders and part handles.** Python's `inputs` and `actions` return the
+  plain dicts Node takes as written. Its `parts` classes (`parts.Joints(...)`,
+  with `Command` and `Safe`) build the robot map, which Node takes whole, in
+  the host's JSON form, at `Robot.connect`; and its `robot.add` returns a
+  `Part` (`publish`, `due`, `tick`, `safe`, `edge_stats`), where a Node robot
+  takes each call by path.
+- **The keyword spec and in-process environments.** Python's
+  `Controller(hz=..., inputs=..., actions=...)`, a leaf space (`spaces.Box`,
+  ...) as an entry, and `bind(env)` serving a Gym environment in this
+  process. Node takes the spec as one object and binds robots and envs served
+  elsewhere.
+- **Host options.** Python's `Host(insecure=True)` and `board_data=`;
+  `Host.open` takes `address` and `leaseGraceMs`.
+- **Holds and hand-backs.** `robot.rearm(name)`, `robot.held`,
+  `controller.held` and `controller.release(to="model")`. A held robot is
+  re-armed from Python or the cockpit.
 - **A timeout per bind.** Python's `controller.bind(..., timeout=)`; in Node,
   `bind` waits for the `Controller`'s own `timeout`.
 - **A two-argument `predict`.** Python's `predict(obs, controller)`; in Node,
