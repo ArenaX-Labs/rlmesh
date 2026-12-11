@@ -307,12 +307,14 @@ for compiler in "${compilers[@]}"; do
     "$tmp/c_header_cpp" | python scripts/check-native-runtime.py c++ "$standard"
     "$target/e2e_harness" "$tmp/cpp_model" "run report: episodes=3 steps=6"
     "$target/e2e_env_harness" "$tmp/cpp_env"
-    coproc reach { "$tmp/cpp_env" :0/env; }
-    reach_pid=$reach_PID reach_out=${reach[0]} reach_in=${reach[1]}
-    IFS= read -r listening <&"$reach_out"
-    "$tmp/cpp_dict_model" "${listening#listening on }" 3 | grep 'episodes=3 steps=6'
-    exec {reach_in}>&-
-    wait "$reach_pid"
+    for model in "$tmp/cpp_dict_model" "$tmp/cpp_model" "$target/c_model_smoke"; do
+      coproc reach { "$tmp/cpp_env" :0/env; }
+      reach_pid=$reach_PID reach_out=${reach[0]} reach_in=${reach[1]}
+      IFS= read -r listening <&"$reach_out"
+      "$model" "${listening#listening on }" 3 | grep 'episodes=3 steps=6'
+      exec {reach_in}>&-
+      wait "$reach_pid"
+    done
     if [ "$standard" = 20 ]; then
       "$tmp/cpp_designated"
     fi

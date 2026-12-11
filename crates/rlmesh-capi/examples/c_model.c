@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
   RLMeshModelVtable vt = RLMESH_MODEL_VTABLE_INIT;
   vt.predict = predict;
   vt.context_corners = RLMESH_CORNER_PREDICT;
+  vt.spec.kind = RLMESH_SPEC_KIND_NO_ADAPTER;
   RLMeshModel* model = NULL;
   if (rlmesh_model_new(&vt, action_space, NULL, &model) != RLMESH_OK) goto fail;
   RLMeshRunOptions options = RLMESH_RUN_OPTIONS_INIT;
