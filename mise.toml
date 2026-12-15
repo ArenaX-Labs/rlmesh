@@ -24,8 +24,6 @@ cmake = "4.4"
 
 prek = "0.5"
 
-fnox = "1.36"
-
 watchexec = "2.7"
 
 sccache = "0.18"
@@ -39,8 +37,6 @@ task.run_auto_install = false
 UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
 UV_CACHE_DIR = "{{ env.XDG_CACHE_HOME | default(value=env.HOME ~ '/.cache') }}/uv"
 CARGO_HTTP_MULTIPLEXING = "false"
-RUSTC_WRAPPER = "{% if env.RLMESH_SCCACHE | default(value='1') != '0' %}sccache{% endif %}"
-_.source = "tools/dev/depot-cache-env.sh"
 
 [tasks."setup"]
 description = "Install tools, Python dev dependencies, and git hooks"
@@ -277,7 +273,7 @@ run = "cargo nextest run -p rlmesh-session --test slow_peer --run-ignored only"
 
 [tasks."test:affected"]
 description = "Run tests for crates changed since origin/main (and their dependents); pass --base REF or --dry-run"
-run = 'mise run dev:heavy -- python tools/dev/affected.py {{arg(name="args", var=true, required=false)}}'
+run = 'python tools/dev/affected.py {{arg(name="args", var=true, required=false)}}'
 
 [tasks."test:python"]
 description = "Run Python unit, integration, and conformance tests plus the authoring-import guard"
@@ -534,28 +530,28 @@ run = [
 
 [tasks."generate:csharp"]
 description = "Generate internal C# P/Invoke declarations from rlmesh.h (accepts --check)"
-run = 'mise run dev:heavy -- python csharp/tools/run.py generate {{arg(name="args", var=true, required=false)}}'
+run = 'python csharp/tools/run.py generate {{arg(name="args", var=true, required=false)}}'
 
 [tasks."check:csharp"]
 description = "Check generated interop and both C# assembly surfaces"
-run = "mise run dev:heavy -- python csharp/tools/run.py check"
+run = "python csharp/tools/run.py check"
 
 [tasks."check:csharp:interop"]
 description = "Check the generated C# interop for staleness"
-run = "mise run dev:heavy -- python csharp/tools/run.py interop-check"
+run = "python csharp/tools/run.py interop-check"
 
 [tasks."test:csharp"]
 description = "Check C# interop and run ABI, ownership and Python interoperability tests"
-run = "mise run dev:heavy -- python csharp/tools/run.py test"
+run = "python csharp/tools/run.py test"
 
 [tasks."test:csharp:package"]
 description = "Verify package structure and a fresh NuGet consumer driven by Python"
-run = "mise run dev:heavy -- python csharp/tools/run.py package-test"
+run = "python csharp/tools/run.py package-test"
 
 [tasks."test:csharp:aot"]
 description = "Publish the serving harness with NativeAOT and drive it from Python"
-run = "mise run dev:heavy -- python csharp/tools/run.py aot"
+run = "python csharp/tools/run.py aot"
 
 [tasks."bench:csharp"]
 description = "Measure C# allocation gates and five interleaved advisory C++ timing batches"
-run = "mise run dev:heavy -- python csharp/tools/run.py bench --timing"
+run = "python csharp/tools/run.py bench --timing"

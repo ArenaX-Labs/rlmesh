@@ -62,7 +62,7 @@ jobs:
           curl --fail --location --proto '=https' --proto-redir '=https' --url "$CORE_PACKAGE_URL" --output "$artifact"
           [[ "$CORE_PACKAGE_SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo 'Invalid core package SHA-256'; exit 1; }
           echo "$CORE_PACKAGE_SHA256  $artifact" | sha256sum --check --strict
-          mise run dev:heavy -- python integrations/unity/Tests~/prepare.py --core-package "$artifact"
+          python integrations/unity/Tests~/prepare.py --core-package "$artifact"
           version="$(sed -n 's/^m_EditorVersion: //p' integrations/unity/ProjectVersion.txt)"
           echo "unity_version=$version" >> "$GITHUB_OUTPUT"
           echo "unity_image=unityci/editor:ubuntu-$version-linux-il2cpp-3@sha256:2b491a82d47a112b28026f9dc4b9a5e39e521083c2eaadff26e876cb940fe527" >> "$GITHUB_OUTPUT"
@@ -101,7 +101,7 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: target/unity-python
         run: |
-          mise run dev:heavy -- uv sync --locked --no-editable --no-default-groups --group csharp
+          uv sync --locked --no-editable --no-default-groups --group csharp
           uv run --no-sync python integrations/unity/Tests~/player_smoke.py --player build/unity/Smoke.x86_64 --episodes 3
 
       - name: Upload gate evidence

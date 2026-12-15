@@ -23,7 +23,7 @@ artifacts are release builds. Scratch goes under `~/.cache`.
 To regenerate both public snapshots after an approved surface change:
 
 ```sh
-mise run dev:heavy -- python csharp/tools/run.py check --update
+python csharp/tools/run.py check --update
 ```
 
 The Dict constructor accepts `Space` pairs because v0.2 has no public
@@ -48,7 +48,7 @@ main loop. Unity is not released with 0.2.
 ```sh
 mise run generate:csharp
 mise run check:csharp
-CXX="mise exec zig@0.13.0 -- zig c++" mise run dev:heavy -- mise run check
+CXX="mise exec zig@0.13.0 -- zig c++" mise run check
 mise run test:csharp
 ```
 

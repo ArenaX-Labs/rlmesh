@@ -245,8 +245,8 @@ the moves.
 
 ```sh
 mise run setup:esp32
-mise run dev:heavy -- mise run build:esp32
-mise run dev:heavy -- mise run test:esp32:host
+mise run build:esp32
+mise run test:esp32:host
 ```
 
 `setup:esp32` installs pinned Arduino CLI, the Arduino core, Espressif's Rust

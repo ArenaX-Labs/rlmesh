@@ -3,9 +3,6 @@
 #MISE dir="{{ config_root }}"
 set -Eeuo pipefail
 
-if [ -z "${RLMESH_MACHINE_LOCK_ESP32_FD:-}" ]; then
-  exec python3 tools/dev/machine_lock.py esp32 "$0" "$@"
-fi
 trap 'echo "build:esp32: failed (exit $?) at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 lib=integrations/esp32

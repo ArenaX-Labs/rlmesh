@@ -52,3 +52,7 @@ javascript/.test-dist/
 .agents/
 .codex/
 .claude/
+
+# Proposal / design scratch lives in the workspace cabinet, never in-repo
+.research
+docs/proposals/
