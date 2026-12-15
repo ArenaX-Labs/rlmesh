@@ -80,9 +80,8 @@ pub struct HostConfig {
     /// Change them at runtime with [`SessionHost::set_access`],
     /// [`SessionHost::admit`] and [`SessionHost::revoke`].
     pub devices: Vec<Device>,
-    /// Robot name → its pin (rlmeshd's `[robots.*]`): the
-    /// device, checked at the handshake, and a tethered board, checked at
-    /// `DeclareParts`. None by default, so a name binds to its first
+    /// Robot name → its pin (rlmeshd's `[robots.*]`): the device, checked at
+    /// the handshake. None by default, so a name binds to its first
     /// embodiment's device for the host instance. Change one at runtime with
     /// [`SessionHost::pin`].
     pub pins: BTreeMap<ParticipantId, Pin>,

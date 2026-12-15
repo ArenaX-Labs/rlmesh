@@ -13,7 +13,6 @@ mod manifest;
 mod pair;
 mod platform;
 mod profile;
-mod provision;
 mod publish;
 mod registry;
 mod render;

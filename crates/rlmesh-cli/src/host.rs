@@ -196,8 +196,8 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
         None => {
             writeln!(
                 stderr,
-                "no network route to pick an address from: boards can't be provisioned until \
-                 rlmesh host runs with --listen <LAN IP>:<port>"
+                "no network route to pick an address from: run rlmesh host with \
+                 --listen <LAN IP>:<port>"
             )?;
             String::new()
         }
@@ -328,7 +328,7 @@ async fn pin_first_embodiments(
                 && robot.has_role(Role::Embodiment)
                 && snapshot.parts.iter().any(|p| p.owner == robot.id)
                 && !table.robots.contains_key(name)
-                && table.may_pin(name, &robot.device)
+                && table.may_pin(&robot.device)
             {
                 new.push((name.to_string(), robot.device.clone()));
             }

@@ -31,6 +31,7 @@ name = "clang-format"
 language = "system"
 entry = "mise exec -- clang-format --dry-run --Werror"
 types_or = ["c", "c++"]
+exclude = '\.ino$'
 
 [[repos.hooks]]
 id = "buf-lint"

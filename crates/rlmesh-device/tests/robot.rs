@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use rlmesh_device::provision::Record;
 use rlmesh_device::robot::{
     Action, Config, Fault, Phase, Robot, SUB_COMMANDS, SUB_KEYS, SUB_VIEW, SUB_VIEW_SEALED,
 };
@@ -31,6 +30,11 @@ const MAP: &str = r#"{"eyes": {"kind": "joints", "names": ["pan", "tilt"], "fiel
   "hz": 50, "command": "position", "safe": "hold",
   "limits": {"pos": [[-0.6, 0.6], [-0.4, 0.4]]}}}"#;
 const WAIT: Duration = Duration::from_secs(10);
+
+fn public_key(private: &[u8; 32]) -> [u8; 32] {
+    let mut copy = *private;
+    *StaticKeypair::from_private(&mut copy).public()
+}
 const PICO_MESSAGE: usize = 4096;
 
 struct Counting;
@@ -1105,11 +1109,11 @@ async fn a_board_with_another_hosts_key_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_provisioned_board_joins_with_its_device_key() {
+async fn a_board_joins_with_its_own_enrolled_device_key() {
     let private = [0x42_u8; 32];
     let board = Device {
         id: "board-eyes".into(),
-        public: rlmesh_device::provision::public_key(&private),
+        public: public_key(&private),
         access: DeviceAccess::new(Some(PriorityClass::Model)),
     };
     let world = World::start_with(vec![board]).await;
@@ -1152,60 +1156,6 @@ async fn a_provisioned_board_joins_with_its_device_key() {
         "{:?}",
         robot.fault()
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_provisioned_board_joins_its_homes_default_session() {
-    let private = [0x43_u8; 32];
-    let board = Device {
-        id: "board-eye-1".into(),
-        public: rlmesh_device::provision::public_key(&private),
-        access: DeviceAccess::new(Some(PriorityClass::Model)),
-    };
-    let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
-        .await
-        .expect("host transport");
-    let tenant = TenantId::new(rlmesh_device::address::TENANT).expect("tenant");
-    let session = SessionId::named(rlmesh_device::address::DEFAULT_SESSION);
-    let mut config = HostConfig::new(tenant.clone(), session);
-    config.devices = vec![board];
-    let identity = config.identity.clone();
-    let host = SessionHost::start(transport, config).await.expect("host");
-    let world = World {
-        tenant,
-        session,
-        base,
-        identity,
-        host,
-        relay: None,
-    };
-    let record = Record {
-        name: "eye-1".into(),
-        payload: Vec::new(),
-        host_key: *world.identity.static_public(),
-        host_id: world.identity.host_id(),
-        addresses: vec![base.to_string()],
-    };
-    let config =
-        Config::provisioned(&private, &record, MAP.to_owned(), 50).expect("a provisioned config");
-    let robot = Robot::new(config).expect("a valid map");
-    let robot = drive(
-        &world,
-        robot,
-        Duration::from_secs(10),
-        Arc::default(),
-        |r| r.phase() == Phase::Running,
-    )
-    .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    let eye = world
-        .host
-        .snapshot()
-        .roster
-        .into_iter()
-        .find(|p| p.id.as_str() == "eye-1")
-        .expect("the board is in the default session");
-    assert_eq!(eye.device, "board-eye-1");
 }
 
 const EYES_CONTROLLER: &str = r#"{
@@ -1641,7 +1591,7 @@ async fn a_board_refused_in_a_session_whose_state_outgrew_its_transport_hears_wh
     access.roles = vec![Role::Controller];
     let world = World::start_with(vec![Device {
         id: "board-eyes".into(),
-        public: rlmesh_device::provision::public_key(&private),
+        public: public_key(&private),
         access,
     }])
     .await;

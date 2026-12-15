@@ -7,6 +7,9 @@
 
 const char* kSsid = "your-wifi";
 const char* kPassword = "your-password";
+// The address `rlmesh host` prints, and this board's robot name.
+const char* kAddress = "192.168.1.20:7447#secret.hostkey";
+const char* kName = "gimbal-3";
 
 const int kPanPin = 18;
 const int kTiltPin = 19;
@@ -33,7 +36,6 @@ const char* const kFaults[] = {
     "internal error",
 };
 
-rlmesh::Provisioning provisioning;
 rlmesh::Robot robot;
 auto servos = robot.add("servos", rlmesh::Joints<2>{
                                       .names = {"pan", "tilt"},
@@ -78,19 +80,7 @@ void setup() {
     Serial.print('.');
   }
   Serial.printf(" %s\n", WiFi.localIP().toString().c_str());
-  if (!provisioning.begin()) Serial.println("NVS failed: no device key");
-  join();
-}
-
-void join() {
-  bool latched = robot.estopLatched();
-  bool ok = robot.begin(provisioning);
-  if (latched) robot.estop("e-stop latched before a new home");
-  if (!provisioning.provisioned()) {
-    Serial.println("not provisioned: rlmesh devices provision --port <this port> --name gimbal-3");
-  } else if (!ok) {
-    Serial.println("the robot did not start");
-  }
+  if (!robot.begin(kAddress, kName)) Serial.println("the robot did not start: check kAddress");
 }
 
 void report() {
@@ -162,10 +152,6 @@ void estopButton() {
 }
 
 void loop() {
-  if (provisioning.poll(Serial)) {
-    Serial.println("provisioned");
-    join();
-  }
   robot.poll();
   estopButton();
   report();

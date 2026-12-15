@@ -144,14 +144,6 @@ version = "0.2.0-alpha.6"
 role = "core"
 publish = true
 
-[[artifact]]
-id = "cargo:rlmesh-tether"
-ecosystem = "cargo"
-name = "rlmesh-tether"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
 # A language binding is one directory with its package manifest at the root, its Rust glue
 # crate in native/, and its own tests, tools and API surface snapshot. `crates` are the
 # workspace crates it is built from: a change to one, or to a crate one depends on, affects it.
@@ -242,7 +234,7 @@ test = "test:esp32:host"
 
 # CI checks that run only when their crates or inputs change (tools/dev/affected.py --ci).
 [checks.sansio]
-crates = ["rlmesh-protocol", "rlmesh-tether", "rlmesh-device"]
+crates = ["rlmesh-protocol", "rlmesh-device"]
 inputs = [".mise/tasks/check/sans-io"]
 
 [checks.windows]

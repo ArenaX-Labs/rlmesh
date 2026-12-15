@@ -34,7 +34,6 @@ rlmesh-proto = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-proto" }
 rlmesh-protocol = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-protocol" }
 rlmesh-session = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-session", default-features = false }
 rlmesh-spaces = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-spaces" }
-rlmesh-tether = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-tether" }
 
 rayon = "1.10"
 prost = "0.14"

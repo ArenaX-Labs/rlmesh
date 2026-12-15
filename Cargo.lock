@@ -4225,7 +4225,6 @@ dependencies = [
  "rlmesh",
  "rlmesh-proto",
  "rlmesh-session",
- "rlmesh-tether",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -4243,8 +4242,6 @@ dependencies = [
  "bytes",
  "rlmesh-protocol",
  "rlmesh-session",
- "rlmesh-tether",
- "serde_json",
  "tempfile",
  "tokio",
  "zenoh",
@@ -4387,13 +4384,6 @@ dependencies = [
  "rand 0.10.1",
  "rayon",
  "thiserror",
-]
-
-[[package]]
-name = "rlmesh-tether"
-version = "0.2.0-alpha.6"
-dependencies = [
- "serde_json",
 ]
 
 [[package]]

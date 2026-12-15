@@ -65,7 +65,7 @@ More in [`examples/python`](examples/python).
 
 - [Unreal Engine](integrations/unreal/RLMesh): serve actors as RLMesh environments.
 - [Unity](integrations/unity): Experimental `com.rlmesh.unity` package with main-thread callbacks and reload preflight. Unity support is not yet verified on IL2CPP.
-- [ESP32](integrations/esp32): `RLMesh`, an ESP32 on Wi-Fi as an RLMesh robot: one Arduino library, provisioned over USB, joining your host on its own. Built from source for now.
+- [ESP32](integrations/esp32): `RLMesh`, an ESP32 on Wi-Fi as an RLMesh robot: one Arduino library, joining your host by the address `rlmesh host` prints. Built from source for now.
 
 ## Contributing
 

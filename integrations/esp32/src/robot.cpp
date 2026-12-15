@@ -35,17 +35,7 @@ void storeLatch(bool latched) {
 
 bool Robot::begin(const char* address, const char* name, const char* robotJson,
                   uint32_t heartbeatMs) {
-  rlmesh_device_robot_config_t config = {address, nullptr,   nullptr,     0,
-                                         name,    robotJson, heartbeatMs, &esp32::fillRandom};
-  return start(config);
-}
-
-bool Robot::begin(const Provisioning& provisioning, const char* robotJson, uint32_t heartbeatMs) {
-  end();
-  if (!provisioning.provisioned()) return false;
-  rlmesh_device_robot_config_t config = {
-      nullptr, provisioning.key_, provisioning.record_, provisioning.recordLen_,
-      nullptr, robotJson,         heartbeatMs,          &esp32::fillRandom};
+  rlmesh_device_robot_config_t config = {address, name, robotJson, heartbeatMs, &esp32::fillRandom};
   return start(config);
 }
 

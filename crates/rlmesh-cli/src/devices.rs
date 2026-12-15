@@ -53,10 +53,10 @@ pub struct Table {
 pub struct Entry {
     /// Its static X25519 public key, base32.
     pub public_key: String,
-    /// What it is (`machine`, `board`), as pairing records it.
+    /// What it is (`machine`), as pairing records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// The robot name a board was provisioned under, which it may pin.
+    /// The name it gave when it paired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// `observer`, `scripted`, `model` or `operator`.
@@ -68,8 +68,8 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<Vec<String>>,
     /// `embodiment`, `controller` (an observer always may attach); by its kind when
-    /// absent: a board embodies, a machine (or an entry of no kind) does both,
-    /// and another kind is refused.
+    /// absent: a machine (or an entry of no kind) does both, and another kind is
+    /// refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
     /// The day (`YYYY-MM-DD`, UTC) from which it may no longer attach; it never
@@ -191,7 +191,6 @@ impl Entry {
         access.roles = match &self.roles {
             Some(roles) => roles.iter().map(|r| role(r)).collect::<Result<_>>()?,
             None => match self.kind.as_deref() {
-                Some("board") => vec![Role::Embodiment],
                 #[cfg(feature = "gateway")]
                 Some(rlmesh_session::auth::pairing::BROWSER) => vec![Role::Controller],
                 None | Some(rlmesh_session::auth::pairing::MACHINE) => {
@@ -261,18 +260,15 @@ impl Table {
         Ok((devices, pins))
     }
 
-    /// Whether `device`'s first embodiment of the unpinned `robot` pins it:
-    /// `local`, a board under its own provisioned name, or a device with the
-    /// operator verb.
-    pub fn may_pin(&self, robot: &str, device: &str) -> bool {
+    /// Whether `device`'s first embodiment of an unpinned robot pins it:
+    /// `local`, or a device with the operator verb.
+    pub fn may_pin(&self, device: &str) -> bool {
         if device == LOCAL_DEVICE {
             return true;
         }
-        self.devices.get(device).is_some_and(|entry| {
-            let board =
-                entry.kind.as_deref() == Some("board") && entry.name.as_deref() == Some(robot);
-            board || entry.access().is_ok_and(|a| a.verbs.contains(&Verb::Arm))
-        })
+        self.devices
+            .get(device)
+            .is_some_and(|entry| entry.access().is_ok_and(|a| a.verbs.contains(&Verb::Arm)))
     }
 
     /// A device id for a new device called `name`: its characters outside
@@ -428,9 +424,6 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
                 .with_context(|| format!("{robot} is not pinned"))?;
             Ok(())
         })?,
-        DevicesCommand::Provision { port, name, max } => {
-            crate::provision::provision(&dir, port, name, max.as_deref(), stdout)?;
-        }
     }
     Ok(())
 }
@@ -483,10 +476,6 @@ mod tests {
         assert_eq!(
             access("machine").expect("machine"),
             [Role::Embodiment, Role::Controller, Role::Observer]
-        );
-        assert_eq!(
-            access("board").expect("board"),
-            [Role::Embodiment, Role::Observer]
         );
         assert!(access("robot").is_err());
         let browser = access("browser");

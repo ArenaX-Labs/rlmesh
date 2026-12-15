@@ -20,13 +20,11 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 # Not `workspace = true`: that entry keeps the default features (std).
 rlmesh-protocol = { version = "=0.2.0-alpha.6", path = "../rlmesh-protocol", default-features = false }
-rlmesh-tether = { version = "=0.2.0-alpha.6", path = "../rlmesh-tether" }
 zeroize = { version = "1", default-features = false }
 bytes = { version = "1.9", default-features = false }
 
 [dev-dependencies]
 rlmesh-session = { workspace = true, features = ["record"] }
-serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 zenoh = { workspace = true }

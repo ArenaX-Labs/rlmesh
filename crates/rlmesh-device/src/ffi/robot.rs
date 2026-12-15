@@ -12,12 +12,9 @@ use super::{
     CRng, RLMESH_DEVICE_ERR_ARG, RLMESH_DEVICE_ERR_CONFIG, RLMESH_DEVICE_ERR_INVALID,
     RLMESH_DEVICE_ERR_NO_MEMORY, RLMESH_DEVICE_ERR_NOT_READY, RLMESH_DEVICE_OK, Random,
 };
-use rlmesh_protocol::auth::Credential;
-use rlmesh_protocol::crypto::{Checked, SignedChecker, StaticKeypair};
-use zeroize::Zeroizing;
+use rlmesh_protocol::crypto::{Checked, SignedChecker};
 
 use crate::address;
-use crate::provision::Record;
 use rlmesh_protocol::edge::Rejection;
 
 use crate::robot::{
@@ -28,15 +25,9 @@ use crate::robot::{
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RlmeshDeviceRobotConfig {
-    /// The address the host printed, with its key; null for a provisioned board.
+    /// The address the host printed, with its key.
     pub address: *const c_char,
-    /// A provisioned board's device key (32 bytes), with `address` null.
-    pub device_key: *const u8,
-    /// Its stored provisioning record.
-    pub record: *const u8,
-    /// The record's length.
-    pub record_len: usize,
-    /// This robot's name for an address; provisioned boards use the record's.
+    /// This robot's name; null takes the address's.
     pub name: *const c_char,
     /// The robot's map, as authored JSON.
     pub robot_json: *const c_char,
@@ -200,54 +191,6 @@ fn nul(text: &str) -> Vec<u8> {
     out
 }
 
-struct Target {
-    session: String,
-    credential: Credential,
-    name: Option<String>,
-    homes: Vec<(String, u16)>,
-}
-
-unsafe fn target(address: Option<&str>, c: &RlmeshDeviceRobotConfig) -> Result<Target, c_int> {
-    if let Some(address) = address {
-        let address = address::parse(address).ok_or(RLMESH_DEVICE_ERR_CONFIG)?;
-        return Ok(Target {
-            session: address.session,
-            credential: address.key.credential(),
-            name: address.name,
-            homes: alloc::vec![(address.host, address.port)],
-        });
-    }
-    if c.device_key.is_null() {
-        return Err(RLMESH_DEVICE_ERR_ARG);
-    }
-    // SAFETY: per the contract: 32 bytes, and `record_len` bytes.
-    let (key, record) = unsafe {
-        (
-            core::slice::from_raw_parts(c.device_key, 32),
-            bytes(c.record, c.record_len),
-        )
-    };
-    let record = record
-        .and_then(Record::parse)
-        .ok_or(RLMESH_DEVICE_ERR_CONFIG)?;
-    let homes: Vec<(String, u16)> = record
-        .addresses
-        .iter()
-        .filter_map(|a| address::host_port(a))
-        .collect();
-    if homes.is_empty() {
-        return Err(RLMESH_DEVICE_ERR_CONFIG);
-    }
-    let mut private = Zeroizing::new([0_u8; 32]);
-    private.copy_from_slice(key);
-    Ok(Target {
-        session: String::from(address::DEFAULT_SESSION),
-        credential: Credential::new(StaticKeypair::from_private(&mut private), record.host_key),
-        name: Some(record.name.clone()),
-        homes,
-    })
-}
-
 /// A new robot, joining on the first `rlmesh_device_robot_next`.
 ///
 /// # Safety
@@ -265,19 +208,13 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
     let c = unsafe { &*config };
     // SAFETY: per the contract.
     let (address, name, json) = unsafe { (text(c.address), text(c.name), text(c.robot_json)) };
-    let (Some(json), Some(random)) = (json, c.random) else {
+    let (Some(address), Some(json), Some(random)) = (address, json, c.random) else {
         return RLMESH_DEVICE_ERR_ARG;
     };
-    // SAFETY: per the contract.
-    let target = match unsafe { target(address, c) } {
-        Ok(target) => target,
-        Err(rc) => return rc,
+    let Some(target) = address::parse(address) else {
+        return RLMESH_DEVICE_ERR_CONFIG;
     };
-    let Some(name) = (if address.is_none() {
-        target.name
-    } else {
-        name.map(String::from).or(target.name)
-    }) else {
+    let Some(name) = name.map(String::from).or(target.name) else {
         return RLMESH_DEVICE_ERR_ARG;
     };
     let session = target
@@ -291,10 +228,10 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
         tenant,
         session,
         name,
-        credential: target.credential,
+        credential: target.key.credential(),
         robot_json: json.into(),
         heartbeat_ms: c.heartbeat_ms,
-        homes: target.homes,
+        homes: alloc::vec![(target.host, target.port)],
     }) else {
         return RLMESH_DEVICE_ERR_CONFIG;
     };
@@ -1450,9 +1387,6 @@ mod tests {
     fn config(address: &[u8], name: Option<&CStr>, map: &CStr) -> RlmeshDeviceRobotConfig {
         RlmeshDeviceRobotConfig {
             address: address.as_ptr().cast(),
-            device_key: core::ptr::null(),
-            record: core::ptr::null(),
-            record_len: 0,
             name: name.map_or(core::ptr::null(), CStr::as_ptr),
             robot_json: map.as_ptr(),
             heartbeat_ms: 50,
@@ -1614,49 +1548,6 @@ mod tests {
         unsafe { rlmesh_device_robot_status(robot, &mut status) };
         assert_eq!((status.phase, status.fault), (5, 1), "over");
         unsafe { rlmesh_device_robot_free(robot) };
-    }
-
-    #[test]
-    fn a_provisioned_board_joins_its_records_first_address() {
-        use rlmesh_tether::provision::{self, Addresses, Prov, Provision};
-        let p = Prov::Provision(Provision {
-            flags: 0,
-            host_key: [9; 32],
-            host_id: b"rlm-3f9a2c",
-            name: b"eye-3",
-            addresses: Addresses::new(&[b"[fe80::1]:7447", b"10.0.0.9:7447"]).unwrap(),
-        });
-        let mut record = [0; 252];
-        let n = provision::payload(&p, &mut record).unwrap();
-        let key = [5_u8; 32];
-        let mut config = config(b"\0", None, MAP);
-        config.address = core::ptr::null();
-        config.device_key = key.as_ptr();
-        config.record = record.as_ptr();
-        config.record_len = n;
-        assert_eq!(
-            unsafe { target(None, &config) }.unwrap().name.as_deref(),
-            Some("eye-3")
-        );
-        let mut robot = core::ptr::null_mut();
-        assert_eq!(
-            unsafe { rlmesh_device_robot_new(&config, &mut robot) },
-            RLMESH_DEVICE_OK
-        );
-        let mut port = 0;
-        let host = unsafe { CStr::from_ptr(rlmesh_device_robot_host(robot, &mut port)) };
-        assert_eq!((host.to_str().unwrap(), port), ("[fe80::1]", 7447));
-        unsafe { rlmesh_device_robot_free(robot) };
-        config.record_len = 3;
-        assert_eq!(
-            unsafe { rlmesh_device_robot_new(&config, &mut robot) },
-            RLMESH_DEVICE_ERR_CONFIG
-        );
-        config.device_key = core::ptr::null();
-        assert_eq!(
-            unsafe { rlmesh_device_robot_new(&config, &mut robot) },
-            RLMESH_DEVICE_ERR_ARG
-        );
     }
 
     #[test]

@@ -78,54 +78,14 @@ pub struct Config {
     pub session: SessionId,
     /// This robot's participant id and display name.
     pub name: ParticipantId,
-    /// Its device key and the host's static key: from the address's key (device `local`), or
-    /// provisioned.
+    /// Its device key and the host's static key.
     pub credential: Credential,
     /// The robot's map, as authored JSON.
     pub robot_json: String,
     /// The heartbeat period.
     pub heartbeat_ms: u32,
-    /// The home's addresses (`host`, port), tried in order: the address's one, or a
-    /// provisioned board's stored ones.
+    /// The home's addresses (`host`, port), tried in order.
     pub homes: Vec<(String, u16)>,
-}
-
-impl Config {
-    /// A board provisioned for its home: its device key, and the robot name, home's static
-    /// key and addresses from the stored `record`.
-    ///
-    /// # Errors
-    /// [`ConfigError::NoHome`] when the record has no usable address, or
-    /// [`ConfigError::Name`] when its robot name is invalid.
-    pub fn provisioned(
-        device_key: &[u8; 32],
-        record: &crate::provision::Record,
-        robot_json: String,
-        heartbeat_ms: u32,
-    ) -> Result<Self, ConfigError> {
-        let homes: Vec<(String, u16)> = record
-            .addresses
-            .iter()
-            .filter_map(|a| crate::address::host_port(a))
-            .collect();
-        if homes.is_empty() {
-            return Err(ConfigError::NoHome);
-        }
-        let mut private = zeroize::Zeroizing::new(*device_key);
-        Ok(Self {
-            tenant: TenantId::new(crate::address::TENANT)
-                .map_err(|_| ConfigError::Map(String::from("tenant")))?,
-            session: SessionId::named(crate::address::DEFAULT_SESSION),
-            name: ParticipantId::new(record.name.clone()).map_err(|_| ConfigError::Name)?,
-            credential: Credential::new(
-                rlmesh_protocol::crypto::StaticKeypair::from_private(&mut private),
-                record.host_key,
-            ),
-            robot_json,
-            heartbeat_ms,
-            homes,
-        })
-    }
 }
 
 /// Why a [`Config`] can't make a robot.

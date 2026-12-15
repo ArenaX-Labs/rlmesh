@@ -38,28 +38,14 @@ enum Ask {
     /// Approve the machine showing `code`, at `max` (its kind's default when
     /// absent).
     Approve { code: u32, max: Option<String> },
-    /// The host's key, id and addresses, for a board.
-    Host,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Answer {
-    Pending {
-        machines: Vec<Waiting>,
-    },
-    Approved {
-        device: String,
-        max: String,
-    },
-    Host {
-        host_key: String,
-        host_id: String,
-        addresses: Vec<String>,
-    },
-    Error {
-        message: String,
-    },
+    Pending { machines: Vec<Waiting> },
+    Approved { device: String, max: String },
+    Error { message: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -195,24 +181,6 @@ fn approve(
     }
 }
 
-/// The host's details a board is provisioned with, from the running rlmeshd.
-pub fn host_details(dir: &Path) -> Result<crate::provision::Home> {
-    let Answer::Host {
-        host_key,
-        host_id,
-        addresses,
-    } = call(dir, &Ask::Host)?
-    else {
-        bail!("rlmeshd answered something else");
-    };
-    Ok(crate::provision::Home {
-        host_key: rlmesh_session::auth::address::unbase32(&host_key)
-            .context("rlmeshd's host key")?,
-        host_id,
-        addresses,
-    })
-}
-
 #[cfg(unix)]
 fn call(dir: &Path, ask: &Ask) -> Result<Answer> {
     use std::io::Read;
@@ -240,7 +208,7 @@ fn call(dir: &Path, ask: &Ask) -> Result<Answer> {
 // it runs on Windows.
 #[cfg(not(unix))]
 fn call(_: &Path, _: &Ask) -> Result<Answer> {
-    bail!("rlmeshd's local channel (pair approve, devices provision) needs Unix")
+    bail!("rlmeshd's local channel (pair approve) needs Unix")
 }
 
 /// What rlmeshd's side of the local channel works with.
@@ -304,11 +272,6 @@ async fn answer_local(stream: tokio::net::UnixStream, local: std::sync::Arc<Loca
                 .collect(),
         },
         Ok(Ask::Approve { code, max }) => approve_local(&local, code, max.as_deref()).await,
-        Ok(Ask::Host) => Answer::Host {
-            host_key: rlmesh_session::auth::address::base32(&local.host.host_key),
-            host_id: local.host.host_id.clone(),
-            addresses: local.host.addresses.clone(),
-        },
         Err(err) => Answer::Error {
             message: format!("not a request: {err}"),
         },

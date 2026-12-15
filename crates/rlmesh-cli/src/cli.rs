@@ -49,7 +49,7 @@ pub enum Command {
     /// table.
     Host(HostArgs),
     /// List and change the devices and robot pins of this machine's
-    /// rlmeshd, and provision boards over USB; it applies a change at once.
+    /// rlmeshd; it applies a change at once.
     #[command(visible_alias = "device")]
     Devices(DevicesArgs),
     /// Pair this machine with a robot's rlmeshd (shows a code to type on
@@ -547,7 +547,7 @@ pub struct BenchArgs {
 pub struct HostArgs {
     /// Keep the host's keys and device table here (default: `rlmesh/daemon`
     /// in the user state directory). They are made on first start and
-    /// kept, so boards provisioned for this host stay valid across restarts.
+    /// kept, so paired devices and printed addresses stay valid across restarts.
     #[arg(long, value_name = "DIR", env = "RLMESH_STATE_DIR")]
     pub state_dir: Option<std::path::PathBuf>,
     /// Listen here instead of every interface on the well-known port
@@ -788,22 +788,6 @@ pub enum DevicesCommand {
     Unpin {
         /// The robot name.
         robot: String,
-    },
-    /// Provision a networked board (an ESP32) plugged in over USB: give it
-    /// a robot name and this rlmeshd's key, id and addresses, enroll its key as a board and
-    /// pin its robot name to it. Run it on the robot's machine, with
-    /// rlmeshd running; the board keeps its key when provisioned again.
-    Provision {
-        /// The board's serial port (`/dev/ttyUSB0`, `/dev/ttyACM0`).
-        #[arg(long, value_name = "TTY")]
-        port: std::path::PathBuf,
-        /// Assign this robot name (1–128 bytes of [A-Za-z0-9._-]); may rename a board.
-        #[arg(long, value_name = "ROBOT")]
-        name: String,
-        /// The highest class it may attach and lease at (default: model,
-        /// or what it already has).
-        #[arg(long, value_name = "CLASS")]
-        max: Option<String>,
     },
 }
 

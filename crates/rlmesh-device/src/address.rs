@@ -22,12 +22,15 @@ pub struct Address {
     pub name: Option<String>,
 }
 
+/// The highest port a host listens on: the datagram port sits above it.
+const MAX_PORT: u16 = u16::MAX - 3;
+
 /// A host address, `host:port` (an IPv6 host keeps its brackets, as a Zenoh locator wants
 /// it), or `None`: the one port every traffic class dials.
 pub fn host_port(text: &str) -> Option<(String, u16)> {
     let (host, port) = text.rsplit_once(':')?;
     let port: u16 = port.parse().ok()?;
-    if host.is_empty() || port == 0 || port > rlmesh_tether::provision::MAX_PORT {
+    if host.is_empty() || port == 0 || port > MAX_PORT {
         return None;
     }
     Some((host.to_string(), port))

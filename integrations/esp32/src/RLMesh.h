@@ -38,32 +38,6 @@ inline int timing(rlmesh_device_timing_t& out) {
 
 }  // namespace esp32
 
-// The board's identity and its home host, kept in NVS: a device key it makes on
-// first boot, and the record `rlmesh devices provision` writes over USB.
-class Provisioning {
- public:
-  Provisioning() = default;
-  Provisioning(const Provisioning&) = delete;
-  Provisioning& operator=(const Provisioning&) = delete;
-  ~Provisioning();
-
-  // Loads the device key, making it on first boot, and the named record. Start
-  // Wi-Fi first: the RNG is cryptographic only with the radio on.
-  bool begin();
-  // Answers the host on `port` (the USB serial port): call it every loop.
-  bool poll(Stream& port);
-  bool provisioned() const { return recordLen_ > 0; }
-  // The public key the host enrolls.
-  void publicKey(uint8_t out[32]) const;
-
- private:
-  friend class Robot;
-  uint8_t key_[32] = {};
-  uint8_t record_[252] = {};
-  size_t recordLen_ = 0;
-  rlmesh_device_provision_t* responder_ = nullptr;
-};
-
 // The C ABI's tick result, including the reason no tick was produced.
 enum class TickResult : int {
   Ready = 1,
@@ -85,9 +59,6 @@ class Robot {
   // `robotJson` (authored JSON, copied).
   bool begin(const char* address, const char* name, const char* robotJson,
              uint32_t heartbeatMs = 50);
-  // Joins the home host `provisioning` holds, as its own device (session
-  // "default" on the record's first address), using the stored robot name.
-  bool begin(const Provisioning& provisioning, const char* robotJson, uint32_t heartbeatMs = 50);
   // Adds a part to the robot's map, before begin(): a Gripper, a Joints<N>, a
   // Custom<T>. Returns its handle.
   template <typename P>
@@ -95,11 +66,11 @@ class Robot {
     detail::write(map_, path, part);
     return Part<typename P::Value>(*this, map_.parts() - 1);
   }
-  // Joins the home host as begin(provisioning, robotJson) does, with the parts
-  // given to add(). False if one of them is invalid: a missing name, a
-  // commanded part without a safe behaviour, or limits for only some joints.
-  bool begin(const Provisioning& provisioning, uint32_t heartbeatMs = 50) {
-    return map_.ok() && begin(provisioning, map_.json().c_str(), heartbeatMs);
+  // Joins as begin(address, name, robotJson) does, with the parts given to
+  // add(). False if one of them is invalid: a missing name, a commanded part
+  // without a safe behaviour, or limits for only some joints.
+  bool begin(const char* address, const char* name, uint32_t heartbeatMs = 50) {
+    return map_.ok() && begin(address, name, map_.json().c_str(), heartbeatMs);
   }
   // Runs the robot: call it every loop().
   void poll();
