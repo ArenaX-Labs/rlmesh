@@ -16,6 +16,9 @@ permissions:
   contents: read
   checks: write
 
+env:
+  RUSTC_WRAPPER: sccache
+
 concurrency:
   group: unity-${{ github.ref }}
   cancel-in-progress: true

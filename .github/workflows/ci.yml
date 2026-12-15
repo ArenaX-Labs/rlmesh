@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTC_WRAPPER: sccache
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -93,11 +96,6 @@ jobs:
       - name: Compile cache stats
         if: always()
         run: sccache --show-stats
-
-      - name: Remove system-test venvs before the Rust cache walks target/
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: mise run --skip-tools test:system:clean
 
       - name: Minimize uv cache
         if: ${{ !cancelled() }}

@@ -1,5 +1,5 @@
 name: Setup toolchain
-description: Shared mise + Rust cache bootstrap for every workflow job
+description: Shared mise bootstrap for every workflow job
 
 inputs:
   python:
@@ -31,12 +31,6 @@ runs:
       if: inputs.rust-components == 'true'
       shell: bash
       run: rustup component add --toolchain "$(mise current rust)" rustfmt clippy
-
-    - name: Cache Rust artifacts
-      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      with:
-        workspaces: |
-          . -> target
 
     - name: Cache uv packages
       if: inputs.python == 'true'

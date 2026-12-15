@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTC_WRAPPER: sccache
+
 jobs:
   floors:
     name: Floor-matrix tests
