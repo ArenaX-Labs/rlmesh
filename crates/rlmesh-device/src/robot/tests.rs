@@ -1,3 +1,5 @@
+use alloc::string::ToString;
+
 use super::*;
 use rlmesh_protocol::auth;
 use rlmesh_protocol::crypto::Rng;
