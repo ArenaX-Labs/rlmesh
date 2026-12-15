@@ -1,5 +1,5 @@
 use crate::data::{EnvError, EnvErrorCode};
-use rlmesh_proto::Edition;
+use crate::editions::Edition;
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
 use super::legacy::{Env, VectorEnv};
@@ -8,7 +8,7 @@ use super::types::{
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
 };
 use crate::binding::spaces::{self, RenderResult};
-use rlmesh_proto::{EndpointPhases, elapsed_ns};
+use crate::timing::{EndpointPhases, elapsed_ns};
 use rlmesh_spaces::spaces::{PolicyOutcome, ValidationPolicy};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -52,7 +52,7 @@ fn inject_conformance_warnings(
         })
         .collect();
     info.get_or_insert_with(BTreeMap::new).insert(
-        rlmesh_proto::defaults(edition)
+        crate::editions::defaults(edition)
             .conformance_warning_info_key
             .to_string(),
         spaces::MetaValue::List(entries),

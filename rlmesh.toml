@@ -3,7 +3,7 @@ status = "alpha"
 package_family = "0.2"
 
 [workflow]
-source = "crates/rlmesh-proto/src/lib.rs"
+source = "crates/rlmesh/src/editions.rs"
 # TODO: 2026.12 is provisional
 current_edition = "2026.12"
 

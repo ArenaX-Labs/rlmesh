@@ -218,7 +218,9 @@ impl ModelHandler for NestedHandler {
         self.outer.take_adapter_ns()
     }
 
-    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, rlmesh_proto::EndpointPhases)> {
+    fn take_endpoint_timing(
+        &mut self,
+    ) -> Option<(Option<u64>, rlmesh::binding::env::EndpointPhases)> {
         self.outer.take_endpoint_timing()
     }
 

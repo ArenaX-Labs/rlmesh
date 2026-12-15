@@ -14,6 +14,7 @@ mod episodes;
 mod state;
 
 pub use crate::editions::DriverDefaults;
+pub use crate::timing::EndpointPhases;
 pub use driver::{
     EagerScheduler, EnvResetRequest, EnvStepRequest, PredictScheduler, RuntimeDriver, RuntimeEnv,
     RuntimeEnvReset, RuntimeEnvStep, RuntimeError,
@@ -25,7 +26,6 @@ pub use hooks::{
     SessionEndedEvent, SessionFailedEvent, SessionStartedEvent, StepCompletedEvent,
     TelemetrySnapshotEvent,
 };
-pub use rlmesh_proto::EndpointPhases;
 pub use seeding::episode_seed;
 pub use spec::{
     ENV_RENDER_PARAMS_KEY, ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY, RuntimeLimits,

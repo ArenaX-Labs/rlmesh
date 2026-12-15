@@ -1,7 +1,7 @@
 //! Tests of the image checks.
 
 use super::*;
-use rlmesh_proto::CURRENT_WORKFLOW_EDITION;
+use rlmesh::binding::CURRENT_WORKFLOW_EDITION;
 
 const PORTS: &[&str] = &["7447/tcp"];
 

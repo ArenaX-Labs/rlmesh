@@ -67,7 +67,7 @@ fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<Conform
         })
         .collect();
     info.get_or_insert_with(BTreeMap::new).insert(
-        rlmesh_proto::defaults(rlmesh_proto::Edition::current())
+        rlmesh::binding::edition_defaults(rlmesh::binding::Edition::current())
             .conformance_warning_info_key
             .to_string(),
         MetaValue::List(entries),

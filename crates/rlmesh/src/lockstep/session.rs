@@ -327,10 +327,10 @@ fn env_info(
     let workflow_edition = declared
         .map(str::trim)
         .filter(|edition| !edition.is_empty())
-        .unwrap_or(rlmesh_proto::Edition::undeclared().name())
+        .unwrap_or(crate::editions::Edition::undeclared().name())
         .to_string();
-    let edition = rlmesh_proto::Edition::parse(&workflow_edition)
-        .unwrap_or_else(|_| rlmesh_proto::Edition::undeclared());
+    let edition = crate::editions::Edition::parse(&workflow_edition)
+        .unwrap_or_else(|_| crate::editions::Edition::undeclared());
     let contract = env.contract();
     let mode = rlmesh_proto::core::v1::AutoresetMode::try_from(
         crate::data::env_contract_to_proto(&contract).autoreset_mode,

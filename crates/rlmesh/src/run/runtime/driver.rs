@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::timing::EndpointPhases;
 use async_trait::async_trait;
 use bytes::Bytes;
-use rlmesh_proto::EndpointPhases;
 use rlmesh_proto::core::v1::AutoresetMode;
 use rlmesh_proto::spaces::v1::MetaMap;
 

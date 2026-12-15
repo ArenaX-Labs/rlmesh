@@ -12,6 +12,9 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// The name of the realtime session protocol this build speaks.
+pub const PROTOCOL_GENERATION: &str = "rlmesh-realtime-v1";
+
 /// The protocol generation: the `v2` of the key prefix.
 pub const GENERATION: u32 = 2;
 

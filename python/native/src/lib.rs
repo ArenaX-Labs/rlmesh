@@ -136,7 +136,7 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ignore_sigpipe();
     warnings_bridge::install();
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add("__build__", rlmesh_proto::CURRENT_WORKFLOW_EDITION)?;
+    m.add("__build__", ::rlmesh::binding::CURRENT_WORKFLOW_EDITION)?;
 
     types::register_exceptions(m)?;
     spaces::register_classes(m)?;

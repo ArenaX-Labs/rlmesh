@@ -36,7 +36,6 @@ stub-gen = ["dep:pyo3-stub-gen"]
 rlmesh = { workspace = true, default-features = false, features = ["viewer"] }
 rlmesh-adapters = { workspace = true }
 rlmesh-cli = { workspace = true, optional = true }
-rlmesh-proto = { workspace = true }
 rlmesh-session = { workspace = true, features = ["record"] }
 rlmesh-spaces = { workspace = true }
 

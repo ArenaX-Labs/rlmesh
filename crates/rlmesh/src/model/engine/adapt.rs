@@ -87,7 +87,7 @@ pub(super) fn assemble_route_inputs(
     admit_fresh_lanes(entry, &observation.route.episodes)?;
     let started = Instant::now();
     let result = assemble_route_inputs_inner(entry, observation);
-    adapter_ns.fetch_add(rlmesh_proto::elapsed_ns(started), Ordering::Relaxed);
+    adapter_ns.fetch_add(crate::timing::elapsed_ns(started), Ordering::Relaxed);
     entry.publish_held();
     result
 }
@@ -214,7 +214,7 @@ pub(super) fn finish_route_frames(
         guard.publish_held();
         result
     };
-    adapter_ns.fetch_add(rlmesh_proto::elapsed_ns(started), Ordering::Relaxed);
+    adapter_ns.fetch_add(crate::timing::elapsed_ns(started), Ordering::Relaxed);
     result
 }
 

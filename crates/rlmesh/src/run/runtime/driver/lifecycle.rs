@@ -96,7 +96,7 @@ where
                     truncated,
                     start_timestamp_ns: slot.started_at_ns,
                     end_timestamp_ns: now_ns,
-                    final_info: rlmesh_proto::lane_final_info(response.infos.as_ref(), lane, width),
+                    final_info: crate::data::lane_final_info(response.infos.as_ref(), lane, width),
                 })
             })
             .collect()
@@ -146,7 +146,7 @@ where
                     truncated: true,
                     start_timestamp_ns: slot.started_at_ns,
                     end_timestamp_ns: now_ns,
-                    final_info: rlmesh_proto::lane_final_info(infos, lane, positions.len()),
+                    final_info: crate::data::lane_final_info(infos, lane, positions.len()),
                 })
             })
             .collect()

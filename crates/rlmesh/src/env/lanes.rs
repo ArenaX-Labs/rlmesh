@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 
 use super::legacy::Env;
 use crate::binding::spaces::{self, CloseRequest, MetaMap, MetaValue, RenderRequest, RenderResult};
-use rlmesh_proto::{EndpointPhases, elapsed_ns};
+use crate::timing::{EndpointPhases, elapsed_ns};
 
 pub(super) type LaneReply<T> = Result<(T, EndpointPhases), spaces::EnvRuntimeError>;
 

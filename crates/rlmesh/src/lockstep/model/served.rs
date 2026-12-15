@@ -305,7 +305,7 @@ impl ModelHandler for ServedModel {
             .unwrap_or(0)
     }
 
-    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, rlmesh_proto::EndpointPhases)> {
+    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, crate::timing::EndpointPhases)> {
         let timing = std::mem::take(
             &mut *self
                 .remote
@@ -315,13 +315,13 @@ impl ModelHandler for ServedModel {
         );
         Some((
             timing.total_ns,
-            rlmesh_proto::EndpointPhases {
+            crate::timing::EndpointPhases {
                 decode_ns: timing.decode_ns.unwrap_or(0),
                 user_ns: timing.user_ns.unwrap_or(0),
                 encode_ns: timing.encode_ns.unwrap_or(0),
                 queue_ns: timing.queue_ns.unwrap_or(0),
                 in_flight: timing.in_flight.unwrap_or(0),
-                ..rlmesh_proto::EndpointPhases::default()
+                ..crate::timing::EndpointPhases::default()
             },
         ))
     }

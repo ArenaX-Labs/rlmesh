@@ -200,7 +200,7 @@ pub trait ModelHandler: Send {
     /// own total and phases (decode, user, encode, queue, in flight), each its request's
     /// share of a batch it fused. Read-and-clear. `None` (the default) for a handler
     /// answering in process, which the caller times itself.
-    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, rlmesh_proto::EndpointPhases)> {
+    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, crate::timing::EndpointPhases)> {
         None
     }
 
@@ -297,7 +297,7 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
         (**self).take_adapter_ns()
     }
 
-    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, rlmesh_proto::EndpointPhases)> {
+    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, crate::timing::EndpointPhases)> {
         (**self).take_endpoint_timing()
     }
 

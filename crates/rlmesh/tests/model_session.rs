@@ -748,7 +748,7 @@ async fn a_route_answered_by_the_last_forward_joins_the_batch_that_waited_on_it(
 }
 
 #[derive(Default)]
-struct Proxy(Option<rlmesh_proto::EndpointPhases>);
+struct Proxy(Option<rlmesh::binding::env::EndpointPhases>);
 
 #[rlmesh::binding::async_trait]
 impl ModelHandler for Proxy {
@@ -760,7 +760,7 @@ impl ModelHandler for Proxy {
         };
         let v = f32::from_le_bytes(t.to_contiguous_bytes()[..4].try_into().unwrap()) as u64;
         let ms = 1_000_000 * v;
-        self.0 = (v > 0).then(|| rlmesh_proto::EndpointPhases {
+        self.0 = (v > 0).then(|| rlmesh::binding::env::EndpointPhases {
             decode_ns: ms,
             user_ns: 3 * ms,
             encode_ns: 2 * ms,
@@ -770,7 +770,9 @@ impl ModelHandler for Proxy {
         Ok(lanes)
     }
 
-    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, rlmesh_proto::EndpointPhases)> {
+    fn take_endpoint_timing(
+        &mut self,
+    ) -> Option<(Option<u64>, rlmesh::binding::env::EndpointPhases)> {
         self.0.take().map(|phases| (Some(4_000_000), phases))
     }
 }

@@ -89,7 +89,7 @@ fn charge_wall<T>(adapter_ns: &AtomicU64, section: impl FnOnce(&AtomicU64) -> T)
     let scratch = AtomicU64::new(0);
     let started = Instant::now();
     let out = section(&scratch);
-    adapter_ns.fetch_add(rlmesh_proto::elapsed_ns(started), Ordering::Relaxed);
+    adapter_ns.fetch_add(crate::timing::elapsed_ns(started), Ordering::Relaxed);
     out
 }
 

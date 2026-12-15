@@ -52,7 +52,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "simplest-path"
 
-deny = [{ name = "rlmesh-proto", wrappers = ["rlmesh", "rlmesh-cli", "rlmesh-python"] }]
+deny = [{ name = "rlmesh-proto", wrappers = ["rlmesh"] }]
 
 [sources]
 unknown-registry = "deny"

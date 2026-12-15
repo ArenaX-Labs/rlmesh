@@ -158,7 +158,7 @@ impl EnvClientCore {
             num_envs: 1,
             env_id: crate::mint_id(),
             episode_ids: vec![String::new()],
-            workflow_edition: rlmesh_proto::Edition::undeclared().name().to_string(),
+            workflow_edition: crate::editions::Edition::undeclared().name().to_string(),
             request_timeout: None,
             closed: false,
             warned_shadowed_info_key: false,

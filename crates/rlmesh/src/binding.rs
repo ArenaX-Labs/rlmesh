@@ -16,15 +16,19 @@ pub use crate::run::resolve_execution_horizon;
 /// traits) are written with.
 pub use async_trait::async_trait;
 
+/// The build's wire identity and the host-supplied handshake `PeerInfo`
+/// override, for a non-Rust host (the C ABI) that describes itself.
+pub use crate::editions::{
+    CURRENT_WORKFLOW_EDITION, Edition, EditionDefaults, UnknownEdition,
+    defaults as edition_defaults, renamed_edition_hint,
+};
 pub use crate::editions::{
     described_driver_defaults, resolve_workflow_edition, validate_workflow_edition,
 };
-/// The build's wire identity and the host-supplied handshake `PeerInfo`
-/// override, for a non-Rust host (the C ABI) that describes itself.
-pub use rlmesh_proto::{
-    CURRENT_WORKFLOW_EDITION, PROTOCOL_GENERATION, PeerInfoOverride, peer_info_override,
-    update_peer_info_override,
+pub use crate::peer_info::{
+    PeerInfoOverride, peer_info_override, set_peer_info_override, update_peer_info_override,
 };
+pub use rlmesh_session::wire::version::PROTOCOL_GENERATION;
 
 /// The readiness signal: the serving hook a binding prints its line from,
 /// and the `RLMESH_READY_FILE` a launcher waits on.

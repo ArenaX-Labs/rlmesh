@@ -105,7 +105,7 @@ A released edition is never removed. A participant that declares no edition runs
 
 `tools/policy/check_rlmesh_policy.py` checks that:
 
-- the `Edition` enum in `crates/rlmesh-proto` knows exactly the recorded editions that are not dropped, and runs at the current one
+- the `Edition` enum in `crates/rlmesh/src/editions.rs` knows exactly the recorded editions that are not dropped, and runs at the current one
 - each sealed page matches its checksum
 - sealed records match the last `v*` release tag
 - a stable release has no provisional edition

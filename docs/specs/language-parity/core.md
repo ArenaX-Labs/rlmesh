@@ -271,7 +271,7 @@ text of an author's env or model failure follows COR-27 (COR-P11).
 - **Plumbing impls** at `rs/error.rs` become `pub(crate)`
   functions (R-25).
 - **Editions.** `CURRENT_WORKFLOW_EDITION` (`rs/lib.rs`) is the cohort
-  spelling (`crates/rlmesh-proto/src/lib.rs`), not
+  spelling (`crates/rlmesh/src/editions.rs`), not
   `current_workflow_edition()` (the base, `pyrs/lifecycle.rs`); add the
   function and move the constant, `parse_declared_edition`,
   `PROTOCOL_GENERATION` and `supported_workflow_editions` (`rs/lib.rs`)

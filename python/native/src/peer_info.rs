@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use pyo3::prelude::*;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::gen_stub_pyfunction;
-use rlmesh_proto::{PeerInfoOverride, set_peer_info_override};
+use rlmesh::binding::{PeerInfoOverride, set_peer_info_override};
 
 /// Install the process-wide handshake [`PeerInfoOverride`] from Python.
 ///

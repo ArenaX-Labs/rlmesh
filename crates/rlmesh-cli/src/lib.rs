@@ -293,7 +293,7 @@ fn version(stdout: &mut impl Write, style: Style) -> Result<()> {
         stdout,
         style,
         "Edition",
-        rlmesh_proto::CURRENT_WORKFLOW_EDITION,
+        rlmesh::binding::CURRENT_WORKFLOW_EDITION,
     )?;
     write_key_value(
         stdout,
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(code, 0);
         assert!(stderr.is_empty());
         assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
-        assert!(stdout.contains(rlmesh_proto::CURRENT_WORKFLOW_EDITION));
+        assert!(stdout.contains(rlmesh::binding::CURRENT_WORKFLOW_EDITION));
         assert!(stdout.contains("Distribution"));
         let info = rlmesh::build_info();
         assert!(

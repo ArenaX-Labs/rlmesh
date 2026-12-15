@@ -484,8 +484,7 @@ impl Corners {
 }
 ```
 
-`execution_horizon` is `u32`: the wire field is `uint32`
-(`crates/rlmesh-proto/proto/rlmesh/model/v1/interaction.proto`) and Python
+`execution_horizon` is `u32`, and Python
 caps it at 1,024 (`py/_models/_eval.py`). Default corner bodies in
 Rust return `Error::Runtime` (`ErrorClass::RuntimeError`; Python's
 `NotImplementedError`, folded by R-21, `py/_models/base.py`), with

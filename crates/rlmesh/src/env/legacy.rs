@@ -12,7 +12,7 @@ use crate::binding::spaces::{
     self, CloseRequest, RenderRequest, RenderResult,
     request::{CloseResult, ResetRequest, ResetResult, StepRequest, StepResult},
 };
-use rlmesh_proto::EndpointPhases;
+use crate::timing::EndpointPhases;
 
 /// A single environment: one reset, one action and one transition per endpoint. Use
 /// [`VectorEnv`] only for a deliberately batched local environment.

@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rlmesh::binding::runtime::{RuntimeError, RuntimeReport, RuntimeSessionSpec};
+use rlmesh::binding::{Edition, EditionDefaults};
 use rlmesh_proto::core::v1::AutoresetMode;
 use rlmesh_proto::spaces::v1::{MetaMap, meta_value};
-use rlmesh_proto::{Edition, EditionDefaults};
 use serde_json::{Value, json};
 
 #[path = "runtime_common/mod.rs"]
@@ -231,7 +231,7 @@ async fn refusal_prefix(spec: RuntimeSessionSpec) -> Value {
 }
 
 fn unknown_edition_refusal_prefix(edition: &str) -> Value {
-    let unknown = rlmesh_proto::Edition::parse(edition)
+    let unknown = rlmesh::binding::Edition::parse(edition)
         .expect_err("the runtime refuses an edition this build does not know");
     json!(
         unknown
@@ -250,7 +250,7 @@ fn every_edition_defaults_field_is_pinned_by_a_scenario() {
         driver_owned_reset_modes,
         success_info_keys,
         conformance_warning_info_key,
-    } = *rlmesh_proto::defaults(Edition::E2026_12);
+    } = *rlmesh::binding::edition_defaults(Edition::E2026_12);
 
     assert_eq!(default_max_episode_steps, 100_000);
     assert_eq!(trial_index_option_key, "trial_index");

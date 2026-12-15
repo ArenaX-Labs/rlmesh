@@ -359,19 +359,19 @@ impl LockstepEnv {
         })
     }
 
-    fn timing(&self) -> (Option<u64>, rlmesh_proto::EndpointPhases) {
+    fn timing(&self) -> (Option<u64>, crate::timing::EndpointPhases) {
         let Some(timing) = self.client.last_timing() else {
-            return (None, rlmesh_proto::EndpointPhases::default());
+            return (None, crate::timing::EndpointPhases::default());
         };
         (
             timing.total_ns,
-            rlmesh_proto::EndpointPhases {
+            crate::timing::EndpointPhases {
                 decode_ns: timing.decode_ns.unwrap_or(0),
                 user_ns: timing.user_ns.unwrap_or(0),
                 encode_ns: timing.encode_ns.unwrap_or(0),
                 queue_ns: timing.queue_ns.unwrap_or(0),
                 lane_skew_ns: timing.lane_skew_ns,
-                ..rlmesh_proto::EndpointPhases::default()
+                ..crate::timing::EndpointPhases::default()
             },
         )
     }
@@ -490,7 +490,7 @@ impl RuntimeEnv for RobotEnv {
             observation,
             infos,
             endpoint_total_ns: None,
-            phases: rlmesh_proto::EndpointPhases::default(),
+            phases: crate::timing::EndpointPhases::default(),
         })
     }
 
@@ -525,7 +525,7 @@ impl RuntimeEnv for RobotEnv {
             truncated: vec![truncated],
             infos,
             endpoint_total_ns: None,
-            phases: rlmesh_proto::EndpointPhases::default(),
+            phases: crate::timing::EndpointPhases::default(),
         })
     }
 

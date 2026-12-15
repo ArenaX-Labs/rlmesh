@@ -12,7 +12,7 @@ pub use serve::{ServeCommand, check_serve_command, parse_serve_command, shell_wo
 
 use std::collections::BTreeMap;
 
-use rlmesh_proto::{Edition, PROTOCOL_GENERATION};
+use rlmesh::binding::{Edition, PROTOCOL_GENERATION};
 use rlmesh_session::wire::version::{WIRE_REVISION, wire_revision_name};
 use serde::{Deserialize, Serialize};
 
@@ -524,7 +524,7 @@ pub fn check_editions(runtime: &DescribeRuntime, target: &EditionTarget) -> Chec
              runs it on those values, and one built before them refuses an edition it does not \
              know{}",
             target.editions.as_deref().unwrap_or_default(),
-            rlmesh_proto::renamed_edition_hint(edition)
+            rlmesh::binding::renamed_edition_hint(edition)
                 .map(|hint| format!(" ({hint})"))
                 .unwrap_or_default(),
         )),

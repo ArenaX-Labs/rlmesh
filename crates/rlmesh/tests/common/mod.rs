@@ -9,8 +9,8 @@ use rlmesh::binding::data::{
     EnvError, decode_batched_partial_values, encode_batched_partial_values, meta_map_from_proto,
     meta_map_to_proto,
 };
+use rlmesh::binding::env::EndpointPhases;
 use rlmesh::lockstep::{Reset, Served, Step};
-use rlmesh_proto::EndpointPhases;
 use rlmesh_proto::env::v1::{
     CloseEnvsResponse, RenderRequest, RenderResponse, ResetRequest, ResetResponse, StepRequest,
     StepResponse,

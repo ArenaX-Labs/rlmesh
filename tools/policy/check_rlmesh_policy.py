@@ -484,7 +484,7 @@ EDITION_ARM_RE = re.compile(r'Edition::E\d{4}_\d{2} => "(?P<name>[0-9]{4}\.[0-9]
 
 
 def _edition_arms(lib_text: str) -> list[str]:
-    """The editions ``rlmesh-proto`` names arms for, in source order."""
+    """The editions the ``Edition`` enum names arms for, in source order."""
     return sorted(set(EDITION_ARM_RE.findall(lib_text)))
 
 

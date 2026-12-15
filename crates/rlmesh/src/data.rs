@@ -4,6 +4,9 @@
 mod error;
 pub use error::{EnvError, EnvErrorCode, ProtocolError};
 
+mod info;
+pub use info::lane_final_info;
+
 pub mod spaces;
 pub mod value;
 

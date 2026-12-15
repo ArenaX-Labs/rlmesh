@@ -14,7 +14,7 @@ pub use crate::env::types::{
     StepResult as VectorStepResult,
 };
 pub use crate::env::wire::{WireEnvAdapter, WireLaneAdapter};
-pub use rlmesh_proto::{EndpointPhases, lane_skew_ns};
+pub use crate::timing::{EndpointPhases, lane_skew_ns};
 
 /// The any-arity remote env client both shared clients wrap, and how it dials.
 pub use crate::env::client::{CoreConnect, EnvClientCore};

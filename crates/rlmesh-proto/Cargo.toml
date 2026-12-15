@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-proto"
-description = "Internal RLMesh crate (unstable Rust API): internal driver data types and workflow editions."
+description = "Internal RLMesh crate (unstable Rust API): the step loop's generated driver data types."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

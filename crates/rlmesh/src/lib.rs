@@ -169,6 +169,7 @@ pub mod lockstep;
 #[cfg(feature = "managed")]
 pub mod managed;
 mod model;
+mod peer_info;
 pub mod prelude;
 mod ready;
 pub mod realtime;
@@ -178,6 +179,7 @@ pub mod serve_options;
 pub mod spaces;
 pub mod specs;
 mod tensor;
+mod timing;
 pub mod types;
 mod value;
 mod view;

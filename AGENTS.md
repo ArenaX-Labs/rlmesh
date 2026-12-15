@@ -3,7 +3,7 @@
 RLMesh connects models to environments for evaluation. This repo is the OSS
 framework: Rust crates in `crates/` (the `rlmesh` facade, the v2 session
 `rlmesh-session` and its sans-IO core `rlmesh-protocol`,
-adapters, spaces, CLI, C API, and the internal driver data/editions crate `rlmesh-proto`) and one directory per
+adapters, spaces, CLI, C API, and the step loop's generated data types `rlmesh-proto`) and one directory per
 language binding: `python/` (a maturin build whose extension crate is
 `python/native`), `javascript/`, `csharp/` and `cpp/`. The Python package is
 the supported surface. The managed platform consumes this repo as pinned
@@ -40,9 +40,9 @@ this themselves).
   `rlmesh.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
   goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
   `check:policy` enforces a frozen one.
-  `rlmesh-proto` contains internal driver data and editions, with no wire
+  `rlmesh-proto` holds the step loop's generated data types, with no wire
   compatibility promise; it is published only as an internal dependency of
-  `rlmesh` and `rlmesh-cli`.
+  `rlmesh`.
 - Never hand-edit generated files: regenerate native stubs with
   `mise run generate:python`, and update the Python API surface snapshot
   (`python/surface/`) with the change it records.

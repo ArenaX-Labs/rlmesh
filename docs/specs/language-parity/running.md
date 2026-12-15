@@ -881,7 +881,7 @@ return 0 (0.0, false) and `_len` returns 0. The records are handles, so
   resets (autoreset `DISABLED` or `UNSPECIFIED`, the edition's driver-owned
   modes) truncate at the edition default of 100,000
   steps (`py/_models/_eval.py`; `crates/rlmesh/src/run/runtime/driver.rs`,
-  `crates/rlmesh-proto/src/lib.rs`). Under `NEXT_STEP` autoreset the env
+  `crates/rlmesh/src/editions.rs`). Under `NEXT_STEP` autoreset the env
   owns lane resets: no default bound applies, and explicit caps, seeds and a
   non-zero `trial_index_base` are refused at connect with ValueError
   (`crates/rlmesh/src/run/runtime/spec.rs`).
