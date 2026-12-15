@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The offset estimator is sans-IO and lives in `rlmesh-session-core`.
-pub use rlmesh_session_core::clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
+/// The offset estimator is sans-IO and lives in `rlmesh-protocol`.
+pub use rlmesh_protocol::clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
 
 pub(crate) fn deadline_after(timeout: Duration) -> tokio::time::Instant {
     const FAR: Duration = Duration::from_secs(30 * 365 * 24 * 3600);

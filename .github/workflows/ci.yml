@@ -129,7 +129,7 @@ jobs:
           if [[ "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
           changed="$(git diff --name-only "$base"...HEAD)"
           if grep -qE '^(crates/rlmesh-(session(-core)?|tether)/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|clippy\.toml$|\.mise/tasks/check/sans-io$|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then sansio=true; else sansio=false; fi
-          if grep -qE '^(crates/rlmesh-(device|session|session-core|tether)/|integrations/esp32/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|\.mise/tasks/(build/(esp32|zenoh-pico)|setup/esp32|test/esp32/)|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then esp32=true; else esp32=false; fi
+          if grep -qE '^(crates/rlmesh-(device|protocol|session|tether)/|integrations/esp32/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|\.mise/tasks/(build/(esp32|zenoh-pico)|setup/esp32|test/esp32/)|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then esp32=true; else esp32=false; fi
           printf 'esp32=%s\n' "$esp32" >> "$GITHUB_OUTPUT"
           printf 'sansio=%s\n' "$sansio" | tee -a "$GITHUB_OUTPUT"
 

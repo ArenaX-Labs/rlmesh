@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::wire::codec;
 use crate::wire::{Epoch, HeartbeatEcho, ParticipantId, ParticipantReport, SessionKeys};
-use rlmesh_session_core::auth::RequestWindow;
-use rlmesh_session_core::crypto::{Kind, SealReceiver, SealSender};
+use rlmesh_protocol::auth::RequestWindow;
+use rlmesh_protocol::crypto::{Kind, SealReceiver, SealSender};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use zenoh::Wait;

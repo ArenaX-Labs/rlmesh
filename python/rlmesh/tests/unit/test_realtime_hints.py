@@ -10,9 +10,9 @@ import pytest
 from rlmesh import realtime
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-GOLDEN = REPO_ROOT / "crates" / "rlmesh-session-core" / "tests" / "golden"
+GOLDEN = REPO_ROOT / "crates" / "rlmesh-protocol" / "tests" / "golden"
 SOURCES = [
-    REPO_ROOT / "crates" / "rlmesh-session-core" / "src",
+    REPO_ROOT / "crates" / "rlmesh-protocol" / "src",
     REPO_ROOT / "crates" / "rlmesh-session" / "src",
 ]
 

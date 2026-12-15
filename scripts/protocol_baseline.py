@@ -21,8 +21,8 @@ import tomllib
 
 RESERVED_RE = re.compile(r"(?:^|[{};])\s*reserved\b")
 WIRE_REVISION_RE = re.compile(r"pub const WIRE_REVISION: u32 = (\d+);")
-WIRE_VERSION = "crates/rlmesh-session-core/src/wire/version.rs"
-WIRE_VECTORS = "crates/rlmesh-session-core/tests/vectors/wire"
+WIRE_VERSION = "crates/rlmesh-protocol/src/wire/version.rs"
+WIRE_VECTORS = "crates/rlmesh-protocol/tests/vectors/wire"
 
 
 def _repo_root() -> Path:

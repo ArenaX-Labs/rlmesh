@@ -1917,7 +1917,7 @@ fn rates(taken: &[Taken]) -> (f64, f64, Allocs, Duration) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_boards_view_in_the_demo_session() {
-    use rlmesh_session_core::wire::{DeviceView, codec};
+    use rlmesh_protocol::wire::{DeviceView, codec};
     let world = Arc::new(World::start_rearming().await);
     let eye = ParticipantId::new("eye-1").expect("id");
     let view_of = |world: &World| DeviceView::of(&world.host.snapshot(), &eye);

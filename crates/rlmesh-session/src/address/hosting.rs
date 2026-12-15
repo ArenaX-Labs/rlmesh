@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use rlmesh_session_core::auth::AddressKey;
+use rlmesh_protocol::auth::AddressKey;
 
 use crate::address::HOST_IDENTITY_VAR;
 use crate::address::credentials::{hosted_key, write_private};
@@ -636,7 +636,7 @@ fn gate_in(
 
 fn private_temp_dir(temp: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     let mut random = [0_u8; 16];
-    rlmesh_session_core::crypto::Rng::fill_bytes(&mut crate::host::OsRng, &mut random)
+    rlmesh_protocol::crypto::Rng::fill_bytes(&mut crate::host::OsRng, &mut random)
         .map_err(|err| std::io::Error::other(err.to_string()))?;
     let random: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let dir = temp.join(format!(

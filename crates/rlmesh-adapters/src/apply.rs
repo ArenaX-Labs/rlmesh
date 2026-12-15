@@ -1,7 +1,7 @@
 //! Run a binding's plans on host values: the observation and action [`Value`] trees, Gym
 //! spaces, the JPEG codec and the host-language holes.
 //!
-//! The binder ([`rlmesh_session_core::spec::role`]) decides and converts; this module reads each
+//! The binder ([`rlmesh_protocol::spec::role`]) decides and converts; this module reads each
 //! plan's sources out of the raw observation and places what comes back into the payload tree.
 //! Custom inputs are host-language holes: provide a [`CustomTransform`] to fill them, or use
 //! [`NoCustoms`] when the specs are fully declarative.
@@ -14,7 +14,7 @@ pub(crate) mod value;
 
 use std::collections::BTreeMap;
 
-use rlmesh_session_core::spec::apply::Tensor as Array;
+use rlmesh_protocol::spec::apply::Tensor as Array;
 use rlmesh_spaces::{DType, Tensor};
 
 pub use crate::error::ApplyError;
@@ -98,12 +98,12 @@ pub fn transform_action(
     Ok(value::tensor_from_f32(vec![env.len() as i64], &env))
 }
 
-pub(crate) fn from_core(error: rlmesh_session_core::spec::apply::ApplyError) -> ApplyError {
+pub(crate) fn from_core(error: rlmesh_protocol::spec::apply::ApplyError) -> ApplyError {
     ApplyError::new(error.0)
 }
 
-pub(crate) fn to_core(error: ApplyError) -> rlmesh_session_core::spec::apply::ApplyError {
-    rlmesh_session_core::spec::apply::ApplyError(error.message)
+pub(crate) fn to_core(error: ApplyError) -> rlmesh_protocol::spec::apply::ApplyError {
+    rlmesh_protocol::spec::apply::ApplyError(error.message)
 }
 
 pub(crate) fn from_array(array: Array) -> Result<Tensor, ApplyError> {

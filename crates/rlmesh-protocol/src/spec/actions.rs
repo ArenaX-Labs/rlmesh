@@ -11,8 +11,8 @@
 //! ```
 //! use core::time::Duration;
 //!
-//! use rlmesh_session_core::spec::actions::{self, ChunkStart, JointCommand};
-//! use rlmesh_session_core::spec::ControllerSpec;
+//! use rlmesh_protocol::spec::actions::{self, ChunkStart, JointCommand};
+//! use rlmesh_protocol::spec::ControllerSpec;
 //!
 //! let spec = ControllerSpec::builder()
 //!     .hz(30)
@@ -238,7 +238,7 @@ pub fn velocity() -> Velocity {
 /// part declares them.
 ///
 /// ```
-/// use rlmesh_session_core::spec::actions::{self, Array, DType};
+/// use rlmesh_protocol::spec::actions::{self, Array, DType};
 ///
 /// let mv = actions::custom("x/move")
 ///     .at("game:move")

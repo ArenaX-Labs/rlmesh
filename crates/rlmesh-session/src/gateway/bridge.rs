@@ -40,7 +40,7 @@ use crate::wire::{
 };
 use crate::{MonotonicClock, Participant, ParticipantConfig, SessionError, Transport};
 use bytes::Bytes;
-use rlmesh_session_core::auth::{self, Credential};
+use rlmesh_protocol::auth::{self, Credential};
 use serde_json::json;
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;

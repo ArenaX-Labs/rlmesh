@@ -41,7 +41,7 @@ pub use model::{
     Normalize, PartSource, StackPad, State, StateContainer, Text, TextContainer, Timing,
     render_requests,
 };
-pub use rlmesh_session_core::spec::role::frames::{
+pub use rlmesh_protocol::spec::role::frames::{
     Attr, FRAMES, FrameLaw, FrameRef, PROVENANCES, Provenance, REFERENCES, ReferenceLaw,
 };
 pub use rotation_literal::RotationLiteral;

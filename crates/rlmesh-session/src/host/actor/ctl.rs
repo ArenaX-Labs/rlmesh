@@ -10,9 +10,9 @@ use crate::wire::{
     AuthoritySnapshot, Command, CtlError, CtlReply, CtlStatus, IssuedKey, Lease, ParticipantId,
     ViewReply,
 };
-use rlmesh_session_core::auth::Admit;
-use rlmesh_session_core::crypto::Kind;
-use rlmesh_session_core::crypto::sealed::Header;
+use rlmesh_protocol::auth::Admit;
+use rlmesh_protocol::crypto::Kind;
+use rlmesh_protocol::crypto::sealed::Header;
 use tracing::{debug, info, warn};
 use zenoh::query::Query;
 

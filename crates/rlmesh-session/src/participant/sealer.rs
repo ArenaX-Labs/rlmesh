@@ -9,9 +9,9 @@ use crate::wire::{
     ActionChunk, ChannelId, HistoryQuery, LeaseToken, LockstepRequest, LockstepResponse,
     ParticipantId, Sample, SampleBatch,
 };
-use rlmesh_session_core::auth::{KeyError, StreamWindows};
-use rlmesh_session_core::auth::{Link, LinkError};
-use rlmesh_session_core::crypto::sealed;
+use rlmesh_protocol::auth::{KeyError, StreamWindows};
+use rlmesh_protocol::auth::{Link, LinkError};
+use rlmesh_protocol::crypto::sealed;
 use tokio::sync::mpsc;
 
 use crate::error::SessionError;

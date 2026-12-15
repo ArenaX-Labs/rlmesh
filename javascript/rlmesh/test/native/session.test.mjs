@@ -12,7 +12,7 @@ import { after, afterEach, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as rlmesh from '../../dist/node.js';
 
-const SPEC = new URL('../../../../crates/rlmesh-session-core/tests/', import.meta.url);
+const SPEC = new URL('../../../../crates/rlmesh-protocol/tests/', import.meta.url);
 const WAIT_MS = 10_000;
 
 async function freePort() {

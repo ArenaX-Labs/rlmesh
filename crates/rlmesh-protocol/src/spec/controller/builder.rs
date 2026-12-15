@@ -55,8 +55,8 @@ impl<const N: usize> From<[f64; N]> for PerElement {
 /// `["float32", [17, 3]]` in the map.
 ///
 /// ```
-/// use rlmesh_session_core::spec::inputs::Array;
-/// use rlmesh_session_core::wire::DType;
+/// use rlmesh_protocol::spec::inputs::Array;
+/// use rlmesh_protocol::wire::DType;
 ///
 /// let keypoints = Array::new(DType::F32, [17, 3]);
 /// assert_eq!(keypoints.shape(), &[17, 3]);
@@ -340,10 +340,10 @@ impl From<Value> for ActionEntry {
 /// controller is built, with the normaliser's refusals, each naming the entry.
 ///
 /// ```
-/// use rlmesh_session_core::spec::actions::{self, JointCommand};
-/// use rlmesh_session_core::spec::inputs;
-/// use rlmesh_session_core::spec::controller::Allow;
-/// use rlmesh_session_core::spec::ControllerSpec;
+/// use rlmesh_protocol::spec::actions::{self, JointCommand};
+/// use rlmesh_protocol::spec::inputs;
+/// use rlmesh_protocol::spec::controller::Allow;
+/// use rlmesh_protocol::spec::ControllerSpec;
 ///
 /// let spec = ControllerSpec::builder()
 ///     .hz(30)

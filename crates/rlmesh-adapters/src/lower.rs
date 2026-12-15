@@ -1,21 +1,21 @@
 //! v1 declarations lowered into binder input, and [`resolve`], which binds an env's tags and
-//! spaces to a model's spec through [`rlmesh_session_core::spec::role`].
+//! spaces to a model's spec through [`rlmesh_protocol::spec::role`].
 //!
 //! Lowering rejects what a declaration alone can get wrong (an unknown field, kind, projection,
 //! resample, crop mode, channel order or dtype, a contradictory crop or fill); every check that
 //! needs the other side is the binder's.
 
-use rlmesh_session_core::spec::Projection;
-use rlmesh_session_core::spec::controller::{ImageLayout as Layout, Resample};
-use rlmesh_session_core::spec::plan::Fit;
-use rlmesh_session_core::spec::role::input::{
+use rlmesh_protocol::spec::Projection;
+use rlmesh_protocol::spec::controller::{ImageLayout as Layout, Resample};
+use rlmesh_protocol::spec::plan::Fit;
+use rlmesh_protocol::spec::role::input::{
     Accept, Actuator as RoleActuator, Crop, CustomArms, Env, EnvImage as RoleEnvImage,
     EnvState as RoleEnvState, EnvText as RoleEnvText, EnvUnknown, Image as RoleImage, Leaf,
     LeafKind, Piece, Spec, StackPad as RoleStackPad, State as RoleState, Text as RoleText,
 };
-use rlmesh_session_core::spec::role::{self, Severity};
-use rlmesh_session_core::spec::rotation::Rotation;
-use rlmesh_session_core::wire::DType;
+use rlmesh_protocol::spec::role::{self, Severity};
+use rlmesh_protocol::spec::rotation::Rotation;
+use rlmesh_protocol::wire::DType;
 
 use crate::advisory::{Advisory, AdvisorySeverity};
 use crate::apply::RESAMPLES;

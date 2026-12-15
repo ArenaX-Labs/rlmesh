@@ -48,8 +48,8 @@ use crate::wire::{
     AuthoritySnapshot, ChannelId, PartSpec, ParticipantId, Reason, ReasonCode, SessionKeys,
     TimingSample,
 };
-use rlmesh_session_core::crypto::SignedReceiver;
-use rlmesh_session_core::crypto::signed;
+use rlmesh_protocol::crypto::SignedReceiver;
+use rlmesh_protocol::crypto::signed;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -64,7 +64,7 @@ use crate::report::RunSource;
 use crate::sample::Outlet;
 use crate::transport::Transport;
 #[cfg(doc)]
-use rlmesh_session_core::auth::Credential;
+use rlmesh_protocol::auth::Credential;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
-use rlmesh_session_core::crypto::handshake::{self, IkInitiator, IkResponder};
-use rlmesh_session_core::crypto::{
+use rlmesh_protocol::crypto::handshake::{self, IkInitiator, IkResponder};
+use rlmesh_protocol::crypto::{
     Key, Kind, KindSet, Rng, SealReceiver, SealSender, Security, SignedKind, SignedReceiver,
     SignedSender, StaticKeypair,
 };
@@ -191,7 +191,7 @@ fn mean(total: u64, n: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use rlmesh_session_core::crypto::RngError;
+    use rlmesh_protocol::crypto::RngError;
 
     use super::*;
 

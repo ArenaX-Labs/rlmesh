@@ -1,7 +1,7 @@
 //! Per-stream delivery measurements in the class Worker: rate, latency and
 //! age percentiles and the share of late samples. Measurement only: the
 //! receive rules themselves (epochs, gaps, layout, freshness) are
-//! `rlmesh_session_core::stream`'s.
+//! `rlmesh_protocol::stream`'s.
 
 const BUCKET_NS: i64 = 5_000;
 /// Buckets: 5 µs each up to 50 ms; beyond is the overflow bucket.

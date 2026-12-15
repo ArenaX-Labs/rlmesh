@@ -41,9 +41,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::str::FromStr;
 use std::time::Duration;
 
-pub use rlmesh_session_core::auth::AddressKey;
-use rlmesh_session_core::auth::address::{base32, unbase32};
-use rlmesh_session_core::auth::{Credential, HostIdentity};
+pub use rlmesh_protocol::auth::AddressKey;
+use rlmesh_protocol::auth::address::{base32, unbase32};
+use rlmesh_protocol::auth::{Credential, HostIdentity};
 use zeroize::Zeroizing;
 
 use crate::address::credentials::hosted_key;
@@ -120,7 +120,7 @@ pub const HOST_IDENTITY_VAR: &str = "RLMESH_HOST_IDENTITY";
 pub fn launch_identity() -> Result<(Zeroizing<String>, AddressKey), SessionError> {
     let mut secrets = Zeroizing::new([[0_u8; 32]; 3]);
     for secret in secrets.iter_mut() {
-        rlmesh_session_core::crypto::Rng::fill_bytes(&mut crate::host::OsRng, secret)
+        rlmesh_protocol::crypto::Rng::fill_bytes(&mut crate::host::OsRng, secret)
             .map_err(|err| SessionError::Config(err.to_string()))?;
     }
     let text = Zeroizing::new(secrets.iter().map(base32).collect::<Vec<_>>().join("."));

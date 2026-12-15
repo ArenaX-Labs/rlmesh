@@ -1,4 +1,4 @@
-//! The browser binding's wasm core: `rlmesh_session_core::wire` and `rlmesh_session_core` behind wasm-bindgen,
+//! The browser binding's wasm core: `rlmesh_protocol::wire` and `rlmesh_protocol` behind wasm-bindgen,
 //! instantiated once per class Worker of the `rlmesh` npm package.
 //!
 //! - [`ControlSession`] (the control Worker): this participant's view of the authority, heartbeats and the clock
@@ -26,11 +26,11 @@ use std::collections::{BTreeMap, VecDeque};
 
 use bytes::Bytes;
 use js_sys::{Array, Float64Array, Object, Reflect, Uint8Array};
-use rlmesh_session_core::clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
-use rlmesh_session_core::lease::{LeaseChange, LeaseClient, LeaseState};
-use rlmesh_session_core::stream::{SampleStats, check_sample, is_stale};
-use rlmesh_session_core::wire::codec;
-use rlmesh_session_core::wire::{
+use rlmesh_protocol::clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
+use rlmesh_protocol::lease::{LeaseChange, LeaseClient, LeaseState};
+use rlmesh_protocol::stream::{SampleStats, check_sample, is_stale};
+use rlmesh_protocol::wire::codec;
+use rlmesh_protocol::wire::{
     ActionChunk, AuthoritySnapshot, ChannelId, Command, CtlReply, Epoch, Health, Heartbeat,
     LeaseToken, Mode, ParticipantId, ReasonCode, Request, Sample, StreamSpec, TimingSample,
 };

@@ -8,7 +8,7 @@ use crate::wire::{
     AuthoritySnapshot, ChannelId, ClockMode, Command, CtlReply, Epoch, Heartbeat, KeysAck, Lease,
     Mode, Reason, ReasonCode, ViewReply,
 };
-use rlmesh_session_core::auth::{Link, ReplyOutcome};
+use rlmesh_protocol::auth::{Link, ReplyOutcome};
 use tokio::sync::watch;
 use tracing::{debug, warn};
 use zenoh::query::ConsolidationMode;

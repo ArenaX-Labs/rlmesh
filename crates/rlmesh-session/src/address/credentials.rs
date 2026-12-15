@@ -3,8 +3,8 @@
 
 use std::net::SocketAddr;
 
-use rlmesh_session_core::auth::AddressKey;
-use rlmesh_session_core::auth::Credential;
+use rlmesh_protocol::auth::AddressKey;
+use rlmesh_protocol::auth::Credential;
 use zeroize::Zeroizing;
 
 use crate::address::host_keys::filed_key;

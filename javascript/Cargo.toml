@@ -18,7 +18,7 @@ keywords = ["rl", "evaluation", "runtime", "gymnasium"]
 [workspace.dependencies]
 rlmesh = { path = "../crates/rlmesh" }
 rlmesh-session = { path = "../crates/rlmesh-session", default-features = false }
-rlmesh-session-core = { path = "../crates/rlmesh-session-core" }
+rlmesh-protocol = { path = "../crates/rlmesh-protocol" }
 bytes = "1.9"
 tokio = "1.52"
 

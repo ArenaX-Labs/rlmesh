@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::wire::{ParticipantId, SessionId, TenantId};
-use rlmesh_session_core::auth::{Device, HostIdentity, Pin};
+use rlmesh_protocol::auth::{Device, HostIdentity, Pin};
 
 use crate::authority::SealPolicy;
 use crate::clock::{Clock, MonotonicClock, OffsetEstimatorConfig};

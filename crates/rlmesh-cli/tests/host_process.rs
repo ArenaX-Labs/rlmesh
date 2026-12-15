@@ -437,7 +437,7 @@ async fn a_terminated_host_shuts_down_cleanly_with_its_session_recorded() {
 
 fn fixture(kind: &str, name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../rlmesh-session-core/tests/fixtures")
+        .join("../rlmesh-protocol/tests/fixtures")
         .join(kind)
         .join(format!("{name}.json"));
     std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))

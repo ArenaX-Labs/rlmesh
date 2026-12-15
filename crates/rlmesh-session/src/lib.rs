@@ -3,7 +3,7 @@
 //! A session is a long-lived shared world that participants (embodiments,
 //! controllers, observers) attach to. This crate is the network end over
 //! Zenoh; the sans-IO core ([`wire`], [`spec`], [`authority`], [`lease`],
-//! [`virtual_clock`], [`schedule`]) is re-exported from `rlmesh-session-core`.
+//! [`virtual_clock`], [`schedule`]) is re-exported from `rlmesh-protocol`.
 //!
 //! - [`address`]: the address grammar (`[host/][session/]participant`), the
 //!   hosting rule, and joining a session from another process.
@@ -46,13 +46,13 @@
 #![warn(missing_docs)]
 
 pub mod address;
-pub use rlmesh_session_core::auth;
-pub use rlmesh_session_core::authority;
+pub use rlmesh_protocol::auth;
+pub use rlmesh_protocol::authority;
 pub mod cache;
 pub mod chunk;
 pub mod clock;
 pub mod controller;
-pub use rlmesh_session_core::crypto;
+pub use rlmesh_protocol::crypto;
 pub mod edge;
 pub mod error;
 #[cfg(feature = "gateway")]
@@ -70,11 +70,11 @@ pub mod report;
 pub mod sample;
 pub mod sdk;
 pub mod server;
-pub use rlmesh_session_core::lease;
-pub use rlmesh_session_core::schedule;
-pub use rlmesh_session_core::spec;
+pub use rlmesh_protocol::lease;
+pub use rlmesh_protocol::schedule;
+pub use rlmesh_protocol::spec;
 pub mod transport;
-pub use rlmesh_session_core::virtual_clock;
+pub use rlmesh_protocol::virtual_clock;
 
 /// The log filter a binary or binding starts with when `RUST_LOG` is unset: warnings, none of
 /// Zenoh's. What of Zenoh's matters reaches the caller as a session error.
@@ -108,4 +108,4 @@ pub use transport::{ClassQos, TrafficClass, Transport, TransportConfig, Transpor
 pub use virtual_clock::VirtualConfig;
 
 /// The wire types, re-exported so users need one dependency.
-pub use rlmesh_session_core::wire;
+pub use rlmesh_protocol::wire;

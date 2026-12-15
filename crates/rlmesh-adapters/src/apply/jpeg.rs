@@ -1,6 +1,6 @@
-use rlmesh_session_core::spec::apply::ApplyError;
-use rlmesh_session_core::spec::image::Image;
-use rlmesh_session_core::spec::role::apply::Codec;
+use rlmesh_protocol::spec::apply::ApplyError;
+use rlmesh_protocol::spec::image::Image;
+use rlmesh_protocol::spec::role::apply::Codec;
 
 /// The JPEG codec: `jpeg-encoder` (pinned exactly) to encode, the `image`
 /// crate's reader to decode, so only one codec is vendored.

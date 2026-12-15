@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use rlmesh_session_core::auth::AddressKey;
+use rlmesh_protocol::auth::AddressKey;
 use zeroize::Zeroizing;
 
 use crate::address::hosting::runtime_dirs;

@@ -40,11 +40,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use crate::wire::{AuthoritySnapshot, DeviceView, ParticipantId, SessionKeys};
-use rlmesh_session_core::auth::issuer::GrantId;
-use rlmesh_session_core::auth::{
+use rlmesh_protocol::auth::issuer::GrantId;
+use rlmesh_protocol::auth::{
     Credential, Device, HostAuth, HostIdentity, Keyring, LOCAL_DEVICE, Pin,
 };
-use rlmesh_session_core::crypto::{Rng, RngError, SignedSender};
+use rlmesh_protocol::crypto::{Rng, RngError, SignedSender};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;

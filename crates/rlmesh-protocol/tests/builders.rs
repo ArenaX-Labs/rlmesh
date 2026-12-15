@@ -1,16 +1,16 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rlmesh_session_core::spec::actions::{
+use rlmesh_protocol::spec::actions::{
     self, ChunkStart, GripperCommand, JointCommand, PoseCommand, Reference, SetCommand,
     VelocityCommand, WrenchCommand,
 };
-use rlmesh_session_core::spec::controller::{ActionEntry, InputEntry};
-use rlmesh_session_core::spec::inputs::{
+use rlmesh_protocol::spec::controller::{ActionEntry, InputEntry};
+use rlmesh_protocol::spec::inputs::{
     self, Allow, Array, DType, ImageFormat, ImageLayout, ImageSize, ImuField, JointField,
     PerElement, PoseField, Resample, Rotation, Source, VelocityField, WrenchField,
 };
-use rlmesh_session_core::spec::{ControllerSpec, ControllerSpecBuilder};
+use rlmesh_protocol::spec::{ControllerSpec, ControllerSpecBuilder};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 

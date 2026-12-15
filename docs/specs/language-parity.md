@@ -10,7 +10,7 @@ Python's Stable surface
 (`python/rlmesh/tests/api_surface/snapshots/api_surface.json`, labels in
 [compatibility](https://rlmesh.dev/docs/releases/compatibility/)) defines the nouns, verbs, defaults and
 field names. The wire contract is the realtime session protocol in
-`crates/rlmesh-session-core/proto/`, and this spec does not change it.
+`crates/rlmesh-protocol/proto/`, and this spec does not change it.
 
 ## Sessions in 0.2
 

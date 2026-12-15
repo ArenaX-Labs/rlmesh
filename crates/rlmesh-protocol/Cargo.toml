@@ -1,5 +1,5 @@
 [package]
-name = "rlmesh-session-core"
+name = "rlmesh-protocol"
 description = "Internal RLMesh crate (unstable Rust API): the sans-IO state machines of a real-time session (protocol v2): authority, leases, the virtual clock, clock offsets, input caches, start schedules, stream receive rules and the robot edge. Builds without std."
 version = { workspace = true }
 authors = { workspace = true }

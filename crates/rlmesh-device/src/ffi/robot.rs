@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_char, c_int};
 
-use rlmesh_session_core::wire::{
+use rlmesh_protocol::wire::{
     CtlStatus, EdgeMode, LATE_BUCKETS, Mode, ParticipantId, ReasonCode, SessionId, TenantId,
 };
 
@@ -12,13 +12,13 @@ use super::{
     CRng, RLMESH_DEVICE_ERR_ARG, RLMESH_DEVICE_ERR_CONFIG, RLMESH_DEVICE_ERR_INVALID,
     RLMESH_DEVICE_ERR_NO_MEMORY, RLMESH_DEVICE_ERR_NOT_READY, RLMESH_DEVICE_OK, Random,
 };
-use rlmesh_session_core::auth::Credential;
-use rlmesh_session_core::crypto::{Checked, SignedChecker, StaticKeypair};
+use rlmesh_protocol::auth::Credential;
+use rlmesh_protocol::crypto::{Checked, SignedChecker, StaticKeypair};
 use zeroize::Zeroizing;
 
 use crate::address;
 use crate::provision::Record;
-use rlmesh_session_core::edge::Rejection;
+use rlmesh_protocol::edge::Rejection;
 
 use crate::robot::{
     Action, Config, Dropped, Fault, MAX_RECEIVED, Phase, PublishError, Received, Robot,
@@ -507,10 +507,10 @@ pub unsafe extern "C" fn rlmesh_device_datagram_lane(
     let Some(data) = (unsafe { bytes(data, len) }) else {
         return 0;
     };
-    let Ok((header, _)) = rlmesh_session_core::datagram::Header::parse(data) else {
+    let Ok((header, _)) = rlmesh_protocol::datagram::Header::parse(data) else {
         return 0;
     };
-    if header.kind != rlmesh_session_core::datagram::Kind::Chunk {
+    if header.kind != rlmesh_protocol::datagram::Kind::Chunk {
         return 0;
     }
     // SAFETY: null or valid for a write, per the contract.
@@ -1383,7 +1383,7 @@ pub unsafe extern "C" fn rlmesh_device_robot_status(
 mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
 
-    use rlmesh_session_core::auth::address::base32;
+    use rlmesh_protocol::auth::address::base32;
 
     use super::*;
 
@@ -1391,8 +1391,8 @@ mod tests {
 
     #[test]
     fn a_refused_status_is_the_number_the_host_sends() {
-        use rlmesh_session_core::wire::codec::encode_view_reply;
-        use rlmesh_session_core::wire::{CtlError, ViewReply};
+        use rlmesh_protocol::wire::codec::encode_view_reply;
+        use rlmesh_protocol::wire::{CtlError, ViewReply};
         for status in [
             CtlStatus::InvalidRequest,
             CtlStatus::NotAttached,

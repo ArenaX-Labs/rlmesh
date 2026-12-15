@@ -231,7 +231,7 @@ async function smokeInstall() {
   ok(`installed rlmesh and @rlmesh/${target} from the tarballs, with no registry`);
 
   const repoImport = "'../../javascript/rlmesh/dist/node.js'";
-  const fixture = "'../../crates/rlmesh-session-core/tests/fixtures/robots/ur10e.json'";
+  const fixture = "'../../crates/rlmesh-protocol/tests/fixtures/robots/ur10e.json'";
   let hold = readFileSync("examples/node/hold.mjs", "utf8");
   for (const [from, to] of [
     [repoImport, "'rlmesh'"],
@@ -241,7 +241,7 @@ async function smokeInstall() {
     hold = hold.replace(from, to);
   }
   writeFileSync(join(project, "hold.mjs"), hold);
-  copyFileSync("crates/rlmesh-session-core/tests/fixtures/robots/ur10e.json", join(project, "ur10e.json"));
+  copyFileSync("crates/rlmesh-protocol/tests/fixtures/robots/ur10e.json", join(project, "ur10e.json"));
   writeFileSync(join(project, "check.mjs"), CHECK);
 
   const state = join(scratch, "state");

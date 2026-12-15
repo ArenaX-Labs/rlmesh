@@ -18,9 +18,9 @@ use crate::wire::{
     SampleMeta, SeqRange, SessionKeys, StreamSpec,
 };
 use bytes::Bytes;
-use rlmesh_session_core::auth::Keyring;
-use rlmesh_session_core::crypto::Kind;
-use rlmesh_session_core::crypto::sealed::Header;
+use rlmesh_protocol::auth::Keyring;
+use rlmesh_protocol::crypto::Kind;
+use rlmesh_protocol::crypto::sealed::Header;
 use tracing::{debug, warn};
 use zenoh::Wait;
 use zenoh::query::Query;

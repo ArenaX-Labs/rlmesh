@@ -6,7 +6,7 @@
 //! value: the model's output before its own `invert` and `scale`, and the env's input at its
 //! declared range.
 
-pub use rlmesh_session_core::spec::role::input::Polarity;
+pub use rlmesh_protocol::spec::role::input::Polarity;
 
 pub(crate) fn check_unit(unit: Option<f64>, locus: &str) -> Result<(), String> {
     match unit {

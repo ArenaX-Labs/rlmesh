@@ -1,7 +1,7 @@
 //! Runtime changes of the device table and robot pins.
 
 use crate::wire::{ParticipantId, Role};
-use rlmesh_session_core::auth::{Device, LOCAL_DEVICE, Pin};
+use rlmesh_protocol::auth::{Device, LOCAL_DEVICE, Pin};
 use tracing::{info, warn};
 
 use crate::authority::{AuthorityEvent, DeviceAccess};

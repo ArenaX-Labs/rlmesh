@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::wire::{ChannelId, CtlError, CtlStatus, IssuedKey, Lease, ParticipantId};
-use rlmesh_session_core::auth::issuer::{GrantId, GrantPart, GrantRequest, Prepared};
-use rlmesh_session_core::crypto::Kind;
+use rlmesh_protocol::auth::issuer::{GrantId, GrantPart, GrantRequest, Prepared};
+use rlmesh_protocol::crypto::Kind;
 use tracing::{info, warn};
 
 use crate::host::actor::{Outcome, Waiting};

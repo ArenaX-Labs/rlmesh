@@ -20,7 +20,7 @@ use crate::wire::{
     ChunkTiming, ClockRefusal, CtlError, DatagramStats, Epoch, IssuedKey, Lease, LeaseToken,
     ParticipantId,
 };
-use rlmesh_session_core::auth::issuer::GrantId;
+use rlmesh_protocol::auth::issuer::GrantId;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;

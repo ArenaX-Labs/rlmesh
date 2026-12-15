@@ -8,7 +8,7 @@ use crate::wire::{
     ChunkRef, Command, Epoch, HistoryQuery, HostHealth, Lease, ParticipantId, SampleBatch,
     StreamSpec, VirtualTick, Watermark,
 };
-use rlmesh_session_core::auth;
+use rlmesh_protocol::auth;
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
 

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
-VERSION_RS = "crates/rlmesh-session-core/src/wire/version.rs"
+VERSION_RS = "crates/rlmesh-protocol/src/wire/version.rs"
 REVISION = re.compile(r"pub const WIRE_REVISION: u32 = (\d+);")
 
 SERVE = """

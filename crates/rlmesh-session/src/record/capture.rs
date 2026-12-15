@@ -20,7 +20,7 @@ use crate::wire::{
 };
 use crate::{HealthSubscription, Participant, SampleSubscriber, SessionError, SubscribeOptions};
 use bytes::Bytes;
-use rlmesh_session_core::crypto::sealed::unverified_body;
+use rlmesh_protocol::crypto::sealed::unverified_body;
 use tracing::{debug, warn};
 
 #[derive(Debug)]

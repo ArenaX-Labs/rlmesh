@@ -4,19 +4,17 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use bytes::Bytes;
-use rlmesh_session_core::auth::keyring::KeyError;
-use rlmesh_session_core::auth::{self, Credential, Link, LinkError, ReplyOutcome};
-use rlmesh_session_core::crypto::handshake::IkInitiator;
-use rlmesh_session_core::crypto::{Checked, OpenError, Rng, SignedChecker, SignedError, signed};
-use rlmesh_session_core::datagram::{
-    self, Arrivals, Header as DatagramHeader, Kind as DatagramKind,
-};
-use rlmesh_session_core::edge::{EdgeConfig, EdgeCore, EdgeTick, Rejection};
-use rlmesh_session_core::wire::codec;
-use rlmesh_session_core::wire::version::{
+use rlmesh_protocol::auth::keyring::KeyError;
+use rlmesh_protocol::auth::{self, Credential, Link, LinkError, ReplyOutcome};
+use rlmesh_protocol::crypto::handshake::IkInitiator;
+use rlmesh_protocol::crypto::{Checked, OpenError, Rng, SignedChecker, SignedError, signed};
+use rlmesh_protocol::datagram::{self, Arrivals, Header as DatagramHeader, Kind as DatagramKind};
+use rlmesh_protocol::edge::{EdgeConfig, EdgeCore, EdgeTick, Rejection};
+use rlmesh_protocol::wire::codec;
+use rlmesh_protocol::wire::version::{
     LINK_DATAGRAM, PROTOCOL_MINOR, SPEC_VERSION, VIEW_DEVICE, VIEW_DEVICE_LEAN, VIEW_DEVICE_SEALED,
 };
-use rlmesh_session_core::wire::{
+use rlmesh_protocol::wire::{
     ChannelId, ChannelPriority, ChunkTiming, ClockMode, Command, CtlStatus, DatagramRoutes,
     DatagramStats, DeviceView, Epoch, Health, Heartbeat, Mode, PartSpec, ParticipantId, Plan,
     PriorityClass, Reason, ReasonCode, Role, Sample, SessionId, SessionKeys, StreamSpec, TenantId,
@@ -120,7 +118,7 @@ impl Config {
             session: SessionId::named(crate::address::DEFAULT_SESSION),
             name: ParticipantId::new(record.name.clone()).map_err(|_| ConfigError::Name)?,
             credential: Credential::new(
-                rlmesh_session_core::crypto::StaticKeypair::from_private(&mut private),
+                rlmesh_protocol::crypto::StaticKeypair::from_private(&mut private),
                 record.host_key,
             ),
             robot_json,
@@ -508,7 +506,7 @@ impl DatagramLink {
     }
 }
 
-/// One control tick of a part's command group: session-core's [`EdgeTick`], with the part it
+/// One control tick of a part's command group: `rlmesh-protocol`'s [`EdgeTick`], with the part it
 /// concerns as an index into the map.
 #[derive(Debug, Clone)]
 pub struct Tick {
@@ -1288,7 +1286,7 @@ impl Robot {
         let Ok(attached) = auth::finish(initiator, &msg2) else {
             return self.fail(Fault::Handshake, now_us);
         };
-        if let Some(why) = rlmesh_session_core::wire::version::host_revision_mismatch(
+        if let Some(why) = rlmesh_protocol::wire::version::host_revision_mismatch(
             "the host",
             attached.accept.wire_revision,
         ) {
@@ -2428,13 +2426,13 @@ fn apply_latch(edge: &mut Edge, latch: Latch) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rlmesh_session_core::wire::Member;
-    use rlmesh_session_core::wire::codec::MAX_VIEW_MEMBERS;
+    use rlmesh_protocol::wire::Member;
+    use rlmesh_protocol::wire::codec::MAX_VIEW_MEMBERS;
 
     fn robot() -> Box<Robot> {
         let keypair = |b: u8| {
             let mut private = zeroize::Zeroizing::new([b; 32]);
-            rlmesh_session_core::crypto::StaticKeypair::from_private(&mut private)
+            rlmesh_protocol::crypto::StaticKeypair::from_private(&mut private)
         };
         Robot::new(Config {
             tenant: TenantId::new("test").unwrap(),
@@ -2453,10 +2451,7 @@ mod tests {
     struct Counter(u8);
 
     impl Rng for Counter {
-        fn fill_bytes(
-            &mut self,
-            dest: &mut [u8],
-        ) -> Result<(), rlmesh_session_core::crypto::RngError> {
+        fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rlmesh_protocol::crypto::RngError> {
             for b in dest {
                 self.0 = self.0.wrapping_add(1);
                 *b = self.0;
@@ -2484,12 +2479,12 @@ mod tests {
             .expect("a handshake query");
         assert_eq!(
             hello.wire_revision,
-            rlmesh_session_core::wire::version::WIRE_REVISION
+            rlmesh_protocol::wire::version::WIRE_REVISION
         );
     }
 
-    fn attached() -> (Box<Robot>, rlmesh_session_core::auth::Candidate) {
-        use rlmesh_session_core::auth::{HostAuth, HostIdentity};
+    fn attached() -> (Box<Robot>, rlmesh_protocol::auth::Candidate) {
+        use rlmesh_protocol::auth::{HostAuth, HostIdentity};
         let mut rng = Counter(0);
         let identity = HostIdentity::generate(&mut rng).expect("identity");
         let mut robot = robot();
@@ -2512,7 +2507,7 @@ mod tests {
                 &mut rng,
                 &identity,
                 &hello,
-                &rlmesh_session_core::authority::Access::default(),
+                &rlmesh_protocol::authority::Access::default(),
             )
             .expect("handshake");
         let attached = auth::finish(initiator, &msg2).expect("attached");
@@ -2529,7 +2524,7 @@ mod tests {
         let key = robot.routes.sealed_view.clone();
         let mut seal = |body: &[u8]| {
             host.down
-                .seal(rlmesh_session_core::crypto::Kind::DeviceView, &key, body)
+                .seal(rlmesh_protocol::crypto::Kind::DeviceView, &key, body)
                 .expect("seal")
         };
         let good = DeviceView {
@@ -2594,7 +2589,7 @@ mod tests {
         let sealed = host
             .down
             .seal(
-                rlmesh_session_core::crypto::Kind::DeviceView,
+                rlmesh_protocol::crypto::Kind::DeviceView,
                 &key,
                 &codec::encode_view(&view),
             )

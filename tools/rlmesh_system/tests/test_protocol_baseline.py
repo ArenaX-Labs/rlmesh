@@ -12,14 +12,14 @@ from scripts import protocol_baseline
 def test_regenerating_snapshot_cannot_hide_a_wire_break(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    name = "crates/rlmesh-session-core/proto/rlmesh/test.proto"
+    name = "crates/rlmesh-protocol/proto/rlmesh/test.proto"
     original = b'syntax = "proto3"; package test; message Value { string text = 1; }\n'
     live = tmp_path / name
     live.parent.mkdir(parents=True)
     live.write_bytes(original)
     (tmp_path / "rlmesh.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
-        'proto = "crates/rlmesh-session-core/proto"\n'
+        'proto = "crates/rlmesh-protocol/proto"\n'
         'baseline = "baseline"\nstatus = "frozen"\nfrozen_in = "v0.2.0"\n'
     )
     run = subprocess.run
@@ -51,7 +51,7 @@ def test_frozen_protocol_requires_its_release_tag(
 ) -> None:
     (tmp_path / "rlmesh.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
-        'proto = "crates/rlmesh-session-core/proto"\n'
+        'proto = "crates/rlmesh-protocol/proto"\n'
         'baseline = "baseline"\nstatus = "frozen"\nfrozen_in = "v0.2.0"\n'
     )
 

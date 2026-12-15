@@ -4059,7 +4059,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "rlmesh-adapters 0.1.0",
- "rlmesh-session-core",
+ "rlmesh-protocol",
  "rlmesh-spaces 0.1.0",
  "rlmesh-spaces 0.2.0-alpha.6",
  "serde",
@@ -4110,8 +4110,8 @@ name = "rlmesh-device"
 version = "0.2.0-alpha.6"
 dependencies = [
  "bytes",
+ "rlmesh-protocol",
  "rlmesh-session",
- "rlmesh-session-core",
  "rlmesh-tether",
  "serde_json",
  "tempfile",
@@ -4126,6 +4126,31 @@ version = "0.2.0-alpha.6"
 dependencies = [
  "prost",
  "tonic-prost-build",
+]
+
+[[package]]
+name = "rlmesh-protocol"
+version = "0.2.0-alpha.6"
+dependencies = [
+ "blake2",
+ "blake3",
+ "bytes",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "libm",
+ "poly1305",
+ "prost",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "snow",
+ "subtle",
+ "thiserror",
+ "tonic-prost-build",
+ "uuid",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -4177,7 +4202,7 @@ dependencies = [
  "mcap",
  "rand 0.10.1",
  "rcgen",
- "rlmesh-session-core",
+ "rlmesh-protocol",
  "rustls",
  "serde_json",
  "socket2 0.6.4",
@@ -4192,31 +4217,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zenoh",
- "zeroize",
-]
-
-[[package]]
-name = "rlmesh-session-core"
-version = "0.2.0-alpha.6"
-dependencies = [
- "blake2",
- "blake3",
- "bytes",
- "chacha20poly1305",
- "ed25519-dalek",
- "libm",
- "poly1305",
- "prost",
- "prost-types",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "snow",
- "subtle",
- "thiserror",
- "tonic-prost-build",
- "uuid",
- "x25519-dalek",
  "zeroize",
 ]
 

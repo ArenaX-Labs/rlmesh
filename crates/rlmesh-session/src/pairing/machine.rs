@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rlmesh_session_core::auth::address::{base32, unbase32};
-use rlmesh_session_core::auth::pairing::{
+use rlmesh_protocol::auth::address::{base32, unbase32};
+use rlmesh_protocol::auth::pairing::{
     self, ApproveError, Approved, Handled, PairError, Pairing, Pairings, Pending, Progress,
 };
-use rlmesh_session_core::auth::{Credential, HostIdentity};
-use rlmesh_session_core::crypto::{Rng, Sas, StaticKeypair};
+use rlmesh_protocol::auth::{Credential, HostIdentity};
+use rlmesh_protocol::crypto::{Rng, Sas, StaticKeypair};
 use tokio_util::sync::CancellationToken;
 use zenoh::Wait;
 use zenoh::query::{ConsolidationMode, Query};
@@ -55,7 +55,7 @@ pub async fn pair(
     kind: &'static str,
     mut show: impl FnMut(Sas),
 ) -> Result<Paired, SessionError> {
-    let key_error = |err: rlmesh_session_core::crypto::RngError| SessionError::Key(err.to_string());
+    let key_error = |err: rlmesh_protocol::crypto::RngError| SessionError::Key(err.to_string());
     let device = StaticKeypair::generate(&mut OsRng).map_err(key_error)?;
     let mut exchange = [0_u8; 16];
     OsRng.fill_bytes(&mut exchange).map_err(key_error)?;

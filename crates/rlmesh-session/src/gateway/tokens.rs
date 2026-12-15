@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use rlmesh_session_core::auth::Credential;
-use rlmesh_session_core::auth::address::{base32, unbase32};
-use rlmesh_session_core::crypto::lp::kdf;
-use rlmesh_session_core::crypto::{Key, Rng, StaticKeypair};
+use rlmesh_protocol::auth::Credential;
+use rlmesh_protocol::auth::address::{base32, unbase32};
+use rlmesh_protocol::crypto::lp::kdf;
+use rlmesh_protocol::crypto::{Key, Rng, StaticKeypair};
 use zeroize::Zeroizing;
 
 use crate::address;

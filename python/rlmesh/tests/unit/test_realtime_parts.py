@@ -16,7 +16,7 @@ from rlmesh.realtime import Command, Safe, parts
 FIXTURES = (
     Path(__file__).resolve().parents[4]
     / "crates"
-    / "rlmesh-session-core"
+    / "rlmesh-protocol"
     / "tests"
     / "fixtures"
     / "robots"

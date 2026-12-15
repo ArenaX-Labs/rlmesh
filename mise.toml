@@ -273,7 +273,7 @@ wait_for = ["setup:python"]
 run = '''
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" &&
   cargo nextest run --workspace --all-targets -E 'not (binary(parity_fixtures) | binary(parity_defaults))' &&
-  cargo nextest run -p rlmesh-cli -p rlmesh-session -p rlmesh-session-core --all-targets --features {{vars.fenced_test}} &&
+  cargo nextest run -p rlmesh-cli -p rlmesh-session -p rlmesh-protocol --all-targets --features {{vars.fenced_test}} &&
   cargo test --workspace --doc
 '''
 

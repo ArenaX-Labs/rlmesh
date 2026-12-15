@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use rlmesh_session_core::wire::PartPath;
+use rlmesh_protocol::wire::PartPath;
 
 /// The top-level keys of `json`, in order, each a valid part path, or `None` when `json`
 /// isn't one JSON object (well formed throughout) with distinct valid keys.
@@ -221,7 +221,7 @@ impl Scanner<'_> {
 
 #[cfg(test)]
 mod tests {
-    use rlmesh_session_core::spec::normalise::authored_paths;
+    use rlmesh_protocol::spec::normalise::authored_paths;
 
     use super::*;
 

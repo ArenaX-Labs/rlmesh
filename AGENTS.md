@@ -2,7 +2,7 @@
 
 RLMesh connects models to environments for evaluation. This repo is the OSS
 framework: Rust crates in `crates/` (the `rlmesh` facade, the v2 session
-`rlmesh-session` and its sans-IO core `rlmesh-session-core`,
+`rlmesh-session` and its sans-IO core `rlmesh-protocol`,
 adapters, spaces, CLI, C API, and the internal driver data/editions crate `rlmesh-proto`) and the `rlmesh` Python package in
 `python/rlmesh/` (a maturin build whose extension crate is
 `python/rlmesh/rust`). The Python package is the supported surface. The
@@ -35,10 +35,10 @@ refreshes it (`test` and `test:affected` do this themselves).
 
 ## Rules
 
-- The realtime session protocol `crates/rlmesh-session-core/proto/` is the
+- The realtime session protocol `crates/rlmesh-protocol/proto/` is the
   only governed wire contract (`[protocols."rlmesh-realtime-v1"]` in
   `rlmesh.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
-  goldens (`crates/rlmesh-session-core/tests/vectors/wire`) guard encodings;
+  goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
   `protocol:baseline-verify` and `protocol:breaking` enforce a frozen one.
   `rlmesh-proto` contains internal driver data and editions, with no wire
   compatibility promise; it is published only as an internal dependency of

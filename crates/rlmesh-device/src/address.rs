@@ -1,6 +1,6 @@
 use alloc::string::{String, ToString};
 
-use rlmesh_session_core::auth::AddressKey;
+use rlmesh_protocol::auth::AddressKey;
 
 /// The session a host address without one names.
 pub const DEFAULT_SESSION: &str = "default";
@@ -58,7 +58,7 @@ pub fn parse(text: &str) -> Option<Address> {
 
 #[cfg(test)]
 mod tests {
-    use rlmesh_session_core::auth::address::base32;
+    use rlmesh_protocol::auth::address::base32;
 
     use super::*;
 

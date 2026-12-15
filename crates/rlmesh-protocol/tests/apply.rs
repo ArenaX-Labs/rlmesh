@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
-use rlmesh_session_core::spec::apply::{Tensor, Value};
-use rlmesh_session_core::spec::{Binding, ControllerSpec, RunOptions, bind, normalise};
-use rlmesh_session_core::wire::part::{DType, Layout, PartSpec};
-use rlmesh_session_core::wire::version::SPEC_VERSION;
-use rlmesh_session_core::wire::{ChannelId, ParticipantId};
+use rlmesh_protocol::spec::apply::{Tensor, Value};
+use rlmesh_protocol::spec::{Binding, ControllerSpec, RunOptions, bind, normalise};
+use rlmesh_protocol::wire::part::{DType, Layout, PartSpec};
+use rlmesh_protocol::wire::version::SPEC_VERSION;
+use rlmesh_protocol::wire::{ChannelId, ParticipantId};
 
 fn fixture(kind: &str, name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

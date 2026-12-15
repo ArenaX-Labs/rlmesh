@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rlmesh_session_core::datagram::{self, HEADER_LEN, MAX_DATAGRAM};
+use rlmesh_protocol::datagram::{self, HEADER_LEN, MAX_DATAGRAM};
 use tracing::{info, warn};
 
 use crate::host::HostActor;

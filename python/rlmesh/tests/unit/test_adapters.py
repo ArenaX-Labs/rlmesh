@@ -803,7 +803,7 @@ def test_role_constants_match_rust_crate():
     roles_dir = (
         Path(__file__).resolve().parents[4]
         / "crates"
-        / "rlmesh-session-core"
+        / "rlmesh-protocol"
         / "src"
         / "spec"
         / "role"

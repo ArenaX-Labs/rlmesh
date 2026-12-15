@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::wire::codec;
 use crate::wire::{CtlError, CtlStatus, Role};
-use rlmesh_session_core::auth::issuer::Joining;
+use rlmesh_protocol::auth::issuer::Joining;
 use tracing::{debug, info, warn};
 use zenoh::query::Query;
 

@@ -2,8 +2,8 @@
 
 use crate::wire::codec;
 use crate::wire::{CtlError, CtlStatus};
-use rlmesh_session_core::auth::issuer::StreamSlot;
-use rlmesh_session_core::crypto::Kind;
+use rlmesh_protocol::auth::issuer::StreamSlot;
+use rlmesh_protocol::crypto::Kind;
 use tracing::warn;
 
 use crate::host::{HostActor, OsRng, lock};

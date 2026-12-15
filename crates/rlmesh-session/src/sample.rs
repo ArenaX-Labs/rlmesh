@@ -42,7 +42,7 @@ use crate::wire::{
     SampleBatch, StreamSpec,
 };
 use bytes::Bytes;
-use rlmesh_session_core::auth::StreamWindows;
+use rlmesh_protocol::auth::StreamWindows;
 use tokio::sync::{Notify, watch};
 use tracing::{debug, warn};
 use zenoh::Wait;
@@ -54,8 +54,8 @@ use crate::error::SessionError;
 use crate::participant::Sealer;
 
 use crate::transport::{TrafficClass, Transport, declare_publisher, stream_qos};
-pub use rlmesh_session_core::stream::SampleStats;
-use rlmesh_session_core::stream::{check_sample, is_stale};
+pub use rlmesh_protocol::stream::SampleStats;
+use rlmesh_protocol::stream::{check_sample, is_stale};
 
 const FREE: u8 = 0;
 const GATED: u8 = 1;

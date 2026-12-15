@@ -214,7 +214,7 @@ mod unknown_kind_tests {
         );
         let adapter = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model).expect("resolves");
         let advisories = adapter.advisories();
-        let hits: Vec<&rlmesh_session_core::spec::role::Advisory> = advisories
+        let hits: Vec<&rlmesh_protocol::spec::role::Advisory> = advisories
             .iter()
             .filter(|a| a.message.contains("ad-hoc role"))
             .collect();
@@ -273,7 +273,7 @@ mod part_tests {
     use crate::lower::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
-    use rlmesh_session_core::spec::role::Severity as AdvisorySeverity;
+    use rlmesh_protocol::spec::role::Severity as AdvisorySeverity;
 
     fn space(json: &str) -> SpaceView {
         serde_json::from_str(json).expect("parse space")
@@ -1194,7 +1194,7 @@ mod provenance_tests {
     use crate::lower::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
-    use rlmesh_session_core::spec::role::Severity as AdvisorySeverity;
+    use rlmesh_protocol::spec::role::Severity as AdvisorySeverity;
 
     const OBS: &str = r#"{"kind":"dict","dtype":"unspecified","keys":["rot"],"children":[
         {"kind":"box","shape":[4],"dtype":"float32"}]}"#;

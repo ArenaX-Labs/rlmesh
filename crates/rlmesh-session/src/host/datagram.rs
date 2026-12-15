@@ -1,7 +1,7 @@
 //! The host's datagram path ([`DatagramRelay`]): a robot's realtime parts
 //! between the host and its board over UDP, instead of the session's TCP
 //! links, where one lost frame holds back everything behind it until it is
-//! sent again (see [`rlmesh_session_core::datagram`]).
+//! sent again (see [`rlmesh_protocol::datagram`]).
 //!
 //! The host is the relay. Down, it subscribes to each routed part's chunk key and forwards the
 //! sealed bytes in a datagram, newest only: a chunk that finds the previous one still waiting for
@@ -19,10 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use rlmesh_session_core::auth::Keyring;
-use rlmesh_session_core::auth::keyring::StreamWindows;
-use rlmesh_session_core::crypto::Kind as SealedKind;
-use rlmesh_session_core::datagram::{
+use rlmesh_protocol::auth::Keyring;
+use rlmesh_protocol::auth::keyring::StreamWindows;
+use rlmesh_protocol::crypto::Kind as SealedKind;
+use rlmesh_protocol::datagram::{
     self, Arrivals, Header, Kind, Latest, Learned, MAX_RECEIVED, RouteIds,
 };
 use tokio::net::UdpSocket;

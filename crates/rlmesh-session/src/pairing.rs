@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rlmesh_session_core::crypto::StaticKeypair;
+use rlmesh_protocol::crypto::StaticKeypair;
 
 use crate::wire::PairInfo;
 

@@ -1,6 +1,6 @@
 //! Runs under Node through `wasm-bindgen-test-runner` (no browser):
 //! `mise run test:js:wasm`. Fixtures are real v2 messages, encoded by
-//! `rlmesh_session_core::wire` and normalised by `rlmesh_session_core::spec`.
+//! `rlmesh_protocol::wire` and normalised by `rlmesh_protocol::spec`.
 #![cfg(target_arch = "wasm32")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use js_sys::{Array, Float64Array, Reflect, Uint8Array};
-use rlmesh_session_core::spec::normalise;
-use rlmesh_session_core::wire::codec;
-use rlmesh_session_core::wire::version::SPEC_VERSION;
-use rlmesh_session_core::wire::{
+use rlmesh_protocol::spec::normalise;
+use rlmesh_protocol::wire::codec;
+use rlmesh_protocol::wire::version::SPEC_VERSION;
+use rlmesh_protocol::wire::{
     Applied, AuthoritySnapshot, BindingRecord, ChannelId, ClockMapping, ClockMode, Command,
     CtlError, CtlReply, CtlStatus, EdgeMode, Epoch, Fingerprint, HeartbeatEcho, LastStop, Lease,
     LeaseToken, Mode, PartSpec, ParticipantId, PriorityClass, Reason, ReasonCode, Sample,

@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rlmesh_session_core::spec::bind::{BindError, Binding, Code, Status, waiting_before_any};
-use rlmesh_session_core::spec::controller::Allow;
-use rlmesh_session_core::spec::{ControllerSpec, RunOptions, Target, bind, bind_in, normalise};
-use rlmesh_session_core::wire::version::SPEC_VERSION;
-use rlmesh_session_core::wire::{
+use rlmesh_protocol::spec::bind::{BindError, Binding, Code, Status, waiting_before_any};
+use rlmesh_protocol::spec::controller::Allow;
+use rlmesh_protocol::spec::{ControllerSpec, RunOptions, Target, bind, bind_in, normalise};
+use rlmesh_protocol::wire::version::SPEC_VERSION;
+use rlmesh_protocol::wire::{
     ChannelId, ContractMode, PartSpec, ParticipantId, ParticipantInfo, PriorityClass, Role,
 };
 
@@ -64,7 +64,7 @@ fn refused(
     controller_name: &str,
     robot_name: &str,
     options: RunOptions,
-) -> rlmesh_session_core::spec::Refusal {
+) -> rlmesh_protocol::spec::Refusal {
     let parts = robot(robot_name);
     match bind(&controller(controller_name), &parts, &options) {
         Ok(binding) => panic!("{controller_name} on {robot_name} bound:\n{binding}"),
@@ -80,7 +80,7 @@ fn plan(binding: &Binding, entry: &str) -> String {
         .unwrap_or_else(|| panic!("no input {entry}"))
 }
 
-fn codes(refusal: &rlmesh_session_core::spec::Refusal) -> Vec<(Code, String)> {
+fn codes(refusal: &rlmesh_protocol::spec::Refusal) -> Vec<(Code, String)> {
     refusal
         .problems
         .iter()
@@ -866,7 +866,7 @@ fn fingerprints_follow_the_table() {
             .all(|g| g.dt == Duration::from_nanos(66_666_667))
     );
     assert_eq!(
-        rlmesh_session_core::spec::canonical::fingerprint(&a.table_json()),
+        rlmesh_protocol::spec::canonical::fingerprint(&a.table_json()),
         a.fingerprint
     );
 }
@@ -1097,8 +1097,7 @@ fn a_custom_kind_blanks_from_its_fields_schema() {
         "{}",
         bound.table()
     );
-    let rlmesh_session_core::spec::apply::Value::Dict(fields) = row.apply(&[]).expect("blank")
-    else {
+    let rlmesh_protocol::spec::apply::Value::Dict(fields) = row.apply(&[]).expect("blank") else {
         panic!("not a dict");
     };
     let shapes: Vec<(String, Vec<u32>)> = fields
@@ -1399,7 +1398,7 @@ fn input_fields_keep_their_dtype_and_affines_count_elements() {
 
 #[test]
 fn an_absent_optional_input_blanks_to_its_declared_shape_and_preprocessing() {
-    use rlmesh_session_core::spec::plan::Step;
+    use rlmesh_protocol::spec::plan::Step;
     let blank = |entry: &str| {
         let controller = format!(r#"{{"hz": 10, "inputs": {{"x": {entry}}}, "allow": ["blank"]}}"#);
         let b = inline(&controller, "ur10e").unwrap_or_else(|e| panic!("{entry}: {e}"));
@@ -1478,7 +1477,7 @@ fn a_bindings_leased_channels_and_wire_table_follow_its_actions() {
         (Some("pi0_single"), Some("ur10e"))
     );
     assert_eq!(
-        rlmesh_session_core::spec::canonical::fingerprint(&text),
+        rlmesh_protocol::spec::canonical::fingerprint(&text),
         b.fingerprint,
         "the table text sent on the wire is what the fingerprint covers"
     );

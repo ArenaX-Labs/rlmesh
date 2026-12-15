@@ -17,7 +17,7 @@ use crate::apply::{CustomTransform, Value};
 use crate::error::ApplyError;
 use crate::path::NodePath;
 use crate::plans::{Binding as ResolvedAdapter, ImagePlan, ObsPlan, StackedPlacement};
-use rlmesh_session_core::spec::role::input::StackPad;
+use rlmesh_protocol::spec::role::input::StackPad;
 
 // Mirrors the spec's `MAX_STACK`; bounds in-process callers so a window cannot grow without limit.
 const MAX_STACK: usize = 64;

@@ -3,8 +3,8 @@
 use crate::wire::codec;
 use crate::wire::version::{VIEW_DEVICE, VIEW_DEVICE_LEAN, VIEW_DEVICE_SEALED};
 use crate::wire::{AuthoritySnapshot, DeviceView, Lease, ParticipantId, Role};
-use rlmesh_session_core::crypto::SignedKind;
-use rlmesh_session_core::crypto::sealed::Kind;
+use rlmesh_protocol::crypto::SignedKind;
+use rlmesh_protocol::crypto::sealed::Kind;
 use tracing::warn;
 use zenoh::Wait;
 use zenoh::query::Query;

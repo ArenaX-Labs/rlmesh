@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use rlmesh_session_core::crypto::StaticKeypair;
+use rlmesh_protocol::crypto::StaticKeypair;
 use rlmesh_tether::cobs::Decoder;
 use rlmesh_tether::frame::{Frame, MAX_DECODED};
 use rlmesh_tether::msg::Receiver;

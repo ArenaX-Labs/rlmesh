@@ -47,7 +47,7 @@ CRATE_ORDER = [
     "rlmesh-spaces",
     "rlmesh-proto",
     "rlmesh-tether",
-    "rlmesh-session-core",
+    "rlmesh-protocol",
     "rlmesh-adapters",
     "rlmesh-session",
     "rlmesh",

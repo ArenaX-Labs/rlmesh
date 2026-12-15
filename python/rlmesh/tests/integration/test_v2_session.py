@@ -21,7 +21,7 @@ from robots import connect
 from typed_results import check
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-SPEC = REPO_ROOT / "crates" / "rlmesh-session-core" / "tests"
+SPEC = REPO_ROOT / "crates" / "rlmesh-protocol" / "tests"
 WAIT = 10.0
 
 UR_JOINTS = [

@@ -13,8 +13,8 @@
 //! ```
 //! use core::time::Duration;
 //!
-//! use rlmesh_session_core::spec::inputs::{self, Allow, DType, JointField};
-//! use rlmesh_session_core::spec::ControllerSpec;
+//! use rlmesh_protocol::spec::inputs::{self, Allow, DType, JointField};
+//! use rlmesh_protocol::spec::ControllerSpec;
 //!
 //! let spec = ControllerSpec::builder()
 //!     .hz(15)
@@ -366,7 +366,7 @@ pub fn success() -> Event {
 /// A custom kind `ns/name`, read with its fields as the part declares them.
 ///
 /// ```
-/// use rlmesh_session_core::spec::inputs::{self, Array, DType};
+/// use rlmesh_protocol::spec::inputs::{self, Array, DType};
 ///
 /// let boxes = inputs::custom("yolo/boxes")
 ///     .at("tracker:boxes")
@@ -381,7 +381,7 @@ pub fn custom(kind: impl Into<String>) -> Custom {
 /// kind declares them (`joints`, `hand`, `imu` and custom kinds).
 ///
 /// ```
-/// use rlmesh_session_core::spec::inputs;
+/// use rlmesh_protocol::spec::inputs;
 ///
 /// let pose = serde_json::json!({
 ///     "kind": "pose/coco17", "hz": 30, "fields": {"kp": ["float32", [17, 3]]}

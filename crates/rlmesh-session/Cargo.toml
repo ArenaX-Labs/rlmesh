@@ -29,7 +29,7 @@ dirs = { workspace = true }
 futures = { workspace = true, optional = true }
 mcap = { workspace = true, optional = true }
 rand = { workspace = true }
-rlmesh-session-core = { workspace = true }
+rlmesh-protocol = { workspace = true }
 rustls = { workspace = true, optional = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -77,7 +77,7 @@ gateway = [
   "dep:tokio-rustls",
   "dep:tower-http",
   "dep:tracing-subscriber",
-  "rlmesh-session-core/gateway",
+  "rlmesh-protocol/gateway",
   "tokio/net",
 ]
 record = ["dep:mcap"]

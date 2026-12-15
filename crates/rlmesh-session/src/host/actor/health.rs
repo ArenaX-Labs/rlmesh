@@ -2,7 +2,7 @@
 
 use crate::wire::codec;
 use crate::wire::{HostHealth, LinkHealth, ParticipantId};
-use rlmesh_session_core::crypto::SignedKind;
+use rlmesh_protocol::crypto::SignedKind;
 use tracing::{debug, warn};
 use zenoh::sample::SampleKind;
 

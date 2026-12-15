@@ -15,7 +15,7 @@ A browser page cannot open a v2 session's own transport: it has no raw TCP
 or UDP, so neither Zenoh nor gRPC can run there. The browser binding is
 three pieces instead:
 
-- **The sans-IO core in wasm.** `javascript/rlmesh/wasm` (`rlmesh-wasm`) wraps `rlmesh-session-core`
+- **The sans-IO core in wasm.** `javascript/rlmesh/wasm` (`rlmesh-wasm`) wraps `rlmesh-protocol`
   (the v2 wire and the state machines: the clock
   offset estimator, the holder side of a lease, the receive rules) with
   wasm-bindgen. One wasm Module is compiled once and instantiated in three
@@ -57,7 +57,7 @@ the stream keys the token's device may read. From then on:
   the binding's fingerprint); the gateway forwards it through the
   participant and returns the host's `CtlReply`. Preemption, command groups
   and fencing are the host's rules. The browser's
-  `rlmesh_session_core::lease::LeaseClient` only tracks a local deadline
+  `rlmesh_protocol::lease::LeaseClient` only tracks a local deadline
   that is a conservative lower bound of the host's expiry
   (`expires − θ − ε`, and the request's send time plus the ttl): a late
   renewal never extends a lease that already expired locally.
@@ -217,7 +217,7 @@ binaryen's wasm-opt) are scoped in `javascript/mise.toml` with their own
 lock, like the C# tools: `setup:js` installs them, the wasm32 Rust target
 and the npm dev dependencies, and no other check needs them.
 
-The sans-IO crate (`rlmesh-session-core`: the wire, the spec and the state
+The sans-IO crate (`rlmesh-protocol`: the wire, the spec and the state
 machines) carries its own `clippy.toml` that bans `Instant::now`,
 `SystemTime::now`, `thread::spawn` and `thread::sleep` (clippy does not merge
 config files, so it repeats the workspace settings). `check:sans-io` builds it for wasm32-unknown-unknown,

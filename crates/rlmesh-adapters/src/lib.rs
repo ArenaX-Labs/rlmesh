@@ -6,7 +6,7 @@
 //! (`ObsNode`, `InputNode`) whose containers mirror the runtime's, addressed
 //! by structured paths (`NodePath`). [`v1::resolve`] joins an env's tags
 //! against its spaces and binds both declarations with the binder's Gym door
-//! ([`rlmesh_session_core::spec::role`]), which decides every conversion and
+//! ([`rlmesh_protocol::spec::role`]), which decides every conversion and
 //! runs it; this crate walks the host values (observation trees, Gym spaces,
 //! frame windows) around it. No code is ever evaluated from spec data: custom
 //! transforms resolve to host-language callbacks that bindings materialize.
@@ -28,8 +28,8 @@ mod space_view;
 mod spec;
 mod stateful;
 
-pub use rlmesh_session_core::spec::role::roles;
-use rlmesh_session_core::spec::role::{path, plan as plans};
+pub use rlmesh_protocol::spec::role::roles;
+use rlmesh_protocol::spec::role::{path, plan as plans};
 use rlmesh_spaces::advisory;
 
 /// Version 1 of the adapter spec format and resolution semantics.

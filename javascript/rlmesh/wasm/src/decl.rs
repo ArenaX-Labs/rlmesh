@@ -7,9 +7,9 @@
 //! field by field in declaration order; JPEG frames, raw `u8 [H, W, 3]`
 //! images and text cross as bytes.
 
-use rlmesh_session_core::wire::part::{DType, FieldSpec, Layout};
-use rlmesh_session_core::wire::path::APPLIED;
-use rlmesh_session_core::wire::{
+use rlmesh_protocol::wire::part::{DType, FieldSpec, Layout};
+use rlmesh_protocol::wire::path::APPLIED;
+use rlmesh_protocol::wire::{
     AuthoritySnapshot, ChannelId, ChannelPriority, CommandSpec, EdgeMode, Encoding, Mode, PartSpec,
     ParticipantId, PriorityClass, ReasonCode, StreamSpec,
 };
@@ -435,7 +435,7 @@ mod tests {
             max_clock_error: CommandSpec::default_max_clock_error(
                 CommandSpec::DEFAULT_MAX_ACTION_AGE,
             ),
-            merge: rlmesh_session_core::wire::MergePolicy::Replace,
+            merge: rlmesh_protocol::wire::MergePolicy::Replace,
             reference: String::new(),
             group: None,
             binary: false,

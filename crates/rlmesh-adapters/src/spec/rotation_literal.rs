@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use rlmesh_session_core::spec::rotation::{self, Matrix};
+use rlmesh_protocol::spec::rotation::{self, Matrix};
 
 use crate::spec::RotationEncoding;
 

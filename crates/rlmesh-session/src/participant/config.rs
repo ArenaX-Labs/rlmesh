@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::wire::version::LEASE_HANDBACK;
 use crate::wire::{ParticipantId, PriorityClass, Reason, Role, SessionId, TenantId};
-use rlmesh_session_core::auth::Credential;
+use rlmesh_protocol::auth::Credential;
 
 use crate::clock::{Clock, MonotonicClock};
 #[cfg(doc)]
