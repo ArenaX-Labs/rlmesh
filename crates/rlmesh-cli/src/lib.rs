@@ -66,7 +66,11 @@ pub async fn run_cli_in(
     let stderr_style = Style::for_terminal(stderr_is_terminal);
     let command = Cli::command()
         .color(ColorChoice::Never)
-        .version(build::VERSION_LINE.as_str());
+        .version(build::VERSION_LINE.as_str())
+        .mut_subcommand("host", |host| {
+            host.version(build::VERSION_LINE.as_str())
+                .display_name("rlmeshd")
+        });
     let cli = match command
         .try_get_matches_from(std::iter::once(OsString::from("rlmesh")).chain(argv))
         .and_then(|matches| Cli::from_arg_matches(&matches))
@@ -430,6 +434,18 @@ mod tests {
             assert_eq!(stdout, format!("rlmesh {}\n", *build::VERSION_LINE));
             assert!(!stdout.contains("edition"), "{stdout}");
             assert!(!stdout.contains("session wire"), "{stdout}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rlmeshd_version_prints_one_short_line_under_its_own_name() {
+        for flag in ["--version", "-V"] {
+            let (code, stdout, stderr) =
+                run_for_test(&[invoked_as(OsStr::new("rlmeshd")), &[flag]].concat()).await;
+
+            assert_eq!(code, 0);
+            assert!(stderr.is_empty(), "{stderr}");
+            assert_eq!(stdout, format!("rlmeshd {}\n", *build::VERSION_LINE));
         }
     }
 

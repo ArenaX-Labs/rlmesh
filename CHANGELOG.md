@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Fixed
 
+- `rlmeshd --version` (and `-V`) prints what `rlmesh --version` does, under its own name (`rlmeshd 0.2.0-alpha.6 (1a2b3c4d5e6f)`), where it failed with `unexpected argument '--version' found`.
 - An actuator's `invert` keeps a continuous command within its range. It reflects the value, `low + high - value`, within the env actuator's range (by default the action space's bounds), else the model's, where it used to negate it. A model declaring `range=(0, 1), invert=True` against a `(0, 1)` gripper sent `-0.3` for `0.3`, and now sends `0.7`. On a range symmetric about zero, such as `(-1, 1)`, nothing changes.
 - A `binary` actuator on an env range that is not symmetric about zero snaps to the range's ends, `0` and `1` for a `(0, 1)` gripper, where it sent `-1` and `+1`. With no `threshold`, it splits at the middle of the range, so a binary `(0, 1)` gripper both opens and closes; it could only ever open. A declared `threshold` splits where it did, with `invert` still a sign change for the decision. On a range symmetric about zero nothing changes.
 - A `flip_gripper` polarity reversal reverses a command as `invert` does, within the same range, so a binary gripper bridged by polarity closes on an asymmetric range. It reflected within the env's range only and could only ever open there.
