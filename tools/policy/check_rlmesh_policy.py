@@ -16,6 +16,11 @@ from typing import Any
 
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import registry as registry_module
+from registry import Registry, VersionFile
+
 VERSION_RE = re.compile(
     r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
     r"(?:(?:[-._]?(?:alpha|beta|rc|a|b)\.?\d+))?"
@@ -68,12 +73,22 @@ class Artifact:
     publish: bool
 
     @classmethod
-    def from_manifest(cls, repo_root: Path, raw: dict[str, Any]) -> Artifact:
+    def from_manifest(cls, registry: Registry, raw: dict[str, Any]) -> Artifact:
+        name = _required_str(raw, "name")
+        ecosystem = _required_str(raw, "ecosystem")
+        if ecosystem == "cargo":
+            if name not in registry.crates:
+                raise ValueError(
+                    f"[[artifact]] cargo:{name} is not a Cargo workspace member"
+                )
+            manifest = registry.root / registry.crates[name].manifest
+        else:
+            manifest = registry.root / _required_str(raw, "manifest")
         return cls(
             id=_required_str(raw, "id"),
-            name=_required_str(raw, "name"),
-            ecosystem=_required_str(raw, "ecosystem"),
-            manifest=repo_root / _required_str(raw, "manifest"),
+            name=name,
+            ecosystem=ecosystem,
+            manifest=manifest,
             version=_required_str(raw, "version"),
             role=_required_str(raw, "role"),
             publish=bool(raw.get("publish", False)),
@@ -157,11 +172,14 @@ status = "provisional"
     assert _check_rust_version("stable", "1.99")
     assert _check_rust_version(None, "1.99")
     assert _check_rust_version("1.99", None)
-    assert not _check_capi_version(
-        '#define RLMESH_VERSION "0.2.0-rc.1"\n', "0.2.0-rc.1"
+    header = VersionFile(Path("rlmesh.h"), '#define RLMESH_VERSION "{version}"')
+    assert not _check_version_file(
+        header, '#define RLMESH_VERSION "0.2.0-rc.1"\n', "0.2.0-rc.1"
     )
-    assert _check_capi_version('#define RLMESH_VERSION "0.1.0"\n', "0.2.0")
-    assert _check_capi_version("/* no macro */\n", "0.2.0")
+    assert _check_version_file(header, '#define RLMESH_VERSION "0.1.0"\n', "0.2.0")
+    assert _check_version_file(header, "/* no macro */\n", "0.2.0")
+    wheel = VersionFile(Path("pyproject.toml"), 'version = "{pep440}"')
+    assert not _check_version_file(wheel, 'version = "0.2.0rc1"\n', "0.2.0-rc.1")
 
     print("policy self-check passed")
 
@@ -169,6 +187,8 @@ status = "provisional"
 def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]:
     errors: list[str] = []
     manifest = _read_toml(manifest_path)
+    crates, default_members = registry_module.load_crates(repo_root)
+    registry = Registry(repo_root, manifest, crates, default_members)
 
     release = _required_table(manifest, "release", errors)
     workflow = _required_table(manifest, "workflow", errors)
@@ -189,7 +209,7 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
             errors.append("[[artifact]] entries must be TOML tables")
             continue
         try:
-            artifacts.append(Artifact.from_manifest(repo_root, raw))
+            artifacts.append(Artifact.from_manifest(registry, raw))
         except ValueError as exc:
             errors.append(str(exc))
 
@@ -207,7 +227,8 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
                     f"workspace dependency {artifact.name} is {actual}, expected {expected}"
                 )
 
-    errors.extend(_validate_release_crate_order(repo_root, artifacts))
+    errors.extend(_validate_published_crates(registry, artifacts))
+    errors.extend(_validate_components(registry, artifact_ids))
     errors.extend(_validate_buf_policy(repo_root))
     errors.extend(
         _validate_workflow_editions(repo_root, workflow, release, workspace_version)
@@ -215,17 +236,16 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     errors.extend(
         _validate_sealed_edition_retention(repo_root, manifest_path, workflow)
     )
-    errors.extend(_validate_adapters(repo_root))
-    errors.extend(_validate_python_public_modules(repo_root))
+    errors.extend(_validate_adapters(repo_root, manifest.get("adapters", {})))
+    errors.extend(_validate_python_public_modules(registry))
     errors.extend(
         _validate_api_surface(
             repo_root, api_surface, artifact_ids, release, package_family
         )
     )
-    errors.extend(_validate_doc_versions(repo_root, workspace_version))
+    errors.extend(_validate_doc_versions(registry, workspace_version))
     errors.extend(_validate_rust_version(repo_root))
-    errors.extend(_validate_capi_version(repo_root, workspace_version))
-    errors.extend(_validate_binding_versions(repo_root, workspace_version))
+    errors.extend(_validate_version_files(registry, workspace_version))
 
     return errors
 
@@ -299,9 +319,12 @@ def _artifact_version(
     raise ValueError(f"unsupported ecosystem {artifact.ecosystem}")
 
 
-def _validate_adapters(repo_root: Path) -> list[str]:
+def _validate_adapters(repo_root: Path, adapters: dict[str, Any]) -> list[str]:
     errors: list[str] = []
-    keys = repo_root / "crates/rlmesh-adapters/src/keys.rs"
+    for key in ("keys", "vectors"):
+        if not isinstance(adapters.get(key), str):
+            return [f"[adapters].{key} must be a path"]
+    keys = repo_root / adapters["keys"]
     if not keys.exists():
         return [f"adapter metadata keys file missing: {keys}"]
     text = keys.read_text(encoding="utf-8")
@@ -313,13 +336,13 @@ def _validate_adapters(repo_root: Path) -> list[str]:
             errors.append(
                 f"{keys}: {const} is {match.group('value')!r}; the adapter spec format is v1"
             )
-    vectors = repo_root / "crates/rlmesh-adapters/conformance/v1"
+    vectors = repo_root / adapters["vectors"]
     if not vectors.is_dir():
         errors.append(f"adapter conformance vectors missing: {vectors}")
     return errors
 
 
-def _validate_python_public_modules(repo_root: Path) -> list[str]:
+def _validate_python_public_modules(registry: Registry) -> list[str]:
     """Every shipped public (non-``_``) rlmesh module must define ``__all__``.
 
     Without ``__all__`` a module implicitly exports every non-underscore top-level
@@ -328,7 +351,11 @@ def _validate_python_public_modules(repo_root: Path) -> list[str]:
     expose.
     """
     errors: list[str] = []
-    pkg_root = repo_root / "python/src/rlmesh"
+    repo_root = registry.root
+    try:
+        pkg_root = registry.path("bindings.python.package")
+    except KeyError:
+        return ["[bindings.python].package must name the Python package directory"]
     if not pkg_root.is_dir():
         return [f"python package root missing: {pkg_root}"]
     for entry in sorted(pkg_root.iterdir()):
@@ -349,76 +376,94 @@ def _validate_python_public_modules(repo_root: Path) -> list[str]:
     return errors
 
 
-def _validate_release_crate_order(
-    repo_root: Path, artifacts: list[Artifact]
+def _validate_published_crates(
+    registry: Registry, artifacts: list[Artifact]
 ) -> list[str]:
-    """Cross-check the [[artifact]] cargo inventory against release.py CRATE_ORDER.
+    """The cargo `[[artifact]]` list is exactly the workspace's publishable crates.
 
-    Every crate the release driver publishes must be a declared artifact (so its
-    version and license payload are validated), and every declared cargo artifact
-    must be in the publish order (so it cannot be silently skipped at release).
+    The release driver publishes the publish=true cargo artifacts in dependency
+    order, so a publishable crate without one would be skipped at release, and one
+    declared for an unpublishable crate would fail there.
     """
-    release_py = repo_root / "tools" / "release" / "release.py"
-    crate_order = _release_crate_order(release_py)
-    if crate_order is None:
-        return [f"{release_py.relative_to(repo_root)}: CRATE_ORDER list not found"]
-
     declared = {a.name for a in artifacts if a.ecosystem == "cargo" and a.publish}
-    ordered = set(crate_order)
+    publishable = {crate.name for crate in registry.crates.values() if crate.publish}
     errors: list[str] = []
-    for name in sorted(ordered - declared):
+    for name in sorted(publishable - declared):
         errors.append(
-            f"release.py CRATE_ORDER publishes {name} but rlmesh.toml has no "
-            f"publish=true cargo artifact for it"
+            f"{registry.crates[name].manifest} is publishable but rlmesh.toml has no "
+            f"publish=true cargo [[artifact]] for {name}; add one or set publish = false"
         )
-    for name in sorted(declared - ordered):
+    for name in sorted(declared - publishable):
         errors.append(
-            f"rlmesh.toml declares cargo artifact {name} but release.py "
-            f"CRATE_ORDER does not publish it"
+            f"rlmesh.toml declares cargo artifact {name} as published but "
+            f"{registry.crates[name].manifest} sets publish = false"
         )
-    errors.extend(_crate_order_violations(repo_root, crate_order))
+    for name in sorted(declared & publishable):
+        for dep in sorted(registry.crates[name].deps - publishable):
+            errors.append(f"published crate {name} depends on unpublished {dep}")
+    if not errors:
+        try:
+            registry.published_crates()
+        except ValueError as exc:
+            errors.append(str(exc))
     return errors
 
 
-def _crate_order_violations(repo_root: Path, crate_order: list[str]) -> list[str]:
-    """Each crate must publish after the published crates it depends on."""
-    position = {name: index for index, name in enumerate(crate_order)}
+def _task_names(repo_root: Path) -> set[str]:
+    names = set(_read_toml(repo_root / "mise.toml").get("tasks", {}))
+    tasks = repo_root / ".mise/tasks"
+    names |= {
+        path.relative_to(tasks).as_posix().replace("/", ":")
+        for path in tasks.rglob("*")
+        if path.is_file()
+    }
+    return names
+
+
+def _validate_components(registry: Registry, artifact_ids: set[str]) -> list[str]:
+    """Each binding, integration and check names real crates, paths and tasks."""
     errors: list[str] = []
-    for name in crate_order:
-        manifest = repo_root / "crates" / name / "Cargo.toml"
-        if not manifest.exists():
-            continue
-        cargo = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        tables = [cargo.get("dependencies", {}), cargo.get("build-dependencies", {})]
-        tables += [
-            target.get(kind, {})
-            for target in cargo.get("target", {}).values()
-            for kind in ("dependencies", "build-dependencies")
-        ]
-        for dep in sorted({dep for table in tables for dep in table}):
-            if dep in position and position[dep] > position[name]:
+    root = registry.root
+    tasks = _task_names(root)
+    tables = {"binding": "bindings", "integration": "integrations", "check": "checks"}
+    for component in [*registry.components, *registry.checks]:
+        prefix = f"[{tables[component.kind]}.{component.name}]"
+        raw = registry.manifest[tables[component.kind]][component.name]
+        if component.kind != "check":
+            if component.path is None or not (root / component.path).is_dir():
+                errors.append(f"{prefix}.path must be a directory in the repo")
+            if component.test is None:
+                errors.append(f"{prefix}.test must name the task that tests it")
+        for crate in component.crates:
+            if crate not in registry.crates:
+                errors.append(f"{prefix}.crates names {crate}, not a workspace crate")
+        for path in component.inputs:
+            if not (root / path).exists():
+                errors.append(f"{prefix}.inputs names {path}, which does not exist")
+        if component.test is not None and component.test not in tasks:
+            errors.append(f"{prefix}.test names {component.test}, not a mise task")
+        for key in ("surface", "package"):
+            if key in raw and not (root / raw[key]).exists():
+                errors.append(f"{prefix}.{key} does not exist: {raw[key]}")
+        for artifact in raw.get("artifacts", ()):
+            if artifact not in artifact_ids:
                 errors.append(
-                    f"release.py CRATE_ORDER publishes {name} before {dep}, "
-                    f"which it depends on"
+                    f"{prefix}.artifacts names {artifact}, not an [[artifact]].id"
                 )
+        binding = raw.get("binding")
+        if binding is not None and binding not in registry.manifest.get("bindings", {}):
+            errors.append(f"{prefix}.binding names {binding}, not a [bindings] entry")
+    for name, fence in registry.manifest.get("fenced", {}).items():
+        for crate in fence.get("crates", ()):
+            if crate not in registry.crates:
+                errors.append(
+                    f"[fenced.{name}].crates names {crate}, not a workspace crate"
+                )
+    for key in ("all", "ci_all"):
+        for path in registry.manifest.get("affected", {}).get(key, ()):
+            if not (root / path).exists():
+                errors.append(f"[affected].{key} names {path}, which does not exist")
     return errors
-
-
-def _release_crate_order(path: Path) -> list[str] | None:
-    if not path.exists():
-        return None
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if not isinstance(node, ast.Assign):
-            continue
-        if not any(
-            isinstance(t, ast.Name) and t.id == "CRATE_ORDER" for t in node.targets
-        ):
-            continue
-        value = ast.literal_eval(node.value)
-        if isinstance(value, list) and all(isinstance(v, str) for v in value):
-            return value
-    return None
 
 
 def _defines_dunder_all(path: Path) -> bool:
@@ -514,7 +559,13 @@ def _validate_workflow_editions(
             "newer; the current edition is the newest one a build knows"
         )
 
-    lib = repo_root / "crates/rlmesh-proto/src/lib.rs"
+    source = workflow.get("source")
+    if not isinstance(source, str) or not (repo_root / source).is_file():
+        return [
+            *errors,
+            "[workflow].source must name the file that defines the editions",
+        ]
+    lib = repo_root / source
     errors.extend(
         f"{lib.relative_to(repo_root)}: {error}"
         for error in _check_edition_source(
@@ -915,26 +966,9 @@ def _pep440(version: str) -> str:
     return version
 
 
-def _prose_version_files(repo_root: Path) -> list[Path]:
-    """User-facing prose whose prerelease literals must track the release.
-
-    The top-level + crate READMEs, example READMEs, and docs — excluding the
-    changelog and the version-stamped edition specs (both legitimately name old
-    versions). Mirrors ``prose_version_files`` in ``bump_version.py``.
-    """
-    files = [repo_root / "README.md"]
-    files += sorted(repo_root.glob("crates/*/README.md"))
-    files += sorted((repo_root / "examples").rglob("README.md"))
-    files += [
-        md
-        for md in sorted((repo_root / "docs").rglob("*.md"))
-        if md.relative_to(repo_root).as_posix() != "docs/changelog.md"
-        and not md.relative_to(repo_root).as_posix().startswith("docs/editions/")
-    ]
-    return [path for path in files if path.exists()]
-
-
-def _validate_doc_versions(repo_root: Path, workspace_version: str | None) -> list[str]:
+def _validate_doc_versions(
+    registry: Registry, workspace_version: str | None
+) -> list[str]:
     """Every prerelease version literal in prose must equal the current release.
 
     ``bump_version.py`` rewrites these on a bump; this guard makes its "fails
@@ -946,7 +980,8 @@ def _validate_doc_versions(repo_root: Path, workspace_version: str | None) -> li
         return []
     allowed = {workspace_version, _pep440(workspace_version)}
     errors: list[str] = []
-    for path in _prose_version_files(repo_root):
+    repo_root = registry.root
+    for path in registry.prose_files():
         stale = sorted(
             {
                 match.group(0)
@@ -973,56 +1008,36 @@ def _validate_rust_version(repo_root: Path) -> list[str]:
     return _check_rust_version(mise_rust, package.get("rust-version"))
 
 
-CAPI_HEADER = Path("crates/rlmesh-capi/include/rlmesh.h")
-
-
-def _validate_capi_version(repo_root: Path, workspace_version: str | None) -> list[str]:
-    header = repo_root / CAPI_HEADER
-    if workspace_version is None or not header.is_file():
-        return []
-    return _check_capi_version(header.read_text(encoding="utf-8"), workspace_version)
-
-
-def _check_capi_version(header_text: str, workspace_version: str) -> list[str]:
-    """``RLMESH_VERSION`` in the hand-written C header is the workspace version."""
-    match = re.search(r'^#define RLMESH_VERSION "([^"]*)"$', header_text, re.MULTILINE)
-    if match is None:
-        return [f"{CAPI_HEADER} must #define RLMESH_VERSION as a string literal"]
-    if match.group(1) != workspace_version:
-        return [
-            f"{CAPI_HEADER} RLMESH_VERSION is {match.group(1)!r} but the workspace "
-            f"version is {workspace_version!r}; tools/release/bump_version.py keeps them equal"
-        ]
-    return []
-
-
-BINDING_VERSIONS = (
-    (Path("integrations/unity/package.json"), r'^  "version": "([^"]*)"'),
-    (Path("integrations/unity/package.json"), r'^    "com\.rlmesh\.rlmesh": "([^"]*)"'),
-    (Path("csharp/src/RLMesh.csproj"), r"<Version>([^<]*)</Version>"),
-)
-
-
-def _validate_binding_versions(
-    repo_root: Path, workspace_version: str | None
+def _validate_version_files(
+    registry: Registry, workspace_version: str | None
 ) -> list[str]:
-    """Binding manifests that tools/release/bump_version.py rewrites carry the workspace version."""
+    """Every file a binding or integration lists as carrying the version has it."""
     if workspace_version is None:
         return []
     errors: list[str] = []
-    for path, pattern in BINDING_VERSIONS:
-        manifest = repo_root / path
-        if not manifest.is_file():
-            continue
-        match = re.search(pattern, manifest.read_text(encoding="utf-8"), re.MULTILINE)
-        if match is None:
-            errors.append(f"{path}: no version matching {pattern!r}")
-        elif match.group(1) != workspace_version:
-            errors.append(
-                f"{path} has {match.group(1)!r} but the workspace version is "
-                f"{workspace_version!r}; tools/release/bump_version.py keeps them equal"
+    for entry in registry.version_files():
+        errors.extend(
+            _check_version_file(
+                entry,
+                (registry.root / entry.path).read_text(encoding="utf-8"),
+                workspace_version,
             )
+            if (registry.root / entry.path).is_file()
+            else [f"{entry.path}: listed in version_files but missing"]
+        )
     return errors
+
+
+def _check_version_file(
+    entry: VersionFile, text: str, workspace_version: str
+) -> list[str]:
+    expected = entry.render(workspace_version)
+    if expected in text:
+        return []
+    return [
+        f"{entry.path} does not contain {expected!r}; the workspace version is "
+        f"{workspace_version!r} and tools/release/bump_version.py keeps them equal"
+    ]
 
 
 def _check_rust_version(mise_rust: Any, rust_version: Any) -> list[str]:

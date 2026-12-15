@@ -110,7 +110,7 @@ mise run test:python:api-surface
 
 Run these when changing public Python modules, generated native stubs, or package exports.
 
-Every public Python symbol carries a stability label: Stable, Experimental, Bridge (a Python-only conversion helper) or Internal (binding plumbing). The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`, and the snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. `[api_surface]` in `rlmesh.toml` names these files and gives the Rust, C and C++ surfaces their labels (Preview or Experimental). `policy:check` checks that manifest.
+Every public Python symbol carries a stability label: Stable, Experimental, Bridge (a Python-only conversion helper) or Internal (binding plumbing). The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`, and the snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. `[api_surface]` in `rlmesh.toml` names these files and gives the Rust, C and C++ surfaces their labels (Preview or Experimental). `check:policy` checks that manifest.
 
 ## Dependency Floors
 
@@ -229,10 +229,10 @@ needs a Docker daemon, and `test:python:wire-previous`, which installs the last
 release from PyPI and checks that it and this tree refuse each other by name
 when the session wire revision has changed since (it skips when it has not).
 
-## When parity:check or parity:fixtures fails
+## When check:parity or test:parity fails
 
-`mise run parity:check` compares the Stable Python snapshot with the live Rust,
-C and C++ APIs. `mise run parity:fixtures` runs shared behavioural scenarios in
+`mise run check:parity` compares the Stable Python snapshot with the live Rust,
+C and C++ APIs. `mise run test:parity` runs shared behavioural scenarios in
 all four languages. The reviewed source of mappings is
 [`docs/specs/language-parity/manifest.toml`](specs/language-parity/manifest.toml);
 checks never regenerate it. Read the cited [parity rule](specs/language-parity/rules.md)
@@ -273,7 +273,7 @@ behaviour; runners must not manufacture expected results. A restricted
 `languages` list requires a `why` explanation. Check warnings counts as well as
 categories/text, and preserve authored error text across local and remote calls.
 Repeat a repaired gate under load with
-`mise run parity:fixtures -- --repeat 5 --load`. The task takes its own heavy
+`mise run test:parity -- --repeat 5 --load`. The task takes its own heavy
 lock; do not wrap it again. `run.py` honours `CARGO_TARGET_DIR` and supports
 `--no-build` when reusing native consumers.
 

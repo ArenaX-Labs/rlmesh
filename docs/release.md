@@ -47,7 +47,7 @@ RLMesh follows SemVer. Before 1.0, a minor release (`0.1` to `0.2`) may break a 
 
 Core artifacts release together. A patch release may cover only the artifact it fixes.
 
-Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mise.toml`, and `policy:check` fails when they differ. The minimum Rust version moves with that toolchain.
+Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mise.toml`, and `check:policy` fails when they differ. The minimum Rust version moves with that toolchain.
 
 ## Bump the version
 
@@ -57,7 +57,7 @@ Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mis
 mise run bump X.Y.Z
 ```
 
-It rewrites every manifest and install snippet and the release status, runs `cargo update` and `uv lock`, then `policy:check` — the backstop that fails loudly if any version-bearing spot was missed. A version bump never changes the workflow edition. A stable release seals a provisional current edition in `rlmesh.toml` with `sealed_in` and `spec_sha256`. See [workflow editions](editions/index.md).
+It rewrites every manifest and install snippet and the release status, runs `cargo update` and `uv lock`, then `check:policy` — the backstop that fails loudly if any version-bearing spot was missed. A version bump never changes the workflow edition. A stable release seals a provisional current edition in `rlmesh.toml` with `sealed_in` and `spec_sha256`. See [workflow editions](editions/index.md).
 
 **Before 0.2.0, a push that breaks the session wire bumps `WIRE_REVISION`.** Until 0.2.0 freezes the realtime protocol, any change that stops a build from talking to the previous one (an encoding, a key, the transport) bumps `WIRE_REVISION` in `crates/rlmesh-protocol/src/wire/version.rs` in the same push, with a line in its `REVISIONS` naming what changed, so two builds that cannot talk refuse each other by name instead of timing out. The prerelease number (`mise run bump 0.2.0-alpha.N+1`) is bumped when the release is cut, together with any wire revision change since the last release, so two releases never share a number across a wire break. A change that keeps the wire compatible needs neither.
 
@@ -66,8 +66,8 @@ It rewrites every manifest and install snippet and the release status, runs `car
 The real-time session protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `rlmesh.toml`) is provisional until the 0.2.0 release freezes it. Anything in `session.proto` then is permanent, so delete dead messages and values before. In the release commit:
 
 1. Set its `status = "frozen"` and `frozen_in = "v0.2.0"`.
-2. Run `mise run protocol:baseline-regen rlmesh-realtime-v1` to snapshot `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
-3. Run `mise run check`. From then on `protocol:baseline-verify` keeps the live tree byte-identical to the baseline, and `protocol:breaking` checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
+2. Run `mise run generate:protocol:baseline rlmesh-realtime-v1` to snapshot `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
+3. Run `mise run check`. From then on `check:protocol:baseline` keeps the live tree byte-identical to the baseline, and `check:protocol:breaking` checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
 
 ## Tag scheme
 

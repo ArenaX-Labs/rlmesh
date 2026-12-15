@@ -6,8 +6,8 @@ import pathlib
 import subprocess
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-CSHARP = ROOT / "csharp"
+from test import C_INCLUDE, CSHARP, ROOT
+
 OUTPUT = CSHARP / "src/Interop/Native.g.cs"
 
 
@@ -35,7 +35,7 @@ def main():
                 "ClangSharpPInvokeGenerator",
                 "--",
                 "-f",
-                str(ROOT / "crates/rlmesh-capi/include/rlmesh.h"),
+                str(C_INCLUDE / "rlmesh.h"),
                 "-o",
                 str(generated),
                 "-x",

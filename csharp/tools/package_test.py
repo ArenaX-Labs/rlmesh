@@ -13,7 +13,7 @@ import zipfile
 
 import package
 from harness import drive, test_env
-from test import CSHARP, ROOT, run
+from test import C_INCLUDE, CSHARP, ROOT, run
 
 EXPECTED_PLUGINS = {
     "linux-x64": ("x86_64/linux/librlmesh_capi.so", "Linux", "Linux64", "x86_64"),
@@ -131,7 +131,7 @@ class DistributionTests(unittest.TestCase):
                     shutil.copyfile(ROOT / name, root / name)
                 native = root / "target/csharp-native/release"
                 native.mkdir(parents=True)
-                header = ROOT / "crates/rlmesh-capi/include/rlmesh.h"
+                header = C_INCLUDE / "rlmesh.h"
                 (native / "rlmesh.h").write_text(
                     header.read_text().replace(
                         f'#define RLMESH_VERSION "{package.version()}"',

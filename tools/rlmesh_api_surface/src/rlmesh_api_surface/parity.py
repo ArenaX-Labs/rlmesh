@@ -339,7 +339,8 @@ def error_bases(root: Path, items: dict[str, Item]) -> None:
     evaluator. Runtime exceptions, including the C forwarding implementation,
     are additionally exercised by the Errors fixture family.
     """
-    source = (root / "crates/rlmesh/src/error.rs").read_text()
+    manifest = tomllib.loads((root / "rlmesh.toml").read_text())
+    source = (root / manifest["api_surface"]["rust"]["error_source"]).read_text()
     body = source.split("pub fn base(self)", 1)[1].split("/// Class inheritance", 1)[0]
     found = {}
     for names, base in re.findall(

@@ -5,12 +5,17 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
 ROOT = PACKAGE.parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import registry  # noqa: E402
+
 PROJECT = PACKAGE / "Tests~/Project"
 
 
@@ -75,10 +80,11 @@ def main() -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-I",
-            str(ROOT / "crates/rlmesh-capi/include"),
-            "-I",
-            str(ROOT / "cpp/include"),
+            *(
+                arg
+                for directory in registry.header_dirs(ROOT)
+                for arg in ("-I", str(directory))
+            ),
             str(PACKAGE / "Tests~/step_client.cpp"),
             "librlmesh_capi.so",
             "-o",

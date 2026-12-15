@@ -39,7 +39,7 @@ refreshes it (`test` and `test:affected` do this themselves).
   only governed wire contract (`[protocols."rlmesh-realtime-v1"]` in
   `rlmesh.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
   goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
-  `protocol:baseline-verify` and `protocol:breaking` enforce a frozen one.
+  `check:protocol:baseline` and `check:check:protocol:breaking` enforce a frozen one.
   `rlmesh-proto` contains internal driver data and editions, with no wire
   compatibility promise; it is published only as an internal dependency of
   `rlmesh` and `rlmesh-cli`.

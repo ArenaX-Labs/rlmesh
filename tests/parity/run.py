@@ -10,6 +10,9 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import registry  # noqa: E402
 
 
 def run(command, **kwargs):
@@ -41,7 +44,7 @@ def main():
     run([sys.executable, ROOT / "tests/parity/generate_defaults.py", "--check"])
     if not args.no_build:
         run(["cargo", "build", "-p", "rlmesh-capi", "--lib"], env=build_env)
-        include = ROOT / "crates/rlmesh-capi/include"
+        include, cpp_include = registry.header_dirs(ROOT)
         link = [
             "-L",
             str(target / "debug"),
@@ -71,7 +74,7 @@ def main():
                     "-I",
                     str(include),
                     "-I",
-                    str(ROOT / "cpp/include"),
+                    str(cpp_include),
                     str(ROOT / "tests/parity" / source),
                     *link,
                     "-o",

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Sans-IO guard: rlmesh-protocol, rlmesh-tether and rlmesh-device build for wasm32-unknown-unknown and, without std, for a bare-metal target, with no clock reads, threads, sleeps or IO dependencies"
+#MISE description="Sans-IO guard: the crates of [checks.sansio] in rlmesh.toml build for wasm32-unknown-unknown and, without std, for a bare-metal target, with no clock reads, threads, sleeps or IO dependencies"
 #MISE dir="{{ config_root }}"
 
 set -euo pipefail
 
-crates=(rlmesh-protocol rlmesh-tether rlmesh-device)
+read -r -a crates <<<"$(python tools/registry.py get checks.sansio.crates)"
 bare=riscv32imac-unknown-none-elf
 toolchain="$(mise current rust)"
 for target in wasm32-unknown-unknown "$bare"; do

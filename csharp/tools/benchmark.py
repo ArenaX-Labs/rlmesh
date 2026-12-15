@@ -6,7 +6,7 @@ import statistics
 import subprocess
 from contextlib import ExitStack
 
-from test import CSHARP, ROOT, run
+from test import C_INCLUDE, CPP_INCLUDE, CSHARP, ROOT, run
 
 
 def main():
@@ -46,8 +46,8 @@ def main():
             "c++",
             "-std=c++17",
             "-O3",
-            "-Icrates/rlmesh-capi/include",
-            "-Icpp/include",
+            f"-I{C_INCLUDE}",
+            f"-I{CPP_INCLUDE}",
             str(project.parent / "runner.cpp"),
             "-Ltarget/csharp-native/release",
             "-lrlmesh_capi",

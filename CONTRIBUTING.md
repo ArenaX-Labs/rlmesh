@@ -51,7 +51,7 @@ mise run check
 
 CI runs the full test suite once the pull request is ready for review. If a check cannot be run locally, explain why in the PR template. Test layers and system profiles are described in [docs/testing.md](docs/testing.md).
 
-For cross-language API changes, follow [When parity:check or parity:fixtures fails](docs/testing.md#when-paritycheck-or-parityfixtures-fails), including manifest mappings and shared behavioural fixtures.
+For cross-language API changes, follow [When check:parity or test:parity fails](docs/testing.md#when-checkparity-or-testparity-fails), including manifest mappings and shared behavioural fixtures.
 
 Maintainer release process notes live in [docs/release.md](docs/release.md).
 

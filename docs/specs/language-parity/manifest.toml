@@ -1,4 +1,4 @@
-# Reviewed language parity mapping. Edit intentionally; parity:check never regenerates it.
+# Reviewed language parity mapping. Edit intentionally; check:parity never regenerates it.
 
 ["rlmesh.adapters:Actuator.polarity"]
 area = "adapters"

@@ -4,11 +4,17 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 
 import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import registry  # noqa: E402
+
 CSHARP = ROOT / "csharp"
+C_INCLUDE, CPP_INCLUDE = registry.header_dirs(ROOT)
 DOTNET_BUILD = [
     "dotnet",
     "build",
@@ -19,7 +25,7 @@ DOTNET_BUILD = [
 CC = ["zig", "cc"]
 ABI = re.search(
     r"#define RLMESH_ABI_VERSION (\d+)",
-    (ROOT / "crates/rlmesh-capi/include/rlmesh.h").read_text(),
+    (C_INCLUDE / "rlmesh.h").read_text(),
 )[1]
 
 
@@ -94,7 +100,7 @@ def gate_tests(env):
                     "-shared",
                     "-fPIC",
                     "-I",
-                    "crates/rlmesh-capi/include",
+                    str(C_INCLUDE),
                     str(file),
                     "-o",
                     str(library),
@@ -208,7 +214,7 @@ def main():
             *CC,
             "-std=c11",
             "-I",
-            "crates/rlmesh-capi/include",
+            str(C_INCLUDE),
             "csharp/tests/init.c",
             "-o",
             "target/csharp-init",
@@ -271,9 +277,9 @@ def main():
             "-Wextra",
             "-Werror",
             "-I",
-            str(ROOT / "crates/rlmesh-capi/include"),
+            str(C_INCLUDE),
             "-I",
-            str(ROOT / "cpp/include"),
+            str(CPP_INCLUDE),
             str(ROOT / "integrations/unity/Tests~/step_client.cpp"),
             "librlmesh_capi.so",
             "-o",

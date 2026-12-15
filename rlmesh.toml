@@ -3,6 +3,7 @@ status = "alpha"
 package_family = "0.2"
 
 [workflow]
+source = "crates/rlmesh-proto/src/lib.rs"
 # TODO: 2026.12 is provisional
 current_edition = "2026.12"
 
@@ -25,6 +26,10 @@ baseline = "crates/rlmesh-protocol/baselines/rlmesh-realtime-v1"
 status = "provisional"
 frozen_in = ""
 
+[adapters]
+keys = "crates/rlmesh-adapters/src/keys.rs"
+vectors = "crates/rlmesh-adapters/conformance/v1"
+
 [api_surface]
 stability_policy = "stable-labels"
 
@@ -42,6 +47,8 @@ manifest_kind = "rlmesh.rust-api-surface-manifest"
 package_artifact = "cargo:rlmesh"
 package_name = "rlmesh"
 crate = "rlmesh"
+error_source = "crates/rlmesh/src/error.rs"
+parity_defaults = "crates/rlmesh/tests/parity_defaults.rs"
 features = []
 skipped_modules = ["prelude"]
 access = "early-access"
@@ -85,7 +92,6 @@ publish = true
 id = "cargo:rlmesh"
 ecosystem = "cargo"
 name = "rlmesh"
-manifest = "crates/rlmesh/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "core"
 publish = true
@@ -94,7 +100,6 @@ publish = true
 id = "cargo:rlmesh-adapters"
 ecosystem = "cargo"
 name = "rlmesh-adapters"
-manifest = "crates/rlmesh-adapters/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "core"
 publish = true
@@ -103,7 +108,6 @@ publish = true
 id = "cargo:rlmesh-cli"
 ecosystem = "cargo"
 name = "rlmesh-cli"
-manifest = "crates/rlmesh-cli/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "core"
 publish = true
@@ -112,7 +116,6 @@ publish = true
 id = "cargo:rlmesh-proto"
 ecosystem = "cargo"
 name = "rlmesh-proto"
-manifest = "crates/rlmesh-proto/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "internal"
 publish = true
@@ -121,7 +124,6 @@ publish = true
 id = "cargo:rlmesh-protocol"
 ecosystem = "cargo"
 name = "rlmesh-protocol"
-manifest = "crates/rlmesh-protocol/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "core"
 publish = true
@@ -130,7 +132,6 @@ publish = true
 id = "cargo:rlmesh-session"
 ecosystem = "cargo"
 name = "rlmesh-session"
-manifest = "crates/rlmesh-session/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "core"
 publish = true
@@ -139,7 +140,6 @@ publish = true
 id = "cargo:rlmesh-spaces"
 ecosystem = "cargo"
 name = "rlmesh-spaces"
-manifest = "crates/rlmesh-spaces/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "core"
 publish = true
@@ -148,8 +148,121 @@ publish = true
 id = "cargo:rlmesh-tether"
 ecosystem = "cargo"
 name = "rlmesh-tether"
-manifest = "crates/rlmesh-tether/Cargo.toml"
 version = "0.2.0-alpha.6"
 role = "core"
 publish = true
 
+# A language binding is one directory with its package manifest at the root, its Rust glue
+# crate in native/, and its own tests, tools and API surface snapshot. `crates` are the
+# workspace crates it is built from: a change to one, or to a crate one depends on, affects it.
+[bindings.python]
+path = "python"
+seam = "pyo3"
+tier = "supported"
+crates = ["rlmesh-python"]
+inputs = ["pyproject.toml", "uv.lock"]
+package = "python/src/rlmesh"
+artifacts = ["pypi:rlmesh"]
+surface = "python/surface/api_surface.json"
+test = "test:python"
+affected = true
+version_files = [
+  { file = "pyproject.toml", text = 'version = "{pep440}"' },
+  { file = "python/pyproject.toml", text = 'version = "{pep440}"' },
+]
+
+[bindings.c]
+path = "crates/rlmesh-capi"
+seam = "c-abi"
+tier = "experimental"
+crates = ["rlmesh-capi"]
+test = "test:cpp"
+version_files = [
+  { file = "crates/rlmesh-capi/include/rlmesh.h", text = '#define RLMESH_VERSION "{version}"' },
+]
+
+[bindings.cpp]
+path = "cpp"
+seam = "c-abi"
+tier = "experimental"
+crates = ["rlmesh-capi"]
+inputs = ["examples/c", "examples/cpp", "tests/parity", ".mise/tasks/test/cpp"]
+test = "test:cpp"
+
+[bindings.csharp]
+path = "csharp"
+seam = "c-abi"
+tier = "experimental"
+crates = ["rlmesh-capi"]
+surface = "csharp/surface/v0.2.json"
+test = "test:csharp"
+version_files = [{ file = "csharp/src/RLMesh.csproj", text = "<Version>{version}</Version>" }]
+
+[bindings.javascript]
+path = "javascript"
+seam = "napi, wasm"
+tier = "experimental"
+crates = ["rlmesh-node", "rlmesh-wasm"]
+inputs = ["examples/javascript"]
+test = "test:javascript"
+version_files = [
+  { file = "javascript/package.json", text = '"version": "{version}"' },
+  { file = "javascript/package-lock.json", text = '"version": "{version}"' },
+]
+
+# A host integration embeds a binding in an engine or a board.
+[integrations.unity]
+path = "integrations/unity"
+binding = "csharp"
+crates = ["rlmesh-capi"]
+inputs = ["csharp"]
+test = "test:csharp"
+version_files = [
+  { file = "integrations/unity/package.json", text = '"version": "{version}"' },
+  { file = "integrations/unity/package.json", text = '"com.rlmesh.rlmesh": "{version}"' },
+]
+
+[integrations.unreal]
+path = "integrations/unreal"
+binding = "cpp"
+crates = ["rlmesh-capi"]
+inputs = ["cpp"]
+test = "test:cpp"
+
+[integrations.esp32]
+path = "integrations/esp32"
+crates = ["rlmesh-device"]
+inputs = [
+  ".mise/tasks/build/esp32",
+  ".mise/tasks/build/zenoh-pico",
+  ".mise/tasks/setup/esp32",
+  ".mise/tasks/test/esp32",
+]
+test = "test:esp32:host"
+
+# CI checks that run only when their crates or inputs change (tools/dev/affected.py --ci).
+[checks.sansio]
+crates = ["rlmesh-protocol", "rlmesh-tether", "rlmesh-device"]
+inputs = [".mise/tasks/check/sans-io"]
+
+[checks.windows]
+crates = ["rlmesh-python"]
+inputs = [".mise/tasks/check/windows", "tools/dev/xwin-env.sh", "python/pyproject.toml"]
+
+# Features built and tested apart from the default set until they ship.
+[fenced.gateway]
+features = ["rlmesh-cli/gateway"]
+crates = ["rlmesh-cli", "rlmesh-session", "rlmesh-protocol"]
+
+# Paths whose change affects every crate and binding; with --ci, every check as well.
+[affected]
+all = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "mise.toml",
+  "mise.lock",
+  "clippy.toml",
+  ".config/nextest.toml",
+  "rlmesh.toml",
+]
+ci_all = [".github/workflows/ci.yml", ".github/actions/setup"]

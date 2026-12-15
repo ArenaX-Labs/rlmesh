@@ -1319,7 +1319,7 @@ partial), `—` matched already or does not apply, `open` not yet closed. File r
 ## Enforcement
 
 **E-1, E-2 and E-3 are implemented for Python, Rust, C and C++.** The reviewed mapping manifest and
-`mise run parity:check` compare the committed Stable Python snapshot with live
+`mise run check:parity` compare the committed Stable Python snapshot with live
 Rust, C and C++ extraction. No native surface snapshot is committed. Shared
 behavioural fixtures exercise the four public APIs and check Rust defaults
 against the same manifest.
@@ -1376,7 +1376,7 @@ params = { seed = "rlmesh::Session::reset#seed", trial_index = "rlmesh::Session:
 
 ### E-2 Check command
 
-`mise run parity:check`: loads the Python snapshot, extracts the Rust surface
+`mise run check:parity`: loads the Python snapshot, extracts the Rust surface
 (rustdoc JSON) and the two headers (libclang), and checks them against the
 manifest. It runs in `mise run check` and in CI. The task also runs the
 checker's synthetic unit tests, including all seven rejection categories.
@@ -1437,7 +1437,7 @@ the Rust runner compares the same fixtures via a lossless JSON projection.
 Every specified result, class, inheritance flag, code, recoverability flag and
 error text is checked. Scenarios restricted to a subset of languages declare
 `languages` and a required `why`; pytest includes that reason when skipping.
-`mise run parity:fixtures` runs all four and is a dependency of `test:ci`;
+`mise run test:parity` runs all four and is a dependency of `test:ci`;
 `test:cpp` also builds and runs the native scenarios with its selected compilers
 at C++17 and C++20. `--repeat 10 --load` repeats the complete gate under one
 additional CPU worker. Endpoints are OS-assigned and synchronization uses

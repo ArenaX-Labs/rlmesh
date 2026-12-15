@@ -38,21 +38,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 import tomllib
-from bump_version import pep440
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import registry
+from registry import pep440
 
 ROOT = Path(__file__).resolve().parents[2]
 CHANGELOG = ROOT / "CHANGELOG.md"
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-(?:alpha|beta|rc)\.\d+)?$")
-CRATE_ORDER = [
-    "rlmesh-spaces",
-    "rlmesh-proto",
-    "rlmesh-tether",
-    "rlmesh-protocol",
-    "rlmesh-adapters",
-    "rlmesh-session",
-    "rlmesh",
-    "rlmesh-cli",
-]
 
 
 def run(*cmd: str) -> None:
@@ -165,7 +159,7 @@ def crate_published(crate: str, version: str) -> bool:
 def publish_crates(version: str) -> None:
     require_workspace_version(version)
     check_wheels(version)
-    for crate in CRATE_ORDER:
+    for crate in registry.load(ROOT).published_crates():
         if crate_published(crate, version):
             print(f"skip: {crate} {version} already on crates.io")
             continue

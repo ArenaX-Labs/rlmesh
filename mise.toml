@@ -1,8 +1,3 @@
-[vars]
-fenced_test = "rlmesh-cli/gateway"
-fenced_lint = "rlmesh-cli/gateway"
-clang_format_sources = "crates/rlmesh-capi/include/*.h crates/rlmesh-capi/tests/*.c cpp/include/*.hpp cpp/tests/*.cpp examples/c/*.c examples/cpp/*.cpp tests/parity/*.c tests/parity/*.cpp integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.h integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.cpp integrations/unreal/RLMesh/Tests/*.cpp integrations/unity/Tests~/step_client.cpp csharp/tests/init.c csharp/tests/Benchmark/runner.cpp integrations/esp32/src/*.h integrations/esp32/transport/*.h integrations/esp32/transport/*.c integrations/esp32/src/*.cpp integrations/esp32/test/*.c crates/rlmesh-device/include/*.h"
-
 [tools]
 rust = { version = "1.99", components = "rustfmt,clippy" }
 
@@ -107,11 +102,11 @@ run = ["python tools/dev/python_synced.py", "uv run --no-sync ruff format --chec
 
 [tasks."fmt:cpp"]
 description = "Format the C/C++ bindings and examples (clang-format)"
-run = "clang-format -i {{vars.clang_format_sources}}"
+run = "git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 clang-format -i"
 
 [tasks."fmt:check:cpp"]
 description = "Check the C/C++ binding and example formatting"
-run = "clang-format --dry-run --Werror {{vars.clang_format_sources}}"
+run = "git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 clang-format --dry-run --Werror"
 
 [tasks."fmt:check:proto"]
 description = "Check Protobuf formatting"
@@ -139,11 +134,11 @@ description = "Lint source files without modifying them"
 depends = ["lint:rust", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
 
 [tasks."lint:rust"]
-description = "Lint Rust code, and again with the fenced features (gateway) on"
+description = "Lint Rust code, and again with the fenced features of rlmesh.toml on"
 env = { CARGO_TARGET_DIR = "target/clippy", CARGO_INCREMENTAL = "0" }
 run = [
   "cargo clippy --workspace --all-targets -- -D warnings",
-  "cargo clippy --workspace --all-targets --features {{vars.fenced_lint}} -- -D warnings",
+  "cargo clippy --workspace --all-targets --features $(python tools/registry.py get fenced.gateway.features --sep ,) -- -D warnings",
 ]
 
 [tasks."lint:python"]
@@ -176,7 +171,7 @@ run = "cargo tree -d --workspace"
 
 [tasks."lint:deps:unused"]
 description = "Check for unused Rust dependencies"
-run = "cargo machete --with-metadata crates python/native"
+run = "cargo machete --with-metadata $(python tools/registry.py crate-dirs)"
 
 [tasks."deps:outdated"]
 description = "Report outdated mise tools, Rust crates, and Python dependencies without changing anything"
@@ -194,7 +189,7 @@ depends = ["typecheck:python"]
 description = "Typecheck Python code"
 run = "uv run basedpyright"
 
-[tasks."docs:rust:check"]
+[tasks."check:rust:docs"]
 description = "Build Rust library docs with warnings denied"
 env = { RUSTDOCFLAGS = "-D warnings" }
 run = "cargo doc --workspace --no-deps --lib"
@@ -207,23 +202,24 @@ run = "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --
 description = "Check generated native Python stubs without modifying files"
 run = "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen -- --check"
 
-[tasks."policy:check"]
+[tasks."check:policy"]
 description = "Check rlmesh.toml, artifact versions, and compatibility constants"
 run = [
   "python tools/policy/check_rlmesh_policy.py --selfcheck",
   "python tools/policy/check_rlmesh_policy.py",
   "python tools/release/release.py --check",
+  "python tools/release/bump_version.py --check",
 ]
 
-[tasks."protocol:baseline-regen"]
+[tasks."generate:protocol:baseline"]
 description = "Re-snapshot a governed realtime protocol baseline"
 run = "python tools/policy/protocol_baseline.py regen"
 
-[tasks."protocol:baseline-verify"]
+[tasks."check:protocol:baseline"]
 description = "Verify live protos are byte-identical to the frozen generation baseline"
 run = "python tools/policy/protocol_baseline.py verify"
 
-[tasks."protocol:breaking"]
+[tasks."check:protocol:breaking"]
 description = "Check live protos for wire-breaking changes against the immutable release tag"
 run = "python tools/policy/protocol_baseline.py breaking"
 
@@ -233,12 +229,12 @@ depends = [
   "fmt:check",
   "lint",
   "typecheck",
-  "docs:rust:check",
+  "check:rust:docs",
   "check:python:stubs",
-  "policy:check",
-  "protocol:baseline-verify",
-  "protocol:breaking",
-  "parity:check",
+  "check:policy",
+  "check:protocol:baseline",
+  "check:protocol:breaking",
+  "check:parity",
 ]
 
 [tasks."test"]
@@ -246,7 +242,7 @@ description = "Run Rust tests, Python unit/integration tests, and the C/C++ bind
 depends = ["test:rust", "test:python", "test:cpp"]
 
 [tasks."test:ci"]
-depends = ["parity:fixtures"]
+depends = ["test:parity"]
 description = "Everything CI tests: test + API surface + perf budgets + examples + system harness + installed-wheel system profile against a freshly built local wheel"
 run = [
   "mise run test",
@@ -271,7 +267,7 @@ wait_for = ["setup:python"]
 run = '''
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" &&
   cargo nextest run --workspace --all-targets -E 'not (binary(parity_fixtures) | binary(parity_defaults))' &&
-  cargo nextest run -p rlmesh-cli -p rlmesh-session -p rlmesh-protocol --all-targets --features {{vars.fenced_test}} &&
+  cargo nextest run $(python tools/registry.py get fenced.gateway.crates --flag=-p) --all-targets --features $(python tools/registry.py get fenced.gateway.features --sep ,) &&
   cargo test --workspace --doc
 '''
 
@@ -494,9 +490,9 @@ description = "Strictly validate the macOS release wheel matrix"
 run = "python python/tools/check_python_wheels.py python/dist --platform-set macos ${RLMESH_MACOS_CLI:+--require-bundled-cli}"
 
 [tasks."release:rust:package"]
-description = "Verify Rust crate packages without publishing"
+description = "Verify the published Rust crates' packages without publishing"
 env = { RLMESH_RELEASE_BUILD = "1" }
-run = 'rm -rf target/package-cargo-home/registry/*/-*; CARGO_HOME="$PWD/target/package-cargo-home" cargo package --workspace --allow-dirty --exclude rlmesh-python'
+run = 'rm -rf target/package-cargo-home/registry/*/-*; CARGO_HOME="$PWD/target/package-cargo-home" cargo package $(python tools/registry.py publish-order --flag=-p) --allow-dirty'
 
 [tasks."release:artifacts:licenses"]
 description = "Validate release artifact license files before publishing"
@@ -528,7 +524,7 @@ run = "python tools/release/changelog_draft.py"
 description = "Release driver: bump, gate, tag (pass args after --, e.g. -- 0.2.0 --dry-run)"
 run = 'python tools/release/release.py {{arg(name="version", var=true)}}'
 
-[tasks."parity:check"]
+[tasks."check:parity"]
 description = "Check the reviewed Stable Python to Rust/C/C++ parity manifest"
 run = [
   "uv run pytest tools/rlmesh_api_surface/tests -q",
