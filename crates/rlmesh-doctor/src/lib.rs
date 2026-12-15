@@ -10,8 +10,6 @@ mod model;
 mod preview;
 pub mod report;
 mod synth;
-#[cfg(test)]
-mod tests;
 
 use std::time::Duration;
 
@@ -195,3 +193,6 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     };
     sorted[((last as f64 * p).round() as usize).min(last)]
 }
+
+#[cfg(test)]
+mod tests;
