@@ -168,7 +168,7 @@ message BindingRecord {
 }
 
 // Why a mode changed, the edge or the host went SAFE, or a lease ended (one enum for all
-// three, so the cockpit and the browser never infer).
+// three, so an observer never infers).
 enum ReasonCode {
   REASON_CODE_UNSPECIFIED = 0;
   // Mode changes.
@@ -519,7 +519,7 @@ message LinkHealth {
 }
 
 // Host -> observers on host/health, signed, about once a second: why a robot is or isn't
-// moving, for the cockpit and recordings.
+// moving, for observers and recordings.
 message HostHealth {
   uint64 epoch = 1;
   // Host clock at publish.
@@ -943,8 +943,7 @@ message KeysAck {
 // Participant -> host: every key issued to the caller's generation, in the reply's `keys`.
 message GetKeys {}
 
-// Keep the host's recent recording as an incident, out of the rolling purge's reach (the
-// cockpit's Keep).
+// Keep the host's recent recording as an incident, out of the rolling purge's reach.
 message Keep {
   // Names the incident.
   string label = 1;

@@ -236,7 +236,7 @@ offered, and the rate its delivery plan allows.
 and then over every attach, as
 `  refused 4 chunks, last stale_token: stale_token 4; 9 over 3 attaches: stale_token 7 expired 2`.
 
-The host sees the same figures from its side: `host/health` (the cockpit,
+The host sees the same figures from its side: `host/health` (in
 recordings) carries the board's counters and its own end's, and `rlmesh
 host`'s health log and Python's `Host.health()` the seconds on each path and
 the moves.

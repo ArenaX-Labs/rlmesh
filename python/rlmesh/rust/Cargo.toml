@@ -32,10 +32,6 @@ abi3-py311 = ["pyo3/abi3-py311"]
 cli = ["dep:rlmesh-cli"]
 stub-gen = ["dep:pyo3-stub-gen"]
 
-# The Linux ARM wheel omits the cockpit window.
-[target.'cfg(not(all(target_os = "linux", target_arch = "aarch64")))'.dependencies]
-rlmesh-cli = { workspace = true, optional = true, features = ["cockpit"] }
-
 [dependencies]
 rlmesh = { workspace = true, default-features = false, features = ["viewer"] }
 rlmesh-adapters = { workspace = true }

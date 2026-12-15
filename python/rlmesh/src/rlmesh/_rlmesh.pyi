@@ -747,7 +747,7 @@ class V2Controller:
     @property
     def table(self) -> builtins.str:
         r"""
-        The binding table, as the cockpit shows it.
+        The binding table, for people to read.
         """
     @property
     def table_json(self) -> builtins.str:
@@ -1238,7 +1238,7 @@ class V2Robot:
     def keep(self, label: builtins.str) -> None:
         r"""
         Asks the host to keep its recent recording as an incident named
-        `label` (the cockpit's Keep).
+        `label`.
         """
     def estop(self, reason: builtins.str) -> None:
         r"""

@@ -2021,7 +2021,7 @@ impl Controller {
             .participant
             .authority_view()
             .with(|v| v.map(|v| v.mode))?;
-        let arm = "robot.arm(), or Arm in the cockpit";
+        let arm = "robot.arm()";
         match mode {
             Mode::Armed | Mode::Active => None,
             Mode::Disarmed => Some(format!(

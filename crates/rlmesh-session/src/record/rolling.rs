@@ -55,7 +55,7 @@ impl Rolling {
     }
 
     /// The user's default recordings root (`rlmesh/recordings` in the data
-    /// directory), shared by `rlmesh host` and the cockpit.
+    /// directory), where `rlmesh host` records.
     pub fn default_dir() -> Option<PathBuf> {
         dirs::data_dir().map(|d| d.join("rlmesh").join("recordings"))
     }

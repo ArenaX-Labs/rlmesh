@@ -83,7 +83,7 @@ pub mod attrs {
     pub const GAINS: &str = "gains";
     /// Tactile: what the taxels are.
     pub const LAYOUT: &str = "layout";
-    /// Free text for the cockpit.
+    /// Free text describing the part.
     pub const DOC: &str = "doc";
     /// Gym compatibility: the original Gym space of the part's
     /// leaves (JSON).

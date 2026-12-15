@@ -171,9 +171,9 @@ impl Participant {
     }
 
     /// Asks the host to keep its recent recording of this session as an
-    /// incident named `label`, out of the rolling purge's reach (the
-    /// cockpit's Keep). Whoever may arm may keep, at most every 5 s; a host
-    /// that records nothing refuses it (`UNSUPPORTED`).
+    /// incident named `label`, out of the rolling purge's reach. Whoever
+    /// may arm may keep, at most every 5 s; a host that records nothing
+    /// refuses it (`UNSUPPORTED`).
     pub async fn keep(&self, label: &str) -> Result<(), SessionError> {
         self.shared
             .ctl(Command::Keep {

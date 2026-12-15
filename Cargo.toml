@@ -4,7 +4,6 @@ default-members = [
   "crates/rlmesh-adapters",
   "crates/rlmesh-capi",
   "crates/rlmesh-cli",
-  "crates/rlmesh-cockpit",
   "crates/rlmesh-proto",
   "crates/rlmesh-session",
   "crates/rlmesh-session-core",
@@ -31,7 +30,6 @@ publish = true
 rlmesh = { version = "=0.2.0-alpha.6", path = "crates/rlmesh" }
 rlmesh-adapters = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-adapters" }
 rlmesh-cli = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-cli" }
-rlmesh-cockpit = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-cockpit" }
 rlmesh-proto = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-proto" }
 rlmesh-session = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-session", default-features = false }
 rlmesh-session-core = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-session-core" }
@@ -43,14 +41,6 @@ prost = "0.14"
 tonic-prost-build = "0.14"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 zenoh = { version = "=1.10.1", default-features = false }
-eframe = { version = "0.37", default-features = false, features = [
-  "default_fonts",
-  "glow",
-  "wayland",
-  "x11",
-] }
-egui = "0.37"
-egui_kittest = "0.37"
 mcap = { version = "0.26", default-features = false, features = ["zstd"] }
 arrow-array = { version = "60", default-features = false }
 arrow-schema = { version = "60", default-features = false }

@@ -89,8 +89,8 @@ pub struct HostConfig {
     /// Whether a robot that went safe, restarted or came back from a loss
     /// may be leased again at once ([`AuthorityConfig::rearm_robots`]).
     pub rearm_robots: bool,
-    /// Answers `Keep` (the cockpit's Keep): keeps the session's recent
-    /// recording, and says where. `None` by default: refused UNSUPPORTED. A
+    /// Answers `Keep`: keeps the session's recent recording, and says
+    /// where. `None` by default: refused UNSUPPORTED. A
     /// recording [`crate::server::SessionServer`] sets it.
     pub keep: Option<KeepRecording>,
     /// The host's datagram path: robots that take it get their realtime

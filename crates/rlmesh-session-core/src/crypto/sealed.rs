@@ -277,7 +277,7 @@ impl Header {
 }
 
 /// Where the body of an integrity-only message lies, **unverified**: for an observer that
-/// records or displays what was sent (a recorder, a cockpit) without the key to verify it,
+/// records or displays what was sent (a recorder, a viewer) without the key to verify it,
 /// and never acts on it.
 pub fn unverified_body(msg: &[u8]) -> Option<core::ops::Range<usize>> {
     let header = Header::parse(msg).ok()?;

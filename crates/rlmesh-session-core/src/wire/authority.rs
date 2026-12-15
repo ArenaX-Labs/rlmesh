@@ -816,8 +816,8 @@ pub enum Command {
     KeysAck(KeysAck),
     /// Every key issued to the sender's generation, in the reply.
     GetKeys,
-    /// Keep the host's recent recording as an incident (the cockpit's Keep):
-    /// whoever may arm may keep.
+    /// Keep the host's recent recording as an incident: whoever may arm may
+    /// keep.
     Keep {
         /// Names the incident.
         label: String,

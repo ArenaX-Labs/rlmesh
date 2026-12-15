@@ -778,8 +778,8 @@ class Robot:
     def keep(self, label: str = "keep") -> None:
         """Ask the host to keep its recording of the last minutes as an incident named ``label``.
 
-        Kept out of the rolling purge's reach, like the cockpit's Keep. At
-        most every 5 s; a host that records nothing refuses it.
+        Kept out of the rolling purge's reach. At most every 5 s; a host
+        that records nothing refuses it.
         """
         self._live.keep(label)
 
@@ -1151,7 +1151,7 @@ class BindingTable:
     __slots__ = ("fingerprint", "json", "replan_hz", "table", "warnings")
 
     def __init__(self, native: V2Controller) -> None:
-        #: The human table, as the cockpit shows it.
+        #: The binding table, for people to read.
         self.table: str = native.table
         #: The binding fingerprint (16 hex digits).
         self.fingerprint: str = native.fingerprint
@@ -1244,8 +1244,8 @@ class Controller:
     :mod:`~rlmesh.realtime.parts`, none commandable:
     ``{"target": parts.Custom(kind="x/target", hz=30, fields={"xy":
     parts.array("float32", 2)})}``. They appear under the controller's name
-    (``tracker/target``): recorded, shown in the cockpit, readable by other
-    controllers (:func:`rlmesh.realtime.inputs.of`), and never bound to this one.
+    (``tracker/target``): recorded, readable by other controllers
+    (:func:`rlmesh.realtime.inputs.of`), and never bound to this one.
     A controller that publishes runs on the wall clock only.
 
     The robot it binds to decides the clock (:attr:`clock`), and

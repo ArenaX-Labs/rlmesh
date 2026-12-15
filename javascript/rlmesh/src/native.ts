@@ -897,7 +897,7 @@ function step(native: NativeStep): Step {
 
 /** A binding table: what each entry is bound to and how it is delivered. */
 export class BindingTable {
-  /** The human table, as the cockpit shows it. */
+  /** The binding table, for people to read. */
   readonly table: string;
   /** The binding fingerprint (16 hex digits). */
   readonly fingerprint: string;
@@ -1064,8 +1064,8 @@ export class Controller implements AsyncDisposable {
   /**
    * `publishes` declares parts of the controller's own to `publish` annotations on, in the robot
    * map's form, none commandable: `{ target: { kind: 'x/target', hz: 30, fields: { xy: ['float32',
-   * [2]] } } }`. They appear under the controller's name (`tracker/target`): recorded, shown in the
-   * cockpit, readable by other controllers, and never bound to this one.
+   * [2]] } } }`. They appear under the controller's name (`tracker/target`): recorded, readable by
+   * other controllers, and never bound to this one.
    */
   constructor(
     spec: Record<string, unknown>,

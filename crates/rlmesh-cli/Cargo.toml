@@ -28,7 +28,6 @@ name = "docker-credential-rlmesh"
 path = "src/bin/docker_credential_rlmesh.rs"
 
 [features]
-cockpit = ["dep:rlmesh-cockpit"]
 # Unreleased: `rlmesh pair HOST --browser`, for the browser gateway.
 gateway = ["rlmesh-session/gateway"]
 
@@ -39,7 +38,6 @@ dirs = { workspace = true }
 reqwest = { workspace = true, features = ["form"] }
 rlmesh = { workspace = true, default-features = false, features = ["managed"] }
 rlmesh-proto = { workspace = true }
-rlmesh-cockpit = { workspace = true, optional = true }
 rlmesh-session = { workspace = true, features = ["record"] }
 rlmesh-tether = { workspace = true }
 serde = { workspace = true }

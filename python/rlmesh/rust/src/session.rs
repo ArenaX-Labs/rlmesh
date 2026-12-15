@@ -904,7 +904,7 @@ impl PyRobot {
     }
 
     /// Asks the host to keep its recent recording as an incident named
-    /// `label` (the cockpit's Keep).
+    /// `label`.
     fn keep(&self, py: Python<'_>, label: String) -> PyResult<()> {
         let robot = self.robot()?;
         block_on(py, async move {
@@ -1564,7 +1564,7 @@ impl PyController {
         })
     }
 
-    /// The binding table, as the cockpit shows it.
+    /// The binding table, for people to read.
     #[getter]
     fn table(&self) -> PyResult<String> {
         Ok(self.binding()?.table())

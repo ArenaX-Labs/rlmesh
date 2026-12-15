@@ -1844,7 +1844,7 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
     let ft = robot.publisher("ft").await.expect("ft publisher");
     let controller = world.model_controller().await;
     let observer = world
-        .join("cockpit", vec![Role::Observer], PriorityClass::Scripted, 0)
+        .join("observer", vec![Role::Observer], PriorityClass::Scripted, 0)
         .await;
     let plaintext = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let _raw = observer
@@ -1906,7 +1906,7 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
             .lock()
             .expect("reports")
             .iter()
-            .any(|r| r.participant.as_str() == "cockpit")
+            .any(|r| r.participant.as_str() == "observer")
     );
     assert_eq!(plaintext.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
@@ -2415,14 +2415,14 @@ async fn a_devices_entry_bounds_its_class_verbs_and_reads_and_a_change_detaches_
 #[tokio::test(flavor = "multi_thread")]
 async fn keep_is_a_host_verb_rate_limited_and_refused_by_a_host_that_records_nothing() {
     let world = World::start().await;
-    let cockpit = world
-        .join("cockpit", vec![Role::Observer], PriorityClass::Scripted, 0)
+    let observer = world
+        .join("observer", vec![Role::Observer], PriorityClass::Scripted, 0)
         .await;
     assert_eq!(
-        status(cockpit.keep("froze").await.expect_err("nothing to keep")),
+        status(observer.keep("froze").await.expect_err("nothing to keep")),
         CtlStatus::Unsupported
     );
-    drop(cockpit);
+    drop(observer);
     drop(world);
 
     let kept: Arc<std::sync::Mutex<Vec<(SessionId, String)>>> = Arc::default();
@@ -2438,20 +2438,20 @@ async fn keep_is_a_host_verb_rate_limited_and_refused_by_a_host_that_records_not
         }
     })
     .await;
-    let cockpit = world
-        .join("cockpit", vec![Role::Observer], PriorityClass::Scripted, 0)
+    let observer = world
+        .join("observer", vec![Role::Observer], PriorityClass::Scripted, 0)
         .await;
-    cockpit.keep("eye-2 froze").await.expect("kept");
+    observer.keep("eye-2 froze").await.expect("kept");
     assert_eq!(
         *kept.lock().expect("kept"),
         [(world.session, "eye-2 froze".to_string())]
     );
     assert_eq!(
-        status(cockpit.keep("again").await.expect_err("too soon")),
+        status(observer.keep("again").await.expect_err("too soon")),
         CtlStatus::NotReady
     );
     assert_eq!(
-        status(cockpit.keep(&"x".repeat(65)).await.expect_err("too long")),
+        status(observer.keep(&"x".repeat(65)).await.expect_err("too long")),
         CtlStatus::InvalidRequest
     );
     assert_eq!(kept.lock().expect("kept").len(), 1);

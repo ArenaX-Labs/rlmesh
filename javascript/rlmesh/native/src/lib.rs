@@ -867,7 +867,7 @@ impl NativeRobot {
     }
 
     /// Asks the host to keep its recent recording as an incident named
-    /// `label` (the cockpit's Keep).
+    /// `label`.
     #[napi]
     pub async fn keep(&self, label: String) -> Result<()> {
         let robot = self.robot()?;

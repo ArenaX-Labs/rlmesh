@@ -791,7 +791,7 @@ mod tests {
             assert_eq!(clear, security == Security::Mac, "{security:?}");
             let opened = reader.open_sample(KEY, sealed.clone(), &pid("arm"), false);
             assert_eq!(opened.expect("open").payload, sample(1).payload);
-            let mut stranger = Keyring::new(Some(pid("cockpit")), 1);
+            let mut stranger = Keyring::new(Some(pid("viewer")), 1);
             assert!(matches!(
                 stranger.open_sample(KEY, sealed.clone(), &pid("arm"), false),
                 Err(KeyError::Unknown(9))

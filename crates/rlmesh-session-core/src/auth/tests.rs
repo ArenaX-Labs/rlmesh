@@ -265,7 +265,7 @@ fn unknown_keys_stale_instances_and_taken_names_are_refused() {
     let err = handshake(&identity, &mut auth, &laptop, "eye-3").expect_err("taken");
     assert_eq!(err.status, CtlStatus::NotAuthorized);
     assert!(err.message.contains("belongs to device local"), "{err}");
-    handshake(&identity, &mut auth, &laptop, "cockpit").expect("another name is free");
+    handshake(&identity, &mut auth, &laptop, "viewer").expect("another name is free");
 }
 
 #[test]
@@ -481,9 +481,9 @@ fn a_links_debug_output_never_shows_a_delivered_keys_bytes() {
 fn an_unenrolled_device_is_refused_and_the_others_stay() {
     let (identity, mut auth) = host();
     let laptop = Credential::local(&[9; 32], *identity.static_public());
-    handshake(&identity, &mut auth, &laptop, "cockpit").expect("enrolled");
+    handshake(&identity, &mut auth, &laptop, "viewer").expect("enrolled");
     auth.unenroll("laptop-josh");
-    let err = handshake(&identity, &mut auth, &laptop, "cockpit").expect_err("revoked");
+    let err = handshake(&identity, &mut auth, &laptop, "viewer").expect_err("revoked");
     assert_eq!(err.status, CtlStatus::Unauthenticated);
     handshake(&identity, &mut auth, &identity.local_credential(), "robot").expect("local stays");
 }
