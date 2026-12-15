@@ -50,7 +50,7 @@ mise run test:affected
 
 `test:affected` runs the Python tests itself. For every other binding or
 integration the change reaches, it prints the task that tests it, taken from
-`rlmesh.toml`. C# and Unity are not part of CI. Use `mise run test:csharp` to
+`registry.toml`. C# and Unity are not part of CI. Use `mise run test:csharp` to
 run the managed suite directly.
 
 The Windows wheel is cross-built only at release, so the same planner selects
@@ -110,7 +110,7 @@ mise run test:python:api-surface
 
 Run these when changing public Python modules, generated native stubs, or package exports.
 
-Every public Python symbol carries a stability label: Stable, Experimental, Bridge (a Python-only conversion helper) or Internal (binding plumbing). The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`, and the snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. `[api_surface]` in `rlmesh.toml` names these files and gives the Rust, C and C++ surfaces their labels (Preview or Experimental). `check:policy` checks that manifest.
+Every public Python symbol carries a stability label: Stable, Experimental, Bridge (a Python-only conversion helper) or Internal (binding plumbing). The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`, and the snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. `[api.*]` in `registry.toml` gives the Rust, C and C++ surfaces their labels (Preview or Experimental), and `check:policy` checks it.
 
 ## Dependency Floors
 

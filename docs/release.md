@@ -57,15 +57,15 @@ Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mis
 mise run bump X.Y.Z
 ```
 
-It rewrites every manifest and install snippet and the release status, runs `cargo update` and `uv lock`, then `check:policy` — the backstop that fails loudly if any version-bearing spot was missed. A version bump never changes the workflow edition. A stable release seals a provisional current edition in `rlmesh.toml` with `sealed_in` and `spec_sha256`. See [workflow editions](editions/index.md).
+It rewrites every manifest and install snippet, runs `cargo update` and `uv lock`, then `check:policy` — the backstop that fails loudly if any version-bearing spot was missed. A version bump never changes the workflow edition. A stable release seals a provisional current edition in `registry.toml` with `sealed_in` and `spec_sha256`. See [workflow editions](editions/index.md).
 
 **Before 0.2.0, a push that breaks the session wire bumps `WIRE_REVISION`.** Until 0.2.0 freezes the realtime protocol, any change that stops a build from talking to the previous one (an encoding, a key, the transport) bumps `WIRE_REVISION` in `crates/rlmesh-protocol/src/wire/version.rs` in the same push, with a line in its `REVISIONS` naming what changed, so two builds that cannot talk refuse each other by name instead of timing out. The prerelease number (`mise run bump 0.2.0-alpha.N+1`) is bumped when the release is cut, together with any wire revision change since the last release, so two releases never share a number across a wire break. A change that keeps the wire compatible needs neither.
 
 ## Freeze a wire protocol
 
-The real-time session protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `rlmesh.toml`) is provisional until the 0.2.0 release freezes it. Anything in `session.proto` then is permanent, so delete dead messages and values before. In the release commit:
+The real-time session protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `registry.toml`) is provisional until the 0.2.0 release freezes it. Anything in `session.proto` then is permanent, so delete dead messages and values before. In the release commit:
 
-1. Set its `status = "frozen"` and `frozen_in = "v0.2.0"`.
+1. Add `frozen_in = "v0.2.0"` to it.
 2. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
 3. Run `mise run check`. From then on `check:policy` keeps the live tree byte-identical to the baseline and checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
 
@@ -86,7 +86,7 @@ RLMesh publishes wheels only; do not build or upload an sdist. Wheel builds are 
 
 ## Publish order
 
-The publish job uploads the wheels to PyPI first. When the `RLMESH_PUBLISH_CRATES` repository variable is `1`, it then runs `release.py --publish-crates`, which publishes the crates that have a `publish = true` cargo `[[artifact]]` in `rlmesh.toml`, in dependency order (`python tools/registry.py publish-order` prints it); otherwise it skips them with a notice. Last, it cuts the GitHub Release via `release.py --github-release`. Trusted publishing on crates.io can be configured only for a crate that already exists, so a crate never published before is published once by hand with a token, its trusted publisher configured, and only then is `RLMESH_PUBLISH_CRATES` set to `1`. `cargo publish` waits for each crate to appear in the index before the next one builds, so the ordered run is safe to leave unattended.
+The publish job uploads the wheels to PyPI first. When the `RLMESH_PUBLISH_CRATES` repository variable is `1`, it then runs `release.py --publish-crates`, which publishes every workspace crate without `publish = false`, in dependency order (`python tools/registry.py publish-order` prints it); otherwise it skips them with a notice. Last, it cuts the GitHub Release via `release.py --github-release`. Trusted publishing on crates.io can be configured only for a crate that already exists, so a crate never published before is published once by hand with a token, its trusted publisher configured, and only then is `RLMESH_PUBLISH_CRATES` set to `1`. `cargo publish` waits for each crate to appear in the index before the next one builds, so the ordered run is safe to leave unattended.
 
 ## What 0.2 publishes
 
@@ -132,11 +132,11 @@ python -m venv /tmp/rlmesh-smoke
 
 The published user documentation is at [rlmesh.dev/docs](https://rlmesh.dev/docs/). Generate the Python API reference from the release tag with `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>` so it describes the released package.
 
-The Rust, C, and C++ API references are early access and come from the same extractor: `uv run rlmesh-api-surface docs-api-surface --language rust|c|cpp --output-dir <dir>`. Rust documents the `rlmesh` facade crate from rustdoc JSON (it runs `cargo rustdoc` itself); C and C++ parse `rlmesh.h` and `rlmesh.hpp` with libclang, one page per `---- section ----` divider. Each snapshot carries the `access` label and summary from `[api_surface.<language>]` in `rlmesh.toml`, and the extractor warns about every undocumented item.
+The Rust, C, and C++ API references are early access and come from the same extractor: `uv run rlmesh-api-surface docs-api-surface --language rust|c|cpp --output-dir <dir>`. Rust documents the `rlmesh` facade crate from rustdoc JSON (it runs `cargo rustdoc` itself); C and C++ parse `rlmesh.h` and `rlmesh.hpp` with libclang, one page per `---- section ----` divider. Each snapshot carries the `access` label and summary from `[api.<language>]` in `registry.toml`, and the extractor warns about every undocumented item.
 
 The C++ reference uses C++20. Header extraction discovers system include paths through `CC` or `CXX` (defaulting to `cc` or `c++`); select a compiler whose standard-library headers the pinned libclang can parse.
 
 ## Recovery
 
 - A bad crates.io or PyPI publish cannot be deleted, only yanked. Yank it and ship a fixed patch release.
-- If the seal gate blocks the release, the edition metadata does not match the version: rerun `mise run bump X.Y.Z` and review `rlmesh.toml`, or keep the release a pre-release.
+- If the seal gate blocks the release, the edition metadata does not match the version: rerun `mise run bump X.Y.Z` and review `registry.toml`, or keep the release a pre-release.

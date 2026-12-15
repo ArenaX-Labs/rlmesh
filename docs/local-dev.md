@@ -119,7 +119,7 @@ A build from this checkout is a **dev build**: `crates/rlmesh/build.rs` stamps i
 
 ## Docs
 
-The user docs and the Python API reference are published at [rlmesh.dev/docs](https://rlmesh.dev/docs/). Generate an API reference from this checkout with `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>`. This `docs/` directory keeps the maintainer docs, the CLI reference, the workflow edition specs that `rlmesh.toml` names, the language parity spec that `check:parity` reads, and the env tags JSON grammar.
+The user docs and the Python API reference are published at [rlmesh.dev/docs](https://rlmesh.dev/docs/). Generate an API reference from this checkout with `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>`. This `docs/` directory keeps the maintainer docs, the CLI reference, the workflow edition specs, the language parity spec that `check:parity` reads, and the env tags JSON grammar.
 
 ## Release Gate
 

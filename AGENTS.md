@@ -10,10 +10,10 @@ language binding: `python/` (a maturin build whose extension crate is
 the supported surface. The managed platform consumes this repo as pinned
 releases; keep its contracts here.
 
-`rlmesh.toml` and `Cargo.toml`'s `[workspace]` are the only lists of crates,
+`registry.toml` and `Cargo.toml`'s `[workspace]` are the only lists of crates,
 bindings and paths; scripts and tasks read them through `tools/registry.py`.
 Never hard-code a crate name or a path in a script, a task or CI: add it to
-`rlmesh.toml` and read it from there. `docs/layout.md` has the layout, the
+`registry.toml` and read it from there. `docs/layout.md` has the layout, the
 registry tables and the steps to add a language.
 
 ## Workflow
@@ -38,7 +38,7 @@ this themselves).
 
 - The realtime session protocol `crates/rlmesh-protocol/proto/` is the
   only governed wire contract (`[protocols."rlmesh-realtime-v1"]` in
-  `rlmesh.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
+  `registry.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
   goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
   `check:policy` enforces a frozen one.
 - Never hand-edit generated files: regenerate native stubs with
