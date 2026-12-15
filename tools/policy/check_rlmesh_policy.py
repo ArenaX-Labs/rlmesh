@@ -267,12 +267,8 @@ def _validate_components(registry: Registry) -> list[str]:
                 errors.append(f"{prefix}.inputs names {path}, which does not exist")
         if component.test is not None and component.test not in tasks:
             errors.append(f"{prefix}.test names {component.test}, not a mise task")
-        for key in ("surface", "package"):
-            if key in raw and not (root / raw[key]).exists():
-                errors.append(f"{prefix}.{key} does not exist: {raw[key]}")
-        binding = raw.get("binding")
-        if binding is not None and binding not in registry.manifest.get("bindings", {}):
-            errors.append(f"{prefix}.binding names {binding}, not a [bindings] entry")
+        if "package" in raw and not (root / raw["package"]).exists():
+            errors.append(f"{prefix}.package does not exist: {raw['package']}")
     for name, fence in registry.manifest.get("fenced", {}).items():
         for crate in fence.get("crates", ()):
             if crate not in registry.crates:

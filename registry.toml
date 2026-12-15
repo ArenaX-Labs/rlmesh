@@ -39,12 +39,9 @@ summary = "Early access. The header-only C++17 wrapper over the C ABI is experim
 # workspace crates it is built from: a change to one, or to a crate one depends on, affects it.
 [bindings.python]
 path = "python"
-seam = "pyo3"
-tier = "supported"
 crates = ["rlmesh-python"]
 inputs = ["pyproject.toml", "uv.lock"]
 package = "python/src/rlmesh"
-surface = "python/surface/api_surface.json"
 test = "test:python"
 affected = true
 version_files = [
@@ -54,8 +51,6 @@ version_files = [
 
 [bindings.c]
 path = "crates/rlmesh-capi"
-seam = "c-abi"
-tier = "experimental"
 crates = ["rlmesh-capi"]
 test = "test:cpp"
 version_files = [
@@ -64,25 +59,18 @@ version_files = [
 
 [bindings.cpp]
 path = "cpp"
-seam = "c-abi"
-tier = "experimental"
 crates = ["rlmesh-capi"]
 inputs = ["examples/c", "examples/cpp", "tests/parity", ".mise/tasks/test/cpp"]
 test = "test:cpp"
 
 [bindings.csharp]
 path = "csharp"
-seam = "c-abi"
-tier = "experimental"
 crates = ["rlmesh-capi"]
-surface = "csharp/surface/v0.2.json"
 test = "test:csharp"
 version_files = [{ file = "csharp/src/RLMesh.csproj", text = "<Version>{version}</Version>" }]
 
 [bindings.javascript]
 path = "javascript"
-seam = "napi, wasm"
-tier = "experimental"
 crates = ["rlmesh-node", "rlmesh-wasm"]
 inputs = ["examples/javascript"]
 test = "test:javascript"
@@ -94,7 +82,6 @@ version_files = [
 # A host integration embeds a binding in an engine or a board.
 [integrations.unity]
 path = "integrations/unity"
-binding = "csharp"
 crates = ["rlmesh-capi"]
 inputs = ["csharp"]
 test = "test:csharp"
@@ -105,7 +92,6 @@ version_files = [
 
 [integrations.unreal]
 path = "integrations/unreal"
-binding = "cpp"
 crates = ["rlmesh-capi"]
 inputs = ["cpp"]
 test = "test:cpp"
