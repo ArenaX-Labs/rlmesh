@@ -1,5 +1,5 @@
-//! What `rlmesh --version` and `rlmesh version` say about this build: what kind
-//! it is, its workflow edition and its session wire revision.
+//! What `rlmesh --version` and `rlmesh version` say about this build: its
+//! version and what kind of build it is.
 
 use std::sync::LazyLock;
 
@@ -8,27 +8,17 @@ use rlmesh::BuildSource;
 /// This build's `--version` text, after the `rlmesh` clap prints first.
 pub(crate) static VERSION_LINE: LazyLock<String> = LazyLock::new(|| {
     let info = rlmesh::build_info();
-    version_line(
-        info.version,
-        info.build_source,
-        info.git,
-        info.workflow_edition,
-        info.session_wire_revision,
-    )
+    version_line(info.version, info.build_source, info.git)
 });
 
-/// `0.2.0 (dev build of 1a2b3c4d5e6f) · edition 2026.12 · session wire 3`.
-pub(crate) fn version_line(
-    version: &str,
-    source: BuildSource,
-    git: Option<&str>,
-    edition: &str,
-    wire_revision: u32,
-) -> String {
-    format!(
-        "{version} ({}) · edition {edition} · session wire {wire_revision}",
-        build_kind(source, git)
-    )
+/// `0.2.0` for a release build, `0.2.0 (1a2b3c4d5e6f)` for a dev build of that
+/// commit, else the version with its build kind.
+pub(crate) fn version_line(version: &str, source: BuildSource, git: Option<&str>) -> String {
+    match (source, git) {
+        (BuildSource::Release, _) => version.to_owned(),
+        (BuildSource::Git, Some(git)) => format!("{version} ({git})"),
+        _ => format!("{version} ({})", build_kind(source, git)),
+    }
 }
 
 /// What kind of build this is: a release build, a dev build of a commit
@@ -49,44 +39,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_version_line_says_what_kind_of_build_this_is() {
+    fn the_version_line_is_the_version_and_where_the_build_came_from() {
         assert_eq!(
-            version_line(
-                "0.2.0-alpha.1",
-                BuildSource::Git,
-                Some("1a2b3c4d5e6f"),
-                "2026.12",
-                2,
-            ),
-            "0.2.0-alpha.1 (dev build of 1a2b3c4d5e6f) · edition 2026.12 · session wire 2"
+            version_line("0.2.0-rc.1", BuildSource::Release, Some("1a2b3c4d5e6f")),
+            "0.2.0-rc.1"
         );
         assert_eq!(
-            version_line("0.2.0", BuildSource::Release, None, "2026.12", 2),
-            "0.2.0 (release build) · edition 2026.12 · session wire 2"
+            version_line("0.2.0-alpha.6", BuildSource::Git, Some("1a2b3c4d5e6f")),
+            "0.2.0-alpha.6 (1a2b3c4d5e6f)"
         );
         assert_eq!(
-            build_kind(BuildSource::Package, None),
-            "package build".to_owned()
+            version_line("0.2.0-alpha.6", BuildSource::Git, None),
+            "0.2.0-alpha.6 (dev build)"
         );
+        assert_eq!(
+            version_line("0.2.0-alpha.6", BuildSource::Package, None),
+            "0.2.0-alpha.6 (package build)"
+        );
+    }
+
+    #[test]
+    fn the_build_kind_names_the_commit_of_a_dev_build() {
+        assert_eq!(
+            build_kind(BuildSource::Git, Some("1a2b3c4d5e6f")),
+            "dev build of 1a2b3c4d5e6f"
+        );
+        assert_eq!(build_kind(BuildSource::Release, None), "release build");
     }
 
     #[test]
     fn this_build_is_described_by_its_own_identity() {
         let info = rlmesh::build_info();
-        assert!(VERSION_LINE.starts_with(&format!("{} (", info.version)));
-        assert!(
-            VERSION_LINE.contains(&format!("edition {} ·", rlmesh::current_workflow_edition()))
+        assert_eq!(
+            *VERSION_LINE,
+            version_line(info.version, info.build_source, info.git)
         );
-        assert!(VERSION_LINE.ends_with(&format!(
-            "session wire {}",
-            rlmesh_session::wire::version::WIRE_REVISION
-        )));
-        if let Some(git) = info.git {
-            assert!(
-                VERSION_LINE.contains(&format!("dev build of {git}")),
-                "{}",
-                *VERSION_LINE
-            );
-        }
+        assert!(VERSION_LINE.starts_with(info.version));
     }
 }

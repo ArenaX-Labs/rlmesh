@@ -421,13 +421,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dash_dash_version_says_what_kind_of_build_this_is() {
-        let (code, stdout, stderr) = run_for_test(&["--version"]).await;
+    async fn dash_dash_version_prints_one_short_line() {
+        for flag in ["--version", "-V"] {
+            let (code, stdout, stderr) = run_for_test(&[flag]).await;
 
-        assert_eq!(code, 0);
-        assert!(stderr.is_empty());
-        assert_eq!(stdout, format!("rlmesh {}\n", *build::VERSION_LINE));
-        assert!(stdout.contains(" · session wire "), "{stdout}");
+            assert_eq!(code, 0);
+            assert!(stderr.is_empty());
+            assert_eq!(stdout, format!("rlmesh {}\n", *build::VERSION_LINE));
+            assert!(!stdout.contains("edition"), "{stdout}");
+            assert!(!stdout.contains("session wire"), "{stdout}");
+        }
     }
 
     #[tokio::test]

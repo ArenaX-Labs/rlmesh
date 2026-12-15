@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Changed
 
+- `rlmesh --version` (and `-V`, `python -m rlmesh --version`) prints the version alone for a release build, and adds the commit for a dev build (`rlmesh 0.2.0-alpha.6 (1a2b3c4d5e6f)`). The workflow edition and session wire revision are in `rlmesh version`.
 - `RunHooks.transform_observation` and `transform_action` run on a `Model.bind` as on `Model.run`: `reset` and `step` return the transformed observation, an action passed to `step(action)` is transformed too, and `on_run_end` gets the `runner.transform_observation` and `runner.transform_action` telemetry rows. A transform that raises ends the binding's episode. A viewer's skip or quit now ends a binding's episode at the step a run's would end, one step later than before.
 - A `SandboxEnv` or `SandboxModel` given an explicit `docker://` or `image://` source prints no `rlmesh: resolved` line, since nothing was resolved. A bare source still prints one.
 - JavaScript: Node's realtime `Policy` is `Controller`, as in Python and Rust, and `PolicyStats` is `ControllerStats`. The map its constructor and `drive` take is its spec, a controller given no `name` is named `controller` where it was `policy`, and its error messages name it a controller. See [the Node binding](docs/node.md).
