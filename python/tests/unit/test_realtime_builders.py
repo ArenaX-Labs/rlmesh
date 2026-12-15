@@ -705,14 +705,14 @@ def test_a_controller_without_a_session_binds_robots_in_the_local_one(
         def published_parts(self) -> list[object]:
             return []
 
-    monkeypatch.setattr(realtime, "V2Controller", Native)
+    monkeypatch.setattr(realtime._controller, "V2Controller", Native)
     realtime.Controller(hz=10, inputs={"t": inputs.text()}).bind(robot)
     assert joined == [""]
 
     def absent(*_: object, **__: object) -> None:
         raise TimeoutError("timed out waiting for robot arm")
 
-    monkeypatch.setattr(realtime, "V2Controller", absent)
+    monkeypatch.setattr(realtime._controller, "V2Controller", absent)
     with pytest.raises(TimeoutError, match=r"robot arm; .* give it session="):
         realtime.Controller(hz=10, inputs={"t": inputs.text()}).bind(robot)
 

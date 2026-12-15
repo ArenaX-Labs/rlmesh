@@ -36,7 +36,7 @@ def fixture(name: str) -> dict[str, Any]:
 
 
 def declared(robot: realtime.Robot) -> dict[str, Any]:
-    return json.loads(realtime._json(robot._map))  # pyright: ignore[reportPrivateUsage]
+    return json.loads(realtime._convert._json(robot._map))  # pyright: ignore[reportPrivateUsage]
 
 
 def eye() -> dict[str, Any]:
