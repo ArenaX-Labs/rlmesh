@@ -18,7 +18,7 @@ use zenoh::query::ConsolidationMode;
 use super::joins::{Joins, answer_in};
 use super::{ModelService, PROBE};
 use crate::lockstep::error::GymError;
-use crate::lockstep::session::lockstep_transport;
+use crate::lockstep::session::{lockstep_transport, serve_while_hosted};
 use crate::model::handler::ModelHandler;
 
 /// How long a model query waits when the request sets no deadline.
@@ -168,21 +168,18 @@ impl ModelBinding {
             )
             .await?;
         service.serving_as(self.name.as_str(), self.address());
-        let joins = Arc::new(Joins {
-            name: self.name.clone(),
-            service: Arc::clone(service),
-            timeout,
-            shutdown: shutdown.clone(),
-            sessions: std::sync::Mutex::default(),
-        });
         let ready = crate::binding::Announce::from_env(&self.requested);
-        answer_in(
-            joins,
-            participant,
-            self.session.clone(),
-            shutdown,
-            Some(ready),
-        )
+        let host = (!self.placed.hosts()).then(|| (participant.host_present(), self.session.base));
+        serve_while_hosted(host, &shutdown, |stop| {
+            let joins = Arc::new(Joins {
+                name: self.name.clone(),
+                service: Arc::clone(service),
+                timeout,
+                shutdown: stop.clone(),
+                sessions: std::sync::Mutex::default(),
+            });
+            answer_in(joins, participant, self.session.clone(), stop, Some(ready))
+        })
         .await
     }
 }

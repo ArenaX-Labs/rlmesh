@@ -21,7 +21,28 @@ enum BoundListener {
     Lockstep(Box<rlmesh::lockstep::LockstepBinding>),
 }
 
-type ServeResult = Result<(), String>;
+type ServeResult = Result<(), ServeError>;
+
+enum ServeError {
+    Failed(String),
+    HostLost(String),
+}
+
+impl From<String> for ServeError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+/// An evaluation server's serve failure: losing its session host is a `ConnectionError`.
+pub(crate) fn serve_err(err: rlmesh::lockstep::GymError) -> PyErr {
+    match err {
+        rlmesh::lockstep::GymError::Unreachable(why) => {
+            PyErr::new::<pyo3::exceptions::PyConnectionError, _>(why)
+        }
+        other => crate::lockstep::gym_err(other),
+    }
+}
 
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
@@ -571,7 +592,7 @@ fn run_server(
     });
     let result = server
         .join()
-        .unwrap_or_else(|_| Err("server thread panicked".to_string()));
+        .unwrap_or_else(|_| Err("server thread panicked".to_string().into()));
     drop(sigterm);
     result
 }
@@ -612,7 +633,10 @@ where
                     cancel,
                 )
                 .await
-                .map_err(|err| err.to_string());
+                .map_err(|err| match err {
+                    rlmesh::lockstep::GymError::Unreachable(why) => ServeError::HostLost(why),
+                    other => ServeError::Failed(other.to_string()),
+                });
             stop.abort();
             served
         }
@@ -626,14 +650,18 @@ where
     match (serve_result, close_result) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(err), Ok(())) => Err(err),
-        (Ok(()), Err(err)) => Err(err),
-        (Err(serve_err), Err(close_err)) => Err(format!(
+        (Ok(()), Err(err)) => Err(err.into()),
+        (Err(ServeError::HostLost(lost)), Err(close_err)) => Err(ServeError::HostLost(format!(
+            "{lost}; close hook failed: {close_err}"
+        ))),
+        (Err(ServeError::Failed(serve_err)), Err(close_err)) => Err(format!(
             "environment server failed: {serve_err}; close hook failed: {close_err}"
-        )),
+        )
+        .into()),
     }
 }
 
-async fn close_env<E>(env: Arc<E>, close_timeout: Option<std::time::Duration>) -> ServeResult
+async fn close_env<E>(env: Arc<E>, close_timeout: Option<std::time::Duration>) -> Result<(), String>
 where
     E: rlmesh::lockstep::Served,
 {
@@ -644,7 +672,7 @@ where
         .map_err(|err| err.message)
 }
 
-fn cleanup_ready_resources(resources: ServerResources) -> ServeResult {
+fn cleanup_ready_resources(resources: ServerResources) -> Result<(), String> {
     let ServerResources {
         mut env,
         runtime,
@@ -686,6 +714,11 @@ fn join_background_server(handle: JoinHandle<ServeResult>) -> PyResult<()> {
     }
 }
 
-fn serve_failed(message: String) -> PyErr {
-    crate::types::RLMeshException::new_err(format!("serve failed: {message}"))
+fn serve_failed(err: impl Into<ServeError>) -> PyErr {
+    match err.into() {
+        ServeError::HostLost(why) => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(why),
+        ServeError::Failed(message) => {
+            crate::types::RLMeshException::new_err(format!("serve failed: {message}"))
+        }
+    }
 }

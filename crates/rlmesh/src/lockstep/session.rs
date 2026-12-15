@@ -250,6 +250,40 @@ pub(crate) fn owns_links(transport: &Transport) -> bool {
     !(transport.is_shared() || transport.is_in_process())
 }
 
+/// Runs an evaluation server's `serve` until `shutdown` fires or, when `host` is the
+/// joined session host's presence, until that host is lost: then it stops the serve and
+/// fails with [`GymError::Unreachable`], so a supervisor can restart the server.
+pub(crate) async fn serve_while_hosted<F>(
+    host: Option<(tokio::sync::watch::Receiver<bool>, SocketAddr)>,
+    shutdown: &CancellationToken,
+    serve: impl FnOnce(CancellationToken) -> F,
+) -> Result<(), GymError>
+where
+    F: std::future::Future<Output = Result<(), GymError>>,
+{
+    let stop = shutdown.child_token();
+    let Some((mut present, at)) = host else {
+        return serve(stop).await;
+    };
+    let serving = serve(stop.clone());
+    tokio::pin!(serving);
+    tokio::select! {
+        served = &mut serving => return served,
+        lost = async { present.wait_for(|present| !*present).await.is_ok() } => if !lost {
+            return serving.await;
+        },
+    }
+    stop.cancel();
+    let served = serving.await;
+    if shutdown.is_cancelled() {
+        return served;
+    }
+    warn!(host = %at, "session host lost; stopping the server");
+    Err(GymError::Unreachable(format!(
+        "lost the session host at {at}; this server stopped because of it"
+    )))
+}
+
 /// The lockstep class session of a participant of the session at
 /// `address`: the transport's own when it opens no links of its own
 /// (close it only when it does), else a link of its own to the host. Zenoh
@@ -434,15 +468,19 @@ impl LockstepBinding {
             }
         };
         let robot_json = map.robot_json.clone();
-        self.serve_map(&robot_json, options, shutdown, false, move |declared| {
-            let mut map = map;
-            map.bind_channels(&declared.parts)?;
-            let lanes = map.info.contract.num_envs.max(1) as usize;
-            let mut served = GymEnv::new(env, map);
-            if let Some(tee) = declared.tee {
-                served = served.with_tee(Tee::new(tee, declared.parts, lanes, TICK_NS));
-            }
-            Ok(Arc::new(served) as Arc<dyn LockstepHandler>)
+        let host = (!self.placed.hosts())
+            .then(|| (self.participant.host_present(), self.address.session.base));
+        serve_while_hosted(host, &shutdown, |stop| {
+            self.serve_map(&robot_json, options, stop, false, move |declared| {
+                let mut map = map;
+                map.bind_channels(&declared.parts)?;
+                let lanes = map.info.contract.num_envs.max(1) as usize;
+                let mut served = GymEnv::new(env, map);
+                if let Some(tee) = declared.tee {
+                    served = served.with_tee(Tee::new(tee, declared.parts, lanes, TICK_NS));
+                }
+                Ok(Arc::new(served) as Arc<dyn LockstepHandler>)
+            })
         })
         .await
     }
