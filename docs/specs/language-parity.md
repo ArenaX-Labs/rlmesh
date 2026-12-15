@@ -7,7 +7,7 @@ RLMesh is one library in four languages: Python (the reference), Rust (the
 (`rlmesh.hpp`, wrapping C one to one).
 
 Python's Stable surface
-(`python/rlmesh/tests/api_surface/snapshots/api_surface.json`, labels in
+(`python/surface/api_surface.json`, labels in
 [compatibility](https://rlmesh.dev/docs/releases/compatibility/)) defines the nouns, verbs, defaults and
 field names. The wire contract is the realtime session protocol in
 `crates/rlmesh-protocol/proto/`, and this spec does not change it.
@@ -38,9 +38,9 @@ follows it in the shared Rust core, so C, C++ and Unreal do too:
   A binding has no predict, run, hooks, view or cancel token; Python's
   `Model.bind` hooks and view have no native user yet. The area files still
   describe 0.1's `Session` and `RemoteModel`, and their samples v1 endpoints.
-- `python/rlmesh/tests/conformance/native_gate.py` runs the Gymnasium gate's
+- `python/tests/conformance/native_gate.py` runs the Gymnasium gate's
   rows over each language's env, model and clients against Python 0.2:
-  `test:cxx` for C++ and the Unreal plugin's game-thread env.
+  `test:cpp` for C++ and the Unreal plugin's game-thread env.
 
 ## How to read
 
@@ -236,7 +236,7 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   }
   ```
 
-- **Tests** (E-3 Cancellation, `crates/rlmesh-capi/tests/cpp_cancel.cpp`
+- **Tests** (E-3 Cancellation, `cpp/tests/cpp_cancel.cpp`
   and `crates/rlmesh-capi/tests/c_remote.c`), driven by a scripted env
   that blocks on a gate:
   - A `cancel` fired while a remote `step` is blocked fails that step, and

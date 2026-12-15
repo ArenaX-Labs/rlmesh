@@ -1,0 +1,53 @@
+# RLMesh
+
+RLMesh connects models to environments and robots, on one machine or over the network. You serve a Gymnasium environment in one process and drive it from another with the same `reset` and `step` calls.
+
+> **0.2 is a pre-release.** Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a6`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
+
+## Quickstart
+
+```bash
+pip install --pre "rlmesh[gymnasium,numpy]"
+```
+
+Serve an environment in one process:
+
+```python
+import gymnasium as gym
+import rlmesh
+
+rlmesh.EnvServer(gym.make("CartPole-v1"), "127.0.0.1:5555/cartpole").serve()
+```
+
+Drive it from another process on the same machine:
+
+```python
+from rlmesh.numpy import RemoteEnv
+
+env = RemoteEnv("127.0.0.1:5555/cartpole")
+obs, info = env.reset(seed=0)
+
+done = False
+while not done:
+    obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+    done = terminated or truncated
+
+env.close()
+```
+
+From another machine or a container, use the full address that `EnvServer.address` reports. It carries a key after `#` that the server makes when it starts. The [install page](https://rlmesh.dev/docs/start/install/) lists the other extras.
+
+## Links
+
+- Documentation: https://rlmesh.dev/docs/
+- Robots and real-time sessions: https://rlmesh.dev/docs/robots/realtime/
+- Examples: https://rlmesh.dev/docs/examples/
+- Repository: https://github.com/ArenaX-Labs/rlmesh
+- Issues: https://github.com/ArenaX-Labs/rlmesh/issues
+- Default contact: research@competesai.com
+
+## License
+
+Licensed under either of Apache License, Version 2.0 or the MIT license, at your option. See [LICENSE-APACHE](https://github.com/ArenaX-Labs/rlmesh/blob/main/python/LICENSE-APACHE) and [LICENSE-MIT](https://github.com/ArenaX-Labs/rlmesh/blob/main/python/LICENSE-MIT).
+
+Python wheels also include third-party notices in [THIRD_PARTY_NOTICES.md](https://github.com/ArenaX-Labs/rlmesh/blob/main/python/THIRD_PARTY_NOTICES.md).

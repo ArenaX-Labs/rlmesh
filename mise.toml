@@ -1,6 +1,7 @@
 [vars]
 fenced_test = "rlmesh-cli/gateway"
 fenced_lint = "rlmesh-cli/gateway"
+clang_format_sources = "crates/rlmesh-capi/include/*.h crates/rlmesh-capi/tests/*.c cpp/include/*.hpp cpp/tests/*.cpp examples/c/*.c examples/cpp/*.cpp tests/parity/*.c tests/parity/*.cpp integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.h integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.cpp integrations/unreal/RLMesh/Tests/*.cpp integrations/unity/Tests~/step_client.cpp csharp/tests/init.c csharp/tests/Benchmark/runner.cpp integrations/esp32/src/*.h integrations/esp32/transport/*.h integrations/esp32/transport/*.c integrations/esp32/src/*.cpp integrations/esp32/test/*.c crates/rlmesh-device/include/*.h"
 
 [tools]
 rust = { version = "1.99", components = "rustfmt,clippy" }
@@ -68,7 +69,7 @@ run = "rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown
 
 [tasks."fmt"]
 description = "Format all source files"
-depends = ["fmt:rust", "fmt:python", "fmt:proto", "fmt:config", "fmt:cxx"]
+depends = ["fmt:rust", "fmt:python", "fmt:proto", "fmt:config", "fmt:cpp"]
 
 [tasks."fmt:rust"]
 description = "Format Rust code"
@@ -93,7 +94,7 @@ depends = [
   "fmt:check:python",
   "fmt:check:proto",
   "fmt:check:config",
-  "fmt:check:cxx",
+  "fmt:check:cpp",
 ]
 
 [tasks."fmt:check:rust"]
@@ -104,13 +105,13 @@ run = "cargo fmt --all --check"
 description = "Check Python formatting"
 run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff format --check"]
 
-[tasks."fmt:cxx"]
+[tasks."fmt:cpp"]
 description = "Format the C/C++ bindings and examples (clang-format)"
-run = "clang-format -i crates/rlmesh-capi/include/*.h* crates/rlmesh-capi/examples/*.c crates/rlmesh-capi/examples/*.cpp crates/rlmesh-capi/tests/*.c crates/rlmesh-capi/tests/*.cpp tests/parity/*.c tests/parity/*.cpp integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.h integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.cpp integrations/unreal/RLMesh/Tests/*.cpp integrations/unity/Tests~/step_client.cpp csharp/tests/init.c csharp/tests/Benchmark/runner.cpp integrations/esp32/src/*.h integrations/esp32/transport/*.h integrations/esp32/transport/*.c integrations/esp32/src/*.cpp integrations/esp32/test/*.c crates/rlmesh-device/include/*.h"
+run = "clang-format -i {{vars.clang_format_sources}}"
 
-[tasks."fmt:check:cxx"]
+[tasks."fmt:check:cpp"]
 description = "Check the C/C++ binding and example formatting"
-run = "clang-format --dry-run --Werror crates/rlmesh-capi/include/*.h* crates/rlmesh-capi/examples/*.c crates/rlmesh-capi/examples/*.cpp crates/rlmesh-capi/tests/*.c crates/rlmesh-capi/tests/*.cpp tests/parity/*.c tests/parity/*.cpp integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.h integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.cpp integrations/unreal/RLMesh/Tests/*.cpp integrations/unity/Tests~/step_client.cpp csharp/tests/init.c csharp/tests/Benchmark/runner.cpp integrations/esp32/src/*.h integrations/esp32/transport/*.h integrations/esp32/transport/*.c integrations/esp32/src/*.cpp integrations/esp32/test/*.c crates/rlmesh-device/include/*.h"
+run = "clang-format --dry-run --Werror {{vars.clang_format_sources}}"
 
 [tasks."fmt:check:proto"]
 description = "Check Protobuf formatting"
@@ -175,7 +176,7 @@ run = "cargo tree -d --workspace"
 
 [tasks."lint:deps:unused"]
 description = "Check for unused Rust dependencies"
-run = "cargo machete --with-metadata crates python/rlmesh/rust"
+run = "cargo machete --with-metadata crates python/native"
 
 [tasks."deps:outdated"]
 description = "Report outdated mise tools, Rust crates, and Python dependencies without changing anything"
@@ -198,13 +199,13 @@ description = "Build Rust library docs with warnings denied"
 env = { RUSTDOCFLAGS = "-D warnings" }
 run = "cargo doc --workspace --no-deps --lib"
 
-[tasks."stubs:generate"]
+[tasks."generate:python"]
 description = "Generate native Python stubs"
-run = "cargo run --manifest-path python/rlmesh/rust/Cargo.toml --features stub-gen --bin stub_gen"
+run = "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen"
 
-[tasks."stubs:check"]
+[tasks."check:python:stubs"]
 description = "Check generated native Python stubs without modifying files"
-run = "cargo run --manifest-path python/rlmesh/rust/Cargo.toml --features stub-gen --bin stub_gen -- --check"
+run = "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen -- --check"
 
 [tasks."policy:check"]
 description = "Check rlmesh.toml, artifact versions, and compatibility constants"
@@ -233,7 +234,7 @@ depends = [
   "lint",
   "typecheck",
   "docs:rust:check",
-  "stubs:check",
+  "check:python:stubs",
   "policy:check",
   "protocol:baseline-verify",
   "protocol:breaking",
@@ -242,7 +243,7 @@ depends = [
 
 [tasks."test"]
 description = "Run Rust tests, Python unit/integration tests, and the C/C++ binding smoke + e2e"
-depends = ["test:rust", "test:python", "test:cxx"]
+depends = ["test:rust", "test:python", "test:cpp"]
 
 [tasks."test:ci"]
 depends = ["parity:fixtures"]
@@ -258,10 +259,10 @@ run = [
   "mise run test:system",
 ]
 
-[tasks."test:cxx:pkg"]
+[tasks."test:cpp:package"]
 description = "Build the C/C++ package, then build the C++ smoke against the INSTALLED package (pkg-config + find_package) and run it end-to-end vs a live env"
 dir = "{{ config_root }}"
-file = "scripts/test-cxx-pkg.sh"
+file = "cpp/tools/test-package.sh"
 
 [tasks."test:rust"]
 description = "Run Rust workspace tests and doctests"
@@ -284,35 +285,35 @@ run = 'mise run dev:heavy -- python scripts/dev/affected.py {{arg(name="args", v
 [tasks."test:python"]
 description = "Run Python unit, integration, and conformance tests plus the authoring-import guard"
 depends = ["setup:python"]
-run = "uv run pytest python/rlmesh/tests/unit python/rlmesh/tests/integration python/rlmesh/tests/conformance python/rlmesh/tests/test_no_authoring_import.py -q"
+run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance python/tests/test_no_authoring_import.py -q"
 
 [tasks."test:python:unit"]
 description = "Run Python unit tests"
-run = "uv run pytest python/rlmesh/tests/unit -q"
+run = "uv run pytest python/tests/unit -q"
 
 [tasks."test:python:integration"]
 description = "Run Python integration tests"
-run = "uv run pytest python/rlmesh/tests/integration -q"
+run = "uv run pytest python/tests/integration -q"
 
 [tasks."test:python:conformance"]
 description = "Run Python conformance gates: adapter-spec vectors (cross-engine parity) and Gymnasium (served envs behave as plain gymnasium, over lockstep)"
-run = "uv run pytest python/rlmesh/tests/conformance -q"
+run = "uv run pytest python/tests/conformance -q"
 
 [tasks."test:python:perf"]
 description = "Run the Python wall-clock budgets (pytest marker perf), which the other runs leave out"
-run = "uv run pytest python/rlmesh/tests -m perf -q"
+run = "uv run pytest python/tests -m perf -q"
 
 [tasks."test:python:api-surface"]
 description = "Run Python API surface tests"
-run = "uv run pytest python/rlmesh/tests/api_surface -q"
+run = "uv run pytest python/tests/api_surface -q"
 
 [tasks."test:python:wire-previous"]
 description = "Run a live session between this tree and the last release (from PyPI) and check that a wire revision change refuses both ways by name"
-run = "uv run pytest python/rlmesh/tests/release -q"
+run = "uv run pytest python/tests/release -q"
 
 [tasks."test:python:examples"]
 description = "Run the headless example programs end to end"
-run = "uv run pytest python/rlmesh/tests/examples -q"
+run = "uv run pytest python/tests/examples -q"
 
 [tasks."test:javascript"]
 description = "Build the wasm and the JS package, then run every browser gate: wasm tests under Node, the .wasm import/size check, strict tsc, JS unit tests"
@@ -389,11 +390,11 @@ description = "List installed-artifact system profiles and scenarios"
 run = "uv run rlmesh-system list"
 
 [tasks."test:system"]
-description = "Run basic installed-artifact system scenarios against python/rlmesh/dist"
+description = "Run basic installed-artifact system scenarios against python/dist"
 run = "uv run rlmesh-system run"
 
 [tasks."test:system:heavy"]
-description = "Run heavy installed-artifact system scenarios against python/rlmesh/dist"
+description = "Run heavy installed-artifact system scenarios against python/dist"
 run = "uv run rlmesh-system run --profile heavy"
 
 [tasks."perf:baseline"]
@@ -421,14 +422,14 @@ run = "cargo build --workspace"
 
 [tasks."build:python"]
 description = "Build current-platform Python wheels"
-run = ["mise run stubs:generate", "mise run build:python:local"]
+run = ["mise run generate:python", "mise run build:python:local"]
 
 [tasks."build:python:local"]
 description = "Build current-platform Python wheels"
 run = [
   "mise run setup:python:release",
   "mise run build:python:wheel local",
-  "python scripts/check_python_wheels.py python/rlmesh/dist --allow-local-platform-tags",
+  "python python/tools/check_python_wheels.py python/dist --allow-local-platform-tags",
 ]
 
 [tasks."release:python:wheels"]
@@ -438,7 +439,7 @@ run = "case \"$(uname -s)\" in Darwin) mise run release:python:wheels:macos ;; L
 
 [tasks."release:python:clean"]
 description = "Remove previously built Python wheels before a release wheel build"
-run = "rm -f python/rlmesh/dist/rlmesh-*.whl"
+run = "rm -f python/dist/rlmesh-*.whl"
 
 [tasks."release:python:wheels:macos"]
 description = "On macOS, prepare and build the macOS arm64/x86_64 wheels"
@@ -464,7 +465,7 @@ run = [
   "mise run release:python:clean",
   "mise run setup:python:release",
   "mise run setup:rust:targets",
-  "mise run stubs:generate",
+  "mise run generate:python",
 ]
 
 [tasks."release:python:build:macos-all"]
@@ -481,11 +482,11 @@ run = "mise run build:python:wheel windows"
 
 [tasks."release:python:check:linux-windows"]
 description = "Strictly validate the Linux/Windows release wheel matrix"
-run = "python scripts/check_python_wheels.py python/rlmesh/dist --platform-set linux-windows"
+run = "python python/tools/check_python_wheels.py python/dist --platform-set linux-windows"
 
 [tasks."release:python:check:macos"]
 description = "Strictly validate the macOS release wheel matrix"
-run = "python scripts/check_python_wheels.py python/rlmesh/dist --platform-set macos ${RLMESH_MACOS_CLI:+--require-bundled-cli}"
+run = "python python/tools/check_python_wheels.py python/dist --platform-set macos ${RLMESH_MACOS_CLI:+--require-bundled-cli}"
 
 [tasks."release:rust:package"]
 description = "Verify Rust crate packages without publishing"
@@ -530,25 +531,17 @@ run = [
   "uv run pytest tests/parity/test_defaults_generator.py -q",
 ]
 
-[tasks."csharp:interop:generate"]
-description = "Generate internal C# P/Invoke declarations from rlmesh.h"
-run = "mise run dev:heavy -- python csharp/tools/run.py generate"
-
-[tasks."csharp:interop:check"]
-description = "Check the generated C# interop for staleness"
-run = "mise run dev:heavy -- python csharp/tools/run.py interop-check"
-
-[tasks."csharp:generate"]
-description = "Generate C# interop (accepts --check)"
+[tasks."generate:csharp"]
+description = "Generate internal C# P/Invoke declarations from rlmesh.h (accepts --check)"
 run = 'mise run dev:heavy -- python csharp/tools/run.py generate {{arg(name="args", var=true, required=false)}}'
 
 [tasks."check:csharp"]
 description = "Check generated interop and both C# assembly surfaces"
 run = "mise run dev:heavy -- python csharp/tools/run.py check"
 
-[tasks."csharp:check"]
-description = "Alias for check:csharp"
-depends = ["check:csharp"]
+[tasks."check:csharp:interop"]
+description = "Check the generated C# interop for staleness"
+run = "mise run dev:heavy -- python csharp/tools/run.py interop-check"
 
 [tasks."test:csharp"]
 description = "Check C# interop and run ABI, ownership and Python interoperability tests"

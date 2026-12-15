@@ -328,7 +328,7 @@ def _validate_python_public_modules(repo_root: Path) -> list[str]:
     expose.
     """
     errors: list[str] = []
-    pkg_root = repo_root / "python/rlmesh/src/rlmesh"
+    pkg_root = repo_root / "python/src/rlmesh"
     if not pkg_root.is_dir():
         return [f"python package root missing: {pkg_root}"]
     for entry in sorted(pkg_root.iterdir()):
@@ -999,7 +999,7 @@ def _check_capi_version(header_text: str, workspace_version: str) -> list[str]:
 BINDING_VERSIONS = (
     (Path("integrations/unity/package.json"), r'^  "version": "([^"]*)"'),
     (Path("integrations/unity/package.json"), r'^    "com\.rlmesh\.rlmesh": "([^"]*)"'),
-    (Path("csharp/src/RLMesh/RLMesh.csproj"), r"<Version>([^<]*)</Version>"),
+    (Path("csharp/src/RLMesh.csproj"), r"<Version>([^<]*)</Version>"),
 )
 
 

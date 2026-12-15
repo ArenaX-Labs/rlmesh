@@ -7,8 +7,8 @@ import pathlib
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LIB = ROOT / "csharp/src/RLMesh"
-TOOL = ROOT / "tools/rlmesh_csharp_surface"
+LIB = ROOT / "csharp/src"
+TOOL = ROOT / "csharp/tools/surface"
 
 
 def run(*args):

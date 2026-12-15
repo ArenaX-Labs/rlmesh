@@ -41,7 +41,7 @@ WINDOWS_CI_INPUTS = {
     ".mise/tasks/check/windows",
     "scripts/xwin-env.sh",
     ".github/workflows/ci.yml",
-    "python/rlmesh/pyproject.toml",
+    "python/pyproject.toml",
 }
 
 

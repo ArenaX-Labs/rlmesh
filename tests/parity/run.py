@@ -70,6 +70,8 @@ def main():
                     *quiet,
                     "-I",
                     str(include),
+                    "-I",
+                    str(ROOT / "cpp/include"),
                     str(ROOT / "tests/parity" / source),
                     *link,
                     "-o",

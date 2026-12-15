@@ -1,6 +1,6 @@
 # RLMesh C API
 
-RLMesh connects models to environments and robots, on one machine or over the network. `rlmesh.h` is its C API, a C11 header over the `rlmesh_capi` library. For C++, use [`rlmesh.hpp`](README-cpp.md).
+RLMesh connects models to environments and robots, on one machine or over the network. `rlmesh.h` is its C API, a C11 header over the `rlmesh_capi` library. For C++, use [`rlmesh.hpp`](../../cpp/README.md).
 
 The C API is **Experimental**. The 0.2 releases do not publish it, so build it from source. Its ABI generation is 6 in development. The first release that publishes it ships ABI 7.
 
@@ -10,11 +10,11 @@ From a checkout of this repository (needs Rust and `protoc`):
 
 ```bash
 cargo build -p rlmesh-capi --release   # target/release/librlmesh_capi.{so,a}
-cc -std=c11 -I crates/rlmesh-capi/include crates/rlmesh-capi/examples/c_env.c \
+cc -std=c11 -I crates/rlmesh-capi/include examples/c/c_env.c \
   -L target/release -lrlmesh_capi -Wl,-rpath,"$PWD/target/release" -lpthread -ldl -lm -o c_env
 ```
 
-`mise run release:cxx:package` assembles a local package with CMake and pkg-config metadata under `target/capi-pkg/`.
+`mise run release:cpp:package` assembles a local package with CMake and pkg-config metadata under `target/capi-pkg/`.
 
 ## Example
 
@@ -72,19 +72,19 @@ int main(void) {
 }
 ```
 
-[`examples/`](examples) holds more programs, all built and run by `mise run test:cxx`.
+[`examples/`](examples) holds more programs, all built and run by `mise run test:cpp`.
 
 To tag an env for model adapters, parse the tags with `rlmesh_env_tags_from_json` and set the result as `RLMeshEnvServerOptions.tags`, or as `RLMeshEnvFactoryAttributes.tags` for a factory. [Env tags](../../docs/specs/env_tags.v1.md) is the grammar of that JSON.
 
 ## Development
 
-- `mise run dev:heavy -- mise run test:cxx` compiles the headers as C11, C++98, C++17 and C++20, builds and runs every example, and runs the Gymnasium gate against Python.
-- `mise run test:cxx:pkg` builds the package, then builds `examples/consumer` against it through pkg-config, `find_package` and FetchContent.
-- `mise run fmt:cxx` formats the headers and examples.
+- `mise run dev:heavy -- mise run test:cpp` compiles the headers as C11, C++98, C++17 and C++20, builds and runs every example, and runs the Gymnasium gate against Python.
+- `mise run test:cpp:package` builds the package, then builds `examples/consumer` against it through pkg-config, `find_package` and FetchContent.
+- `mise run fmt:cpp` formats the headers and examples.
 
 ## Links
 
 - C guide: https://rlmesh.dev/docs/languages/c/
 - API reference: https://rlmesh.dev/api/c/
 - Documentation: https://rlmesh.dev/docs/
-- C++ API: [README-cpp.md](README-cpp.md)
+- C++ API: [cpp/README.md](../../cpp/README.md)

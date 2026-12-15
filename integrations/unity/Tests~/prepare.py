@@ -77,6 +77,8 @@ def main() -> None:
             "-Werror",
             "-I",
             str(ROOT / "crates/rlmesh-capi/include"),
+            "-I",
+            str(ROOT / "cpp/include"),
             str(PACKAGE / "Tests~/step_client.cpp"),
             "librlmesh_capi.so",
             "-o",

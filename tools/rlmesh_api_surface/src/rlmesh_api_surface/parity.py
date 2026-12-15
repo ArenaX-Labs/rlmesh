@@ -252,6 +252,10 @@ def collect(root: Path, json_dir: Path | None = None) -> dict[str, dict[str, Ite
                     policy[language].get("namespace"),
                     "",
                     None,
+                    tuple(
+                        str(root / directory)
+                        for directory in policy[language].get("include_dirs", ())
+                    ),
                 )
                 tu = _parse(root / config.header, config)
                 header_metadata(
@@ -1227,11 +1231,7 @@ def main() -> int:
             )
             + "\n"
         )
-    snapshot = json.loads(
-        (
-            args.root / "python/rlmesh/tests/api_surface/snapshots/api_surface.json"
-        ).read_text()
-    )
+    snapshot = json.loads((args.root / "python/surface/api_surface.json").read_text())
     manifest = tomllib.loads(
         (args.root / "docs/specs/language-parity/manifest.toml").read_text()
     )

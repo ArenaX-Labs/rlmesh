@@ -10,9 +10,9 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
-    <ProjectReference Include="../../src/RLMesh/RLMesh.csproj" Condition="'$(FoundationTarget)' != 'netstandard2.1'" />
+    <ProjectReference Include="../../src/RLMesh.csproj" Condition="'$(FoundationTarget)' != 'netstandard2.1'" />
     <Reference Include="RLMesh" Condition="'$(FoundationTarget)' == 'netstandard2.1'">
-      <HintPath>../../src/RLMesh/bin/Debug/netstandard2.1/RLMesh.dll</HintPath>
+      <HintPath>../../src/bin/Debug/netstandard2.1/RLMesh.dll</HintPath>
     </Reference>
   </ItemGroup>
 </Project>

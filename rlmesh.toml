@@ -34,7 +34,7 @@ kind = "rlmesh.python-api-surface"
 manifest_kind = "rlmesh.python-api-surface-manifest"
 package_artifact = "pypi:rlmesh"
 metadata = "tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json"
-contract_snapshot = "python/rlmesh/tests/api_surface/snapshots/api_surface.json"
+contract_snapshot = "python/surface/api_surface.json"
 
 [api_surface.rust]
 kind = "rlmesh.rust-api-surface"
@@ -64,7 +64,8 @@ kind = "rlmesh.cpp-api-surface"
 manifest_kind = "rlmesh.cpp-api-surface-manifest"
 package_artifact = "cargo:rlmesh"
 package_name = "rlmesh-capi"
-header = "crates/rlmesh-capi/include/rlmesh.hpp"
+header = "cpp/include/rlmesh.hpp"
+include_dirs = ["crates/rlmesh-capi/include"]
 standard = "c++17"
 namespace = "rlmesh"
 access = "early-access"
@@ -75,7 +76,7 @@ summary = "Early access. The header-only C++17 wrapper over the C ABI is experim
 id = "pypi:rlmesh"
 ecosystem = "pypi"
 name = "rlmesh"
-manifest = "python/rlmesh/pyproject.toml"
+manifest = "python/pyproject.toml"
 version = "0.2.0a6"
 role = "core"
 publish = true

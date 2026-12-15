@@ -8,7 +8,7 @@
     "**/dist/**",
     "**/*.proto",
     "site/*",
-    "**/tests/api_surface/snapshots/**",
+    "python/surface/**",
     "**/tests/fixtures/runtime/2026.12/**"
   ]
 }

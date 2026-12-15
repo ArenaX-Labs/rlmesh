@@ -15,7 +15,7 @@ WORKSPACE = Workspace(
         "rlmesh-runtime": PurePosixPath("crates/rlmesh-runtime"),
         "rlmesh-session": PurePosixPath("crates/rlmesh-session"),
         "rlmesh-viewer": PurePosixPath("crates/rlmesh-viewer"),
-        "rlmesh-python": PurePosixPath("python/rlmesh/rust"),
+        "rlmesh-python": PurePosixPath("python/native"),
         "rlmesh": PurePosixPath("crates/rlmesh"),
         "rlmesh-capi": PurePosixPath("crates/rlmesh-capi"),
     },
@@ -52,9 +52,7 @@ def test_change_reaches_every_dependent_and_the_extension() -> None:
 
 
 def test_python_only_change_skips_rust() -> None:
-    assert plan(["python/rlmesh/src/rlmesh/env.py"], WORKSPACE) == Plan(
-        rust=[], python=True
-    )
+    assert plan(["python/src/rlmesh/env.py"], WORKSPACE) == Plan(rust=[], python=True)
 
 
 def test_workspace_inputs_select_everything() -> None:
@@ -82,12 +80,12 @@ def test_windows_wheel_check_follows_the_extension_in_ci_only() -> None:
     assert plan(["crates/rlmesh-spaces/src/box.rs"], WORKSPACE, ci=True).windows
     assert not plan(["crates/rlmesh-spaces/src/box.rs"], WORKSPACE).windows
     assert not plan(["crates/rlmesh-viewer/src/lib.rs"], WORKSPACE, ci=True).windows
-    assert not plan(["python/rlmesh/src/rlmesh/env.py"], WORKSPACE, ci=True).windows
+    assert not plan(["python/src/rlmesh/env.py"], WORKSPACE, ci=True).windows
     assert not plan(["docs/testing.md"], WORKSPACE, ci=True).windows
     for path in (
         ".mise/tasks/check/windows",
         "scripts/xwin-env.sh",
         ".github/workflows/ci.yml",
-        "python/rlmesh/pyproject.toml",
+        "python/pyproject.toml",
     ):
         assert plan([path], WORKSPACE, ci=True).windows, path

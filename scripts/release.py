@@ -121,7 +121,7 @@ def check_wheels(version: str) -> None:
     # are not built; match the filename version segment exactly ("0.1.0" is a
     # substring of "0.1.0rc6").
     wheel_version = pep440(version)
-    dist = ROOT / "python/rlmesh/dist"
+    dist = ROOT / "python/dist"
     if not [p for p in dist.glob("*.whl") if p.name.split("-")[1] == wheel_version]:
         found = sorted(p.name for p in dist.glob("*.whl"))
         sys.exit(
@@ -129,7 +129,7 @@ def check_wheels(version: str) -> None:
         )
     run(
         sys.executable,
-        "scripts/check_python_wheels.py",
+        "python/tools/check_python_wheels.py",
         str(dist),
         "--platform-set",
         "all",

@@ -383,6 +383,10 @@ def _collect_native_modules(
                 namespace=policy.get("namespace"),
                 source_repo=SOURCE_REPO,
                 source_commit=commit,
+                include_dirs=tuple(
+                    str(repo_root / directory)
+                    for directory in policy.get("include_dirs", ())
+                ),
             ),
         )
     return [module for module in modules if module.exports]
@@ -1012,7 +1016,7 @@ def main() -> int:
     )
     docs_parser.add_argument(
         "--version",
-        help="package version override; defaults to python/rlmesh/pyproject.toml",
+        help="package version override; defaults to python/pyproject.toml",
     )
     docs_parser.add_argument(
         "--check",

@@ -137,7 +137,7 @@ def native_gate(env, project, assembly):
             "-q",
             "-p",
             "no:cacheprovider",
-            "python/rlmesh/tests/conformance/native_gate.py",
+            "python/tests/conformance/native_gate.py",
         ],
         env=dict(env, RLMESH_NATIVE_GATE=f"dotnet {program}"),
     )
@@ -200,7 +200,7 @@ def main():
         + os.pathsep
         + env.get("LD_LIBRARY_PATH", "")
     )
-    run([*DOTNET_BUILD, str(CSHARP / "src/RLMesh/RLMesh.csproj")], env=env)
+    run([*DOTNET_BUILD, str(CSHARP / "src/RLMesh.csproj")], env=env)
     compile_tests(env)
     gate_tests(env)
     run(
@@ -272,6 +272,8 @@ def main():
             "-Werror",
             "-I",
             str(ROOT / "crates/rlmesh-capi/include"),
+            "-I",
+            str(ROOT / "cpp/include"),
             str(ROOT / "integrations/unity/Tests~/step_client.cpp"),
             "librlmesh_capi.so",
             "-o",

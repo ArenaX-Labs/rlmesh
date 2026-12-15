@@ -37,7 +37,7 @@ types = ["python"]
 id = "clang-format"
 name = "clang-format"
 language = "system"
-entry = "mise run fmt:check:cxx"
+entry = "mise run fmt:check:cpp"
 pass_filenames = false
 types_or = ["c", "c++"]
 
@@ -78,7 +78,7 @@ name = "cargo deny"
 language = "system"
 entry = "mise run lint:deps:deny"
 pass_filenames = false
-files = "^(Cargo\\.(toml|lock)|deny\\.toml|crates/[^/]+/Cargo\\.toml|python/rlmesh/rust/Cargo\\.toml)$"
+files = "^(Cargo\\.(toml|lock)|deny\\.toml|crates/[^/]+/Cargo\\.toml|python/native/Cargo\\.toml)$"
 
 [[repos.hooks]]
 id = "rebuild-rlmesh-ext"

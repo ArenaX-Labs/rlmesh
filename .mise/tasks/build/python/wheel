@@ -10,7 +10,7 @@ set -euo pipefail
 
 target="${usage_target:?usage: build:python:wheel <target>}"
 repo_root="$PWD"
-dist="$repo_root/python/rlmesh/dist"
+dist="$repo_root/python/dist"
 
 triple="" zig=0 require_darwin=0 plat_glob=""
 case "$target" in
@@ -30,7 +30,7 @@ if [ "$require_darwin" = 1 ] && [ "$(uname -s)" != Darwin ]; then
   exit 1
 fi
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' python/rlmesh/pyproject.toml | head -1)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml | head -1)
 
 if [ "${usage_skip_existing:-false}" = true ] && [ -n "$plat_glob" ] \
   && compgen -G "$dist/rlmesh-${version}-cp310-cp310-${plat_glob}.whl" >/dev/null \
@@ -57,7 +57,7 @@ if [ "$target" = windows ]; then
   . scripts/xwin-env.sh
 fi
 
-bundled="$repo_root/python/rlmesh/src/rlmesh/_bin"
+bundled="$repo_root/python/src/rlmesh/_bin"
 rm -rf "$bundled"
 if [ "$require_darwin" = 1 ] && [ -n "${RLMESH_MACOS_CLI:-}" ]; then
   trap 'rm -rf "$bundled"' EXIT
@@ -73,7 +73,7 @@ if [ "$require_darwin" = 1 ] && [ -n "${RLMESH_MACOS_CLI:-}" ]; then
   fi
 fi
 
-cd python/rlmesh
+cd python
 status=0
 mise exec python@3.10 -- maturin "${maturin_args[@]}" -i python3.10 || status=1
 maturin "${maturin_args[@]}" -i python3.11 || status=1

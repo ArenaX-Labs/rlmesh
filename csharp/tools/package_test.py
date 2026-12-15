@@ -158,7 +158,7 @@ class DistributionTests(unittest.TestCase):
                     ]
                 )
                 package.ROOT, package.OUT = root, root / "target/csharp-pkg"
-                package.PROJECT = root / "csharp/src/RLMesh/RLMesh.csproj"
+                package.PROJECT = root / "csharp/src/RLMesh.csproj"
                 archive = package.pack()
                 with zipfile.ZipFile(archive) as nuget:
                     self.assertIn("lib/netstandard2.1/RLMesh.dll", nuget.namelist())

@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CSHARP = ROOT / "csharp"
-OUTPUT = CSHARP / "src/RLMesh/Interop/Native.g.cs"
+OUTPUT = CSHARP / "src/Interop/Native.g.cs"
 
 
 def main():
@@ -90,9 +90,7 @@ def main():
         content = generated.read_bytes()
         if args.check:
             if not OUTPUT.exists() or OUTPUT.read_bytes() != content:
-                raise SystemExit(
-                    "C# interop is stale; run mise run csharp:interop:generate"
-                )
+                raise SystemExit("C# interop is stale; run mise run generate:csharp")
         else:
             OUTPUT.write_bytes(content)
 

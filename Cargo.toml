@@ -8,9 +8,9 @@ default-members = [
   "crates/rlmesh-protocol",
   "crates/rlmesh-session",
   "crates/rlmesh-spaces",
-  "python/rlmesh/rust",
+  "python/native",
 ]
-members = ["crates/*", "javascript/native", "javascript/wasm", "python/rlmesh/rust"]
+members = ["crates/*", "javascript/native", "javascript/wasm", "python/native"]
 resolver = "3"
 
 [workspace.package]

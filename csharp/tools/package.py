@@ -12,7 +12,7 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OUT = ROOT / "target/csharp-pkg"
-PROJECT = ROOT / "csharp/src/RLMesh/RLMesh.csproj"
+PROJECT = ROOT / "csharp/src/RLMesh.csproj"
 NATIVES = {
     "linux-x64": (
         "x86_64-unknown-linux-gnu",
@@ -39,7 +39,7 @@ PLUGINS = {
 
 
 def version():
-    """Use the Cargo workspace version, as release:cxx:package does."""
+    """Use the Cargo workspace version, as release:cpp:package does."""
     return tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"][
         "version"
     ]
@@ -84,7 +84,7 @@ def stage_native(require_all=False):
         destination.write_bytes(data)
     if not stage.exists():
         raise SystemExit(
-            "no native assets: run test:csharp or release:cxx:package first"
+            "no native assets: run test:csharp or release:cpp:package first"
         )
     return stage
 

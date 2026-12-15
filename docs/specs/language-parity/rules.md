@@ -14,17 +14,17 @@ D-35, D-37 to D-45, X-11, G-29, COR-28 to COR-30, SPC-31 to SPC-35, ENV-36 to
 ENV-40, MDL-23 to MDL-25, RUN-31 to RUN-36, RMT-24 to RMT-26 and ADP-30 to
 ADP-32.
 
-Paths: `py/` = `python/rlmesh/src/rlmesh/`, `pyrs/` =
-`python/rlmesh/rust/src/`, `rs/` = `crates/rlmesh/src/`, `capi/` =
+Paths: `py/` = `python/src/rlmesh/`, `pyrs/` =
+`python/native/src/`, `rs/` = `crates/rlmesh/src/`, `capi/` =
 `crates/rlmesh-capi/src/`, `h` = `crates/rlmesh-capi/include/rlmesh.h`, `hpp`
-= `crates/rlmesh-capi/include/rlmesh.hpp`.
+= `cpp/include/rlmesh.hpp`.
 
 ## Rules
 
 ### R-1 One library
 
 Every Stable Python symbol
-(`python/rlmesh/tests/api_surface/snapshots/api_surface.json`, labels in
+(`python/surface/api_surface.json`, labels in
 [compatibility](https://rlmesh.dev/docs/releases/compatibility/)) has a
 counterpart in Rust, C and C++ with the same name (cased by R-4), the same
 parameters and fields under the same names, the same defaults and the same
@@ -1438,7 +1438,7 @@ Every specified result, class, inheritance flag, code, recoverability flag and
 error text is checked. Scenarios restricted to a subset of languages declare
 `languages` and a required `why`; pytest includes that reason when skipping.
 `mise run parity:fixtures` runs all four and is a dependency of `test:ci`;
-`test:cxx` also builds and runs the native scenarios with its selected compilers
+`test:cpp` also builds and runs the native scenarios with its selected compilers
 at C++17 and C++20. `--repeat 10 --load` repeats the complete gate under one
 additional CPU worker. Endpoints are OS-assigned and synchronization uses
 channels or bounded state/completion waits, without fixed ports or sleeps.

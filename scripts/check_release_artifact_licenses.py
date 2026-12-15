@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--wheel-dir",
         type=Path,
-        default=repo_root / "python/rlmesh/dist",
+        default=repo_root / "python/dist",
         help="directory containing generated Python wheels",
     )
     args = parser.parse_args(argv)
@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
             validate_python_wheels(
                 args.wheel_dir,
                 pypi_artifacts[0],
-                repo_root / "python/rlmesh",
+                repo_root / "python",
                 license_bytes,
             )
         )

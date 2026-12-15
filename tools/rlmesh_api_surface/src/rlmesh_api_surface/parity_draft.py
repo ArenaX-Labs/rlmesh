@@ -36,11 +36,7 @@ def table_hints(directory: Path) -> dict[str, list[tuple[str, list[str]]]]:
 
 
 def generate(root: Path, surfaces: dict) -> dict:
-    snapshot = json.loads(
-        (
-            root / "python/rlmesh/tests/api_surface/snapshots/api_surface.json"
-        ).read_text()
-    )
+    snapshot = json.loads((root / "python/surface/api_surface.json").read_text())
     expected = python_entries(snapshot)
     hints = table_hints(root / "docs/specs/language-parity")
     result = {}

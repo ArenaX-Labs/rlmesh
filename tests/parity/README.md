@@ -29,7 +29,7 @@ state and bounded completion waits, never fixed ports or sleeps. The optional
 stress worker occupies one CPU and is terminated and joined even on failure.
 
 `test:ci` depends on this gate. `test:rust` excludes the two parity integration
-binaries so the fixture and generated-default tests run once in CI. `test:cxx` also compiles and runs its native
+binaries so the fixture and generated-default tests run once in CI. `test:cpp` also compiles and runs its native
 scenarios with each selected compiler at C++17 and C++20, using the same flags
 as the existing examples. CI's existing setup provides Rust, Python 3.11, Zig
 and pytest; no additional packages, jobs, triggers or runners are needed.

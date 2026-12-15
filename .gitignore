@@ -16,7 +16,7 @@ mise.local.toml
 
 # Bindings
 *.so
-python/rlmesh/src/rlmesh/_bin/
+python/src/rlmesh/_bin/
 
 # Python
 .venv*/

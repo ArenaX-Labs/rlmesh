@@ -84,11 +84,11 @@ jobs:
         env:
           CC: clang
           CXX: clang++
-        run: mise run --skip-tools test:cxx:pkg
+        run: mise run --skip-tools test:cpp:package
 
       - name: C/C++ bindings under clang
         if: github.event_name != 'pull_request'
-        run: CC=clang CXX=clang++ mise run --skip-tools test:cxx
+        run: CC=clang CXX=clang++ mise run --skip-tools test:cpp
 
       - name: Compile cache stats
         if: always()

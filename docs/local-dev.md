@@ -122,7 +122,7 @@ mise run build:python:docker
 To install the latest code on `main` into another environment, build it with pip. The build needs a Rust toolchain and `protoc` (`apt install protobuf-compiler` or `brew install protobuf`):
 
 ```bash
-RLMESH_RELEASE_BUILD=1 pip install "rlmesh[gymnasium,numpy] @ git+https://github.com/ArenaX-Labs/rlmesh@main#subdirectory=python/rlmesh"
+RLMESH_RELEASE_BUILD=1 pip install "rlmesh[gymnasium,numpy] @ git+https://github.com/ArenaX-Labs/rlmesh@main#subdirectory=python"
 ```
 
 Without `RLMESH_RELEASE_BUILD=1`, the result is a [dev build](#dev-builds). Two builds talk only when their session wire revisions match, so install the same build in every process and container that takes part.

@@ -1293,7 +1293,7 @@ wheels = [
 [[package]]
 name = "rlmesh"
 version = "0.2.0a6"
-source = { editable = "python/rlmesh" }
+source = { editable = "python" }
 
 [package.optional-dependencies]
 gym = [
@@ -1402,20 +1402,20 @@ mujoco = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "rlmesh", editable = "python/rlmesh" }]
+requires-dist = [{ name = "rlmesh", editable = "python" }]
 
 [package.metadata.requires-dev]
 csharp = [
     { name = "pytest", specifier = "==8.4.2" },
     { name = "pyyaml", specifier = "==6.0.3" },
-    { name = "rlmesh", extras = ["gymnasium", "numpy"], editable = "python/rlmesh" },
+    { name = "rlmesh", extras = ["gymnasium", "numpy"], editable = "python" },
 ]
 dev = [
     { name = "basedpyright", specifier = "==1.36.1" },
     { name = "opencv-python-headless", specifier = "==5.0.0.93" },
     { name = "pillow" },
     { name = "pytest", specifier = "==8.4.2" },
-    { name = "rlmesh", extras = ["gymnasium", "numpy", "torch", "jax"], editable = "python/rlmesh" },
+    { name = "rlmesh", extras = ["gymnasium", "numpy", "torch", "jax"], editable = "python" },
     { name = "rlmesh-api-surface", editable = "tools/rlmesh_api_surface" },
     { name = "rlmesh-system", editable = "tools/rlmesh_system" },
     { name = "rlmesh-system-fixtures", editable = "tools/rlmesh_system_fixtures" },
@@ -1425,7 +1425,7 @@ dev = [
 mujoco = [
     { name = "mcap", specifier = "==1.6.0" },
     { name = "mujoco", specifier = "==3.16.0" },
-    { name = "rlmesh", extras = ["numpy"], editable = "python/rlmesh" },
+    { name = "rlmesh", extras = ["numpy"], editable = "python" },
 ]
 
 [[package]]

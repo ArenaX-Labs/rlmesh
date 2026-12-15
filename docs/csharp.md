@@ -46,7 +46,7 @@ netstandard2.1 and runs its dispatcher/preflight tests and Python-driven fake
 main loop. Unity is not released with 0.2.
 
 ```sh
-mise run csharp:interop:generate
+mise run generate:csharp
 mise run check:csharp
 CXX="mise exec zig@0.13.0 -- zig c++" mise run dev:heavy -- mise run check
 mise run test:csharp
@@ -58,7 +58,7 @@ with `mise where zig`. Known visibility-attribute warnings are accepted; other
 generation diagnostics fail the task. The owned/borrowed string distinction
 and `_INIT` factories live in the hand-written layer.
 
-The metadata-only tool in `tools/rlmesh_csharp_surface` compares both assemblies
+The metadata-only tool in `csharp/tools/surface` compares both assemblies
 with [the serving inventory](../csharp/surface/v0.2.json). That inventory is R-28's v0.2
 surface, including `ShutdownAsync`, `Ext.CancelledError` and `Ext.Lifetime`. The human-readable [public API dump](../csharp/surface/public-api.txt) lists its
 types and declared members. `Space` and the `Box`/`Discrete` constructors live

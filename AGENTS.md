@@ -4,8 +4,8 @@ RLMesh connects models to environments for evaluation. This repo is the OSS
 framework: Rust crates in `crates/` (the `rlmesh` facade, the v2 session
 `rlmesh-session` and its sans-IO core `rlmesh-protocol`,
 adapters, spaces, CLI, C API, and the internal driver data/editions crate `rlmesh-proto`) and the `rlmesh` Python package in
-`python/rlmesh/` (a maturin build whose extension crate is
-`python/rlmesh/rust`). The Python package is the supported surface. The
+`python/` (a maturin build whose extension crate is
+`python/native`). The Python package is the supported surface. The
 managed platform consumes this repo as pinned releases; keep its contracts
 here.
 
@@ -44,8 +44,8 @@ refreshes it (`test` and `test:affected` do this themselves).
   compatibility promise; it is published only as an internal dependency of
   `rlmesh` and `rlmesh-cli`.
 - Never hand-edit generated files: regenerate native stubs with
-  `mise run stubs:generate`, and update the Python API surface snapshot
-  (`python/rlmesh/tests/api_surface/snapshots/`) with the change it records.
+  `mise run generate:python`, and update the Python API surface snapshot
+  (`python/surface/`) with the change it records.
 - Conventional commit titles; squash-merged PR titles become the commit. The
   changelog is hand-written (`mise run changelog:draft` only drafts bullets).
 - Unreleased work may be fenced if CI builds and tests it; nothing half-built ships.

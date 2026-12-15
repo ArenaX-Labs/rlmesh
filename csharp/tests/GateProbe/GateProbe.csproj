@@ -4,5 +4,5 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/RLMesh/RLMesh.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../src/RLMesh.csproj" /></ItemGroup>
 </Project>

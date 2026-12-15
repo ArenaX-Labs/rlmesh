@@ -10,7 +10,7 @@
     <Compile Include="../../../../../csharp/tests/Gate/EchoEnv.cs" Link="EchoEnv.cs" />
     <ProjectReference Include="../Core/Core.csproj" />
     <Reference Include="RLMesh">
-      <HintPath>../../../../../csharp/src/RLMesh/bin/Debug/netstandard2.1/RLMesh.dll</HintPath>
+      <HintPath>../../../../../csharp/src/bin/Debug/netstandard2.1/RLMesh.dll</HintPath>
     </Reference>
   </ItemGroup>
 </Project>

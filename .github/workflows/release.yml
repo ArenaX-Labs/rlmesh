@@ -52,7 +52,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-linux
-          path: python/rlmesh/dist/*.whl
+          path: python/dist/*.whl
           if-no-files-found: error
 
       - name: Minimize uv cache
@@ -135,7 +135,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-macos
-          path: python/rlmesh/dist/*.whl
+          path: python/dist/*.whl
           if-no-files-found: error
 
       - name: Minimize uv cache
@@ -168,7 +168,7 @@ jobs:
         with:
           pattern: wheels-*
           merge-multiple: true
-          path: python/rlmesh/dist
+          path: python/dist
 
       - name: Package crates
         run: mise run --skip-tools release:rust:package
@@ -179,7 +179,7 @@ jobs:
       - name: Publish wheels to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: python/rlmesh/dist
+          packages-dir: python/dist
           skip-existing: true
 
       - name: Authenticate to crates.io

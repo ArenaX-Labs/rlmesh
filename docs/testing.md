@@ -30,14 +30,14 @@ tens of seconds of wall clock: they are `#[ignore]`d with a reason naming the
 task.
 
 `test:python:conformance` holds the gates other code is measured against. The
-Gymnasium gate (`python/rlmesh/tests/conformance/test_gym_conformance.py`) runs
+Gymnasium gate (`python/tests/conformance/test_gym_conformance.py`) runs
 plain gymnasium and the same env behind `rlmesh.numpy.RemoteEnv` /
 `RemoteVectorEnv`, over realtime sessions, and compares every
 observation, reward, flag and info bit for bit; its docstring lists the
 documented differences. MuJoCo cases skip when `mujoco` is not installed
 (`uv sync --group mujoco`). `native_gate.py` beside it runs the same rows
 over an env, a model and clients written in another language, against
-Python on a session: `test:cxx` runs it for C++ and the Unreal plugin's
+Python on a session: `test:cpp` runs it for C++ and the Unreal plugin's
 game-thread env, `test:csharp` for C# and the Unity host, each naming its gate
 program in `RLMESH_NATIVE_GATE`; a row the language cannot express is skipped
 with the reason it prints.
@@ -53,7 +53,7 @@ to run the managed suite directly.
 
 The Windows wheel is cross-built only at release, so the same planner selects
 `check:windows` for any change reaching the extension crate (and for workspace
-inputs, the task, `scripts/xwin-env.sh`, `python/rlmesh/pyproject.toml` and the
+inputs, the task, `scripts/xwin-env.sh`, `python/pyproject.toml` and the
 CI workflow). It type-checks the crate for `x86_64-pc-windows-msvc` with cargo-xwin, the release's cross toolchain, and
 runs its build scripts, so C dependencies compile and archive as they do at
 release. It needs `clang` on `PATH`; `scripts/xwin-env.sh` adds the Rust
@@ -83,7 +83,7 @@ mise run test:ci
 
 To run the whole CI job on Depot compute instead of locally, including uncommitted changes, use `mise run ci:remote` (see [local development](local-dev.md#worktrees-and-limited-compute)).
 
-CI runs two jobs on pull requests that are ready for review, pushes to `main` and manual runs. `Fast Checks` runs `check` and `test:ci`, then verifies the C/C++ packages under clang. On pushes to `main` and manual runs it also verifies the Rust packages and runs `test:cxx` again under clang. `Boards and sans-IO` runs `check:sans-io`, the ESP32 builds and `test:esp32:host` when their inputs change, and all of them on a manual run.
+CI runs two jobs on pull requests that are ready for review, pushes to `main` and manual runs. `Fast Checks` runs `check` and `test:ci`, then verifies the C/C++ packages under clang. On pushes to `main` and manual runs it also verifies the Rust packages and runs `test:cpp` again under clang. `Boards and sans-IO` runs `check:sans-io`, the ESP32 builds and `test:esp32:host` when their inputs change, and all of them on a manual run.
 
 Toolchain setup installs the committed `mise.lock` with `--locked`; CI does not regenerate it against changing upstream dependency metadata. Refresh the lock explicitly when updating tools.
 
@@ -93,9 +93,9 @@ CI sets `RLMESH_RELEASE_BUILD=1` so one local wheel build covers the installed-a
 RLMESH_RELEASE_BUILD=1 mise run check
 RLMESH_RELEASE_BUILD=1 mise run test:ci
 mise run release:rust:package
-CC=clang CXX=clang++ mise run test:cxx:pkg
-CC=clang CXX=clang++ mise run test:cxx
-CC=gcc CXX=g++ mise run test:cxx
+CC=clang CXX=clang++ mise run test:cpp:package
+CC=clang CXX=clang++ mise run test:cpp
+CC=gcc CXX=g++ mise run test:cpp
 ```
 
 `release:rust:package` extracts and compiles the packaged crates, catching omitted source files and invalid published dependency metadata that a workspace build can miss. Keep this verification even when workspace tests pass.
@@ -114,7 +114,7 @@ Every public Python symbol carries a stability label: Stable, Experimental, Brid
 
 ## Dependency Floors
 
-The optional framework extras declare the lowest versions they support, in `python/rlmesh/pyproject.toml`. This task builds a `cp310` wheel and runs the framework tests on Python 3.10 against those floors (NumPy 1.22.4, Torch 1.13.1, JAX 0.4.24):
+The optional framework extras declare the lowest versions they support, in `python/pyproject.toml`. This task builds a `cp310` wheel and runs the framework tests on Python 3.10 against those floors (NumPy 1.22.4, Torch 1.13.1, JAX 0.4.24):
 
 ```bash
 mise run test:python:floors
@@ -142,7 +142,7 @@ List profiles and scenarios:
 mise run test:system:list
 ```
 
-Run the basic profile against `python/rlmesh/dist`:
+Run the basic profile against `python/dist`:
 
 ```bash
 mise run test:system -- --dry-run
@@ -181,8 +181,8 @@ Both sides of every session run this tree, built as a release build
 manylinux wheel (`build:python:docker`, rebuilt unless it was made from this
 tree state; `--rebuild` forces it). It builds env, model and failing-env
 images from the wheel and the
-env and model entrypoints in [`python/rlmesh/tests/docker/images`](../python/rlmesh/tests/docker/images), then runs
-`python/rlmesh/tests/docker` (pytest marker `docker`, which other runs leave
+env and model entrypoints in [`python/tests/docker/images`](../python/tests/docker/images), then runs
+`python/tests/docker` (pytest marker `docker`, which other runs leave
 out):
 
 - `--starts` sequential starts of each of `SandboxEnv` and `SandboxModel`

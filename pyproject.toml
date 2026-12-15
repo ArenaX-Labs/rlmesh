@@ -26,16 +26,16 @@ mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "mcap==1.6.0"]
 [tool.basedpyright]
 include = [
   "examples/python",
-  "python/rlmesh/src/rlmesh",
-  "python/rlmesh/tests/unit",
-  "python/rlmesh/tests/type_contract/fixtures",
+  "python/src/rlmesh",
+  "python/tests/unit",
+  "python/tests/type_contract/fixtures",
   "tools/rlmesh_api_surface/src/rlmesh_api_surface",
 ]
 exclude = ["**/.venv*"]
 typeCheckingMode = "basic"
-strict = ["python/rlmesh/src/rlmesh"]
+strict = ["python/src/rlmesh"]
 defineConstant = { DEBUG = true }
-extraPaths = ["python/rlmesh/src"]
+extraPaths = ["python/src"]
 venvPath = "."
 venv = ".venv"
 failOnWarnings = false
@@ -74,7 +74,7 @@ include = [
   "csharp/**/*.py",
   "integrations/unity/**/*.py",
 ]
-extend-exclude = ["python/rlmesh/src/rlmesh/_rlmesh.pyi"]
+extend-exclude = ["python/src/rlmesh/_rlmesh.pyi"]
 target-version = "py310"
 
 [tool.ruff.lint]
@@ -83,17 +83,17 @@ ignore = ["RUF059", "E501", "D105", "D107"]
 
 [tool.ruff.lint.per-file-ignores]
 "examples/**" = ["D", "F841", "RUF012"]
-"python/rlmesh/tests/**" = ["B017", "D"]
-"python/rlmesh/tests/type_contract/fixtures/**" = ["D"]
+"python/tests/**" = ["B017", "D"]
+"python/tests/type_contract/fixtures/**" = ["D"]
 "tests/system/**" = ["B017", "D"]
 "tests/parity/**" = ["B017", "D"]
 "csharp/tests/**" = ["B017", "D"]
 "tools/rlmesh_api_surface/**" = ["D"]
 "tools/rlmesh_system/**" = ["B017", "D"]
 "tools/rlmesh_system_fixtures/**" = ["B017", "D"]
-"python/rlmesh/examples/**" = ["F405", "D"]
-"python/rlmesh/src/rlmesh/_cli/**" = ["D"]
-"python/rlmesh/src/rlmesh/__main__.py" = ["D"]
+"python/examples/**" = ["F405", "D"]
+"python/src/rlmesh/_cli/**" = ["D"]
+"python/src/rlmesh/__main__.py" = ["D"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -124,7 +124,7 @@ explicit = true
 
 [tool.uv.workspace]
 members = [
-  "python/*",
+  "python",
   "tools/rlmesh_api_surface",
   "tools/rlmesh_system",
   "tools/rlmesh_system_fixtures",

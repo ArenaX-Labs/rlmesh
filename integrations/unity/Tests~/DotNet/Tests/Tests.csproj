@@ -13,7 +13,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../Core/Core.csproj" />
     <Reference Include="RLMesh">
-      <HintPath>../../../../../csharp/src/RLMesh/bin/Debug/netstandard2.1/RLMesh.dll</HintPath>
+      <HintPath>../../../../../csharp/src/bin/Debug/netstandard2.1/RLMesh.dll</HintPath>
     </Reference>
   </ItemGroup>
 </Project>

@@ -47,6 +47,7 @@ def main():
             "-std=c++17",
             "-O3",
             "-Icrates/rlmesh-capi/include",
+            "-Icpp/include",
             str(project.parent / "runner.cpp"),
             "-Ltarget/csharp-native/release",
             "-lrlmesh_capi",

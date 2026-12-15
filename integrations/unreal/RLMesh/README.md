@@ -7,7 +7,7 @@ It runs on Win64 and Linux and uses the prebuilt RLMesh C/C++ library.
 ## Install
 
 1. Copy this `RLMesh` folder into your project's `Plugins/` folder.
-2. Build the RLMesh C/C++ package from a checkout of this repository. The 0.2 releases do not publish it. `mise run release:cxx:package` builds it for Linux, and `mise run release:cxx:package --target windows` cross-builds it for Win64. Each writes `target/capi-pkg/rlmesh-<version>-<platform>.tar.gz`. Unpack it into `Plugins/RLMesh/Source/ThirdParty/rlmesh/`:
+2. Build the RLMesh C/C++ package from a checkout of this repository. The 0.2 releases do not publish it. `mise run release:cpp:package` builds it for Linux, and `mise run release:cpp:package --target windows` cross-builds it for Win64. Each writes `target/capi-pkg/rlmesh-<version>-<platform>.tar.gz`. Unpack it into `Plugins/RLMesh/Source/ThirdParty/rlmesh/`:
 
    ```bash
    tar -xzf rlmesh-<version>-<platform>.tar.gz --strip-components=1 -C Plugins/RLMesh/Source/ThirdParty/rlmesh

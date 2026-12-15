@@ -3,7 +3,7 @@
 
 SemVer is the source of truth: `Cargo.toml [workspace.package].version`. The PEP 440
 spelling for the Python package is derived from it (mirrors the Rust
-`python_package_version` in `python/rlmesh/rust/src/sandbox.rs`). `policy:check` is the backstop — it fails
+`python_package_version` in `python/native/src/sandbox.rs`). `policy:check` is the backstop — it fails
 loudly if any version-bearing spot is missed.
 
 Usage:
@@ -133,7 +133,7 @@ def prose_version_files(root: Path) -> list[Path]:
         if not md.relative_to(root).as_posix().startswith("docs/editions/")
     ]
     files += sorted((root / "examples").rglob("README.md"))
-    files.append(root / "python/rlmesh/README.md")
+    files.append(root / "python/README.md")
     return files
 
 
@@ -173,11 +173,11 @@ def bump(old: str, new: str) -> None:
         [(rf'#define RLMESH_VERSION "{o}"', f'#define RLMESH_VERSION "{new}"')],
     )
 
-    for py in ("pyproject.toml", "python/rlmesh/pyproject.toml"):
+    for py in ("pyproject.toml", "python/pyproject.toml"):
         sub_file(ROOT / py, [(rf'version = "{op}"', f'version = "{new_pep}"')])
 
     sub_file(
-        ROOT / "csharp/src/RLMesh/RLMesh.csproj",
+        ROOT / "csharp/src/RLMesh.csproj",
         [(rf"<Version>{o}</Version>", f"<Version>{new}</Version>")],
     )
 
@@ -273,7 +273,7 @@ def selfcheck() -> None:
     prose = {path.relative_to(ROOT).as_posix() for path in prose_version_files(ROOT)}
     assert not any(name.startswith("docs/editions/") for name in prose)
     assert "docs/release.md" in prose
-    assert "python/rlmesh/README.md" in prose
+    assert "python/README.md" in prose
     members = {path.relative_to(ROOT).as_posix() for path in member_manifests(ROOT)}
     assert "crates/rlmesh-device/Cargo.toml" in members
 

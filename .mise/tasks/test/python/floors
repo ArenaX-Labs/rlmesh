@@ -7,7 +7,7 @@
 set -euo pipefail
 
 repo_root="$PWD"
-dist="$repo_root/python/rlmesh/dist"
+dist="$repo_root/python/dist"
 venv="$repo_root/target/floors-venv"
 
 numpy_floor="1.22.4"
@@ -23,12 +23,12 @@ else
   torch_index=()
 fi
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' python/rlmesh/pyproject.toml | head -1)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml | head -1)
 wheel=$(compgen -G "$dist/rlmesh-${version}-cp310-cp310-*.whl" | head -1 || true)
 if [ -z "$wheel" ] || [ "${usage_rebuild:-false}" = true ]; then
   echo "floors: building cp310 wheel for rlmesh ${version}"
   mise run setup:python:release
-  (cd python/rlmesh && mise exec python@3.10 -- maturin build --release -o dist/ -i python3.10)
+  (cd python && mise exec python@3.10 -- maturin build --release -o dist/ -i python3.10)
   wheel=$(compgen -G "$dist/rlmesh-${version}-cp310-cp310-*.whl" | head -1)
 fi
 echo "floors: using wheel $wheel"
@@ -59,11 +59,11 @@ echo "$installed" | grep -ix "jax==${jax_floor}" >/dev/null \
 uv pip install --no-config --python "$py" --no-deps "$wheel"
 
 "$py" -m pytest \
-  python/rlmesh/tests/unit/test_tensor.py \
-  python/rlmesh/tests/unit/test_dlpack.py \
-  python/rlmesh/tests/integration/test_numpy.py \
-  python/rlmesh/tests/integration/test_torch.py \
-  python/rlmesh/tests/integration/test_jax.py \
+  python/tests/unit/test_tensor.py \
+  python/tests/unit/test_dlpack.py \
+  python/tests/integration/test_numpy.py \
+  python/tests/integration/test_torch.py \
+  python/tests/integration/test_jax.py \
   -q -p no:cacheprovider
 
 if [ "${usage_perf:-false}" = true ]; then

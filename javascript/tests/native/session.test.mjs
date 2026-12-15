@@ -1,4 +1,4 @@
-// The native binding on loopback, the twin of python/rlmesh/tests/integration/test_v2_session.py.
+// The native binding on loopback, the twin of python/tests/integration/test_v2_session.py.
 // Needs dist/node.js and the addon (`mise run test:javascript:native`).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
