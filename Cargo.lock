@@ -4123,7 +4123,6 @@ dependencies = [
 name = "rlmesh"
 version = "0.2.0-alpha.6"
 dependencies = [
- "anyhow",
  "arrow-array",
  "arrow-schema",
  "async-trait",
@@ -4132,12 +4131,10 @@ dependencies = [
  "bytes",
  "chrono",
  "crossterm",
- "dirs",
  "futures",
  "half",
  "image",
  "indexmap 2.14.0",
- "keyring",
  "libc",
  "parquet",
  "proptest",
@@ -4146,14 +4143,11 @@ dependencies = [
  "rav1e",
  "rayon",
  "re_mp4",
- "reqwest",
  "rlmesh-adapters 0.2.0-alpha.6",
  "rlmesh-proto",
  "rlmesh-session",
  "rlmesh-spaces 0.2.0-alpha.6",
- "rustls",
  "scoped-tls-hkt",
- "security-framework",
  "serde",
  "serde_json",
  "tempfile",
@@ -4161,7 +4155,6 @@ dependencies = [
  "tiny_http",
  "tokio",
  "tokio-util",
- "toml 1.1.2+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -4223,6 +4216,7 @@ dependencies = [
  "libc",
  "reqwest",
  "rlmesh",
+ "rlmesh-managed",
  "rlmesh-session",
  "serde",
  "serde_json",
@@ -4245,6 +4239,25 @@ dependencies = [
  "tokio",
  "zenoh",
  "zeroize",
+]
+
+[[package]]
+name = "rlmesh-managed"
+version = "0.2.0-alpha.6"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "dirs",
+ "futures",
+ "keyring",
+ "reqwest",
+ "rustls",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 1.1.2+spec-1.1.0",
 ]
 
 [[package]]

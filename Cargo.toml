@@ -4,6 +4,7 @@ default-members = [
   "crates/rlmesh-adapters",
   "crates/rlmesh-capi",
   "crates/rlmesh-cli",
+  "crates/rlmesh-managed",
   "crates/rlmesh-proto",
   "crates/rlmesh-protocol",
   "crates/rlmesh-session",
@@ -30,6 +31,7 @@ publish = true
 rlmesh = { version = "=0.2.0-alpha.6", path = "crates/rlmesh" }
 rlmesh-adapters = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-adapters" }
 rlmesh-cli = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-cli" }
+rlmesh-managed = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-managed" }
 rlmesh-proto = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-proto" }
 rlmesh-protocol = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-protocol" }
 rlmesh-session = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-session", default-features = false }

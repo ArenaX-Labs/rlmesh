@@ -35,8 +35,6 @@
 //!
 //! - `viewer` (default): the live terminal/HTTP [`viewer`] behind [`View`].
 //!   Without it a run's `view` warns and shows nothing.
-//! - `managed` (default): the [`managed`] module, a client for the managed
-//!   RLMesh platform that shares the `rlmesh` CLI's sign-in.
 //!
 //! # Errors
 //!
@@ -166,8 +164,6 @@ mod lifecycle;
 /// The v2 session protocol engine the bindings drive; hidden and semver-exempt.
 #[doc(hidden)]
 pub mod lockstep;
-#[cfg(feature = "managed")]
-pub mod managed;
 mod model;
 mod peer_info;
 pub mod prelude;

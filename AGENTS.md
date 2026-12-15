@@ -3,7 +3,8 @@
 RLMesh connects models to environments for evaluation. This repo is the OSS
 framework: Rust crates in `crates/` (`rlmesh`, the runtime and public Rust API, the v2 session
 `rlmesh-session` and its sans-IO core `rlmesh-protocol`,
-adapters, spaces, CLI, C API, and the step loop's generated data types `rlmesh-proto`) and one directory per
+adapters, spaces, CLI, C API, the managed platform client `rlmesh-managed`,
+and the step loop's generated data types `rlmesh-proto`) and one directory per
 language binding: `python/` (a maturin build whose extension crate is
 `python/native`), `javascript/`, `csharp/` and `cpp/`. The Python package is
 the supported surface. The managed platform consumes this repo as pinned

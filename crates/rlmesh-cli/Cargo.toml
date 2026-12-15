@@ -36,7 +36,8 @@ anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 dirs = { workspace = true }
 reqwest = { workspace = true, features = ["form"] }
-rlmesh = { workspace = true, default-features = false, features = ["managed"] }
+rlmesh = { workspace = true, default-features = false }
+rlmesh-managed = { workspace = true }
 rlmesh-session = { workspace = true, features = ["record"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

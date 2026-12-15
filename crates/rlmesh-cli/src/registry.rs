@@ -2,7 +2,7 @@ use crate::cli::{CredentialHelperArgs, ProfileArgs};
 use crate::render::{Style, write_heading, write_key_value};
 
 use anyhow::{Context, Result, anyhow, bail};
-use rlmesh::binding::managed::{
+use rlmesh_managed::cli::{
     self as store, Identity, ProfileStore, Refresh, ensure_fresh_session, http_client,
 };
 use serde::{Deserialize, Serialize};

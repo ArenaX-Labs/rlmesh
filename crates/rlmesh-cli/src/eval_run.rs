@@ -5,8 +5,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::eval_plan::{self as plan, EvalRequest, ImageEntry, Images, Plan, Workload};
 use anyhow::{Context, Result, bail};
-use rlmesh::binding::plan::{self, EvalRequest, ImageEntry, Images, Plan, Workload};
 use rlmesh::binding::report::{EvalReport, read_bundles};
 use serde_json::{Value, json};
 

@@ -922,7 +922,6 @@ def check(
                         and (
                             target.startswith("rlmesh::binding::")
                             or target.startswith("rlmesh::serve_options::BatchOptions")
-                            or target.startswith("rlmesh::managed::")
                             or target.startswith("rlmesh::realtime::")
                             or target
                             in {

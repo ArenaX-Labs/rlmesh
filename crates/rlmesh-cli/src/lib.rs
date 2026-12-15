@@ -5,6 +5,7 @@ mod cli;
 mod container;
 mod devices;
 mod doctor;
+mod eval_plan;
 mod eval_run;
 mod host;
 mod host_identity;
@@ -28,8 +29,8 @@ use clap::error::ErrorKind;
 use clap::{ColorChoice, CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
 use render::{Style, write_error, write_heading, write_key_value};
-use rlmesh::binding::managed::ProfileStore;
-pub use rlmesh::binding::managed::Settings;
+use rlmesh_managed::cli::ProfileStore;
+pub use rlmesh_managed::cli::Settings;
 
 /// Runs the CLI with settings taken from the environment.
 pub async fn run_cli(

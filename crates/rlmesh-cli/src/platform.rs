@@ -2,8 +2,8 @@ use crate::cli::{EvalIdArgs, EvalListArgs, EvalSubmitArgs, ProfileArgs, TokenArg
 use crate::render::Style;
 
 use anyhow::{Context, Result, bail};
-use rlmesh::binding::managed::{self as store, ProfileStore, get_json, http_client};
-use rlmesh::managed::Client;
+use rlmesh_managed::Client;
+use rlmesh_managed::cli::{self as store, ProfileStore, get_json, http_client};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -1,5 +1,4 @@
-//! Submit and read evaluations on a managed RLMesh platform (Experimental,
-//! feature `managed`).
+//! Submit and read evaluations on a managed RLMesh platform (Experimental).
 //!
 //! [`Client`] is a thin client over the platform's public `/v1` HTTP API, the
 //! same client as Python's `rlmesh.managed.Client`. It shares the `rlmesh` CLI's
@@ -10,10 +9,10 @@
 //! platform's own JSON shapes, as [`serde_json::Value`].
 //!
 //! ```no_run
-//! use rlmesh::managed::{Client, ClientOptions, WaitOptions};
+//! use rlmesh_managed::{Client, ClientOptions, WaitOptions};
 //! use serde_json::json;
 //!
-//! # async fn run() -> rlmesh::managed::Result<()> {
+//! # async fn run() -> rlmesh_managed::Result<()> {
 //! let mut client = Client::connect(ClientOptions::default()).await?;
 //! let submitted = client
 //!     .submit(&json!({
@@ -33,6 +32,46 @@ pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod sign_in;
 pub(crate) mod store;
+
+/// The managed platform's profile store, session refresh and sign-in
+/// discovery behind [`Client`], for the CLI that signs in,
+/// lists and edits profiles. One store serves both, so `rlmesh login`
+/// signs in the library too.
+#[doc(hidden)]
+pub mod cli {
+    pub use crate::http::{expect_json, get_json, http_client, require_trusted_endpoint};
+    pub use crate::session::{Refresh, Session, ensure_fresh_session, switch_organization};
+    pub use crate::settings::Settings;
+    pub use crate::sign_in::{SignInEndpoints, TokenDenial, TokenResponse, fetch_auth_config};
+    pub use crate::store::{
+        Config, CredentialStatus, CredentialStorage, Credentials, Identity, Profile, ProfileStore,
+        ResolvedProfile,
+    };
+
+    use crate::{Client, Result};
+    use std::time::SystemTime;
+
+    /// A client for the CLI: the store's `RLMESH_API_KEY` first, then the
+    /// named (or default) profile's session.
+    pub async fn connect(store: ProfileStore, profile: Option<&str>) -> Result<Client> {
+        Client::from_store(store, profile).await
+    }
+
+    /// A client on `profile`'s session, whatever `RLMESH_API_KEY` says.
+    pub async fn connect_profile(store: ProfileStore, profile: ResolvedProfile) -> Result<Client> {
+        Client::signed_in(store, profile).await
+    }
+
+    /// The bearer credential the client sends.
+    pub fn access_token(client: &Client) -> &str {
+        client.access_token()
+    }
+
+    /// When that credential lapses; `None` for an API key or an opaque token.
+    pub fn expires_at(client: &Client) -> Option<SystemTime> {
+        client.expires_at()
+    }
+}
 
 use self::http::{expect_json, http_client, normalize_base_url};
 use self::session::{Refresh, ensure_fresh_session};

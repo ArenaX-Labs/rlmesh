@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::run::runtime::{TRIAL_INDEX_OPTION, episode_seed};
-use crate::{Error, Result};
+use rlmesh::binding::{TRIAL_INDEX_OPTION, episode_seed};
+use rlmesh::{Error, Result};
 
 /// The env var `rlmesh serve` binds to `make(**kwargs)`; a request pins an
 /// env's or a model's make kwargs through it.
@@ -134,9 +134,6 @@ pub struct TaskRef {
     /// Env workers its episodes split over.
     #[serde(default)]
     pub workers: Option<i64>,
-    /// `native` (the default) only.
-    #[serde(default)]
-    pub pairing: Option<String>,
 }
 
 /// An evaluation request a local run can honour.
@@ -153,12 +150,6 @@ pub struct EvalRequest {
     /// Async-inference lead (needs `maxActionChunk` > 1).
     #[serde(default)]
     pub async_prefetch_lead: Option<u32>,
-    /// Labels, kept in the run index.
-    #[serde(default)]
-    pub metadata: BTreeMap<String, String>,
-    /// Labels, kept in the run index.
-    #[serde(default)]
-    pub tags: BTreeMap<String, String>,
 }
 
 impl EvalRequest {
@@ -1141,7 +1132,7 @@ mod tests {
     #[test]
     fn eval_plans_match_the_cross_language_fixture() {
         let fixture: Value =
-            serde_json::from_str(include_str!("../../conformance/eval_plans.v1.json")).unwrap();
+            serde_json::from_str(include_str!("../conformance/eval_plans.v1.json")).unwrap();
         let images: Images = serde_json::from_value(fixture["images"].clone()).unwrap();
         let cases = fixture["cases"].as_array().unwrap();
         assert!(!cases.is_empty());
@@ -1188,7 +1179,7 @@ mod tests {
     #[test]
     fn legacy_shard_metadata_without_an_offset_keys_on_the_shard_index() {
         let fixture: Value =
-            serde_json::from_str(include_str!("../../conformance/eval_plans.v1.json")).unwrap();
+            serde_json::from_str(include_str!("../conformance/eval_plans.v1.json")).unwrap();
         let images: Images = serde_json::from_value(fixture["images"].clone()).unwrap();
         let request = EvalRequest::parse(&serde_json::json!({
             "models": [{"model": "prebuilt/noop/base"}],

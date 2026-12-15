@@ -2,7 +2,7 @@ use crate::cli::{LoginArgs, OrgListArgs, ProfileArgs, WhoamiArgs};
 use crate::render::{Style, write_heading, write_key_value};
 
 use anyhow::{Context, Result, bail};
-use rlmesh::binding::managed::{
+use rlmesh_managed::cli::{
     self as store, CredentialStatus, CredentialStorage, Credentials, Identity, ProfileStore,
     Refresh, ResolvedProfile, SignInEndpoints, TokenDenial, TokenResponse, ensure_fresh_session,
     expect_json, fetch_auth_config, get_json, http_client, require_trusted_endpoint,

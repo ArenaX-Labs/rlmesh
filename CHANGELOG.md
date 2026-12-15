@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A `SandboxEnv` or `SandboxModel` given an explicit `docker://` or `image://` source prints no `rlmesh: resolved` line, since nothing was resolved. A bare source still prints one.
 - JavaScript: Node's realtime `Policy` is `Controller`, as in Python and Rust, and `PolicyStats` is `ControllerStats`. The map its constructor and `drive` take is its spec, a controller given no `name` is named `controller` where it was `policy`, and its error messages name it a controller. See [the Node binding](docs/node.md).
 - Rust: `rlmesh-proto` holds only the step loop's generated types. Workflow editions (`Edition`, `EditionDefaults`, `CURRENT_WORKFLOW_EDITION`), `EndpointPhases` and the peer info override are in `rlmesh` (`rlmesh::binding`), `PROTOCOL_GENERATION` is `rlmesh_protocol::wire::version::PROTOCOL_GENERATION`, and the build stamp is made by `rlmesh`'s build script. The `model.v1` messages, `PeerInfo`, the handshake capability names and the env `Join`, `Configure` and `CloseEnvsRequest` messages are gone: nothing sent them.
+- Rust: the managed platform client is the `rlmesh-managed` crate (`rlmesh_managed::Client`). Before: `rlmesh::managed`, behind the `managed` feature of `rlmesh`, which is gone. Migration: depend on `rlmesh-managed` and change the import path.
 
 ### Removed
 
