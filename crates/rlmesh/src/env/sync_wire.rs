@@ -10,7 +10,7 @@ use rlmesh_spaces::errors::EnvRuntimeError;
 use tokio::sync::oneshot;
 
 use super::batch::{encode_frame, first_item, stack_lanes, unstack_lanes};
-use super::legacy;
+use super::traits;
 use super::types::{
     CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
@@ -270,7 +270,7 @@ fn frame_result(frame: Option<Value>) -> std::result::Result<RenderResult, EnvRu
 }
 
 #[async_trait]
-impl legacy::Env for SyncLane {
+impl traits::Env for SyncLane {
     fn observation_space(&self) -> &spaces::SpaceSpec {
         &self.shape.observation
     }
@@ -405,7 +405,7 @@ fn vector_seed(seeds: Vec<i64>) -> Option<VectorSeed> {
 }
 
 #[async_trait]
-impl legacy::VectorEnv for SyncVector {
+impl traits::VectorEnv for SyncVector {
     fn observation_space(&self) -> &spaces::SpaceSpec {
         &self.observation
     }

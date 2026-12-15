@@ -12,7 +12,7 @@ pub mod spaces;
 /// Shared action pacing selection and validation for language bindings.
 pub use crate::run::resolve_execution_horizon;
 
-/// The async-trait macro the binding seams (`ModelHandler`, the legacy env
+/// The async-trait macro the binding seams (`ModelHandler`, the wire-level env
 /// traits) are written with.
 pub use async_trait::async_trait;
 

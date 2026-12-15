@@ -6,7 +6,7 @@ tick, which command is due. The controller binds to it by kind and path, then
 replans a small sine around the measured pose at 20 Hz: chunks of ten
 10 ms actions that the edge plays between replans.
 
-    uv run python examples/python/v2/loopback.py --seconds 3
+    uv run python examples/python/realtime/loopback.py --seconds 3
 """
 
 from __future__ import annotations

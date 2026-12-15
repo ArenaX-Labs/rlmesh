@@ -2,7 +2,7 @@ use crate::data::{EnvError, EnvErrorCode};
 use crate::editions::Edition;
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
-use super::legacy::{Env, VectorEnv};
+use super::traits::{Env, VectorEnv};
 use super::types::{
     CloseRequest, RenderRequest, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,

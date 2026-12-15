@@ -7,7 +7,7 @@ pub use crate::binding::spaces::request::{
 };
 pub use crate::binding::spaces::{CloseRequest, RenderFrame, RenderRequest, RenderResult};
 pub use crate::env::lanes::LaneEnv;
-pub use crate::env::legacy::{Env, VectorEnv};
+pub use crate::env::traits::{Env, VectorEnv};
 pub use crate::env::types::{
     CloseResult as VectorCloseResult, EpisodeMetadata, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,

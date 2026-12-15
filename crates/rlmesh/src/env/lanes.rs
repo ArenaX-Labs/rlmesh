@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use super::legacy::Env;
+use super::traits::Env;
 use crate::binding::spaces::{self, CloseRequest, MetaMap, MetaValue, RenderRequest, RenderResult};
 use crate::timing::{EndpointPhases, elapsed_ns};
 

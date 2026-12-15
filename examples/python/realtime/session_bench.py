@@ -7,7 +7,7 @@ Python controller replanning every 10 ms with chunks of 1 ms actions, through
 ``Controller.run``). Every timestamp is ``CLOCK_MONOTONIC``, shared by both
 processes.
 
-    python examples/python/v2/session_bench.py both --camera raw --duration-s 30
+    python examples/python/realtime/session_bench.py both --camera raw --duration-s 30
 
 The result is one JSON object:
 
