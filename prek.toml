@@ -52,7 +52,7 @@ files = "\\.proto$"
 id = "config-format"
 name = "config format"
 language = "system"
-entry = "mise exec -- oxfmt --check"
+entry = "mise exec -- oxfmt --check --no-error-on-unmatched-pattern"
 files = "\\.(md|toml|ya?ml|jsonc?)$"
 
 [[repos.hooks]]
