@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! RLMESH_GATEWAY_TOKEN=… RLMESH_GATEWAY_ADDRESS='127.0.0.1:17600/<session>#<key>' \
-//!     rlmesh-gateway --static examples/web/dist
+//!     rlmesh-gateway --static examples/javascript/web/dist
 //! ```
 
 #![allow(clippy::print_stderr)]

@@ -6,7 +6,7 @@ behind the `gateway` cargo feature of `rlmesh-session` and `rlmesh-cli`:
 - CI builds and tests the Rust side in its fenced test pass. That covers
   `rlmesh-gateway`, the browser token store and `rlmesh pair --browser`.
 - CI does not build or test the wasm module or the `rlmesh` npm package
-  (`javascript/rlmesh`), and the release workflow does not publish them.
+  (`javascript`), and the release workflow does not publish them.
   They may lag the Python API.
 
 Build from source to try it. The API may change.
@@ -15,7 +15,7 @@ A browser page cannot open a v2 session's own transport: it has no raw TCP
 or UDP, so neither Zenoh nor gRPC can run there. The browser binding is
 three pieces instead:
 
-- **The sans-IO core in wasm.** `javascript/rlmesh/wasm` (`rlmesh-wasm`) wraps `rlmesh-protocol`
+- **The sans-IO core in wasm.** `javascript/wasm` (`rlmesh-wasm`) wraps `rlmesh-protocol`
   (the v2 wire and the state machines: the clock
   offset estimator, the holder side of a lease, the receive rules) with
   wasm-bindgen. One wasm Module is compiled once and instantiated in three
@@ -93,7 +93,7 @@ the stream keys the token's device may read. From then on:
   with `4401` once the host no longer knows the token's key.
 
 Every binary frame is one tag byte and a v2 message
-(`javascript/rlmesh/wasm/src/frame.rs` has the table); text frames are the
+(`javascript/wasm/src/frame.rs` has the table); text frames are the
 gateway's JSON (hello, subscribe, errors, fence reports).
 
 ## The browser capability profile
@@ -207,14 +207,14 @@ The demo and the tests build what they need:
 
 ```sh
 mise run demo:web     # the example robot and the gateway; open the http://127.0.0.1:18080/#t=… it prints
-mise run test:js      # wasm tests under Node, the .wasm checks, strict tsc, JS unit tests
-mise run test:js:e2e  # Node recovery tests against the example robot and a real gateway
+mise run test:javascript      # wasm tests under Node, the .wasm checks, strict tsc, JS unit tests
+mise run test:javascript:e2e  # Node recovery tests against the example robot and a real gateway
 mise run check:sans-io
 ```
 
 The tools (wasm-bindgen 0.2.129, which must equal the crate pin, and
 binaryen's wasm-opt) are scoped in `javascript/mise.toml` with their own
-lock, like the C# tools: `setup:js` installs them, the wasm32 Rust target
+lock, like the C# tools: `setup:javascript` installs them, the wasm32 Rust target
 and the npm dev dependencies, and no other check needs them.
 
 The sans-IO crate (`rlmesh-protocol`: the wire, the spec and the state

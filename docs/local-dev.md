@@ -44,7 +44,7 @@ Run static checks without modifying source files:
 mise run check
 ```
 
-`check` also covers the `javascript/` workspace: it checks its formatting and compiles the Node addon and the wasm crate for this machine, with no browser tools.
+The Node addon (`javascript/native`) and the wasm crate (`javascript/wasm`) are members of the Rust workspace, so `check` formats and lints them for this machine, with no browser tools.
 
 Run the default test set:
 

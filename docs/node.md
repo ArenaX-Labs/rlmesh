@@ -3,13 +3,13 @@
 This binding is not built in CI and lags the Python API.
 
 Status: Experimental (protocol v2). The `rlmesh` npm package
-(`javascript/rlmesh`) is not published to npm, so [build it from
+(`javascript`) is not published to npm, so [build it from
 source](#building-and-testing). The API may change.
 
 In Node 22+ and Electron's main process, `rlmesh` runs real-time sessions
 in-process: a session host, robots with their edges, and bound controllers, on
 the session's own transport (Zenoh, one session per traffic class). It runs
-over a Node-API addon (`javascript/rlmesh/native`, napi-rs) that binds
+over a Node-API addon (`javascript/native`, napi-rs) that binds
 `rlmesh-session` (its edge included) and `rlmesh::realtime` directly, as
 Python's binding does, so every rule (normalisation, binding, conversions,
 leases, the edge, the run loop) runs in the same Rust. It has the hosts,
@@ -21,8 +21,8 @@ A page cannot do this: it has no raw TCP or UDP. Browsers join through
 same package exports both, `connect` for a gateway and the classes below for
 the session itself.
 
-`examples/node/hold.mjs` runs it end to end (`node examples/node/hold.mjs`
-after `mise run build:js:native` and `node javascript/rlmesh/build.mjs
+`examples/javascript/node/hold.mjs` runs it end to end (`node examples/javascript/node/hold.mjs`
+after `mise run build:javascript:native` and `node javascript/build.mjs
 --node-only`): the conformance UR10e, faked, and a controller that holds the arm.
 Its core:
 
@@ -240,7 +240,7 @@ does the same, so in Node a call with no `client` works once you are signed
 in. Browsers get none of these fallbacks: pass a `client`, or set the default
 one's token with `client.setConfig({ auth })`.
 
-`mise run js:managed:generate` regenerates `src/managed/gen` from
+`mise run generate:javascript` regenerates `src/managed/gen` from
 `https://api.rlmesh.dev/openapi.yaml` (or a contract file given as its
 argument), keeping only the public paths and fields and the first sentence of
 each description. It fails, changing nothing, when wording about how the
@@ -256,17 +256,17 @@ It refuses an addon whose version is not the package's, such as a stale local
 build. `connect` works without it.
 
 ```sh
-mise run build:js:native   # the addon, profile node (LTO, stripped)
-mise run test:js:native    # the twin of test_v2_session.py, in Node (the lockstep test runs a Python env through uv)
-mise run bench:js:native   # the same 1 kHz robot and 50 Hz controller, in Node and in Python
+mise run build:javascript:native   # the addon, profile node (LTO, stripped)
+mise run test:javascript:native    # the twin of test_v2_session.py, in Node (the lockstep test runs a Python env through uv)
+mise run bench:javascript:native   # the same 1 kHz robot and 50 Hz controller, in Node and in Python
 ```
 
-`test:js:native` bundles `dist/node.js` alone (`build.mjs --node-only`), so it
+`test:javascript:native` bundles `dist/node.js` alone (`build.mjs --node-only`), so it
 needs no wasm toolchain.
 
 The addon has no npm dependencies. On linux-x64 it is 15.0 MB stripped (6.8
-MB gzipped). `mise run release:js:native` builds one per platform (linux-x64
+MB gzipped). `mise run release:javascript:native` builds one per platform (linux-x64
 and linux-arm64 against glibc 2.28, win32-x64, and darwin-x64 and darwin-arm64
-on macOS), and `mise run release:js:package` packs each as
+on macOS), and `mise run release:javascript:package` packs each as
 `@rlmesh/{platform}-{arch}`, with `rlmesh` naming them all as optional
 dependencies at its own version. The release workflow runs neither.

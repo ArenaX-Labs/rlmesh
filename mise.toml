@@ -71,8 +71,8 @@ description = "Format all source files"
 depends = ["fmt:rust", "fmt:python", "fmt:proto", "fmt:config", "fmt:cxx"]
 
 [tasks."fmt:rust"]
-description = "Format Rust code, the javascript/ workspace included"
-run = ["cargo fmt --all", "cargo fmt --manifest-path javascript/Cargo.toml --all"]
+description = "Format Rust code"
+run = "cargo fmt --all"
 
 [tasks."fmt:python"]
 description = "Format Python code"
@@ -97,8 +97,8 @@ depends = [
 ]
 
 [tasks."fmt:check:rust"]
-description = "Check Rust formatting, the javascript/ workspace included"
-run = ["cargo fmt --all --check", "cargo fmt --manifest-path javascript/Cargo.toml --all --check"]
+description = "Check Rust formatting"
+run = "cargo fmt --all --check"
 
 [tasks."fmt:check:python"]
 description = "Check Python formatting"
@@ -135,7 +135,7 @@ run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff check --fix
 
 [tasks."lint"]
 description = "Lint source files without modifying them"
-depends = ["lint:rust", "lint:rust:js", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
+depends = ["lint:rust", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
 
 [tasks."lint:rust"]
 description = "Lint Rust code, and again with the fenced features (gateway) on"
@@ -144,10 +144,6 @@ run = [
   "cargo clippy --workspace --all-targets -- -D warnings",
   "cargo clippy --workspace --all-targets --features {{vars.fenced_lint}} -- -D warnings",
 ]
-
-[tasks."lint:rust:js"]
-description = "Compile-check the Node addon and wasm crates (javascript/Cargo.toml, a workspace of its own) for the host"
-run = "cargo check --manifest-path javascript/Cargo.toml --workspace --all-targets"
 
 [tasks."lint:python"]
 description = "Lint Python code"
@@ -318,71 +314,71 @@ run = "uv run pytest python/rlmesh/tests/release -q"
 description = "Run the headless example programs end to end"
 run = "uv run pytest python/rlmesh/tests/examples -q"
 
-[tasks."test:js"]
+[tasks."test:javascript"]
 description = "Build the wasm and the JS package, then run every browser gate: wasm tests under Node, the .wasm import/size check, strict tsc, JS unit tests"
-depends = ["build:js"]
+depends = ["build:javascript"]
 run = [
-  "mise run test:js:wasm",
-  "mise run check:js:wasm",
-  "mise run typecheck:js",
-  "mise run test:js:unit",
+  "mise run test:javascript:wasm",
+  "mise run check:javascript:wasm",
+  "mise run typecheck:javascript",
+  "mise run test:javascript:unit",
 ]
 
-[tasks."check:js:wasm"]
+[tasks."check:javascript:wasm"]
 description = "Check the built .wasm imports only wasm-bindgen glue (no env/WASI) and stays under 112 KiB gzip"
-run = "node scripts/check-wasm.mjs javascript/rlmesh/pkg/rlmesh_bg.wasm --max-gzip 114688"
+run = "node javascript/tools/check-wasm.mjs javascript/pkg/rlmesh_bg.wasm --max-gzip 114688"
 
-[tasks."typecheck:js"]
-description = "Typecheck javascript/rlmesh (and the browser example) with strict tsc --noEmit"
-depends = ["setup:js"]
-dir = "{{ config_root }}/javascript/rlmesh"
+[tasks."typecheck:javascript"]
+description = "Typecheck javascript (and the browser example) with strict tsc --noEmit"
+depends = ["setup:javascript"]
+dir = "{{ config_root }}/javascript"
 run = "npx tsc --noEmit -p ."
 
-[tasks."test:js:unit"]
-description = "Run javascript/rlmesh's unit tests under Node (fake Workers and sockets)"
-depends = ["setup:js"]
-dir = "{{ config_root }}/javascript/rlmesh"
-run = "node test/run.mjs"
+[tasks."test:javascript:unit"]
+description = "Run javascript's unit tests under Node (fake Workers and sockets)"
+depends = ["setup:javascript"]
+dir = "{{ config_root }}/javascript"
+run = "node tests/run.mjs"
 
-[tasks."build:js:native"]
-description = "Build the Node/Electron native addon (javascript/rlmesh/native, profile node) into javascript/rlmesh/dist/rlmesh.{platform}-{arch}.node"
+[tasks."build:javascript:native"]
+description = "Build the Node/Electron native addon (javascript/native, profile node) into javascript/dist/rlmesh.{platform}-{arch}.node"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-cargo build --manifest-path javascript/Cargo.toml --profile node -p rlmesh-node
-target_dir="$(cargo metadata --manifest-path javascript/Cargo.toml --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+cargo build --profile node -p rlmesh-node
+target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 for lib in "$target_dir"/node/{librlmesh_node.so,librlmesh_node.dylib,rlmesh_node.dll}; do
   [ -f "$lib" ] && break
 done
-out="javascript/rlmesh/dist/rlmesh.$(node -p 'process.platform + "-" + process.arch').node"
-mkdir -p javascript/rlmesh/dist
+out="javascript/dist/rlmesh.$(node -p 'process.platform + "-" + process.arch').node"
+mkdir -p javascript/dist
 cp "$lib" "$out"
 echo "$out $(wc -c <"$out" | tr -d ' ') bytes"
 '''
 
-[tasks."test:js:native"]
-description = "Run javascript/rlmesh's native tests: a Node host, robots and controllers in one session over the addon (the twin of test_v2_session.py)"
-depends = ["setup:js"]
+[tasks."test:javascript:native"]
+description = "Run javascript's native tests: a Node host, robots and controllers in one session over the addon (the twin of test_v2_session.py)"
+depends = ["setup:javascript"]
 run = [
-  "mise run build:js:native",
-  "cd javascript/rlmesh && node build.mjs --node-only",
-  "node javascript/rlmesh/test/run.mjs --native",
-  "node examples/node/hold.mjs > /dev/null",
+  "mise run build:javascript:native",
+  "cd javascript && node build.mjs --node-only",
+  "node javascript/tests/run.mjs --native",
+  "node examples/javascript/node/hold.mjs > /dev/null",
 ]
 
-[tasks."bench:js:native"]
+[tasks."bench:javascript:native"]
 description = "Benchmark the Node binding against Python's rlmesh.realtime: a 1 kHz robot loop and a 50 Hz controller with a camera, in one process each (BENCH_SECONDS, default 10)"
-depends = ["setup:js"]
+depends = ["setup:javascript"]
 run = [
-  "mise run build:js:native",
-  "cd javascript/rlmesh && node build.mjs --node-only",
-  "node javascript/rlmesh/bench/session.mjs",
-  "uv run python javascript/rlmesh/bench/session.py",
+  "mise run build:javascript:native",
+  "cd javascript && node build.mjs --node-only",
+  "node javascript/bench/session.mjs",
+  "uv run python javascript/bench/session.py",
 ]
 
 [tasks."demo:web"]
-description = "Run the browser example: the example robot and the gateway, serving examples/web on http://127.0.0.1:18080/ (open the #t= URL it prints)"
-run = ["mise run build:js --demo", "bash examples/web/run.sh"]
+description = "Run the browser example: the example robot and the gateway, serving examples/javascript/web on http://127.0.0.1:18080/ (open the #t= URL it prints)"
+run = ["mise run build:javascript --demo", "bash examples/javascript/web/run.sh"]
 
 [tasks."test:system:harness"]
 description = "Run system test runner and fixture tests"

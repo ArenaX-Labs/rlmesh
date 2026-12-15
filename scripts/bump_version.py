@@ -164,7 +164,6 @@ def bump(old: str, new: str) -> None:
 
     for manifest in [
         ROOT / "Cargo.toml",
-        ROOT / "javascript/Cargo.toml",
         *member_manifests(ROOT),
     ]:
         sub_file(manifest, [(rf'version = "(=?){o}"', rf'version = "\g<1>{new}"')])
@@ -189,8 +188,8 @@ def bump(old: str, new: str) -> None:
         )
 
     for npm in (
-        "javascript/rlmesh/package.json",
-        "javascript/rlmesh/package-lock.json",
+        "javascript/package.json",
+        "javascript/package-lock.json",
     ):
         sub_file(ROOT / npm, [(rf'"version": "{o}"', f'"version": "{new}"')])
 

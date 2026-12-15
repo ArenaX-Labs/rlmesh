@@ -39,11 +39,10 @@ integrations/unreal/RLMesh/Binaries/
 integrations/unreal/RLMesh/Intermediate/
 integrations/unreal/RLMesh/Saved/
 
-# Browser binding (javascript/rlmesh): npm deps, wasm-bindgen output, test bundles
-javascript/Cargo.lock
-javascript/rlmesh/node_modules/
-javascript/rlmesh/pkg/
-javascript/rlmesh/.test-dist/
+# Browser binding (javascript): npm deps, wasm-bindgen output, test bundles
+javascript/node_modules/
+javascript/pkg/
+javascript/.test-dist/
 
 # mise file tasks (re-include paths shadowed by build/ above)
 !.mise/tasks/
