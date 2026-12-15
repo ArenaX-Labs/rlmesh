@@ -12,12 +12,14 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from rlmesh import realtime  # noqa: E402
-from rlmesh.realtime import (  # noqa: E402  # pyright: ignore[reportPrivateUsage]
+from rlmesh.realtime import (  # noqa: E402
     Command,
-    _arity,
     actions,
     inputs,
     parts,
+)
+from rlmesh.realtime._controller import (  # noqa: E402
+    _arity,  # pyright: ignore[reportPrivateUsage]
 )
 
 AT = "bench:arm"
