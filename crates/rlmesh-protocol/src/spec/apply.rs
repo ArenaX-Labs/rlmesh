@@ -135,7 +135,8 @@ fn f64_to_f16(value: f64) -> u16 {
     sign | round(((e as u32) << 23) | mant, 13) as u16
 }
 
-pub(crate) fn decode(dtype: DType, bytes: &[u8]) -> Vec<f64> {
+/// Little-endian `bytes` of `dtype` as numbers, one per element; a text dtype has none.
+pub fn decode(dtype: DType, bytes: &[u8]) -> Vec<f64> {
     macro_rules! each {
         ($n:literal, $f:expr) => {
             bytes
@@ -168,7 +169,8 @@ fn int(value: f64, low: f64, high: f64) -> f64 {
     }
 }
 
-pub(crate) fn encode(dtype: DType, values: &[f64]) -> Vec<u8> {
+/// `values` as little-endian bytes of `dtype`: integers round and saturate, and NaN becomes zero.
+pub fn encode(dtype: DType, values: &[f64]) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len() * dtype.size() as usize);
     for &v in values {
         match dtype {

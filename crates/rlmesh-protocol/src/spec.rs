@@ -22,8 +22,6 @@
 //! - [`contract`]: delivery contracts, freshness bounds, admission and the
 //!   publication plan per stream, shared by the binder and the
 //!   host.
-//! - [`role`]: the binder's Gym door, which binds a v1 `ModelSpec` to a
-//!   Gym env's tagged leaves by role, with the same conversions.
 //! - [`view`](mod@view): a session's robots' parts in one path tree.
 //!
 //! The generic core ([`wire`](crate::wire), `rlmesh-session` and its edge)
@@ -46,7 +44,6 @@ pub mod kinds;
 pub mod normalise;
 pub mod plan;
 pub mod projection;
-pub mod role;
 pub mod rotation;
 pub mod selector;
 pub mod units;

@@ -1,19 +1,19 @@
 //! v1 declarations lowered into binder input, and [`resolve`], which binds an env's tags and
-//! spaces to a model's spec through [`rlmesh_protocol::spec::role`].
+//! spaces to a model's spec through [`crate::role`].
 //!
 //! Lowering rejects what a declaration alone can get wrong (an unknown field, kind, projection,
 //! resample, crop mode, channel order or dtype, a contradictory crop or fill); every check that
 //! needs the other side is the binder's.
 
-use rlmesh_protocol::spec::Projection;
-use rlmesh_protocol::spec::controller::{ImageLayout as Layout, Resample};
-use rlmesh_protocol::spec::plan::Fit;
-use rlmesh_protocol::spec::role::input::{
+use crate::role::input::{
     Accept, Actuator as RoleActuator, Crop, CustomArms, Env, EnvImage as RoleEnvImage,
     EnvState as RoleEnvState, EnvText as RoleEnvText, EnvUnknown, Image as RoleImage, Leaf,
     LeafKind, Piece, Spec, StackPad as RoleStackPad, State as RoleState, Text as RoleText,
 };
-use rlmesh_protocol::spec::role::{self, Severity};
+use crate::role::{self, Severity};
+use rlmesh_protocol::spec::Projection;
+use rlmesh_protocol::spec::controller::{ImageLayout as Layout, Resample};
+use rlmesh_protocol::spec::plan::Fit;
 use rlmesh_protocol::spec::rotation::Rotation;
 use rlmesh_protocol::wire::DType;
 

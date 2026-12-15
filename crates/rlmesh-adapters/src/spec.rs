@@ -29,6 +29,9 @@ mod rotation_literal;
 mod rotations;
 pub(crate) mod strict;
 
+pub use crate::role::frames::{
+    Attr, FRAMES, FrameLaw, FrameRef, PROVENANCES, Provenance, REFERENCES, ReferenceLaw,
+};
 pub use accept_set::AcceptSet;
 pub use action::{Action, Actuator};
 pub use conventions::Polarity;
@@ -40,9 +43,6 @@ pub use model::{
     CHANNEL_ORDERS, CROP_MODES, ConcatPart, Custom, Image, InputNode, ModelLeaf, ModelSpec,
     Normalize, PartSource, StackPad, State, StateContainer, Text, TextContainer, Timing,
     render_requests,
-};
-pub use rlmesh_protocol::spec::role::frames::{
-    Attr, FRAMES, FrameLaw, FrameRef, PROVENANCES, Provenance, REFERENCES, ReferenceLaw,
 };
 pub use rotation_literal::RotationLiteral;
 pub(crate) use rotation_literal::rotation_fault;

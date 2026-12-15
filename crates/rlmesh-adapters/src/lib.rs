@@ -5,11 +5,12 @@
 //! pure-data specs ([`v1::EnvTags`], [`v1::ModelSpec`]): recursive trees
 //! (`ObsNode`, `InputNode`) whose containers mirror the runtime's, addressed
 //! by structured paths (`NodePath`). [`v1::resolve`] joins an env's tags
-//! against its spaces and binds both declarations with the binder's Gym door
-//! ([`rlmesh_protocol::spec::role`]), which decides every conversion and
-//! runs it; this crate walks the host values (observation trees, Gym spaces,
-//! frame windows) around it. No code is ever evaluated from spec data: custom
-//! transforms resolve to host-language callbacks that bindings materialize.
+//! against its spaces and binds both declarations by role, part and
+//! provenance: the Gym binder decides every conversion and runs it with the
+//! conversion code of [`rlmesh_protocol::spec`], and the rest of the crate walks
+//! the host values (observation trees, Gym spaces, frame windows) around it.
+//! No code is ever evaluated from spec data: custom transforms resolve to
+//! host-language callbacks that bindings materialize.
 //!
 //! The JSON wire format and resolution semantics are pinned per version by the
 //! conformance vectors under this crate's `conformance/` directory; every
@@ -22,14 +23,15 @@ mod error;
 mod join;
 mod keys;
 mod lower;
+mod role;
 mod rotations;
 mod space_json;
 mod space_view;
 mod spec;
 mod stateful;
 
-pub use rlmesh_protocol::spec::role::roles;
-use rlmesh_protocol::spec::role::{path, plan as plans};
+pub use crate::role::roles;
+use crate::role::{path, plan as plans};
 use rlmesh_spaces::advisory;
 
 /// Version 1 of the adapter spec format and resolution semantics.

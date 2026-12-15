@@ -1,7 +1,7 @@
 //! Run a binding's plans on host values: the observation and action [`Value`] trees, Gym
 //! spaces, the JPEG codec and the host-language holes.
 //!
-//! The binder ([`rlmesh_protocol::spec::role`]) decides and converts; this module reads each
+//! The binder ([`crate::role`]) decides and converts; this module reads each
 //! plan's sources out of the raw observation and places what comes back into the payload tree.
 //! Custom inputs are host-language holes: provide a [`CustomTransform`] to fill them, or use
 //! [`NoCustoms`] when the specs are fully declarative.

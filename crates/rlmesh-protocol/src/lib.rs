@@ -44,7 +44,6 @@ mod prelude {
     #[cfg(not(feature = "std"))]
     #[allow(unused_imports)]
     pub(crate) use crate::float::F64Ext;
-    pub(crate) use alloc::borrow::ToOwned;
     pub(crate) use alloc::boxed::Box;
     pub(crate) use alloc::string::{String, ToString};
     pub(crate) use alloc::vec::Vec;
