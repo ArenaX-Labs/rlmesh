@@ -47,6 +47,9 @@ this themselves).
 - Conventional commit titles; squash-merged PR titles become the commit. The
   changelog is hand-written (`mise run changelog:draft` only drafts bullets).
 - Unreleased work may be fenced if CI builds and tests it; nothing half-built ships.
+- A Rust file's unit tests are one `#[cfg(test)]` module named `tests`: inline
+  under 200 lines, otherwise in a sibling file (`join.rs` and `join/tests.rs`).
+  Integration tests go in the crate's `tests/`.
 
 ## Comments
 
