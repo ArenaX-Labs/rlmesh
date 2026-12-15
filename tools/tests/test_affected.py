@@ -148,4 +148,7 @@ def test_checks_follow_their_crates_in_ci_only() -> None:
         "python/pyproject.toml",
     ):
         assert "windows" in plan([path], INVENTORY, ci=True).checks, path
-    assert plan([".github/workflows/ci.yml"], INVENTORY).checks == ()
+    assert plan([".github/workflows/ci.yml"], INVENTORY) == Plan(rust=[])
+    assert plan([".github/workflows/ci.yml"], INVENTORY, ci=True) == Plan(
+        rust=[], components=EVERYTHING, checks=("sansio", "windows")
+    )

@@ -78,7 +78,7 @@ def plan(changed: list[str], inventory: Registry, *, ci: bool = False) -> Plan:
             checks=tuple(check.name for check in checks),
         )
 
-    owners = {inventory.owner(path) for path in changed} - {None}
+    owners = {inventory.owner(path) for path in changed}
     selected = inventory.dependents({name for name in owners if name is not None})
 
     def affected(component: registry.Component) -> bool:
@@ -90,7 +90,9 @@ def plan(changed: list[str], inventory: Registry, *, ci: bool = False) -> Plan:
     return Plan(
         rust=sorted(selected),
         components=tuple(
-            component.name for component in inventory.components if affected(component)
+            component.name
+            for component in inventory.components
+            if ci_wide or affected(component)
         ),
         checks=tuple(check.name for check in checks if ci_wide or affected(check)),
     )
