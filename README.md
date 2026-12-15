@@ -69,7 +69,7 @@ More in [`examples/python`](examples/python).
 
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md), [local development](docs/local-dev.md) and [testing](docs/testing.md).
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), [the repository layout](docs/layout.md), [local development](docs/local-dev.md) and [testing](docs/testing.md).
 
 ## License
 

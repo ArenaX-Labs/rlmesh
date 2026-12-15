@@ -3,11 +3,17 @@
 RLMesh connects models to environments for evaluation. This repo is the OSS
 framework: Rust crates in `crates/` (the `rlmesh` facade, the v2 session
 `rlmesh-session` and its sans-IO core `rlmesh-protocol`,
-adapters, spaces, CLI, C API, and the internal driver data/editions crate `rlmesh-proto`) and the `rlmesh` Python package in
-`python/` (a maturin build whose extension crate is
-`python/native`). The Python package is the supported surface. The
-managed platform consumes this repo as pinned releases; keep its contracts
-here.
+adapters, spaces, CLI, C API, and the internal driver data/editions crate `rlmesh-proto`) and one directory per
+language binding: `python/` (a maturin build whose extension crate is
+`python/native`), `javascript/`, `csharp/` and `cpp/`. The Python package is
+the supported surface. The managed platform consumes this repo as pinned
+releases; keep its contracts here.
+
+`rlmesh.toml` and `Cargo.toml`'s `[workspace]` are the only lists of crates,
+bindings and paths; scripts and tasks read them through `tools/registry.py`.
+Never hard-code a crate name or a path in a script, a task or CI: add it to
+`rlmesh.toml` and read it from there. `docs/layout.md` has the layout, the
+registry tables and the steps to add a language.
 
 ## Workflow
 
@@ -18,7 +24,8 @@ The host has limited CPU and memory and is shared with other worktrees:
 
 1. Iterate with `mise run test:affected`: Rust tests (nextest) for crates
    changed since `origin/main` and their dependents, plus Python tests when
-   they can be affected. `-- --dry-run` shows the selection.
+   they can be affected. It names every other affected binding and the task
+   that tests it. `-- --dry-run` shows the selection.
 2. Wrap any other heavy local command (cargo builds, full test runs, wheel
    builds) in `mise run dev:heavy -- <command>` so it queues behind other jobs
    instead of competing for memory.
@@ -39,7 +46,7 @@ refreshes it (`test` and `test:affected` do this themselves).
   only governed wire contract (`[protocols."rlmesh-realtime-v1"]` in
   `rlmesh.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
   goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
-  `check:protocol:baseline` and `check:check:protocol:breaking` enforce a frozen one.
+  `check:protocol:baseline` and `check:protocol:breaking` enforce a frozen one.
   `rlmesh-proto` contains internal driver data and editions, with no wire
   compatibility promise; it is published only as an internal dependency of
   `rlmesh` and `rlmesh-cli`.
@@ -65,4 +72,5 @@ header, C# and JSDoc API docs, and proto comments. Keep their usage sections
 (Errors, Panics, Safety, arguments) and doctests. Tool directives, `TODO:`
 lines and license headers stay.
 
-Maintainer docs: `docs/local-dev.md`, `docs/testing.md`, `CONTRIBUTING.md`.
+Maintainer docs: `docs/layout.md`, `docs/local-dev.md`, `docs/testing.md`,
+`CONTRIBUTING.md`, and each binding's `MAINTAINING.md`.

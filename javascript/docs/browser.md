@@ -214,7 +214,7 @@ mise run check:sans-io
 
 The tools (wasm-bindgen 0.2.129, which must equal the crate pin, and
 binaryen's wasm-opt) are scoped in `javascript/mise.toml` with their own
-lock, like the C# tools: `setup:javascript` installs them, the wasm32 Rust target
+tool lock, like the C# tools: `setup:javascript` installs them, the wasm32 Rust target
 and the npm dev dependencies, and no other check needs them.
 
 The sans-IO crate (`rlmesh-protocol`: the wire, the spec and the state

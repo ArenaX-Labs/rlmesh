@@ -48,8 +48,10 @@ Run only what a change can affect (changed crates since `origin/main`, their dep
 mise run test:affected
 ```
 
-C# and Unity are not part of `test:affected` or of CI. Use `mise run test:csharp`
-to run the managed suite directly.
+`test:affected` runs the Python tests itself. For every other binding or
+integration the change reaches, it prints the task that tests it, taken from
+`rlmesh.toml`. C# and Unity are not part of CI. Use `mise run test:csharp` to
+run the managed suite directly.
 
 The Windows wheel is cross-built only at release, so the same planner selects
 `check:windows` for any change reaching the extension crate (and for workspace

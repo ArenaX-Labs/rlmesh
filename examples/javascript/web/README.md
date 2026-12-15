@@ -2,7 +2,7 @@
 
 A live RLMesh real-time session (protocol v2) in a web page, through
 `rlmesh-gateway`, with the `rlmesh` npm package (`javascript`). See
-[the browser binding](../../../docs/browser.md) for how it works and the
+[the browser binding](../../../javascript/docs/browser.md) for how it works and the
 gateway's security model.
 
 ```sh

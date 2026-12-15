@@ -171,4 +171,4 @@ Space getters must return promptly. A getter must not wait for another thread
 that calls `Env.For` on the same environment: that call waits for the first
 construction to finish. Same-thread reentry throws `RuntimeError`.
 
-For source development and tests, see [the maintainer guide](../docs/csharp.md).
+For source development and tests, see [the maintainer guide](MAINTAINING.md).

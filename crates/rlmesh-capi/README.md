@@ -18,7 +18,7 @@ cc -std=c11 -I crates/rlmesh-capi/include examples/c/c_env.c \
 
 ## Example
 
-[`examples/c_env.c`](examples/c_env.c), the program the build above compiles, makes an env with one step per episode. It binds a server for the env, prints the server's describe envelope and exits.
+[`examples/c/c_env.c`](../../examples/c/c_env.c), the program the build above compiles, makes an env with one step per episode. It binds a server for the env, prints the server's describe envelope and exits.
 
 ```c
 #include <rlmesh.h>
@@ -72,7 +72,7 @@ int main(void) {
 }
 ```
 
-[`examples/`](examples) holds more programs, all built and run by `mise run test:cpp`.
+[`examples/c/`](../../examples/c) holds more programs, all built and run by `mise run test:cpp`.
 
 To tag an env for model adapters, parse the tags with `rlmesh_env_tags_from_json` and set the result as `RLMeshEnvServerOptions.tags`, or as `RLMeshEnvFactoryAttributes.tags` for a factory. [Env tags](../../docs/specs/env_tags.v1.md) is the grammar of that JSON.
 

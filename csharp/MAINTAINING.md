@@ -59,8 +59,8 @@ generation diagnostics fail the task. The owned/borrowed string distinction
 and `_INIT` factories live in the hand-written layer.
 
 The metadata-only tool in `csharp/tools/surface` compares both assemblies
-with [the serving inventory](../csharp/surface/v0.2.json). That inventory is R-28's v0.2
-surface, including `ShutdownAsync`, `Ext.CancelledError` and `Ext.Lifetime`. The human-readable [public API dump](../csharp/surface/public-api.txt) lists its
+with [the serving inventory](surface/v0.2.json). That inventory is R-28's v0.2
+surface, including `ShutdownAsync`, `Ext.CancelledError` and `Ext.Lifetime`. The human-readable [public API dump](surface/public-api.txt) lists its
 types and declared members. `Space` and the `Box`/`Discrete` constructors live
 in `RLMesh.Spaces`; `DType`, `Tensor`, values and authoring live in `RLMesh`.
 

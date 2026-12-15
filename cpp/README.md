@@ -16,7 +16,7 @@ c++ -std=c++17 -I crates/rlmesh-capi/include -I cpp/include examples/cpp/cpp_mod
 
 ## Example
 
-[`examples/cpp_model.cpp`](examples/cpp_model.cpp) runs a model that samples the env's action space for three seeded episodes. Pass it an env address, such as `./cpp_model 127.0.0.1:7447/env`:
+[`examples/cpp/cpp_model.cpp`](../examples/cpp/cpp_model.cpp) runs a model that samples the env's action space for three seeded episodes. Pass it an env address, such as `./cpp_model 127.0.0.1:7447/env`:
 
 ```cpp
 #include <cstdio>
@@ -58,7 +58,7 @@ int main(int argc, char** argv) try {
 }
 ```
 
-[`examples/`](examples) holds more programs, all built and run by `mise run test:cpp`.
+[`examples/cpp/`](../examples/cpp) holds more programs, all built and run by `mise run test:cpp`.
 
 ## Links
 
