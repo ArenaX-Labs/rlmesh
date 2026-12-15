@@ -142,7 +142,9 @@ def test_a_served_env_is_reachable_at_the_printed_keyed_address(
     assert identity.strip() not in rest
 
 
-ACROSS_NETNS = Path(__file__).resolve().parents[3] / "scripts" / "test-across-netns.sh"
+ACROSS_NETNS = (
+    Path(__file__).resolve().parents[3] / "tools" / "dev" / "test-across-netns.sh"
+)
 
 ACROSS_DISPATCH = """
 if [ "$RLMESH_TEST_ROLE" = host ]; then

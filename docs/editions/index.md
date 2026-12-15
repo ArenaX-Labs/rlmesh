@@ -103,7 +103,7 @@ A released edition is never removed. A participant that declares no edition runs
 
 `rlmesh.toml` records the current edition and, for each edition, its `status` (`provisional` or `sealed`) and its `spec` path. A sealed edition also records `sealed_in` and `spec_sha256`.
 
-`scripts/check_rlmesh_policy.py` checks that:
+`tools/policy/check_rlmesh_policy.py` checks that:
 
 - the `Edition` enum in `crates/rlmesh-proto` knows exactly the recorded editions that are not dropped, and runs at the current one
 - each sealed page matches its checksum

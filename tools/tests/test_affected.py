@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
-from scripts.dev.affected import (
+from tools.dev.affected import (
     Plan,
     Workspace,
     plan,
@@ -84,7 +84,7 @@ def test_windows_wheel_check_follows_the_extension_in_ci_only() -> None:
     assert not plan(["docs/testing.md"], WORKSPACE, ci=True).windows
     for path in (
         ".mise/tasks/check/windows",
-        "scripts/xwin-env.sh",
+        "tools/dev/xwin-env.sh",
         ".github/workflows/ci.yml",
         "python/pyproject.toml",
     ):

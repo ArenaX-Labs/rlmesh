@@ -40,7 +40,9 @@ Run = Callable[[Sequence[str]], int]
 
 
 def _run(command: Sequence[str]) -> int:
-    return subprocess.run(command, cwd=ROOT, capture_output=True, check=False).returncode
+    return subprocess.run(
+        command, cwd=ROOT, capture_output=True, check=False
+    ).returncode
 
 
 def _run_shown(command: Sequence[str]) -> int:
@@ -52,16 +54,22 @@ def synced(run: Run = _run) -> bool:
     return run(CHECK) == 0
 
 
-def main(argv: Sequence[str] | None = None, run: Run = _run, sync: Run = _run_shown) -> int:
+def main(
+    argv: Sequence[str] | None = None, run: Run = _run, sync: Run = _run_shown
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--sync", action="store_true", help="sync it instead of stopping")
+    parser.add_argument(
+        "--sync", action="store_true", help="sync it instead of stopping"
+    )
     args = parser.parse_args(argv)
     if synced(run):
         return 0
     if not args.sync:
         print(HINT, file=sys.stderr)
         return 1
-    print("the Python dev environment (.venv) is not synced: syncing it", file=sys.stderr)
+    print(
+        "the Python dev environment (.venv) is not synced: syncing it", file=sys.stderr
+    )
     return sync(SYNC)
 
 

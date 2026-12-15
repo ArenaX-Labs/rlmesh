@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-LOCK = Path(__file__).resolve().parents[3] / "scripts/dev/machine_lock.py"
+LOCK = Path(__file__).resolve().parents[2] / "tools/dev/machine_lock.py"
 
 
 def locked(

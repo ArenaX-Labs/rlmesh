@@ -754,8 +754,8 @@ fn across(netem: Option<&str>) {
     ] {
         write_private(&dir.path().join(name), secret.as_bytes()).expect("write");
     }
-    let script =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-across-netns.sh");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev/test-across-netns.sh");
     let dispatch = format!(
         "if [ \"$RLMESH_TEST_ROLE\" = host ]; then \
          {HOST_IDENTITY_VAR}=$(cat \"${ACROSS}/identity\"); export {HOST_IDENTITY_VAR}; fi; \

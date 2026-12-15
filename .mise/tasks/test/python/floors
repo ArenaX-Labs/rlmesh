@@ -67,7 +67,7 @@ uv pip install --no-config --python "$py" --no-deps "$wheel"
   -q -p no:cacheprovider
 
 if [ "${usage_perf:-false}" = true ]; then
-  uv pip install --no-config --python "$py" --no-deps tools/rlmesh_system_fixtures
+  uv pip install --no-config --python "$py" --no-deps tests/system/fixtures
   floor_report="target/python-validation/floors-perf.json"
   mkdir -p target/python-validation
   "$py" -m rlmesh_system_fixtures.artifacts \

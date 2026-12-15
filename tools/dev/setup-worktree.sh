@@ -13,4 +13,4 @@ fi
 
 mise trust --quiet
 mise install
-mise exec -- python scripts/dev/machine_lock.py heavy mise run setup
+mise exec -- python tools/dev/machine_lock.py heavy mise run setup

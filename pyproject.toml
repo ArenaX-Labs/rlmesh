@@ -58,8 +58,8 @@ markers = [
 pythonpath = [
   ".",
   "tools/rlmesh_api_surface/src",
-  "tools/rlmesh_system/src",
-  "tools/rlmesh_system_fixtures/src",
+  "tests/system/harness/src",
+  "tests/system/fixtures/src",
 ]
 
 [tool.ruff]
@@ -88,9 +88,8 @@ ignore = ["RUF059", "E501", "D105", "D107"]
 "tests/system/**" = ["B017", "D"]
 "tests/parity/**" = ["B017", "D"]
 "csharp/tests/**" = ["B017", "D"]
-"tools/rlmesh_api_surface/**" = ["D"]
-"tools/rlmesh_system/**" = ["B017", "D"]
-"tools/rlmesh_system_fixtures/**" = ["B017", "D"]
+"tools/**" = ["B017", "D"]
+"python/tools/**" = ["D"]
 "python/examples/**" = ["F405", "D"]
 "python/src/rlmesh/_cli/**" = ["D"]
 "python/src/rlmesh/__main__.py" = ["D"]
@@ -123,9 +122,4 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.uv.workspace]
-members = [
-  "python",
-  "tools/rlmesh_api_surface",
-  "tools/rlmesh_system",
-  "tools/rlmesh_system_fixtures",
-]
+members = ["python", "tools/rlmesh_api_surface", "tests/system/harness", "tests/system/fixtures"]

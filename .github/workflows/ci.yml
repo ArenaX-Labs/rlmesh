@@ -46,7 +46,7 @@ jobs:
         run: |
           base="${PR_BASE:-${PUSH_BASE:-origin/main}}"
           if [[ "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
-          python scripts/dev/affected.py --base "$base" --ci --dry-run --github-output "$GITHUB_OUTPUT"
+          python tools/dev/affected.py --base "$base" --ci --dry-run --github-output "$GITHUB_OUTPUT"
 
       - name: Static checks
         run: mise run --skip-tools check

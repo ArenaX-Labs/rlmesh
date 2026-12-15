@@ -1,13 +1,13 @@
 # RLMesh System Tests
 
-System tests validate installed RLMesh Python wheels in clean `uv` environments. The runner lives in `tools/rlmesh_system`. This directory holds the scenario profiles and deterministic trace baselines.
+System tests validate installed RLMesh Python wheels in clean `uv` environments. The runner lives in `tests/system/harness`. This directory holds the scenario profiles and deterministic trace baselines.
 
 ## Layout
 
 - `profiles/*.toml`: profile, environment, dependency, and scenario definitions.
 - `traces/`: committed deterministic trace baselines.
 
-The private env/model fixture package installed into each clean venv lives in `tools/rlmesh_system_fixtures`.
+The private env/model fixture package installed into each clean venv lives in `tests/system/fixtures`.
 
 ## Commands
 

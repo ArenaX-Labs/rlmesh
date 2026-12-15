@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 
 if [ -z "${RLMESH_MACHINE_LOCK_ESP32_FD:-}" ]; then
-  exec python3 scripts/dev/machine_lock.py esp32 "$0" "$@"
+  exec python3 tools/dev/machine_lock.py esp32 "$0" "$@"
 fi
 trap 'echo "build:esp32: failed (exit $?) at line $LINENO: $BASH_COMMAND" >&2' ERR
 

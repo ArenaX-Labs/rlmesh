@@ -32,7 +32,7 @@ from rlmesh_system.support.reports import (
 )
 from rlmesh_system.support.wheel import inspect_wheel
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[5]
 SYSTEM_DIR = ROOT / "tests" / "system"
 DEFAULT_PROFILE_DIR = SYSTEM_DIR / "profiles"
 DEFAULT_FIXTURE_DIR = ROOT / "tools" / "rlmesh_system_fixtures"

@@ -53,10 +53,10 @@ to run the managed suite directly.
 
 The Windows wheel is cross-built only at release, so the same planner selects
 `check:windows` for any change reaching the extension crate (and for workspace
-inputs, the task, `scripts/xwin-env.sh`, `python/pyproject.toml` and the
+inputs, the task, `tools/dev/xwin-env.sh`, `python/pyproject.toml` and the
 CI workflow). It type-checks the crate for `x86_64-pc-windows-msvc` with cargo-xwin, the release's cross toolchain, and
 runs its build scripts, so C dependencies compile and archive as they do at
-release. It needs `clang` on `PATH`; `scripts/xwin-env.sh` adds the Rust
+release. It needs `clang` on `PATH`; `tools/dev/xwin-env.sh` adds the Rust
 toolchain's `llvm-tools` component for the archiver (`llvm-lib`) and its
 `rust-lld` for the linker (`lld-link`). The first run downloads the MSVC CRT and
 SDK into `~/.cache/cargo-xwin`. A check does not link, so the wheel's link is

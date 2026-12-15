@@ -45,7 +45,7 @@ UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
 UV_CACHE_DIR = "{{ env.XDG_CACHE_HOME | default(value=env.HOME ~ '/.cache') }}/uv"
 CARGO_HTTP_MULTIPLEXING = "false"
 RUSTC_WRAPPER = "{% if env.RLMESH_SCCACHE | default(value='1') != '0' %}sccache{% endif %}"
-_.source = "scripts/dev/depot-cache-env.sh"
+_.source = "tools/dev/depot-cache-env.sh"
 
 [tasks."setup"]
 description = "Install tools, Python dev dependencies, and git hooks"
@@ -77,7 +77,7 @@ run = "cargo fmt --all"
 
 [tasks."fmt:python"]
 description = "Format Python code"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff format"]
+run = ["python tools/dev/python_synced.py", "uv run --no-sync ruff format"]
 
 [tasks."fmt:proto"]
 description = "Format Protobuf definitions"
@@ -103,7 +103,7 @@ run = "cargo fmt --all --check"
 
 [tasks."fmt:check:python"]
 description = "Check Python formatting"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff format --check"]
+run = ["python tools/dev/python_synced.py", "uv run --no-sync ruff format --check"]
 
 [tasks."fmt:cpp"]
 description = "Format the C/C++ bindings and examples (clang-format)"
@@ -132,7 +132,7 @@ run = "cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
 
 [tasks."fix:python"]
 description = "Apply safe Python lint fixes"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff check --fix"]
+run = ["python tools/dev/python_synced.py", "uv run --no-sync ruff check --fix"]
 
 [tasks."lint"]
 description = "Lint source files without modifying them"
@@ -148,7 +148,7 @@ run = [
 
 [tasks."lint:python"]
 description = "Lint Python code"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff check"]
+run = ["python tools/dev/python_synced.py", "uv run --no-sync ruff check"]
 
 [tasks."lint:proto"]
 description = "Lint Protobuf definitions"
@@ -210,22 +210,22 @@ run = "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --
 [tasks."policy:check"]
 description = "Check rlmesh.toml, artifact versions, and compatibility constants"
 run = [
-  "python scripts/check_rlmesh_policy.py --selfcheck",
-  "python scripts/check_rlmesh_policy.py",
-  "python scripts/release.py --check",
+  "python tools/policy/check_rlmesh_policy.py --selfcheck",
+  "python tools/policy/check_rlmesh_policy.py",
+  "python tools/release/release.py --check",
 ]
 
 [tasks."protocol:baseline-regen"]
 description = "Re-snapshot a governed realtime protocol baseline"
-run = "python scripts/protocol_baseline.py regen"
+run = "python tools/policy/protocol_baseline.py regen"
 
 [tasks."protocol:baseline-verify"]
 description = "Verify live protos are byte-identical to the frozen generation baseline"
-run = "python scripts/protocol_baseline.py verify"
+run = "python tools/policy/protocol_baseline.py verify"
 
 [tasks."protocol:breaking"]
 description = "Check live protos for wire-breaking changes against the immutable release tag"
-run = "python scripts/protocol_baseline.py breaking"
+run = "python tools/policy/protocol_baseline.py breaking"
 
 [tasks."check"]
 description = "Run non-mutating verification checks"
@@ -255,6 +255,7 @@ run = [
   "mise run test:rust:slow",
   "mise run test:python:examples",
   "mise run test:system:harness",
+  "mise run test:tools",
   "mise run build:python:local",
   "mise run test:system",
 ]
@@ -280,7 +281,7 @@ run = "cargo nextest run -p rlmesh-session --test slow_peer --run-ignored only"
 
 [tasks."test:affected"]
 description = "Run tests for crates changed since origin/main (and their dependents); pass --base REF or --dry-run"
-run = 'mise run dev:heavy -- python scripts/dev/affected.py {{arg(name="args", var=true, required=false)}}'
+run = 'mise run dev:heavy -- python tools/dev/affected.py {{arg(name="args", var=true, required=false)}}'
 
 [tasks."test:python"]
 description = "Run Python unit, integration, and conformance tests plus the authoring-import guard"
@@ -383,7 +384,11 @@ run = ["mise run build:javascript --demo", "bash examples/javascript/web/run.sh"
 
 [tasks."test:system:harness"]
 description = "Run system test runner and fixture tests"
-run = "uv run pytest tools/rlmesh_system/tests tools/rlmesh_system_fixtures/tests -q"
+run = "uv run pytest tests/system/harness/tests tests/system/fixtures/tests -q"
+
+[tasks."test:tools"]
+description = "Run the tests of the repo tools (tools/dev, tools/policy)"
+run = "uv run pytest tools/tests -q"
 
 [tasks."test:system:list"]
 description = "List installed-artifact system profiles and scenarios"
@@ -495,7 +500,7 @@ run = 'rm -rf target/package-cargo-home/registry/*/-*; CARGO_HOME="$PWD/target/p
 
 [tasks."release:artifacts:licenses"]
 description = "Validate release artifact license files before publishing"
-run = "python scripts/check_release_artifact_licenses.py"
+run = "python tools/release/check_release_artifact_licenses.py"
 
 [tasks."release:check"]
 description = "Run the local release gate without publishing"
@@ -513,15 +518,15 @@ run = [
 
 [tasks.bump]
 description = "Bump the version across every manifest (X.Y.Z or X.Y.Z-{alpha,beta,rc}.N)"
-run = 'python scripts/bump_version.py {{arg(name="version")}}'
+run = 'python tools/release/bump_version.py {{arg(name="version")}}'
 
 [tasks."changelog:draft"]
 description = "Append draft Unreleased changelog bullets from commits since the last release tag"
-run = "python scripts/changelog_draft.py"
+run = "python tools/release/changelog_draft.py"
 
 [tasks.release]
 description = "Release driver: bump, gate, tag (pass args after --, e.g. -- 0.2.0 --dry-run)"
-run = 'python scripts/release.py {{arg(name="version", var=true)}}'
+run = 'python tools/release/release.py {{arg(name="version", var=true)}}'
 
 [tasks."parity:check"]
 description = "Check the reviewed Stable Python to Rust/C/C++ parity manifest"

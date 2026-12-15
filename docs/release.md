@@ -8,8 +8,8 @@ The mechanical steps are scripted. You still own the changelog prose and the ver
 
 ```bash
 # Curate the changelog first (see below), then:
-python scripts/release.py X.Y.Z --dry-run   # bump + full gate; no commit, tag, or publish
-python scripts/release.py X.Y.Z             # also commit and tag vX.Y.Z (does NOT push)
+python tools/release/release.py X.Y.Z --dry-run   # bump + full gate; no commit, tag, or publish
+python tools/release/release.py X.Y.Z             # also commit and tag vX.Y.Z (does NOT push)
 git push origin HEAD --tags                 # you push; CI does the rest
 ```
 
@@ -23,7 +23,7 @@ The tag push triggers the release workflow: Linux/Windows wheels build on a Linu
 
 - Nothing local: no publish tokens. crates.io and PyPI authenticate via OIDC trusted publishing scoped to `release.yml` and the `release` GitHub environment; the GitHub Release uses the workflow's own token.
 - One-time registry setup: a trusted publisher configured on the PyPI `rlmesh` project and on each of the nine published `rlmesh*` crates (repository `ArenaX-Labs/rlmesh`, workflow `release.yml`, environment `release`), plus the `release` environment created in the repository settings (add required reviewers there if you want a manual approval gate before publish).
-- Break-glass local publish, from the tagged commit: no single host builds the full wheel matrix anymore, so first assemble `python/dist` from the release run's artifacts (`gh run download <run-id> -p 'wheels-*'`, then move the `.whl` files in) or build each half on its own host without re-running `release:python:prepare` in between (it wipes dist). Then `python scripts/release.py X.Y.Z --publish-crates` (needs `CARGO_REGISTRY_TOKEN`) and `--github-release` (needs `gh` auth); wheels would need a manual `twine upload`.
+- Break-glass local publish, from the tagged commit: no single host builds the full wheel matrix anymore, so first assemble `python/dist` from the release run's artifacts (`gh run download <run-id> -p 'wheels-*'`, then move the `.whl` files in) or build each half on its own host without re-running `release:python:prepare` in between (it wipes dist). Then `python tools/release/release.py X.Y.Z --publish-crates` (needs `CARGO_REGISTRY_TOKEN`) and `--github-release` (needs `gh` auth); wheels would need a manual `twine upload`.
 
 ## Curate the changelog
 
@@ -78,7 +78,7 @@ One unscoped annotated tag per release: `vX.Y.Z`. The legacy `rust/v*` and `pyth
 RLMesh publishes wheels only; do not build or upload an sdist. Wheel builds are host-specific, and CI runs both halves in parallel:
 
 - macOS (`mise run release:python:wheels:macos`) builds the macOS arm64 and x86_64 wheels.
-- Linux (`mise run release:python:wheels:linux`) builds the Linux and Windows subset. The Windows wheels cross-build through maturin's embedded cargo-xwin and, like the other Windows cross-builds, archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`scripts/xwin-env.sh`); the host supplies only `clang`.
+- Linux (`mise run release:python:wheels:linux`) builds the Linux and Windows subset. The Windows wheels cross-build through maturin's embedded cargo-xwin and, like the other Windows cross-builds, archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`tools/dev/xwin-env.sh`); the host supplies only `clang`.
 
 `python python/tools/check_python_wheels.py python/dist` validates ABI/platform tags and payload contents. Release validation rejects plain `linux_*` tags; uploadable Linux wheels use `manylinux` or `musllinux`. The publish job validates license payloads (`release:artifacts:licenses`) over the merged wheel matrix and freshly packaged crates before anything uploads.
 
@@ -98,7 +98,7 @@ The publish job uploads the wheels to PyPI first. When the `RLMESH_PUBLISH_CRATE
 
 ## Signed macOS CLI in the wheels
 
-On a tag, `wheels-macos` builds a universal `rlmesh` (`mise run release:cli:macos`) and signs it as `dev.rlmesh.cli` with the Developer ID identity and hardened runtime (`scripts/release-macos-sign.sh`). The macOS wheels then carry its thinned slice as `rlmesh/_bin/rlmesh`, and `rlmesh`, `rlmeshd`, `docker-credential-rlmesh` and `python -m rlmesh` exec it. The process that touches the Keychain is then the signed binary rather than the Python interpreter. Keychain approvals attach to that signature's designated requirement (identifier plus team), so they survive upgrades.
+On a tag, `wheels-macos` builds a universal `rlmesh` (`mise run release:cli:macos`) and signs it as `dev.rlmesh.cli` with the Developer ID identity and hardened runtime (`tools/release/release-macos-sign.sh`). The macOS wheels then carry its thinned slice as `rlmesh/_bin/rlmesh`, and `rlmesh`, `rlmeshd`, `docker-credential-rlmesh` and `python -m rlmesh` exec it. The process that touches the Keychain is then the signed binary rather than the Python interpreter. Keychain approvals attach to that signature's designated requirement (identifier plus team), so they survive upgrades.
 
 `docker-credential-rlmesh` and `rlmeshd` are the same binary under another name: `rlmesh` dispatches on `argv[0]`.
 

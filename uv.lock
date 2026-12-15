@@ -1355,7 +1355,7 @@ requires-dist = [
 [[package]]
 name = "rlmesh-system"
 version = "0.1.0"
-source = { editable = "tools/rlmesh_system" }
+source = { editable = "tests/system/harness" }
 dependencies = [
     { name = "rich" },
 ]
@@ -1366,7 +1366,7 @@ requires-dist = [{ name = "rich", specifier = ">=13.9.4,<15.0.0" }]
 [[package]]
 name = "rlmesh-system-fixtures"
 version = "0.1.0"
-source = { editable = "tools/rlmesh_system_fixtures" }
+source = { editable = "tests/system/fixtures" }
 
 [[package]]
 name = "rlmesh-workspace"
@@ -1417,8 +1417,8 @@ dev = [
     { name = "pytest", specifier = "==8.4.2" },
     { name = "rlmesh", extras = ["gymnasium", "numpy", "torch", "jax"], editable = "python" },
     { name = "rlmesh-api-surface", editable = "tools/rlmesh_api_surface" },
-    { name = "rlmesh-system", editable = "tools/rlmesh_system" },
-    { name = "rlmesh-system-fixtures", editable = "tools/rlmesh_system_fixtures" },
+    { name = "rlmesh-system", editable = "tests/system/harness" },
+    { name = "rlmesh-system-fixtures", editable = "tests/system/fixtures" },
     { name = "ruff", specifier = "==0.14.9" },
     { name = "scipy" },
 ]

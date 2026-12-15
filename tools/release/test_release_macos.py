@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 SECRETS = (
     "APPLE_DEVELOPER_ID_P12",
     "APPLE_DEVELOPER_ID_P12_PASSWORD",
@@ -51,7 +51,7 @@ esac
 
     def invoke(self, mode="sign", *paths):
         return subprocess.run(
-            ["bash", str(ROOT / "scripts/release-macos-sign.sh"), mode, *paths],
+            ["bash", str(ROOT / "tools/release/release-macos-sign.sh"), mode, *paths],
             cwd=self.root,
             env=self.env,
             text=True,
@@ -155,11 +155,13 @@ esac
             f"security import {self.root}/rlmesh-signing.p12 -k {keychain} -P fixture -T /usr/bin/codesign"
         )
         intermediate = calls.index(
-            f"security import {ROOT}/scripts/apple/DeveloperIDG2CA.cer -k {keychain}"
+            f"security import {ROOT}/tools/release/apple/DeveloperIDG2CA.cer -k {keychain}"
         )
         searched = calls.index(f"security list-keychains -d user -s {keychain} {login}")
         lookup = next(
-            i for i, call in enumerate(calls) if call.startswith("security find-identity")
+            i
+            for i, call in enumerate(calls)
+            if call.startswith("security find-identity")
         )
         self.assertLess(p12, intermediate)
         self.assertLess(intermediate, searched)
@@ -171,10 +173,10 @@ esac
 
     def test_a_changed_intermediate_is_refused(self):
         self.credentials()
-        scripts = self.root / "scripts"
+        scripts = self.root / "tools/release"
         (scripts / "apple").mkdir(parents=True)
         script = scripts / "release-macos-sign.sh"
-        script.write_text((ROOT / "scripts/release-macos-sign.sh").read_text())
+        script.write_text((ROOT / "tools/release/release-macos-sign.sh").read_text())
         (scripts / "apple/DeveloperIDG2CA.cer").write_bytes(b"not apple")
         result = subprocess.run(
             ["bash", str(script), "sign", "target/macos-cli/rlmesh"],
@@ -186,9 +188,7 @@ esac
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("pinned SHA-256", result.stderr)
-        self.assertNotIn(
-            "security find-identity", (self.root / "commands").read_text()
-        )
+        self.assertNotIn("security find-identity", (self.root / "commands").read_text())
 
     def test_optional_notarization_refuses_a_partial_notary_key(self):
         self.env["RLMESH_MACOS_NOTARIZE"] = "optional"

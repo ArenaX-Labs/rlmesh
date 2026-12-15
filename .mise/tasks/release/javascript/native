@@ -20,7 +20,7 @@ if [[ "$platform" == darwin-* && "$(uname -s)" != Darwin ]]; then
 fi
 
 if [ "$platform" = win32-x64 ]; then
-  . scripts/xwin-env.sh
+  . tools/dev/xwin-env.sh
 else
   rustup target add "$triple"
 fi

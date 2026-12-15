@@ -54,7 +54,7 @@ if [ "$target" = windows ]; then
   if [ -d /opt/homebrew/opt/llvm/bin ]; then
     export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
   fi
-  . scripts/xwin-env.sh
+  . tools/dev/xwin-env.sh
 fi
 
 bundled="$repo_root/python/src/rlmesh/_bin"

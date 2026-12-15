@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from scripts import protocol_baseline
+from tools.policy import protocol_baseline
 
 
 def test_regenerating_snapshot_cannot_hide_a_wire_break(
@@ -90,7 +90,7 @@ def test_a_wire_change_without_a_revision_bump_is_refused(
             return version.format(released["revision"])
         return "p/session.proto\n" if "--name-only" in args else ""
 
-    root = Path(protocol_baseline.__file__).resolve().parents[1]
+    root = Path(protocol_baseline.__file__).resolve().parents[2]
     current = protocol_baseline._wire_revision(
         (root / protocol_baseline.WIRE_VERSION).read_text(encoding="utf-8")
     )

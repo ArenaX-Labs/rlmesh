@@ -39,7 +39,7 @@ EXTENSION_PACKAGE = "rlmesh-python"
 PYTHON_PREFIXES = ("python/", "pyproject.toml", "uv.lock")
 WINDOWS_CI_INPUTS = {
     ".mise/tasks/check/windows",
-    "scripts/xwin-env.sh",
+    "tools/dev/xwin-env.sh",
     ".github/workflows/ci.yml",
     "python/pyproject.toml",
 }
@@ -183,7 +183,7 @@ def main() -> None:
 
     embeds = selection.rust is None or EXTENSION_PACKAGE in selection.rust
     if (embeds or selection.python) and run(
-        [sys.executable, str(ROOT / "scripts/dev/python_synced.py"), "--sync"]
+        [sys.executable, str(ROOT / "tools/dev/python_synced.py"), "--sync"]
     ):
         sys.exit(1)
     env = dict(os.environ, PYTHONPATH=sysconfig.get_path("purelib"))
@@ -198,7 +198,7 @@ def main() -> None:
         ]
         status |= run(["cargo", "nextest", "run", "--all-targets", *packages], env)
     if selection.python:
-        status |= run(["scripts/rebuild_ext_if_stale.sh"])
+        status |= run(["python/tools/rebuild_ext_if_stale.sh"])
         status |= run(["mise", "run", "test:python"])
     sys.exit(1 if status else 0)
 

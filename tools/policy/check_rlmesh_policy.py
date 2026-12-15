@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         selfcheck()
         return 0
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     manifest_path = (repo_root / args.manifest).resolve()
     errors = validate_rlmesh_policy(repo_root=repo_root, manifest_path=manifest_path)
     if errors:
@@ -358,7 +358,7 @@ def _validate_release_crate_order(
     version and license payload are validated), and every declared cargo artifact
     must be in the publish order (so it cannot be silently skipped at release).
     """
-    release_py = repo_root / "scripts" / "release.py"
+    release_py = repo_root / "tools" / "release" / "release.py"
     crate_order = _release_crate_order(release_py)
     if crate_order is None:
         return [f"{release_py.relative_to(repo_root)}: CRATE_ORDER list not found"]
@@ -991,7 +991,7 @@ def _check_capi_version(header_text: str, workspace_version: str) -> list[str]:
     if match.group(1) != workspace_version:
         return [
             f"{CAPI_HEADER} RLMESH_VERSION is {match.group(1)!r} but the workspace "
-            f"version is {workspace_version!r}; scripts/bump_version.py keeps them equal"
+            f"version is {workspace_version!r}; tools/release/bump_version.py keeps them equal"
         ]
     return []
 
@@ -1006,7 +1006,7 @@ BINDING_VERSIONS = (
 def _validate_binding_versions(
     repo_root: Path, workspace_version: str | None
 ) -> list[str]:
-    """Binding manifests that scripts/bump_version.py rewrites carry the workspace version."""
+    """Binding manifests that tools/release/bump_version.py rewrites carry the workspace version."""
     if workspace_version is None:
         return []
     errors: list[str] = []
@@ -1020,7 +1020,7 @@ def _validate_binding_versions(
         elif match.group(1) != workspace_version:
             errors.append(
                 f"{path} has {match.group(1)!r} but the workspace version is "
-                f"{workspace_version!r}; scripts/bump_version.py keeps them equal"
+                f"{workspace_version!r}; tools/release/bump_version.py keeps them equal"
             )
     return errors
 

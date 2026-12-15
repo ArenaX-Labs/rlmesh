@@ -7,8 +7,8 @@ spelling for the Python package is derived from it (mirrors the Rust
 loudly if any version-bearing spot is missed.
 
 Usage:
-    python scripts/bump_version.py X.Y.Z[-{alpha,beta,rc}.N]
-    python scripts/bump_version.py --check   # run self-tests, change nothing
+    python tools/release/bump_version.py X.Y.Z[-{alpha,beta,rc}.N]
+    python tools/release/bump_version.py --check   # run self-tests, change nothing
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import tomllib
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-(?:alpha|beta|rc)\.\d+)?$")
 SEMVER_PARTS = re.compile(r"^\d+\.\d+\.\d+(?:-(?P<channel>alpha|beta|rc)\.\d+)?$")
 WORKFLOW_EDITION_BLOCK = re.compile(
@@ -242,7 +242,7 @@ def bump(old: str, new: str) -> None:
     subprocess.run(["cargo", "update", "--workspace"], cwd=ROOT, check=True)
     subprocess.run(["uv", "lock"], cwd=ROOT, check=True)
     subprocess.run(
-        [sys.executable, "scripts/check_rlmesh_policy.py"], cwd=ROOT, check=True
+        [sys.executable, "tools/policy/check_rlmesh_policy.py"], cwd=ROOT, check=True
     )
     print(f"done ({new}) — review the diff, then commit")
 

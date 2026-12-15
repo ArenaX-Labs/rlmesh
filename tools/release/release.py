@@ -18,9 +18,9 @@ Flow:
                 CI uploads wheels via pypa/gh-action-pypi-publish.
 
 Usage:
-    python scripts/release.py X.Y.Z[-{alpha,beta,rc}.N] [--dry-run]
-    python scripts/release.py X.Y.Z[-{alpha,beta,rc}.N] --publish-crates
-    python scripts/release.py X.Y.Z[-{alpha,beta,rc}.N] --github-release
+    python tools/release/release.py X.Y.Z[-{alpha,beta,rc}.N] [--dry-run]
+    python tools/release/release.py X.Y.Z[-{alpha,beta,rc}.N] --publish-crates
+    python tools/release/release.py X.Y.Z[-{alpha,beta,rc}.N] --github-release
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from pathlib import Path
 import tomllib
 from bump_version import pep440
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CHANGELOG = ROOT / "CHANGELOG.md"
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-(?:alpha|beta|rc)\.\d+)?$")
 CRATE_ORDER = [
@@ -287,7 +287,7 @@ def github_release(version: str) -> None:
 
 
 def selfcheck() -> None:
-    run(sys.executable, "scripts/test_release_macos.py")
+    run(sys.executable, "tools/release/test_release_macos.py")
     text = "## [1.0.0]\n- a change\n\n[Unreleased]: http://x\n[1.0.0]: http://x\n"
     m = re.search(
         r"^## \[1\.0\.0\][^\n]*\n(.*?)(?=^## |^\[[^\]]+\]: http|\Z)",

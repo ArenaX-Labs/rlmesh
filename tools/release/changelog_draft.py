@@ -6,7 +6,7 @@ never writes final entries: rewrite each bullet in your own words and delete eve
 `<!-- DRAFT -->` marker. `mise run release` refuses to ship while any marker remains.
 
 Usage:
-    python scripts/changelog_draft.py
+    python tools/release/changelog_draft.py
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 SECTION = {"feat": "Added", "fix": "Fixed", "perf": "Changed", "refactor": "Changed"}

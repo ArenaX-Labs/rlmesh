@@ -2,7 +2,7 @@
 experimental = ["setup-scripts"]
 
 [scripts.setup.runtime-dir]
-command = "sh scripts/dev/nextest-runtime-dir.sh"
+command = "sh tools/dev/nextest-runtime-dir.sh"
 
 [profile.default]
 fail-fast = false

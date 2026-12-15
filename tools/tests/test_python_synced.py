@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from scripts.dev.python_synced import CHECK, HINT, SYNC, main
+from tools.dev.python_synced import CHECK, HINT, SYNC, main
 
 
 class Runner:

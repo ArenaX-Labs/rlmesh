@@ -16,7 +16,7 @@ from rlmesh_system.support.manifest import (
 )
 from rlmesh_system.support.reports import compare_reports, regression_exit_code
 
-PROFILES = Path(__file__).resolve().parents[3] / "tests" / "system" / "profiles"
+PROFILES = Path(__file__).resolve().parents[4] / "tests" / "system" / "profiles"
 
 
 def test_profiles_keep_system_surface_explicit() -> None:
