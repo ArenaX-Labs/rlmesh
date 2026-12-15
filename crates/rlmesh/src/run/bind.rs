@@ -3,10 +3,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::drive::{
-    CallerPort, CallerQueue, CallerSide, LocalEnv, block_on_caller, caller_channel,
-    refuse_in_async_context,
-};
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
 use super::native::OwnedMadeEnv;
@@ -15,6 +11,10 @@ use super::runtime::telemetry::{Aggregator, Horizon, Source};
 use super::runtime::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 use super::targets::{EnvKind, EnvTarget, ModelKind, ModelTarget};
 use super::{EpisodeResult, LoopbackEnv, RunContext, RunHooks, RunResult, StepEvent};
+use crate::drive::{
+    CallerPort, CallerQueue, CallerSide, LocalEnv, block_on_caller, caller_channel,
+    refuse_in_async_context,
+};
 use crate::model::handler::ModelHandler;
 use crate::value::{meta_codec, space_codec};
 use crate::{EnvContract, EnvServer, Error, InfoDict, MadeEnv, Metadata, Result, Value};
@@ -175,7 +175,7 @@ impl<'a> Binding<'a> {
                 }
                 let execution_horizon = match execution_horizon {
                     Some(horizon) => horizon,
-                    None => super::drive::block_on_library(
+                    None => crate::drive::block_on_library(
                         crate::lockstep::ServedModel::default_execution_horizon(
                             model.address(),
                             timeout,
@@ -750,9 +750,9 @@ impl Drop for Binding<'_> {
         if self.inner.is_none() {
             return;
         }
-        if super::drive::in_async_context() {
+        if crate::drive::in_async_context() {
             if let Some(inner) = self.inner.take() {
-                super::drive::runtime().spawn(async move {
+                crate::drive::runtime().spawn(async move {
                     let _ = inner.close().await;
                 });
             }

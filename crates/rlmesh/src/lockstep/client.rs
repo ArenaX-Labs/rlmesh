@@ -84,7 +84,7 @@ struct Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         if let Some(keep) = self.keep.get_mut().take() {
-            crate::run::drive::runtime().spawn(keep.release());
+            crate::drive::runtime().spawn(keep.release());
         }
     }
 }

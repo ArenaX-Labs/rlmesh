@@ -153,6 +153,7 @@ pub mod binding;
 mod build_info;
 mod describe;
 mod dlpack;
+mod drive;
 mod dtype;
 mod editions;
 pub mod env;

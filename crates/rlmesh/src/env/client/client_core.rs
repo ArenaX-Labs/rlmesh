@@ -15,12 +15,12 @@ use super::{
 };
 #[cfg(doc)]
 use super::{RemoteEnv, RemoteVectorEnv};
+use crate::drive::{CancelWatch, block_on_library, in_async_context, runtime};
 use crate::env::types::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 use crate::env::wire::{validate_action_count, validate_count};
-use crate::run::drive::{CancelWatch, block_on_library, in_async_context, runtime};
 use crate::value::{meta_codec, space_codec};
 use crate::{ConnectAddress, EnvironmentError, Error, InfoDict, Result, Value, binding::spaces};
 

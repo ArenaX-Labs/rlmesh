@@ -162,10 +162,10 @@ impl Drop for State {
     fn drop(&mut self) {
         // The last owner's cleanup must not do recursive filesystem I/O on an
         // async executor's thread.
-        if crate::run::drive::in_async_context()
+        if crate::drive::in_async_context()
             && let Some(dir) = self.staging.take()
         {
-            crate::run::drive::runtime().spawn_blocking(move || drop(dir));
+            crate::drive::runtime().spawn_blocking(move || drop(dir));
         }
     }
 }
@@ -469,12 +469,12 @@ impl Recorder {
         path: impl AsRef<Path>,
         options: RecorderExportOptions,
     ) -> Result<PathBuf> {
-        if crate::run::drive::in_async_context() {
+        if crate::drive::in_async_context() {
             return Err(Error::Runtime(
                 "Recorder::export_() blocks; call Recorder::export_async() from async code".into(),
             ));
         }
-        crate::run::drive::block_on_library(self.export_async(path, options))
+        crate::drive::block_on_library(self.export_async(path, options))
     }
     /// The async twin of `export_`. Dropping it stops further file operations.
     pub async fn export_async(
@@ -485,7 +485,7 @@ impl Recorder {
         let path = path.as_ref().to_path_buf();
         let state = self.state.clone();
         let id = self.id.clone();
-        crate::run::drive::in_library(crate::warnings::blocking(move || {
+        crate::drive::in_library(crate::warnings::blocking(move || {
             let state = lock(&state);
             export::write(
                 &path,
@@ -498,13 +498,13 @@ impl Recorder {
     }
     /// Remove staged media. Idempotent; metric-only exports still work afterwards.
     pub fn close(&mut self) -> Result<()> {
-        crate::run::drive::refuse_in_async_context("Recorder::close")?;
-        crate::run::drive::block_on_library(self.close_async())
+        crate::drive::refuse_in_async_context("Recorder::close")?;
+        crate::drive::block_on_library(self.close_async())
     }
     /// The async twin of `close`.
     pub async fn close_async(&mut self) -> Result<()> {
         let state = self.state.clone();
-        crate::run::drive::in_library(crate::warnings::blocking(move || {
+        crate::drive::in_library(crate::warnings::blocking(move || {
             let mut state = lock(&state);
             crate::warnings::check_cancelled()?;
             state.closed = true;

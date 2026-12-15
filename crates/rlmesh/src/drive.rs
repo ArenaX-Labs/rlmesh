@@ -381,7 +381,7 @@ impl CallerSide<'_> {
     ) -> Result<Option<R>> {
         let Self { env, hooks } = self;
         match hooks.as_deref_mut() {
-            Some(hooks) => super::read::dispatch(id, env.as_mut(), || call(hooks)).map(Some),
+            Some(hooks) => crate::run::read::dispatch(id, env.as_mut(), || call(hooks)).map(Some),
             None => Ok(None),
         }
     }

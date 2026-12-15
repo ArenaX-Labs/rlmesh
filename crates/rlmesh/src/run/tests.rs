@@ -119,8 +119,8 @@ impl RunHooks for Log {
             "step {} {} obs={} action={} reward={}",
             event.episode,
             event.step,
-            crate::env::factory::py_repr(&event.observation),
-            crate::env::factory::py_repr(&event.action),
+            crate::value::repr::py_repr(&event.observation),
+            crate::value::repr::py_repr(&event.action),
             event.reward
         ));
         if self.fail_on_step == Some(event.step) {

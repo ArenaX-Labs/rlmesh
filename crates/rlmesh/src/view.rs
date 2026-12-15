@@ -1,5 +1,5 @@
 //! Live viewer configuration and session driver.
-use crate::env::factory::{py_float, py_str};
+use crate::value::repr::{py_float, py_str};
 use crate::{Error, Result, Value};
 use std::{fmt, str::FromStr, time::Duration};
 

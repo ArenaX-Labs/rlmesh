@@ -12,9 +12,6 @@ use crate::run::runtime::{
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use super::drive::{
-    self, CallerPort, CallerSide, CancelWatch, LocalEnv, block_on_caller, caller_channel,
-};
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
 use super::options::{check_caps, check_horizon, check_prefetch, episode_budget};
@@ -22,6 +19,9 @@ use super::results::{self, EpisodeResult, RunResult, StepEvent};
 use super::routes::RouteSpec;
 use super::targets::{EnvKind, EnvTarget};
 use super::{LoopbackEnv, RunHooks, RunOptions};
+use crate::drive::{
+    self, CallerPort, CallerSide, CancelWatch, LocalEnv, block_on_caller, caller_channel,
+};
 use crate::model::local::{LocalRun, drive_local};
 use crate::value::{meta_codec, space_codec};
 use crate::{EnvServer, Error, MadeEnv, Model, Result, Value};

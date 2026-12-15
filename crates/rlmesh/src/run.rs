@@ -1,6 +1,5 @@
 //! Running a model against an env: runs, bindings, hooks and results.
 
-pub(crate) mod drive;
 pub(crate) mod hooks;
 pub(crate) mod read;
 pub use read::{FrameSources, ReadFn, ReadItem, Reader, RenderFn};
@@ -25,6 +24,7 @@ pub use results::{EpisodeResult, RunResult, RunResultSaveOptions, StepEvent, Tel
 pub(crate) use results::{success_rate, success_rate_of};
 pub use targets::{EnvTarget, ModelTarget, RANDOM_SAMPLE, RandomSample};
 
+use crate::drive;
 pub(crate) use native::Mode;
 use targets::ModelKind;
 

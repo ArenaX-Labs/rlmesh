@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use crate::{Error, Result, Tensor};
 
 pub(crate) mod meta_codec;
+pub(crate) mod repr;
 pub(crate) mod space_codec;
 
 /// A value exchanged with a model or environment.

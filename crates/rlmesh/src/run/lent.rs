@@ -1,6 +1,6 @@
 //! A borrowed local env behind a `'static` stand-in.
 
-use super::drive::CallerPort;
+use crate::drive::CallerPort;
 use crate::spaces::Space;
 use crate::{Env, InfoDict, Metadata, Result, Value, VectorEnv, VectorSeed};
 

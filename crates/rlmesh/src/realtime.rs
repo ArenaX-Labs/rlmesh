@@ -407,7 +407,7 @@ impl LockstepController {
             .map_err(LockstepRunError::Settings)?;
         self.stop.store(false, Ordering::Relaxed);
         *self.stats.lock().unwrap_or_else(PoisonError::into_inner) = LockstepStats::default();
-        let runtime = crate::run::drive::runtime();
+        let runtime = crate::drive::runtime();
         for episode in 0..settings.episodes.unwrap_or(1) {
             if self.stop.load(Ordering::Relaxed) {
                 break;

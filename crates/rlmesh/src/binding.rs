@@ -164,7 +164,7 @@ pub mod artifacts {
     pub use crate::recorder::artifacts::*;
 }
 
-pub use crate::run::drive::{block_on_library, runtime as library_runtime};
+pub use crate::drive::{block_on_library, runtime as library_runtime};
 
 /// The runtime driver itself, for tests and custom runners.
 #[doc(hidden)]

@@ -73,7 +73,7 @@ fn serve_session(
             .declaring(Some(&edition))
             .batching(batching)?,
     );
-    let binding = crate::run::drive::block_on_library(crate::lockstep::ModelBinding::bind(address))
+    let binding = crate::drive::block_on_library(crate::lockstep::ModelBinding::bind(address))
         .map_err(crate::env::client::lockstep_error)?;
     tracing::info!(address = %crate::address::redact(&binding.address()), "model serving");
     let trigger = ShutdownTrigger::new();
@@ -103,7 +103,7 @@ fn serve_until_stopped(
     let serve_id = shared.register_serve(trigger.clone())?;
     let signals = foreground.then(|| crate::env::signals::enter(trigger.clone()));
     let watcher = CancelWatcher::start(tokens, trigger);
-    let result = crate::run::drive::block_on_library(serve);
+    let result = crate::drive::block_on_library(serve);
     shared.deregister_serve(serve_id);
     let cancelled = watcher.stop();
     let interrupted = signals.as_ref().is_some_and(|scope| scope.interrupted());

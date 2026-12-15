@@ -512,7 +512,7 @@ fn dropped_native_run_closes_its_factory_env() {
         made: 0,
     };
     let closes = factory.closes.clone();
-    super::drive::block_on_library(async {
+    crate::drive::block_on_library(async {
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(50),

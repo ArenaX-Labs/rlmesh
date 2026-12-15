@@ -1009,7 +1009,7 @@ pub async fn connect(address: &str, options: ConnectOptions) -> Result<LockstepC
 async fn off_caller<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, GymError> {
-    match crate::run::drive::runtime().spawn(work).await {
+    match crate::drive::runtime().spawn(work).await {
         Ok(result) => Ok(result),
         Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
         Err(err) => Err(GymError::Closed(err.to_string())),

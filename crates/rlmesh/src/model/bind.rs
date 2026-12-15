@@ -291,8 +291,8 @@ impl Binding {
     pub(crate) fn renderer(&self) -> Arc<dyn Fn() -> Result<crate::Value> + Send + Sync> {
         let client = self.client.clone();
         Arc::new(move || {
-            let frame = crate::run::drive::block_on_library(client.render(0, None))
-                .map_err(lockstep_error)?;
+            let frame =
+                crate::drive::block_on_library(client.render(0, None)).map_err(lockstep_error)?;
             frame
                 .map(|png| crate::env::client::decode_render_png(&png))
                 .transpose()

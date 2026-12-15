@@ -246,7 +246,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) fn in_async_context() -> bool {
-    crate::run::drive::in_async_context()
+    crate::drive::in_async_context()
 }
 
 pub(crate) fn refuse_in_async_context(call: &str) -> Result<()> {
@@ -295,7 +295,7 @@ impl EnvServer {
         &self,
         subscription: Option<crate::ext::CancelSubscription>,
     ) -> Result<()> {
-        let _drain = crate::run::drive::run_sync(self.shared.drain.lock());
+        let _drain = crate::drive::run_sync(self.shared.drain.lock());
         let handle = self.spawn_background("start", State::Starting, subscription)?;
         *lock(&self.shared.state) =
             State::Background(Drain::new(handle, false, self.shared.done.clone()));
@@ -408,7 +408,7 @@ impl EnvServer {
         if !drain.finished() {
             return Ok(None);
         }
-        crate::run::drive::run_sync(drain.wait());
+        crate::drive::run_sync(drain.wait());
         let mut state = lock(&self.shared.state);
         if matches!(*state, State::Background(_)) {
             *state = State::Stopped;
@@ -433,7 +433,7 @@ impl EnvServer {
         }
         let drain = self.begin_shutdown();
         if let Some(drain) = drain {
-            crate::run::drive::run_sync(drain.wait());
+            crate::drive::run_sync(drain.wait());
             drain.result(false)
         } else {
             Ok(())
@@ -441,7 +441,7 @@ impl EnvServer {
     }
 
     fn begin_shutdown(&self) -> Option<Arc<Drain>> {
-        let _transition = crate::run::drive::run_sync(self.shared.drain.lock());
+        let _transition = crate::drive::run_sync(self.shared.drain.lock());
         let mut state = lock(&self.shared.state);
         let previous = std::mem::replace(&mut *state, State::Stopped);
         let drain = match previous {
@@ -616,13 +616,13 @@ impl Drop for EnvServer {
         let _ = match previous {
             State::Ready(resources) => cleanup_ready(*resources, &self.shared),
             State::Background(drain) => {
-                crate::run::drive::run_sync(drain.wait());
+                crate::drive::run_sync(drain.wait());
                 Ok(())
             }
             _ => Ok(()),
         };
         if let Some(drain) = detached {
-            crate::run::drive::run_sync(drain.wait());
+            crate::drive::run_sync(drain.wait());
         }
     }
 }

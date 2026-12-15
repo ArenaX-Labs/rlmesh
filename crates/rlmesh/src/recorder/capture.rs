@@ -1,6 +1,6 @@
 //! Best-effort live capture shared by both run drivers.
 use super::{EpisodeRecord, MediaRef, RecorderCaptureOptions, State, lock, os};
-use crate::env::factory::{py_repr, py_str};
+use crate::value::repr::{py_repr, py_str};
 use crate::{EpisodeResult, Error, Result, RunContext, RunHooks, RunResult, StepEvent, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},

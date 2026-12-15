@@ -313,7 +313,7 @@ impl Drop for GymView {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(keep) = keep {
-            crate::run::drive::runtime().spawn(keep.release());
+            crate::drive::runtime().spawn(keep.release());
         }
     }
 }

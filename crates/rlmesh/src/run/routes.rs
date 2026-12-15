@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::native::{self, Driven, Mode};
 use super::targets::ModelTarget;
-use super::{EnvTarget, RunOptions, RunResult, drive};
+use super::{EnvTarget, RunOptions, RunResult};
+use crate::drive;
 use crate::{Error, Result};
 
 const START_BARRIER_TIMEOUT: Duration = Duration::from_secs(180);

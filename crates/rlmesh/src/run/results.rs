@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::env::factory::{py_float, py_repr, py_str};
+use crate::value::repr::{py_float, py_repr, py_str};
 use crate::{InfoDict, Result, Value};
 
 fn py_opt_float(value: Option<f64>) -> String {

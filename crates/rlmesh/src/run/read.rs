@@ -244,14 +244,14 @@ impl<'a, 'b: 'a> scoped_tls_hkt::ReborrowMut<'a> for Dispatch<'b> {
 scoped_tls_hkt::scoped_thread_local!(static mut DISPATCH: for<'a> Dispatch<'a>);
 pub(crate) fn dispatch<R>(
     id: u64,
-    env: Option<&mut super::drive::LocalEnv<'_>>,
+    env: Option<&mut crate::drive::LocalEnv<'_>>,
     call: impl FnOnce() -> R,
 ) -> R {
     match env {
         Some(env) => {
             let mut render = || match env {
-                super::drive::LocalEnv::Env(e) => e.render().map(|v| v.unwrap_or(Value::None)),
-                super::drive::LocalEnv::Vector(e) => e.render().map(|v| v.unwrap_or(Value::None)),
+                crate::drive::LocalEnv::Env(e) => e.render().map(|v| v.unwrap_or(Value::None)),
+                crate::drive::LocalEnv::Vector(e) => e.render().map(|v| v.unwrap_or(Value::None)),
             };
             DISPATCH.set(
                 Dispatch {

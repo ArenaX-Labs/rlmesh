@@ -240,8 +240,8 @@ pub fn reset_lanes(
     seed: Option<crate::VectorSeed>,
     options: Option<&crate::InfoDict>,
 ) -> Result<(Value, crate::InfoDict)> {
-    crate::run::drive::refuse_in_async_context("reset_lanes")?;
-    crate::run::drive::block_on_library(crate::env::client::reset_lanes_in(
+    crate::drive::refuse_in_async_context("reset_lanes")?;
+    crate::drive::block_on_library(crate::env::client::reset_lanes_in(
         env,
         env_indices,
         seed,
@@ -256,7 +256,7 @@ pub async fn reset_lanes_async(
     seed: Option<crate::VectorSeed>,
     options: Option<&crate::InfoDict>,
 ) -> Result<(Value, crate::InfoDict)> {
-    crate::run::drive::in_library(crate::env::client::reset_lanes_in(
+    crate::drive::in_library(crate::env::client::reset_lanes_in(
         env,
         env_indices,
         seed,
@@ -380,7 +380,7 @@ mod cancellation_regressions {
     #[test]
     fn completion_observes_a_firing_without_polling_and_detaches_atomically() {
         let token = CancelToken::new();
-        let watch = crate::run::drive::CancelWatch::start(
+        let watch = crate::drive::CancelWatch::start(
             vec![token.clone()],
             tokio_util::sync::CancellationToken::new(),
         )
@@ -397,7 +397,7 @@ mod cancellation_regressions {
         let token = CancelToken::new();
         let subscription = token.subscribe();
         token.cancel();
-        let result = crate::run::drive::CancelWatch::from_subscriptions(
+        let result = crate::drive::CancelWatch::from_subscriptions(
             vec![subscription],
             tokio_util::sync::CancellationToken::new(),
         );
@@ -411,7 +411,7 @@ mod cancellation_regressions {
     #[test]
     fn idle_cancel_after_a_finished_call_is_pending_even_before_its_watcher_exits() {
         let token = CancelToken::new();
-        let watch = crate::run::drive::CancelWatch::start(
+        let watch = crate::drive::CancelWatch::start(
             vec![token.clone()],
             tokio_util::sync::CancellationToken::new(),
         )
