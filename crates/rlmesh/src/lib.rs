@@ -151,7 +151,6 @@ mod address;
 #[doc(hidden)]
 pub mod binding;
 mod build_info;
-mod data;
 mod describe;
 mod dlpack;
 mod dtype;

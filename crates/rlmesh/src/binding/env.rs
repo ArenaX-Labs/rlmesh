@@ -6,6 +6,7 @@ pub use crate::binding::spaces::request::{
     CloseResult, ResetRequest, ResetResult, StepRequest, StepResult,
 };
 pub use crate::binding::spaces::{CloseRequest, RenderFrame, RenderRequest, RenderResult};
+pub use crate::env::error::{EnvError, EnvErrorCode};
 pub use crate::env::lanes::LaneEnv;
 pub use crate::env::sync_wire::UNKNOWN_ENV_ID;
 pub use crate::env::traits::{Env, VectorEnv};

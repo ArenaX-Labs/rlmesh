@@ -19,8 +19,7 @@ use std::time::{Duration, Instant};
 use crate::timing::EndpointPhases;
 use async_trait::async_trait;
 use bytes::Bytes;
-use rlmesh_proto::core::v1::AutoresetMode;
-use rlmesh_proto::spaces::v1::MetaMap;
+use rlmesh_spaces::{AutoresetMode, MetaMap};
 
 use crate::model::handler::{ModelHandler, ModelResetOptions};
 use crate::model::types::{HistoryFrame, ModelObservation};
@@ -70,7 +69,8 @@ pub struct EnvStepRequest {
 }
 
 /// The env's answer to a reset: the lanes' observation as leaf slabs, and
-/// what the env measured answering.
+/// what the env measured answering. `infos` carries arrays as nested lists
+/// ([`rlmesh_spaces::MetaValue::lowered`]).
 pub struct RuntimeEnvReset {
     pub observation: Vec<Bytes>,
     pub infos: Option<MetaMap>,
@@ -79,7 +79,8 @@ pub struct RuntimeEnvReset {
 }
 
 /// The env's answer to a step: the lanes' next observation, one reward and
-/// done flags per lane, and what the env measured answering.
+/// done flags per lane, and what the env measured answering. `infos` carries
+/// arrays as nested lists ([`rlmesh_spaces::MetaValue::lowered`]).
 pub struct RuntimeEnvStep {
     pub observation: Vec<Bytes>,
     pub rewards: Vec<f64>,
@@ -152,8 +153,8 @@ pub struct RuntimeDriver<E, M> {
     scheduler: Box<dyn PredictScheduler>,
     hooks: Arc<dyn RuntimeHooks>,
     cancellation_reason: String,
-    action_space: Arc<rlmesh_proto::spaces::v1::SpaceSpec>,
-    observation_space: Arc<rlmesh_proto::spaces::v1::SpaceSpec>,
+    action_space: Arc<rlmesh_spaces::SpaceSpec>,
+    observation_space: Arc<rlmesh_spaces::SpaceSpec>,
     pending_evictions: Vec<String>,
     held_evictions: Vec<(usize, String)>,
     trial_options_warned: AtomicBool,
@@ -336,8 +337,7 @@ where
     }
 
     fn autoreset_mode(&self) -> AutoresetMode {
-        AutoresetMode::try_from(self.spec.env_contract.autoreset_mode)
-            .unwrap_or(AutoresetMode::Disabled)
+        self.spec.env_contract.autoreset_mode
     }
 
     fn driver_owns_resets(&self) -> bool {

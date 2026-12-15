@@ -28,8 +28,6 @@ zenoh = { workspace = true }
 rlmesh-spaces = { workspace = true }
 rlmesh-adapters = { workspace = true }
 rlmesh-session = { workspace = true, features = ["record"] }
-rlmesh-proto = { workspace = true }
-prost = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 tempfile = { workspace = true }
 zip = { version = "2", default-features = false, features = ["deflate"] }
@@ -57,7 +55,6 @@ uuid = { workspace = true, features = ["v4", "v7"] }
 libc = { workspace = true }
 
 [dev-dependencies]
-proptest = { workspace = true }
 re_mp4 = { workspace = true }
 tokio = { workspace = true, features = ["macros"] }
 tracing = { workspace = true }

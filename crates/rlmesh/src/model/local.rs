@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::data::env_contract_to_proto;
 use crate::editions::DriverDefaults;
 use crate::env::client::CLOSE_GRACE;
 use crate::run::runtime::{
@@ -136,7 +135,7 @@ where
         env_component_id: "local-env".to_string(),
         model_component_id: "local-model".to_string(),
         driver_defaults: defaults,
-        env_contract: env_contract_to_proto(&env_contract),
+        env_contract: env_contract.clone(),
         num_envs,
         base_seed: options.base_seed,
         seed_key: options.seed_key.unwrap_or_else(|| env_contract.id.clone()),
@@ -174,8 +173,8 @@ where
 pub struct ConnectedEnv {
     /// The env, for [`RuntimeDriver::new`].
     pub env: LockstepEnv,
-    /// Its contract, for [`RuntimeDriver::new`] and (through
-    /// `env_contract_to_proto`) [`RuntimeSessionSpec::env_contract`].
+    /// Its contract, for [`RuntimeDriver::new`] and
+    /// [`RuntimeSessionSpec::env_contract`].
     pub contract: spaces::EnvContract,
     /// Its lanes (at least 1): [`RuntimeSessionSpec::num_envs`].
     pub num_envs: usize,
@@ -347,8 +346,7 @@ impl LockstepEnv {
                  it with NEXT_STEP or DISABLED autoreset, or drive it with RemoteVectorEnv",
             ));
         }
-        crate::data::validate_driver_contract(&info.contract)
-            .map_err(|err| Error::invalid_argument(err.to_string()))?;
+        refuse_multi_discrete_start(&info.contract)?;
         Ok(ConnectedEnv {
             contract: info.contract.clone(),
             num_envs: (info.contract.num_envs as usize).max(1),
@@ -396,7 +394,7 @@ impl RuntimeEnv for LockstepEnv {
         let (endpoint_total_ns, phases) = self.timing();
         Ok(RuntimeEnvReset {
             observation,
-            infos: info.as_ref().map(crate::data::meta_map_to_proto),
+            infos: info.as_ref().map(lowered),
             endpoint_total_ns,
             phases,
         })
@@ -417,7 +415,7 @@ impl RuntimeEnv for LockstepEnv {
             rewards: step.rewards,
             terminated: step.terminated,
             truncated: step.truncated,
-            infos: step.info.as_ref().map(crate::data::meta_map_to_proto),
+            infos: step.info.as_ref().map(lowered),
             endpoint_total_ns,
             phases,
         })
@@ -459,17 +457,15 @@ impl RobotEnv {
         &self,
         operation: &'static str,
         step: ViewStep,
-    ) -> std::result::Result<
-        (Vec<bytes::Bytes>, Option<rlmesh_proto::spaces::v1::MetaMap>),
-        RuntimeError,
-    > {
+    ) -> std::result::Result<(Vec<bytes::Bytes>, Option<rlmesh_spaces::MetaMap>), RuntimeError>
+    {
         let failed =
             |error: Error| RuntimeError::env_rpc_with_recoverability(operation, 0, false, error);
         let (observation, info) = crate::env::client::view_outcome(step).map_err(failed)?;
         let observation =
             rlmesh_spaces::leaves::encode_leaf_slab(&[observation], &self.observation)
                 .map_err(|e| failed(Error::Protocol(e.to_string())))?;
-        Ok((observation, Some(crate::data::meta_map_to_proto(&info))))
+        Ok((observation, Some(lowered(&info))))
     }
 }
 
@@ -599,4 +595,45 @@ fn run_error(error: RuntimeError) -> Error {
         RuntimeError::InvalidSpec(_) => Error::invalid_argument(message),
         _ => Error::Internal(message),
     }
+}
+
+/// An info map with every array as nested lists, the form the driver reads.
+fn lowered(info: &rlmesh_spaces::MetaMap) -> rlmesh_spaces::MetaMap {
+    info.iter()
+        .map(|(key, value)| (key.clone(), value.lowered()))
+        .collect()
+}
+
+fn refuse_multi_discrete_start(contract: &spaces::EnvContract) -> Result<()> {
+    fn check(spec: &spaces::SpaceSpec, path: &str) -> Result<()> {
+        match &spec.spec {
+            Some(spaces::SpaceKind::MultiDiscrete(md)) if md.has_start() => {
+                Err(Error::invalid_argument(format!(
+                    "{path}: the run driver does not drive a MultiDiscrete with a \
+                     start ({:?}) yet",
+                    md.start
+                )))
+            }
+            Some(spaces::SpaceKind::Dict(dict)) => dict
+                .keys
+                .iter()
+                .zip(&dict.spaces)
+                .try_for_each(|(key, child)| check(child, &format!("{path}[{key:?}]"))),
+            Some(spaces::SpaceKind::Tuple(tuple)) => tuple
+                .spaces
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, child)| check(child, &format!("{path}[{i}]"))),
+            _ => Ok(()),
+        }
+    }
+    for (name, space) in [
+        ("observation_space", &contract.observation_space),
+        ("action_space", &contract.action_space),
+    ] {
+        if let Some(space) = space {
+            check(space, name)?;
+        }
+    }
+    Ok(())
 }

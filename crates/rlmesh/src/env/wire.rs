@@ -1,5 +1,5 @@
-use crate::data::{EnvError, EnvErrorCode};
 use crate::editions::Edition;
+use crate::env::error::{EnvError, EnvErrorCode};
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
 use super::traits::{Env, VectorEnv};

@@ -2,7 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::adapters::AdapterResolutionError;
-use crate::data::{EnvError, EnvErrorCode};
+use crate::env::error::{EnvError, EnvErrorCode};
 
 /// The result type used throughout this crate: `Result<T, `[`Error`]`>`.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -409,11 +409,6 @@ impl Error {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_protocol(value: crate::data::ProtocolError) -> Self {
-        Self::Protocol(value.to_string())
-    }
-
     pub(crate) fn from_apply(value: rlmesh_adapters::v1::ApplyError) -> Self {
         value
             .source
@@ -488,16 +483,9 @@ impl std::error::Error for Error {}
 
 fn map_env_error_code(code: EnvErrorCode) -> ErrorCode {
     match code {
-        EnvErrorCode::Unspecified => ErrorCode::Unspecified,
-        EnvErrorCode::Timeout => ErrorCode::Timeout,
         EnvErrorCode::InvalidAction => ErrorCode::InvalidAction,
-        EnvErrorCode::NotReady => ErrorCode::NotReady,
-        EnvErrorCode::Busy => ErrorCode::Busy,
         EnvErrorCode::Unsupported => ErrorCode::Unsupported,
         EnvErrorCode::Internal => ErrorCode::Internal,
-        EnvErrorCode::Crashed => ErrorCode::Crashed,
-        EnvErrorCode::Cancelled => ErrorCode::Cancelled,
-        EnvErrorCode::Closed => ErrorCode::Closed,
     }
 }
 
@@ -543,8 +531,7 @@ mod tests {
 
     #[test]
     fn protocol_failures_map_to_the_protocol_variant() {
-        let error =
-            Error::from_protocol(crate::data::ProtocolError::DecodeError("bad data".into()));
+        let error = Error::Protocol("decode error: bad data".into());
         assert!(matches!(error, Error::Protocol(_)), "{error:?}");
         assert_eq!(error.class(), ErrorClass::ProtocolException);
     }

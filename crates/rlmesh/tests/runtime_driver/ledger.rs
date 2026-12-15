@@ -117,15 +117,7 @@ impl RuntimeEnv for NeverSucceedsEnv {
     }
 
     async fn step(&mut self, _request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
-        let infos = rlmesh_proto::spaces::v1::MetaMap {
-            entries: [(
-                "is_success".to_string(),
-                MetaValue {
-                    kind: Some(meta_value::Kind::Bool(false)),
-                },
-            )]
-            .into(),
-        };
+        let infos = meta_map("is_success", MetaValue::Bool(false));
         Ok(RuntimeEnvStep {
             observation: vec![payload([0])],
             rewards: vec![1.0],

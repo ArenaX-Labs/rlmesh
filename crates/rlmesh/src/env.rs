@@ -4,6 +4,7 @@
 pub(crate) mod batch;
 pub(crate) mod client;
 pub(crate) mod envelope;
+pub(crate) mod error;
 pub(crate) mod factory;
 pub(crate) mod lanes;
 pub(crate) mod served;

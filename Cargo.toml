@@ -6,7 +6,6 @@ default-members = [
   "crates/rlmesh-cli",
   "crates/rlmesh-doctor",
   "crates/rlmesh-managed",
-  "crates/rlmesh-proto",
   "crates/rlmesh-protocol",
   "crates/rlmesh-session",
   "crates/rlmesh-spaces",
@@ -34,13 +33,11 @@ rlmesh-adapters = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-adapters" 
 rlmesh-cli = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-cli" }
 rlmesh-doctor = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-doctor" }
 rlmesh-managed = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-managed" }
-rlmesh-proto = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-proto" }
 rlmesh-protocol = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-protocol" }
 rlmesh-session = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-session", default-features = false }
 rlmesh-spaces = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-spaces" }
 
 rayon = "1.10"
-prost = "0.14"
 prost-build = { version = "0.14", features = ["cleanup-markdown"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 zenoh = { version = "=1.10.1", default-features = false }

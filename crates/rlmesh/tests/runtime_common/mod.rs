@@ -6,17 +6,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures::channel::{mpsc, oneshot};
 use futures::future::Shared;
-use prost::bytes::Bytes;
 use rlmesh::binding::model::{ModelHandler, ModelObservation, PredictFrames};
 use rlmesh::binding::runtime::{
     ActionReceivedEvent, EndpointPhases, EnvResetRequest, EnvStepRequest, HookError, RuntimeDriver,
     RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep, RuntimeError, RuntimeHooks, RuntimeSessionSpec,
 };
-use rlmesh_proto::core::v1::{EnvContract, EnvSpec};
-use rlmesh_proto::spaces::v1::{MetaMap, MetaValue, SpaceSpec, meta_value};
-use rlmesh_spaces::{DType, SpaceValue, Tensor};
+use rlmesh_spaces::{
+    AutoresetMode, DType, EnvContract, MetaMap, MetaValue, SpaceSpec, SpaceValue, Tensor,
+};
 
 #[derive(Debug, thiserror::Error)]
 #[error("simulated transport failure")]
@@ -27,7 +27,7 @@ pub struct TestEnv {
     pub closed: Arc<AtomicBool>,
     pub step_count: Arc<AtomicUsize>,
     pub reset_seeds: Arc<Mutex<Vec<Vec<i64>>>>,
-    pub reset_options: Arc<Mutex<Vec<Option<rlmesh_spaces::MetaMap>>>>,
+    pub reset_options: Arc<Mutex<Vec<Option<MetaMap>>>>,
     pub terminal_after: usize,
     pub final_info: Option<MetaMap>,
     pub endpoint_total_ns: Option<u64>,
@@ -74,12 +74,7 @@ impl RuntimeEnv for TestEnv {
         let terminal = step >= self.terminal_after;
         let mut infos = info_map("phase", "step");
         if terminal && let Some(final_info) = &self.final_info {
-            infos.entries.insert(
-                "final_info".to_string(),
-                MetaValue {
-                    kind: Some(meta_value::Kind::Map(final_info.clone())),
-                },
-            );
+            infos.insert("final_info".to_string(), MetaValue::Map(final_info.clone()));
         }
         Ok(RuntimeEnvStep {
             observation: vec![payload([step as u8])],
@@ -268,7 +263,7 @@ impl rlmesh::binding::model::ModelRouteSetup for TestRoutes {
     async fn resolve_adapter(
         &self,
         _env_id: &str,
-        _env_contract: &rlmesh_spaces::EnvContract,
+        _env_contract: &EnvContract,
         _options: rlmesh::binding::model::ResolveOptions,
     ) -> rlmesh::Result<rlmesh::binding::model::RouteNeeds> {
         Ok(Default::default())
@@ -287,12 +282,12 @@ pub fn action(byte: u8) -> SpaceValue {
     SpaceValue::Box(Tensor::from_vec(vec![byte], vec![1], DType::Uint8).expect("a uint8 box"))
 }
 
-pub fn contract(spec: &RuntimeSessionSpec) -> rlmesh_spaces::EnvContract {
+pub fn contract(spec: &RuntimeSessionSpec) -> EnvContract {
     let space = rlmesh_spaces::spaces::BoxSpaceBuilder::scalar(0.0, 255.0, vec![1])
         .dtype(DType::Uint8)
         .build()
         .expect("a uint8 box space");
-    rlmesh_spaces::EnvContract {
+    EnvContract {
         id: spec.env_id.clone(),
         action_space: Some(space.clone()),
         observation_space: Some(space),
@@ -317,14 +312,12 @@ where
     RuntimeDriver::new(spec, env, model, contract, hooks).with_history(history)
 }
 
-pub fn meta_map(key: &str, kind: meta_value::Kind) -> MetaMap {
-    MetaMap {
-        entries: [(key.to_string(), MetaValue { kind: Some(kind) })].into(),
-    }
+pub fn meta_map(key: &str, value: MetaValue) -> MetaMap {
+    [(key.to_string(), value)].into()
 }
 
 pub fn info_map(key: &str, value: &str) -> MetaMap {
-    meta_map(key, meta_value::Kind::Text(value.to_string()))
+    meta_map(key, MetaValue::String(value.to_string()))
 }
 
 #[derive(Debug, Clone)]
@@ -529,11 +522,8 @@ pub fn one_episode_spec() -> RuntimeSessionSpec {
             rlmesh::binding::Edition::E2026_12,
         ),
         env_contract: EnvContract {
-            spec: Some(EnvSpec {
-                observation_space: Some(SpaceSpec::default()),
-                action_space: Some(SpaceSpec::default()),
-                ..Default::default()
-            }),
+            observation_space: Some(SpaceSpec::default()),
+            action_space: Some(SpaceSpec::default()),
             num_envs: 1,
             ..Default::default()
         },
@@ -559,7 +549,7 @@ pub fn payload<const N: usize>(data: [u8; N]) -> Bytes {
 #[derive(Clone)]
 pub struct VectorTestEnv {
     pub reset_seeds: Arc<Mutex<Vec<Vec<i64>>>>,
-    pub reset_options: Arc<Mutex<Vec<Option<rlmesh_spaces::MetaMap>>>>,
+    pub reset_options: Arc<Mutex<Vec<Option<MetaMap>>>>,
     pub closed: Arc<AtomicBool>,
     pub terminal_after: Vec<usize>,
     pub lane_step: Vec<usize>,
@@ -646,28 +636,21 @@ impl RuntimeEnv for VectorTestEnv {
 pub fn vector_infos(phase: &str, lanes: usize, lane0_ended: bool) -> MetaMap {
     let mut infos = info_map("phase", phase);
     if lane0_ended {
-        let per_lane = |item: &dyn Fn(usize) -> meta_value::Kind| MetaValue {
-            kind: Some(meta_value::Kind::List(rlmesh_proto::spaces::v1::MetaList {
-                items: (0..lanes)
-                    .map(|lane| MetaValue {
-                        kind: Some(item(lane)),
-                    })
-                    .collect(),
-            })),
-        };
-        infos.entries.insert(
+        let per_lane =
+            |item: &dyn Fn(usize) -> MetaValue| MetaValue::List((0..lanes).map(item).collect());
+        infos.insert(
             "final_info".to_string(),
             per_lane(&|lane| {
-                meta_value::Kind::Map(if lane == 0 {
-                    meta_map("success", meta_value::Kind::Integer(0))
+                MetaValue::Map(if lane == 0 {
+                    meta_map("success", MetaValue::Int(0))
                 } else {
                     MetaMap::default()
                 })
             }),
         );
-        infos.entries.insert(
+        infos.insert(
             "_final_info".to_string(),
-            per_lane(&|lane| meta_value::Kind::Bool(lane == 0)),
+            per_lane(&|lane| MetaValue::Bool(lane == 0)),
         );
     }
     infos
@@ -683,13 +666,10 @@ pub fn vector_spec(num_envs: usize, max_episodes: u64) -> RuntimeSessionSpec {
             rlmesh::binding::Edition::E2026_12,
         ),
         env_contract: EnvContract {
-            spec: Some(EnvSpec {
-                observation_space: Some(SpaceSpec::default()),
-                action_space: Some(SpaceSpec::default()),
-                ..Default::default()
-            }),
+            observation_space: Some(SpaceSpec::default()),
+            action_space: Some(SpaceSpec::default()),
             num_envs: num_envs as u32,
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::NextStep as i32,
+            autoreset_mode: AutoresetMode::NextStep,
             ..Default::default()
         },
         num_envs,
@@ -824,28 +804,21 @@ pub fn declare_reset_options(spec: &mut RuntimeSessionSpec, declared: &[&str]) {
     if declared.is_empty() {
         return;
     }
-    let options = MetaValue {
-        kind: Some(meta_value::Kind::List(rlmesh_proto::spaces::v1::MetaList {
-            items: declared
-                .iter()
-                .map(|key| MetaValue {
-                    kind: Some(meta_value::Kind::Text((*key).to_string())),
-                })
-                .collect(),
-        })),
-    };
-    spec.env_contract.spec.as_mut().expect("env spec").metadata = Some(MetaMap {
-        entries: [(
-            rlmesh::binding::runtime::ENV_RESET_OPTIONS_KEY.to_string(),
-            options,
-        )]
-        .into(),
-    });
+    let options = MetaValue::List(
+        declared
+            .iter()
+            .map(|key| MetaValue::String((*key).to_string()))
+            .collect(),
+    );
+    spec.env_contract.metadata = Some(meta_map(
+        rlmesh::binding::runtime::ENV_RESET_OPTIONS_KEY,
+        options,
+    ));
 }
 
-pub fn recorded_trial(options: &Option<rlmesh_spaces::MetaMap>) -> Option<i64> {
+pub fn recorded_trial(options: &Option<MetaMap>) -> Option<i64> {
     match options.as_ref()?.get("trial_index")? {
-        rlmesh_spaces::MetaValue::Int(value) => Some(*value),
+        MetaValue::Int(value) => Some(*value),
         _ => None,
     }
 }
@@ -931,7 +904,7 @@ impl RuntimeEnv for LaneTestEnv {
 pub fn lane_spec(num_envs: usize, max_episodes: u64, seeds: Vec<i64>) -> RuntimeSessionSpec {
     RuntimeSessionSpec {
         env_contract: EnvContract {
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::Disabled as i32,
+            autoreset_mode: AutoresetMode::Disabled,
             ..vector_spec(num_envs, max_episodes).env_contract
         },
         episode_seeds: seeds,

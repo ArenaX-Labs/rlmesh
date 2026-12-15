@@ -1,4 +1,4 @@
-use crate::data::{EnvError, EnvErrorCode};
+use crate::env::error::{EnvError, EnvErrorCode};
 use crate::*;
 
 pub(crate) const ENV_ADDRESS: &str = ":0/env";

@@ -4,10 +4,8 @@
 
 use std::sync::Arc;
 
-use prost::bytes::Bytes;
-use rlmesh_proto::core::v1::EnvContract;
-use rlmesh_proto::spaces::v1::MetaMap;
-use rlmesh_proto::spaces::v1::SpaceSpec;
+use bytes::Bytes;
+use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeEnvContext {

@@ -129,14 +129,6 @@ role = "core"
 publish = true
 
 [[artifact]]
-id = "cargo:rlmesh-proto"
-ecosystem = "cargo"
-name = "rlmesh-proto"
-version = "0.2.0-alpha.6"
-role = "internal"
-publish = true
-
-[[artifact]]
 id = "cargo:rlmesh-protocol"
 ecosystem = "cargo"
 name = "rlmesh-protocol"

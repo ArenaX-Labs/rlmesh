@@ -1,7 +1,7 @@
 //! The [`RuntimeHooks`] observer trait and its no-op default.
 
 use async_trait::async_trait;
-use prost::bytes::Bytes;
+use bytes::Bytes;
 
 use super::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, LogEvent,

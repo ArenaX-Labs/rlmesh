@@ -174,8 +174,7 @@ impl ModelObservation {
             .observation_space
             .as_ref()
             .ok_or_else(|| Error::model("env contract missing observation space"))?;
-        let value = crate::data::leaves_value(leaves.to_vec());
-        crate::data::decode_batched_partial_values(Some(&value), space, rows)
+        rlmesh_spaces::leaves::decode_leaf_slab(leaves, space, rows)
             .map_err(|err| Error::model(err.to_string()))
     }
 
@@ -224,7 +223,7 @@ mod tests {
 
     fn observation(values: &[SpaceValue]) -> ModelObservation {
         let space = obs_space();
-        let wire = crate::data::encode_batched_partial_values(values, &space).unwrap();
+        let wire = rlmesh_spaces::leaves::encode_leaf_slab(values, &space).unwrap();
         let contract = spaces::EnvContract {
             id: "T".into(),
             action_space: None,
@@ -237,7 +236,7 @@ mod tests {
         ModelObservation {
             history: Vec::new(),
             step: None,
-            observation: Some(wire.leaves),
+            observation: Some(wire),
             route: ModelRouteContext::default(),
             num_envs: values.len(),
             env_contract: Some(Arc::new(contract)),

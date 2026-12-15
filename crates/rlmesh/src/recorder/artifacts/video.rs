@@ -80,7 +80,7 @@ impl Video {
     pub(super) fn resolve(
         spec: &VideoRecordSpec,
         encoding: Encoding,
-        contract: &rlmesh_proto::core::v1::EnvContract,
+        contract: &rlmesh_spaces::EnvContract,
     ) -> Result<Self> {
         let mut video = Self {
             fps: spec.fps.max(1),
@@ -88,12 +88,11 @@ impl Video {
             stride: spec.stride.max(1),
             ..Self::default()
         };
-        let contract = crate::data::env_contract_from_proto(contract.clone()).map_err(os)?;
         let Some(observation_space) = contract.observation_space.clone() else {
             return Ok(video);
         };
         let action_space = contract.action_space.clone().unwrap_or_default();
-        let facade = crate::EnvContract::from_wire(&contract)?;
+        let facade = crate::EnvContract::from_wire(contract)?;
         let tagged = match crate::adapters::contract_tags(&facade) {
             Ok(tags) => join(
                 &tags,

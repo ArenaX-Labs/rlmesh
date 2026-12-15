@@ -191,13 +191,10 @@ impl RuntimeHooks for PerturbationLikeHooks {
             return Ok(None);
         }
         let fail = |err: &dyn std::fmt::Display| HookError::Message(err.to_string());
-        let space = rlmesh::binding::data::space_spec_from_proto(SpaceSpec::clone(
-            &event.observation_space,
-        ))
-        .map_err(|err| fail(&err))?;
+        let space = &*event.observation_space;
         let rows = event.episode_ids.len();
         let leaves = event.observation.as_deref().unwrap_or_default();
-        let values = rlmesh_spaces::leaves::decode_leaf_slab(leaves, &space, rows)
+        let values = rlmesh_spaces::leaves::decode_leaf_slab(leaves, space, rows)
             .map_err(|err| fail(&err))?;
         let mut lanes = self.lanes.lock().expect("recorder lock poisoned");
         let perturbed: Vec<SpaceValue> = values
@@ -213,7 +210,7 @@ impl RuntimeHooks for PerturbationLikeHooks {
                 action(10 + lane as u8)
             })
             .collect();
-        rlmesh_spaces::leaves::encode_leaf_slab(&perturbed, &space)
+        rlmesh_spaces::leaves::encode_leaf_slab(&perturbed, space)
             .map(Some)
             .map_err(|err| fail(&err))
     }
@@ -223,12 +220,9 @@ impl RuntimeHooks for PerturbationLikeHooks {
 async fn transforms_apply_per_lane_inside_a_fused_predict() {
     let lanes = 4;
     let mut spec = lane_spec(lanes, lanes as u64, Vec::new());
-    let space = rlmesh::binding::data::space_spec_to_proto(
-        contract(&spec).observation_space.as_ref().unwrap(),
-    );
-    let env_spec = spec.env_contract.spec.as_mut().unwrap();
-    env_spec.observation_space = Some(space.clone());
-    env_spec.action_space = Some(space);
+    let space = contract(&spec).observation_space.unwrap();
+    spec.env_contract.observation_space = Some(space.clone());
+    spec.env_contract.action_space = Some(space);
     let env = LaneTestEnv::new(vec![(1, Duration::ZERO); lanes]);
     let model = TestModel {
         predict_delay: Some(Duration::from_millis(20)),
@@ -388,7 +382,7 @@ async fn the_instruction_transform_rewrites_each_episode_from_its_start() {
     .unwrap();
     native.metadata =
         Some(rlmesh::binding::metadata_to_wire(&tags.to_metadata().unwrap()).unwrap());
-    spec.env_contract = rlmesh::binding::data::env_contract_to_proto(&native);
+    spec.env_contract = native.clone();
     let env = InstructionEnv {
         space: space.clone(),
         steps: Arc::default(),

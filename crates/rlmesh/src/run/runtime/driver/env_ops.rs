@@ -6,10 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use rlmesh_proto::env::v1::EpisodeMetadata;
 use tokio::task::JoinSet;
 
-use super::lifecycle::{episode_ids_with_roll, mint_episode_ids};
+use super::lifecycle::{CompletedEpisode, episode_ids_with_roll, mint_episode_ids};
 use super::model_calls::{merge_options, model_reset_options};
 use super::observe::transform_failed;
 use super::telemetry::{
@@ -426,7 +425,7 @@ where
         );
         completed_episodes.extend(capped);
         let lane_ids = state.episode_ids_at(&positions);
-        let lane_flags = |ended: fn(&EpisodeMetadata) -> bool| -> Vec<bool> {
+        let lane_flags = |ended: fn(&CompletedEpisode) -> bool| -> Vec<bool> {
             lane_ids
                 .iter()
                 .map(|id| {

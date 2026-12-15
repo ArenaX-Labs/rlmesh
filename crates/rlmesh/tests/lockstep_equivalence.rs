@@ -316,7 +316,7 @@ async fn drive_managed(
         driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
             rlmesh::binding::Edition::E2026_12,
         ),
-        env_contract: rlmesh::binding::data::env_contract_to_proto(&contract),
+        env_contract: contract.clone(),
         num_envs: contract.num_envs as usize,
         base_seed: Some(5),
         seed_key: "catalog".into(),

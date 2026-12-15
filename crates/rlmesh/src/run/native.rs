@@ -3,9 +3,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::data::{
-    decode_batched_partial_values, leaves_value, meta_map_from_proto, space_spec_from_proto,
-};
 use crate::recorder::artifacts::{ArtifactTap, EpisodeArtifacts};
 use crate::run::runtime::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError,
@@ -585,17 +582,12 @@ struct Episode {
     step_ms: f64,
 }
 
-fn encode_lanes(
-    values: &[Value],
-    space: &rlmesh_proto::spaces::v1::SpaceSpec,
-) -> Result<Vec<bytes::Bytes>> {
-    let space =
-        space_spec_from_proto(space.clone()).map_err(|err| Error::Protocol(err.to_string()))?;
+fn encode_lanes(values: &[Value], space: &rlmesh_spaces::SpaceSpec) -> Result<Vec<bytes::Bytes>> {
     let values = values
         .iter()
-        .map(|value| space_codec::value_to_space(&space, value))
+        .map(|value| space_codec::value_to_space(space, value))
         .collect::<Result<Vec<_>>>()?;
-    rlmesh_spaces::leaves::encode_leaf_slab(&values, &space)
+    rlmesh_spaces::leaves::encode_leaf_slab(&values, space)
         .map_err(|err| Error::Protocol(err.to_string()))
 }
 
@@ -634,16 +626,14 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn decode_lanes(
     leaves: Vec<bytes::Bytes>,
-    space: &rlmesh_proto::spaces::v1::SpaceSpec,
+    space: &rlmesh_spaces::SpaceSpec,
     lanes: usize,
 ) -> Result<Vec<Value>> {
-    let space =
-        space_spec_from_proto(space.clone()).map_err(|err| Error::Protocol(err.to_string()))?;
-    let values = decode_batched_partial_values(Some(&leaves_value(leaves)), &space, lanes)
+    let values = rlmesh_spaces::leaves::decode_leaf_slab(&leaves, space, lanes)
         .map_err(|err| Error::Protocol(err.to_string()))?;
     values
         .into_iter()
-        .map(|value| space_codec::value_from_space(&space, value))
+        .map(|value| space_codec::value_from_space(space, value))
         .collect()
 }
 
@@ -731,7 +721,7 @@ impl HookRelay {
         &self,
         episode_ids: &[String],
         leaves: &[bytes::Bytes],
-        space: &rlmesh_proto::spaces::v1::SpaceSpec,
+        space: &rlmesh_spaces::SpaceSpec,
         call: fn(&mut dyn RunHooks, i64, i64, &Value) -> Result<Option<Value>>,
     ) -> std::result::Result<Option<(Vec<Value>, Option<Vec<bytes::Bytes>>)>, HookError> {
         let values = decode_lanes(leaves.to_vec(), space, episode_ids.len())
@@ -1001,7 +991,7 @@ impl RuntimeHooks for HookRelay {
         }
         let info = event
             .infos
-            .map(|infos| meta_codec::metadata_from_wire(meta_map_from_proto(infos)))
+            .map(meta_codec::metadata_from_wire)
             .unwrap_or_default();
         let mut events = Vec::new();
         let mut finals: Option<Vec<Value>> = None;

@@ -52,8 +52,6 @@ wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "simplest-path"
 
-deny = [{ name = "rlmesh-proto", wrappers = ["rlmesh"] }]
-
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

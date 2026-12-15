@@ -438,11 +438,6 @@ pub fn env_factory_native_start<F: crate::EnvFactory>(
 /// Explicit per-call cancellation for native bindings.
 pub mod calls;
 
-/// Internal driver data conversions; no transport or wire contract.
-pub mod data {
-    pub use crate::data::*;
-}
-
 /// Shared shutdown primitives for native bindings.
 pub mod lifecycle {
     pub use crate::lifecycle::*;

@@ -153,7 +153,7 @@ pub struct EditionDefaults {
 
     /// The autoreset modes under which the RUNTIME owns lane restarts (it issues
     /// the `Reset`s), as opposed to the env rolling its own lanes.
-    pub driver_owned_reset_modes: &'static [rlmesh_proto::core::v1::AutoresetMode],
+    pub driver_owned_reset_modes: &'static [rlmesh_spaces::AutoresetMode],
 
     /// The `final_info` keys this edition reads an episode's task outcome from,
     /// in priority order: the first key holding a bool, integer, or number
@@ -169,10 +169,7 @@ pub struct EditionDefaults {
 static DEFAULTS_2026_12: EditionDefaults = EditionDefaults {
     default_max_episode_steps: 100_000,
     trial_index_option_key: "trial_index",
-    driver_owned_reset_modes: &[
-        rlmesh_proto::core::v1::AutoresetMode::Disabled,
-        rlmesh_proto::core::v1::AutoresetMode::Unspecified,
-    ],
+    driver_owned_reset_modes: &[rlmesh_spaces::AutoresetMode::Disabled],
     success_info_keys: &["is_success", "success", "task_success"],
     conformance_warning_info_key: "rlmesh.conformance.warning",
 };
@@ -256,7 +253,7 @@ pub struct DriverDefaults {
     pub driver_resets: Option<bool>,
     /// The `info` keys an episode's outcome is read from, in priority order.
     pub success_info_keys: Vec<String>,
-    reset_modes: &'static [rlmesh_proto::core::v1::AutoresetMode],
+    reset_modes: &'static [rlmesh_spaces::AutoresetMode],
 }
 
 impl DriverDefaults {
@@ -283,7 +280,7 @@ impl DriverDefaults {
     /// before envs published their driver defaults. They are written out here, not read
     /// from an edition, so they never move when editions are added.
     pub fn unpublished() -> Self {
-        use rlmesh_proto::core::v1::AutoresetMode;
+        use rlmesh_spaces::AutoresetMode;
         Self {
             default_max_episode_steps: 100_000,
             trial_index_option_key: "trial_index".to_string(),
@@ -291,19 +288,19 @@ impl DriverDefaults {
             success_info_keys: ["is_success", "success", "task_success"]
                 .map(str::to_string)
                 .to_vec(),
-            reset_modes: &[AutoresetMode::Disabled, AutoresetMode::Unspecified],
+            reset_modes: &[AutoresetMode::Disabled],
         }
     }
 
     /// What an env at `edition` whose autoreset mode is `mode` publishes.
-    pub fn published(edition: Edition, mode: rlmesh_proto::core::v1::AutoresetMode) -> Self {
+    pub fn published(edition: Edition, mode: rlmesh_spaces::AutoresetMode) -> Self {
         let mut defaults = Self::of(edition);
         defaults.driver_resets = Some(defaults.driver_resets(mode));
         defaults
     }
 
     /// Whether the driver issues the resets of an env whose autoreset mode is `mode`.
-    pub fn driver_resets(&self, mode: rlmesh_proto::core::v1::AutoresetMode) -> bool {
+    pub fn driver_resets(&self, mode: rlmesh_spaces::AutoresetMode) -> bool {
         self.driver_resets
             .unwrap_or_else(|| self.reset_modes.contains(&mode))
     }
@@ -374,7 +371,6 @@ pub fn described_driver_defaults(
     mode: rlmesh_spaces::AutoresetMode,
 ) -> Option<serde_json::Value> {
     let edition = Edition::parse(edition).ok()?;
-    let mode = rlmesh_proto::core::v1::AutoresetMode::try_from(mode as i32).ok()?;
     DriverDefaults::published(edition, mode).to_json()
 }
 
@@ -473,7 +469,7 @@ mod tests {
 
     #[test]
     fn the_unpublished_fallback_is_fixed_values_that_never_follow_an_edition() {
-        use rlmesh_proto::core::v1::AutoresetMode;
+        use rlmesh_spaces::AutoresetMode;
         let fallback = DriverDefaults::unpublished();
         assert_eq!(fallback.default_max_episode_steps, 100_000);
         assert_eq!(fallback.trial_index_option_key, "trial_index");
@@ -483,7 +479,6 @@ mod tests {
             ["is_success", "success", "task_success"]
         );
         assert!(fallback.driver_resets(AutoresetMode::Disabled));
-        assert!(fallback.driver_resets(AutoresetMode::Unspecified));
         assert!(!fallback.driver_resets(AutoresetMode::NextStep));
     }
 

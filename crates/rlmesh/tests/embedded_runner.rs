@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use rlmesh::binding::data::{env_contract_from_proto, env_contract_to_proto, meta_map_to_proto};
 use rlmesh::binding::model::{
     HeldState, LockstepEnv, ModelHandler, ModelObservation, ModelRouteSetup, PredictFrames,
     ResolveOptions, RouteNeeds,
@@ -62,7 +61,7 @@ impl RuntimeEnv for Counter {
         let info: MetaMap = [("phase".to_string(), MetaValue::String("reset".into()))].into();
         Ok(RuntimeEnvReset {
             observation: self.observation(),
-            infos: Some(meta_map_to_proto(&info)),
+            infos: Some(info),
             endpoint_total_ns: None,
             phases: Default::default(),
         })
@@ -184,7 +183,7 @@ fn session(
         env_component_id: "env".into(),
         model_component_id: "model".into(),
         driver_defaults: defaults,
-        env_contract: env_contract_to_proto(contract),
+        env_contract: contract.clone(),
         num_envs,
         base_seed: Some(7),
         seed_key: contract.id.clone(),
@@ -203,8 +202,6 @@ fn session(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_runner_drives_its_own_env_and_model() {
     let contract = Counter::contract();
-    let wire = env_contract_to_proto(&contract);
-    assert_eq!(env_contract_from_proto(wire).unwrap().id, contract.id);
 
     let model = Reader::default();
     let watch = Arc::new(Watch::default());

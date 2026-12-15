@@ -4137,14 +4137,11 @@ dependencies = [
  "indexmap 2.14.0",
  "libc",
  "parquet",
- "proptest",
- "prost",
  "rand 0.10.1",
  "rav1e",
  "rayon",
  "re_mp4",
  "rlmesh-adapters 0.2.0-alpha.6",
- "rlmesh-proto",
  "rlmesh-session",
  "rlmesh-spaces 0.2.0-alpha.6",
  "scoped-tls-hkt",
@@ -4290,14 +4287,6 @@ dependencies = [
  "rlmesh",
  "rlmesh-session",
  "tokio",
-]
-
-[[package]]
-name = "rlmesh-proto"
-version = "0.2.0-alpha.6"
-dependencies = [
- "prost",
- "prost-build",
 ]
 
 [[package]]

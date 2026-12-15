@@ -29,7 +29,7 @@ where
         state: &mut RouteState,
         telemetry: &Arc<Mutex<Aggregator>>,
         observation: Option<Vec<Bytes>>,
-        infos: Option<rlmesh_proto::spaces::v1::MetaMap>,
+        infos: Option<rlmesh_spaces::MetaMap>,
         phase: RequestPhase,
         is_reset: bool,
     ) -> Result<(), RuntimeError> {
@@ -237,7 +237,7 @@ where
         snapshot: RouteSnapshot,
         is_reset: bool,
         observation: Option<Vec<Bytes>>,
-        infos: Option<rlmesh_proto::spaces::v1::MetaMap>,
+        infos: Option<rlmesh_spaces::MetaMap>,
         width: usize,
     ) -> ObservationEmittedEvent {
         ObservationEmittedEvent {

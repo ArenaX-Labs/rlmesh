@@ -229,11 +229,11 @@ fn grouped_obs(
             )]))
         })
         .collect();
-    let wire = crate::data::encode_batched_partial_values(&lanes, &obs_space()).unwrap();
+    let wire = rlmesh_spaces::leaves::encode_leaf_slab(&lanes, &obs_space()).unwrap();
     ModelObservation {
         history: Vec::new(),
         step: None,
-        observation: Some(wire.leaves),
+        observation: Some(wire),
         route: ModelRouteContext {
             env_id: env_id.to_string(),
             episodes: values
@@ -259,11 +259,11 @@ fn single_obs_with_episode(
     env_contract: &Arc<spaces::EnvContract>,
 ) -> ModelObservation {
     let lane = SpaceValue::Dict(BTreeMap::from([("state".to_string(), box_f32(value))]));
-    let wire = crate::data::encode_batched_partial_values(&[lane], &obs_space()).unwrap();
+    let wire = rlmesh_spaces::leaves::encode_leaf_slab(&[lane], &obs_space()).unwrap();
     ModelObservation {
         history: Vec::new(),
         step: None,
-        observation: Some(wire.leaves),
+        observation: Some(wire),
         route: ModelRouteContext {
             env_id: env_id.to_string(),
             episodes: vec![EpisodeInfo {
@@ -607,11 +607,11 @@ fn grouped_image_obs(env_id: &str, seed: u32, value: f32) -> ModelObservation {
         ),
         ("state".to_string(), box_f32(value)),
     ]));
-    let wire = crate::data::encode_batched_partial_values(&[lane], &image_obs_space()).unwrap();
+    let wire = rlmesh_spaces::leaves::encode_leaf_slab(&[lane], &image_obs_space()).unwrap();
     ModelObservation {
         history: Vec::new(),
         step: None,
-        observation: Some(wire.leaves),
+        observation: Some(wire),
         route: ModelRouteContext {
             session_id: "session-1".to_string(),
             request_id: format!("req-{env_id}-{seed}"),
@@ -908,9 +908,9 @@ mod mixed_spec_less {
             .iter()
             .map(|value| SpaceValue::Text((*value).into()))
             .collect();
-        let wire = crate::data::encode_batched_partial_values(&lanes, &text_space()).unwrap();
+        let wire = rlmesh_spaces::leaves::encode_leaf_slab(&lanes, &text_space()).unwrap();
         ModelObservation {
-            observation: Some(wire.leaves),
+            observation: Some(wire),
             route: ModelRouteContext {
                 env_id: env.into(),
                 episodes: inputs
@@ -1397,9 +1397,7 @@ fn cam_leaves(tag: u8) -> Vec<bytes::Bytes> {
         "cam".to_string(),
         SpaceValue::Box(Tensor::from_vec(vec![tag; 3], vec![1, 1, 3], DType::Uint8).unwrap()),
     )]));
-    crate::data::encode_batched_partial_values(&[lane], &cam_obs_space())
-        .unwrap()
-        .leaves
+    rlmesh_spaces::leaves::encode_leaf_slab(&[lane], &cam_obs_space()).unwrap()
 }
 
 fn episode(id: &str) -> Vec<EpisodeInfo> {
@@ -1714,9 +1712,7 @@ fn g_leaves(g: f32) -> Vec<bytes::Bytes> {
             Tensor::from_vec(g.to_le_bytes().to_vec(), vec![1], DType::Float32).unwrap(),
         ),
     )]));
-    crate::data::encode_batched_partial_values(&[lane], &g_obs_space())
-        .unwrap()
-        .leaves
+    rlmesh_spaces::leaves::encode_leaf_slab(&[lane], &g_obs_space()).unwrap()
 }
 
 fn g_predict(
@@ -2018,9 +2014,7 @@ fn cam_predict_lanes(env_id: &str, episode_ids: &[&str], step: i64) -> ModelObse
         .collect();
     ModelObservation {
         observation: Some(
-            crate::data::encode_batched_partial_values(&lanes, &cam_obs_space())
-                .unwrap()
-                .leaves,
+            rlmesh_spaces::leaves::encode_leaf_slab(&lanes, &cam_obs_space()).unwrap(),
         ),
         route: ModelRouteContext {
             env_id: env_id.to_string(),

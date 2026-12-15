@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use rlmesh::binding::runtime::{RuntimeError, RuntimeReport, RuntimeSessionSpec};
 use rlmesh::binding::{Edition, EditionDefaults};
-use rlmesh_proto::core::v1::AutoresetMode;
-use rlmesh_proto::spaces::v1::{MetaMap, meta_value};
+use rlmesh_spaces::{AutoresetMode, EnvContract, MetaMap, MetaValue};
 use serde_json::{Value, json};
 
 #[path = "runtime_common/mod.rs"]
@@ -143,12 +142,12 @@ fn ledger(model: &TestModel) -> Value {
     Value::Array(rows)
 }
 
-fn meta_text(value: &rlmesh_proto::spaces::v1::MetaValue) -> Value {
-    match value.kind.as_ref() {
-        Some(meta_value::Kind::Text(text)) => json!(text),
-        Some(meta_value::Kind::Integer(number)) => json!(number),
-        Some(meta_value::Kind::Number(number)) => json!(number),
-        Some(meta_value::Kind::Bool(flag)) => json!(flag),
+fn meta_text(value: &MetaValue) -> Value {
+    match value {
+        MetaValue::String(text) => json!(text),
+        MetaValue::Int(number) => json!(number),
+        MetaValue::Float(number) => json!(number),
+        MetaValue::Bool(flag) => json!(flag),
         _ => json!("<non-scalar>"),
     }
 }
@@ -158,7 +157,6 @@ fn meta_record(meta: &Option<MetaMap>) -> Value {
         return Value::Null;
     };
     let mut entries: Vec<(&String, Value)> = meta
-        .entries
         .iter()
         .map(|(key, value)| (key, meta_text(value)))
         .collect();
@@ -175,16 +173,8 @@ fn meta_records(metas: &[Option<MetaMap>]) -> Value {
     Value::Array(metas.iter().map(meta_record).collect())
 }
 
-fn option_records(options: &[Option<rlmesh_spaces::MetaMap>]) -> Value {
-    let wire: Vec<Option<MetaMap>> = options
-        .iter()
-        .map(|options| {
-            options
-                .as_ref()
-                .map(rlmesh::binding::data::meta_map_to_proto)
-        })
-        .collect();
-    meta_records(&wire)
+fn option_records(options: &[Option<MetaMap>]) -> Value {
+    meta_records(options)
 }
 
 fn observations(hooks: &RecordingHooks, ids: &mut Ids) -> Value {
@@ -254,10 +244,7 @@ fn every_edition_defaults_field_is_pinned_by_a_scenario() {
 
     assert_eq!(default_max_episode_steps, 100_000);
     assert_eq!(trial_index_option_key, "trial_index");
-    assert_eq!(
-        driver_owned_reset_modes,
-        [AutoresetMode::Disabled, AutoresetMode::Unspecified]
-    );
+    assert_eq!(driver_owned_reset_modes, [AutoresetMode::Disabled]);
     assert_eq!(success_info_keys, ["is_success", "success", "task_success"]);
     assert_eq!(conformance_warning_info_key, "rlmesh.conformance.warning");
 }
@@ -265,7 +252,7 @@ fn every_edition_defaults_field_is_pinned_by_a_scenario() {
 #[tokio::test]
 async fn scenario_01_disabled_single_env_episode() {
     let env = TestEnv {
-        final_info: Some(meta_map("is_success", meta_value::Kind::Bool(true))),
+        final_info: Some(meta_map("is_success", MetaValue::Bool(true))),
         ..Default::default()
     };
     let model = TestModel::default();
@@ -799,29 +786,21 @@ async fn scenario_09_episode_id_and_trial_authority() {
 #[tokio::test]
 async fn scenario_10_refusal_set() {
     let same_step = RuntimeSessionSpec {
-        env_contract: rlmesh_proto::core::v1::EnvContract {
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::SameStep as i32,
-            ..one_episode_spec().env_contract
-        },
-        ..one_episode_spec()
-    };
-    let unknown_autoreset = RuntimeSessionSpec {
-        env_contract: rlmesh_proto::core::v1::EnvContract {
-            autoreset_mode: 99,
+        env_contract: EnvContract {
+            autoreset_mode: AutoresetMode::SameStep,
             ..one_episode_spec().env_contract
         },
         ..one_episode_spec()
     };
     let lockstep_vector = RuntimeSessionSpec {
-        env_contract: rlmesh_proto::core::v1::EnvContract {
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::Disabled as i32,
+        env_contract: EnvContract {
+            autoreset_mode: AutoresetMode::Disabled,
             ..vector_spec(2, 2).env_contract
         },
         ..vector_spec(2, 2)
     };
     let record = json!({
         "same_step_autoreset": refusal_prefix(same_step).await,
-        "unknown_autoreset_mode": refusal_prefix(unknown_autoreset).await,
         "lockstep_vector_without_next_step": refusal_prefix(lockstep_vector).await,
         "unknown_edition": unknown_edition_refusal_prefix("2020.01"),
     });

@@ -332,10 +332,7 @@ fn env_info(
     let edition = crate::editions::Edition::parse(&workflow_edition)
         .unwrap_or_else(|_| crate::editions::Edition::undeclared());
     let contract = env.contract();
-    let mode = rlmesh_proto::core::v1::AutoresetMode::try_from(
-        crate::data::env_contract_to_proto(&contract).autoreset_mode,
-    )
-    .unwrap_or_default();
+    let mode = contract.autoreset_mode;
     let mut defaults = published
         .cloned()
         .unwrap_or_else(|| crate::editions::DriverDefaults::of(edition));
@@ -1101,8 +1098,7 @@ pub async fn connect_controller_view(
 
 fn trial_option(info: &GymEnvInfo) -> Option<String> {
     let key = info.driver_defaults().trial_index_option_key;
-    let contract = crate::data::env_contract_to_proto(&info.contract);
-    crate::run::runtime::declares_reset_option(&contract, &key).then_some(key)
+    crate::run::runtime::declares_reset_option(&info.contract, &key).then_some(key)
 }
 
 fn gym_env_info(parts: &[PartSpec]) -> Option<Result<GymEnvInfo, GymError>> {
