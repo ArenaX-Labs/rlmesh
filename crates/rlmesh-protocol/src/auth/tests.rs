@@ -1,7 +1,7 @@
 use super::*;
 use crate::authority::Access;
 use crate::crypto::sealed::Kind;
-use crate::crypto::test_rng::TestRng;
+use crate::crypto::testing::TestRng;
 use crate::prelude::*;
 use crate::wire::codec;
 use crate::wire::heartbeat::{Heartbeat, HeartbeatEcho};

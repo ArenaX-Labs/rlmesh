@@ -37,7 +37,7 @@ extern crate alloc;
 extern crate std;
 
 #[cfg(all(test, feature = "std"))]
-mod test_alloc;
+mod testing;
 
 mod prelude {
     // Unused where `std` is in the graph: its inherent methods win over the trait's.

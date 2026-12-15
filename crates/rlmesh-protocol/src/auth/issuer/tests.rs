@@ -2,7 +2,7 @@ use super::*;
 use crate::auth::keyring::Keyring;
 use crate::authority::DeviceAccess;
 use crate::crypto::sealed::Header;
-use crate::crypto::test_rng::TestRng;
+use crate::crypto::testing::TestRng;
 use crate::wire::Sample;
 
 fn pid(id: &str) -> ParticipantId {

@@ -144,6 +144,64 @@ impl core::fmt::Debug for StaticKeypair {
 }
 
 #[cfg(test)]
+pub(crate) fn assert_redacted(value: &impl core::fmt::Debug, secret: &[u8]) {
+    #[allow(unused_imports)]
+    use crate::prelude::*;
+    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    let list: Vec<String> = secret.iter().map(ToString::to_string).collect();
+    let list = list.join(",");
+    for printed in [format!("{value:?}"), format!("{value:#?}")] {
+        assert!(!printed.is_empty(), "it prints something");
+        let compact: String = printed.split_whitespace().collect();
+        assert!(!compact.to_lowercase().contains(&hex), "hex in {printed}");
+        assert!(!compact.contains(&list), "the bytes in {printed}");
+        assert!(
+            !printed
+                .as_bytes()
+                .windows(secret.len())
+                .any(|w| w == secret),
+            "raw bytes in {printed}"
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{Rng, RngError};
+
+    pub(crate) struct TestRng {
+        seed: u8,
+        draws: u8,
+    }
+
+    impl TestRng {
+        pub(crate) fn new(seed: u8) -> Self {
+            Self { seed, draws: 0 }
+        }
+    }
+
+    impl Rng for TestRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RngError> {
+            self.draws = self.draws.wrapping_add(1);
+            for (i, b) in dest.iter_mut().enumerate() {
+                *b = self.seed.wrapping_mul(31)
+                    ^ self.draws.wrapping_mul(17)
+                    ^ (i as u8).wrapping_mul(7);
+            }
+            Ok(())
+        }
+    }
+
+    pub(crate) struct Broken;
+
+    impl Rng for Broken {
+        fn fill_bytes(&mut self, _: &mut [u8]) -> Result<(), RngError> {
+            Err(RngError)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -193,63 +251,5 @@ mod tests {
     #[test]
     fn a_signer_never_prints_its_signing_key() {
         assert_redacted(&SignedSender::new(&SECRET, 7), &SECRET);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn assert_redacted(value: &impl core::fmt::Debug, secret: &[u8]) {
-    #[allow(unused_imports)]
-    use crate::prelude::*;
-    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-    let list: Vec<String> = secret.iter().map(ToString::to_string).collect();
-    let list = list.join(",");
-    for printed in [format!("{value:?}"), format!("{value:#?}")] {
-        assert!(!printed.is_empty(), "it prints something");
-        let compact: String = printed.split_whitespace().collect();
-        assert!(!compact.to_lowercase().contains(&hex), "hex in {printed}");
-        assert!(!compact.contains(&list), "the bytes in {printed}");
-        assert!(
-            !printed
-                .as_bytes()
-                .windows(secret.len())
-                .any(|w| w == secret),
-            "raw bytes in {printed}"
-        );
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_rng {
-    use super::{Rng, RngError};
-
-    pub(crate) struct TestRng {
-        seed: u8,
-        draws: u8,
-    }
-
-    impl TestRng {
-        pub(crate) fn new(seed: u8) -> Self {
-            Self { seed, draws: 0 }
-        }
-    }
-
-    impl Rng for TestRng {
-        fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RngError> {
-            self.draws = self.draws.wrapping_add(1);
-            for (i, b) in dest.iter_mut().enumerate() {
-                *b = self.seed.wrapping_mul(31)
-                    ^ self.draws.wrapping_mul(17)
-                    ^ (i as u8).wrapping_mul(7);
-            }
-            Ok(())
-        }
-    }
-
-    pub(crate) struct Broken;
-
-    impl Rng for Broken {
-        fn fill_bytes(&mut self, _: &mut [u8]) -> Result<(), RngError> {
-            Err(RngError)
-        }
     }
 }

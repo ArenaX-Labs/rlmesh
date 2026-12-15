@@ -461,7 +461,7 @@ fn a_chunk_the_heap_has_no_room_for_counts_its_actions_as_no_memory() {
     let n = 1000;
     let chunk = f.chunk("controller", &lease, 1, 0, n);
     let room = n as usize * core::mem::size_of::<Bytes>();
-    let outcome = crate::test_alloc::failing_from(room, || f.accept(chunk, 0)).expect("dropped");
+    let outcome = crate::testing::failing_from(room, || f.accept(chunk, 0)).expect("dropped");
     assert_eq!(
         outcome,
         SpliceOutcome {

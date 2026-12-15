@@ -124,7 +124,7 @@ impl fmt::Display for AddressKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::test_rng::TestRng;
+    use crate::crypto::testing::TestRng;
 
     #[test]
     fn an_address_key_round_trips_and_derives_the_local_device() {
