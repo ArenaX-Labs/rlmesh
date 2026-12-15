@@ -23,5 +23,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+rlmesh-adapters-0-1 = { package = "rlmesh-adapters", version = "=0.1.0" }
+rlmesh-spaces-0-1 = { package = "rlmesh-spaces", version = "=0.1.0" }
+
 [lints]
 workspace = true

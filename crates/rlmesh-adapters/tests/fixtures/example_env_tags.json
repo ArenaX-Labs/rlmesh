@@ -1,5 +1,5 @@
 {
-  "crates/rlmesh-adapters-compat/example_tags.py:LIBERO": {
+  "crates/rlmesh-adapters/tests/compat/example_tags.py:LIBERO": {
     "action": {
       "clip": [-1.0, 1.0],
       "components": [
@@ -63,7 +63,7 @@
       }
     }
   },
-  "crates/rlmesh-adapters-compat/example_tags.py:METAWORLD": {
+  "crates/rlmesh-adapters/tests/compat/example_tags.py:METAWORLD": {
     "action": {
       "clip": [-1.0, 1.0],
       "components": [
@@ -131,7 +131,7 @@
       }
     }
   },
-  "crates/rlmesh-adapters-compat/example_tags.py:SIMPLER_BRIDGE": {
+  "crates/rlmesh-adapters/tests/compat/example_tags.py:SIMPLER_BRIDGE": {
     "action": {
       "clip": [-1.0, 1.0],
       "components": [

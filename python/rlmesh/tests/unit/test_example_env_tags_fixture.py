@@ -12,7 +12,9 @@ pytest.importorskip("numpy")
 SCRIPT = (
     Path(__file__).resolve().parents[4]
     / "crates"
-    / "rlmesh-adapters-compat"
+    / "rlmesh-adapters"
+    / "tests"
+    / "compat"
     / "write_example_tags.py"
 )
 

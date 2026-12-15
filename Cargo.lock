@@ -5370,22 +5370,13 @@ version = "0.2.0-alpha.6"
 dependencies = [
  "image",
  "jpeg-encoder",
+ "rlmesh-adapters 0.1.0",
  "rlmesh-session-core",
+ "rlmesh-spaces 0.1.0",
  "rlmesh-spaces 0.2.0-alpha.6",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
-]
-
-[[package]]
-name = "rlmesh-adapters-compat"
-version = "0.2.0-alpha.6"
-dependencies = [
- "rlmesh-adapters 0.1.0",
- "rlmesh-adapters 0.2.0-alpha.6",
- "rlmesh-spaces 0.1.0",
- "rlmesh-spaces 0.2.0-alpha.6",
- "serde_json",
 ]
 
 [[package]]

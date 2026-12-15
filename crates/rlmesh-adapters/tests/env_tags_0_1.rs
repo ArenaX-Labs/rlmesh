@@ -1,3 +1,6 @@
+//! A model built on an older release resolves its adapter against a newer
+//! env with the reader it shipped, so every tag shape this release writes
+//! under `rlmesh.adapters.v1.env_tags` must still pass that reader.
 use rlmesh_adapters::v1 as current;
 use rlmesh_adapters_0_1::v1 as released;
 use serde_json::{Value, json};
@@ -60,10 +63,7 @@ fn one_state() -> Value {
 
 #[test]
 fn the_conformance_corpus_reads_on_0_1() {
-    let dir = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../rlmesh-adapters/conformance/v1/cases"
-    );
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/v1/cases");
     let mut cases = Vec::new();
     for entry in std::fs::read_dir(dir).expect("the conformance cases") {
         let path = entry.expect("a case").path();

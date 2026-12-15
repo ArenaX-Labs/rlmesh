@@ -1,6 +1,6 @@
 """Record the env tags of the repo's example envs and ``example_tags.py``, for the 0.1 reader check.
 
-``python crates/rlmesh-adapters-compat/write_example_tags.py`` rewrites
+``python crates/rlmesh-adapters/tests/compat/write_example_tags.py`` rewrites
 ``tests/fixtures/example_env_tags.json`` (then ``mise run fmt:config`` formats
 it); ``--check`` exits 1 when what it holds is stale (the Python suite runs
 that).
@@ -13,15 +13,13 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = (
-    Path(__file__).resolve().parent / "tests" / "fixtures" / "example_env_tags.json"
-)
+ROOT = Path(__file__).resolve().parents[4]
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "example_env_tags.json"
 EXAMPLES = (
     ("examples/python/adapters/serve_and_run.py", "ENV_TAGS"),
-    ("crates/rlmesh-adapters-compat/example_tags.py", "LIBERO"),
-    ("crates/rlmesh-adapters-compat/example_tags.py", "METAWORLD"),
-    ("crates/rlmesh-adapters-compat/example_tags.py", "SIMPLER_BRIDGE"),
+    ("crates/rlmesh-adapters/tests/compat/example_tags.py", "LIBERO"),
+    ("crates/rlmesh-adapters/tests/compat/example_tags.py", "METAWORLD"),
+    ("crates/rlmesh-adapters/tests/compat/example_tags.py", "SIMPLER_BRIDGE"),
 )
 
 
