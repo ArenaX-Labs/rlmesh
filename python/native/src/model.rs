@@ -116,18 +116,51 @@ impl PyPredict {
         error
     }
 
+    fn label(&self) -> String {
+        match &self.name {
+            Some(name) => format!("model {name:?}"),
+            None => "the model".to_owned(),
+        }
+    }
+
     fn misfit(&self, what: &str, space: &rlmesh_spaces::SpaceSpec, err: &PyErr) -> RLMeshError {
         let detail = crate::types::py_err_text(err);
         let detail = detail
             .strip_prefix("invalid box value: ")
             .unwrap_or(&detail);
-        let model = match &self.name {
-            Some(name) => format!("model {name:?}"),
-            None => "the model".to_owned(),
-        };
+        let model = self.label();
         RLMeshError::invalid_argument(format!(
             "{model} returned {what} that doesn't fit the action space {space}: {detail}"
         ))
+    }
+
+    fn chunk_misfit(
+        &self,
+        action: &Bound<'_, PyAny>,
+        space: &rlmesh_spaces::SpaceSpec,
+    ) -> Option<RLMeshError> {
+        use rlmesh_spaces::SpaceKind;
+        if !matches!(
+            space.spec,
+            Some(
+                SpaceKind::Box(_)
+                    | SpaceKind::Discrete(_)
+                    | SpaceKind::MultiBinary(_)
+                    | SpaceKind::MultiDiscrete(_)
+            )
+        ) {
+            return None;
+        }
+        let shape: Vec<i64> = action.getattr("shape").ok()?.extract().ok()?;
+        let (&k, rest) = shape.split_first()?;
+        if rest != space.shape.as_slice() {
+            return None;
+        }
+        let model = self.label();
+        Some(RLMeshError::invalid_argument(format!(
+            "{model} returned {k} actions from predict for the action space {space}: \
+             predict returns one action per call; return several from predict_chunk"
+        )))
     }
 
     fn encode_action(
@@ -135,12 +168,17 @@ impl PyPredict {
         py: Python<'_>,
         action: &Bound<'_, PyAny>,
         space: &rlmesh_spaces::SpaceSpec,
+        from_predict: bool,
     ) -> rlmesh::Result<SpaceValue> {
         if action.is_instance_of::<pyo3::exceptions::PyBaseException>() {
             return Err(self.internal(PyErr::from_value(action.clone())));
         }
-        py_any_to_space_value_with_backend(py, action, space, ValueBackend::Native)
-            .map_err(|err| self.misfit("an action", space, &err))
+        py_any_to_space_value_with_backend(py, action, space, ValueBackend::Native).map_err(|err| {
+            from_predict
+                .then(|| self.chunk_misfit(action, space))
+                .flatten()
+                .unwrap_or_else(|| self.misfit("an action", space, &err))
+        })
     }
 
     /// The fused bucket a spec-less group joins at `horizon`: `1` for the batched corner,
@@ -238,7 +276,7 @@ impl PyPredict {
                             outcomes[index] = Some(match horizon {
                                 None => lane_items
                                     .iter()
-                                    .map(|item| self.encode_action(py, item, action_space))
+                                    .map(|item| self.encode_action(py, item, action_space, false))
                                     .collect::<rlmesh::Result<Vec<_>>>()
                                     .map(|actions| PredictFrames {
                                         actions,
@@ -538,7 +576,7 @@ impl PredictFn for PyPredict {
                 })?;
             if observation.num_envs == 1 {
                 Ok(self
-                    .encode_action(py, action.bind(py), action_space)
+                    .encode_action(py, action.bind(py), action_space, true)
                     .map(|action| vec![action]))
             } else {
                 py_any_to_batched_space_values_with_backend(

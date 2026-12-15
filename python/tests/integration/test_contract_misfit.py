@@ -40,6 +40,22 @@ class OneFloat(rlmesh.numpy.Model):
         return 0.0
 
 
+class Chunks(rlmesh.numpy.Model):
+    def predict(self, observation: Any) -> Any:
+        _ = observation
+        return np.zeros((8, 4), np.float32)
+
+
+class DiscreteEnv(BoxEnv):
+    action_space = gym.spaces.Discrete(3)
+
+
+class DiscreteChunks(rlmesh.numpy.Model):
+    def predict(self, observation: Any) -> Any:
+        _ = observation
+        return np.zeros(5, np.int64)
+
+
 class Fits(rlmesh.numpy.Model):
     def predict(self, observation: Any) -> Any:
         _ = observation
@@ -70,6 +86,36 @@ def test_a_served_models_misfit_action_is_its_contract_not_internal(
         thread.join(10)
     assert str(failed.value) == ACTION_MISFIT
     assert "[INTERNAL]" not in str(failed.value)
+
+
+def test_a_chunk_from_predict_names_predict_chunk(session_port: int) -> None:
+    model = Chunks()
+    session = f"127.0.0.1:{session_port}"
+    thread = threading.Thread(
+        target=model.serve, args=(session,), kwargs={"name": "policy"}
+    )
+    thread.start()
+    try:
+        with pytest.raises(ValueError) as failed:
+            rlmesh.numpy.Model(f"{session}/policy").run(BoxEnv(), episodes=1)
+    finally:
+        model.close()
+        thread.join(10)
+    assert str(failed.value) == (
+        'model "Chunks" returned 8 actions from predict for the action space '
+        "Box(-10.0, 10.0, (4,), float32): predict returns one action per call; "
+        "return several from predict_chunk"
+    )
+
+
+def test_a_chunk_of_discrete_actions_from_predict_names_predict_chunk() -> None:
+    with pytest.raises(ValueError) as failed:
+        DiscreteChunks().run(DiscreteEnv(), episodes=1)
+    assert str(failed.value) == (
+        'model "DiscreteChunks" returned 5 actions from predict for the action space '
+        "Discrete(3): predict returns one action per call; return several from "
+        "predict_chunk"
+    )
 
 
 def test_an_envs_misfit_observation_names_the_env_and_space() -> None:
