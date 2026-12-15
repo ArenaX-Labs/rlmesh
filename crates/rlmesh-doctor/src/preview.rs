@@ -11,7 +11,7 @@ use rlmesh_spaces::{DType, SpaceSpec, SpaceValue};
 
 use super::compare::image_leaves;
 use super::report::ProbePreview;
-use crate::recorder::video::{Encoding, VideoWriter, rgb_from_hwc};
+use rlmesh::recorder::video::{Encoding, VideoWriter, rgb_from_hwc};
 
 pub(super) const PREVIEW_FRAMES: usize = 60;
 pub(super) const PREVIEW_MIN_FRAMES: usize = 10;

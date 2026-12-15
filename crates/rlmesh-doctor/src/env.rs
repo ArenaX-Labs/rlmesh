@@ -15,8 +15,7 @@ use super::compare::{
 use super::preview::{PREVIEW_FRAMES, PREVIEW_MIN_FRAMES, PreviewCapture, TaggedImage};
 use super::report::{CheckStatus, ProbeCheck, ProbeEnv, ProbeReport, ProbeSubject};
 use super::{DEFAULT_CONNECT_TIMEOUT, Probe, peer_from_describe, percentile};
-use crate::Binding;
-use crate::value::space_codec;
+use rlmesh::Binding;
 
 pub(super) const ENV_CHECK_NAMES: &[&str] = &[
     "env_handshake",
@@ -61,7 +60,7 @@ impl Default for EnvProbeOptions {
 }
 
 fn env_name(served: &str, options: &EnvProbeOptions) -> String {
-    if served != crate::env::sync_wire::UNKNOWN_ENV_ID {
+    if served != rlmesh::binding::env::UNKNOWN_ENV_ID {
         return served.to_owned();
     }
     let target = options.describe.as_ref().and_then(|envelope| {
@@ -110,9 +109,11 @@ pub fn probe_env(address: &str, options: &EnvProbeOptions) -> ProbeReport {
     let mut checks = EnvChecks {
         probe: &mut probe,
         binding: &mut binding,
-        observation: contract.observation_space().wire().clone(),
-        action: contract.action_space().wire().clone(),
-        metadata: contract.to_wire().ok().and_then(|wire| wire.metadata),
+        observation: rlmesh::binding::space_spec_wire(contract.observation_space()).clone(),
+        action: rlmesh::binding::space_spec_wire(contract.action_space()).clone(),
+        metadata: rlmesh::binding::env_contract_to_wire(&contract)
+            .ok()
+            .and_then(|wire| wire.metadata),
         describe: options.describe.as_ref(),
     };
     checks.run(options.output_dir.as_deref());
@@ -162,20 +163,20 @@ impl EnvChecks<'_, '_> {
         self.metadata
             .as_ref()
             .and_then(|metadata| metadata.get(key))
-            .map(crate::lockstep::meta_json::value)
+            .map(rlmesh::lockstep::meta_json::value)
             .unwrap_or(Json::Null)
     }
 
-    fn reset_options(&self) -> Option<crate::InfoDict> {
-        let declared = self.metadata_json(crate::ENV_RESET_OPTIONS_KEY);
-        let wants = |value: &Json| value.as_str() == Some(crate::binding::TRIAL_INDEX_OPTION);
+    fn reset_options(&self) -> Option<rlmesh::InfoDict> {
+        let declared = self.metadata_json(rlmesh::ENV_RESET_OPTIONS_KEY);
+        let wants = |value: &Json| value.as_str() == Some(rlmesh::binding::TRIAL_INDEX_OPTION);
         let asks = wants(&declared)
             || declared
                 .as_array()
                 .is_some_and(|keys| keys.iter().any(wants));
         asks.then(|| {
-            let mut options = crate::InfoDict::new();
-            options.insert(crate::binding::TRIAL_INDEX_OPTION, 0_i64);
+            let mut options = rlmesh::InfoDict::new();
+            options.insert(rlmesh::binding::TRIAL_INDEX_OPTION, 0_i64);
             options
         })
     }
@@ -186,13 +187,13 @@ impl EnvChecks<'_, '_> {
             .binding
             .reset(Some(ENV_RESET_SEED), options.as_ref())
             .map_err(|error| error.to_string())?;
-        space_codec::value_to_space(&self.observation, &observation).map_err(|error| {
+        rlmesh::binding::value_to_space(&self.observation, &observation).map_err(|error| {
             format!("reset observation does not fit the observation space: {error}")
         })
     }
 
     fn step(&mut self, action: SpaceValue) -> Result<(SpaceValue, f64, bool, Duration), String> {
-        let action = space_codec::value_from_space(&self.action, action)
+        let action = rlmesh::binding::value_from_space(&self.action, action)
             .map_err(|error| format!("encode action: {error}"))?;
         let started = Instant::now();
         let (observation, reward, terminated, truncated, _) = self
@@ -200,8 +201,8 @@ impl EnvChecks<'_, '_> {
             .step(Some(action))
             .map_err(|error| error.to_string())?;
         let elapsed = started.elapsed();
-        let observation =
-            space_codec::value_to_space(&self.observation, &observation).map_err(|error| {
+        let observation = rlmesh::binding::value_to_space(&self.observation, &observation)
+            .map_err(|error| {
                 format!("step observation does not fit the observation space: {error}")
             })?;
         Ok((observation, reward, terminated || truncated, elapsed))

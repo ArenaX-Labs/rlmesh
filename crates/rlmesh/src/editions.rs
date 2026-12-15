@@ -494,7 +494,7 @@ mod tests {
                 defaults(*edition).trial_index_option_key,
                 crate::run::runtime::TRIAL_INDEX_OPTION,
                 "{edition} changes the trial-index key: env/wire.rs (lane fan-out of grouped \
-                 resets), run/plan.rs and doctor/env.rs still send TRIAL_INDEX_OPTION, so read \
+                 resets), the CLI's eval plan and rlmesh-doctor still send TRIAL_INDEX_OPTION, so read \
                  the published key there too"
             );
             assert_eq!(

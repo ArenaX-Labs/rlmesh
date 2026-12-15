@@ -6,9 +6,8 @@ use rlmesh_spaces::{DType, SpaceSpec as WireSpec};
 use serde_json::json;
 
 use super::*;
-use crate::spaces::{Space, SpaceSpec};
-use crate::value::space_codec;
-use crate::{Env, EnvServer, EnvServerOptions, InfoDict, Value};
+use rlmesh::spaces::Space;
+use rlmesh::{Env, EnvServer, EnvServerOptions, InfoDict, Value};
 
 fn observation_space() -> WireSpec {
     DictSpaceBuilder::new()
@@ -43,30 +42,30 @@ struct Scene {
 }
 
 impl Scene {
-    fn observation(&self) -> crate::Result<Value> {
+    fn observation(&self) -> rlmesh::Result<Value> {
         let space = observation_space();
         let value = rlmesh_spaces::sample_seeded(&space, self.seed + self.step).unwrap();
-        space_codec::value_from_space(&space, value)
+        rlmesh::binding::value_from_space(&space, value)
     }
 }
 
 impl Env for Scene {
     fn observation_space(&self) -> Space {
-        Space::new(SpaceSpec::from_wire(observation_space()))
+        Space::new(rlmesh::binding::space_spec_from_wire(observation_space()))
     }
     fn action_space(&self) -> Space {
-        Space::new(SpaceSpec::from_wire(action_space()))
+        Space::new(rlmesh::binding::space_spec_from_wire(action_space()))
     }
     fn reset(
         &mut self,
         seed: Option<i64>,
         _: Option<&InfoDict>,
-    ) -> crate::Result<(Value, InfoDict)> {
+    ) -> rlmesh::Result<(Value, InfoDict)> {
         self.seed = seed.unwrap_or_default() as u64;
         self.step = 0;
         Ok((self.observation()?, InfoDict::new()))
     }
-    fn step(&mut self, _: Option<Value>) -> crate::Result<(Value, f64, bool, bool, InfoDict)> {
+    fn step(&mut self, _: Option<Value>) -> rlmesh::Result<(Value, f64, bool, bool, InfoDict)> {
         self.step += 1;
         Ok((self.observation()?, 0.0, false, false, InfoDict::new()))
     }
@@ -76,8 +75,8 @@ fn serve_scene() -> EnvServer {
     let server = EnvServer::new(
         Scene { seed: 0, step: 0 },
         EnvServerOptions {
-            address: Some(crate::tests::ENV_ADDRESS.into()),
-            options: Some(crate::tests::env_serve_options()),
+            address: Some(":0/env".into()),
+            options: Some(rlmesh::ServeOptions::default()),
             ..Default::default()
         },
     )
@@ -99,19 +98,22 @@ impl Env for Trial {
         &mut self,
         seed: Option<i64>,
         options: Option<&InfoDict>,
-    ) -> crate::Result<(Value, InfoDict)> {
-        if crate::trial_index(options, None)?.is_none() {
-            return Err(crate::Error::invalid_argument("reset needs a trial_index"));
+    ) -> rlmesh::Result<(Value, InfoDict)> {
+        if rlmesh::trial_index(options, None)?.is_none() {
+            return Err(rlmesh::Error::invalid_argument("reset needs a trial_index"));
         }
         self.0.reset(seed, options)
     }
-    fn step(&mut self, action: Option<Value>) -> crate::Result<(Value, f64, bool, bool, InfoDict)> {
+    fn step(
+        &mut self,
+        action: Option<Value>,
+    ) -> rlmesh::Result<(Value, f64, bool, bool, InfoDict)> {
         self.0.step(action)
     }
-    fn metadata(&self) -> Option<crate::Metadata> {
-        let mut metadata = crate::Metadata::new();
+    fn metadata(&self) -> Option<rlmesh::Metadata> {
+        let mut metadata = rlmesh::Metadata::new();
         metadata.insert(
-            crate::ENV_RESET_OPTIONS_KEY,
+            rlmesh::ENV_RESET_OPTIONS_KEY,
             Value::List(vec![Value::from("trial_index")]),
         );
         Some(metadata)
@@ -123,8 +125,8 @@ fn an_env_asking_for_a_trial_index_gets_one_and_a_name_for_its_unknown_id() {
     let server = EnvServer::new(
         Trial(Scene { seed: 0, step: 0 }),
         EnvServerOptions {
-            address: Some(crate::tests::ENV_ADDRESS.into()),
-            options: Some(crate::tests::env_serve_options()),
+            address: Some(":0/env".into()),
+            options: Some(rlmesh::ServeOptions::default()),
             ..Default::default()
         },
     )
@@ -237,14 +239,14 @@ fn an_env_that_matches_its_describe_passes_and_one_that_does_not_fails() {
 
 #[test]
 fn a_model_is_checked_against_its_spec_or_its_reference_env() {
-    use crate::lockstep::{ModelBinding, ModelService};
+    use rlmesh::lockstep::{ModelBinding, ModelService};
 
-    let runtime = crate::run::drive::runtime();
+    let runtime = rlmesh::binding::library_runtime();
     let binding = runtime.block_on(ModelBinding::bind(":0/random")).unwrap();
     let address = binding.address();
     let stop = tokio_util::sync::CancellationToken::new();
     let service = ModelService::new(
-        crate::model::random::RandomSampleHandler::default(),
+        rlmesh::binding::model::RandomSampleHandler::default(),
         String::new(),
     );
     runtime.spawn(binding.serve(Arc::new(service), Duration::from_secs(5), stop.clone()));

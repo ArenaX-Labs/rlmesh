@@ -113,6 +113,14 @@ role = "core"
 publish = true
 
 [[artifact]]
+id = "cargo:rlmesh-doctor"
+ecosystem = "cargo"
+name = "rlmesh-doctor"
+version = "0.2.0-alpha.6"
+role = "core"
+publish = true
+
+[[artifact]]
 id = "cargo:rlmesh-managed"
 ecosystem = "cargo"
 name = "rlmesh-managed"

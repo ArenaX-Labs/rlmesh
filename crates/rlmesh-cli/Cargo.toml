@@ -37,6 +37,7 @@ clap = { workspace = true, features = ["derive", "env"] }
 dirs = { workspace = true }
 reqwest = { workspace = true, features = ["form"] }
 rlmesh = { workspace = true, default-features = false }
+rlmesh-doctor = { workspace = true }
 rlmesh-managed = { workspace = true }
 rlmesh-session = { workspace = true, features = ["record"] }
 serde = { workspace = true }

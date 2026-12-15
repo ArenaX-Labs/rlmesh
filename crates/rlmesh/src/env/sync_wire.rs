@@ -26,7 +26,8 @@ use crate::specs::EnvContract;
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
 
-pub(crate) const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
+/// The id a served env reports when it declares none.
+pub const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
 
 const AUTORESET_KEY: &str = "autoreset_mode";
 

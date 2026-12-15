@@ -18,7 +18,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{Env, Error, Result, RunHooks, VectorEnv};
 
-pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+/// The library's shared tokio runtime.
+pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -260,7 +261,9 @@ pub(crate) fn run_sync<F: Future>(future: F) -> F::Output {
     }
 }
 
-pub(crate) fn block_on_library<F: Future>(future: F) -> F::Output {
+/// Drive `future` to completion on the library runtime from a thread outside
+/// any runtime.
+pub fn block_on_library<F: Future>(future: F) -> F::Output {
     let _enter = runtime().enter();
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut cx = Context::from_waker(&waker);

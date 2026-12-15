@@ -147,8 +147,12 @@ fn peer_from_describe(describe: Option<&serde_json::Value>) -> ProbePeer {
 /// Whether the env at `address` answers: one bind, closed at once. How a
 /// caller that started the env waits for it to come up.
 pub fn env_answers(address: &str) -> Result<(), String> {
-    let mut binding = crate::bind(crate::RANDOM_SAMPLE, address, crate::BindOptions::default())
-        .map_err(|error| error.to_string())?;
+    let mut binding = rlmesh::bind(
+        rlmesh::RANDOM_SAMPLE,
+        address,
+        rlmesh::BindOptions::default(),
+    )
+    .map_err(|error| error.to_string())?;
     let _ = binding.close();
     Ok(())
 }
@@ -157,8 +161,8 @@ pub fn env_answers(address: &str) -> Result<(), String> {
 /// Python sandbox waits for a model container.
 pub fn model_answers(address: &str, timeout: Duration) -> Result<(), String> {
     let id = format!("doctor-{}", uuid::Uuid::new_v4().simple());
-    crate::run::drive::block_on_library(async {
-        let connection = crate::lockstep::ModelConnection::connect(address, &id, timeout)
+    rlmesh::binding::block_on_library(async {
+        let connection = rlmesh::lockstep::ModelConnection::connect(address, &id, timeout)
             .await
             .map_err(|error| error.to_string())?;
         connection.close().await;
@@ -166,12 +170,16 @@ pub fn model_answers(address: &str, timeout: Duration) -> Result<(), String> {
     })
 }
 
-fn bind_env(address: &str, timeout: Duration) -> crate::Result<crate::Binding<'static>> {
+fn bind_env(address: &str, timeout: Duration) -> rlmesh::Result<rlmesh::Binding<'static>> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        match crate::bind(crate::RANDOM_SAMPLE, address, crate::BindOptions::default()) {
+        match rlmesh::bind(
+            rlmesh::RANDOM_SAMPLE,
+            address,
+            rlmesh::BindOptions::default(),
+        ) {
             Err(error)
-                if error.class().is_subclass_of(crate::ErrorClass::OSError)
+                if error.class().is_subclass_of(rlmesh::ErrorClass::OSError)
                     && std::time::Instant::now() < deadline =>
             {
                 std::thread::sleep(Duration::from_millis(500));

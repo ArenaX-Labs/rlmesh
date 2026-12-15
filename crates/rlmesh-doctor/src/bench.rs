@@ -8,8 +8,8 @@ use super::model::{ModelProbeOptions, OBS_SEED_A};
 use super::report::{BaselinePoint, CheckStatus, ProbeCheck, ProbeReport, ProbeSubject};
 use super::synth::{Script, StandIn, SynthesizedEnv, serve_beside};
 use super::{Probe, percentile};
-use crate::binding::routes::{Route, merge_results, run_routes};
-use crate::{RemoteModel, RemoteModelOptions, RunHooks, RunOptions, StepEvent, TelemetryRow};
+use rlmesh::binding::routes::{Route, merge_results, run_routes};
+use rlmesh::{RemoteModel, RemoteModelOptions, RunHooks, RunOptions, StepEvent, TelemetryRow};
 
 const BENCH_CHECK_NAMES: &[&str] = &["handshake", "batch_sweep"];
 /// The sweep's batch sizes.
@@ -165,7 +165,7 @@ struct PredictTimes {
 }
 
 impl RunHooks for PredictTimes {
-    fn on_step(&mut self, event: &StepEvent) -> crate::Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<()> {
         if event.step >= self.warmup {
             self.ms.push(event.predict_ms);
         }
@@ -190,7 +190,7 @@ fn point(
                 StandIn::new(synthesized, Arc::new(Mutex::new(script))),
             )
         })
-        .collect::<crate::Result<Vec<_>>>()
+        .collect::<rlmesh::Result<Vec<_>>>()
         .map_err(|error| format!("serve the stand-in envs beside the model: {error}"))?;
     let mut hooks: Vec<PredictTimes> = (0..n)
         .map(|_| PredictTimes {
@@ -223,7 +223,7 @@ fn point(
     let results = results?;
     let results = results
         .into_iter()
-        .collect::<crate::Result<Vec<_>>>()
+        .collect::<rlmesh::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
     let telemetry = merge_results(results.iter()).telemetry;
     let mut ms: Vec<f64> = hooks.into_iter().flat_map(|hooks| hooks.ms).collect();

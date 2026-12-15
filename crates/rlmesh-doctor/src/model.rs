@@ -14,9 +14,9 @@ use super::compare::{
 use super::report::{CheckStatus, ProbeCheck, ProbeEnv, ProbePeer, ProbeReport, ProbeSubject};
 use super::synth::{self, Script, StandIn, SynthesizedEnv};
 use super::{DEFAULT_CONNECT_TIMEOUT, Probe, peer_from_describe};
-use crate::binding::routes::{Route, run_routes};
-use crate::model::ModelHandler as _;
-use crate::{BindOptions, Binding, RemoteModel, RemoteModelOptions, RunOptions};
+use rlmesh::binding::model::ModelHandler as _;
+use rlmesh::binding::routes::{Route, run_routes};
+use rlmesh::{BindOptions, Binding, RemoteModel, RemoteModelOptions, RunOptions};
 
 /// The tag on the handshake check of a model that declares no ModelSpec,
 /// probed with no reference env: every predict check after it is skipped.
@@ -111,8 +111,8 @@ pub(super) fn connect(
     options: &ModelProbeOptions,
 ) -> Result<(SynthesizedEnv, ProbeEnv, ProbePeer), Box<ProbePeer>> {
     let started = Instant::now();
-    let described = crate::run::drive::block_on_library(async {
-        let mut served = crate::lockstep::ServedModel::new(address, options.connect_timeout);
+    let described = rlmesh::binding::block_on_library(async {
+        let mut served = rlmesh::lockstep::ServedModel::new(address, options.connect_timeout);
         let described = served.describe().await;
         let _ = served.on_close().await;
         described
@@ -220,14 +220,16 @@ fn reference_env(address: &str, timeout: Duration) -> Result<SynthesizedEnv, Str
     let mut binding = super::bind_env(address, timeout).map_err(|error| error.to_string())?;
     let contract = binding.contract().clone();
     let _ = binding.close();
-    let tags = contract.to_wire().ok().and_then(|wire| {
-        wire.metadata?
-            .get(rlmesh_adapters::v1::ENV_METADATA_KEY)
-            .map(crate::lockstep::meta_json::value)
-    });
+    let tags = rlmesh::binding::env_contract_to_wire(&contract)
+        .ok()
+        .and_then(|wire| {
+            wire.metadata?
+                .get(rlmesh_adapters::v1::ENV_METADATA_KEY)
+                .map(rlmesh::lockstep::meta_json::value)
+        });
     Ok(SynthesizedEnv {
-        observation: contract.observation_space().wire().clone(),
-        action: contract.action_space().wire().clone(),
+        observation: rlmesh::binding::space_spec_wire(contract.observation_space()).clone(),
+        action: rlmesh::binding::space_spec_wire(contract.action_space()).clone(),
         tags,
         unsupported: Vec::new(),
         render_requests: Vec::new(),
@@ -252,7 +254,7 @@ fn run_checks(probe: &mut Probe, model: &RemoteModel, synthesized: &SynthesizedE
             return;
         }
     };
-    let bound = crate::bind(
+    let bound = rlmesh::bind(
         model,
         &server,
         BindOptions {
@@ -393,7 +395,7 @@ impl ModelChecks<'_, '_> {
                     StandIn::new(synthesized, Arc::clone(script)),
                 )
             })
-            .collect::<crate::Result<Vec<_>>>();
+            .collect::<rlmesh::Result<Vec<_>>>();
         let servers = match servers {
             Ok(servers) => servers,
             Err(error) => {

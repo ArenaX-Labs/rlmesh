@@ -154,7 +154,6 @@ mod build_info;
 mod data;
 mod describe;
 mod dlpack;
-mod doctor;
 mod dtype;
 mod editions;
 pub mod env;

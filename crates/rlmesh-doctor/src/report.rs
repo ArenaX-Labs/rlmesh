@@ -216,7 +216,7 @@ impl Recommendation {
             native_chunk_elastic: observed.native_chunk_elastic.filter(|elastic| *elastic),
             render_requests: observed.render_requests.clone(),
             max_batch_size: knee_batch_size(baseline, observed.max_ok_batch),
-            batch_window_ms: Some(crate::BatchOptions::default().batch_window_ms),
+            batch_window_ms: Some(rlmesh::BatchOptions::default().batch_window_ms),
         }
     }
 }

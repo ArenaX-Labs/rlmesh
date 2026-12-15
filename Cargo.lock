@@ -4216,6 +4216,7 @@ dependencies = [
  "libc",
  "reqwest",
  "rlmesh",
+ "rlmesh-doctor",
  "rlmesh-managed",
  "rlmesh-session",
  "serde",
@@ -4239,6 +4240,24 @@ dependencies = [
  "tokio",
  "zenoh",
  "zeroize",
+]
+
+[[package]]
+name = "rlmesh-doctor"
+version = "0.2.0-alpha.6"
+dependencies = [
+ "chrono",
+ "image",
+ "rlmesh",
+ "rlmesh-adapters 0.2.0-alpha.6",
+ "rlmesh-session",
+ "rlmesh-spaces 0.2.0-alpha.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

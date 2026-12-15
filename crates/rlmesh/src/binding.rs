@@ -122,6 +122,11 @@ pub fn meta_value_from_wire(value: rlmesh_spaces::MetaValue) -> Value {
     crate::value::meta_codec::value_from_wire(value)
 }
 
+/// A JSON document as a [`Value`].
+pub fn json_to_value(json: serde_json::Value) -> Value {
+    crate::specs::json_to_value(json)
+}
+
 /// The reserved reset-option key a reset's `trial_index` travels under, and
 /// the per-episode reset seed derived from a base seed.
 pub use crate::run::runtime::{TRIAL_INDEX_OPTION, episode_seed};
@@ -159,12 +164,7 @@ pub mod artifacts {
     pub use crate::recorder::artifacts::*;
 }
 
-/// `rlmesh doctor` and `rlmesh bench`: checks and benchmarks on one machine,
-/// against a served env or model, reporting in the
-/// `probe-report.json` shape. Drives the CLI.
-pub mod doctor {
-    pub use crate::doctor::*;
-}
+pub use crate::run::drive::{block_on_library, runtime as library_runtime};
 
 /// The runtime driver itself, for tests and custom runners.
 #[doc(hidden)]

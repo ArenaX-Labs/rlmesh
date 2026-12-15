@@ -18,9 +18,8 @@ use rlmesh_spaces::{DType, SpaceSpec as WireSpec, SpaceValue};
 use serde_json::Value as Json;
 
 use super::report::RenderRequest;
-use crate::spaces::{Space, SpaceSpec};
-use crate::value::space_codec;
-use crate::{Env, InfoDict, Metadata, Result};
+use rlmesh::spaces::Space;
+use rlmesh::{Env, InfoDict, Metadata, Result};
 
 /// Env id reported for a synthesized env, so a reader can tell a probe's
 /// stand-in spaces from a real env's.
@@ -334,13 +333,15 @@ impl StandIn {
             let mut metadata = Metadata::new();
             metadata.insert(
                 rlmesh_adapters::v1::ENV_METADATA_KEY,
-                crate::specs::json_to_value(tags.clone()),
+                rlmesh::binding::json_to_value(tags.clone()),
             );
             metadata
         });
         Self {
-            observation: Space::new(SpaceSpec::from_wire(env.observation.clone())),
-            action: Space::new(SpaceSpec::from_wire(env.action.clone())),
+            observation: Space::new(rlmesh::binding::space_spec_from_wire(
+                env.observation.clone(),
+            )),
+            action: Space::new(rlmesh::binding::space_spec_from_wire(env.action.clone())),
             metadata,
             script,
             tick: 0,
@@ -351,7 +352,7 @@ impl StandIn {
         self.script.lock().unwrap_or_else(|err| err.into_inner())
     }
 
-    fn observation_at(&self, tick: usize) -> Result<crate::Value> {
+    fn observation_at(&self, tick: usize) -> Result<rlmesh::Value> {
         let seed = {
             let script = self.script();
             let last = script.observations.len().saturating_sub(1);
@@ -361,10 +362,10 @@ impl StandIn {
                 .copied()
                 .unwrap_or_default()
         };
-        let wire = self.observation.spec().wire();
+        let wire = rlmesh::binding::space_spec_wire(self.observation.spec());
         let sampled = rlmesh_spaces::sample_seeded(wire, seed)
-            .map_err(|err| crate::Error::invalid_argument(err.to_string()))?;
-        space_codec::value_from_space(wire, sampled)
+            .map_err(|err| rlmesh::Error::invalid_argument(err.to_string()))?;
+        rlmesh::binding::value_from_space(wire, sampled)
     }
 }
 
@@ -381,7 +382,7 @@ impl Env for StandIn {
         &mut self,
         _seed: Option<i64>,
         _options: Option<&InfoDict>,
-    ) -> Result<(crate::Value, InfoDict)> {
+    ) -> Result<(rlmesh::Value, InfoDict)> {
         self.tick = 0;
         self.script().actions.clear();
         Ok((self.observation_at(0)?, InfoDict::new()))
@@ -389,10 +390,13 @@ impl Env for StandIn {
 
     fn step(
         &mut self,
-        action: Option<crate::Value>,
-    ) -> Result<(crate::Value, f64, bool, bool, InfoDict)> {
+        action: Option<rlmesh::Value>,
+    ) -> Result<(rlmesh::Value, f64, bool, bool, InfoDict)> {
         if let Some(action) = action {
-            let action = space_codec::value_to_space(self.action.spec().wire(), &action)?;
+            let action = rlmesh::binding::value_to_space(
+                rlmesh::binding::space_spec_wire(self.action.spec()),
+                &action,
+            )?;
             self.script().actions.push(action);
         }
         self.tick += 1;
@@ -414,14 +418,14 @@ impl Env for StandIn {
     }
 }
 
-pub(super) fn serve_beside(model_address: &str, env: StandIn) -> Result<crate::EnvServer> {
+pub(super) fn serve_beside(model_address: &str, env: StandIn) -> Result<rlmesh::EnvServer> {
     let base = model_address
         .rsplit_once('/')
         .map_or(model_address, |(base, _)| base);
     let run = uuid::Uuid::new_v4().simple().to_string();
-    let server = crate::EnvServer::new(
+    let server = rlmesh::EnvServer::new(
         env,
-        crate::EnvServerOptions {
+        rlmesh::EnvServerOptions {
             address: Some(format!("{base}/run-{}/env", &run[..12])),
             ..Default::default()
         },
