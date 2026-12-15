@@ -1,10 +1,10 @@
 use core::fmt::Write as _;
 
-use crate::role::error::Advisory;
+use crate::advisory::Advisory;
 use crate::role::fmt::{number, quoted, quoted_range};
 use crate::role::frames::{Attr, FrameRef};
-use crate::role::input::StackPad;
 use crate::role::plan::{ActionSegment, Binding, ImagePlan, ObsPlan, StatePlan, TextPlan};
+use crate::spec::StackPad;
 use rlmesh_protocol::spec::controller::ImageLayout;
 use rlmesh_protocol::spec::plan::Fit;
 

@@ -214,8 +214,8 @@ fn to_chw(tensor: &Tensor) -> Tensor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::role::input::StackPad;
     use crate::role::path::NodePath;
+    use crate::spec::StackPad;
     use rlmesh_protocol::spec::controller::Resample;
     use rlmesh_protocol::spec::plan::Fit;
 

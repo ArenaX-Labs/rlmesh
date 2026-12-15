@@ -1,5 +1,3 @@
-use core::fmt;
-
 /// A stable category for a resolution failure — the cross-language surface.
 ///
 /// Unlike the human-readable [message](Error::message), which is a snapshot,
@@ -67,57 +65,5 @@ impl Error {
     /// A failure of `code`.
     pub fn new(code: ErrorCode, message: String) -> Self {
         Self { code, message }
-    }
-}
-
-/// How much an advisory should worry an automated consumer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Severity {
-    /// A benign note: an authoring nudge or an explicitly-requested lossy step.
-    Info,
-    /// The binding substituted or fabricated data the model consumes; the run proceeds.
-    Caution,
-}
-
-impl Severity {
-    /// The stable lowercase name (`"info"` / `"caution"`).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Caution => "caution",
-        }
-    }
-}
-
-/// One non-fatal note raised while lowering or binding.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Advisory {
-    /// Its tier.
-    pub severity: Severity,
-    /// What it says.
-    pub message: String,
-}
-
-impl Advisory {
-    /// A benign note (see [`Severity::Info`]).
-    pub fn info(message: impl Into<String>) -> Self {
-        Self {
-            severity: Severity::Info,
-            message: message.into(),
-        }
-    }
-
-    /// A data-substitution/fabrication note (see [`Severity::Caution`]).
-    pub fn caution(message: impl Into<String>) -> Self {
-        Self {
-            severity: Severity::Caution,
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for Advisory {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
     }
 }

@@ -22,7 +22,7 @@ mod envelope;
 mod error;
 mod join;
 mod keys;
-mod lower;
+mod resolve;
 mod role;
 mod rotations;
 mod space_json;
@@ -50,12 +50,12 @@ pub mod v1 {
         DESCRIBE_METADATA_KEY, DESCRIBE_SCHEMA_VERSION, ENV_BRANCH_METADATA_KEY, ENV_METADATA_KEY,
         MODEL_METADATA_KEY,
     };
-    pub use crate::lower::{advisories, resolve};
     pub use crate::path::{NodePath, PathSeg};
     pub use crate::plans::{
         ActionPlan, ActionSegment, Binding as ResolvedAdapter, CropPlan, CustomPlan, HistoryWindow,
         ImagePlan, ObsPlan, PreviousAction, StatePiece, StatePlan, TextPlan,
     };
+    pub use crate::resolve::resolve;
     pub use crate::rotations::convert_rotation;
     pub use crate::space_json::{
         SpaceJsonError, space_dtype_name, space_kind_name, space_spec_from_json, space_spec_to_json,

@@ -91,7 +91,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             }
             return Ok(needs);
         };
-        let advisories = rlmesh_adapters::v1::advisories(&config.adapter);
+        let advisories = config.adapter.advisories();
         for note in &advisories {
             tracing::warn!(
                 env_id = %env_id,

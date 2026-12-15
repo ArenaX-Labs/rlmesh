@@ -1,14 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::advisory::Advisory;
 use crate::role::bind::{LeafKey, Projections, Result, check_geometry, err, index_by_key, seek};
-use crate::role::error::{Advisory, ErrorCode};
+use crate::role::error::ErrorCode;
 use crate::role::fmt::{missing_role_hint, quoted, quoted_encoding, quoted_leaf_keys};
 use crate::role::frames::Attr;
-use crate::role::input::Actuator;
 use crate::role::plan::{ActionPlan, ActionSegment};
 use crate::role::roles::registry;
 use crate::role::state::{check_axis_width, label_permutation, part_suffix};
+use crate::spec::Actuator;
 use rlmesh_protocol::spec::projection::Projection;
+use rlmesh_protocol::spec::rotation::Rotation;
+
+fn encoding(actuator: &Actuator) -> Option<Rotation> {
+    actuator
+        .encoding
+        .as_ref()
+        .map(|encoding| encoding.base().into())
+}
 
 fn check_role_dim_law(role: &str, dim: u32) -> Result<()> {
     if let Some(def) = registry::role_def(role)
@@ -57,8 +66,13 @@ fn label_scatter(role: &str, env: &Actuator, model: &Actuator) -> Result<Option<
 
 fn check_action_dims(model: &Actuator, env: &Actuator, role: &str) -> Result<()> {
     check_role_dim_law(role, model.dim)?;
-    if let (Some(custom), Some(base)) = (model.custom, model.encoding) {
-        if !custom.to_base {
+    if let Some(custom) = model
+        .encoding
+        .as_ref()
+        .and_then(|encoding| encoding.custom())
+    {
+        let base = Rotation::from(custom.base);
+        if custom.to_base.is_none() {
             return Err(err(
                 ErrorCode::Unsupported,
                 format!(
@@ -79,8 +93,8 @@ fn check_action_dims(model: &Actuator, env: &Actuator, role: &str) -> Result<()>
             ));
         }
     }
-    let model_encoding = model.encoding;
-    let env_encoding = env.encoding;
+    let model_encoding = encoding(model);
+    let env_encoding = encoding(env);
     let converting = match (model_encoding, env_encoding) {
         (Some(model_encoding), Some(env_encoding)) => model_encoding != env_encoding,
         _ => false,
@@ -419,8 +433,8 @@ pub(super) fn plan_action(
             role: Some(role.clone()),
             start,
             stop: start + model_component.dim,
-            src_encoding: model_component.encoding,
-            dst_encoding: env_component.encoding,
+            src_encoding: encoding(model_component),
+            dst_encoding: encoding(env_component),
             src_range: if same_range {
                 None
             } else {
@@ -604,11 +618,11 @@ fn check_unit(
 #[cfg(test)]
 mod tests {
     use super::{index_outputs, plan_action};
+    use crate::advisory::Advisory;
+    use crate::role::ErrorCode;
     use crate::role::bind::{Projections, Result};
-    use crate::role::input::{Actuator, CustomArms};
     use crate::role::plan::ActionPlan;
-    use crate::role::{Advisory, ErrorCode};
-    use rlmesh_protocol::spec::rotation::Rotation;
+    use crate::spec::{ActionEncoding, Actuator, CustomEncoding, RotationEncoding};
 
     fn plan(
         model: &[Actuator],
@@ -625,55 +639,24 @@ mod tests {
     }
 
     fn component(role: &str) -> Actuator {
-        Actuator {
-            role: Some(role.to_owned()),
-            dim: 1,
-            encoding: None,
-            custom: None,
-            range: None,
-            binary: false,
-            scale: None,
-            offset: None,
-            axis_scale: None,
-            axis_offset: None,
-            invert: false,
-            threshold: None,
-            clip: false,
-            fill: 0.0,
-            optional: false,
-            frame: None,
-            part: None,
-            labels: None,
-            reference: None,
-            polarity: None,
-            unit: None,
-        }
+        serde_json::from_value(serde_json::json!({"role": role, "dim": 1})).expect("actuator")
     }
 
     fn opaque(dim: u32, fill: f64) -> Actuator {
-        Actuator {
-            role: None,
-            dim,
-            encoding: None,
-            custom: None,
-            range: None,
-            binary: false,
-            scale: None,
-            offset: None,
-            axis_scale: None,
-            axis_offset: None,
-            invert: false,
-            threshold: None,
-            clip: false,
-            fill,
-            optional: false,
-            frame: None,
-            part: None,
-            labels: None,
-            reference: None,
-            polarity: None,
-            unit: None,
-        }
+        serde_json::from_value(serde_json::json!({"dim": dim, "fill": fill})).expect("actuator")
+    }
+
+    fn native(encoding: RotationEncoding) -> Option<ActionEncoding> {
+        Some(ActionEncoding::Native(encoding))
+    }
+
+    fn custom_rot6d(to_base: bool) -> Option<ActionEncoding> {
+        Some(ActionEncoding::Custom(CustomEncoding {
+            base: RotationEncoding::Rot6d,
+            name: "custom".to_owned(),
+            from_base: (!to_base).then(|| "pkg.mod:pack".to_owned()),
+            to_base: to_base.then(|| "pkg.mod:unpack".to_owned()),
+        }))
     }
 
     fn layout(components: Vec<Actuator>) -> Vec<Actuator> {
@@ -695,14 +678,10 @@ mod tests {
     fn rejects_custom_action_encoding_with_a_non_base_width() {
         let mut model_rot = component("custom/rot");
         model_rot.dim = 3;
-        model_rot.encoding = Some(Rotation::Rot6d);
-        model_rot.custom = Some(CustomArms {
-            from_base: false,
-            to_base: true,
-        });
+        model_rot.encoding = custom_rot6d(true);
         let mut env_rot = component("custom/rot");
         env_rot.dim = 6;
-        env_rot.encoding = Some(Rotation::Rot6d);
+        env_rot.encoding = native(RotationEncoding::Rot6d);
         let error = plan(
             &layout(vec![model_rot]),
             &layout(vec![env_rot]),
@@ -722,12 +701,12 @@ mod tests {
         let rotation = |dim, encoding| {
             let mut rot = component("custom/rot");
             rot.dim = dim;
-            rot.encoding = Some(encoding);
+            rot.encoding = native(encoding);
             rot
         };
-        let mut model_rot = rotation(4, Rotation::QuatXyzw);
+        let mut model_rot = rotation(4, RotationEncoding::QuatXyzw);
         model_rot.axis_scale = Some(vec![1.0, 1.0, 1.0, 10.0]);
-        let env_rot = rotation(3, Rotation::EulerXyz);
+        let env_rot = rotation(3, RotationEncoding::EulerXyz);
         let error = plan(
             &layout(vec![model_rot.clone()]),
             &layout(vec![env_rot]),
@@ -742,7 +721,7 @@ mod tests {
             "{}",
             error.message
         );
-        let same = rotation(4, Rotation::QuatXyzw);
+        let same = rotation(4, RotationEncoding::QuatXyzw);
         assert!(
             plan(
                 &layout(vec![model_rot]),
@@ -896,22 +875,18 @@ mod tests {
     #[test]
     fn action_dims_are_checked_per_rule() {
         use super::check_action_dims;
-        use crate::role::input::CustomArms;
 
-        let rot = |dim: u32, encoding: Option<Rotation>| Actuator {
+        let rot = |dim: u32, encoding: Option<RotationEncoding>| Actuator {
             dim,
-            encoding,
+            encoding: encoding.map(ActionEncoding::Native),
             ..component("custom/rot")
         };
         let custom = |to_base: bool, dim: u32| Actuator {
-            custom: Some(CustomArms {
-                from_base: false,
-                to_base,
-            }),
-            ..rot(dim, Some(Rotation::Rot6d))
+            encoding: custom_rot6d(to_base),
+            ..rot(dim, None)
         };
-        let quat = Some(Rotation::QuatXyzw);
-        let euler = Some(Rotation::EulerXyz);
+        let quat = Some(RotationEncoding::QuatXyzw);
+        let euler = Some(RotationEncoding::EulerXyz);
         let scaled = Actuator {
             axis_scale: Some(vec![1.0; 4]),
             ..rot(4, quat)
@@ -935,13 +910,13 @@ mod tests {
             (
                 "a custom with its action arm",
                 custom(true, 6),
-                rot(6, Some(Rotation::Rot6d)),
+                rot(6, Some(RotationEncoding::Rot6d)),
                 None,
             ),
             (
                 "a custom without it",
                 custom(false, 6),
-                rot(6, Some(Rotation::Rot6d)),
+                rot(6, Some(RotationEncoding::Rot6d)),
                 Some(ErrorCode::Unsupported),
             ),
             ("a quaternion to Euler", rot(4, quat), rot(3, euler), None),
@@ -1016,7 +991,7 @@ mod tests {
     #[test]
     fn a_unit_mismatch_is_the_factor_that_rescales_it() {
         use super::check_unit;
-        use crate::role::error::Severity;
+        use crate::advisory::AdvisorySeverity;
         use rlmesh_protocol::spec::projection::Projection;
 
         let side = |unit: Option<f64>, range: Option<(f64, f64)>, scale: Option<f64>| Actuator {
@@ -1141,7 +1116,7 @@ mod tests {
             .expect("noted");
             assert_eq!(got, None);
             assert_eq!(advisories.len(), 1, "{who}");
-            assert_eq!(advisories[0].severity, Severity::Info);
+            assert_eq!(advisories[0].severity, AdvisorySeverity::Info);
             assert!(
                 advisories[0]
                     .message

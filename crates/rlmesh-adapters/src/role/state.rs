@@ -1,21 +1,26 @@
 use std::collections::BTreeMap;
 
+use crate::advisory::Advisory;
 use crate::role::action::ModelOutputs;
 use crate::role::bind::{
     LeafKey, Projections, Result, check_geometry, check_provenance, err, seek,
 };
-use crate::role::error::{Advisory, ErrorCode};
+use crate::role::error::ErrorCode;
 use crate::role::fmt::{
     missing_role_hint, quoted, quoted_accept_set, quoted_encoding, quoted_leaf_keys,
 };
 use crate::role::frames::Attr;
-use crate::role::input::{Accept, EnvState, Piece, State};
 use crate::role::path::NodePath;
 use crate::role::plan::{PreviousAction, StatePiece, StatePlan};
+use crate::spec::{
+    AcceptSet, ConcatPart, EnvState, PartSource, RotationEncoding, State, StateContainer,
+    StateEncoding,
+};
 use rlmesh_protocol::spec::projection::Projection;
 use rlmesh_protocol::spec::rotation::Rotation;
+use rlmesh_protocol::wire::part::DType;
 
-fn fill_width(component: &Piece, role: &str, at: &str) -> Result<u32> {
+fn fill_width(component: &ConcatPart, role: &str, at: &str) -> Result<u32> {
     if component.index.is_some() {
         return Ok(1);
     }
@@ -25,8 +30,8 @@ fn fill_width(component: &Piece, role: &str, at: &str) -> Result<u32> {
     if let Some(dim) = component.dim {
         return Ok(dim);
     }
-    if let Some(native) = component.encoding.as_ref().and_then(Accept::first_known) {
-        return Ok(native.width());
+    if let Some(native) = component.encoding.as_ref().and_then(StateEncoding::base) {
+        return Ok(native.dims());
     }
     Err(err(
         ErrorCode::MissingWidth,
@@ -45,7 +50,7 @@ pub(super) fn part_suffix(part: Option<&str>) -> String {
     }
 }
 
-fn folded_fill(component: &Piece) -> f64 {
+fn folded_fill(component: &ConcatPart) -> f64 {
     component.fill * component.scale.unwrap_or(1.0) + component.offset.unwrap_or(0.0)
 }
 
@@ -54,7 +59,7 @@ fn fill_piece(
     fill: f64,
     absent_role: Option<String>,
     part: Option<String>,
-    component: &Piece,
+    component: &ConcatPart,
 ) -> StatePiece {
     StatePiece {
         source: NodePath::root(),
@@ -85,7 +90,7 @@ fn fill_piece(
 }
 
 fn previous_action_piece(
-    component: &Piece,
+    component: &ConcatPart,
     role: &str,
     at: &str,
     outputs: &ModelOutputs<'_>,
@@ -272,8 +277,8 @@ fn label_gather(
 
 fn select_state_encoding(
     role: &str,
-    env: Option<&Accept<Rotation>>,
-    model: Option<&Accept<Rotation>>,
+    env: Option<&AcceptSet<RotationEncoding>>,
+    model: Option<&AcceptSet<RotationEncoding>>,
 ) -> Result<(Option<Rotation>, Option<Rotation>)> {
     let (env_set, model_set) = match (env, model) {
         (None, None) => return Ok((None, None)),
@@ -298,7 +303,7 @@ fn select_state_encoding(
                 "state role {}: env declares only unrecognized rotation encoding(s) {:?}; \
              upgrade the runtime to one that recognizes them",
                 quoted(role),
-                env_set.names
+                env_set.wire_names()
             ),
         ));
     };
@@ -309,7 +314,7 @@ fn select_state_encoding(
                 "state role {}: model declares only unrecognized rotation encoding(s) {:?}; \
              upgrade the runtime to one that recognizes them",
                 quoted(role),
-                model_set.names
+                model_set.wire_names()
             ),
         ));
     }
@@ -320,6 +325,7 @@ fn select_state_encoding(
             .first_known()
             .expect("model has a recognized encoding")
     };
+    let (native, dst) = (Rotation::from(native), Rotation::from(dst));
     if !native.is_source() && dst != native {
         return Err(err(
             ErrorCode::EncodingMismatch,
@@ -338,6 +344,7 @@ fn select_state_encoding(
 
 pub(super) fn plan_state(
     model_input: &State,
+    dtype: DType,
     placement: NodePath,
     states_by_role: &BTreeMap<LeafKey, &EnvState>,
     outputs: &ModelOutputs<'_>,
@@ -346,8 +353,8 @@ pub(super) fn plan_state(
     projections: &mut Projections,
 ) -> Result<StatePlan> {
     let at = quoted(&placement.to_string());
-    let mut pieces: Vec<StatePiece> = Vec::with_capacity(model_input.pieces.len());
-    for component in &model_input.pieces {
+    let mut pieces: Vec<StatePiece> = Vec::with_capacity(model_input.components.len());
+    for component in &model_input.components {
         let Some(role) = component.role.as_deref() else {
             let width = component
                 .dim
@@ -355,13 +362,14 @@ pub(super) fn plan_state(
             pieces.push(fill_piece(width, component.fill, None, None, component));
             continue;
         };
-        if component.previous {
+        if component.source == PartSource::Action {
             pieces.push(previous_action_piece(
                 component, role, &at, outputs, advisories,
             )?);
             continue;
         }
-        if component.custom.is_some() && component.optional {
+        let custom = component.encoding.as_ref().and_then(StateEncoding::custom);
+        if custom.is_some() && component.optional {
             return Err(err(
                 ErrorCode::Unsupported,
                 format!(
@@ -420,38 +428,31 @@ pub(super) fn plan_state(
             &at,
             "env leaf",
         )?;
-        let model_set = match component.encoding.as_ref() {
-            Some(encoding) => {
-                if let (Some(custom), Some(base)) = (component.custom, encoding.first_known()) {
-                    if !custom.from_base {
-                        return Err(err(
-                            ErrorCode::Unsupported,
-                            format!(
-                                "state role {}: an observation custom encoding needs from_base",
-                                quoted(role)
-                            ),
-                        ));
-                    }
-                    let base_dims = base.width();
-                    if component.index.is_some()
-                        || component.dim.is_some_and(|dim| dim != base_dims)
-                    {
-                        return Err(err(
-                            ErrorCode::Unsupported,
-                            format!(
-                                "state role {}: a custom encoding keeps its base width; drop \
-                                 index and set dim to {base_dims} or omit it",
-                                quoted(role)
-                            ),
-                        ));
-                    }
-                }
-                Some(encoding)
+        let model_set = component.encoding.as_ref().map(StateEncoding::accept_set);
+        if let Some(custom) = custom {
+            if custom.from_base.is_none() {
+                return Err(err(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "state role {}: an observation custom encoding needs from_base",
+                        quoted(role)
+                    ),
+                ));
             }
-            None => None,
-        };
+            let base_dims = custom.base.dims();
+            if component.index.is_some() || component.dim.is_some_and(|dim| dim != base_dims) {
+                return Err(err(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "state role {}: a custom encoding keeps its base width; drop \
+                                 index and set dim to {base_dims} or omit it",
+                        quoted(role)
+                    ),
+                ));
+            }
+        }
         let (src_encoding, dst_encoding) =
-            select_state_encoding(role, env_state.encoding.as_ref(), model_set)?;
+            select_state_encoding(role, env_state.encoding.as_ref(), model_set.as_ref())?;
         if let Some(src) = src_encoding
             && !src.is_source()
             && component.post_rotate.is_some()
@@ -576,7 +577,10 @@ pub(super) fn plan_state(
             src_dim: env_state.slice_offset.and(env_state.dim),
             src_encoding,
             dst_encoding,
-            post_rotate: component.post_rotate,
+            post_rotate: component
+                .post_rotate
+                .as_ref()
+                .map(|literal| literal.matrix()),
             dim: component
                 .dim
                 .or_else(|| component.labels.as_ref().map(|labels| labels.len() as u32)),
@@ -608,9 +612,9 @@ pub(super) fn plan_state(
         pad_to: model_input.pad_to,
         clip: model_input.clip,
         native_width,
-        dtype: model_input.dtype,
+        dtype,
         reshape: model_input.reshape.clone(),
-        list: model_input.list,
+        list: model_input.container == StateContainer::List,
     })
 }
 
@@ -618,7 +622,7 @@ fn check_state_polarity(
     role: &str,
     at: &str,
     env_state: &EnvState,
-    component: &Piece,
+    component: &ConcatPart,
     advisories: &mut Vec<Advisory>,
     projections: &mut Projections,
 ) -> Result<Option<f64>> {
@@ -673,18 +677,8 @@ fn check_state_polarity(
 mod encoding_selection_tests {
     use super::*;
 
-    fn set(json: &str) -> Accept<Rotation> {
-        let names: Vec<String> = match serde_json::from_str(json).expect("parse accept-set") {
-            serde_json::Value::String(one) => vec![one],
-            many => serde_json::from_value(many).expect("names"),
-        };
-        Accept {
-            known: names
-                .iter()
-                .filter_map(|n| Rotation::from_name(n))
-                .collect(),
-            names,
-        }
+    fn set(json: &str) -> AcceptSet<RotationEncoding> {
+        serde_json::from_str(json).expect("parse accept-set")
     }
 
     #[test]
@@ -786,60 +780,35 @@ mod encoding_selection_tests {
 
 #[cfg(test)]
 mod plan_state_tests {
-    use crate::role::bind::bind;
+    use std::collections::BTreeMap;
+
+    use crate::role::bind::{bind, declare};
     use crate::role::error::ErrorCode;
-    use crate::role::input::{
-        Accept, CustomArms, Env, EnvState, Leaf, LeafKind, Piece, Spec, State,
-    };
     use crate::role::path::NodePath;
     use crate::role::plan::{ObsPlan, StatePiece};
+    use crate::spec::{
+        AcceptSet, Action, ConcatPart, CustomEncoding, EnvFeature, EnvFeatures, EnvState,
+        InputNode, ModelLeaf, ModelSpec, RotationEncoding, RotationLiteral, State, StateEncoding,
+        Timing,
+    };
     use rlmesh_protocol::spec::projection::Projection;
-    use rlmesh_protocol::spec::rotation::Rotation;
-    use rlmesh_protocol::wire::part::DType;
 
     const ROLE: &str = "proprio/eef_rot";
 
     type Width = Result<Option<u32>, ErrorCode>;
 
-    fn accept(rotation: Rotation) -> Accept<Rotation> {
-        Accept {
-            names: vec![rotation.to_string()],
-            known: vec![rotation],
-        }
+    fn piece() -> ConcatPart {
+        serde_json::from_value(serde_json::json!(ROLE)).expect("part")
     }
 
-    fn piece() -> Piece {
-        Piece {
-            role: Some(ROLE.into()),
-            previous: false,
-            encoding: None,
-            custom: None,
-            dim: None,
-            index: None,
-            range: None,
-            optional: false,
-            fill: 0.0,
-            post_rotate: None,
-            scale: None,
-            offset: None,
-            axis_scale: None,
-            axis_offset: None,
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-        }
-    }
-
-    fn feature(dim: Option<u32>, encoding: Option<Rotation>) -> EnvState {
+    fn feature(dim: Option<u32>, encoding: Option<RotationEncoding>) -> EnvState {
         EnvState {
             source: NodePath::root().push_key("rot"),
             role: ROLE.into(),
             part: None,
             slice_offset: None,
             dim,
-            encoding: encoding.map(accept),
+            encoding: encoding.map(AcceptSet::single),
             range: None,
             frame: None,
             provenance: None,
@@ -849,30 +818,36 @@ mod plan_state_tests {
     }
 
     fn plan(
-        model: Piece,
+        model: ConcatPart,
         env: Option<EnvState>,
         allow: &[Projection],
     ) -> Result<StatePiece, ErrorCode> {
-        let spec = Spec {
-            inputs: vec![Leaf {
-                at: NodePath::root().push_key("state"),
-                kind: LeafKind::State(State {
-                    pieces: vec![model],
-                    pad_to: None,
-                    dtype: DType::F32,
-                    reshape: None,
-                    clip: None,
-                    list: false,
-                }),
-            }],
-            output: Vec::new(),
-            allow: allow.to_vec(),
+        let mut state: State =
+            serde_json::from_value(serde_json::json!({"components": [ROLE]})).expect("state");
+        state.components = vec![model];
+        let spec = ModelSpec {
+            input: InputNode::Dict(BTreeMap::from([(
+                "state".to_owned(),
+                InputNode::Leaf(ModelLeaf::State(state)),
+            )])),
+            output: Action {
+                components: Vec::new(),
+                clip: None,
+            },
+            allow: allow.iter().map(|p| p.name().to_owned()).collect(),
+            timing: Timing::default(),
         };
-        let env = Env {
-            states: env.into_iter().collect(),
-            ..Env::default()
+        let env = EnvFeatures {
+            observation: env.into_iter().map(EnvFeature::State).collect(),
+            action: Action {
+                components: Vec::new(),
+                clip: None,
+            },
+            unknown: Vec::new(),
+            advisories: Vec::new(),
         };
-        let bound = bind(&spec, &env, false).map_err(|e| e.code)?;
+        let declared = declare(&spec).map_err(|e| e.code)?;
+        let bound = bind(&declared, &env, false).map_err(|e| e.code)?;
         match bound.obs_plans.into_iter().next() {
             Some(ObsPlan::State(mut state)) => Ok(state.pieces.remove(0)),
             other => panic!("not a state plan: {other:?}"),
@@ -881,7 +856,7 @@ mod plan_state_tests {
 
     #[test]
     fn an_absent_optional_part_fills_with_its_affine_folded_in() {
-        let model = Piece {
+        let model = ConcatPart {
             optional: true,
             dim: Some(2),
             fill: 2.0,
@@ -893,7 +868,7 @@ mod plan_state_tests {
         assert_eq!(filled.fill, Some(6.5));
         assert_eq!(filled.absent_role.as_deref(), Some(ROLE));
         assert_eq!(filled.width, Some(2));
-        let required = Piece {
+        let required = ConcatPart {
             dim: Some(2),
             ..piece()
         };
@@ -905,27 +880,34 @@ mod plan_state_tests {
 
     #[test]
     fn encodings_customs_and_post_rotations_bind_per_rule() {
-        let quat = Some(Rotation::QuatXyzw);
-        let custom = |from_base: bool, dim: Option<u32>, index: Option<u32>| Piece {
-            encoding: Some(accept(Rotation::QuatXyzw)),
-            custom: Some(CustomArms {
-                from_base,
-                to_base: false,
-            }),
+        let quat = Some(RotationEncoding::QuatXyzw);
+        let custom = |from_base: bool, dim: Option<u32>, index: Option<u32>| ConcatPart {
+            encoding: Some(StateEncoding::Custom(CustomEncoding {
+                base: RotationEncoding::QuatXyzw,
+                name: "custom".to_owned(),
+                from_base: from_base.then(|| "pkg.mod:pack".to_owned()),
+                to_base: (!from_base).then(|| "pkg.mod:unpack".to_owned()),
+            })),
             dim,
             index,
             ..piece()
         };
-        let reads = |encoding: Rotation| Piece {
-            encoding: Some(accept(encoding)),
+        let reads = |encoding: RotationEncoding| ConcatPart {
+            encoding: Some(StateEncoding::Native(AcceptSet::single(encoding))),
             ..piece()
         };
-        let rotated = |encoding: Rotation| Piece {
-            post_rotate: Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        let rotated = |encoding: RotationEncoding| ConcatPart {
+            post_rotate: Some(
+                serde_json::from_value::<RotationLiteral>(serde_json::json!({
+                    "encoding": "quat_xyzw",
+                    "value": [0.0, 0.0, 0.0, 1.0],
+                }))
+                .expect("identity"),
+            ),
             ..reads(encoding)
         };
-        let gravity = Some(Rotation::GravityXyz);
-        let cases: Vec<(&str, Piece, EnvState, Width)> = vec![
+        let gravity = Some(RotationEncoding::GravityXyz);
+        let cases: Vec<(&str, ConcatPart, EnvState, Width)> = vec![
             (
                 "a custom from its base",
                 custom(true, None, None),
@@ -958,7 +940,7 @@ mod plan_state_tests {
             ),
             (
                 "an optional custom",
-                Piece {
+                ConcatPart {
                     optional: true,
                     ..custom(true, None, None)
                 },
@@ -967,31 +949,31 @@ mod plan_state_tests {
             ),
             (
                 "a conversion from a native of its width",
-                reads(Rotation::Rot6d),
+                reads(RotationEncoding::Rot6d),
                 feature(Some(4), quat),
                 Ok(Some(6)),
             ),
             (
                 "a conversion from a native off its width",
-                reads(Rotation::Rot6d),
+                reads(RotationEncoding::Rot6d),
                 feature(Some(3), quat),
                 Err(ErrorCode::DimMismatch),
             ),
             (
                 "no conversion, whatever the env's width",
-                reads(Rotation::QuatXyzw),
+                reads(RotationEncoding::QuatXyzw),
                 feature(Some(3), quat),
                 Ok(Some(3)),
             ),
             (
                 "a post-rotation of a rotation",
-                rotated(Rotation::QuatXyzw),
+                rotated(RotationEncoding::QuatXyzw),
                 feature(Some(4), quat),
                 Ok(Some(4)),
             ),
             (
                 "a post-rotation of a direction",
-                rotated(Rotation::GravityXyz),
+                rotated(RotationEncoding::GravityXyz),
                 feature(Some(3), gravity),
                 Err(ErrorCode::EncodingMismatch),
             ),
@@ -1009,13 +991,13 @@ mod plan_state_tests {
             env.labels = Some(vec!["x".into(), "y".into(), "z".into()]);
             env
         };
-        let sliced = |dim: Option<u32>, index: Option<u32>| Piece {
+        let sliced = |dim: Option<u32>, index: Option<u32>| ConcatPart {
             dim,
             index,
             ..piece()
         };
         let select = [Projection::SelectState];
-        let cases: Vec<(&str, Piece, &[Projection], Width)> = vec![
+        let cases: Vec<(&str, ConcatPart, &[Projection], Width)> = vec![
             ("the last index", sliced(None, Some(2)), &[], Ok(Some(1))),
             (
                 "an index past the end",

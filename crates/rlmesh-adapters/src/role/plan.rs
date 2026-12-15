@@ -9,10 +9,10 @@ mod text;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::advisory::Advisory;
 use crate::role::describe;
-use crate::role::error::Advisory;
-use crate::role::input::StackPad;
 use crate::role::path::{NodePath, PathSeg};
+use crate::spec::StackPad;
 use rlmesh_protocol::spec::projection::Projection;
 
 pub use action::{ActionPlan, ActionSegment};
@@ -303,8 +303,8 @@ mod tests {
         ActionPlan, Binding, HistoryWindow, ImagePlan, ObsPlan, PreviousAction, StatePiece,
         StatePlan, TextPlan,
     };
-    use crate::role::input::StackPad;
     use crate::role::path::NodePath;
+    use crate::spec::StackPad;
     use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
     use rlmesh_protocol::spec::plan::Fit;
     use rlmesh_protocol::wire::part::DType;

@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use crate::role::bind::{Result, err, reject_referenced_unknown};
 use crate::role::error::ErrorCode;
 use crate::role::fmt::{quoted, quoted_keys};
-use crate::role::input::{EnvText, Text};
 use crate::role::path::NodePath;
 use crate::role::plan::TextPlan;
+use crate::spec::{EnvText, Text, TextContainer};
 
 pub(super) fn plan_text(
     model_input: &Text,
@@ -32,7 +32,7 @@ pub(super) fn plan_text(
     Ok(TextPlan {
         placement,
         source: env_text.map(|text| text.source.clone()),
-        list: model_input.list,
+        list: model_input.container == TextContainer::List,
         fill: model_input.fill.clone(),
     })
 }

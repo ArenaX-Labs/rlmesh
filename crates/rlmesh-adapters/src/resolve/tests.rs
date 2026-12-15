@@ -1,6 +1,6 @@
 mod unknown_kind_tests {
     use crate::error::ErrorCode;
-    use crate::lower::resolve;
+    use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
 
@@ -214,7 +214,7 @@ mod unknown_kind_tests {
         );
         let adapter = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model).expect("resolves");
         let advisories = adapter.advisories();
-        let hits: Vec<&crate::role::Advisory> = advisories
+        let hits: Vec<&crate::advisory::Advisory> = advisories
             .iter()
             .filter(|a| a.message.contains("ad-hoc role"))
             .collect();
@@ -269,9 +269,9 @@ mod unknown_kind_tests {
 }
 
 mod part_tests {
+    use crate::advisory::AdvisorySeverity;
     use crate::error::ErrorCode;
-    use crate::lower::resolve;
-    use crate::role::Severity as AdvisorySeverity;
+    use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
 
@@ -550,7 +550,7 @@ mod labels_tests {
 
     use crate::apply::{NoCustoms, Value};
     use crate::error::ErrorCode;
-    use crate::lower::resolve;
+    use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
 
@@ -1190,9 +1190,9 @@ mod labels_tests {
 }
 
 mod provenance_tests {
+    use crate::advisory::AdvisorySeverity;
     use crate::error::ErrorCode;
-    use crate::lower::resolve;
-    use crate::role::Severity as AdvisorySeverity;
+    use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
 
@@ -1313,7 +1313,7 @@ mod provenance_tests {
 
 mod projection_tests {
     use crate::error::ErrorCode;
-    use crate::lower::resolve;
+    use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
 
@@ -1375,7 +1375,7 @@ mod projection_tests {
 mod convention_tests {
     use crate::apply::value::{Value, tensor_from_f32, to_f32_vec};
     use crate::error::ErrorCode;
-    use crate::lower::resolve;
+    use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
 
@@ -1564,7 +1564,7 @@ mod convention_tests {
 
 mod lowering_tests {
     use crate::error::ErrorCode;
-    use crate::lower::resolve;
+    use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
 

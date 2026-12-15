@@ -1,15 +1,20 @@
 use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::role::error::{Advisory, Error, ErrorCode};
+use crate::advisory::Advisory;
+use crate::role::error::{Error, ErrorCode};
 use crate::role::fmt::quoted;
 use crate::role::frames::{Attr, FrameRef, Provenance};
-use crate::role::input::{Accept, Actuator, Env, EnvImage, EnvState, EnvText, LeafKind, Spec};
 use crate::role::path::NodePath;
 use crate::role::plan::{ActionPlan, AppliedProjection, Binding, ObsPlan};
 use crate::role::roles::registry;
 use crate::role::{action, custom, image, state, text};
+use crate::spec::{
+    AcceptSet, Actuator, Custom, EnvFeature, EnvFeatures, EnvImage, EnvState, EnvText, Image,
+    ModelLeaf, ModelSpec, PartSource, State, Text,
+};
 use rlmesh_protocol::spec::projection::Projection;
+use rlmesh_protocol::wire::part::DType;
 
 pub(super) type Result<T> = core::result::Result<T, Error>;
 
@@ -104,7 +109,7 @@ fn leaf_key(role: &str, part: Option<&str>, provenance: Option<&str>) -> LeafKey
 pub(super) fn check_provenance(
     role: &str,
     env: Option<&FrameRef>,
-    model: Option<&Accept<Provenance>>,
+    model: Option<&AcceptSet<Provenance>>,
     advisories: &mut Vec<Advisory>,
 ) -> Result<Option<FrameRef>> {
     let attr = Attr::Provenance;
@@ -129,7 +134,7 @@ pub(super) fn check_provenance(
             format!(
                 "role {}: the model declares unrecognized provenance {:?}; this core knows {:?}",
                 quoted(role),
-                set.names,
+                set.wire_names(),
                 attr.vocabulary()
             ),
         ));
@@ -138,7 +143,7 @@ pub(super) fn check_provenance(
         (None, None) => Ok(None),
         (Some(env), None) => Ok(Some(env.clone())),
         (None, Some(set)) => {
-            let declared = set.names.join("|");
+            let declared = set.wire_names().join("|");
             advisories.push(Advisory::caution(format!(
                 "role {}: the model declares provenance {} but the env declares none, so where \
                  the values it was trained on came from cannot be verified -- declare it on the \
@@ -148,15 +153,13 @@ pub(super) fn check_provenance(
             )));
             Ok(Some(FrameRef::from(declared.as_str())))
         }
-        (Some(env), Some(set)) if set.names.iter().any(|name| name == env.as_str()) => {
-            Ok(Some(env.clone()))
-        }
+        (Some(env), Some(set)) if set.wire_names().contains(&env.as_str()) => Ok(Some(env.clone())),
         (Some(env), Some(set)) => Err(err(
             ErrorCode::ProvenanceMismatch,
             format!(
                 "role {}: the model expects provenance {:?} but the env declares {}",
                 quoted(role),
-                set.names,
+                set.wire_names(),
                 quoted(env.as_str()),
             ),
         )),
@@ -229,7 +232,7 @@ pub(super) fn seek<'a, T>(
     by_key: &'a BTreeMap<LeafKey, T>,
     role: &str,
     part: Option<&str>,
-    provenance: Option<&Accept<Provenance>>,
+    provenance: Option<&AcceptSet<Provenance>>,
     seeker: &str,
     what: &str,
     offerer: &str,
@@ -279,12 +282,12 @@ pub(super) fn seek<'a, T>(
     }
     let chosen = match provenance {
         Some(set) => set
-            .names
-            .iter()
+            .wire_names()
+            .into_iter()
             .find_map(|wanted| {
                 candidates
                     .iter()
-                    .find(|((_, _, indexed), _)| indexed.as_deref() == Some(wanted.as_str()))
+                    .find(|((_, _, indexed), _)| indexed.as_deref() == Some(wanted))
                     .copied()
             })
             .or_else(|| (candidates.len() == 1).then(|| candidates[0])),
@@ -310,7 +313,7 @@ pub(super) fn seek<'a, T>(
                     "{seeker}: {what} {} accepts provenance {:?} but the {offerer} declares it \
                      under {offered:?}",
                     quoted(role),
-                    set.names,
+                    set.wire_names(),
                 ),
             ),
         });
@@ -407,29 +410,145 @@ fn project(
     Ok(())
 }
 
-/// Binds `spec` to `env` by role: every model input leaf to the env
+/// A model input leaf whose declaration holds on its own, with what its names resolve to.
+enum Leaf<'a> {
+    Image(&'a Image, image::Checked),
+    State(&'a State, DType),
+    Text(&'a Text),
+    Custom(&'a Custom),
+}
+
+/// A model spec whose declarations hold on their own: its input leaves in tree order, its
+/// action layout and the projections it allows.
+pub struct Declared<'a> {
+    leaves: Vec<(NodePath, Leaf<'a>)>,
+    output: &'a [Actuator],
+    allow: Vec<Projection>,
+}
+
+/// Checks what `spec` alone can get wrong, before it meets an env: an unknown projection, kind,
+/// role, resample, crop mode, channel order or dtype, a contradictory crop or fill, and a clip
+/// on the model's action.
+pub fn declare(spec: &ModelSpec) -> Result<Declared<'_>> {
+    let allow = spec
+        .allow
+        .iter()
+        .map(|name| {
+            Projection::from_name(name).ok_or_else(|| {
+                let known: Vec<&str> = Projection::ALL.iter().map(|p| p.name()).collect();
+                err(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "model spec allows unknown projection {}; the named projections are {known:?}",
+                        quoted(name)
+                    ),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let leaves = spec
+        .input
+        .leaves()
+        .into_iter()
+        .map(|(placement, leaf)| {
+            let leaf = declare_leaf(leaf, &placement)?;
+            Ok((placement, leaf))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if spec.output.clip.is_some() {
+        return Err(err(
+            ErrorCode::Unsupported,
+            "clip is an env-side actuator clamp; the model action declaration must leave it unset"
+                .to_owned(),
+        ));
+    }
+    Ok(Declared {
+        leaves,
+        output: &spec.output.components,
+        allow,
+    })
+}
+
+fn declare_leaf<'a>(leaf: &'a ModelLeaf, placement: &NodePath) -> Result<Leaf<'a>> {
+    let at = quoted(&placement.to_string());
+    let check = |role: &str| {
+        registry::check_role(role).map_err(|reason| {
+            err(
+                ErrorCode::UnsupportedKind,
+                format!(
+                    "model input {at}: {reason}; if a newer peer wrote it, upgrade the runtime"
+                ),
+            )
+        })
+    };
+    Ok(match leaf {
+        ModelLeaf::Image(input) => {
+            check(&input.role)?;
+            Leaf::Image(input, image::check(input, &at)?)
+        }
+        ModelLeaf::State(input) => {
+            for piece in &input.components {
+                if let Some(role) = &piece.role {
+                    check(role)?;
+                }
+            }
+            Leaf::State(input, dtype(&input.dtype, &at)?)
+        }
+        ModelLeaf::Text(input) => {
+            check(&input.role)?;
+            Leaf::Text(input)
+        }
+        ModelLeaf::Custom(input) => Leaf::Custom(input),
+        ModelLeaf::Unknown { kind, .. } => {
+            return Err(err(
+                ErrorCode::UnsupportedKind,
+                format!(
+                    "model input {at} is of unrecognized kind {}; upgrade the runtime",
+                    quoted(kind)
+                ),
+            ));
+        }
+    })
+}
+
+pub(super) fn dtype(name: &str, at: &str) -> Result<DType> {
+    rlmesh_spaces::DType::from_name(name)
+        .and_then(|dtype| DType::from_code(dtype as u32))
+        .ok_or_else(|| {
+            err(
+                ErrorCode::Unsupported,
+                format!("model input {at}: unknown dtype {}", quoted(name)),
+            )
+        })
+}
+
+/// Binds `model` to `env` by role: every model input leaf to the env
 /// feature it reads (or its fill), every env actuator to the model output
 /// that drives it (or its fill), refusing the first pairing that cannot be
 /// made. Custom inputs need `trust_entrypoints`.
-pub fn bind(spec: &Spec, env: &Env, trust_entrypoints: bool) -> Result<Binding> {
+pub fn bind(model: &Declared<'_>, env: &EnvFeatures, trust_entrypoints: bool) -> Result<Binding> {
     let mut projections = Projections {
-        allowed: spec.allow.clone(),
+        allowed: model.allow.clone(),
         applied: Vec::new(),
     };
-    let outputs = action::index_outputs(&spec.output)?;
-    let images = env
-        .images
-        .iter()
-        .map(|image| (image.role.as_str(), image.part.as_deref(), None, image));
-    let states = env.states.iter().map(|state| {
-        (
+    let outputs = action::index_outputs(model.output)?;
+    let images = env.observation.iter().filter_map(|feature| match feature {
+        EnvFeature::Image(image) => Some((image.role.as_str(), image.part.as_deref(), None, image)),
+        _ => None,
+    });
+    let states = env.observation.iter().filter_map(|feature| match feature {
+        EnvFeature::State(state) => Some((
             state.role.as_str(),
             state.part.as_deref(),
             state.provenance.as_ref().map(FrameRef::as_str),
             state,
-        )
+        )),
+        _ => None,
     });
-    let texts = env.texts.iter().map(|text| (&text.role, text));
+    let texts = env.observation.iter().filter_map(|feature| match feature {
+        EnvFeature::Text(text) => Some((&text.role, text)),
+        _ => None,
+    });
     let images_by_role: BTreeMap<LeafKey, &EnvImage> = index_by_key(images, "env image")?;
     let states_by_role: BTreeMap<LeafKey, &EnvState> = index_by_key(states, "env state")?;
     let texts_by_role: BTreeMap<String, &EnvText> = index_by_role(texts, "env text")?;
@@ -446,20 +565,22 @@ pub fn bind(spec: &Spec, env: &Env, trust_entrypoints: bool) -> Result<Binding> 
         .collect();
 
     let mut quiet: Vec<Advisory> = env.advisories.clone();
-    let mut obs_plans: Vec<ObsPlan> = Vec::with_capacity(spec.inputs.len());
-    for leaf in &spec.inputs {
-        let placement = leaf.at.clone();
-        obs_plans.push(match &leaf.kind {
-            LeafKind::Image(input) => ObsPlan::Image(image::plan_image(
+    let mut obs_plans: Vec<ObsPlan> = Vec::with_capacity(model.leaves.len());
+    for (placement, leaf) in &model.leaves {
+        let placement = placement.clone();
+        obs_plans.push(match leaf {
+            Leaf::Image(input, checked) => ObsPlan::Image(image::plan_image(
                 input,
+                checked,
                 placement,
                 &images_by_role,
                 &unknown_roles,
                 &mut quiet,
                 &mut projections,
             )?),
-            LeafKind::State(input) => ObsPlan::State(state::plan_state(
+            Leaf::State(input, dtype) => ObsPlan::State(state::plan_state(
                 input,
+                *dtype,
                 placement,
                 &states_by_role,
                 &outputs,
@@ -467,14 +588,14 @@ pub fn bind(spec: &Spec, env: &Env, trust_entrypoints: bool) -> Result<Binding> 
                 &mut quiet,
                 &mut projections,
             )?),
-            LeafKind::Text(input) => ObsPlan::Text(text::plan_text(
+            Leaf::Text(input) => ObsPlan::Text(text::plan_text(
                 input,
                 placement,
                 &texts_by_role,
                 &unknown_roles,
             )?),
-            LeafKind::Custom { transform } => ObsPlan::Custom(custom::plan_custom(
-                transform,
+            Leaf::Custom(input) => ObsPlan::Custom(custom::plan_custom(
+                &input.transform,
                 placement,
                 trust_entrypoints,
             )?),
@@ -495,33 +616,38 @@ pub fn bind(spec: &Spec, env: &Env, trust_entrypoints: bool) -> Result<Binding> 
         .collect();
 
     let action_plan = action::plan_action(
-        &env.action,
-        env.clip,
+        &env.action.components,
+        env.action.clip,
         &outputs,
         &mut quiet,
         &mut projections,
     )?;
-    project(&mut projections, &outputs, &action_plan, &env.action)?;
+    project(
+        &mut projections,
+        &outputs,
+        &action_plan,
+        &env.action.components,
+    )?;
 
     let mut ad_hoc: BTreeSet<&str> = BTreeSet::new();
-    for leaf in &spec.inputs {
-        match &leaf.kind {
-            LeafKind::Image(input) => {
+    for (_, leaf) in &model.leaves {
+        match leaf {
+            Leaf::Image(input, _) => {
                 if !has_role(&images_by_role, &input.role) {
                     ad_hoc.insert(&input.role);
                 }
             }
-            LeafKind::State(input) => {
+            Leaf::State(input, _) => {
                 ad_hoc.extend(
                     input
-                        .pieces
+                        .components
                         .iter()
-                        .filter(|piece| !piece.previous)
+                        .filter(|piece| piece.source != PartSource::Action)
                         .filter_map(|piece| piece.role.as_deref())
                         .filter(|role| !has_role(&states_by_role, role)),
                 );
             }
-            LeafKind::Text(input) if !texts_by_role.contains_key(&input.role) => {
+            Leaf::Text(input) if !texts_by_role.contains_key(&input.role) => {
                 ad_hoc.insert(&input.role);
             }
             _ => {}
@@ -593,8 +719,9 @@ pub fn bind(spec: &Spec, env: &Env, trust_entrypoints: bool) -> Result<Binding> 
 #[cfg(test)]
 mod geometry_rule_tests {
     use super::check_geometry;
+    use crate::advisory::{Advisory, AdvisorySeverity};
     use crate::role::frames::{Attr, FrameRef};
-    use crate::role::{Advisory, Error, ErrorCode, Severity};
+    use crate::role::{Error, ErrorCode};
 
     fn check(
         attr: Attr,
@@ -636,7 +763,7 @@ mod geometry_rule_tests {
             Some("robot_base")
         );
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].severity, Severity::Caution);
+        assert_eq!(notes[0].severity, AdvisorySeverity::Caution);
         assert!(
             notes[0].message.contains("declares frame \"robot_base\"")
                 && notes[0].message.contains("cannot be verified"),

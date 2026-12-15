@@ -471,7 +471,8 @@ impl PyAdapterPlan {
     /// the "warn" subset of `describe`, empty when nothing noteworthy happened.
     /// Each note carries a severity tier (`"info"` / `"caution"`).
     fn advisories(&self) -> Vec<PyAdvisory> {
-        rlmesh_adapters::v1::advisories(&self.adapter)
+        self.adapter
+            .advisories()
             .into_iter()
             .map(PyAdvisory::from)
             .collect()

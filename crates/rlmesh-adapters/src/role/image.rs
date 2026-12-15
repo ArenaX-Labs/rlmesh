@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
 
-use crate::role::bind::{LeafKey, Projections, Result, err, seek};
-use crate::role::error::{Advisory, ErrorCode};
+use crate::advisory::Advisory;
+use crate::apply::RESAMPLES;
+use crate::role::bind::{LeafKey, Projections, Result, dtype, err, seek};
+use crate::role::error::ErrorCode;
 use crate::role::fmt::{quoted, quoted_leaf_keys};
-use crate::role::input::{Crop, EnvImage, Image, StackPad};
 use crate::role::path::NodePath;
 use crate::role::plan::{CropPlan, ImagePlan};
 use crate::role::roles::registry;
 use crate::role::state::part_suffix;
-use rlmesh_protocol::spec::controller::ImageLayout;
+use crate::spec::{CHANNEL_ORDERS, CROP_MODES, EnvImage, Image, StackPad};
+use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
 use rlmesh_protocol::spec::image::crop_cut;
 use rlmesh_protocol::spec::plan::Fit;
 use rlmesh_protocol::spec::projection::Projection;
@@ -16,16 +18,28 @@ use rlmesh_protocol::wire::part::DType;
 
 const MAX_STACK_SPAN: i32 = 128;
 
-pub(super) fn plan_image(
-    model_input: &Image,
-    placement: NodePath,
-    images_by_role: &BTreeMap<LeafKey, &EnvImage>,
-    unknown_roles: &BTreeMap<String, String>,
-    advisories: &mut Vec<Advisory>,
-    projections: &mut Projections,
-) -> Result<ImagePlan> {
-    let at = quoted(&placement.to_string());
-    if model_input.fill.is_some() && !model_input.optional {
+/// A model's training-time center crop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Crop {
+    /// Side fraction kept on each axis.
+    fraction: f64,
+    /// The area fraction, when the spec declared it that way.
+    area: Option<f64>,
+    /// An integer cut before the resize (`slice`), rather than the box the resize samples
+    /// through (`zoom`).
+    slice: bool,
+}
+
+/// What an image declaration's names and crop resolve to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Checked {
+    resample: Resample,
+    dtype: DType,
+    crop: Option<Crop>,
+}
+
+pub(super) fn check(input: &Image, at: &str) -> Result<Checked> {
+    if input.fill.is_some() && !input.optional {
         return Err(err(
             ErrorCode::Unsupported,
             format!(
@@ -34,6 +48,65 @@ pub(super) fn plan_image(
             ),
         ));
     }
+    let resample = Resample::parse(&input.resample)
+        .filter(|_| RESAMPLES.contains(&input.resample.as_str()))
+        .ok_or_else(|| {
+            err(
+                ErrorCode::Unsupported,
+                format!(
+                    "model input {at}: unsupported resample {}; expected one of {RESAMPLES:?}",
+                    quoted(&input.resample),
+                ),
+            )
+        })?;
+    for (field, value, vocabulary) in [
+        ("crop_mode", &input.crop_mode, CROP_MODES),
+        ("channel_order", &input.channel_order, CHANNEL_ORDERS),
+    ] {
+        if !vocabulary.contains(&value.as_str()) {
+            return Err(err(
+                ErrorCode::Unsupported,
+                format!(
+                    "model input {at}: unsupported {field} {}; expected one of {vocabulary:?}",
+                    quoted(value)
+                ),
+            ));
+        }
+    }
+    if input.crop.is_some() && input.crop_area.is_some() {
+        return Err(err(
+            ErrorCode::Unsupported,
+            format!(
+                "model input {at}: pass crop (a side fraction) or crop_area (an area \
+                 fraction), not both"
+            ),
+        ));
+    }
+    let crop = input
+        .crop
+        .or_else(|| input.crop_area.map(f64::sqrt))
+        .map(|fraction| Crop {
+            fraction,
+            area: input.crop_area,
+            slice: input.crop_mode == "slice",
+        });
+    Ok(Checked {
+        resample,
+        dtype: dtype(&input.dtype, at)?,
+        crop,
+    })
+}
+
+pub(super) fn plan_image(
+    model_input: &Image,
+    checked: &Checked,
+    placement: NodePath,
+    images_by_role: &BTreeMap<LeafKey, &EnvImage>,
+    unknown_roles: &BTreeMap<String, String>,
+    advisories: &mut Vec<Advisory>,
+    projections: &mut Projections,
+) -> Result<ImagePlan> {
+    let at = quoted(&placement.to_string());
     let bound = seek(
         images_by_role,
         &model_input.role,
@@ -79,7 +152,7 @@ pub(super) fn plan_image(
     }
     let Some(env_image) = env_image else {
         if model_input.optional {
-            return zero_fill_image_plan(model_input, placement);
+            return zero_fill_image_plan(model_input, checked, placement);
         }
         return Err(err(
             ErrorCode::MissingRole,
@@ -125,7 +198,7 @@ pub(super) fn plan_image(
         (None, Some(width)) => Some((env_image.height, width)),
         (None, None) => None,
     };
-    let swap_rb = model_input.bgr;
+    let swap_rb = model_input.channel_order == "bgr";
     if let Some(channels) = model_input
         .channels
         .or(Some(env_image.channels))
@@ -147,7 +220,7 @@ pub(super) fn plan_image(
             }
         }
     }
-    let crop = crop_plan(model_input, env_image);
+    let crop = crop_plan(checked.crop, env_image);
     let fit = resolve_fit(model_input, &at, env_image, size, crop.as_ref())?;
     let offsets = stack_window(model_input, &at)?;
     let processed = match size {
@@ -165,14 +238,14 @@ pub(super) fn plan_image(
     Ok(ImagePlan {
         placement,
         source: env_image.source.clone(),
-        src_layout: env_image.layout,
-        dst_layout: model_input.layout,
+        src_layout: env_image.layout.into(),
+        dst_layout: model_input.layout.into(),
         flip: env_image.upside_down != model_input.upside_down,
         size,
         fit,
-        resample: model_input.resample,
-        dtype: model_input.dtype,
-        normalize: model_input.normalize,
+        resample: checked.resample,
+        dtype: checked.dtype,
+        normalize: model_input.normalize.range(),
         lead_dims: model_input.lead_dims,
         src_range: env_image.value_range,
         stack: model_input.stack,
@@ -184,7 +257,7 @@ pub(super) fn plan_image(
         render,
         offsets,
         stack_pad: model_input.stack_pad,
-        frame_bytes: frame_bytes(model_input.dtype, processed, channels),
+        frame_bytes: frame_bytes(checked.dtype, processed, channels),
         role_rebound,
         part,
     })
@@ -194,12 +267,12 @@ fn known_size(env_image: &EnvImage) -> bool {
     env_image.height != 0 && env_image.width != 0
 }
 
-fn crop_plan(model_input: &Image, env_image: &EnvImage) -> Option<CropPlan> {
+fn crop_plan(crop: Option<Crop>, env_image: &EnvImage) -> Option<CropPlan> {
     let Crop {
         fraction,
         area,
         slice,
-    } = model_input.crop?;
+    } = crop?;
     let cut = (slice && env_image.height != 0 && env_image.width != 0).then(|| {
         (
             crop_cut(env_image.height as usize, fraction) as u32,
@@ -214,7 +287,11 @@ fn crop_plan(model_input: &Image, env_image: &EnvImage) -> Option<CropPlan> {
     })
 }
 
-fn zero_fill_image_plan(model_input: &Image, placement: NodePath) -> Result<ImagePlan> {
+fn zero_fill_image_plan(
+    model_input: &Image,
+    checked: &Checked,
+    placement: NodePath,
+) -> Result<ImagePlan> {
     let offsets = stack_window(model_input, &quoted(&placement.to_string()))?;
     let (Some(height), Some(width), Some(channels)) =
         (model_input.height, model_input.width, model_input.channels)
@@ -232,13 +309,13 @@ fn zero_fill_image_plan(model_input: &Image, placement: NodePath) -> Result<Imag
         placement,
         source: NodePath::root(),
         src_layout: ImageLayout::Hwc,
-        dst_layout: model_input.layout,
+        dst_layout: model_input.layout.into(),
         flip: false,
         size: None,
         fit: Fit::Stretch,
-        resample: model_input.resample,
-        dtype: model_input.dtype,
-        normalize: model_input.normalize,
+        resample: checked.resample,
+        dtype: checked.dtype,
+        normalize: model_input.normalize.range(),
         lead_dims: model_input.lead_dims,
         src_range: None,
         stack: model_input.stack,
@@ -250,7 +327,7 @@ fn zero_fill_image_plan(model_input: &Image, placement: NodePath) -> Result<Imag
         render: None,
         offsets,
         stack_pad: model_input.stack_pad,
-        frame_bytes: frame_bytes(model_input.dtype, Some((height, width)), Some(channels)),
+        frame_bytes: frame_bytes(checked.dtype, Some((height, width)), Some(channels)),
         role_rebound: None,
         part: model_input.part.clone(),
     })
@@ -347,7 +424,7 @@ fn resolve_fit(
     let permitted: Vec<Fit> = model_input
         .fit
         .as_ref()
-        .map(|set| set.known.clone())
+        .map(|set| set.known().map(Fit::from).collect())
         .unwrap_or_default();
 
     if aspect_differs {
@@ -367,7 +444,7 @@ fn resolve_fit(
                 "model input {at}: target {target_height}x{target_width} changes the env's \
              {env_height}x{env_width} aspect ratio and the declared fit {:?} names no mode this \
              build recognizes; expected 'stretch', 'crop', or 'pad'",
-                set.names
+                set.wire_names()
             ),
             Some(_) => format!(
                 "model input {at}: every declared fit would upscale {} to \
@@ -387,7 +464,7 @@ fn resolve_fit(
             format!(
                 "model input {at}: the declared fit {:?} names no mode this build \
              recognizes; expected 'stretch', 'crop', or 'pad'",
-                set.names
+                set.wire_names()
             ),
         ));
     }
@@ -440,15 +517,13 @@ fn upscale_remedy(crop: Option<&CropPlan>) -> String {
 mod image_resolve_tests {
     use std::collections::BTreeMap;
 
-    use super::plan_image;
+    use super::{check, plan_image};
     use crate::role::bind::{LeafKey, Projections};
-    use crate::role::input::{Accept, Crop, EnvImage, Image, StackPad};
     use crate::role::path::NodePath;
     use crate::role::{Error, ErrorCode};
-    use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
+    use crate::spec::{AcceptSet, EnvImage, FitMode, Image, ImageLayout, Normalize, StackPad};
     use rlmesh_protocol::spec::plan::Fit;
     use rlmesh_protocol::spec::projection::Projection;
-    use rlmesh_protocol::wire::part::DType;
 
     fn plan(
         model: &Image,
@@ -456,6 +531,7 @@ mod image_resolve_tests {
     ) -> Result<crate::role::plan::ImagePlan, Error> {
         plan_image(
             model,
+            &check(model, "\"\"")?,
             NodePath::root(),
             images,
             &BTreeMap::new(),
@@ -464,17 +540,8 @@ mod image_resolve_tests {
         )
     }
 
-    fn fits(names: &[&str]) -> Accept<Fit> {
-        let known = |name: &str| match name {
-            "stretch" => Some(Fit::Stretch),
-            "crop" => Some(Fit::Crop),
-            "pad" => Some(Fit::Pad),
-            _ => None,
-        };
-        Accept {
-            names: names.iter().map(|name| (*name).to_owned()).collect(),
-            known: names.iter().filter_map(|name| known(name)).collect(),
-        }
+    fn fits(names: &[&str]) -> AcceptSet<FitMode> {
+        serde_json::from_value(serde_json::json!(names)).expect("fit")
     }
 
     fn env_image(height: u32, width: u32) -> EnvImage {
@@ -492,30 +559,13 @@ mod image_resolve_tests {
     }
 
     fn model_image(height: u32, width: u32, allow_upscale: bool) -> Image {
-        Image {
-            offsets: None,
-            stack_pad: StackPad::First,
-            role: "image/primary".to_owned(),
-            part: None,
-            height: Some(height),
-            width: Some(width),
-            layout: ImageLayout::Hwc,
-            channels: None,
-            dtype: DType::U8,
-            normalize: None,
-            lead_dims: 0,
-            upside_down: false,
-            resample: Resample::Bilinear,
-            allow_upscale,
-            fit: None,
-            optional: false,
-            fill: None,
-            stack: 1,
-            crop: None,
-            jpeg_quality: None,
-            bgr: false,
-            render: None,
-        }
+        serde_json::from_value(serde_json::json!({
+            "role": "image/primary",
+            "height": height,
+            "width": width,
+            "allow_upscale": allow_upscale,
+        }))
+        .expect("image")
     }
 
     fn images(env: &EnvImage) -> BTreeMap<LeafKey, &EnvImage> {
@@ -566,7 +616,7 @@ mod image_resolve_tests {
     fn a_frame_window_budgets_its_processed_frame_and_takes_its_limits() {
         let env = env_image(8, 8);
         let mut model = model_image(4, 4, false);
-        model.dtype = DType::F32;
+        model.dtype = "float32".to_owned();
         assert_eq!(
             plan(&model, &images(&env)).expect("ok").frame_bytes,
             4 * 4 * 3 * 4
@@ -724,7 +774,7 @@ mod image_resolve_tests {
     fn normalize_range_overload_maps_into_the_declared_range() {
         let env = env_image(8, 8);
         let mut model = model_image(8, 8, false);
-        model.normalize = Some((-1.0, 1.0));
+        model.normalize = Normalize::Range(-1.0, 1.0);
         let plan = plan(&model, &images(&env)).expect("ok");
         assert_eq!(plan.normalize, Some((-1.0, 1.0)));
     }
@@ -733,7 +783,7 @@ mod image_resolve_tests {
     fn normalize_true_uses_the_unit_interval() {
         let env = env_image(8, 8);
         let mut model = model_image(8, 8, false);
-        model.normalize = Some((0.0, 1.0));
+        model.normalize = Normalize::Unit;
         let plan = plan(&model, &images(&env)).expect("ok");
         assert_eq!(plan.normalize, Some((0.0, 1.0)));
     }
@@ -926,11 +976,7 @@ mod image_resolve_tests {
     fn crop_area_resolves_to_its_side_fraction() {
         let env = env_image(8, 8);
         let mut model = model_image(8, 8, false);
-        model.crop = Some(Crop {
-            fraction: 0.9f64.sqrt(),
-            area: Some(0.9),
-            slice: false,
-        });
+        model.crop_area = Some(0.9);
         let crop = plan(&model, &images(&env)).expect("ok").crop.expect("crop");
         assert!((crop.fraction - 0.9f64.sqrt()).abs() < 1e-12);
         assert_eq!(crop.area, Some(0.9));
@@ -942,11 +988,8 @@ mod image_resolve_tests {
     fn slice_crop_precomputes_the_integer_cut() {
         let env = env_image(480, 480);
         let mut model = model_image(448, 448, true);
-        model.crop = Some(Crop {
-            fraction: 2.0 / 3.0,
-            area: None,
-            slice: true,
-        });
+        model.crop = Some(2.0 / 3.0);
+        model.crop_mode = "slice".to_owned();
         let crop = plan(&model, &images(&env)).expect("ok").crop.expect("crop");
         assert!(crop.slice);
         assert_eq!(crop.cut, Some((320, 320)));
@@ -956,11 +999,7 @@ mod image_resolve_tests {
     fn a_crop_that_shrinks_the_source_below_the_target_needs_allow_upscale() {
         let env = env_image(12, 12);
         let mut model = model_image(8, 8, false);
-        model.crop = Some(Crop {
-            fraction: 0.5,
-            area: None,
-            slice: false,
-        });
+        model.crop = Some(0.5);
         let error = plan(&model, &images(&env)).expect_err("err");
         assert_eq!(error.code, ErrorCode::Unsupported);
         let message = &error.message;
@@ -982,7 +1021,7 @@ mod image_resolve_tests {
         let mut env = env_image(8, 8);
         env.channels = 1;
         let mut model = model_image(8, 8, false);
-        model.bgr = true;
+        model.channel_order = "bgr".to_owned();
         let error = plan(&model, &images(&env)).expect_err("err");
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert!(

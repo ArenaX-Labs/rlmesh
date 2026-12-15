@@ -1,3 +1,4 @@
+use rlmesh_protocol::spec::rotation::Rotation;
 use serde::{Deserialize, Serialize};
 
 /// Rotation representation of a state feature or action component.
@@ -67,6 +68,20 @@ impl RotationEncoding {
             Self::Rot6dRowMajor => "rot6d_rowmajor",
             Self::EulerXyz => "euler_xyz",
             Self::GravityXyz => "gravity_xyz",
+        }
+    }
+}
+
+impl From<RotationEncoding> for Rotation {
+    fn from(encoding: RotationEncoding) -> Self {
+        match encoding {
+            RotationEncoding::QuatXyzw => Rotation::QuatXyzw,
+            RotationEncoding::QuatWxyz => Rotation::QuatWxyz,
+            RotationEncoding::AxisAngle => Rotation::AxisAngle,
+            RotationEncoding::Rot6d => Rotation::Rot6d,
+            RotationEncoding::Rot6dRowMajor => Rotation::Rot6dRowMajor,
+            RotationEncoding::EulerXyz => Rotation::EulerXyz,
+            RotationEncoding::GravityXyz => Rotation::GravityXyz,
         }
     }
 }

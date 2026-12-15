@@ -896,7 +896,9 @@ impl RouteResolver for SpecResolver {
         )?;
         if let Some(context) = &self.context {
             context.set_advisories(
-                rlmesh_adapters::v1::advisories(&parts.plan)
+                parts
+                    .plan
+                    .advisories()
                     .into_iter()
                     .map(crate::adapters::Advisory::from_core)
                     .collect(),

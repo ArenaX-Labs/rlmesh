@@ -159,6 +159,7 @@ mod tests {
     use core::f64;
 
     use crate::role::plan::{ActionPlan, ActionSegment};
+    use crate::spec::Actuator;
 
     fn numbers(values: &[f64]) -> Vec<f32> {
         values.iter().map(|&v| v as f32).collect()
@@ -546,36 +547,18 @@ mod tests {
         piece[0]
     }
 
-    fn gripper(range: Option<(f64, f64)>) -> crate::role::input::Actuator {
-        crate::role::input::Actuator {
-            role: Some("action/gripper".to_owned()),
-            dim: 1,
-            encoding: None,
-            custom: None,
-            range,
-            binary: false,
-            scale: None,
-            offset: None,
-            axis_scale: None,
-            axis_offset: None,
-            invert: false,
-            threshold: None,
-            clip: false,
-            fill: 0.0,
-            optional: false,
-            frame: None,
-            part: None,
-            labels: None,
-            reference: None,
-            polarity: None,
-            unit: None,
-        }
+    fn gripper(range: Option<(f64, f64)>) -> Actuator {
+        let mut gripper: Actuator =
+            serde_json::from_value(serde_json::json!({"role": "action/gripper", "dim": 1}))
+                .expect("actuator");
+        gripper.range = range;
+        gripper
     }
 
     fn resolve(
-        model: crate::role::input::Actuator,
-        env: crate::role::input::Actuator,
-        advisories: &mut Vec<crate::role::Advisory>,
+        model: Actuator,
+        env: Actuator,
+        advisories: &mut Vec<crate::advisory::Advisory>,
     ) -> ActionPlan {
         use crate::role::action::{index_outputs, plan_action};
         use crate::role::bind::Projections;
@@ -595,7 +578,7 @@ mod tests {
 
     #[test]
     fn every_pairing_on_a_range_symmetric_about_zero_sends_what_it_did() {
-        use crate::role::input::Polarity;
+        use crate::spec::Polarity;
         let (mut pairings, mut changed) = (0, Vec::new());
         for env_range in [
             None,
@@ -649,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_polarity_flip_sends_what_invert_sends_on_any_range() {
-        use crate::role::input::Polarity;
+        use crate::spec::Polarity;
         let mut compared = 0;
         let ranges = [None, Some((-1.0, 1.0)), Some((0.0, 1.0)), Some((0.0, 2.0))];
         for env_range in ranges {
@@ -699,7 +682,7 @@ mod tests {
 
     #[test]
     fn a_polarity_flip_closes_a_binary_gripper_on_an_asymmetric_range() {
-        use crate::role::input::Polarity;
+        use crate::spec::Polarity;
         for (env_range, levels) in [((0.0, 1.0), (0.0, 1.0)), ((0.0, 2.0), (0.0, 2.0))] {
             let mut model = gripper(Some((0.0, 1.0)));
             model.polarity = Some(Polarity::Open);

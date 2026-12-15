@@ -631,7 +631,10 @@ impl Adapter {
     /// Non-fatal notes produced while resolving this adapter.
     pub fn advisories(&self) -> Vec<Advisory> {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        core::advisories(&state.parts.plan)
+        state
+            .parts
+            .plan
+            .advisories()
             .into_iter()
             .map(crate::adapters::Advisory::from_core)
             .collect()

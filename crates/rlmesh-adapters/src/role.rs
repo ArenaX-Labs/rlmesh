@@ -2,9 +2,10 @@
 //!
 //! A Gym env publishes its spaces plus sparse v1 tags that say what each leaf means (a role:
 //! `image/primary`, `proprio/eef_rot` in `quat_xyzw`, `action/gripper`); a model declares the
-//! payload it wants (a v1 `ModelSpec`). The crate lowers both ([`input`]), and [`bind()`]
-//! matches every model leaf and env actuator by role, part and provenance. A declared target
-//! size, encoding or range is the consent to convert into it; the lossy fits are the named
+//! payload it wants (a v1 `ModelSpec`). [`declare`] checks what the model's declaration alone
+//! can get wrong, and [`bind()`] matches every model leaf and env actuator by role, part and
+//! provenance. A declared target size, encoding or range is the consent to convert into it; the
+//! lossy fits are the named
 //! [`Projection`](rlmesh_protocol::spec::Projection)s a spec must allow. The result is a
 //! [`Binding`](plan::Binding) of per-leaf plans that [`apply`] runs on every step.
 //!
@@ -28,12 +29,11 @@ mod error;
 mod fmt;
 pub mod frames;
 mod image;
-pub mod input;
 pub mod path;
 pub mod plan;
 pub mod roles;
 mod state;
 mod text;
 
-pub use bind::bind;
-pub use error::{Advisory, Error, ErrorCode, Severity};
+pub use bind::{bind, declare};
+pub use error::{Error, ErrorCode};

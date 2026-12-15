@@ -1,5 +1,5 @@
-use crate::role::input::StackPad;
 use crate::role::path::NodePath;
+use crate::spec::StackPad;
 use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
 use rlmesh_protocol::spec::plan::Fit;
 use rlmesh_protocol::wire::part::DType;

@@ -17,7 +17,7 @@ use crate::apply::{CustomTransform, Value};
 use crate::error::ApplyError;
 use crate::path::NodePath;
 use crate::plans::{Binding as ResolvedAdapter, ImagePlan, ObsPlan, StackedPlacement};
-use crate::role::input::StackPad;
+use crate::spec::StackPad;
 
 // Mirrors the spec's `MAX_STACK`; bounds in-process callers so a window cannot grow without limit.
 const MAX_STACK: usize = 64;
@@ -946,7 +946,7 @@ mod tests {
         let act: crate::space_view::SpaceView =
             serde_json::from_str(r#"{"kind":"box","shape":[1],"dtype":"float32"}"#)
                 .expect("action space");
-        crate::lower::resolve(&tags, &obs, &act, &spec, false).expect("resolves")
+        crate::resolve::resolve(&tags, &obs, &act, &spec, false).expect("resolves")
     }
 
     fn tagged_obs(tag: u8) -> BTreeMap<String, Value> {
@@ -1195,7 +1195,7 @@ mod tests {
         let act: crate::space_view::SpaceView =
             serde_json::from_str(r#"{"kind":"box","shape":[3],"dtype":"float32"}"#)
                 .expect("action space");
-        crate::lower::resolve(&tags, &obs, &act, &spec, false).expect("resolves")
+        crate::resolve::resolve(&tags, &obs, &act, &spec, false).expect("resolves")
     }
 
     fn vector(values: &[f32]) -> Value {

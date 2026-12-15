@@ -1,3 +1,5 @@
+use rlmesh_protocol::spec::controller::ImageLayout as Layout;
+use rlmesh_protocol::spec::plan::Fit;
 use serde::{Deserialize, Serialize};
 
 /// Axis layout of an image value.
@@ -21,6 +23,15 @@ impl ImageLayout {
         match self {
             Self::Hwc => "hwc",
             Self::Chw => "chw",
+        }
+    }
+}
+
+impl From<ImageLayout> for Layout {
+    fn from(layout: ImageLayout) -> Self {
+        match layout {
+            ImageLayout::Hwc => Layout::Hwc,
+            ImageLayout::Chw => Layout::Chw,
         }
     }
 }
@@ -60,6 +71,16 @@ impl FitMode {
             Self::Stretch => "stretch",
             Self::Crop => "crop",
             Self::Pad => "pad",
+        }
+    }
+}
+
+impl From<FitMode> for Fit {
+    fn from(mode: FitMode) -> Self {
+        match mode {
+            FitMode::Stretch => Fit::Stretch,
+            FitMode::Crop => Fit::Crop,
+            FitMode::Pad => Fit::Pad,
         }
     }
 }

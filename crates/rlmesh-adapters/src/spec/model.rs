@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::action::Action;
 use super::leaf_codec::leaf_codec;
+use crate::path::NodePath;
 
 pub use custom::Custom;
 pub use image::{CHANNEL_ORDERS, CROP_MODES, Image, Normalize, StackPad};
@@ -136,6 +137,35 @@ pub enum InputNode {
     Leaf(ModelLeaf),
     Dict(BTreeMap<String, InputNode>),
     Tuple(Vec<InputNode>),
+}
+
+impl InputNode {
+    /// Every leaf with its placement, in document order: dict keys sorted, tuple entries by
+    /// position.
+    pub fn leaves(&self) -> Vec<(NodePath, &ModelLeaf)> {
+        fn walk<'a>(
+            node: &'a InputNode,
+            placement: NodePath,
+            out: &mut Vec<(NodePath, &'a ModelLeaf)>,
+        ) {
+            match node {
+                InputNode::Leaf(leaf) => out.push((placement, leaf)),
+                InputNode::Dict(map) => {
+                    for (key, child) in map {
+                        walk(child, placement.push_key(key.clone()), out);
+                    }
+                }
+                InputNode::Tuple(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        walk(item, placement.push_index(index), out);
+                    }
+                }
+            }
+        }
+        let mut leaves = Vec::new();
+        walk(self, NodePath::root(), &mut leaves);
+        leaves
+    }
 }
 
 impl TreeNode for InputNode {

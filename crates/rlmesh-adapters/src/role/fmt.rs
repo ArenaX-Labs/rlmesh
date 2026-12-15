@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::role::input::Accept;
 use crate::role::roles::registry::is_known_role;
+use crate::spec::{AcceptSet, RotationEncoding};
 use rlmesh_protocol::spec::rotation::Rotation;
 
 pub(crate) fn quoted(value: &str) -> String {
@@ -15,10 +15,10 @@ pub(crate) fn quoted_encoding(value: Option<Rotation>) -> String {
     }
 }
 
-pub(crate) fn quoted_accept_set(value: Option<&Accept<Rotation>>) -> String {
+pub(crate) fn quoted_accept_set(value: Option<&AcceptSet<RotationEncoding>>) -> String {
     match value {
         None => "None".to_owned(),
-        Some(set) => match set.names.as_slice() {
+        Some(set) => match set.wire_names().as_slice() {
             [only] => format!("{only:?}"),
             names => format!("{names:?}"),
         },
