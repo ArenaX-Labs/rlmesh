@@ -39,17 +39,13 @@ def _protocols(root: Path) -> dict[str, dict]:
     if not isinstance(protocols, dict):
         raise SystemExit("[protocols] must be a table of protocol tables")
     for name, entry in protocols.items():
-        for key in ("proto", "baseline", "status", "frozen_in"):
+        for key in ("proto", "baseline"):
             if not isinstance(entry.get(key), str):
                 raise SystemExit(f"[protocols.{name!r}].{key} must be a string")
-        if entry["status"] not in ("provisional", "frozen"):
+        frozen_in = entry.get("frozen_in")
+        if frozen_in is not None and (not isinstance(frozen_in, str) or not frozen_in):
             raise SystemExit(
-                f"[protocols.{name!r}].status must be provisional or frozen"
-            )
-        if (entry["status"] == "frozen") != bool(entry["frozen_in"]):
-            raise SystemExit(
-                f"[protocols.{name!r}]: a frozen protocol names its release tag in "
-                "frozen_in, a provisional one leaves it empty"
+                f"[protocols.{name!r}].frozen_in names the release tag that froze it"
             )
     return protocols
 
@@ -103,7 +99,7 @@ def verify_protocols(root: Path) -> list[str]:
             errors.append(f"{name}: live proto tree missing: {live}")
             continue
         errors.extend(f"{name}: {e}" for e in _reserved(root, live))
-        if entry["status"] == "provisional":
+        if "frozen_in" not in entry:
             errors.extend(f"{name}: {e}" for e in _unbumped_wire_change(root, entry))
             if base.exists():
                 errors.append(
@@ -188,7 +184,7 @@ def _unbumped_wire_change(root: Path, entry: dict) -> list[str]:
 def breaking_protocols(root: Path) -> int:
     status = 0
     for name, entry in _protocols(root).items():
-        if entry["status"] != "frozen":
+        if "frozen_in" not in entry:
             print(f"{name}: provisional, no breaking-change check until it freezes")
             continue
         status |= _breaking_against(root, entry["proto"], entry["frozen_in"])

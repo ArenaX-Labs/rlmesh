@@ -1,26 +1,16 @@
-[workflow]
+[editions]
 source = "crates/rlmesh/src/editions.rs"
 # TODO: 2026.12 is provisional
-current_edition = "2026.12"
+current = "2026.12"
 
-[workflow.dropped_editions]
-"2026.06" = "0.2 replaces the 0.1 gRPC protocol with realtime sessions"
-
-[workflow.editions."2026.06"]
-status = "sealed"
-spec = "docs/editions/2026.06.md"
+[editions.sealed."2026.06"]
 sealed_in = "0.1.0"
 spec_sha256 = "a3dcf2195f6b35819c91192396e94a445c039278d99e20db81fa2a2fe43664a2"
-
-[workflow.editions."2026.12"]
-status = "provisional"
-spec = "docs/editions/2026.12.md"
+dropped = "0.2 replaces the 0.1 gRPC protocol with realtime sessions"
 
 [protocols."rlmesh-realtime-v1"]
 proto = "crates/rlmesh-protocol/proto"
 baseline = "crates/rlmesh-protocol/baselines/rlmesh-realtime-v1"
-status = "provisional"
-frozen_in = ""
 
 [adapters]
 keys = "crates/rlmesh-adapters/src/keys.rs"

@@ -21,6 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import tomllib
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import registry
@@ -28,10 +30,7 @@ from registry import pep440
 
 ROOT = Path(__file__).resolve().parents[2]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-(?:alpha|beta|rc)\.\d+)?$")
-WORKFLOW_EDITION_BLOCK = re.compile(
-    r'^\[workflow\.editions\."(?P<edition>[^"]+)"\]\n.*?(?=^\[[^\]]+\]|\Z)',
-    re.DOTALL | re.MULTILINE,
-)
+TABLE_OUTSIDE_EDITIONS = re.compile(r"^\[(?!editions[.\]])", re.MULTILINE)
 
 
 def _canonical_spec_sha256(path: Path) -> str:
@@ -43,26 +42,7 @@ def _canonical_spec_sha256(path: Path) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _workflow_value(text: str, key: str) -> str:
-    match = re.search(rf'^{key} = "([^"]+)"$', text, re.MULTILINE)
-    if not match:
-        sys.exit(f"{registry.FILE} missing [workflow].{key}")
-    return match.group(1)
-
-
-def _workflow_edition_block(text: str, edition: str) -> re.Match[str] | None:
-    for match in WORKFLOW_EDITION_BLOCK.finditer(text):
-        if match.group("edition") == edition:
-            return match
-    return None
-
-
-def _workflow_edition_status(block: str) -> str | None:
-    match = re.search(r'^status = "([^"]+)"$', block, re.MULTILINE)
-    return match.group(1) if match else None
-
-
-def _update_workflow_manifest(text: str, version: str) -> str:
+def _seal_current_edition(text: str, version: str) -> str:
     """A stable release seals a provisional current edition.
 
     Editions do not follow versions: a new edition is cut by hand, only when a
@@ -70,19 +50,19 @@ def _update_workflow_manifest(text: str, version: str) -> str:
     """
     if registry.release_status(version) != "stable":
         return text
-    edition = _workflow_value(text, "current_edition")
-    match = _workflow_edition_block(text, edition)
-    if match is None or _workflow_edition_status(match.group(0)) != "provisional":
+    editions = tomllib.loads(text)["editions"]
+    edition = editions["current"]
+    if edition in editions.get("sealed", {}):
         return text
-    spec = f"docs/editions/{edition}.md"
+    spec = registry.EDITION_SPEC.format(edition=edition)
     block = (
-        f'[workflow.editions."{edition}"]\n'
-        'status = "sealed"\n'
-        f'spec = "{spec}"\n'
+        f'[editions.sealed."{edition}"]\n'
         f'sealed_in = "{version}"\n'
         f'spec_sha256 = "{_canonical_spec_sha256(ROOT / spec)}"\n\n'
     )
-    return text[: match.start()] + block + text[match.end() :]
+    after = TABLE_OUTSIDE_EDITIONS.search(text, text.index("[editions]"))
+    at = len(text) if after is None else after.start()
+    return text[:at] + block + text[at:]
 
 
 def sub_file(path: Path, pairs: list[tuple[str, str]]) -> None:
@@ -115,7 +95,7 @@ def bump(old: str, new: str) -> None:
 
     registry_toml = ROOT / registry.FILE
     text = registry_toml.read_text()
-    sealed = _update_workflow_manifest(text, new)
+    sealed = _seal_current_edition(text, new)
     if sealed != text:
         registry_toml.write_text(sealed)
         print(f"  {registry.FILE}")
@@ -175,29 +155,24 @@ def selfcheck() -> None:
     for entry in inventory.version_files():
         assert entry.render(current) in (ROOT / entry.path).read_text(), entry.path
 
-    manifest = """[workflow]
-current_edition = "2026.12"
+    manifest = """[editions]
+current = "2026.12"
 
-[workflow.editions."2026.06"]
-status = "sealed"
-spec = "docs/editions/2026.06.md"
+[editions.sealed."2026.06"]
 sealed_in = "0.1.0"
 spec_sha256 = "already-sealed"
 
-[workflow.editions."2026.12"]
-status = "provisional"
-spec = "docs/editions/2026.12.md"
-
 [protocols."rlmesh-realtime-v1"]
-status = "provisional"
+proto = "proto"
 """
-    prerelease = _update_workflow_manifest(manifest, "0.2.0-beta.1")
-    assert prerelease == manifest
-    stable = _update_workflow_manifest(manifest, "0.2.0")
-    assert '[workflow.editions."2026.12"]\nstatus = "sealed"' in stable
-    assert 'sealed_in = "0.2.0"' in stable
-    assert 'spec_sha256 = "already-sealed"' in stable
-    assert _update_workflow_manifest(stable, "0.2.1") == stable
+    assert _seal_current_edition(manifest, "0.2.0-beta.1") == manifest
+    stable = _seal_current_edition(manifest, "0.2.0")
+    assert (
+        tomllib.loads(stable)["editions"]["sealed"]["2026.12"]["sealed_in"] == "0.2.0"
+    )
+    assert 'spec_sha256 = "already-sealed"\n\n[editions.sealed."2026.12"]' in stable
+    assert stable.endswith('\n\n[protocols."rlmesh-realtime-v1"]\nproto = "proto"\n')
+    assert _seal_current_edition(stable, "0.2.1") == stable
     print("bump_version self-check passed")
 
 

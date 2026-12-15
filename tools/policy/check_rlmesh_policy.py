@@ -25,6 +25,7 @@ STR_CONST_RE = re.compile(
     r'pub const (?P<name>[A-Z0-9_]+): &str =\s*"(?P<value>[^"]+)";'
 )
 API_METADATA = "tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json"
+SEAL_FIELDS = ("sealed_in", "spec_sha256")
 EDITION_BASE_RE = re.compile(r"^[0-9]{4}\.[0-9]{2}$")
 PRERELEASE_LITERAL_RE = re.compile(
     r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)"
@@ -89,37 +90,39 @@ def selfcheck() -> None:
     assert _check_edition_source(lib, "2026.10", ["2026.10"])
     assert _check_edition_source(lib, "2026.10", ["2026.06", "2026.10", "2027.04"])
 
-    previous = """[workflow]
-current_edition = "2026.10"
+    previous = """[editions]
+current = "2026.10"
 
-[workflow.editions."2026.06"]
-status = "sealed"
+[editions.sealed."2026.06"]
 sealed_in = "0.1.0"
-
-[workflow.editions."2026.10"]
-status = "provisional"
+spec_sha256 = "checksum"
 """
-    assert _sealed_editions(previous) == {"2026.06"}
-    sealed = tomllib.loads(previous)["workflow"]["editions"]
-    reason = {"2026.06": "0.2 is a major break"}
-    assert not _check_dropped_editions(reason, sealed)
-    assert _check_dropped_editions({"2026.06": " "}, sealed)
-    assert _check_dropped_editions({"2026.07": "typo"}, sealed)
-    assert _known_editions(sealed, reason) == ["2026.10"]
-    assert _known_editions(sealed, {}) == ["2026.06", "2026.10"]
+    sealed = tomllib.loads(previous)["editions"]["sealed"]
+    assert _known_editions(sealed, "2026.10") == ["2026.06", "2026.10"]
+    dropped = {"2026.06": {**sealed["2026.06"], "dropped": "0.2 is a major break"}}
+    assert _known_editions(dropped, "2026.10") == ["2026.10"]
+    assert _check_dropped_editions(dropped, "2026.10") == []
+    assert _check_dropped_editions({"2026.06": {"dropped": " "}}, "2026.10")
+    assert _check_dropped_editions(dropped, "2026.06")
 
     assert not _changed_sealed_records(previous, sealed)
-    for field, value in {
-        "status": "provisional",
-        "spec": "replacement.md",
-        "sealed_in": "0.2.0",
-        "spec_sha256": "rewritten checksum",
-    }.items():
+    assert not _changed_sealed_records(previous, dropped)
+    for field, value in {"sealed_in": "0.2.0", "spec_sha256": "rewritten"}.items():
         changed = {name: dict(entry) for name, entry in sealed.items()}
         changed["2026.06"][field] = value
         assert _changed_sealed_records(previous, changed) == ["2026.06"]
     assert _changed_sealed_records(previous, {}) == ["2026.06"]
     assert not _changed_sealed_records("", {})
+    workflow = """[workflow.editions."2026.06"]
+status = "sealed"
+sealed_in = "0.1.0"
+spec_sha256 = "checksum"
+
+[workflow.editions."2026.10"]
+status = "provisional"
+"""
+    assert not _changed_sealed_records(workflow, sealed)
+    assert _changed_sealed_records(workflow, {}) == ["2026.06"]
 
     assert not _check_rust_version("1.99", "1.99")
     assert not _check_rust_version({"version": "1.99.0"}, "1.99")
@@ -145,7 +148,7 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     crates, default_members = registry_module.load_crates(repo_root)
     registry = Registry(repo_root, manifest, crates, default_members)
 
-    workflow = _required_table(manifest, "workflow", errors)
+    editions = _required_table(manifest, "editions", errors)
     workspace_version = _workspace_version(repo_root / "Cargo.toml", errors)
     release_status = None
     if workspace_version is not None:
@@ -169,9 +172,9 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     errors.extend(_validate_published_crates(registry))
     errors.extend(_validate_components(registry))
     errors.extend(_validate_buf_policy(repo_root))
-    errors.extend(_validate_workflow_editions(repo_root, workflow, release_status))
+    errors.extend(_validate_editions(repo_root, editions, release_status))
     errors.extend(
-        _validate_sealed_edition_retention(repo_root, manifest_path, workflow)
+        _validate_sealed_edition_retention(repo_root, manifest_path, editions)
     )
     errors.extend(_validate_adapters(repo_root, manifest.get("adapters", {})))
     errors.extend(_validate_python_public_modules(registry))
@@ -339,13 +342,13 @@ def _check_edition_source(lib_text: str, current: str, known: list[str]) -> list
     if constants.get("CURRENT_WORKFLOW_EDITION") != current:
         errors.append(
             f"CURRENT_WORKFLOW_EDITION is {constants.get('CURRENT_WORKFLOW_EDITION')!r}, "
-            f"[workflow].current_edition is {current!r}"
+            f"[editions].current is {current!r}"
         )
     arms = _edition_arms(lib_text)
     if arms != sorted(known):
         errors.append(
-            f"the Edition enum knows {arms}, but [workflow.editions] minus "
-            f"[workflow.dropped_editions] is {sorted(known)}"
+            f"the Edition enum knows {arms}, but the current edition and the "
+            f"undropped sealed ones are {sorted(known)}"
         )
     return errors
 
@@ -365,179 +368,153 @@ def _validate_buf_policy(repo_root: Path) -> list[str]:
     return errors
 
 
-def _known_editions(editions: dict[str, Any], dropped: Any) -> list[str]:
-    """The editions a build knows: every recorded edition not dropped."""
-    gone = set(dropped) if isinstance(dropped, dict) else set()
-    return sorted(edition for edition in editions if edition not in gone)
+def _known_editions(sealed: dict[str, Any], current: str) -> list[str]:
+    """The editions a build knows: the current one and every sealed one not dropped."""
+    kept = {
+        name
+        for name, entry in sealed.items()
+        if not (isinstance(entry, dict) and "dropped" in entry)
+    }
+    return sorted(kept | {current})
 
 
-def _validate_workflow_editions(
-    repo_root: Path, workflow: dict[str, Any], release_status: str | None
+def _validate_editions(
+    repo_root: Path, editions: dict[str, Any], release_status: str | None
 ) -> list[str]:
     errors: list[str] = []
-    editions = workflow.get("editions")
-    if not isinstance(editions, dict):
-        return ["missing [workflow.editions] table"]
-    known = _known_editions(editions, workflow.get("dropped_editions"))
-
-    current_edition = workflow.get("current_edition")
-    if not isinstance(current_edition, str) or not EDITION_BASE_RE.match(
-        current_edition
-    ):
-        errors.append("[workflow].current_edition must be `YYYY.MM` (zero-padded)")
-        current_edition = ""
-    elif current_edition not in known:
+    sealed = editions.get("sealed", {})
+    if not isinstance(sealed, dict):
+        return ["[editions.sealed] must be a table of sealed editions"]
+    current = editions.get("current")
+    if not isinstance(current, str) or not EDITION_BASE_RE.match(current):
+        errors.append("[editions].current must be `YYYY.MM` (zero-padded)")
+        current = ""
+    known = _known_editions(sealed, current)
+    if current and max(known) != current:
         errors.append(
-            f"[workflow].current_edition {current_edition!r} must be a recorded, "
-            "undropped [workflow.editions] entry"
+            f"[editions].current is {current!r}, but {max(known)!r} is newer; the "
+            "current edition is the newest one a build knows"
         )
-    elif known and max(known) != current_edition:
+    if current and current not in sealed and release_status == "stable":
         errors.append(
-            f"[workflow].current_edition is {current_edition!r}, but {max(known)!r} is "
-            "newer; the current edition is the newest one a build knows"
+            f"edition {current!r}: stable releases must not ship provisional "
+            "editions; seal the edition first"
         )
+    for edition in [current] if current and current not in sealed else []:
+        if not (
+            repo_root / registry_module.EDITION_SPEC.format(edition=edition)
+        ).exists():
+            errors.append(
+                f"edition {edition!r}: {registry_module.EDITION_SPEC.format(edition=edition)} does not exist"
+            )
 
-    source = workflow.get("source")
+    source = editions.get("source")
     if not isinstance(source, str) or not (repo_root / source).is_file():
         return [
             *errors,
-            "[workflow].source must name the file that defines the editions",
+            "[editions].source must name the file that defines the editions",
         ]
     lib = repo_root / source
     errors.extend(
         f"{lib.relative_to(repo_root)}: {error}"
         for error in _check_edition_source(
-            lib.read_text(encoding="utf-8"), current_edition, known
+            lib.read_text(encoding="utf-8"), current, known
         )
     )
 
-    for edition, entry in editions.items():
-        prefix = f'[workflow.editions."{edition}"]'
+    for edition, entry in sealed.items():
+        prefix = f'[editions.sealed."{edition}"]'
         if not isinstance(entry, dict):
             errors.append(f"{prefix} must be a table")
             continue
         if not EDITION_BASE_RE.match(edition):
             errors.append(f"{prefix}: an edition is named `YYYY.MM` (zero-padded)")
-
-        status = entry.get("status")
-        if status not in {"provisional", "sealed"}:
-            errors.append(f"{prefix}.status must be 'provisional' or 'sealed'")
-        if status == "provisional" and release_status == "stable":
-            errors.append(
-                f"{prefix}: stable releases must not ship provisional editions; "
-                "seal the edition first"
-            )
-
         sealed_in = entry.get("sealed_in")
-        if status == "sealed":
-            if not isinstance(sealed_in, str) or not STABLE_VERSION_RE.match(sealed_in):
-                errors.append(
-                    f"{prefix}.sealed_in must be the stable (non-prerelease) version "
-                    "that sealed the edition"
-                )
-        elif sealed_in is not None:
+        if not isinstance(sealed_in, str) or not STABLE_VERSION_RE.match(sealed_in):
             errors.append(
-                f"{prefix}.sealed_in is only recorded once the edition is sealed"
+                f"{prefix}.sealed_in must be the stable (non-prerelease) version "
+                "that sealed the edition"
             )
-
-        spec = entry.get("spec")
-        if not isinstance(spec, str):
-            errors.append(f"{prefix}.spec must be a string path")
-            continue
+        spec = registry_module.EDITION_SPEC.format(edition=edition)
         spec_path = repo_root / spec
         if not spec_path.exists():
-            errors.append(f"{prefix}.spec does not exist: {spec}")
+            errors.append(f"{prefix}: {spec} does not exist")
             continue
-
+        try:
+            actual = _canonical_spec_sha256(spec_path)
+        except ValueError as exc:
+            errors.append(f"{prefix}: {exc}")
+            continue
         spec_sha256 = entry.get("spec_sha256")
-        if status == "sealed":
-            try:
-                actual = _canonical_spec_sha256(spec_path)
-            except ValueError as exc:
-                errors.append(f"{prefix}: {exc}")
-                continue
-            if not isinstance(spec_sha256, str):
-                errors.append(f"{prefix}.spec_sha256 is required for sealed editions")
-            elif actual != spec_sha256:
-                errors.append(
-                    f"{prefix}: sealed spec {spec} canonical sha256 is {actual}, "
-                    f"manifest declares {spec_sha256}"
-                )
-        elif spec_sha256 is not None:
+        if not isinstance(spec_sha256, str):
+            errors.append(f"{prefix}.spec_sha256 is required for sealed editions")
+        elif actual != spec_sha256:
             errors.append(
-                f"{prefix}.spec_sha256 is only recorded once the edition is sealed"
+                f"{prefix}: sealed spec {spec} canonical sha256 is {actual}, "
+                f"the registry declares {spec_sha256}"
             )
 
-    errors.extend(_check_dropped_editions(workflow.get("dropped_editions"), editions))
+    errors.extend(_check_dropped_editions(sealed, current))
     return errors
 
 
-def _sealed_editions(manifest_text: str) -> set[str]:
-    """Editions marked ``status = "sealed"`` in a manifest's ``[workflow.editions]``."""
+def _sealed_records(manifest_text: str) -> dict[str, dict[str, Any]]:
+    """Each sealed edition's ``sealed_in`` and ``spec_sha256`` in a registry's text."""
     manifest = tomllib.loads(manifest_text)
-    workflow = manifest.get("workflow")
-    editions = workflow.get("editions") if isinstance(workflow, dict) else None
-    if not isinstance(editions, dict):
-        return set()
+    sealed = manifest.get("editions", {}).get("sealed")
+    if sealed is None:
+        sealed = {
+            name: entry
+            for name, entry in manifest.get("workflow", {}).get("editions", {}).items()
+            if isinstance(entry, dict) and entry.get("status") == "sealed"
+        }
     return {
-        name
-        for name, entry in editions.items()
-        if isinstance(entry, dict) and entry.get("status") == "sealed"
+        name: {field: entry.get(field) for field in SEAL_FIELDS}
+        for name, entry in sealed.items()
+        if isinstance(entry, dict)
     }
 
 
 def _changed_sealed_records(
-    previous_manifest_text: str, editions: dict[str, Any]
+    previous_manifest_text: str, sealed: dict[str, Any]
 ) -> list[str]:
-    """Find released seal records changed alongside a spec or its checksum."""
-    previous = (
-        tomllib.loads(previous_manifest_text).get("workflow", {}).get("editions", {})
-    )
-    fields = ("status", "spec", "sealed_in", "spec_sha256")
+    """Find released seal records deleted, or changed alongside a spec or its checksum."""
     return sorted(
         edition
-        for edition in _sealed_editions(previous_manifest_text)
-        if not isinstance(editions.get(edition), dict)
-        or any(
-            editions[edition].get(field) != previous[edition].get(field)
-            for field in fields
-        )
+        for edition, record in _sealed_records(previous_manifest_text).items()
+        if not isinstance(sealed.get(edition), dict)
+        or any(sealed[edition].get(field) != record[field] for field in SEAL_FIELDS)
     )
 
 
-def _check_dropped_editions(dropped: Any, editions: dict[str, Any]) -> list[str]:
-    """``[workflow.dropped_editions]`` is the one way a build stops knowing a sealed edition.
+def _check_dropped_editions(sealed: dict[str, Any], current: str) -> list[str]:
+    """``dropped`` on a seal record is the one way a build stops knowing a sealed edition.
 
-    A deliberate major break may drop a sealed edition, but only by naming it
-    with its reason; the edition keeps its sealed record (and checked spec hash).
+    A deliberate major break may drop a sealed edition, but only with its reason;
+    the edition keeps its sealed record (and checked spec hash).
     """
-    if dropped is None:
-        return []
-    if not isinstance(dropped, dict):
-        return ["[workflow.dropped_editions] must be a table of edition = reason"]
     errors: list[str] = []
-    for edition, reason in dropped.items():
-        prefix = f'[workflow.dropped_editions]."{edition}"'
+    for edition, entry in sealed.items():
+        if not isinstance(entry, dict) or "dropped" not in entry:
+            continue
+        prefix = f'[editions.sealed."{edition}"].dropped'
+        reason = entry["dropped"]
         if not isinstance(reason, str) or not reason.strip():
             errors.append(f"{prefix} must give the reason the edition is dropped")
-        entry = editions.get(edition)
-        if not isinstance(entry, dict) or entry.get("status") != "sealed":
-            errors.append(
-                f"{prefix} names no sealed edition; keep the dropped edition's "
-                "sealed [workflow.editions] record"
-            )
+        if edition == current:
+            errors.append(f"{prefix}: the current edition cannot be dropped")
     return errors
 
 
 def _validate_sealed_edition_retention(
-    repo_root: Path, manifest_path: Path, workflow: dict[str, Any]
+    repo_root: Path, manifest_path: Path, editions: dict[str, Any]
 ) -> list[str]:
     """Keep every sealed record the last release tag had, unchanged.
 
-    A build knows every recorded edition that is not dropped, so a sealed edition
+    A build knows every sealed edition that is not dropped, so a sealed edition
     stays known as long as its record does. Comparing against the tag catches a
-    deleted ``[workflow.editions."…"]`` table and a spec rewritten together with
-    its checksum. Skipped when there is no tag yet (or no git).
+    deleted ``[editions.sealed."…"]`` table and a spec rewritten together with its
+    checksum. Skipped when there is no tag yet (or no git).
     """
     tag = _last_release_tag(repo_root)
     if tag is None:
@@ -546,17 +523,27 @@ def _validate_sealed_edition_retention(
         tracked = manifest_path.relative_to(repo_root).as_posix()
     except ValueError:
         return []
-    previous = _git_output(repo_root, ["show", f"{tag}:{tracked}"])
-    if previous is None:
-        return []
-    editions = workflow.get("editions")
-    if not isinstance(editions, dict):
+    previous = _registry_at(repo_root, tag, tracked)
+    sealed = editions.get("sealed", {})
+    if previous is None or not isinstance(sealed, dict):
         return []
     return [
         f"sealed edition {edition!r} record differs from {tag}; "
-        "status, spec, sealed_in and spec_sha256 must remain unchanged, even when dropped"
-        for edition in _changed_sealed_records(previous, editions)
+        "sealed_in and spec_sha256 must remain unchanged, even when dropped"
+        for edition in _changed_sealed_records(previous, sealed)
     ]
+
+
+def _registry_at(repo_root: Path, tag: str, tracked: str) -> str | None:
+    """The registry's text at a tag, under whichever name it had there."""
+    names = _git_output(
+        repo_root, ["log", "--follow", "--format=", "--name-only", "--", tracked]
+    )
+    for name in dict.fromkeys([tracked, *(names or "").split()]):
+        text = _git_output(repo_root, ["show", f"{tag}:{name}"])
+        if text is not None:
+            return text
+    return None
 
 
 def _int_expr(expr: str) -> int | None:

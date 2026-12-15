@@ -28,6 +28,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 FILE = "registry.toml"
+EDITION_SPEC = "docs/editions/{edition}.md"
 DEPENDENCY_TABLES = ("dependencies", "build-dependencies")
 DEV_DEPENDENCY_TABLE = "dev-dependencies"
 PYTHON = "python"

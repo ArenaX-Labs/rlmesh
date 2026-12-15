@@ -20,7 +20,7 @@ def test_regenerating_snapshot_cannot_hide_a_wire_break(
     (tmp_path / "registry.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
         'proto = "crates/rlmesh-protocol/proto"\n'
-        'baseline = "baseline"\nstatus = "frozen"\nfrozen_in = "v0.2.0"\n'
+        'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
     )
     run = subprocess.run
 
@@ -52,7 +52,7 @@ def test_frozen_protocol_requires_its_release_tag(
     (tmp_path / "registry.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
         'proto = "crates/rlmesh-protocol/proto"\n'
-        'baseline = "baseline"\nstatus = "frozen"\nfrozen_in = "v0.2.0"\n'
+        'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
     )
 
     def missing_tag(command: list[str], **kwargs: Any) -> Any:
