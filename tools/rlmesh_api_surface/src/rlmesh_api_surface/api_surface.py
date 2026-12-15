@@ -307,7 +307,7 @@ def write_native_docs_api_surface(
     package: dict[str, object] = {"name": package_name, "version": version}
     if "header" in policy:
         package["abiVersion"] = _abi_version(
-            repo_root / Path(policy["header"]).parent / "rlmesh.h"
+            repo_root / _api_policy(manifest, "c")["header"]
         )
     payload = {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
@@ -419,8 +419,7 @@ def _abi_version(header: Path) -> int:
 class _Collector:
     def __init__(self, repo_root: Path, metadata: dict[str, Any]) -> None:
         self.repo_root = repo_root
-        self.package_root = repo_root / "python" / "rlmesh"
-        self.src_root = self.package_root / "src"
+        self.src_root = registry.load(repo_root).path("bindings.python.package").parent
         self.metadata = metadata
         self.source_repo = str(metadata.get("source", {}).get("repo", SOURCE_REPO))
         self.source_commit = _git_commit(repo_root)
