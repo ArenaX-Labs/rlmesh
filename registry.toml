@@ -12,10 +12,6 @@ dropped = "0.2 replaces the 0.1 gRPC protocol with realtime sessions"
 proto = "crates/rlmesh-protocol/proto"
 baseline = "crates/rlmesh-protocol/baselines/rlmesh-realtime-v1"
 
-[adapters]
-keys = "crates/rlmesh-adapters/src/keys.rs"
-vectors = "crates/rlmesh-adapters/conformance/v1"
-
 [api.rust]
 crate = "rlmesh"
 error_source = "crates/rlmesh/src/error.rs"

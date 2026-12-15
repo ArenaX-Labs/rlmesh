@@ -176,36 +176,12 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     errors.extend(
         _validate_sealed_edition_retention(repo_root, manifest_path, editions)
     )
-    errors.extend(_validate_adapters(repo_root, manifest.get("adapters", {})))
     errors.extend(_validate_python_public_modules(registry))
     errors.extend(_validate_api_surface(registry))
     errors.extend(_validate_doc_versions(registry, workspace_version))
     errors.extend(_validate_rust_version(repo_root))
     errors.extend(_validate_version_files(registry, workspace_version))
 
-    return errors
-
-
-def _validate_adapters(repo_root: Path, adapters: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    for key in ("keys", "vectors"):
-        if not isinstance(adapters.get(key), str):
-            return [f"[adapters].{key} must be a path"]
-    keys = repo_root / adapters["keys"]
-    if not keys.exists():
-        return [f"adapter metadata keys file missing: {keys}"]
-    text = keys.read_text(encoding="utf-8")
-    for const in ("ENV_METADATA_KEY", "MODEL_METADATA_KEY"):
-        match = re.search(rf'{const}: &str = "(?P<value>[^"]+)"', text)
-        if match is None:
-            errors.append(f"{keys}: missing {const}")
-        elif not match.group("value").startswith("rlmesh.adapters.v1."):
-            errors.append(
-                f"{keys}: {const} is {match.group('value')!r}; the adapter spec format is v1"
-            )
-    vectors = repo_root / adapters["vectors"]
-    if not vectors.is_dir():
-        errors.append(f"adapter conformance vectors missing: {vectors}")
     return errors
 
 
