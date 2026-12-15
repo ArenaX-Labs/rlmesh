@@ -3688,9 +3688,9 @@ dependencies = [
 
 [[package]]
 name = "pulldown-cmark-to-cmark"
-version = "22.0.0"
+version = "22.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50793def1b900256624a709439404384204a5dc3a6ec580281bfaac35e882e90"
+checksum = "84bbb29c624230c4bd1047bbdb2aa47e41c860e9665ce62ba9504eebe91bf867"
 dependencies = [
  "pulldown-cmark",
 ]
@@ -4266,7 +4266,7 @@ name = "rlmesh-proto"
 version = "0.2.0-alpha.6"
 dependencies = [
  "prost",
- "tonic-prost-build",
+ "prost-build",
 ]
 
 [[package]]
@@ -4281,6 +4281,7 @@ dependencies = [
  "libm",
  "poly1305",
  "prost",
+ "prost-build",
  "prost-types",
  "serde",
  "serde_json",
@@ -4288,7 +4289,6 @@ dependencies = [
  "snow",
  "subtle",
  "thiserror",
- "tonic-prost-build",
  "uuid",
  "x25519-dalek",
  "zeroize",
@@ -5484,34 +5484,6 @@ name = "toml_writer"
 version = "1.1.1+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db"
-
-[[package]]
-name = "tonic-build"
-version = "0.14.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c68f61875ac5293cf72e6c8cf0158086428c82c37229e98c840878f1706b0322"
-dependencies = [
- "prettyplease",
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "tonic-prost-build"
-version = "0.14.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "654e5643eff75d7f8c99197ce1440ed19a3474eada74c12bbac488b2cafdae27"
-dependencies = [
- "prettyplease",
- "proc-macro2",
- "prost-build",
- "prost-types",
- "quote",
- "syn 2.0.117",
- "tempfile",
- "tonic-build",
-]
 
 [[package]]
 name = "tower"

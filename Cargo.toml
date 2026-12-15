@@ -37,7 +37,7 @@ rlmesh-spaces = { version = "=0.2.0-alpha.6", path = "crates/rlmesh-spaces" }
 
 rayon = "1.10"
 prost = "0.14"
-tonic-prost-build = "0.14"
+prost-build = { version = "0.14", features = ["cleanup-markdown"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 zenoh = { version = "=1.10.1", default-features = false }
 mcap = { version = "0.26", default-features = false, features = ["zstd"] }

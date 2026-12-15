@@ -60,14 +60,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let spec = root.join("proto");
     println!("cargo:rerun-if-changed={}", spec.display());
-    tonic_prost_build::configure()
-        .build_client(false)
-        .build_server(false)
+    prost_build::Config::new()
         .enum_attribute(
             "rlmesh.model.v1.JoinRequest.kind",
             "#[allow(clippy::large_enum_variant)]",
         )
-        .bytes(".rlmesh.spaces.v1.SpaceValue.leaves")
+        .bytes([".rlmesh.spaces.v1.SpaceValue.leaves"])
         .compile_protos(
             &[
                 spec.join("rlmesh/core/v1/env_contract.proto"),

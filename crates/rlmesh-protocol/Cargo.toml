@@ -14,7 +14,7 @@ keywords = { workspace = true }
 publish = true
 
 [package.metadata.cargo-machete]
-ignored = ["poly1305", "tonic-prost-build"]
+ignored = ["poly1305", "prost-build"]
 
 # Sans-IO: must build for wasm32-unknown-unknown and without std; `mise run check:sans-io` checks it.
 [dependencies]
@@ -73,7 +73,7 @@ uuid = { version = "1", default-features = false, features = ["std", "v7"] }
 prost-types = "0.14"
 
 [build-dependencies]
-tonic-prost-build = { workspace = true }
+prost-build = { workspace = true }
 
 [lints]
 workspace = true

@@ -6,12 +6,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::var("OUT_DIR")?);
     // prost-build emits no rerun-if-changed for its inputs.
     println!("cargo:rerun-if-changed={}", proto.display());
-    tonic_prost_build::configure()
-        .build_client(false)
-        .build_server(false)
-        .bytes(".")
+    prost_build::Config::new()
+        .bytes(["."])
         // `HashMap` needs `std`.
-        .btree_map(".")
+        .btree_map(["."])
         .file_descriptor_set_path(out.join("session_descriptor.bin"))
         .compile_protos(&[proto.join("rlmesh/session/v2/session.proto")], &[proto])?;
     Ok(())
