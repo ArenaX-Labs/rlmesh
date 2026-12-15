@@ -10,7 +10,7 @@ from test import C_INCLUDE, CPP_INCLUDE, CSHARP, ROOT, run
 
 
 def main():
-    """Caller holds dev:heavy, covering both builds and every timing batch."""
+    """Build both sides, then run the allocation gates and the timing batches."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timing", action="store_true")
     args = parser.parse_args()

@@ -80,7 +80,7 @@ To tag an env for model adapters, parse the tags with `rlmesh_env_tags_from_json
 
 - `mise run test:cpp` compiles the headers as C11, C++98, C++17 and C++20, builds and runs every example, and runs the Gymnasium gate against Python.
 - `mise run test:cpp:package` builds the package, then builds `examples/consumer` against it through pkg-config, `find_package` and FetchContent.
-- `mise run fmt:cpp` formats the headers and examples.
+- `mise run fmt` formats the headers and examples.
 
 ## Links
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Fetch zenoh-pico, the boards' network, at the version of the host's zenoh, into target/zenoh-pico (once), check it is the pinned commit, and print its path. build:esp32 and test:esp32:host use it"
 #MISE dir="{{ config_root }}"
+#MISE hide=true
 set -euo pipefail
 
 version=1.10.1

@@ -1,7 +1,7 @@
 """Record the env tags of the repo's example envs and ``example_tags.py``, for the 0.1 reader check.
 
 ``python crates/rlmesh-adapters/tests/compat/write_example_tags.py`` rewrites
-``tests/fixtures/example_env_tags.json`` (then ``mise run fmt:config`` formats
+``tests/fixtures/example_env_tags.json`` (then ``mise run fmt`` formats
 it); ``--check`` exits 1 when what it holds is stale (the Python suite runs
 that).
 """

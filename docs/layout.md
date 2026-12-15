@@ -62,7 +62,7 @@ python tools/registry.py crate-dirs
 
 ## Tasks
 
-A task for a language is named with the verb, then the language, then a detail: `test:python:unit`, `build:javascript:native`, `check:csharp:interop`. The verbs are `setup`, `fmt`, `lint`, `typecheck`, `check`, `test`, `build`, `generate`, `bench` and `release`.
+`mise tasks` lists the tasks. `setup`, `fmt`, `fix`, `lint`, `typecheck`, `check`, `test`, `test:affected`, `ci` and `build` cover the whole repository. A task for one language is named with the verb, then the language, then a detail: `test:python:unit`, `build:javascript:native`, `check:csharp:interop`. The verbs are `setup`, `lint`, `typecheck`, `check`, `test`, `build`, `generate`, `bench` and `release`.
 
 ## Add a language
 

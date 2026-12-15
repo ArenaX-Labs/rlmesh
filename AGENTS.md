@@ -20,25 +20,18 @@ registry tables and the steps to add a language.
 `mise run setup | check | test | build`; `mise tasks` lists the rest. Prefer
 repo tasks over ad hoc commands.
 
-The host has limited CPU and memory and is shared with other worktrees:
-
 1. Iterate with `mise run test:affected`: Rust tests (nextest) for crates
    changed since `origin/main` and their dependents, plus Python tests when
    they can be affected. It names every other affected binding and the task
    that tests it. `-- --dry-run` shows the selection.
-2. Wrap any other heavy local command (cargo builds, full test runs, wheel
-   builds) in `mise run dev:heavy -- <command>` so it queues behind other jobs
-   instead of competing for memory.
-3. Before handing off, run `mise run check`, then `mise run ci:remote`: the
-   full CI job on Depot compute, with your uncommitted changes uploaded as a
-   patch. Do not run `test:ci` or release wheel builds locally unless asked.
-   For a failed remote run, `depot ci diagnose <run-id>` and
-   `depot ci logs <job-id>` explain it.
+2. Before handing off, run `mise run check` and `mise run test`. `mise run ci`
+   is the whole pull request gate (it adds a wheel build and the
+   installed-wheel system tests); CI runs it on the pull request, so run it or
+   a release wheel build locally only when asked.
 
-Compiled crates are cached by sccache (`RUSTC_WRAPPER` in `mise.toml`), so a
-fresh worktree mostly rebuilds from cache. The editable Python install loads
-the in-tree extension; after Rust changes or a commit, `mise run setup:python`
-refreshes it (`test` and `test:affected` do this themselves).
+The editable Python install loads the in-tree extension; after Rust changes or
+a commit, `mise run setup:python` refreshes it (`test` and `test:affected` do
+this themselves).
 
 ## Rules
 
@@ -46,7 +39,7 @@ refreshes it (`test` and `test:affected` do this themselves).
   only governed wire contract (`[protocols."rlmesh-realtime-v1"]` in
   `rlmesh.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
   goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
-  `check:protocol:baseline` and `check:protocol:breaking` enforce a frozen one.
+  `check:policy` enforces a frozen one.
   `rlmesh-proto` contains internal driver data and editions, with no wire
   compatibility promise; it is published only as an internal dependency of
   `rlmesh` and `rlmesh-cli`.

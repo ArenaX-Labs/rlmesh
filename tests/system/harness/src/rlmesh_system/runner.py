@@ -240,7 +240,7 @@ def run_environments(
     wheel_dir = wheel_dir.resolve()
     if environments and not list(wheel_dir.glob("rlmesh-*.whl")):
         raise SystemExit(
-            f"no rlmesh wheels found in {wheel_dir}; run build:python:local first"
+            f"no rlmesh wheels found in {wheel_dir}; run build:python first"
         )
 
     report_wheel_selection(environments, wheel_dir, renderer)

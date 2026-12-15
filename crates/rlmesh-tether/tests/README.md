@@ -12,7 +12,7 @@ Regenerate only when the contract changes, then format the file:
 
 ```bash
 env RLMESH_REGENERATE_TETHER_VECTORS=1 cargo nextest run -p rlmesh-tether --test vectors -E 'test(the_file_matches_this_build)'
-mise run fmt:config
+mise run fmt
 ```
 
 ## Schema

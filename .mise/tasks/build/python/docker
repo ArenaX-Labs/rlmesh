@@ -29,7 +29,7 @@ if [ "${usage_force:-false}" != true ] \
   exit 0
 fi
 
-mise run setup:python:release
+mise install python@3.10
 rustup target add "${arch}-unknown-linux-gnu"
 mise run generate:python
 mise run build:python:wheel "$alias"

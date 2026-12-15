@@ -109,7 +109,7 @@ def verify_protocols(root: Path) -> list[str]:
             continue
         if not base.is_dir():
             errors.append(
-                f"{name}: baseline missing: {base} (generate:protocol:baseline {name})"
+                f"{name}: baseline missing: {base} (python tools/policy/protocol_baseline.py regen {name})"
             )
             continue
         diffs: list[str] = []
@@ -127,7 +127,7 @@ def _last_release_tag(root: Path) -> str:
         return _git(root, "describe", "--tags", "--abbrev=0", "--match", "v*").strip()
     except subprocess.CalledProcessError as error:
         raise SystemExit(
-            "check:protocol:baseline needs the last release tag to tell a wire change "
+            "the protocol baseline check needs the last release tag to tell a wire change "
             "from none, and none is reachable (a shallow clone?): run "
             "`git fetch --tags --unshallow`"
         ) from error
@@ -208,7 +208,7 @@ def verify(root: Path) -> int:
     errors = verify_protocols(root)
 
     if errors:
-        print("check:protocol:baseline FAILED:", file=sys.stderr)
+        print("protocol baseline check FAILED:", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1

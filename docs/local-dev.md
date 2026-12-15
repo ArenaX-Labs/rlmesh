@@ -22,19 +22,7 @@ Then sync the Python development environment and install git hooks:
 mise run setup
 ```
 
-Useful setup subtasks:
-
-```bash
-mise run setup:python
-mise run setup:hooks
-```
-
-Release wheel builds need extra Python and Rust targets:
-
-```bash
-mise run setup:python:release
-mise run setup:rust:targets
-```
+`mise run setup:python` syncs the Python environment alone. The wheel build tasks install the extra Python and the Rust targets they need themselves.
 
 ## Daily Checks
 
@@ -52,16 +40,16 @@ Run the default test set:
 mise run test
 ```
 
-Run exactly what CI tests (adds the API surface, examples, system harness, and an installed-wheel system profile):
+Run what a pull request's CI job runs: `check`, then `test:ci` (which adds the API surface, examples, system harness, and an installed-wheel system profile), then the C/C++ package verification:
 
 ```bash
-mise run test:ci
+mise run ci
 ```
 
-For faster iteration, run focused tasks, or `mise watch <task>` to rerun one on every file change:
+For faster iteration, run one part, or `mise watch <task>` to rerun a task on every file change:
 
 ```bash
-mise run fmt:check
+mise run fmt --check
 mise run lint
 mise run typecheck
 mise run test:rust
@@ -69,30 +57,28 @@ mise run test:python:unit
 mise run test:python:integration
 ```
 
+`mise run fix` applies the safe clippy and ruff fixes and formats. `mise run deps:outdated` reports newer tools, crates and Python dependencies.
+
 The editable install loads the last native extension built in this tree. It is rebuilt at these points:
 
 - `uv run` and `mise run setup:python` rebuild it when Rust sources or the commit change. The commit is part of its stamp (see [dev builds](#dev-builds)).
 - `mise run test` syncs once before its Rust, Python and C/C++ suites start, so all three load one build, stamped like the C library they test against.
-- `mise run test:affected` syncs it under the heavy lock it holds.
-- The git hooks that `setup:hooks` installs rebuild an existing build on checkout and merge when Rust sources changed.
+- `mise run test:affected` syncs it before the tests it selects.
+- The git hooks that `setup` installs rebuild an existing build on checkout and merge when Rust sources changed.
 
-The Python lint and format tasks run `uv run --no-sync`, so a commit's hooks never rebuild the extension with the tree half staged. When `.venv` lacks a locked dev dependency, as in a new worktree, they stop with one line saying to run `mise run setup:python` rather than fall back to whatever ruff is on PATH.
+The format task and the commit hooks run `.venv/bin/ruff` directly, so a commit never rebuilds the extension with the tree half staged, and a `.venv` without ruff fails rather than falling back to whatever ruff is on PATH. The commit hooks check formatting, spelling and dependency policy; clippy runs in `mise run lint`.
 
 At any other time the last build stays loaded. When a source build was stamped from a commit other than the checkout's HEAD, rlmesh warns once, on first use of the native core, to run `mise run build:python:develop`. Set `RLMESH_STALE_CHECK=0` to skip the check. Installed wheels are never checked.
 
 See [testing](testing.md) for the full test layering.
 
-## Worktrees and Limited Compute
+## Affected Tests and the Compile Cache
 
-The repository is set up for several worktrees (and coding agents) sharing one modest machine, with heavy work offloaded to [Depot](https://depot.dev).
+`mise run test:affected` runs Rust tests (under [nextest](https://nexte.st)) for crates changed since `origin/main` plus every crate that depends on them, and the Python tests when Python sources or the extension crate are affected. Pass `-- --base <ref>` to compare elsewhere, or `-- --dry-run` to print the selection.
 
-- **Worktree setup.** `tools/dev/setup-worktree.sh` prepares a fresh worktree: it links the main checkout's gitignored `*.local.toml`, trusts and installs the mise tools, and runs `setup`. T3 Code runs it automatically from `t3.json`, which also defines Check/Test/Build actions and clears `target/` and `.venv` when a thread settles.
-- **Affected tests.** `mise run test:affected` runs Rust tests (under [nextest](https://nexte.st)) for crates changed since `origin/main` plus every crate that depends on them, and the Python tests when Python sources or the extension crate are affected. Pass `-- --base <ref>` to compare elsewhere, or `-- --dry-run` to print the selection.
-- **Heavy-job queue.** `mise run dev:heavy -- <command>` runs a command under a machine-wide lock, so two full builds never compete for memory. A waiting job prints which command holds the lock.
-- **Compile cache.** Every `rustc` call goes through [sccache](https://github.com/mozilla/sccache) (`RUSTC_WRAPPER` in `mise.toml`). By default it caches on local disk, shared by all worktrees. With `RLMESH_BUILDER=depot` in your mise environment (for example `~/.config/mise/config.toml`) and a `depot login`, it uses Depot Cache instead, the same cache CI's Depot runners use. Run `sccache --show-stats` to see hit rates, and set `RUSTC_WRAPPER = ""` in `mise.local.toml` to opt out.
-- **Remote CI.** `mise run ci:remote` runs the CI `Fast Checks` job on Depot compute with your local changes uploaded as a patch, so the full `test:ci` gate runs without pushing and without loading this machine. Depot reports the run on GitHub as a `ci:remote / Fast Checks` check on the commit your branch is based on, separate from the real `Fast Checks`. Extra arguments go to `depot ci run` (for example `-- --ssh` to open a shell on the job's sandbox). It needs the `depot` CLI, which mise does not install (see [Depot's installation guide](https://depot.dev/docs/cli/installation)), a `depot login`, and an organization with Depot CI enabled for this repository.
+mise installs [sccache](https://github.com/mozilla/sccache), and CI compiles through it. It is off locally. To share compiled crates between checkouts, set `RUSTC_WRAPPER = "sccache"` under `[env]` in a gitignored `mise.local.toml`; `sccache --show-stats` shows hit rates.
 
-uv uses one per-user cache (`~/.cache/uv`) for every worktree and hardlinks from it, so syncing a new worktree is fast.
+uv uses one per-user cache (`~/.cache/uv`) for every checkout and hardlinks from it, so syncing a new one is fast.
 
 ## Build
 

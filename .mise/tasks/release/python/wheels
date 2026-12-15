@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#MISE description="Build and strictly validate the release wheels this host can produce: the Linux glibc/musl and Windows wheels on Linux (cross-built with Zig), the arm64 and x86_64 wheels on macOS"
+#MISE dir="{{ config_root }}"
+set -euo pipefail
+export RLMESH_RELEASE_BUILD=1
+
+case "$(uname -s)" in
+  Linux)
+    targets=(linux-x86 linux-arm linux-musl-x86 linux-musl-arm windows)
+    check=(--platform-set linux-windows)
+    ;;
+  Darwin)
+    targets=(macos-arm macos-x86)
+    check=(--platform-set macos ${RLMESH_MACOS_CLI:+--require-bundled-cli})
+    ;;
+  *)
+    echo 'release wheels build on Linux (the Linux and Windows wheels) or on macOS (the macOS wheels)' >&2
+    exit 1
+    ;;
+esac
+
+rm -f python/dist/rlmesh-*.whl
+mise install python@3.10
+rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+  x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-msvc
+mise run generate:python
+
+status=0
+for target in "${targets[@]}"; do
+  mise run build:python:wheel "$target" || status=1
+done
+python python/tools/check_python_wheels.py python/dist "${check[@]}" || status=1
+exit $status

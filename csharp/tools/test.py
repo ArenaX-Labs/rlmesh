@@ -1,4 +1,4 @@
-"""Run the C# foundation suite (caller owns the shared heavy-job lock)."""
+"""Run the C# foundation suite."""
 
 import os
 import pathlib

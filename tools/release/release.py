@@ -359,7 +359,8 @@ def main() -> None:
 
     preflight(version)
     run("mise", "run", "bump", version)
-    run("mise", "run", "release:python:clean")
+    for wheel in (ROOT / "python/dist").glob("rlmesh-*.whl"):
+        wheel.unlink()
     run("mise", "run", "release:check")
 
     if "--dry-run" in flags:

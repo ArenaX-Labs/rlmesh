@@ -27,7 +27,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml | head -1)
 wheel=$(compgen -G "$dist/rlmesh-${version}-cp310-cp310-*.whl" | head -1 || true)
 if [ -z "$wheel" ] || [ "${usage_rebuild:-false}" = true ]; then
   echo "floors: building cp310 wheel for rlmesh ${version}"
-  mise run setup:python:release
+  mise install python@3.10
   (cd python && mise exec python@3.10 -- maturin build --release -o dist/ -i python3.10)
   wheel=$(compgen -G "$dist/rlmesh-${version}-cp310-cp310-*.whl" | head -1)
 fi

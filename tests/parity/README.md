@@ -1,8 +1,7 @@
 # Shared behavioural parity fixtures
 
 Run `mise run test:parity`. For a repeatable stress check, use
-`mise run test:parity -- --repeat 10 --load`. The task takes the machine's
-heavy lock once, builds the C ABI library and C11/C++17 consumers once, and runs
+`mise run test:parity -- --repeat 10 --load`. The task builds the C ABI library and C11/C++17 consumers once, and runs
 pytest plus Rust integration tests for each iteration. `--no-build` reuses the
 native consumers while Cargo still checks that Rust binaries are current.
 

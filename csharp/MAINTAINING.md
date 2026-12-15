@@ -8,8 +8,7 @@ C# tools are scoped in `csharp/mise.toml` with a separate lock. Root `check`
 does not install dotnet or execute C# tasks. `test`, `test:affected` and
 `test:ci` do not run C#.
 
-Every C# task enters through `csharp/tools/run.py`. The root tasks take the
-heavy-job lock.
+Every C# task enters through `csharp/tools/run.py`.
 The C#-scoped zig 0.13.0 is also used for generated interop and C layout tests.
 `mise -C csharp install --locked dotnet zig` verifies the tool lock. The core
 dotnet backend resolves its SDK installer itself and writes no platform URLs;
@@ -66,7 +65,7 @@ in `RLMesh.Spaces`; `DType`, `Tensor`, values and authoring live in `RLMesh`.
 
 Tests use xUnit because this repository has no existing .NET test framework;
 its analyzers and normal `dotnet` test discovery suit the two-target fixtures.
-`test:csharp` takes the shared heavy-job lock, builds the C library and a
+`test:csharp` builds the C library and a
 non-editable Python package in `target/csharp-python` with
 `RLMESH_RELEASE_BUILD=1` and `CARGO_TARGET_DIR=target/csharp-native`, compiles C layout assertions for Linux
 x64, Windows x64 and both macOS architectures, checks `_INIT` fields, runs
@@ -204,8 +203,7 @@ Box(4,) float32 observation Value and empty Metadata; the test uses raw session
 calls and adopts observations into public Value wrappers without expanding the
 public foundation API. Handle counters are internal and cumulative/live counts
 are distinct. The manual `mise run bench:csharp` adds five 10,000-step batches
-per language, interleaved in long-lived C# JIT and C++ processes under one heavy
-lock. It prints median timings and their ratio against 1.25x, never fails on time.
+per language, interleaved in long-lived C# JIT and C++ processes. It prints median timings and their ratio against 1.25x, never fails on time.
 
 The native gate's package version is generated into `obj/` from the Cargo workspace
 by `csharp/tools/version.py` before compilation, including direct dotnet builds.

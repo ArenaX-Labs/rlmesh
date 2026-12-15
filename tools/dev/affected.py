@@ -13,7 +13,7 @@ tests them. Workspace-wide inputs select everything. With --ci, the plan also
 covers the `[checks]` CI runs only when affected.
 
 This is a local shortcut, not a gate: doctests, the system harness, and wheel
-builds are left to `test:ci` (or `ci:remote`).
+builds are left to `test:ci`.
 """
 
 from __future__ import annotations
@@ -149,9 +149,7 @@ def main() -> None:
 
     extension = set(inventory.component(PYTHON).crates)
     embeds = selection.rust is None or bool(extension.intersection(selection.rust))
-    if (embeds or selection.python) and run(
-        [sys.executable, str(ROOT / "tools/dev/python_synced.py"), "--sync"]
-    ):
+    if (embeds or selection.python) and run(["uv", "sync", "--group", "dev"]):
         sys.exit(1)
     env = dict(os.environ, PYTHONPATH=sysconfig.get_path("purelib"))
     status = 0

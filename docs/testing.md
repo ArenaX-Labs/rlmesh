@@ -77,13 +77,11 @@ mise watch test:python:unit
 
 ## CI Parity
 
-`test:ci` is the single test entrypoint CI runs after `check`. It runs `test`, the API surface tests, the perf budgets, the example programs, the system harness tests, then builds a local wheel and runs the installed-artifact system profile against it:
+`test:ci` is the single test entrypoint CI runs after `check`. It runs `test`, the parity fixtures, the API surface tests, the perf budgets, the slow Rust tests, the example programs, the tool and system harness tests, then builds a local wheel and runs the installed-artifact system profile against it. `mise run ci` runs the pull request job's three tasks in order: `check`, `test:ci` and `test:cpp:package`.
 
 ```bash
-mise run test:ci
+mise run ci
 ```
-
-To run the whole CI job on Depot compute instead of locally, including uncommitted changes, use `mise run ci:remote` (see [local development](local-dev.md#worktrees-and-limited-compute)).
 
 CI runs two jobs on pull requests that are ready for review, pushes to `main` and manual runs. `Fast Checks` runs `check` and `test:ci`, then verifies the C/C++ packages under clang. On pushes to `main` and manual runs it also verifies the Rust packages and runs `test:cpp` again under clang. `Boards and sans-IO` runs `check:sans-io`, the ESP32 builds and `test:esp32:host` when their inputs change, and all of them on a manual run.
 
@@ -275,9 +273,8 @@ behaviour; runners must not manufacture expected results. A restricted
 `languages` list requires a `why` explanation. Check warnings counts as well as
 categories/text, and preserve authored error text across local and remote calls.
 Repeat a repaired gate under load with
-`mise run test:parity -- --repeat 5 --load`. The task takes its own heavy
-lock; do not wrap it again. `run.py` honours `CARGO_TARGET_DIR` and supports
-`--no-build` when reusing native consumers.
+`mise run test:parity -- --repeat 5 --load`. `run.py` honours
+`CARGO_TARGET_DIR` and supports `--no-build` when reusing native consumers.
 
 The header checks parse `rlmesh.h` and `rlmesh.hpp` with the pinned libclang
 (LLVM 18) against the host compiler's system headers. When those headers are

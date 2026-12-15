@@ -23,7 +23,7 @@ The tag push triggers the release workflow: Linux/Windows wheels build on a Linu
 
 - Nothing local: no publish tokens. crates.io and PyPI authenticate via OIDC trusted publishing scoped to `release.yml` and the `release` GitHub environment; the GitHub Release uses the workflow's own token.
 - One-time registry setup: a trusted publisher configured on the PyPI `rlmesh` project and on each published `rlmesh*` crate (repository `ArenaX-Labs/rlmesh`, workflow `release.yml`, environment `release`), plus the `release` environment created in the repository settings (add required reviewers there if you want a manual approval gate before publish).
-- Break-glass local publish, from the tagged commit: no single host builds the full wheel matrix anymore, so first assemble `python/dist` from the release run's artifacts (`gh run download <run-id> -p 'wheels-*'`, then move the `.whl` files in) or build each half on its own host without re-running `release:python:prepare` in between (it wipes dist). Then `python tools/release/release.py X.Y.Z --publish-crates` (needs `CARGO_REGISTRY_TOKEN`) and `--github-release` (needs `gh` auth); wheels would need a manual `twine upload`.
+- Break-glass local publish, from the tagged commit: no single host builds the full wheel matrix anymore, so first assemble `python/dist` from the release run's artifacts (`gh run download <run-id> -p 'wheels-*'`, then move the `.whl` files in) or build each half on its own host with `mise run release:python:wheels` and copy the wheels together afterwards (the task clears `python/dist` before it builds). Then `python tools/release/release.py X.Y.Z --publish-crates` (needs `CARGO_REGISTRY_TOKEN`) and `--github-release` (needs `gh` auth); wheels would need a manual `twine upload`.
 
 ## Curate the changelog
 
@@ -66,8 +66,8 @@ It rewrites every manifest and install snippet and the release status, runs `car
 The real-time session protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `rlmesh.toml`) is provisional until the 0.2.0 release freezes it. Anything in `session.proto` then is permanent, so delete dead messages and values before. In the release commit:
 
 1. Set its `status = "frozen"` and `frozen_in = "v0.2.0"`.
-2. Run `mise run generate:protocol:baseline rlmesh-realtime-v1` to snapshot `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
-3. Run `mise run check`. From then on `check:protocol:baseline` keeps the live tree byte-identical to the baseline, and `check:protocol:breaking` checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
+2. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
+3. Run `mise run check`. From then on `check:policy` keeps the live tree byte-identical to the baseline and checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
 
 ## Tag scheme
 
@@ -77,10 +77,12 @@ One unscoped annotated tag per release: `vX.Y.Z`. The legacy `rust/v*` and `pyth
 
 RLMesh publishes wheels only; do not build or upload an sdist. Wheel builds are host-specific, and CI runs both halves in parallel:
 
-- macOS (`mise run release:python:wheels:macos`) builds the macOS arm64 and x86_64 wheels.
-- Linux (`mise run release:python:wheels:linux`) builds the Linux and Windows subset. The Windows wheels cross-build through maturin's embedded cargo-xwin and, like the other Windows cross-builds, archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`tools/dev/xwin-env.sh`); the host supplies only `clang`.
+`mise run release:python:wheels` builds the half its host can:
 
-`python python/tools/check_python_wheels.py python/dist` validates ABI/platform tags and payload contents. Release validation rejects plain `linux_*` tags; uploadable Linux wheels use `manylinux` or `musllinux`. The publish job validates license payloads (`release:artifacts:licenses`) over the merged wheel matrix and freshly packaged crates before anything uploads.
+- macOS builds the macOS arm64 and x86_64 wheels.
+- Linux builds the Linux and Windows subset. The Windows wheels cross-build through maturin's embedded cargo-xwin and, like the other Windows cross-builds, archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`tools/dev/xwin-env.sh`); the host supplies only `clang`.
+
+`python python/tools/check_python_wheels.py python/dist` validates ABI/platform tags and payload contents. Release validation rejects plain `linux_*` tags; uploadable Linux wheels use `manylinux` or `musllinux`. The publish job validates license payloads (`tools/release/check_release_artifact_licenses.py`) over the merged wheel matrix and freshly packaged crates before anything uploads.
 
 ## Publish order
 

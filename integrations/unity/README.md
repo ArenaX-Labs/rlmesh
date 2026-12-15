@@ -155,6 +155,6 @@ Unity. Neither `test:affected` nor CI runs them.
 an IL2CPP smoke build script. `Tests~/prepare.py` consumes a separately built
 core UPM directory or tarball, stages the integration/sample and builds the
 native client used to wedge a real served callback. It does not package the
-core. Run it through `mise run dev:heavy -- …`.
+core.
 
 Passing .NET tests or NativeAOT does not establish Mono Editor or IL2CPP support.

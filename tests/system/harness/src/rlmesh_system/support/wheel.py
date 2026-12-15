@@ -70,7 +70,7 @@ class WheelStatus:
         if self.is_stale:
             lines.append(
                 "WARNING: selected wheel is OLDER than the newest source commit; "
-                "rebuild with build:python:local before trusting these numbers"
+                "rebuild with build:python before trusting these numbers"
             )
         return lines
 

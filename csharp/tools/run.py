@@ -1,4 +1,4 @@
-"""Enter the scoped C# toolchain; caller owns the shared heavy-job lock."""
+"""Enter the scoped C# toolchain."""
 
 import os
 import pathlib
