@@ -7,6 +7,7 @@ import ast
 import json
 import re
 import subprocess
+import sys
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,10 @@ DOCS_API_SURFACE_SCHEMA_VERSION = 2
 DOCS_API_SURFACE_KIND = "rlmesh.python-api-surface"
 DOCS_API_SURFACE_MANIFEST_KIND = "rlmesh.python-api-surface-manifest"
 SOURCE_REPO = "ArenaX-Labs/rlmesh"
+
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+import registry  # noqa: E402
 
 STABLE = "Stable"
 INTERNAL = "Internal"
@@ -198,6 +203,7 @@ def docs_api_surface_json(
     package_version: str,
     metadata: dict[str, Any],
     manifest: dict[str, Any],
+    repo_root: Path = REPO_ROOT,
 ) -> str:
     return _json_dumps(
         docs_api_surface_payload(
@@ -205,6 +211,7 @@ def docs_api_surface_json(
             package_version=package_version,
             metadata=metadata,
             manifest=manifest,
+            repo_root=repo_root,
         )
     )
 
@@ -215,8 +222,9 @@ def docs_api_surface_payload(
     package_version: str,
     metadata: dict[str, Any],
     manifest: dict[str, Any],
+    repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
-    release = _release_policy(manifest)
+    release = _release_policy(manifest, repo_root)
     return {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
         "kind": DOCS_API_SURFACE_KIND,
@@ -249,9 +257,7 @@ def write_docs_api_surface(
     python_policy = _python_api_surface_policy(manifest)
     resolved_metadata_path = metadata_path or repo_root / python_policy["metadata"]
     metadata = _load_metadata(resolved_metadata_path)
-    version = package_version or _package_version_for_artifact(
-        repo_root, manifest, python_policy["package_artifact"]
-    )
+    version = package_version or registry.load(repo_root).python_package()[1]
     surface = collect_python_api_surface(
         repo_root=repo_root, metadata_path=resolved_metadata_path
     )
@@ -260,6 +266,7 @@ def write_docs_api_surface(
         package_version=version,
         metadata=metadata,
         manifest=manifest,
+        repo_root=repo_root,
     )
     docs_manifest_text = _docs_manifest_json(output_dir, latest=version)
     snapshot_path = output_dir / f"{version}.json"
@@ -297,7 +304,7 @@ def write_native_docs_api_surface(
     """
     manifest = _load_manifest(manifest_path)
     policy = _api_surface_policy(manifest, language)
-    version = package_version or _artifact_version(manifest, policy["package_artifact"])
+    version = package_version or registry.workspace_version(repo_root)
     modules = _collect_native_modules(language, policy, repo_root, rustdoc_json_dir)
     package: dict[str, object] = {"name": policy["package_name"], "version": version}
     if "header" in policy:
@@ -308,7 +315,7 @@ def write_native_docs_api_surface(
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
         "kind": policy["kind"],
         "language": language,
-        "release": _release_policy(manifest),
+        "release": _release_policy(manifest, repo_root),
         "access": {
             "level": policy["access"],
             "stability": policy["stability"],
@@ -397,13 +404,6 @@ def _api_surface_policy(manifest: dict[str, Any], language: str) -> dict[str, An
     if not isinstance(policy, dict):
         raise ValueError(f"missing [api_surface.{language}] table in rlmesh manifest")
     return policy
-
-
-def _artifact_version(manifest: dict[str, Any], artifact_id: str) -> str:
-    for artifact in manifest.get("artifact", []):
-        if isinstance(artifact, dict) and artifact.get("id") == artifact_id:
-            return str(artifact["version"])
-    raise ValueError(f"missing artifact {artifact_id!r} in rlmesh manifest")
 
 
 def _abi_version(header: Path) -> int:
@@ -574,34 +574,16 @@ def _python_api_surface_policy(manifest: dict[str, Any]) -> dict[str, Any]:
     return python
 
 
-def _release_policy(manifest: dict[str, Any]) -> dict[str, object]:
-    release = manifest.get("release", {})
+def _release_policy(manifest: dict[str, Any], repo_root: Path) -> dict[str, object]:
+    version = registry.workspace_version(repo_root)
     api_surface = manifest.get("api_surface", {})
-    if not isinstance(release, dict):
-        release = {}
     if not isinstance(api_surface, dict):
         api_surface = {}
     return {
-        "status": release.get("status", "beta"),
-        "packageFamily": release.get("package_family", "0.1"),
+        "status": registry.release_status(version),
+        "packageFamily": registry.package_family(version),
         "stablePolicy": api_surface.get("stability_policy", "stable-labels"),
     }
-
-
-def _package_version_for_artifact(
-    repo_root: Path, manifest: dict[str, Any], artifact_id: str
-) -> str:
-    artifacts = manifest.get("artifact", [])
-    if not isinstance(artifacts, list):
-        raise ValueError("missing [[artifact]] entries in rlmesh manifest")
-    for artifact in artifacts:
-        if not isinstance(artifact, dict) or artifact.get("id") != artifact_id:
-            continue
-        manifest_path = artifact.get("manifest")
-        if not isinstance(manifest_path, str):
-            raise ValueError(f"{artifact_id}: missing manifest path")
-        return _read_project_version(repo_root / manifest_path)
-    raise ValueError(f"missing artifact {artifact_id!r} in rlmesh manifest")
 
 
 def _git_commit(repo_root: Path) -> str | None:
@@ -661,23 +643,6 @@ def _optional_int(value: object) -> int | None:
         except ValueError:
             return None
     return None
-
-
-def _read_project_version(path: Path) -> str:
-    in_project = False
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            in_project = line == "[project]"
-            continue
-        if in_project and line.startswith("version"):
-            _, value = line.split("=", 1)
-            version = ast.literal_eval(value.strip())
-            if isinstance(version, str) and version:
-                return version
-    raise ValueError(f"missing [project].version in {path}")
 
 
 def _docs_manifest_json(

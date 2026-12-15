@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The repo's one inventory: `registry.toml` joined with the Cargo workspace.
 
-`registry.toml` names what ships (`[[artifact]]`), each language binding and host
-integration (`[bindings.*]`, `[integrations.*]`), the CI checks tied to crates
+`registry.toml` names each language binding and host integration
+(`[bindings.*]`, `[integrations.*]`), the CI checks tied to crates
 (`[checks.*]`) and the files that carry the release version. `Cargo.toml`'s
-`[workspace]` names the crates and where they live. Every script and task takes
-crate names and paths from here.
+`[workspace]` names the crates, where they live, which ones publish and the
+release version. Every script and task takes crate names and paths from here.
 
 usage: registry.py get KEY [--flag FLAG] [--sep SEP]
        registry.py crate-dirs
@@ -18,6 +18,7 @@ by SEP (default a space) or with FLAG before each item (`--flag=-p`).
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -29,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FILE = "registry.toml"
 DEPENDENCY_TABLES = ("dependencies", "build-dependencies")
 DEV_DEPENDENCY_TABLE = "dev-dependencies"
+PYTHON = "python"
+SEMVER = re.compile(r"^(\d+)\.(\d+)\.\d+(?:-(alpha|beta|rc)\.\d+)?$")
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,20 @@ class Registry:
     manifest: dict[str, Any]
     crates: dict[str, Crate]
     default_members: frozenset[str] = field(default_factory=frozenset)
+
+    @property
+    def version(self) -> str:
+        """The release version: `[workspace.package].version` in SemVer."""
+        return workspace_version(self.root)
+
+    def python_package(self) -> tuple[str, str]:
+        """The PyPI name and version, from the Python binding's `pyproject.toml`."""
+        path = self.component(PYTHON).path
+        assert path is not None
+        project = tomllib.loads(
+            (self.root / path / "pyproject.toml").read_text(encoding="utf-8")
+        )["project"]
+        return project["name"], project["version"]
 
     @property
     def bindings(self) -> list[Component]:
@@ -158,12 +175,8 @@ class Registry:
         return selected
 
     def published_crates(self) -> list[str]:
-        """Crates with a publish=true cargo `[[artifact]]`, in dependency order."""
-        published = {
-            artifact["name"]
-            for artifact in self.manifest.get("artifact", [])
-            if artifact.get("ecosystem") == "cargo" and artifact.get("publish")
-        }
+        """The crates Cargo may publish, in dependency order."""
+        published = {crate.name for crate in self.crates.values() if crate.publish}
         order: list[str] = []
         remaining = set(published)
         while remaining:
@@ -227,6 +240,28 @@ def header_dirs(root: Path = ROOT) -> tuple[Path, Path]:
     return (root / surfaces["c"]["header"]).parent, (
         root / surfaces["cpp"]["header"]
     ).parent
+
+
+def workspace_version(root: Path = ROOT) -> str:
+    workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    return str(workspace["workspace"]["package"]["version"])
+
+
+def release_status(version: str) -> str:
+    """`alpha`, `beta` or `rc` for a pre-release, else `stable`."""
+    match = SEMVER.match(version)
+    if match is None:
+        raise ValueError(f"not a SemVer version: {version!r}")
+    return match.group(3) or "stable"
+
+
+def package_family(version: str) -> str:
+    """`0.<minor>` before 1.0, then the major."""
+    match = SEMVER.match(version)
+    if match is None:
+        raise ValueError(f"not a SemVer version: {version!r}")
+    major, minor = match.group(1), match.group(2)
+    return f"0.{minor}" if major == "0" else major
 
 
 def pep440(version: str) -> str:

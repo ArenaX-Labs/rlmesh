@@ -1,7 +1,3 @@
-[release]
-status = "alpha"
-package_family = "0.2"
-
 [workflow]
 source = "crates/rlmesh/src/editions.rs"
 # TODO: 2026.12 is provisional
@@ -37,14 +33,12 @@ stability_policy = "stable-labels"
 schema_version = 2
 kind = "rlmesh.python-api-surface"
 manifest_kind = "rlmesh.python-api-surface-manifest"
-package_artifact = "pypi:rlmesh"
 metadata = "tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json"
 contract_snapshot = "python/surface/api_surface.json"
 
 [api_surface.rust]
 kind = "rlmesh.rust-api-surface"
 manifest_kind = "rlmesh.rust-api-surface-manifest"
-package_artifact = "cargo:rlmesh"
 package_name = "rlmesh"
 crate = "rlmesh"
 error_source = "crates/rlmesh/src/error.rs"
@@ -58,7 +52,6 @@ summary = "Early access. The rlmesh crate is intended to become stable but may s
 [api_surface.c]
 kind = "rlmesh.c-api-surface"
 manifest_kind = "rlmesh.c-api-surface-manifest"
-package_artifact = "cargo:rlmesh"
 package_name = "rlmesh-capi"
 header = "crates/rlmesh-capi/include/rlmesh.h"
 standard = "c11"
@@ -69,7 +62,6 @@ summary = "Early access. The C ABI is experimental and will break before 1.0; RL
 [api_surface.cpp]
 kind = "rlmesh.cpp-api-surface"
 manifest_kind = "rlmesh.cpp-api-surface-manifest"
-package_artifact = "cargo:rlmesh"
 package_name = "rlmesh-capi"
 header = "cpp/include/rlmesh.hpp"
 include_dirs = ["crates/rlmesh-capi/include"]
@@ -78,79 +70,6 @@ namespace = "rlmesh"
 access = "early-access"
 stability = "Experimental"
 summary = "Early access. The header-only C++17 wrapper over the C ABI is experimental and will break before 1.0, together with the C ABI it wraps."
-
-[[artifact]]
-id = "pypi:rlmesh"
-ecosystem = "pypi"
-name = "rlmesh"
-manifest = "python/pyproject.toml"
-version = "0.2.0a6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh"
-ecosystem = "cargo"
-name = "rlmesh"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh-adapters"
-ecosystem = "cargo"
-name = "rlmesh-adapters"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh-cli"
-ecosystem = "cargo"
-name = "rlmesh-cli"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh-doctor"
-ecosystem = "cargo"
-name = "rlmesh-doctor"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh-managed"
-ecosystem = "cargo"
-name = "rlmesh-managed"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh-protocol"
-ecosystem = "cargo"
-name = "rlmesh-protocol"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh-session"
-ecosystem = "cargo"
-name = "rlmesh-session"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
-
-[[artifact]]
-id = "cargo:rlmesh-spaces"
-ecosystem = "cargo"
-name = "rlmesh-spaces"
-version = "0.2.0-alpha.6"
-role = "core"
-publish = true
 
 # A language binding is one directory with its package manifest at the root, its Rust glue
 # crate in native/, and its own tests, tools and API surface snapshot. `crates` are the
@@ -162,7 +81,6 @@ tier = "supported"
 crates = ["rlmesh-python"]
 inputs = ["pyproject.toml", "uv.lock"]
 package = "python/src/rlmesh"
-artifacts = ["pypi:rlmesh"]
 surface = "python/surface/api_surface.json"
 test = "test:python"
 affected = true

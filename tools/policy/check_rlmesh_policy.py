@@ -10,7 +10,6 @@ import json
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,16 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import registry as registry_module
 from registry import Registry, VersionFile
 
-VERSION_RE = re.compile(
-    r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-    r"(?:(?:[-._]?(?:alpha|beta|rc|a|b)\.?\d+))?"
-    r"(?:\+[A-Za-z0-9.-]+)?$",
-    re.IGNORECASE,
-)
-RUST_SEMVER_RE = re.compile(
-    r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
-    r"(?:-(?P<channel>alpha|beta|rc)\.(?P<number>\d+))?$"
-)
 STABLE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 STR_CONST_RE = re.compile(
     r'pub const (?P<name>[A-Z0-9_]+): &str =\s*"(?P<value>[^"]+)";'
@@ -60,39 +49,6 @@ def _canonical_spec_sha256(spec_path: Path) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = text.rstrip("\n") + "\n"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-@dataclass(frozen=True)
-class Artifact:
-    id: str
-    name: str
-    ecosystem: str
-    manifest: Path
-    version: str
-    role: str
-    publish: bool
-
-    @classmethod
-    def from_manifest(cls, registry: Registry, raw: dict[str, Any]) -> Artifact:
-        name = _required_str(raw, "name")
-        ecosystem = _required_str(raw, "ecosystem")
-        if ecosystem == "cargo":
-            if name not in registry.crates:
-                raise ValueError(
-                    f"[[artifact]] cargo:{name} is not a Cargo workspace member"
-                )
-            manifest = registry.root / registry.crates[name].manifest
-        else:
-            manifest = registry.root / _required_str(raw, "manifest")
-        return cls(
-            id=_required_str(raw, "id"),
-            name=name,
-            ecosystem=ecosystem,
-            manifest=manifest,
-            version=_required_str(raw, "version"),
-            role=_required_str(raw, "role"),
-            publish=bool(raw.get("publish", False)),
-        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -190,133 +146,43 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     crates, default_members = registry_module.load_crates(repo_root)
     registry = Registry(repo_root, manifest, crates, default_members)
 
-    release = _required_table(manifest, "release", errors)
     workflow = _required_table(manifest, "workflow", errors)
     api_surface = _required_table(manifest, "api_surface", errors)
-    raw_artifacts = manifest.get("artifact")
-    if not isinstance(raw_artifacts, list) or not raw_artifacts:
-        errors.append("manifest must define at least one [[artifact]] entry")
-        raw_artifacts = []
-
-    package_family = release.get("package_family")
-    if not isinstance(package_family, str):
-        errors.append("[release].package_family must be a string")
-        package_family = ""
-
-    artifacts: list[Artifact] = []
-    for raw in raw_artifacts:
-        if not isinstance(raw, dict):
-            errors.append("[[artifact]] entries must be TOML tables")
-            continue
-        try:
-            artifacts.append(Artifact.from_manifest(registry, raw))
-        except ValueError as exc:
-            errors.append(str(exc))
-
-    artifact_ids = {artifact.id for artifact in artifacts}
     workspace_version = _workspace_version(repo_root / "Cargo.toml", errors)
+    release_status = None
+    if workspace_version is not None:
+        try:
+            release_status = registry_module.release_status(workspace_version)
+        except ValueError:
+            errors.append(
+                f"workspace version {workspace_version!r} is not valid Rust SemVer"
+            )
     workspace_dependencies = _workspace_dependencies(repo_root / "Cargo.toml", errors)
 
-    for artifact in artifacts:
-        errors.extend(_validate_artifact(artifact, package_family, workspace_version))
-        if artifact.ecosystem == "cargo" and artifact.name in workspace_dependencies:
-            expected = f"={artifact.version}"
-            actual = workspace_dependencies[artifact.name]
+    for crate in registry.crates.values():
+        if crate.publish and crate.name in workspace_dependencies:
+            expected = f"={workspace_version}"
+            actual = workspace_dependencies[crate.name]
             if actual != expected:
                 errors.append(
-                    f"workspace dependency {artifact.name} is {actual}, expected {expected}"
+                    f"workspace dependency {crate.name} is {actual}, expected {expected}"
                 )
 
-    errors.extend(_validate_published_crates(registry, artifacts))
-    errors.extend(_validate_components(registry, artifact_ids))
+    errors.extend(_validate_published_crates(registry))
+    errors.extend(_validate_components(registry))
     errors.extend(_validate_buf_policy(repo_root))
-    errors.extend(
-        _validate_workflow_editions(repo_root, workflow, release, workspace_version)
-    )
+    errors.extend(_validate_workflow_editions(repo_root, workflow, release_status))
     errors.extend(
         _validate_sealed_edition_retention(repo_root, manifest_path, workflow)
     )
     errors.extend(_validate_adapters(repo_root, manifest.get("adapters", {})))
     errors.extend(_validate_python_public_modules(registry))
-    errors.extend(
-        _validate_api_surface(
-            repo_root, api_surface, artifact_ids, release, package_family
-        )
-    )
+    errors.extend(_validate_api_surface(repo_root, api_surface))
     errors.extend(_validate_doc_versions(registry, workspace_version))
     errors.extend(_validate_rust_version(repo_root))
     errors.extend(_validate_version_files(registry, workspace_version))
 
     return errors
-
-
-def _validate_artifact(
-    artifact: Artifact, package_family: str, workspace_version: str | None
-) -> list[str]:
-    errors: list[str] = []
-    if not artifact.manifest.exists():
-        return [f"{artifact.id}: {artifact.manifest} does not exist"]
-
-    try:
-        actual_name, actual_version = _artifact_version(artifact, workspace_version)
-    except ValueError as exc:
-        return [f"{artifact.id}: {exc}"]
-
-    if actual_name != artifact.name:
-        errors.append(
-            f"{artifact.manifest}: package name is {actual_name}, manifest declares {artifact.name}"
-        )
-    if actual_version != artifact.version:
-        errors.append(
-            f"{artifact.manifest}: version is {actual_version}, manifest declares {artifact.version}"
-        )
-
-    try:
-        family = _package_family_for_version(artifact.version)
-    except ValueError as exc:
-        errors.append(f"{artifact.id}: {exc}")
-        return errors
-
-    if family != package_family:
-        errors.append(
-            f"{artifact.id} {artifact.version} belongs to package family {family}, "
-            f"manifest family is {package_family}"
-        )
-
-    if artifact.role == "core" and not artifact.publish:
-        errors.append(f"{artifact.id}: core artifact must be publish=true")
-
-    return errors
-
-
-def _artifact_version(
-    artifact: Artifact, workspace_version: str | None
-) -> tuple[str, str]:
-    data = _read_toml(artifact.manifest)
-    project = data.get("project")
-    package = data.get("package")
-
-    if artifact.ecosystem == "pypi":
-        if not isinstance(project, dict):
-            raise ValueError("missing [project] table")
-        return _required_str(project, "name"), _required_str(project, "version")
-
-    if artifact.ecosystem == "cargo":
-        if not isinstance(package, dict):
-            raise ValueError("missing [package] table")
-        name = _required_str(package, "name")
-        raw_version = package.get("version")
-        if isinstance(raw_version, str):
-            return name, raw_version
-        if isinstance(raw_version, dict) and raw_version.get("workspace") is True:
-            if workspace_version is None:
-                raise ValueError(
-                    "uses workspace version but workspace version was not found"
-                )
-            return name, workspace_version
-        raise ValueError("missing package version")
-
-    raise ValueError(f"unsupported ecosystem {artifact.ecosystem}")
 
 
 def _validate_adapters(repo_root: Path, adapters: dict[str, Any]) -> list[str]:
@@ -376,29 +242,11 @@ def _validate_python_public_modules(registry: Registry) -> list[str]:
     return errors
 
 
-def _validate_published_crates(
-    registry: Registry, artifacts: list[Artifact]
-) -> list[str]:
-    """The cargo `[[artifact]]` list is exactly the workspace's publishable crates.
-
-    The release driver publishes the publish=true cargo artifacts in dependency
-    order, so a publishable crate without one would be skipped at release, and one
-    declared for an unpublishable crate would fail there.
-    """
-    declared = {a.name for a in artifacts if a.ecosystem == "cargo" and a.publish}
+def _validate_published_crates(registry: Registry) -> list[str]:
+    """The release publishes every publishable crate in dependency order."""
     publishable = {crate.name for crate in registry.crates.values() if crate.publish}
     errors: list[str] = []
-    for name in sorted(publishable - declared):
-        errors.append(
-            f"{registry.crates[name].manifest} is publishable but registry.toml has no "
-            f"publish=true cargo [[artifact]] for {name}; add one or set publish = false"
-        )
-    for name in sorted(declared - publishable):
-        errors.append(
-            f"registry.toml declares cargo artifact {name} as published but "
-            f"{registry.crates[name].manifest} sets publish = false"
-        )
-    for name in sorted(declared & publishable):
+    for name in sorted(publishable):
         for dep in sorted(registry.crates[name].deps - publishable):
             errors.append(f"published crate {name} depends on unpublished {dep}")
     if not errors:
@@ -420,7 +268,7 @@ def _task_names(repo_root: Path) -> set[str]:
     return names
 
 
-def _validate_components(registry: Registry, artifact_ids: set[str]) -> list[str]:
+def _validate_components(registry: Registry) -> list[str]:
     """Each binding, integration and check names real crates, paths and tasks."""
     errors: list[str] = []
     root = registry.root
@@ -445,11 +293,6 @@ def _validate_components(registry: Registry, artifact_ids: set[str]) -> list[str
         for key in ("surface", "package"):
             if key in raw and not (root / raw[key]).exists():
                 errors.append(f"{prefix}.{key} does not exist: {raw[key]}")
-        for artifact in raw.get("artifacts", ()):
-            if artifact not in artifact_ids:
-                errors.append(
-                    f"{prefix}.artifacts names {artifact}, not an [[artifact]].id"
-                )
         binding = raw.get("binding")
         if binding is not None and binding not in registry.manifest.get("bindings", {}):
             errors.append(f"{prefix}.binding names {binding}, not a [bindings] entry")
@@ -531,10 +374,7 @@ def _known_editions(editions: dict[str, Any], dropped: Any) -> list[str]:
 
 
 def _validate_workflow_editions(
-    repo_root: Path,
-    workflow: dict[str, Any],
-    release: dict[str, Any],
-    workspace_version: str | None,
+    repo_root: Path, workflow: dict[str, Any], release_status: str | None
 ) -> list[str]:
     errors: list[str] = []
     editions = workflow.get("editions")
@@ -572,19 +412,6 @@ def _validate_workflow_editions(
             lib.read_text(encoding="utf-8"), current_edition, known
         )
     )
-
-    release_status = release.get("status")
-    if workspace_version is not None:
-        expected_status = _release_status_for_version(workspace_version)
-        if expected_status is None:
-            errors.append(
-                f"workspace version {workspace_version!r} is not valid Rust SemVer"
-            )
-        elif release_status != expected_status:
-            errors.append(
-                f"[release].status is {release_status!r}, expected {expected_status!r} "
-                f"from workspace version {workspace_version!r}"
-            )
 
     for edition, entry in editions.items():
         prefix = f'[workflow.editions."{edition}"]'
@@ -773,13 +600,7 @@ def _last_release_tag(repo_root: Path) -> str | None:
     return (tag.strip() or None) if tag is not None else None
 
 
-def _validate_api_surface(
-    repo_root: Path,
-    api_surface: dict[str, Any],
-    artifact_ids: set[str],
-    release: dict[str, Any],
-    package_family: str,
-) -> list[str]:
+def _validate_api_surface(repo_root: Path, api_surface: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     python = api_surface.get("python")
     if not isinstance(python, dict):
@@ -822,9 +643,6 @@ def _validate_api_surface(
     if api_surface.get("stability_policy") != "stable-labels":
         errors.append("[api_surface].stability_policy must be 'stable-labels'")
 
-    if release.get("status") not in {"alpha", "beta", "rc", "stable"}:
-        errors.append("[release].status must be alpha, beta, rc, or stable")
-
     for key in ("metadata", "contract_snapshot"):
         value = python.get(key)
         if not isinstance(value, str):
@@ -832,15 +650,6 @@ def _validate_api_surface(
             continue
         if not (repo_root / value).exists():
             errors.append(f"[api_surface.python].{key} does not exist: {value}")
-
-    package_artifact = python.get("package_artifact")
-    if not isinstance(package_artifact, str):
-        errors.append("[api_surface.python].package_artifact must be a string")
-    elif package_artifact not in artifact_ids:
-        errors.append(
-            f"[api_surface.python].package_artifact {package_artifact!r} "
-            "does not match any [[artifact]].id"
-        )
 
     metadata_path = python.get("metadata")
     if isinstance(metadata_path, str) and (repo_root / metadata_path).exists():
@@ -853,10 +662,7 @@ def _validate_api_surface(
         ):
             errors.append(f"{metadata_path}: package.name must be rlmesh")
 
-    if package_family and not package_family.startswith("0."):
-        errors.append("[release].package_family must be 0.minor before 1.0")
-
-    errors.extend(_validate_native_api_surfaces(repo_root, api_surface, artifact_ids))
+    errors.extend(_validate_native_api_surfaces(repo_root, api_surface))
     return errors
 
 
@@ -868,7 +674,7 @@ NATIVE_API_SURFACES = {
 
 
 def _validate_native_api_surfaces(
-    repo_root: Path, api_surface: dict[str, Any], artifact_ids: set[str]
+    repo_root: Path, api_surface: dict[str, Any]
 ) -> list[str]:
     errors: list[str] = []
     for language, source_keys in NATIVE_API_SURFACES.items():
@@ -888,10 +694,6 @@ def _validate_native_api_surfaces(
                 errors.append(f"{prefix}.{key} must be {expected!r}")
         if table.get("stability") not in {"Preview", "Experimental"}:
             errors.append(f"{prefix}.stability must be Preview or Experimental")
-        if table.get("package_artifact") not in artifact_ids:
-            errors.append(
-                f"{prefix}.package_artifact does not match any [[artifact]].id"
-            )
         for key in ("package_name", "summary", *source_keys):
             if not isinstance(table.get(key), str) or not table[key]:
                 errors.append(f"{prefix}.{key} must be a non-empty string")
@@ -937,24 +739,6 @@ def _workspace_dependencies(path: Path, errors: list[str]) -> dict[str, str]:
         ):
             dependencies[name] = raw["version"]
     return dependencies
-
-
-def _package_family_for_version(version: str) -> str:
-    match = VERSION_RE.match(version)
-    if match is None:
-        raise ValueError(f"unsupported version spelling: {version}")
-    major = int(match.group("major"))
-    minor = int(match.group("minor"))
-    if major == 0:
-        return f"0.{minor}"
-    return str(major)
-
-
-def _release_status_for_version(version: str) -> str | None:
-    match = RUST_SEMVER_RE.match(version)
-    if match is None:
-        return None
-    return match.group("channel") or "stable"
 
 
 def _pep440(version: str) -> str:
@@ -1076,13 +860,6 @@ def _required_table(
         errors.append(f"missing [{key}] table")
         return {}
     return table
-
-
-def _required_str(data: dict[str, Any], key: str) -> str:
-    value = data.get(key)
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"missing required string field {key}")
-    return value
 
 
 if __name__ == "__main__":

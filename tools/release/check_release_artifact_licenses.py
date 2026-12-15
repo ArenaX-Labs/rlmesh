@@ -11,7 +11,9 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import tomllib
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import registry
 
 LICENSE_FILES = ("LICENSE-APACHE", "LICENSE-MIT")
 PYTHON_NOTICE_FILES = ("THIRD_PARTY_NOTICES.md",)
@@ -19,7 +21,7 @@ PYTHON_NOTICE_FILES = ("THIRD_PARTY_NOTICES.md",)
 
 @dataclass(frozen=True)
 class Artifact:
-    """A publishable artifact declared by registry.toml."""
+    """A crate or Python package the release publishes."""
 
     ecosystem: str
     name: str
@@ -30,12 +32,6 @@ def main(argv: list[str] | None = None) -> int:
     """Run release artifact license validation."""
     repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--manifest",
-        type=Path,
-        default=repo_root / "registry.toml",
-        help="release policy manifest to read",
-    )
     parser.add_argument(
         "--crate-dir",
         type=Path,
@@ -52,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
 
     errors: list[str] = []
     license_bytes = {name: (repo_root / name).read_bytes() for name in LICENSE_FILES}
-    artifacts = publishable_artifacts(args.manifest)
+    artifacts = publishable_artifacts(repo_root)
 
     cargo_artifacts = [
         artifact for artifact in artifacts if artifact.ecosystem == "cargo"
@@ -96,21 +92,14 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def publishable_artifacts(manifest_path: Path) -> list[Artifact]:
-    """Return publishable artifacts from the release policy manifest."""
-    manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    artifacts = []
-    for raw in manifest.get("artifact", []):
-        if not raw.get("publish", False):
-            continue
-        artifacts.append(
-            Artifact(
-                ecosystem=required_str(raw, "ecosystem"),
-                name=required_str(raw, "name"),
-                version=required_str(raw, "version"),
-            )
-        )
-    return artifacts
+def publishable_artifacts(repo_root: Path) -> list[Artifact]:
+    """The crates Cargo publishes and the Python package, each at its version."""
+    inventory = registry.load(repo_root)
+    name, version = inventory.python_package()
+    return [Artifact("pypi", name, version)] + [
+        Artifact("cargo", crate, inventory.crates[crate].version)
+        for crate in inventory.published_crates()
+    ]
 
 
 def validate_crate_archive(
@@ -228,14 +217,6 @@ def zip_member_is_regular_file(info: zipfile.ZipInfo) -> bool:
     """Return true when a zip member is a regular file or has no POSIX mode."""
     mode = (info.external_attr >> 16) & 0o170000
     return mode == 0 or stat.S_IFMT(mode) == stat.S_IFREG
-
-
-def required_str(data: dict[str, object], key: str) -> str:
-    """Return a required string value from a TOML table."""
-    value = data.get(key)
-    if not isinstance(value, str):
-        raise ValueError(f"expected {key} to be a string")
-    return value
 
 
 if __name__ == "__main__":

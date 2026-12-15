@@ -28,24 +28,10 @@ from registry import pep440
 
 ROOT = Path(__file__).resolve().parents[2]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-(?:alpha|beta|rc)\.\d+)?$")
-SEMVER_PARTS = re.compile(r"^\d+\.\d+\.\d+(?:-(?P<channel>alpha|beta|rc)\.\d+)?$")
 WORKFLOW_EDITION_BLOCK = re.compile(
     r'^\[workflow\.editions\."(?P<edition>[^"]+)"\]\n.*?(?=^\[[^\]]+\]|\Z)',
     re.DOTALL | re.MULTILINE,
 )
-
-
-def _release_status(version: str) -> str:
-    match = SEMVER_PARTS.match(version)
-    if not match:
-        sys.exit(f"not a SemVer version: {version!r}")
-    return match.group("channel") or "stable"
-
-
-def _package_family(version: str) -> str:
-    """`0.<minor>` before 1.0, then the major: the rule check:policy enforces."""
-    major, minor = (int(part) for part in version.split(".")[:2])
-    return f"0.{minor}" if major == 0 else str(major)
 
 
 def _canonical_spec_sha256(path: Path) -> str:
@@ -77,20 +63,12 @@ def _workflow_edition_status(block: str) -> str | None:
 
 
 def _update_workflow_manifest(text: str, version: str) -> str:
-    """Set the release status; a stable release seals a provisional current edition.
+    """A stable release seals a provisional current edition.
 
     Editions do not follow versions: a new edition is cut by hand, only when a
     default changes.
     """
-    status = _release_status(version)
-    text = re.sub(
-        r'^status = "(alpha|beta|rc|stable)"$',
-        f'status = "{status}"',
-        text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if status != "stable":
+    if registry.release_status(version) != "stable":
         return text
     edition = _workflow_value(text, "current_edition")
     match = _workflow_edition_block(text, edition)
@@ -105,16 +83,6 @@ def _update_workflow_manifest(text: str, version: str) -> str:
         f'spec_sha256 = "{_canonical_spec_sha256(ROOT / spec)}"\n\n'
     )
     return text[: match.start()] + block + text[match.end() :]
-
-
-def current_version() -> str:
-    text = (ROOT / "Cargo.toml").read_text()
-    m = re.search(
-        r'\[workspace\.package\][^\[]*?\nversion = "([^"]+)"', text, re.DOTALL
-    )
-    if not m:
-        sys.exit("could not find [workspace.package] version in Cargo.toml")
-    return m.group(1)
 
 
 def sub_file(path: Path, pairs: list[tuple[str, str]]) -> None:
@@ -146,24 +114,11 @@ def bump(old: str, new: str) -> None:
             print(f"  {entry.path}")
 
     registry_toml = ROOT / registry.FILE
-    sub_file(registry_toml, [(rf'version = "{o}"', f'version = "{new}"')])
     text = registry_toml.read_text()
-    text = re.sub(
-        r'(id = "pypi:rlmesh".*?version = ")[^"]*(")',
-        rf"\g<1>{new_pep}\g<2>",
-        text,
-        count=1,
-        flags=re.DOTALL,
-    )
-    text = re.sub(
-        r'^package_family = "[^"]*"$',
-        f'package_family = "{_package_family(new)}"',
-        text,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    text = _update_workflow_manifest(text, new)
-    registry_toml.write_text(text)
+    sealed = _update_workflow_manifest(text, new)
+    if sealed != text:
+        registry_toml.write_text(sealed)
+        print(f"  {registry.FILE}")
 
     literal = re.compile(rf'(?P<pep>(?<===)|(?<="package_version": "))?(?:{op}|{o})')
 
@@ -201,13 +156,13 @@ def selfcheck() -> None:
         )
         == 'rlmesh==0.1.0rc13 "package_version": "0.1.0rc13" 2026.06-0.1.0-rc.13'
     )
-    assert _release_status("0.1.0-alpha.1") == "alpha"
-    assert _release_status("0.1.0-beta.2") == "beta"
-    assert _release_status("0.1.0-rc.3") == "rc"
-    assert _release_status("0.1.0") == "stable"
-    assert _package_family("0.1.1") == "0.1"
-    assert _package_family("0.2.0-rc.1") == "0.2"
-    assert _package_family("1.4.0") == "1"
+    assert registry.release_status("0.1.0-alpha.1") == "alpha"
+    assert registry.release_status("0.1.0-beta.2") == "beta"
+    assert registry.release_status("0.1.0-rc.3") == "rc"
+    assert registry.release_status("0.1.0") == "stable"
+    assert registry.package_family("0.1.1") == "0.1"
+    assert registry.package_family("0.2.0-rc.1") == "0.2"
+    assert registry.package_family("1.4.0") == "1"
     assert SEMVER.match("0.2.0") and SEMVER.match("1.0.0-rc.1")
     assert not SEMVER.match("0.1") and not SEMVER.match("0.1.0b3")
 
@@ -216,14 +171,11 @@ def selfcheck() -> None:
     assert not any(name.startswith("docs/editions/") for name in prose)
     assert "docs/release.md" in prose
     assert "python/README.md" in prose
-    current = current_version()
+    current = registry.workspace_version(ROOT)
     for entry in inventory.version_files():
         assert entry.render(current) in (ROOT / entry.path).read_text(), entry.path
 
-    manifest = """[release]
-status = "rc"
-
-[workflow]
+    manifest = """[workflow]
 current_edition = "2026.12"
 
 [workflow.editions."2026.06"]
@@ -240,8 +192,7 @@ spec = "docs/editions/2026.12.md"
 status = "provisional"
 """
     prerelease = _update_workflow_manifest(manifest, "0.2.0-beta.1")
-    assert 'status = "beta"' in prerelease
-    assert prerelease.count('status = "provisional"') == 2
+    assert prerelease == manifest
     stable = _update_workflow_manifest(manifest, "0.2.0")
     assert '[workflow.editions."2026.12"]\nstatus = "sealed"' in stable
     assert 'sealed_in = "0.2.0"' in stable
@@ -261,7 +212,7 @@ def main() -> None:
         sys.exit(
             f"not a SemVer version: {arg!r} (expected X.Y.Z or X.Y.Z-{{alpha,beta,rc}}.N)"
         )
-    bump(current_version(), arg)
+    bump(registry.workspace_version(ROOT), arg)
 
 
 if __name__ == "__main__":
