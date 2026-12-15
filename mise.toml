@@ -1,6 +1,6 @@
 [vars]
-fenced_test = "rlmesh-cli/gateway,rlmesh-session/collect"
-fenced_lint = "rlmesh-cli/gateway,rlmesh-session/collect"
+fenced_test = "rlmesh-cli/gateway"
+fenced_lint = "rlmesh-cli/gateway"
 
 [tools]
 rust = { version = "1.99", components = "rustfmt,clippy" }
@@ -138,7 +138,7 @@ description = "Lint source files without modifying them"
 depends = ["lint:rust", "lint:rust:js", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
 
 [tasks."lint:rust"]
-description = "Lint Rust code, and again with the fenced features (gateway, session collect) on"
+description = "Lint Rust code, and again with the fenced features (gateway) on"
 env = { CARGO_TARGET_DIR = "target/clippy", CARGO_INCREMENTAL = "0" }
 run = [
   "cargo clippy --workspace --all-targets -- -D warnings",

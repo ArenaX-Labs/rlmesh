@@ -650,22 +650,7 @@ def test_a_recorder_writes_the_session_to_mcap_and_reads_it_back(
 
     from rlmesh.realtime import lerobot
 
-    take = tmp_path / "collected" / "default" / "1"
-    take.mkdir(parents=True)
-    path.rename(take / path.name)
-    arm_topic = topics["/ur10e/arm"]
-    (take / "episode.json").write_text(
-        json.dumps(
-            {
-                "task": "hold",
-                "start_ns": arm_topic["first_log_ns"],
-                "end_ns": arm_topic["last_log_ns"],
-                "success": True,
-            }
-        )
-    )
-    [episode] = lerobot._takes(take.parent, include_failed=False)
-    frames = list(lerobot._frames(episode, fps=30))
+    frames = list(lerobot._frames(path, fps=30))
     assert len(frames) > 1
     states, actions, cameras = lerobot._layout(frames[-1], None)
     assert "ur10e/arm" in states and actions == ["ur10e/arm/_applied"]
@@ -677,7 +662,7 @@ def test_a_recorder_writes_the_session_to_mcap_and_reads_it_back(
 
     datasets = fake_lerobot(monkeypatch)
     out = tmp_path / "dataset"
-    assert lerobot.export(take.parent, out, repo_id="me/ur10e", fps=30) == 1
+    assert lerobot.export(path, out, repo_id="me/ur10e", fps=30, task="hold") == 1
     [dataset] = datasets
     assert dataset.root == out and dataset.fps == 30
     assert dataset.robot_type == "ur10e"
@@ -688,15 +673,6 @@ def test_a_recorder_writes_the_session_to_mcap_and_reads_it_back(
     assert rows[-1]["observation.images.scene_cam"].shape == (720, 1280, 3)
     np.testing.assert_allclose(rows[-1]["action"], 0.25)
     assert dataset.finalized
-
-    segment = next(take.glob("*.mcap"))
-    whole = fake_lerobot(monkeypatch)
-    assert (
-        lerobot.export(segment, tmp_path / "whole", repo_id="me/ur10e", task="wave")
-        == 1
-    )
-    assert len(whole[0].episodes[0]) >= len(rows)
-    assert whole[0].episodes[0][0]["task"] == "wave"
 
 
 class FakeDataset:

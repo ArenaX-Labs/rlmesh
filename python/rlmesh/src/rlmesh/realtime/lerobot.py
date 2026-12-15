@@ -1,17 +1,11 @@
 """Export recordings as a LeRobot dataset.
 
-:func:`export` takes either
+:func:`export` takes a recording, an MCAP file
+(:class:`rlmesh.realtime.SessionRecorder`'s) or a directory of segments (what
+``rlmesh host`` records under ``rolling/{session}/``, or an incident it kept),
+and writes it as one episode of ``task``.
 
-- a recording: an MCAP file (:class:`rlmesh.realtime.SessionRecorder`'s), or a
-  directory of segments (what ``rlmesh host`` records under
-  ``rolling/{session}/``, or an incident it kept), written as one episode of
-  ``task``; or
-- a collected dataset, ``collected/{dataset}`` under the recordings
-  directory, which only a cockpit built with the unreleased ``collect``
-  feature writes: one episode per take (its segments and an ``episode.json`` with
-  ``task``, ``start_ns``, ``end_ns`` and ``success``).
-
-Each episode is resampled at ``fps`` on capture time (session time, as the
+The episode is resampled at ``fps`` on capture time (session time, as the
 recorder mapped each sample's capture), not on when the recorder received
 it. A frame holds every stream's newest sample captured at or before the
 frame's time:
@@ -27,14 +21,12 @@ frame's time:
   robot never drops the others' frames.
 - ``observation.images.{path}``: every camera, as video.
 
-Frames before every stream has a value are left out. Takes marked failed
-are skipped unless ``include_failed``. Recordings are decoded as they are
-read, one segment held at a time. The dataset is written through the
+Frames before every stream has a value are left out. Recordings are decoded
+as they are read, one segment held at a time. The dataset is written through the
 ``lerobot`` package (``pip install lerobot``), in the format that package
 writes::
 
     python -m rlmesh.realtime.lerobot RECORDING OUT --repo-id me/gimbal --task "track faces"
-    python -m rlmesh.realtime.lerobot COLLECTED_DIR OUT --repo-id me/ur10e-sweeps --fps 30
 """
 
 from __future__ import annotations
@@ -43,10 +35,8 @@ import argparse
 import heapq
 import importlib
 import itertools
-import json
 import os
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -62,38 +52,6 @@ _Fields = list[tuple[str, str, list[int], bytes]]
 #: How late a sample may reach the recorder after its capture and still be
 #: placed by its capture time: samples are reordered within this window.
 REORDER_NS = 1_000_000_000
-
-
-@dataclass(frozen=True)
-class _Take:
-    path: Path
-    task: str
-    #: Session time; ``None``: from the first sample, or to the last.
-    start_ns: int | None
-    end_ns: int | None
-
-
-def _takes(source: Path, include_failed: bool, task: str = "") -> list[_Take]:
-    """The episodes under ``source``: a collected dataset's takes, or one recording."""
-    metas = sorted(source.glob("*/episode.json")) if source.is_dir() else []
-    if not metas:
-        if source.is_dir() and not any(source.glob("*.mcap")):
-            return []
-        return [_Take(source, task, None, None)]
-    takes: list[_Take] = []
-    for meta in metas:
-        episode = json.loads(meta.read_text())
-        if episode.get("success") is False and not include_failed:
-            continue
-        takes.append(
-            _Take(
-                meta.parent,
-                episode.get("task") or task,
-                int(episode["start_ns"]),
-                int(episode["end_ns"]),
-            )
-        )
-    return takes
 
 
 def _is_image(fields: _Fields) -> bool:
@@ -161,22 +119,21 @@ def _by_capture(
 
 
 def _frames(
-    take: _Take, fps: int, *, images: bool = True
+    source: Path, fps: int, *, images: bool = True
 ) -> Iterator[dict[str, _Fields]]:
-    """The newest fields per topic at each frame time of ``take``.
+    """The newest fields per topic at each frame time of the recording ``source``.
 
     An ``_applied`` tick that dispatched nothing keeps the topic's last
     dispatched fields; until the first, the topic has none.
     """
     step = round(1e9 / fps)
-    end = take.end_ns
-    at = take.start_ns
+    at: int | None = None
     latest: dict[str, _Fields] = {}
     newest: dict[str, int] = {}
-    events = _by_capture(V2Recorder.samples(os.fspath(take.path), images))
+    events = _by_capture(V2Recorder.samples(os.fspath(source), images))
     for event in events:
         horizon = event if isinstance(event, int) else event[0] - 1
-        while at is not None and at <= horizon and (end is None or at <= end):
+        while at is not None and at <= horizon:
             if latest:
                 yield dict(latest)
             at += step
@@ -185,19 +142,15 @@ def _frames(
         capture, topic, fields = event
         if at is None:
             at = capture
-        if (end is not None and capture > end) or capture < newest.get(topic, capture):
+        if capture < newest.get(topic, capture):
             continue
         newest[topic] = capture
         if fields:
             latest[topic] = fields
         else:
             latest.setdefault(topic, [])
-    if at is None:
-        return
-    last = end if end is not None else at
-    while at <= last and latest:
+    if at is not None and latest:
         yield dict(latest)
-        at += step
 
 
 def _layout(
@@ -230,24 +183,23 @@ def export(
     fps: int = 30,
     task: str = "",
     state: Sequence[str] | None = None,
-    include_failed: bool = False,
 ) -> int:
-    """Write ``source`` (a recording, or a collected dataset) as a LeRobot dataset at ``out``.
+    """Write the recording ``source`` as a LeRobot dataset at ``out``.
 
-    Returns how many episodes were written. ``task`` names a recording's
-    episode, and any take without one. ``state`` names the
+    Returns how many episodes were written: 1, or 0 when no frame has a
+    value for every stream. ``task`` names the episode. ``state`` names the
     ``{robot}/{path}`` streams of ``observation.state``, in place of those
     of the robots the actions drive.
     """
     lerobot: Any = importlib.import_module("lerobot.datasets.lerobot_dataset")
-    takes = _takes(Path(source), include_failed, task)
-    if not takes:
-        raise ValueError(f"no episodes to export under {source}")
+    recording = Path(source)
+    if recording.is_dir() and not any(recording.glob("*.mcap")):
+        raise ValueError(f"no recording to export under {source}")
     last: dict[str, _Fields] = {}
-    for frame in _frames(takes[0], fps, images=False):
+    for frame in _frames(recording, fps, images=False):
         last.update((t, f) for t, f in frame.items() if f)
     if not last:
-        raise ValueError(f"{takes[0].path} holds no samples")
+        raise ValueError(f"{source} holds no samples")
     states, actions, cameras = _layout(last, state)
     if not actions:
         raise ValueError(
@@ -282,49 +234,42 @@ def export(
         use_videos=True,
     )
     wanted = states + actions + list(cameras.values())
-    count = 0
-    for take in takes:
-        frames = 0
-        for frame in _frames(take, fps):
-            if any(not frame.get(t) for t in wanted):
-                continue
-            row: dict[str, Any] = {
-                "action": np.concatenate([_numbers(frame[t]) for t in actions]),
-                "task": take.task,
-            }
-            if states:
-                row["observation.state"] = np.concatenate(
-                    [_numbers(frame[t]) for t in states]
-                )
-            for key, topic in cameras.items():
-                _, _, shape, data = frame[topic][0]
-                pixels: Any = np.frombuffer(data, np.uint8)
-                row[key] = pixels.reshape(shape)
-            written.add_frame(row)
-            frames += 1
-        if frames:
-            written.save_episode()
-            count += 1
+    frames = 0
+    for frame in _frames(recording, fps):
+        if any(not frame.get(t) for t in wanted):
+            continue
+        row: dict[str, Any] = {
+            "action": np.concatenate([_numbers(frame[t]) for t in actions]),
+            "task": task,
+        }
+        if states:
+            row["observation.state"] = np.concatenate(
+                [_numbers(frame[t]) for t in states]
+            )
+        for key, topic in cameras.items():
+            _, _, shape, data = frame[topic][0]
+            pixels: Any = np.frombuffer(data, np.uint8)
+            row[key] = pixels.reshape(shape)
+        written.add_frame(row)
+        frames += 1
+    if frames:
+        written.save_episode()
     written.finalize()
-    return count
+    return 1 if frames else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m rlmesh.realtime.lerobot",
-        description="Export a recording, or collected episodes, as a LeRobot dataset.",
+        description="Export a recording as a LeRobot dataset.",
     )
-    parser.add_argument(
-        "source",
-        help="an MCAP file or a directory of segments (one episode), "
-        "or collected/{dataset} under the recordings directory",
-    )
+    parser.add_argument("source", help="an MCAP file or a directory of segments")
     parser.add_argument("out", help="the new dataset's directory")
     parser.add_argument(
         "--repo-id", required=True, help="the dataset's Hub id, user/name"
     )
     parser.add_argument("--fps", type=int, default=30)
-    parser.add_argument("--task", default="", help="the task of a recording's episode")
+    parser.add_argument("--task", default="", help="the episode's task")
     parser.add_argument(
         "--state",
         nargs="+",
@@ -332,7 +277,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="observation.state from these {robot}/{path} streams, "
         "instead of those of the robots the actions drive",
     )
-    parser.add_argument("--include-failed", action="store_true")
     args = parser.parse_args(argv)
     count = export(
         args.source,
@@ -341,7 +285,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         fps=args.fps,
         task=args.task,
         state=args.state,
-        include_failed=args.include_failed,
     )
     print(f"{count} episodes written to {args.out}")
     return 0

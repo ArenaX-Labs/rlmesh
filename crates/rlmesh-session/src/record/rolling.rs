@@ -199,12 +199,12 @@ pub fn keep(rolling: &Rolling, session: SessionId, label: &str) -> Result<PathBu
     Ok(dir)
 }
 
-pub(super) fn unix_ms(t: std::time::SystemTime) -> u128 {
+fn unix_ms(t: std::time::SystemTime) -> u128 {
     t.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis())
 }
 
-pub(super) fn file_name(name: &str) -> String {
+fn file_name(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' {
@@ -216,7 +216,7 @@ pub(super) fn file_name(name: &str) -> String {
         .collect()
 }
 
-pub(super) fn link_since(
+fn link_since(
     rolling: &Rolling,
     session: SessionId,
     since: std::time::SystemTime,

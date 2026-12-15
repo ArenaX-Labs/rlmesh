@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - A release build has no browser pairing: `rlmesh pair HOST --browser`, `~/.config/rlmesh/browsers.toml` and the `browser` pairing kind are fenced behind the unreleased `gateway` feature, with `rlmesh-gateway`. A release rlmeshd refuses a browser pairing. A `devices.toml` entry of a kind other than `machine` or `board` is refused when the host loads it, unless it lists its `roles`.
 - `rlmesh cockpit` and the `rlmesh-cockpit` crate, with the cockpit's episode controls, `--record-dir` and `--dataset`, and the `collected/` dataset they wrote. A `Robot` arms, disarms, e-stops and keeps from Python (`arm()`, `disarm()`, `estop()`, `clear_estop()`, `keep()`), and `rlmesh.realtime.read_recording` reads a recording.
+- `python -m rlmesh.realtime.lerobot` and `rlmesh.realtime.lerobot.export` export a recording only, an MCAP file or a directory of segments, as one episode: a collected dataset is no longer an input, and `include_failed` and `--include-failed` are gone with it.
 - `rlmesh devices move` loses `--board-id` and `--no-board-id`, and a `devices.toml` robot pin is its `device` alone: a table with a `board_id` key is refused when the host loads it, so delete the key. They pinned the board behind a USB tether, which is gone with the unreleased `RLMeshTether` Arduino library.
 - `rlmesh host` loses `--tcp-notsent-lowat`.
 - `rlmesh.frames` and its one function, `between(a, b)`, which composed the poses of two placed robots: no release build gives a robot a place.

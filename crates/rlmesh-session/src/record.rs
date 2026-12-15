@@ -24,8 +24,6 @@
 //! log-time order; [`summarize`] checks one.
 
 mod capture;
-#[cfg(feature = "collect")]
-pub mod episode;
 mod reader;
 mod rolling;
 mod writer;
