@@ -71,7 +71,7 @@ def _checkout_root(extension: Path) -> Path | None:
     if any(part in {"site-packages", "dist-packages"} for part in resolved.parts):
         return None
     for parent in resolved.parents:
-        if (parent / "rlmesh.toml").is_file() and (parent / ".git").exists():
+        if (parent / "registry.toml").is_file() and (parent / ".git").exists():
             return parent
     return None
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Sans-IO guard: the crates of [checks.sansio] in rlmesh.toml build for wasm32-unknown-unknown and, without std, for a bare-metal target, with no clock reads, threads, sleeps or IO dependencies"
+#MISE description="Sans-IO guard: the crates of [checks.sansio] in registry.toml build for wasm32-unknown-unknown and, without std, for a bare-metal target, with no clock reads, threads, sleeps or IO dependencies"
 #MISE dir="{{ config_root }}"
 
 set -euo pipefail

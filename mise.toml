@@ -60,7 +60,7 @@ description = "Lint source files without modifying them"
 depends = ["lint:rust", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
 
 [tasks."lint:rust"]
-description = "Lint Rust code (again with the fenced features of rlmesh.toml on) and build its docs with warnings denied"
+description = "Lint Rust code (again with the fenced features of registry.toml on) and build its docs with warnings denied"
 env = { CARGO_TARGET_DIR = "target/clippy", CARGO_INCREMENTAL = "0" }
 run = [
   "cargo clippy --workspace --all-targets -- -D warnings",
@@ -104,7 +104,7 @@ description = "Run every non-mutating check: formatting, lint, policy and cross-
 depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:parity"]
 
 [tasks."check:policy"]
-description = "Check rlmesh.toml, artifact versions, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
+description = "Check registry.toml, artifact versions, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
 run = [
   "python tools/policy/check_rlmesh_policy.py --selfcheck",
   "python tools/policy/check_rlmesh_policy.py",

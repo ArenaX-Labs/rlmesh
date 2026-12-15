@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manage baselines for the governed realtime protocols in ``rlmesh.toml``.
+"""Manage baselines for the governed realtime protocols in ``registry.toml``.
 
 Provisional protocols are linted and checked for forbidden reserved fields.
 At freeze, ``regen NAME`` snapshots the baseline; verify and breaking then
@@ -19,6 +19,10 @@ from pathlib import Path
 
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import registry
+
 RESERVED_RE = re.compile(r"(?:^|[{};])\s*reserved\b")
 WIRE_REVISION_RE = re.compile(r"pub const WIRE_REVISION: u32 = (\d+);")
 WIRE_VERSION = "crates/rlmesh-protocol/src/wire/version.rs"
@@ -30,7 +34,7 @@ def _repo_root() -> Path:
 
 
 def _protocols(root: Path) -> dict[str, dict]:
-    manifest = tomllib.loads((root / "rlmesh.toml").read_text(encoding="utf-8"))
+    manifest = tomllib.loads((root / registry.FILE).read_text(encoding="utf-8"))
     protocols = manifest.get("protocols", {})
     if not isinstance(protocols, dict):
         raise SystemExit("[protocols] must be a table of protocol tables")
@@ -81,7 +85,7 @@ def _compare(live: Path, base: Path, errors: list[str]) -> None:
 def regen_protocol(root: Path, name: str) -> int:
     protocols = _protocols(root)
     if name not in protocols:
-        raise SystemExit(f"no [protocols.{name!r}] in rlmesh.toml")
+        raise SystemExit(f"no [protocols.{name!r}] in {registry.FILE}")
     live, base = _protocol_paths(root, protocols[name])
     if base.exists():
         shutil.rmtree(base)
@@ -104,7 +108,7 @@ def verify_protocols(root: Path) -> list[str]:
             if base.exists():
                 errors.append(
                     f"{name}: a provisional protocol has no baseline yet "
-                    f"({base.relative_to(root)}); freeze it in rlmesh.toml first"
+                    f"({base.relative_to(root)}); freeze it in {registry.FILE} first"
                 )
             continue
         if not base.is_dir():

@@ -17,7 +17,7 @@ def test_regenerating_snapshot_cannot_hide_a_wire_break(
     live = tmp_path / name
     live.parent.mkdir(parents=True)
     live.write_bytes(original)
-    (tmp_path / "rlmesh.toml").write_text(
+    (tmp_path / "registry.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
         'proto = "crates/rlmesh-protocol/proto"\n'
         'baseline = "baseline"\nstatus = "frozen"\nfrozen_in = "v0.2.0"\n'
@@ -49,7 +49,7 @@ def test_regenerating_snapshot_cannot_hide_a_wire_break(
 def test_frozen_protocol_requires_its_release_tag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "rlmesh.toml").write_text(
+    (tmp_path / "registry.toml").write_text(
         '[protocols."rlmesh-realtime-v1"]\n'
         'proto = "crates/rlmesh-protocol/proto"\n'
         'baseline = "baseline"\nstatus = "frozen"\nfrozen_in = "v0.2.0"\n'

@@ -19,7 +19,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_ROOT.parents[3]
 NATIVE_MODULE = "rlmesh._rlmesh"
 METADATA_PATH = PACKAGE_ROOT / "api_metadata.json"
-RLMESH_MANIFEST_PATH = REPO_ROOT / "rlmesh.toml"
+RLMESH_MANIFEST_PATH = REPO_ROOT / "registry.toml"
 DOCSTRING_PARSER = "google"
 DOCS_API_SURFACE_SCHEMA_VERSION = 2
 DOCS_API_SURFACE_KIND = "rlmesh.python-api-surface"
@@ -293,7 +293,7 @@ def write_native_docs_api_surface(
     """Write a Rust, C, or C++ docs snapshot: the Python envelope plus `access`.
 
     These references are early access: `access` carries the label and summary the
-    docs site shows on every page, from `[api_surface.<language>]` in rlmesh.toml.
+    docs site shows on every page, from `[api_surface.<language>]` in registry.toml.
     """
     manifest = _load_manifest(manifest_path)
     policy = _api_surface_policy(manifest, language)

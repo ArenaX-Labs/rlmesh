@@ -6,7 +6,7 @@ Changed files are everything that differs from the merge base with REF
 (default origin/main), including uncommitted and untracked files. A changed
 file under a workspace crate selects that crate and every workspace crate that
 depends on it; Rust tests for the selection run under nextest. A binding or
-integration of `rlmesh.toml` is affected when a file under its path or inputs
+integration of `registry.toml` is affected when a file under its path or inputs
 changes or the selection reaches one of its crates. The Python tests run when
 Python is affected; the other affected bindings are named with the task that
 tests them. Workspace-wide inputs select everything. With --ci, the plan also

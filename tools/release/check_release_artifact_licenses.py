@@ -19,7 +19,7 @@ PYTHON_NOTICE_FILES = ("THIRD_PARTY_NOTICES.md",)
 
 @dataclass(frozen=True)
 class Artifact:
-    """A publishable artifact declared by rlmesh.toml."""
+    """A publishable artifact declared by registry.toml."""
 
     ecosystem: str
     name: str
@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--manifest",
         type=Path,
-        default=repo_root / "rlmesh.toml",
+        default=repo_root / "registry.toml",
         help="release policy manifest to read",
     )
     parser.add_argument(

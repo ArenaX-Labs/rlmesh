@@ -41,7 +41,7 @@ jobs:
           python: "true"
           rust-components: "true"
 
-      - name: Select the Windows check from the crates and files rlmesh.toml ties to it
+      - name: Select the Windows check from the crates and files registry.toml ties to it
         id: affected
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}

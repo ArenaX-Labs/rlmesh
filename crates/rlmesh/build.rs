@@ -5,7 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let repo_root = root.parent().and_then(Path::parent).unwrap_or(&root);
     println!("cargo:rerun-if-env-changed=RLMESH_RELEASE_BUILD");
-    let checkout = repo_root.join("rlmesh.toml").exists();
+    let checkout = repo_root.join("registry.toml").exists();
     // `.git` is a file in a worktree, so `.git/HEAD` does not exist there: ask git where HEAD lives and watch only a real path.
     if checkout && let Some(head) = git_output(repo_root, &["rev-parse", "--git-path", "HEAD"]) {
         let head = repo_root.join(head);

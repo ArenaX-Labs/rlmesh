@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The repo's one inventory: `rlmesh.toml` joined with the Cargo workspace.
+"""The repo's one inventory: `registry.toml` joined with the Cargo workspace.
 
-`rlmesh.toml` names what ships (`[[artifact]]`), each language binding and host
+`registry.toml` names what ships (`[[artifact]]`), each language binding and host
 integration (`[bindings.*]`, `[integrations.*]`), the CI checks tied to crates
 (`[checks.*]`) and the files that carry the release version. `Cargo.toml`'s
 `[workspace]` names the crates and where they live. Every script and task takes
@@ -26,6 +26,7 @@ from typing import Any
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+FILE = "registry.toml"
 DEPENDENCY_TABLES = ("dependencies", "build-dependencies")
 DEV_DEPENDENCY_TABLE = "dev-dependencies"
 
@@ -306,7 +307,7 @@ def load_crates(root: Path) -> tuple[dict[str, Crate], frozenset[str]]:
 
 
 def load(root: Path = ROOT) -> Registry:
-    manifest = tomllib.loads((root / "rlmesh.toml").read_text(encoding="utf-8"))
+    manifest = tomllib.loads((root / FILE).read_text(encoding="utf-8"))
     crates, default_members = load_crates(root)
     return Registry(root, manifest, crates, default_members)
 
@@ -334,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             value = registry.get(args.key)
         except KeyError:
-            print(f"rlmesh.toml has no {args.key}", file=sys.stderr)
+            print(f"{FILE} has no {args.key}", file=sys.stderr)
             return 1
     if not isinstance(value, list):
         print(value)

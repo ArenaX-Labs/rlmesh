@@ -4,7 +4,7 @@
 SemVer is the source of truth: `Cargo.toml [workspace.package].version`. The PEP 440
 spelling for the Python package is derived from it (as `python_package_version` does
 in the Python extension crate). The files that carry the version are the Cargo
-manifests, the `version_files` of each binding and integration in `rlmesh.toml`, and
+manifests, the `version_files` of each binding and integration in `registry.toml`, and
 the prose `tools/registry.py` lists. `check:policy` is the backstop: it fails loudly
 if any of them is missed.
 
@@ -60,7 +60,7 @@ def _canonical_spec_sha256(path: Path) -> str:
 def _workflow_value(text: str, key: str) -> str:
     match = re.search(rf'^{key} = "([^"]+)"$', text, re.MULTILINE)
     if not match:
-        sys.exit(f"rlmesh.toml missing [workflow].{key}")
+        sys.exit(f"{registry.FILE} missing [workflow].{key}")
     return match.group(1)
 
 
@@ -145,9 +145,9 @@ def bump(old: str, new: str) -> None:
             path.write_text(rewritten)
             print(f"  {entry.path}")
 
-    rlmesh_toml = ROOT / "rlmesh.toml"
-    sub_file(rlmesh_toml, [(rf'version = "{o}"', f'version = "{new}"')])
-    text = rlmesh_toml.read_text()
+    registry_toml = ROOT / registry.FILE
+    sub_file(registry_toml, [(rf'version = "{o}"', f'version = "{new}"')])
+    text = registry_toml.read_text()
     text = re.sub(
         r'(id = "pypi:rlmesh".*?version = ")[^"]*(")',
         rf"\g<1>{new_pep}\g<2>",
@@ -163,7 +163,7 @@ def bump(old: str, new: str) -> None:
         flags=re.MULTILINE,
     )
     text = _update_workflow_manifest(text, new)
-    rlmesh_toml.write_text(text)
+    registry_toml.write_text(text)
 
     literal = re.compile(rf'(?P<pep>(?<===)|(?<="package_version": "))?(?:{op}|{o})')
 

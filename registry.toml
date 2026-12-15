@@ -263,6 +263,6 @@ all = [
   "mise.lock",
   "clippy.toml",
   ".config/nextest.toml",
-  "rlmesh.toml",
+  "registry.toml",
 ]
 ci_all = [".github/workflows/ci.yml", ".github/actions/setup"]

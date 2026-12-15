@@ -14,7 +14,7 @@ MOVED = "bbbbbbbbbbbb"
 
 
 def _checkout(tmp_path: Path) -> Path:
-    (tmp_path / "rlmesh.toml").write_text("")
+    (tmp_path / "registry.toml").write_text("")
     (tmp_path / ".git").write_text("gitdir: elsewhere\n")
     package = tmp_path / "python" / "rlmesh" / "src" / "rlmesh"
     package.mkdir(parents=True)
@@ -97,7 +97,7 @@ def test_wheels_are_never_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _head(monkeypatch, MOVED)
-    (tmp_path / "rlmesh.toml").write_text("")
+    (tmp_path / "registry.toml").write_text("")
     (tmp_path / ".git").mkdir()
     package = tmp_path / ".venv" / "lib" / "python3.12" / "site-packages" / "rlmesh"
     package.mkdir(parents=True)

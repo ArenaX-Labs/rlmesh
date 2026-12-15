@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--manifest",
-        default="rlmesh.toml",
+        default=registry_module.FILE,
         help="RLMesh project policy manifest to validate",
     )
     parser.add_argument(
@@ -390,12 +390,12 @@ def _validate_published_crates(
     errors: list[str] = []
     for name in sorted(publishable - declared):
         errors.append(
-            f"{registry.crates[name].manifest} is publishable but rlmesh.toml has no "
+            f"{registry.crates[name].manifest} is publishable but registry.toml has no "
             f"publish=true cargo [[artifact]] for {name}; add one or set publish = false"
         )
     for name in sorted(declared - publishable):
         errors.append(
-            f"rlmesh.toml declares cargo artifact {name} as published but "
+            f"registry.toml declares cargo artifact {name} as published but "
             f"{registry.crates[name].manifest} sets publish = false"
         )
     for name in sorted(declared & publishable):
@@ -846,7 +846,7 @@ def _validate_api_surface(
     if isinstance(metadata_path, str) and (repo_root / metadata_path).exists():
         metadata = _read_json(repo_root / metadata_path)
         if "release_maturity" in metadata:
-            errors.append(f"{metadata_path}: release_maturity belongs in rlmesh.toml")
+            errors.append(f"{metadata_path}: release_maturity belongs in registry.toml")
         if (
             metadata.get("package", {}).get("name")
             and metadata["package"]["name"] != "rlmesh"
