@@ -236,7 +236,7 @@ class Registry:
 
 def header_dirs(root: Path = ROOT) -> tuple[Path, Path]:
     """The include directories of the C header and of the C++ wrapper over it."""
-    surfaces = load(root).manifest["api_surface"]
+    surfaces = load(root).manifest["api"]
     return (root / surfaces["c"]["header"]).parent, (
         root / surfaces["cpp"]["header"]
     ).parent

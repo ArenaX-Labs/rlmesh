@@ -24,8 +24,7 @@ STABLE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 STR_CONST_RE = re.compile(
     r'pub const (?P<name>[A-Z0-9_]+): &str =\s*"(?P<value>[^"]+)";'
 )
-PY_STR_CONST_RE = re.compile(r'(?P<name>[A-Z0-9_]+)\s*=\s*"(?P<value>[^"]+)"')
-INT_CONST_RE = re.compile(r"(?P<name>[A-Z0-9_]+)\s*=\s*(?P<value>\d+)")
+API_METADATA = "tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json"
 EDITION_BASE_RE = re.compile(r"^[0-9]{4}\.[0-9]{2}$")
 PRERELEASE_LITERAL_RE = re.compile(
     r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)"
@@ -147,7 +146,6 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     registry = Registry(repo_root, manifest, crates, default_members)
 
     workflow = _required_table(manifest, "workflow", errors)
-    api_surface = _required_table(manifest, "api_surface", errors)
     workspace_version = _workspace_version(repo_root / "Cargo.toml", errors)
     release_status = None
     if workspace_version is not None:
@@ -177,7 +175,7 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     )
     errors.extend(_validate_adapters(repo_root, manifest.get("adapters", {})))
     errors.extend(_validate_python_public_modules(registry))
-    errors.extend(_validate_api_surface(repo_root, api_surface))
+    errors.extend(_validate_api_surface(registry))
     errors.extend(_validate_doc_versions(registry, workspace_version))
     errors.extend(_validate_rust_version(repo_root))
     errors.extend(_validate_version_files(registry, workspace_version))
@@ -600,69 +598,44 @@ def _last_release_tag(repo_root: Path) -> str | None:
     return (tag.strip() or None) if tag is not None else None
 
 
-def _validate_api_surface(repo_root: Path, api_surface: dict[str, Any]) -> list[str]:
+def _validate_api_surface(registry: Registry) -> list[str]:
     errors: list[str] = []
-    python = api_surface.get("python")
-    if not isinstance(python, dict):
-        return ["missing [api_surface.python] table"]
-
-    tool_source = (
-        repo_root / "tools/rlmesh_api_surface/src/rlmesh_api_surface/api_surface.py"
-    )
-    tool_text = tool_source.read_text(encoding="utf-8")
-    string_constants = dict(PY_STR_CONST_RE.findall(tool_text))
-    int_constants = {
-        name: int(value) for name, value in INT_CONST_RE.findall(tool_text)
-    }
-    expected_strings = {
-        "DOCS_API_SURFACE_KIND": ("[api_surface.python].kind", python.get("kind")),
-        "DOCS_API_SURFACE_MANIFEST_KIND": (
-            "[api_surface.python].manifest_kind",
-            python.get("manifest_kind"),
-        ),
-    }
-    for name, (manifest_key, value) in expected_strings.items():
-        if not isinstance(value, str):
-            errors.append(f"{manifest_key} must be a string")
-            continue
-        if string_constants.get(name) != value:
-            errors.append(
-                f"{name} is {string_constants.get(name)!r}, manifest declares {value!r}"
-            )
-
-    schema_version = python.get("schema_version")
-    if not isinstance(schema_version, int):
-        errors.append("[api_surface.python].schema_version must be an integer")
-    elif int_constants.get("DOCS_API_SURFACE_SCHEMA_VERSION") != schema_version:
-        errors.append(
-            "DOCS_API_SURFACE_SCHEMA_VERSION is "
-            f"{int_constants.get('DOCS_API_SURFACE_SCHEMA_VERSION')!r}, "
-            f"manifest declares {schema_version!r}"
-        )
-
-    if api_surface.get("stability_policy") != "stable-labels":
-        errors.append("[api_surface].stability_policy must be 'stable-labels'")
-
-    for key in ("metadata", "contract_snapshot"):
-        value = python.get(key)
-        if not isinstance(value, str):
-            errors.append(f"[api_surface.python].{key} must be a string")
-            continue
-        if not (repo_root / value).exists():
-            errors.append(f"[api_surface.python].{key} does not exist: {value}")
-
-    metadata_path = python.get("metadata")
-    if isinstance(metadata_path, str) and (repo_root / metadata_path).exists():
-        metadata = _read_json(repo_root / metadata_path)
+    metadata_path = API_METADATA
+    if not (registry.root / metadata_path).exists():
+        errors.append(f"{metadata_path} does not exist")
+    else:
+        metadata = _read_json(registry.root / metadata_path)
         if "release_maturity" in metadata:
-            errors.append(f"{metadata_path}: release_maturity belongs in registry.toml")
+            errors.append(
+                f"{metadata_path}: release_maturity comes from the workspace version"
+            )
         if (
             metadata.get("package", {}).get("name")
             and metadata["package"]["name"] != "rlmesh"
         ):
             errors.append(f"{metadata_path}: package.name must be rlmesh")
 
-    errors.extend(_validate_native_api_surfaces(repo_root, api_surface))
+    api = registry.manifest.get("api", {})
+    for language, source_keys in NATIVE_API_SURFACES.items():
+        table = api.get(language)
+        prefix = f"[api.{language}]"
+        if not isinstance(table, dict):
+            errors.append(f"{prefix} must be a table")
+            continue
+        if table.get("stability") not in {"Preview", "Experimental"}:
+            errors.append(f"{prefix}.stability must be Preview or Experimental")
+        for key in ("summary", *source_keys):
+            if not isinstance(table.get(key), str) or not table[key]:
+                errors.append(f"{prefix}.{key} must be a non-empty string")
+        header = table.get("header")
+        if isinstance(header, str) and not (registry.root / header).exists():
+            errors.append(f"{prefix}.header does not exist: {header}")
+        if language != "rust" and not registry.manifest.get("bindings", {}).get(
+            language, {}
+        ).get("crates"):
+            errors.append(
+                f"[bindings.{language}].crates names the package {prefix} documents"
+            )
     return errors
 
 
@@ -671,36 +644,6 @@ NATIVE_API_SURFACES = {
     "c": ("header", "standard"),
     "cpp": ("header", "standard", "namespace"),
 }
-
-
-def _validate_native_api_surfaces(
-    repo_root: Path, api_surface: dict[str, Any]
-) -> list[str]:
-    errors: list[str] = []
-    for language, source_keys in NATIVE_API_SURFACES.items():
-        table = api_surface.get(language)
-        if table is None:
-            continue
-        prefix = f"[api_surface.{language}]"
-        if not isinstance(table, dict):
-            errors.append(f"{prefix} must be a table")
-            continue
-        for key, expected in (
-            ("kind", f"rlmesh.{language}-api-surface"),
-            ("manifest_kind", f"rlmesh.{language}-api-surface-manifest"),
-            ("access", "early-access"),
-        ):
-            if table.get(key) != expected:
-                errors.append(f"{prefix}.{key} must be {expected!r}")
-        if table.get("stability") not in {"Preview", "Experimental"}:
-            errors.append(f"{prefix}.stability must be Preview or Experimental")
-        for key in ("package_name", "summary", *source_keys):
-            if not isinstance(table.get(key), str) or not table[key]:
-                errors.append(f"{prefix}.{key} must be a non-empty string")
-        header = table.get("header")
-        if isinstance(header, str) and not (repo_root / header).exists():
-            errors.append(f"{prefix}.header does not exist: {header}")
-    return errors
 
 
 def _workspace_version(path: Path, errors: list[str]) -> str | None:

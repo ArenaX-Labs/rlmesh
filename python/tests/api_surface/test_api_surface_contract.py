@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from rlmesh_api_surface import collect_python_api_surface
+from rlmesh_api_surface.api_surface import CONTRACT_SNAPSHOT
 
 
 def test_api_surface_contract() -> None:
-    contract_path = Path(__file__).parent / "snapshots" / "api_surface.json"
-    expected = json.loads(contract_path.read_text(encoding="utf-8"))
+    expected = json.loads(CONTRACT_SNAPSHOT.read_text(encoding="utf-8"))
 
     surface = collect_python_api_surface()
 

@@ -26,48 +26,25 @@ frozen_in = ""
 keys = "crates/rlmesh-adapters/src/keys.rs"
 vectors = "crates/rlmesh-adapters/conformance/v1"
 
-[api_surface]
-stability_policy = "stable-labels"
-
-[api_surface.python]
-schema_version = 2
-kind = "rlmesh.python-api-surface"
-manifest_kind = "rlmesh.python-api-surface-manifest"
-metadata = "tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json"
-contract_snapshot = "python/surface/api_surface.json"
-
-[api_surface.rust]
-kind = "rlmesh.rust-api-surface"
-manifest_kind = "rlmesh.rust-api-surface-manifest"
-package_name = "rlmesh"
+[api.rust]
 crate = "rlmesh"
 error_source = "crates/rlmesh/src/error.rs"
 parity_defaults = "crates/rlmesh/tests/parity_defaults.rs"
-features = []
 skipped_modules = ["prelude"]
-access = "early-access"
 stability = "Preview"
 summary = "Early access. The rlmesh crate is intended to become stable but may still change; a breaking change ships in a minor release with a migration note. Build on the Python package for anything long-lived."
 
-[api_surface.c]
-kind = "rlmesh.c-api-surface"
-manifest_kind = "rlmesh.c-api-surface-manifest"
-package_name = "rlmesh-capi"
+[api.c]
 header = "crates/rlmesh-capi/include/rlmesh.h"
 standard = "c11"
-access = "early-access"
 stability = "Experimental"
 summary = "Early access. The C ABI is experimental and will break before 1.0; RLMESH_ABI_VERSION changes with every break, and find_package(rlmesh N) refuses another generation."
 
-[api_surface.cpp]
-kind = "rlmesh.cpp-api-surface"
-manifest_kind = "rlmesh.cpp-api-surface-manifest"
-package_name = "rlmesh-capi"
+[api.cpp]
 header = "cpp/include/rlmesh.hpp"
 include_dirs = ["crates/rlmesh-capi/include"]
 standard = "c++17"
 namespace = "rlmesh"
-access = "early-access"
 stability = "Experimental"
 summary = "Early access. The header-only C++17 wrapper over the C ABI is experimental and will break before 1.0, together with the C ABI it wraps."
 

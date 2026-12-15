@@ -211,7 +211,7 @@ def native_name(name: str, language: str) -> str:
 
 
 def collect(root: Path, json_dir: Path | None = None) -> dict[str, dict[str, Item]]:
-    policy = tomllib.loads((root / "registry.toml").read_text())["api_surface"]
+    policy = tomllib.loads((root / "registry.toml").read_text())["api"]
     policy["rust"] = {
         **policy["rust"],
         "document_hidden": True,
@@ -340,7 +340,7 @@ def error_bases(root: Path, items: dict[str, Item]) -> None:
     are additionally exercised by the Errors fixture family.
     """
     manifest = tomllib.loads((root / "registry.toml").read_text())
-    source = (root / manifest["api_surface"]["rust"]["error_source"]).read_text()
+    source = (root / manifest["api"]["rust"]["error_source"]).read_text()
     body = source.split("pub fn base(self)", 1)[1].split("/// Class inheritance", 1)[0]
     found = {}
     for names, base in re.findall(

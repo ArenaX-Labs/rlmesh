@@ -20,7 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "docs/specs/language-parity/manifest.toml"
 OUTPUT = (
     ROOT
-    / tomllib.loads((ROOT / "registry.toml").read_text())["api_surface"]["rust"][
+    / tomllib.loads((ROOT / "registry.toml").read_text())["api"]["rust"][
         "parity_defaults"
     ]
 )

@@ -20,11 +20,12 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_ROOT.parents[3]
 NATIVE_MODULE = "rlmesh._rlmesh"
 METADATA_PATH = PACKAGE_ROOT / "api_metadata.json"
+CONTRACT_SNAPSHOT = REPO_ROOT / "python/surface/api_surface.json"
 RLMESH_MANIFEST_PATH = REPO_ROOT / "registry.toml"
 DOCSTRING_PARSER = "google"
 DOCS_API_SURFACE_SCHEMA_VERSION = 2
-DOCS_API_SURFACE_KIND = "rlmesh.python-api-surface"
-DOCS_API_SURFACE_MANIFEST_KIND = "rlmesh.python-api-surface-manifest"
+STABLE_POLICY = "stable-labels"
+NATIVE_ACCESS = "early-access"
 SOURCE_REPO = "ArenaX-Labs/rlmesh"
 
 sys.path.insert(0, str(REPO_ROOT / "tools"))
@@ -202,7 +203,6 @@ def docs_api_surface_json(
     *,
     package_version: str,
     metadata: dict[str, Any],
-    manifest: dict[str, Any],
     repo_root: Path = REPO_ROOT,
 ) -> str:
     return _json_dumps(
@@ -210,7 +210,6 @@ def docs_api_surface_json(
             surface,
             package_version=package_version,
             metadata=metadata,
-            manifest=manifest,
             repo_root=repo_root,
         )
     )
@@ -221,15 +220,13 @@ def docs_api_surface_payload(
     *,
     package_version: str,
     metadata: dict[str, Any],
-    manifest: dict[str, Any],
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
-    release = _release_policy(manifest, repo_root)
     return {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
-        "kind": DOCS_API_SURFACE_KIND,
+        "kind": _surface_kind("python"),
         "language": "python",
-        "release": release,
+        "release": _release_policy(repo_root),
         "package": {
             "name": metadata.get("package", {}).get("name", "rlmesh"),
             "version": package_version,
@@ -248,14 +245,11 @@ def write_docs_api_surface(
     *,
     output_dir: Path,
     repo_root: Path,
-    manifest_path: Path,
     metadata_path: Path | None,
     package_version: str | None,
     check: bool,
 ) -> int:
-    manifest = _load_manifest(manifest_path)
-    python_policy = _python_api_surface_policy(manifest)
-    resolved_metadata_path = metadata_path or repo_root / python_policy["metadata"]
+    resolved_metadata_path = metadata_path or METADATA_PATH
     metadata = _load_metadata(resolved_metadata_path)
     version = package_version or registry.load(repo_root).python_package()[1]
     surface = collect_python_api_surface(
@@ -265,7 +259,6 @@ def write_docs_api_surface(
         surface,
         package_version=version,
         metadata=metadata,
-        manifest=manifest,
         repo_root=repo_root,
     )
     docs_manifest_text = _docs_manifest_json(output_dir, latest=version)
@@ -300,24 +293,29 @@ def write_native_docs_api_surface(
     """Write a Rust, C, or C++ docs snapshot: the Python envelope plus `access`.
 
     These references are early access: `access` carries the label and summary the
-    docs site shows on every page, from `[api_surface.<language>]` in registry.toml.
+    docs site shows on every page, from `[api.<language>]` in registry.toml.
     """
     manifest = _load_manifest(manifest_path)
-    policy = _api_surface_policy(manifest, language)
+    policy = _api_policy(manifest, language)
     version = package_version or registry.workspace_version(repo_root)
     modules = _collect_native_modules(language, policy, repo_root, rustdoc_json_dir)
-    package: dict[str, object] = {"name": policy["package_name"], "version": version}
+    package_name = (
+        policy["crate"]
+        if language == "rust"
+        else manifest["bindings"][language]["crates"][0]
+    )
+    package: dict[str, object] = {"name": package_name, "version": version}
     if "header" in policy:
         package["abiVersion"] = _abi_version(
             repo_root / Path(policy["header"]).parent / "rlmesh.h"
         )
     payload = {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
-        "kind": policy["kind"],
+        "kind": _surface_kind(language),
         "language": language,
-        "release": _release_policy(manifest, repo_root),
+        "release": _release_policy(repo_root),
         "access": {
-            "level": policy["access"],
+            "level": NATIVE_ACCESS,
             "stability": policy["stability"],
             "summary": policy["summary"],
         },
@@ -334,7 +332,7 @@ def write_native_docs_api_surface(
 
     snapshot_text = _json_dumps(payload)
     docs_manifest_text = _docs_manifest_json(
-        output_dir, latest=version, language=language, kind=policy["manifest_kind"]
+        output_dir, latest=version, language=language
     )
     snapshot_path = output_dir / f"{version}.json"
     docs_manifest_path = output_dir / "manifest.json"
@@ -369,7 +367,6 @@ def _collect_native_modules(
                 stability=policy["stability"],
                 skipped_modules=tuple(policy.get("skipped_modules", [])),
                 document_hidden=bool(policy.get("document_hidden", False)),
-                features=tuple(policy.get("features", [])),
                 source_repo=SOURCE_REPO,
                 source_commit=commit,
             ),
@@ -399,11 +396,15 @@ def _collect_native_modules(
     return [module for module in modules if module.exports]
 
 
-def _api_surface_policy(manifest: dict[str, Any], language: str) -> dict[str, Any]:
-    policy = manifest.get("api_surface", {}).get(language)
+def _api_policy(manifest: dict[str, Any], language: str) -> dict[str, Any]:
+    policy = manifest.get("api", {}).get(language)
     if not isinstance(policy, dict):
-        raise ValueError(f"missing [api_surface.{language}] table in rlmesh manifest")
+        raise ValueError(f"missing [api.{language}] table in registry.toml")
     return policy
+
+
+def _surface_kind(language: str) -> str:
+    return f"rlmesh.{language}-api-surface"
 
 
 def _abi_version(header: Path) -> int:
@@ -564,25 +565,12 @@ def _load_manifest(path: Path) -> dict[str, Any]:
         return tomllib.load(handle)
 
 
-def _python_api_surface_policy(manifest: dict[str, Any]) -> dict[str, Any]:
-    api_surface = manifest.get("api_surface", {})
-    if not isinstance(api_surface, dict):
-        raise ValueError("missing [api_surface] table in rlmesh manifest")
-    python = api_surface.get("python", {})
-    if not isinstance(python, dict):
-        raise ValueError("missing [api_surface.python] table in rlmesh manifest")
-    return python
-
-
-def _release_policy(manifest: dict[str, Any], repo_root: Path) -> dict[str, object]:
+def _release_policy(repo_root: Path) -> dict[str, object]:
     version = registry.workspace_version(repo_root)
-    api_surface = manifest.get("api_surface", {})
-    if not isinstance(api_surface, dict):
-        api_surface = {}
     return {
         "status": registry.release_status(version),
         "packageFamily": registry.package_family(version),
-        "stablePolicy": api_surface.get("stability_policy", "stable-labels"),
+        "stablePolicy": STABLE_POLICY,
     }
 
 
@@ -650,7 +638,6 @@ def _docs_manifest_json(
     *,
     latest: str,
     language: str = "python",
-    kind: str = DOCS_API_SURFACE_MANIFEST_KIND,
 ) -> str:
     versions: list[str] = []
     manifest_path = output_dir / "manifest.json"
@@ -663,7 +650,7 @@ def _docs_manifest_json(
         versions.append(latest)
     manifest = {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
-        "kind": kind,
+        "kind": f"{_surface_kind(language)}-manifest",
         "language": language,
         "latest": latest,
         "versions": versions,
@@ -972,12 +959,12 @@ def main() -> int:
         "--manifest",
         type=Path,
         default=RLMESH_MANIFEST_PATH,
-        help="RLMesh project policy manifest",
+        help="the repo registry, for the Rust, C and C++ references",
     )
     docs_parser.add_argument(
         "--metadata-path",
         type=Path,
-        help="API metadata JSON path; defaults to [api_surface.python].metadata",
+        help="API metadata JSON path; defaults to the tool's api_metadata.json",
     )
     docs_parser.add_argument(
         "--version",
@@ -1015,7 +1002,6 @@ def main() -> int:
         return write_docs_api_surface(
             output_dir=args.output_dir,
             repo_root=args.repo_root,
-            manifest_path=args.manifest,
             metadata_path=args.metadata_path,
             package_version=args.version,
             check=args.check,
