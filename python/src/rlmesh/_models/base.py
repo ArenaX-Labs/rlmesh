@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import atexit
 import contextlib
-import contextvars
 import dataclasses
 import functools
 import inspect
 import os
-import weakref
-from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
     Generic,
-    Literal,
     TypeVar,
     cast,
     overload,
@@ -24,12 +20,31 @@ from typing import (
 
 from .._load_native import load_native
 from .._upgrade import model_session, removed
-from .._value_conversion import ValueBridge, identity_bridge, tree_map
+from .._value_conversion import ValueBridge
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
 from ._calls import ModelCalls
 from ._concurrency import Concurrency, check_limit, is_async, resolve_limit
+from ._construct import (
+    _episode_end_hook,  # pyright: ignore[reportPrivateUsage]
+    _random_only,  # pyright: ignore[reportPrivateUsage]
+    _suppress_autoload,  # pyright: ignore[reportPrivateUsage]
+)
+from ._construct import accepts_episode_id as accepts_episode_id
+from ._construct import suppress_autoload as suppress_autoload
+from ._corners import (
+    Corner,
+    _normalize_chunk,  # pyright: ignore[reportPrivateUsage]
+    _refusing_coroutines,  # pyright: ignore[reportPrivateUsage]
+    _synthesize_corners,  # pyright: ignore[reportPrivateUsage]
+    _with_episode_state,  # pyright: ignore[reportPrivateUsage]
+    accepts_context,
+    overlapping_predicts,
+)
 from ._episodes import EpisodeStore
 from ._instruction import text_placements, tree_set
+from ._serving import (
+    _serving_models,  # pyright: ignore[reportPrivateUsage]
+)
 
 if TYPE_CHECKING:
     from rlmesh._rlmesh import PyModel, ServeOptions
@@ -44,7 +59,6 @@ ActT = TypeVar("ActT")
 #: An episode-end / close hook; ``on_episode_end`` may take the ended episode's id.
 LifecycleCallback = Callable[..., None]
 PredictFn = Callable[[ObsT], ActT]
-Corner = Callable[..., object]
 
 #: The four predict corners, ordered general -> specific.
 _CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
@@ -56,14 +70,6 @@ _NATIVE_CHUNK_WITHOUT_CORNER = (
     "defines no predict_chunk() / predict_chunk_batch(). Add a chunk "
     "corner, or drop native_chunk."
 )
-
-
-def _random_only(observation: object) -> object:
-    """``Model(RANDOM_SAMPLE)``'s predict: the baseline acts only in a run or binding."""
-    _ = observation
-    raise TypeError(
-        "RANDOM_SAMPLE samples the env's action space: run or bind it to an env"
-    )
 
 
 def _served_handle(model: object) -> bool:
@@ -78,408 +84,6 @@ def _served_handle(model: object) -> bool:
         and not isinstance(model, type)
         and not isinstance(model, ModelBase)
     )
-
-
-def accepts_context(fn: Corner, base_arity: int) -> bool:
-    """Whether ``fn``'s ``base_arity``-th positional parameter is a trailing ``context``.
-
-    E.g. ``predict(obs)`` has base_arity 1, ``predict_chunk(obs, horizon)`` has
-    base_arity 2 -- both may additionally accept a trailing context, but only
-    when that extra parameter is actually named ``context``: an unrelated extra
-    optional positional must NOT be mistaken for it. A genuinely variadic
-    ``*args`` is assumed to accept anything, including a context.
-    """
-    try:
-        params = list(inspect.signature(fn).parameters.values())
-    except (TypeError, ValueError):
-        return False
-    if any(p.kind is p.VAR_POSITIONAL for p in params):
-        return True
-    positional = [
-        p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
-    ]
-    return len(positional) > base_arity and positional[base_arity].name == "context"
-
-
-def accepts_episode_id(callback: LifecycleCallback) -> bool:
-    """Whether an episode-end hook wants the ended episode's id.
-
-    ``Model.on_episode_end(self, episode_id="")`` is the full form;
-    ``on_episode_end(self)`` stays a valid override (and a bare
-    ``on_episode_end=lambda: ...`` stays valid too), so the id is passed only when
-    the callback has somewhere to put it.
-    """
-    try:
-        params = list(inspect.signature(callback).parameters.values())
-    except (TypeError, ValueError):
-        return False
-    if any(p.kind is p.VAR_POSITIONAL for p in params):
-        return True
-    return any(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params)
-
-
-def _episode_end_hook(
-    callback: LifecycleCallback | None,
-) -> Callable[[str], None] | None:
-    """Normalize an episode-end hook to the ``(episode_id)`` form the store calls."""
-    if callback is None:
-        return None
-    if accepts_episode_id(callback):
-        return callback
-
-    def without_id(_episode_id: str) -> None:
-        callback()
-
-    return without_id
-
-
-def _with_episode_state(
-    store: EpisodeStore,
-    fn: Corner | None,
-    *,
-    arity: Literal[1, 2],
-    batched: bool,
-) -> Corner | None:
-    """Enrich a corner's raw episode context from the model's episode store.
-
-    The engine hands each corner the raw ``{"episode_id", "episode_seed"}`` it
-    knows -- one dict for a per-lane corner, one per row for a batched one. This
-    turns each into the full :class:`~rlmesh.types.PredictContext`
-    (``predict_index`` / ``predict_seed`` / ``state``), which is the only place
-    per-episode bookkeeping lives. A corner that never declared a ``context``
-    parameter is returned untouched, so a model that never asked pays nothing --
-    not even a store entry.
-    """
-    if fn is None or not accepts_context(fn, arity):
-        return fn
-    corner = fn
-
-    def enrich(context: Any) -> Any:
-        if batched:
-            return [store.context(row) for row in context]
-        return store.context(context)
-
-    if arity == 1:
-
-        def with_state(observation: object, context: object = None) -> object:
-            if context is None:
-                return corner(observation)
-            return corner(observation, enrich(context))
-
-        return with_state
-
-    def with_state_chunk(
-        observation: object, horizon: object, context: object = None
-    ) -> object:
-        if context is None:
-            return corner(observation, horizon)
-        return corner(observation, horizon, enrich(context))
-
-    return with_state_chunk
-
-
-def _refusing_coroutines(predict: Corner, owner: str) -> Corner:
-    """``predict``, refusing the coroutine a sync wrapper around an async predict returns."""
-
-    @functools.wraps(predict)
-    def checked(*args: Any) -> Any:
-        action = predict(*args)
-        if inspect.iscoroutine(action):
-            action.close()
-            raise TypeError(
-                f"{owner}.predict returned a coroutine: define it as `async def predict`, "
-                "and drop any sync wrapper that hides it"
-            )
-        return action
-
-    return checked
-
-
-def _debatch(
-    bridge: ValueBridge, batched_fn: Corner, *, arity: Literal[1, 2]
-) -> Corner:
-    """Single-lane corner from a batched one: run a batch of one and unwrap.
-
-    Wraps the lone observation into a 1-lane batch (``tree_stack``), calls the
-    batched corner, and peels lane 0 back off (``tree_unstack``). ``arity`` is
-    the derived corner's own fixed positional arity -- 1 turns ``predict_batch``
-    into ``predict(observation)``, 2 turns ``predict_chunk_batch`` into
-    ``predict_chunk(observation, horizon)``. A batched corner's context is a
-    LIST (one per row), so the single lane's own context is handed down as a
-    one-element list -- the batch of one it is being run as.
-    """
-    takes_context = accepts_context(batched_fn, arity)
-
-    if arity == 1:
-
-        def derived_predict(observation: object, context: object = None) -> object:
-            fused = bridge.tree_stack([observation])
-            args = (
-                (fused, [context])
-                if takes_context and context is not None
-                else (fused,)
-            )
-            return bridge.tree_unstack(batched_fn(*args), 1)[0]
-
-        return derived_predict
-
-    def derived_predict_chunk(
-        observation: object, horizon: object, context: object = None
-    ) -> object:
-        fused = bridge.tree_stack([observation])
-        args = (
-            (fused, horizon, [context])
-            if takes_context and context is not None
-            else (fused, horizon)
-        )
-        return bridge.tree_unstack(batched_fn(*args), 1, chunks=True)[0]
-
-    return derived_predict_chunk
-
-
-def _first_frame(chunk: object) -> object:
-    """The first action of a single chunk, matching the engine's ``split_chunk``.
-
-    A ``Mapping`` (Dict-space action) carries the chunk axis INSIDE each leaf, so
-    recurse per value; a ``list`` is itself the frame axis; an array's
-    leading axis is the frame axis; a tuple, a scalar or text is a single-frame
-    chunk and stands as its own action. Keeps local de-chunking byte-consistent
-    with the served path (``stateful.rs::split_chunk``).
-    """
-    if isinstance(chunk, Mapping):
-        items = cast("Mapping[Any, Any]", chunk)
-        return {k: _first_frame(v) for k, v in items.items()}
-    if isinstance(chunk, list):
-        seq = cast("Any", chunk)
-        if len(seq) == 0:
-            raise ValueError(
-                "predict_chunk returned an empty chunk; return at least one action"
-            )
-        return seq[0]
-    if getattr(chunk, "ndim", 0) >= 1:
-        arr = cast("Any", chunk)
-        if arr.shape[0] == 0:
-            raise ValueError(
-                "predict_chunk returned an empty chunk; return at least one action"
-            )
-        return arr[0]
-    return chunk
-
-
-def _chunk_len(chunk: object, *, batched: bool) -> int | None:
-    """Frames in one chunk (``batched``: per lane, axis 1), ``None`` if unmeasurable."""
-    if isinstance(chunk, Mapping):
-        for value in cast("Mapping[Any, Any]", chunk).values():
-            if (n := _chunk_len(value, batched=batched)) is not None:
-                return n
-        return None
-    if batched:
-        shape = getattr(chunk, "shape", None)
-        return int(shape[1]) if shape is not None and len(shape) >= 2 else None
-    if isinstance(chunk, list):
-        return len(cast("Any", chunk))
-    if isinstance(chunk, tuple):
-        return 1
-    if getattr(chunk, "ndim", 0) >= 1:
-        return int(cast("Any", chunk).shape[0])
-    return None
-
-
-def _dechunk(
-    chunk_fn: Corner, *, batched: bool, native_chunk: Callable[[], int | None]
-) -> Corner:
-    """Single-action corner from a chunk one: run horizon 1 and take the first action.
-
-    Single: take the first frame (``_first_frame``, ``split_chunk`` semantics).
-    Batched: the chunk leaves are ``[B, horizon, ...]``, so take frame 0 past the
-    batch axis (``leaf[:, 0]``), leaving non-array leaves (text) untouched. The
-    derived corner's own arity is always 1 (``observation`` [, ``context``]);
-    ``chunk_fn`` is the normalized ``(observation, horizon)`` contract, and a
-    trailing context (see :func:`accepts_context`) only reaches it when its
-    own signature asks for one -- most catalog models author only
-    ``predict_chunk``, so this is the path their un-chunked ``predict()``
-    actually runs through.
-    """
-    takes_context = accepts_context(chunk_fn, 2)
-
-    def derived(observation: object, context: object = None) -> object:
-        args = (
-            (observation, 1, context)
-            if context is not None and takes_context
-            else (observation, 1)
-        )
-        chunk = chunk_fn(*args)
-        declared = native_chunk()
-        if declared is not None:
-            got = _chunk_len(chunk, batched=batched)
-            if got is not None and got != declared:
-                raise ValueError(
-                    f"model declares native_chunk={declared} but its chunk corner "
-                    f"returned {got} frames at execution_horizon=1: return the WHOLE "
-                    "native chunk and let the runtime execute its prefix (do not "
-                    "slice to the horizon), or drop the declaration"
-                )
-        if not batched:
-            return _first_frame(chunk)
-        return tree_map(
-            chunk,
-            lambda leaf: cast("Any", leaf)[:, 0]
-            if getattr(leaf, "ndim", 0) >= 2
-            else leaf,
-        )
-
-    return derived
-
-
-def _horizon_mode(fn: Corner) -> Literal["positional", "keyword"] | None:
-    """How a chunk corner declared it receives the execution horizon, if at all.
-
-    A policy returns its *native* chunk and usually ignores the horizon -- its length
-    is fixed by the trained weights. An autoregressive decoder that can stop early
-    declares an optional parameter (``execution_horizon``), either as a second
-    positional parameter (``"positional"``) or keyword-only (``"keyword"``);
-    detecting that once here keeps the common corner a clean ``predict_chunk(obs)``
-    while the rare one is handed how many actions the runtime will execute.
-    ``None`` means the corner takes no horizon. A trailing ``context`` parameter
-    is never the horizon (see :func:`accepts_context`), so it does not count.
-    """
-    try:
-        params = inspect.signature(fn).parameters.values()
-    except (TypeError, ValueError):
-        return None
-    positional = sum(
-        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.name != "context"
-        for p in params
-    )
-    if positional >= 2 or any(p.kind == p.VAR_POSITIONAL for p in params):
-        return "positional"
-    if any(p.kind == p.KEYWORD_ONLY and p.name == "execution_horizon" for p in params):
-        return "keyword"
-    return None
-
-
-def _normalize_chunk(fn: Corner | None) -> Corner | None:
-    """Adapt a chunk corner to the internal ``(obs, horizon)`` contract.
-
-    Every internal caller -- :func:`_synthesize_corners`, :func:`_dechunk`, the native
-    neutral wrappers, the local replay -- passes ``(obs, horizon)`` positionally. A
-    corner that didn't ask for the horizon is wrapped to swallow it, and one that
-    declared a keyword-only ``execution_horizon`` is called by keyword, so the rest
-    of the pipeline is uniform and the author writes whichever signature their
-    model needs.
-    """
-    if fn is None:
-        return None
-    mode = _horizon_mode(fn)
-    if mode == "positional":
-        return fn
-    chunk_fn = fn
-    by_keyword = mode == "keyword"
-
-    if accepts_context(chunk_fn, 1):
-        # No horizon but a context: the context takes the horizon's arity slot.
-        def normalized_with_context(
-            observation: object, execution_horizon: object, context: object = None
-        ) -> object:
-            if by_keyword:
-                return chunk_fn(
-                    observation, context, execution_horizon=execution_horizon
-                )
-            return chunk_fn(observation, context)
-
-        return normalized_with_context
-
-    def normalized(observation: object, execution_horizon: object) -> object:
-        if by_keyword:
-            return chunk_fn(observation, execution_horizon=execution_horizon)
-        return chunk_fn(observation)
-
-    return normalized
-
-
-def _synthesize_corners(
-    bridge: ValueBridge,
-    predict: Corner | None,
-    predict_chunk: Corner | None,
-    predict_batch: Corner | None,
-    predict_chunk_batch: Corner | None,
-    native_chunk: Callable[[], int | None] = lambda: None,
-) -> tuple[Corner | None, Corner | None, Corner | None, Corner | None]:
-    """Fill missing predict corners by deriving downward from the most general one.
-
-    The corners form a 2x2 lattice over a batch axis and a chunk axis. A less
-    general corner always derives from a more general one: *debatch* drops the
-    batch axis, *de-chunk* (horizon 1, take the first action) drops the chunk axis.
-    Going *up* the chunk axis is impossible -- chunking is a model capability, not
-    glue -- and going up the batch axis is left to the engine's per-lane loop. So a
-    model that defines ``predict_chunk_batch`` gets all four for free, and
-    ``predict()`` is available unless only a chunk corner exists on the raw Value
-    bridge (de-chunk needs array leaves; surfaced as a clear error by the caller).
-
-    The ambiguous ``predict`` (derivable from either ``predict_batch`` or
-    ``predict_chunk``) prefers the un-chunked ``predict_batch`` so a single-step
-    call stays un-chunked instead of paying for a chunk decode it would discard.
-    """
-    p, pc, pb, pcb = predict, predict_chunk, predict_batch, predict_chunk_batch
-    can_dechunk = bridge.name != identity_bridge.name
-
-    if pcb is not None:
-        if pc is None:
-            pc = _debatch(bridge, pcb, arity=2)
-        if pb is None and can_dechunk:
-            pb = _dechunk(pcb, batched=True, native_chunk=native_chunk)
-    if p is None:
-        if pb is not None:
-            p = _debatch(bridge, pb, arity=1)
-        elif pc is not None and can_dechunk:
-            p = _dechunk(pc, batched=False, native_chunk=native_chunk)
-    return p, pc, pb, pcb
-
-
-# Suppresses the __init__ auto-load on the served path, where load(**binding) runs
-# once with resolved params.
-_suppress_autoload: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "rlmesh_suppress_model_autoload", default=False
-)
-
-
-@contextlib.contextmanager
-def suppress_autoload() -> Iterator[None]:
-    """Suppress ``ModelBase``'s ``__init__`` auto-load within the block.
-
-    The served-construction seam: build the worker without loading weights, then
-    apply the resolved binding via ``load(**binding)`` once (see
-    :func:`rlmesh._bootstrap.loaders.construct_authored_model`).
-    """
-    token = _suppress_autoload.set(True)
-    try:
-        yield
-    finally:
-        _suppress_autoload.reset(token)
-
-
-#: Models serving in this process, by ``id``, held weakly.
-_serving_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
-    weakref.WeakValueDictionary()
-)
-
-
-def _close_serving_models() -> None:
-    """Close every model still serving when the interpreter exits.
-
-    A serve left running (typically on a daemon thread) keeps native threads
-    calling into Python, and one that does so once finalization has begun
-    kills the process with a signal. ``atexit`` runs while the interpreter is
-    still whole, and ``close()`` is how a serve is stopped: it drains the serve,
-    waits for in-flight calls and fires the close hook, as the serve's own end
-    would. A model already closed is a no-op.
-    """
-    for model in list(_serving_models.values()):
-        with contextlib.suppress(Exception):
-            model.close()
-
-
-_ = atexit.register(_close_serving_models)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1263,45 +867,13 @@ class ModelBase(Generic[ObsT, ActT]):
         spec-less model the native worker fails only that row's request; on a
         spec'd model the first such row fails the whole call.
         """
-        predict = cast("Corner", self._row_predict)
-        bridge = self._bridge
-        episodes = self._episodes
-        takes_context = accepts_context(predict, 1)
-
-        def args(row: tuple[Any, Any] | Exception) -> tuple[Any, ...]:
-            if isinstance(row, Exception):
-                raise row
-            observation, context = row
-            return (observation, context) if context is not None else (observation,)
-
-        async def awaited(row: tuple[Any, Any] | Exception) -> Value:
-            coroutine = cast("Coroutine[Any, Any, object]", predict(*args(row)))
-            return bridge.encode(await coroutine)
-
-        def called(row: tuple[Any, Any] | Exception) -> Value:
-            return bridge.encode(predict(*args(row)))
-
-        call: Callable[[Any], Any] = awaited if concurrency.asynchronous else called
-
-        def predict_rows(
-            observations: list[Value], context: list[Mapping[str, Any]]
-        ) -> list[Value]:
-            def row(index: int, observation: Value) -> tuple[Any, Any] | Exception:
-                try:
-                    return (
-                        observe(observation),
-                        episodes.context(context[index])
-                        if takes_context and index < len(context)
-                        else None,
-                    )
-                except Exception as error:
-                    return error
-
-            return concurrency.map(
-                call, [row(*item) for item in enumerate(observations)]
-            )
-
-        return predict_rows
+        return overlapping_predicts(
+            cast("Corner", self._row_predict),
+            self._bridge,
+            self._episodes,
+            concurrency,
+            observe,
+        )
 
     def _close_with(self, authored: Callable[[], object] | None) -> None:
         """The one terminal close; ``authored`` is a subclass's own close body."""

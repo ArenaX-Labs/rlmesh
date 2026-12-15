@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import rlmesh
 import rlmesh.numpy
-from rlmesh._models.base import _synthesize_corners
+from rlmesh._models._corners import _synthesize_corners
 from rlmesh._value_conversion import identity_bridge
 from rlmesh.numpy import _numpy_bridge as bridge
 
@@ -128,7 +128,7 @@ def test_constructed_model_chunk_corner_keyword_path() -> None:
 
 
 def test_horizon_mode_detects_positional_and_keyword_spellings() -> None:
-    from rlmesh._models.base import _horizon_mode
+    from rlmesh._models._corners import _horizon_mode
 
     assert _horizon_mode(lambda obs: obs) is None
     assert _horizon_mode(lambda obs, h: obs) == "positional"
@@ -224,7 +224,7 @@ def test_dechunk_holds_a_declared_native_chunk_at_horizon_one() -> None:
 
 
 def test_first_frame_recurses_into_dict_action() -> None:
-    from rlmesh._models.base import _first_frame
+    from rlmesh._models._corners import _first_frame
 
     chunk = {"arm": np.arange(6).reshape(3, 2), "grip": np.arange(3).reshape(3, 1)}
     frame = cast("Any", _first_frame(chunk))
@@ -233,7 +233,7 @@ def test_first_frame_recurses_into_dict_action() -> None:
 
 
 def test_first_frame_rejects_empty_chunk() -> None:
-    from rlmesh._models.base import _first_frame
+    from rlmesh._models._corners import _first_frame
 
     with pytest.raises(ValueError, match="empty chunk"):
         _first_frame([])
