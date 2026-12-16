@@ -95,18 +95,13 @@ This environment renders a frame, reads the `trial_index` reset option, and tags
 
 	std::optional<rlmesh::adapters::EnvTags> Tags() const override
 	{
-		namespace adapters = rlmesh::adapters;
-		adapters::ImageTag Camera{};
-		Camera.role = adapters::IMAGE_PRIMARY;
-		adapters::StateTag Position{};
-		Position.role = adapters::EEF_POS;
-		adapters::Actuator Move{};
-		Move.role = adapters::ACTION_DELTA_POS;
-		Move.dim = 3;
-		adapters::Action Command{};
-		Command.components = {Move};
-		return adapters::EnvTags(
-			adapters::ObsNode::dict({{"camera", Camera}, {"eef_pos", Position}}), Command);
+		return rlmesh::adapters::EnvTags::from_json(R"({
+			"observation": {
+				"camera": {"type": "image", "role": "image/primary"},
+				"eef_pos": {"type": "state", "role": "proprio/eef_pos"}
+			},
+			"action": {"components": [{"role": "action/delta_eef_pos", "dim": 3}]}
+		})");
 	}
 ```
 
