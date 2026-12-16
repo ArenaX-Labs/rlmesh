@@ -1,4 +1,6 @@
-use super::*;
+use super::metadata::checked;
+use super::{EnvTags, SpecMetadata, core, resolution_error};
+use crate::spaces::Space;
 use crate::{Env, Error, InfoDict, Metadata, Result, Value, VectorEnv, VectorSeed};
 use std::fmt;
 /// Tagging keywords. Build with `..Default::default()`; adding an options
@@ -87,12 +89,25 @@ impl<E> From<TagError<E>> for Error {
         e.error
     }
 }
+pub(crate) fn validate(tags: &EnvTags, observation: &Space, action: &Space) -> Result<()> {
+    core::join(
+        &checked(tags).map_err(resolution_error)?,
+        &core::SpaceView::from(observation.spec().wire()),
+        &core::SpaceView::from(action.spec().wire()),
+    )
+    .map(|_| ())
+    .map_err(resolution_error)
+}
+pub(crate) fn stamp(tags: &EnvTags, metadata: &mut Metadata) -> Result<()> {
+    metadata.insert(EnvTags::KEY, tags.to_dict().map_err(resolution_error)?);
+    Ok(())
+}
 fn prepare(tags: &EnvTags, spaces: Option<(Space, Space)>) -> Result<Metadata> {
     let run = || -> Result<Metadata> {
         let fragment = tags.to_metadata()?;
         if let Some((obs, action)) = spaces {
             let joined = core::join(
-                &tags.wire()?,
+                &checked(tags)?,
                 &core::SpaceView::from(obs.spec().wire()),
                 &core::SpaceView::from(action.spec().wire()),
             )

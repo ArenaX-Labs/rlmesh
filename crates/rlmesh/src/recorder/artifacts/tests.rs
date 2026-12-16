@@ -165,18 +165,20 @@ fn a_recorded_run_writes_the_managed_episode_layout() {
             episode: 0,
             step: 0,
         },
-        &EnvTags::new(
-            ObsNode::dict([
-                ("agentview", ImageTag::new(IMAGE_PRIMARY).into()),
-                ("eef", StateTag::new(EEF_POS).into()),
-            ]),
-            Action::new([Actuator {
+        &EnvTags {
+            observation: ObsNode::Dict(
+                [
+                    ("agentview".to_owned(), ImageTag::new(IMAGE_PRIMARY).into()),
+                    ("eef".to_owned(), StateTag::new(EEF_POS).into()),
+                ]
+                .into(),
+            ),
+            action: Action::new([Actuator {
                 role: Some(ACTION_GRIPPER.into()),
                 dim: 1,
                 ..Default::default()
             }]),
-        )
-        .unwrap(),
+        },
         Default::default(),
     )
     .unwrap();

@@ -18,3 +18,13 @@ pub struct Custom {
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
+
+impl Custom {
+    /// A custom input computed by the host callable `transform` names.
+    pub fn new(transform: impl Into<String>) -> Self {
+        Self {
+            transform: transform.into(),
+            unknown: BTreeMap::new(),
+        }
+    }
+}

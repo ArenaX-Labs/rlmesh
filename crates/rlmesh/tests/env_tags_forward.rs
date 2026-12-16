@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{CATALOG_MODEL_SPEC, CatalogEnv, catalog_tags};
-use rlmesh::adapters::ModelSpec;
+use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
 use rlmesh::{DType, Model, ModelOptions, RunOptions, Tensor};
 use rlmesh_spaces::AutoresetMode;

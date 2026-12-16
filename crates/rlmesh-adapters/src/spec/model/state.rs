@@ -113,6 +113,42 @@ pub struct ConcatPart {
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
+impl Default for ConcatPart {
+    fn default() -> Self {
+        Self {
+            role: None,
+            source: PartSource::default(),
+            encoding: None,
+            dim: None,
+            index: None,
+            range: None,
+            optional: false,
+            fill: 0.0,
+            post_rotate: None,
+            scale: None,
+            offset: None,
+            axis_scale: None,
+            axis_offset: None,
+            frame: None,
+            provenance: None,
+            part: None,
+            labels: None,
+            polarity: None,
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
+impl ConcatPart {
+    /// A part reading the whole env state feature `role`.
+    pub fn new(role: impl Into<String>) -> Self {
+        Self {
+            role: Some(role.into()),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ConcatPartWire {
     #[serde(default)]
@@ -317,27 +353,7 @@ impl<'de> Deserialize<'de> for ConcatPart {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<ConcatPart, E> {
-                Ok(ConcatPart {
-                    role: Some(value.to_owned()),
-                    source: PartSource::Observation,
-                    encoding: None,
-                    dim: None,
-                    index: None,
-                    range: None,
-                    optional: false,
-                    fill: 0.0,
-                    post_rotate: None,
-                    scale: None,
-                    offset: None,
-                    axis_scale: None,
-                    axis_offset: None,
-                    frame: None,
-                    provenance: None,
-                    part: None,
-                    labels: None,
-                    unknown: BTreeMap::new(),
-                    polarity: None,
-                })
+                Ok(ConcatPart::new(value))
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ConcatPart, A::Error> {
@@ -430,6 +446,21 @@ pub struct State {
     /// publish-door `reject_unknowns` guard.
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
+}
+
+impl State {
+    /// A state input concatenating `components`, delivered as a `float32` array.
+    pub fn new(components: impl IntoIterator<Item = ConcatPart>) -> Self {
+        Self {
+            components: components.into_iter().collect(),
+            pad_to: None,
+            dtype: default_float32(),
+            reshape: None,
+            container: StateContainer::default(),
+            clip: None,
+            unknown: BTreeMap::new(),
+        }
+    }
 }
 
 fn is_default_container(container: &StateContainer) -> bool {

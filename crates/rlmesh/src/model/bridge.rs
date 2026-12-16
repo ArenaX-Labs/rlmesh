@@ -576,8 +576,8 @@ impl ModelPredict {
         let value = from_adapter(value)?;
         Ok(match &self.shared.decl.spec {
             Some(SpecArg::ModelSpec(spec)) => crate::adapters::inject_instruction(
-                crate::adapters::restore_shape(value, spec.input()),
-                spec.input(),
+                crate::adapters::restore_shape(value, &spec.input),
+                &spec.input,
                 self.instruction.as_deref(),
             ),
             _ => value,
@@ -895,14 +895,7 @@ impl RouteResolver for SpecResolver {
             },
         )?;
         if let Some(context) = &self.context {
-            context.set_advisories(
-                parts
-                    .plan
-                    .advisories()
-                    .into_iter()
-                    .map(crate::adapters::Advisory::from_core)
-                    .collect(),
-            );
+            context.set_advisories(parts.plan.advisories());
         }
         Ok(Some(RouteConfig::new(
             parts.plan,

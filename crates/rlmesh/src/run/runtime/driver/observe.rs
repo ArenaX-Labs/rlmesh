@@ -358,7 +358,7 @@ pub(super) fn transform_failed(hook: &str, err: HookError) -> RuntimeError {
 pub(super) fn instruction_leaf(
     contract: &rlmesh_spaces::EnvContract,
 ) -> Option<(usize, rlmesh_spaces::SpaceSpec)> {
-    use crate::adapters::{EnvTags, INSTRUCTION, ObsLeaf, ObsNode};
+    use crate::adapters::{EnvTags, INSTRUCTION, ObsLeaf, ObsNode, SpecMetadata};
     use rlmesh_spaces::SpaceKind;
     fn leaves(space: &rlmesh_spaces::SpaceSpec) -> usize {
         rlmesh_spaces::leaf_specs(space).len()
@@ -371,7 +371,7 @@ pub(super) fn instruction_leaf(
         match (node, space.spec.as_ref()) {
             (Some(ObsNode::Dict(nodes)), Some(SpaceKind::Dict(dict))) => {
                 dict.keys.iter().zip(&dict.spaces).find_map(|(key, child)| {
-                    let node = nodes.iter().find(|(k, _)| k == key).map(|(_, n)| n);
+                    let node = nodes.get(key);
                     walk(node, child, offset)
                 })
             }
@@ -380,7 +380,7 @@ pub(super) fn instruction_leaf(
                 .iter()
                 .enumerate()
                 .find_map(|(i, child)| walk(nodes.get(i), child, offset)),
-            (Some(ObsNode::Leaf(ObsLeaf::TextTag(tag))), Some(SpaceKind::Text(_)))
+            (Some(ObsNode::Leaf(ObsLeaf::Text(tag))), Some(SpaceKind::Text(_)))
                 if tag.role == INSTRUCTION =>
             {
                 Some(space)
@@ -395,7 +395,7 @@ pub(super) fn instruction_leaf(
     let tags = EnvTags::from_metadata(facade.metadata()?).ok()??;
     let space = contract.observation_space.as_ref()?;
     let mut offset = 0;
-    let found = walk(Some(tags.observation()), space, &mut offset)?;
+    let found = walk(Some(&tags.observation), space, &mut offset)?;
     Some((offset, found.clone()))
 }
 

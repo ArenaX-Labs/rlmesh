@@ -1,5 +1,7 @@
 use super::*;
-use crate::ErrorClass;
+use crate::{Error, ErrorClass, Metadata, Value};
+use std::collections::BTreeMap;
+
 fn action() -> Action {
     Action::new([Actuator {
         role: Some(ACTION_GRIPPER.into()),
@@ -7,138 +9,111 @@ fn action() -> Action {
         ..Default::default()
     }])
 }
-#[test]
-fn typed_vocabularies_compare_by_python_spelling() {
-    assert_eq!(
-        Tolerant::Other("crop".into()),
-        Tolerant::Known(FitMode::Crop)
-    );
-    assert_eq!(Tolerant::<Resample>::parse("future").as_str(), "future");
-    assert_eq!(
-        Tolerant::<crate::DType>::parse("float32").known(),
-        Some(&crate::DType::Float32)
-    );
-    assert_eq!(
-        ROTATION_DIMS
-            .iter()
-            .map(|(e, _)| e.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "axis_angle",
-            "euler_xyz",
-            "gravity_xyz",
-            "quat_wxyz",
-            "quat_xyzw",
-            "rot6d",
-            "rot6d_rowmajor"
-        ]
-    );
+fn state(part: ConcatPart) -> State {
+    State::new([part])
+}
+fn dict<const N: usize>(pairs: [(&str, InputNode); N]) -> InputNode {
+    InputNode::Dict(BTreeMap::from(pairs.map(|(k, v)| (k.to_owned(), v))))
+}
+fn trusted() -> ResolveOptions {
+    ResolveOptions::default().trust_entrypoints(true)
+}
+fn register(name: &str, f: impl Fn(&Value) -> crate::Result<Value> + Send + Sync + 'static) {
+    crate::ext::register_entrypoint(name, ObsTransform::from(f)).unwrap();
 }
 #[test]
-fn dict_equality_ignores_authored_order_but_accessors_and_repr_keep_it() {
-    let a = ModelSpec::new(
-        InputNode::dict([
-            ("z", Text::new(INSTRUCTION).into()),
-            ("a", Image::new(IMAGE_PRIMARY).into()),
-        ]),
-        action(),
-    )
-    .unwrap();
-    let b = ModelSpec::new(
-        InputNode::dict([
-            ("a", Image::new(IMAGE_PRIMARY).into()),
-            ("z", Text::new(INSTRUCTION).into()),
-        ]),
-        action(),
-    )
-    .unwrap();
-    assert_eq!(a, b);
-    assert_eq!(a.to_json().unwrap(), b.to_json().unwrap());
-    assert!(a.to_string().starts_with("ModelSpec(input={'z': Text("));
-    assert_eq!(ModelSpec::from_json(&a.to_json().unwrap()).unwrap(), a);
-}
-#[test]
-fn leaf_checks_run_at_composition_and_codec_bounds_stay_at_serialization() {
+fn a_spec_built_in_code_round_trips_through_json_and_metadata() {
     let spec = ModelSpec::new(
+        dict([
+            ("z", Text::new(INSTRUCTION).into()),
+            ("a", Image::new(IMAGE_PRIMARY).into()),
+        ]),
+        action(),
+    );
+    assert_eq!(
+        ModelSpec::from_json(&spec.to_json().unwrap()).unwrap(),
+        spec
+    );
+    assert_eq!(
+        ModelSpec::from_dict(&spec.to_dict().unwrap()).unwrap(),
+        spec
+    );
+    assert_eq!(
+        ModelSpec::from_metadata(&spec.to_metadata().unwrap()).unwrap(),
+        Some(spec)
+    );
+}
+#[test]
+fn parse_checks_run_on_a_spec_built_in_code_when_it_is_serialized() {
+    let stacked = ModelSpec::new(
         Image {
             stack: 65,
             ..Image::new(IMAGE_PRIMARY)
         },
         action(),
-    )
-    .unwrap();
-    assert_eq!(spec.to_dict().unwrap_err().class(), ErrorClass::ValueError);
-    assert!(
-        ModelSpec::new(
-            State {
-                dim: Some(2),
-                index: Some(0),
-                ..State::new(JOINT_POS)
-            },
-            action()
-        )
-        .is_err()
     );
-    assert!(ModelSpec::new(Custom::default(), action()).is_err());
-    assert!(
-        ModelSpec::new(
-            InputNode::dict([
-                ("x", Text::new(INSTRUCTION).into()),
-                ("x", Text::new(INSTRUCTION).into())
-            ]),
-            action()
-        )
-        .is_err()
+    assert_eq!(
+        stacked.to_dict().unwrap_err().class(),
+        ErrorClass::ValueError
     );
-}
-#[test]
-fn roles_keep_declaration_order_and_duplicate_identities_fail() {
-    let tags = EnvTags::new(
-        ObsNode::dict([
-            ("z", ImageTag::new(IMAGE_SECONDARY).into()),
-            ("a", ImageTag::new(IMAGE_PRIMARY).into()),
-        ]),
+    let sliced = ModelSpec::new(
+        state(ConcatPart {
+            dim: Some(2),
+            index: Some(0),
+            ..ConcatPart::new(JOINT_POS)
+        }),
         action(),
-    )
-    .unwrap();
-    assert_eq!(
-        tags.observation_roles().images,
-        vec![IMAGE_SECONDARY, IMAGE_PRIMARY]
     );
-    assert_eq!(EnvTags::from_json(&tags.to_json().unwrap()).unwrap(), tags);
-    assert!(
-        EnvTags::new(
-            ObsNode::tuple([
-                StateTag::new(JOINT_POS).into(),
-                StateTag::new(JOINT_POS).into()
-            ]),
-            action()
+    assert!(sliced.to_dict().is_err());
+    assert_eq!(
+        resolve(
+            &flat_tags(),
+            &box_spec(1),
+            &box_spec(1),
+            &sliced,
+            Default::default()
         )
-        .is_err()
+        .err()
+        .unwrap()
+        .class(),
+        ErrorClass::AdapterResolutionError
     );
 }
 #[test]
-fn custom_equality_uses_callable_identity_and_publish_refuses_inputs() {
-    let f = ObsTransform::from(|v: &Value| Ok(v.clone()));
-    let a = Custom {
-        transform: Some(f.clone()),
-        entrypoint: None,
+fn tags_round_trip_and_a_role_declared_twice_fails_to_resolve() {
+    let tags = EnvTags {
+        observation: ObsNode::Dict(BTreeMap::from([
+            ("z".to_owned(), ImageTag::new(IMAGE_SECONDARY).into()),
+            ("a".to_owned(), ImageTag::new(IMAGE_PRIMARY).into()),
+        ])),
+        action: action(),
     };
-    assert_eq!(
-        a,
-        Custom {
-            transform: Some(f),
-            entrypoint: None
-        }
-    );
-    assert_ne!(
-        a,
-        Custom {
-            transform: Some(ObsTransform::from(|v: &Value| Ok(v.clone()))),
-            entrypoint: None
-        }
-    );
-    assert!(ModelSpec::new(a, action()).unwrap().to_dict().is_err());
+    assert_eq!(EnvTags::from_json(&tags.to_json().unwrap()).unwrap(), tags);
+    let twice = EnvTags {
+        observation: ObsNode::Dict(BTreeMap::from([
+            ("a".to_owned(), StateTag::new(JOINT_POS).into()),
+            ("b".to_owned(), StateTag::new(JOINT_POS).into()),
+        ])),
+        action: action(),
+    };
+    let spec = ModelSpec::new(state(ConcatPart::new(JOINT_POS)), action());
+    let observation = crate::spaces::Dict::new([("a", box_spec(1)), ("b", box_spec(1))]).unwrap();
+    let err = resolve(
+        &twice,
+        observation.spec(),
+        &box_spec(1),
+        &spec,
+        Default::default(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.class(), ErrorClass::AdapterResolutionError);
+    assert!(err.to_string().contains("duplicate"), "{err}");
+}
+#[test]
+fn a_spec_with_a_custom_input_is_not_published() {
+    let spec = ModelSpec::new(Custom::new("parity:test:unpublished"), action());
+    assert!(spec.to_dict().is_err());
 }
 #[test]
 fn metadata_type_errors_are_resolution_errors_and_absence_is_none() {
@@ -155,40 +130,18 @@ fn metadata_type_errors_are_resolution_errors_and_absence_is_none() {
     );
 }
 #[test]
-fn image_sugar_and_python_reprs() {
-    let i = Image {
-        stack: 4,
-        ..Image::new(IMAGE_PRIMARY)
-    }
-    .with_stride(2)
-    .unwrap()
-    .with_size(224)
-    .unwrap();
-    assert_eq!(i.offsets, Some(vec![-6, -4, -2, 0]));
-    assert_eq!(i.height, Some(224));
-    assert!(i.with_stride(1).is_err());
-    assert_eq!(
-        Text::new(INSTRUCTION).to_string(),
-        "Text(role='text/instruction', container='str', fill=None)"
-    );
-    assert_eq!(Constant::default().to_string(), "Constant(dim=1, fill=0.0)");
-    assert_eq!(
-        ObservationRoles::default().to_string(),
-        "ObservationRoles(images=(), states=(), texts=())"
-    );
-}
-#[test]
 fn state_encodings_and_axis_values_round_trip() {
-    let s = State {
-        dim: Some(3),
-        scale: Some(AxisValue::PerAxis(vec![1.0, 2.0, 3.0])),
-        encoding: Some(StateEncoding::Native(vec![
-            Tolerant::parse("future"),
-            RotationEncoding::AxisAngle.into(),
-        ])),
-        ..State::new(EEF_ROT)
-    };
-    let spec = ModelSpec::new(s, action()).unwrap();
+    let encoding: AcceptSet<RotationEncoding> =
+        serde_json::from_str(r#"["future", "axis_angle"]"#).unwrap();
+    let spec = ModelSpec::new(
+        state(ConcatPart {
+            dim: Some(3),
+            axis_scale: Some(vec![1.0, 2.0, 3.0]),
+            encoding: Some(StateEncoding::Native(encoding)),
+            ..ConcatPart::new(EEF_ROT)
+        }),
+        action(),
+    );
     let text = spec.to_json().unwrap();
     assert_eq!(ModelSpec::from_json(&text).unwrap(), spec);
 }
@@ -210,18 +163,44 @@ fn floats(v: &[f32]) -> Value {
     )
 }
 fn flat_tags() -> EnvTags {
-    EnvTags::new(StateTag::new(GRIPPER_POS), action()).unwrap()
+    EnvTags {
+        observation: StateTag::new(GRIPPER_POS).into(),
+        action: action(),
+    }
+}
+fn rotation_tags() -> EnvTags {
+    EnvTags {
+        observation: StateTag {
+            encoding: Some(AcceptSet::single(RotationEncoding::QuatXyzw)),
+            ..StateTag::new(EEF_ROT)
+        }
+        .into(),
+        action: action(),
+    }
+}
+fn custom_rotation(from_base: Option<&str>, to_base: Option<&str>) -> ConcatPart {
+    ConcatPart {
+        encoding: Some(StateEncoding::Custom(CustomEncoding {
+            base: RotationEncoding::QuatXyzw,
+            name: "custom".into(),
+            from_base: from_base.map(str::to_owned),
+            to_base: to_base.map(str::to_owned),
+        })),
+        ..ConcatPart::new(EEF_ROT)
+    }
 }
 #[test]
 fn adapter_previous_action_and_clone_state_are_shared_and_reset() {
     let spec = ModelSpec::new(
-        Concat::new([
-            ConcatPart::Role(GRIPPER_POS.into()),
-            Previous(ACTION_GRIPPER, Default::default()).into(),
+        State::new([
+            ConcatPart::new(GRIPPER_POS),
+            ConcatPart {
+                source: PartSource::Action,
+                ..ConcatPart::new(ACTION_GRIPPER)
+            },
         ]),
         action(),
-    )
-    .unwrap();
+    );
     let mut a = resolve(
         &flat_tags(),
         &box_spec(1),
@@ -242,25 +221,12 @@ fn adapter_previous_action_and_clone_state_are_shared_and_reset() {
 }
 #[test]
 fn custom_input_gets_full_envelope_and_preserves_authored_errors() {
-    let spec = ModelSpec::new(
-        Custom {
-            transform: Some(ObsTransform::from(|v: &Value| {
-                assert!(v.as_dict()?.contains_key("<obs>"));
-                Err(Error::Runtime("authored callback".into()))
-            })),
-            entrypoint: None,
-        },
-        action(),
-    )
-    .unwrap();
-    let mut a = resolve(
-        &flat_tags(),
-        &box_spec(1),
-        &box_spec(1),
-        &spec,
-        Default::default(),
-    )
-    .unwrap();
+    register("parity:test:envelope", |v: &Value| {
+        assert!(v.as_dict()?.contains_key("<obs>"));
+        Err(Error::Runtime("authored callback".into()))
+    });
+    let spec = ModelSpec::new(Custom::new("parity:test:envelope"), action());
+    let mut a = resolve(&flat_tags(), &box_spec(1), &box_spec(1), &spec, trusted()).unwrap();
     assert_eq!(
         a.transform_obs(floats(&[1.])).unwrap_err(),
         Error::Runtime("authored callback".into())
@@ -268,19 +234,8 @@ fn custom_input_gets_full_envelope_and_preserves_authored_errors() {
 }
 #[test]
 fn registry_resolves_once_and_replacement_affects_only_later_adapters() {
-    crate::ext::register_entrypoint(
-        "parity:test:input",
-        ObsTransform::from(|_: &Value| Ok(Value::Int(1))),
-    )
-    .unwrap();
-    let spec = ModelSpec::new(
-        Custom {
-            transform: None,
-            entrypoint: Some("parity:test:input".into()),
-        },
-        action(),
-    )
-    .unwrap();
+    register("parity:test:input", |_: &Value| Ok(Value::Int(1)));
+    let spec = ModelSpec::new(Custom::new("parity:test:input"), action());
     assert_eq!(
         resolve(
             &flat_tags(),
@@ -294,28 +249,10 @@ fn registry_resolves_once_and_replacement_affects_only_later_adapters() {
         .class(),
         ErrorClass::AdapterResolutionError
     );
-    let mut a = resolve(
-        &flat_tags(),
-        &box_spec(1),
-        &box_spec(1),
-        &spec,
-        ResolveOptions::default().trust_entrypoints(true),
-    )
-    .unwrap();
-    crate::ext::register_entrypoint(
-        "parity:test:input",
-        ObsTransform::from(|_: &Value| Ok(Value::Int(2))),
-    )
-    .unwrap();
+    let mut a = resolve(&flat_tags(), &box_spec(1), &box_spec(1), &spec, trusted()).unwrap();
+    register("parity:test:input", |_: &Value| Ok(Value::Int(2)));
     assert_eq!(a.transform_obs(floats(&[1.])).unwrap(), Value::Int(1));
-    let mut b = resolve(
-        &flat_tags(),
-        &box_spec(1),
-        &box_spec(1),
-        &spec,
-        ResolveOptions::default().trust_entrypoints(true),
-    )
-    .unwrap();
+    let mut b = resolve(&flat_tags(), &box_spec(1), &box_spec(1), &spec, trusted()).unwrap();
     assert_eq!(b.transform_obs(floats(&[1.])).unwrap(), Value::Int(2));
 }
 #[test]
@@ -326,113 +263,107 @@ fn inverse_checks_are_value_distinct_and_fail_with_resolution_class() {
     };
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
-    let t = RotationTransform::from(move |v: &Value| {
+    register("parity:test:counted", move |v: &Value| {
         count.fetch_add(1, Ordering::SeqCst);
         Ok(v.clone())
     });
-    let c = CustomEncoding {
-        from_base: Some(EncodingArm::Transform(t.clone())),
-        to_base: Some(EncodingArm::Transform(t)),
-        ..CustomEncoding::new(RotationEncoding::QuatXyzw)
-    };
-    let s = State {
-        encoding: Some(StateEncoding::Custom(c)),
-        ..State::new(EEF_ROT)
-    };
-    let spec = ModelSpec::new(InputNode::tuple([s.clone().into(), s.into()]), action()).unwrap();
-    let tags = EnvTags::new(
-        StateTag {
-            encoding: Some(vec![RotationEncoding::QuatXyzw.into()]),
-            ..StateTag::new(EEF_ROT)
-        },
+    let part = custom_rotation(Some("parity:test:counted"), Some("parity:test:counted"));
+    let spec = ModelSpec::new(
+        InputNode::Tuple(vec![state(part.clone()).into(), state(part).into()]),
         action(),
+    );
+    let mut adapter = resolve(
+        &rotation_tags(),
+        &box_spec(4),
+        &box_spec(1),
+        &spec,
+        Default::default(),
     )
     .unwrap();
-    let mut adapter =
-        resolve(&tags, &box_spec(4), &box_spec(1), &spec, Default::default()).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let value = adapter.transform_obs(floats(&[0., 0., 0., 1.])).unwrap();
     assert!(matches!(value, Value::Tuple(_)));
+}
+#[test]
+fn an_unregistered_encoding_arm_is_a_resolution_error() {
+    let spec = ModelSpec::new(
+        state(custom_rotation(Some("parity:test:no-such-arm"), None)),
+        action(),
+    );
+    let err = resolve(
+        &rotation_tags(),
+        &box_spec(4),
+        &box_spec(1),
+        &spec,
+        Default::default(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.class(), ErrorClass::AdapterResolutionError);
+    assert!(
+        err.to_string()
+            .contains("unregistered custom encoding entrypoint"),
+        "{err}"
+    );
 }
 
 #[test]
 fn custom_values_preserve_scalar_kinds_none_and_tuples() {
     let expected = Value::Tuple(vec![Value::Int(i64::MAX), Value::Bool(true), Value::None]);
     let output = expected.clone();
+    register("parity:test:scalars", move |raw: &Value| {
+        assert_eq!(raw.as_dict()?.get("<obs>"), Some(&Value::Int(4)));
+        Ok(output.clone())
+    });
+    let spec = ModelSpec::new(Custom::new("parity:test:scalars"), action());
+    let mut adapter = resolve(&flat_tags(), &box_spec(1), &box_spec(1), &spec, trusted()).unwrap();
+    assert_eq!(adapter.transform_obs(Value::Int(4)).unwrap(), expected);
+}
+#[test]
+fn a_nonfinite_number_in_a_spec_built_in_code_is_refused() {
     let spec = ModelSpec::new(
-        Custom {
-            transform: Some(ObsTransform::from(move |raw: &Value| {
-                assert_eq!(raw.as_dict()?.get("<obs>"), Some(&Value::Int(4)));
-                Ok(output.clone())
-            })),
-            entrypoint: None,
-        },
+        state(ConcatPart {
+            scale: Some(f64::NAN),
+            ..ConcatPart::new(GRIPPER_POS)
+        }),
         action(),
-    )
-    .unwrap();
+    );
+    assert!(spec.to_json().is_err());
+    assert!(
+        resolve(
+            &flat_tags(),
+            &box_spec(1),
+            &box_spec(1),
+            &spec,
+            Default::default()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn inverse_check_preserves_intermediate_shape_and_per_step_checks_the_arm() {
+    register("parity:test:square", |v: &Value| {
+        v.as_tensor()?.reshape(&[2, 2]).map(Value::Tensor)
+    });
+    register("parity:test:flat", |v: &Value| {
+        v.as_tensor()?.reshape(&[4]).map(Value::Tensor)
+    });
+    let spec = ModelSpec::new(
+        state(custom_rotation(
+            Some("parity:test:square"),
+            Some("parity:test:flat"),
+        )),
+        action(),
+    );
     let mut adapter = resolve(
-        &flat_tags(),
-        &box_spec(1),
+        &rotation_tags(),
+        &box_spec(4),
         &box_spec(1),
         &spec,
         Default::default(),
     )
     .unwrap();
-    assert_eq!(adapter.transform_obs(Value::Int(4)).unwrap(), expected);
-}
-#[test]
-fn codec_refuses_nonfinite_fields_and_normalizes_known_tolerant_spellings() {
-    let spec = ModelSpec::new(
-        State {
-            scale: Some(AxisValue::Scalar(f64::NAN)),
-            ..State::new(GRIPPER_POS)
-        },
-        action(),
-    )
-    .unwrap();
-    assert!(spec.to_json().is_err());
-    let tags = EnvTags::new(
-        StateTag {
-            frame: Some(Tolerant::Other("world".into())),
-            ..StateTag::new(EEF_POS)
-        },
-        action(),
-    )
-    .unwrap();
-    let ObsNode::Leaf(ObsLeaf::StateTag(tag)) = tags.observation() else {
-        panic!()
-    };
-    assert_eq!(tag.frame.as_ref().unwrap().known(), Some(&Frame::World));
-}
-
-#[test]
-fn inverse_check_preserves_intermediate_shape_and_per_step_checks_the_arm() {
-    let from =
-        RotationTransform::from(|v: &Value| v.as_tensor()?.reshape(&[2, 2]).map(Value::Tensor));
-    let to = RotationTransform::from(|v: &Value| v.as_tensor()?.reshape(&[4]).map(Value::Tensor));
-    let encoding = CustomEncoding {
-        from_base: Some(EncodingArm::Transform(from)),
-        to_base: Some(EncodingArm::Transform(to)),
-        ..CustomEncoding::new(RotationEncoding::QuatXyzw)
-    };
-    let spec = ModelSpec::new(
-        State {
-            encoding: Some(StateEncoding::Custom(encoding)),
-            ..State::new(EEF_ROT)
-        },
-        action(),
-    )
-    .unwrap();
-    let tags = EnvTags::new(
-        StateTag {
-            encoding: Some(vec![RotationEncoding::QuatXyzw.into()]),
-            ..StateTag::new(EEF_ROT)
-        },
-        action(),
-    )
-    .unwrap();
-    let mut adapter =
-        resolve(&tags, &box_spec(4), &box_spec(1), &spec, Default::default()).unwrap();
     assert_eq!(
         adapter
             .transform_obs(floats(&[0., 0., 0., 1.]))
@@ -441,43 +372,16 @@ fn inverse_check_preserves_intermediate_shape_and_per_step_checks_the_arm() {
         ErrorClass::ValueError
     );
 }
-#[test]
-fn readers_return_canonical_order_while_constructors_keep_authored_order() {
-    let text = r#"{"input":{"z":{"type":"text","role":"text/z"},"a":{"type":"text","role":"text/a"}},"output":{"components":[{"role":"action/gripper","dim":1}]}}"#;
-    let spec = ModelSpec::from_json(text).unwrap();
-    let InputNode::Dict(pairs) = spec.input() else {
-        panic!()
-    };
-    assert_eq!(pairs[0].0, "a");
-    let authored = ModelSpec::new(
-        InputNode::dict([
-            ("z", Text::new("text/z").into()),
-            ("a", Text::new("text/a").into()),
-        ]),
-        action(),
-    )
-    .unwrap();
-    let InputNode::Dict(pairs) = authored.input() else {
-        panic!()
-    };
-    assert_eq!(pairs[0].0, "z");
-    assert_eq!(spec, authored);
-    assert_eq!(
-        ModelSpec::from_dict(&authored.to_dict().unwrap()).unwrap(),
-        spec
-    );
-}
 
 #[test]
 fn typed_metadata_refuses_nonfinite_numbers_instead_of_converting_them_to_null() {
     let mut data = ModelSpec::new(
-        State {
+        state(ConcatPart {
             dim: Some(1),
-            ..State::new(GRIPPER_POS)
-        },
+            ..ConcatPart::new(GRIPPER_POS)
+        }),
         action(),
     )
-    .unwrap()
     .to_dict()
     .unwrap();
     let Value::Dict(input) = data.get_mut("input").unwrap() else {
@@ -499,10 +403,13 @@ fn typed_metadata_refuses_nonfinite_numbers_instead_of_converting_them_to_null()
 #[test]
 fn previous_action_source_round_trips_as_a_single_state_leaf() {
     let spec = ModelSpec::new(
-        Previous(ACTION_GRIPPER, PreviousOptions::default().fill(2.0)),
+        state(ConcatPart {
+            source: PartSource::Action,
+            fill: 2.0,
+            ..ConcatPart::new(ACTION_GRIPPER)
+        }),
         action(),
-    )
-    .unwrap();
+    );
     assert_eq!(
         ModelSpec::from_json(&spec.to_json().unwrap()).unwrap(),
         spec
@@ -511,7 +418,7 @@ fn previous_action_source_round_trips_as_a_single_state_leaf() {
 
 #[test]
 fn custom_encoding_numeric_tensors_do_not_pass_through_json() {
-    let from = RotationTransform::from(|_: &Value| {
+    register("parity:test:nan", |_: &Value| {
         Ok(Value::Tensor(crate::Tensor::new(
             &[f64::NAN, 0.0, 0.0, 1.0]
                 .into_iter()
@@ -521,29 +428,21 @@ fn custom_encoding_numeric_tensors_do_not_pass_through_json() {
             crate::DType::Float64,
         )?))
     });
-    let encoding = CustomEncoding {
-        from_base: Some(EncodingArm::Transform(from)),
-        ..CustomEncoding::new(RotationEncoding::QuatXyzw)
-    };
     let spec = ModelSpec::new(
         State {
-            encoding: Some(StateEncoding::Custom(encoding)),
-            dtype: crate::DType::Float64.into(),
-            ..State::new(EEF_ROT)
+            dtype: "float64".into(),
+            ..state(custom_rotation(Some("parity:test:nan"), None))
         },
         action(),
+    );
+    let mut adapter = resolve(
+        &rotation_tags(),
+        &box_spec(4),
+        &box_spec(1),
+        &spec,
+        Default::default(),
     )
     .unwrap();
-    let tags = EnvTags::new(
-        StateTag {
-            encoding: Some(vec![RotationEncoding::QuatXyzw.into()]),
-            ..StateTag::new(EEF_ROT)
-        },
-        action(),
-    )
-    .unwrap();
-    let mut adapter =
-        resolve(&tags, &box_spec(4), &box_spec(1), &spec, Default::default()).unwrap();
     let output = adapter.transform_obs(floats(&[0., 0., 0., 1.])).unwrap();
     let tensor = output.as_tensor().unwrap();
     assert!(f64::from_le_bytes(tensor.tobytes()[0..8].try_into().unwrap()).is_nan());
@@ -551,14 +450,7 @@ fn custom_encoding_numeric_tensors_do_not_pass_through_json() {
 
 #[test]
 fn trusted_unregistered_custom_entrypoint_is_resolution_error() {
-    let spec = ModelSpec::new(
-        Custom {
-            transform: None,
-            entrypoint: Some("parity:unregistered:input".into()),
-        },
-        action(),
-    )
-    .unwrap();
+    let spec = ModelSpec::new(Custom::new("parity:unregistered:input"), action());
     let err = resolve(
         &flat_tags(),
         &box_spec(1),
@@ -598,14 +490,7 @@ fn unregister_compares_identity_and_keeps_resolved_routes_alive() {
     crate::ext::register_entrypoint(name, a.clone()).unwrap();
     crate::ext::register_entrypoint(name, b.clone()).unwrap();
     assert!(!crate::ext::unregister_entrypoint(name, Some(&a)).unwrap());
-    let spec = ModelSpec::new(
-        Custom {
-            transform: None,
-            entrypoint: Some(name.into()),
-        },
-        action(),
-    )
-    .unwrap();
+    let spec = ModelSpec::new(Custom::new(name), action());
     let mut route = resolve(
         &flat_tags(),
         &box_spec(1),
@@ -675,14 +560,7 @@ fn registry_replace_resolve_and_unregister_complete_safely_under_contention() {
             }
         });
         barrier.wait();
-        let spec = ModelSpec::new(
-            Custom {
-                transform: None,
-                entrypoint: Some(name.into()),
-            },
-            action(),
-        )
-        .unwrap();
+        let spec = ModelSpec::new(Custom::new(name), action());
         for _ in 0..200 {
             match resolve(
                 &flat_tags(),

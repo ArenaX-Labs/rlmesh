@@ -518,7 +518,7 @@ fn stamp(made: MadeEnv, tags: Option<EnvTags>, fragment: Metadata) -> Result<Mad
     let merge = |metadata: Option<Metadata>| {
         let mut metadata = metadata.unwrap_or_default();
         if let Some(tags) = &tags {
-            tags.stamp(&mut metadata)?;
+            crate::adapters::stamp(tags, &mut metadata)?;
         }
         for (key, value) in &fragment {
             metadata.insert(key.to_string(), value.clone());

@@ -114,6 +114,35 @@ pub struct Actuator {
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
+impl Default for Actuator {
+    /// A role-less actuator of `dim` 0: set `dim`, and `role` unless it is opaque.
+    fn default() -> Self {
+        Self {
+            role: None,
+            dim: 0,
+            encoding: None,
+            range: None,
+            binary: false,
+            scale: None,
+            offset: None,
+            axis_scale: None,
+            axis_offset: None,
+            invert: false,
+            threshold: None,
+            clip: false,
+            fill: 0.0,
+            optional: false,
+            frame: None,
+            reference: None,
+            part: None,
+            labels: None,
+            polarity: None,
+            unit: None,
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
 fn is_default_fill(fill: &f64) -> bool {
     *fill == 0.0
 }
@@ -128,6 +157,16 @@ pub struct Action {
     pub components: Vec<Actuator>,
     #[serde(default)]
     pub clip: Option<(f64, f64)>,
+}
+
+impl Action {
+    /// An action layout of `components`, in order, with no clip.
+    pub fn new(components: impl IntoIterator<Item = Actuator>) -> Self {
+        Self {
+            components: components.into_iter().collect(),
+            clip: None,
+        }
+    }
 }
 
 #[derive(Deserialize)]

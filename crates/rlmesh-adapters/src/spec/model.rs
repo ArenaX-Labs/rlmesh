@@ -139,6 +139,30 @@ pub enum InputNode {
     Tuple(Vec<InputNode>),
 }
 
+impl From<ModelLeaf> for InputNode {
+    fn from(leaf: ModelLeaf) -> Self {
+        InputNode::Leaf(leaf)
+    }
+}
+
+macro_rules! model_leaf_from {
+    ($($input:ident),+ $(,)?) => {$(
+        impl From<$input> for ModelLeaf {
+            fn from(input: $input) -> Self {
+                ModelLeaf::$input(input)
+            }
+        }
+
+        impl From<$input> for InputNode {
+            fn from(input: $input) -> Self {
+                InputNode::Leaf(ModelLeaf::$input(input))
+            }
+        }
+    )+};
+}
+
+model_leaf_from!(Image, State, Text, Custom);
+
 impl InputNode {
     /// Every leaf with its placement, in document order: dict keys sorted, tuple entries by
     /// position.
@@ -214,6 +238,18 @@ pub struct ModelSpec {
     /// How the model paces its actions (see [`Timing`]).
     #[serde(default, skip_serializing_if = "Timing::is_unset")]
     pub timing: Timing,
+}
+
+impl ModelSpec {
+    /// A spec of `input` and `output` that allows no projection and declares no timing.
+    pub fn new(input: impl Into<InputNode>, output: Action) -> Self {
+        Self {
+            input: input.into(),
+            output,
+            allow: Vec::new(),
+            timing: Timing::default(),
+        }
+    }
 }
 
 /// How a model paces its actions. `execution` is how many actions of each predicted chunk

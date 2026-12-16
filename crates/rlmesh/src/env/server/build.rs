@@ -12,7 +12,7 @@ use super::{
     DEFAULT_SHUTDOWN_GRACE, EnvServer, EnvServerOptions, Listener, NEXT_SERVER, Publish, Resources,
     Served, Shared, State, lock,
 };
-use crate::adapters::EnvTags;
+use crate::adapters::{EnvTags, SpecMetadata};
 use crate::env::envelope::{DescribingHost, env_envelope};
 use crate::env::single_lane::SingleLaneEnv;
 use crate::env::sync_wire::{env_contract_of, vector_contract_of};
@@ -189,7 +189,11 @@ impl EnvServer {
                         && let Some(metadata) = contract.metadata()
                         && let Some(published) = EnvTags::from_metadata(metadata)?
                     {
-                        published.validate(&lane.observation_space(), &lane.action_space())?;
+                        crate::adapters::validate(
+                            &published,
+                            &lane.observation_space(),
+                            &lane.action_space(),
+                        )?;
                     }
                     check_expected_branch(contract.metadata())?;
                     contracts.push(contract);
@@ -209,7 +213,7 @@ impl EnvServer {
                 let contract = match &options.tags {
                     Some(tags) => {
                         let mut metadata = env.metadata().unwrap_or_default();
-                        tags.stamp(&mut metadata)?;
+                        crate::adapters::stamp(tags, &mut metadata)?;
                         let base = vector_contract_of(env.as_ref())?;
                         EnvContract::new(
                             base.id().to_string(),

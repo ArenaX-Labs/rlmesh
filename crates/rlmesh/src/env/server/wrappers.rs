@@ -13,13 +13,13 @@ pub(crate) struct Tagged {
 
 impl Tagged {
     pub(crate) fn new(env: Box<dyn Env + Send>, tags: EnvTags) -> Result<Tagged> {
-        tags.validate(&env.observation_space(), &env.action_space())?;
+        crate::adapters::validate(&tags, &env.observation_space(), &env.action_space())?;
         Self::unchecked(env, tags)
     }
 
     pub(crate) fn unchecked(env: Box<dyn Env + Send>, tags: EnvTags) -> Result<Tagged> {
         let mut metadata = env.metadata().unwrap_or_default();
-        tags.stamp(&mut metadata)?;
+        crate::adapters::stamp(&tags, &mut metadata)?;
         Ok(Tagged { env, metadata })
     }
 

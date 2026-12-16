@@ -81,6 +81,64 @@ pub struct TextTag {
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
+impl ImageTag {
+    /// An `hwc`, upright camera tagged `role`.
+    pub fn new(role: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            layout: ImageLayout::default(),
+            upside_down: false,
+            part: None,
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
+impl StateTag {
+    /// A state feature tagged `role`, with nothing else declared.
+    pub fn new(role: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            encoding: None,
+            range: None,
+            frame: None,
+            provenance: None,
+            part: None,
+            labels: None,
+            polarity: None,
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
+impl TextTag {
+    /// A text feature tagged `role`.
+    pub fn new(role: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
+impl Default for Field {
+    /// A role-less field of `dim` 0: set `dim`, and `role` unless it is a skip.
+    fn default() -> Self {
+        Self {
+            role: None,
+            dim: 0,
+            encoding: None,
+            range: None,
+            frame: None,
+            provenance: None,
+            part: None,
+            labels: None,
+            polarity: None,
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct FieldWire {
     #[serde(default)]
@@ -287,6 +345,30 @@ pub enum ObsNode {
     Dict(BTreeMap<String, ObsNode>),
     Tuple(Vec<ObsNode>),
 }
+
+impl From<ObsLeaf> for ObsNode {
+    fn from(leaf: ObsLeaf) -> Self {
+        ObsNode::Leaf(leaf)
+    }
+}
+
+macro_rules! obs_leaf_from {
+    ($($tag:ident => $variant:ident),+ $(,)?) => {$(
+        impl From<$tag> for ObsLeaf {
+            fn from(tag: $tag) -> Self {
+                ObsLeaf::$variant(tag)
+            }
+        }
+
+        impl From<$tag> for ObsNode {
+            fn from(tag: $tag) -> Self {
+                ObsNode::Leaf(ObsLeaf::$variant(tag))
+            }
+        }
+    )+};
+}
+
+obs_leaf_from!(ImageTag => Image, StateTag => State, SplitLayout => Split, TextTag => Text);
 
 impl TreeNode for ObsNode {
     type Leaf = ObsLeaf;

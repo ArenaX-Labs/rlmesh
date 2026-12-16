@@ -358,7 +358,9 @@ impl RuntimeHooks for InstructionHooks {
 
 #[tokio::test]
 async fn the_instruction_transform_rewrites_each_episode_from_its_start() {
-    use rlmesh::adapters::{Action, Actuator, EnvTags, INSTRUCTION, ObsNode, TextTag};
+    use rlmesh::adapters::{
+        Action, Actuator, EnvTags, INSTRUCTION, ObsNode, SpecMetadata, TextTag,
+    };
     use rlmesh_spaces::{DictSpec, SpaceKind};
     let mut spec = one_episode_spec();
     spec.max_episodes = Some(2);
@@ -372,14 +374,13 @@ async fn the_instruction_transform_rewrites_each_episode_from_its_start() {
         ..Default::default()
     };
     native.observation_space = Some(space.clone());
-    let tags = EnvTags::new(
-        ObsNode::dict([("task", ObsNode::from(TextTag::new(INSTRUCTION)))]),
-        Action::new([Actuator {
+    let tags = EnvTags {
+        observation: ObsNode::Dict([("task".to_owned(), TextTag::new(INSTRUCTION).into())].into()),
+        action: Action::new([Actuator {
             dim: 1,
             ..Default::default()
         }]),
-    )
-    .unwrap();
+    };
     native.metadata =
         Some(rlmesh::binding::metadata_to_wire(&tags.to_metadata().unwrap()).unwrap());
     spec.env_contract = native.clone();

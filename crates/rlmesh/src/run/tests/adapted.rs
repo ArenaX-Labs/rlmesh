@@ -51,7 +51,10 @@ fn adapter_steps() -> crate::adapters::Tagged<AdapterSteps> {
     use crate::adapters::*;
     tag(
         AdapterSteps { step: 0 },
-        &EnvTags::new(StateTag::new(GRIPPER_POS), adapter_action()).unwrap(),
+        &EnvTags {
+            observation: StateTag::new(GRIPPER_POS).into(),
+            action: adapter_action(),
+        },
         Default::default(),
     )
     .unwrap()
@@ -75,10 +78,13 @@ fn text_model() -> Model {
         ModelOptions {
             spec: Some(
                 ModelSpec::new(
-                    InputNode::dict([
-                        ("state", State::new(GRIPPER_POS).into()),
+                    InputNode::Dict(std::collections::BTreeMap::from([
                         (
-                            "missing_camera",
+                            "state".to_owned(),
+                            State::new([ConcatPart::new(GRIPPER_POS)]).into(),
+                        ),
+                        (
+                            "missing_camera".to_owned(),
                             Image {
                                 optional: true,
                                 height: Some(1),
@@ -89,7 +95,7 @@ fn text_model() -> Model {
                             .into(),
                         ),
                         (
-                            "instruction",
+                            "instruction".to_owned(),
                             Text {
                                 container: TextContainer::List,
                                 fill: Some("fallback".into()),
@@ -97,10 +103,9 @@ fn text_model() -> Model {
                             }
                             .into(),
                         ),
-                    ]),
+                    ])),
                     adapter_action(),
                 )
-                .unwrap()
                 .into(),
             ),
             ..Default::default()
@@ -132,10 +137,10 @@ impl crate::Policy for Paced {
 fn paced(loaded: Option<u32>, timing: Option<u32>) -> (Model, Arc<Mutex<Vec<u32>>>) {
     use crate::adapters::*;
     let seen = Arc::default();
-    let spec = ModelSpec::new(State::new(GRIPPER_POS), adapter_action())
-        .unwrap()
-        .with_timing(Timing { execution: timing })
-        .unwrap();
+    let spec = ModelSpec {
+        timing: Timing { execution: timing },
+        ..ModelSpec::new(State::new([ConcatPart::new(GRIPPER_POS)]), adapter_action())
+    };
     let model = Model::new(
         Paced {
             seen: Arc::clone(&seen),
@@ -189,19 +194,20 @@ fn a_run_naming_no_horizon_executes_at_the_loaded_one_then_the_spec_timing_then_
 #[test]
 fn a_spec_timing_outside_one_to_1024_is_refused() {
     use crate::adapters::*;
-    let spec = ModelSpec::new(State::new(GRIPPER_POS), adapter_action()).unwrap();
+    let spec = ModelSpec::new(State::new([ConcatPart::new(GRIPPER_POS)]), adapter_action());
+    let timed = |execution: u32| ModelSpec {
+        timing: Timing {
+            execution: Some(execution),
+        },
+        ..spec.clone()
+    };
     for bad in [0, 1025] {
-        let error = spec
-            .clone()
-            .with_timing(Timing {
-                execution: Some(bad),
-            })
-            .unwrap_err();
+        let error = timed(bad).to_json().unwrap_err();
         assert_eq!(error.class(), ErrorClass::ValueError);
     }
-    let timed = spec.with_timing(Timing { execution: Some(8) }).unwrap();
+    let timed = timed(8);
     let back = ModelSpec::from_json(&timed.to_json().unwrap()).unwrap();
-    assert_eq!(back.timing(), timed.timing());
+    assert_eq!(back.timing, timed.timing);
     assert_eq!(back.to_json().unwrap(), timed.to_json().unwrap());
 }
 

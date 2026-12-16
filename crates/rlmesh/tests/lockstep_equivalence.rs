@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{CATALOG_MODEL_SPEC, CatalogEnv, Trace, mix};
-use rlmesh::adapters::ModelSpec;
+use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
 use rlmesh::{DType, EpisodeResult, Model, ModelOptions, RunHooks, RunOptions, StepEvent, Tensor};
 use rlmesh_spaces::AutoresetMode;

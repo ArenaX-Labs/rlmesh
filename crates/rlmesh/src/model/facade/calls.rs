@@ -51,7 +51,7 @@ impl Resolved {
             explicit.map(i128::from),
             self.execution_horizon.map(i128::from),
             match &self.spec {
-                Some(SpecArg::ModelSpec(spec)) => spec.timing().execution.map(i128::from),
+                Some(SpecArg::ModelSpec(spec)) => spec.timing.execution.map(i128::from),
                 _ => None,
             },
             self.native_chunk,

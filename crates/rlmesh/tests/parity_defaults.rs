@@ -205,32 +205,6 @@ fn defaults_match_python_literals() {
         "rlmesh.adapters:Actuator.polarity"
     );
     assert!(value.unit.is_none(), "rlmesh.adapters:Actuator.unit");
-    let value = rlmesh::adapters::Concat::new(Vec::<rlmesh::adapters::ConcatPart>::new());
-    assert!(value.pad_to.is_none(), "rlmesh.adapters:Concat.pad_to");
-    assert_eq!(
-        value.dtype.to_string(),
-        "float32",
-        "rlmesh.adapters:Concat.dtype"
-    );
-    assert!(value.reshape.is_none(), "rlmesh.adapters:Concat.reshape");
-    assert_eq!(
-        value.container.to_string(),
-        "array",
-        "rlmesh.adapters:Concat.container"
-    );
-    assert!(value.clip.is_none(), "rlmesh.adapters:Concat.clip");
-    let value = rlmesh::adapters::Constant::default();
-    assert_eq!(value.dim, 1, "rlmesh.adapters:Constant.dim");
-    assert_eq!(value.fill, 0.0, "rlmesh.adapters:Constant.fill");
-    let value = rlmesh::adapters::Custom::default();
-    assert!(
-        value.transform.is_none(),
-        "rlmesh.adapters:Custom.transform"
-    );
-    assert!(
-        value.entrypoint.is_none(),
-        "rlmesh.adapters:Custom.entrypoint"
-    );
     let value = rlmesh::adapters::CustomEncoding::new(rlmesh::adapters::RotationEncoding::QuatXyzw);
     assert!(
         value.from_base.is_none(),
@@ -262,128 +236,14 @@ fn defaults_match_python_literals() {
     assert!(value.part.is_none(), "rlmesh.adapters:Field.part");
     assert!(value.labels.is_none(), "rlmesh.adapters:Field.labels");
     assert!(value.polarity.is_none(), "rlmesh.adapters:Field.polarity");
-    let value = rlmesh::adapters::Image::new("image/primary");
-    assert!(value.height.is_none(), "rlmesh.adapters:Image.height");
-    assert!(value.width.is_none(), "rlmesh.adapters:Image.width");
-    assert_eq!(
-        value.layout.to_string(),
-        "hwc",
-        "rlmesh.adapters:Image.layout"
-    );
-    assert!(value.channels.is_none(), "rlmesh.adapters:Image.channels");
-    assert_eq!(
-        value.dtype.to_string(),
-        "uint8",
-        "rlmesh.adapters:Image.dtype"
-    );
-    assert_eq!(
-        serde_json::to_value(value.normalize).expect("rlmesh.adapters:Image.normalize"),
-        serde_json::json!(false),
-        "rlmesh.adapters:Image.normalize"
-    );
-    assert_eq!(value.lead_dims, 0, "rlmesh.adapters:Image.lead_dims");
-    assert!(!value.upside_down, "rlmesh.adapters:Image.upside_down");
-    assert_eq!(
-        value.resample.to_string(),
-        "bilinear",
-        "rlmesh.adapters:Image.resample"
-    );
-    assert!(!value.allow_upscale, "rlmesh.adapters:Image.allow_upscale");
-    assert!(value.fit.is_none(), "rlmesh.adapters:Image.fit");
-    assert!(!value.optional, "rlmesh.adapters:Image.optional");
-    assert!(value.fill.is_none(), "rlmesh.adapters:Image.fill");
-    assert_eq!(value.stack, 1, "rlmesh.adapters:Image.stack");
-    assert!(value.crop.is_none(), "rlmesh.adapters:Image.crop");
-    assert!(value.crop_area.is_none(), "rlmesh.adapters:Image.crop_area");
-    assert_eq!(
-        value.crop_mode.to_string(),
-        "zoom",
-        "rlmesh.adapters:Image.crop_mode"
-    );
-    assert!(
-        value.jpeg_quality.is_none(),
-        "rlmesh.adapters:Image.jpeg_quality"
-    );
-    assert_eq!(
-        value.channel_order.to_string(),
-        "rgb",
-        "rlmesh.adapters:Image.channel_order"
-    );
-    assert!(value.render.is_none(), "rlmesh.adapters:Image.render");
-    assert!(value.offsets.is_none(), "rlmesh.adapters:Image.offsets");
-    assert_eq!(
-        value.stack_pad.to_string(),
-        "first",
-        "rlmesh.adapters:Image.stack_pad"
-    );
-    assert!(value.part.is_none(), "rlmesh.adapters:Image.part");
     let value = rlmesh::adapters::ImageTag::new("image/primary");
     assert_eq!(
-        value.layout.to_string(),
-        "hwc",
+        serde_json::to_value(value.layout).expect("rlmesh.adapters:ImageTag.layout"),
+        serde_json::json!("hwc"),
         "rlmesh.adapters:ImageTag.layout"
     );
     assert!(!value.upside_down, "rlmesh.adapters:ImageTag.upside_down");
     assert!(value.part.is_none(), "rlmesh.adapters:ImageTag.part");
-    let value = rlmesh::adapters::ObservationRoles::default();
-    assert!(
-        value.images.is_empty(),
-        "rlmesh.adapters:ObservationRoles.images"
-    );
-    assert!(
-        value.states.is_empty(),
-        "rlmesh.adapters:ObservationRoles.states"
-    );
-    assert!(
-        value.texts.is_empty(),
-        "rlmesh.adapters:ObservationRoles.texts"
-    );
-    let value = rlmesh::adapters::PreviousOptions::default();
-    assert!(value.part.is_none(), "rlmesh.adapters:Previous.part");
-    assert_eq!(value.fill, 0.0, "rlmesh.adapters:Previous.fill");
-    let value = rlmesh::adapters::State::new("proprio/joint_pos");
-    assert!(value.encoding.is_none(), "rlmesh.adapters:State.encoding");
-    assert!(value.dim.is_none(), "rlmesh.adapters:State.dim");
-    assert!(value.index.is_none(), "rlmesh.adapters:State.index");
-    assert!(!value.optional, "rlmesh.adapters:State.optional");
-    assert_eq!(
-        serde_json::to_value(value.range).expect("rlmesh.adapters:State.range"),
-        serde_json::json!(null),
-        "rlmesh.adapters:State.range"
-    );
-    assert!(value.pad_to.is_none(), "rlmesh.adapters:State.pad_to");
-    assert_eq!(
-        value.dtype.to_string(),
-        "float32",
-        "rlmesh.adapters:State.dtype"
-    );
-    assert!(value.reshape.is_none(), "rlmesh.adapters:State.reshape");
-    assert_eq!(
-        value.container.to_string(),
-        "array",
-        "rlmesh.adapters:State.container"
-    );
-    assert_eq!(value.fill, 0.0, "rlmesh.adapters:State.fill");
-    assert!(
-        value.post_rotate.is_none(),
-        "rlmesh.adapters:State.post_rotate"
-    );
-    assert!(value.scale.is_none(), "rlmesh.adapters:State.scale");
-    assert!(value.offset.is_none(), "rlmesh.adapters:State.offset");
-    assert!(value.frame.is_none(), "rlmesh.adapters:State.frame");
-    assert!(
-        value.provenance.is_none(),
-        "rlmesh.adapters:State.provenance"
-    );
-    assert!(value.part.is_none(), "rlmesh.adapters:State.part");
-    assert!(value.labels.is_none(), "rlmesh.adapters:State.labels");
-    assert_eq!(
-        value.source.to_string(),
-        "observation",
-        "rlmesh.adapters:State.source"
-    );
-    assert!(value.clip.is_none(), "rlmesh.adapters:State.clip");
-    assert!(value.polarity.is_none(), "rlmesh.adapters:State.polarity");
     let value = rlmesh::adapters::StateTag::new("proprio/joint_pos");
     assert!(
         value.encoding.is_none(),
@@ -407,8 +267,8 @@ fn defaults_match_python_literals() {
     );
     let value = rlmesh::adapters::Text::new("text/instruction");
     assert_eq!(
-        value.container.to_string(),
-        "str",
+        serde_json::to_value(value.container).expect("rlmesh.adapters:Text.container"),
+        serde_json::json!("str"),
         "rlmesh.adapters:Text.container"
     );
     assert!(value.fill.is_none(), "rlmesh.adapters:Text.fill");

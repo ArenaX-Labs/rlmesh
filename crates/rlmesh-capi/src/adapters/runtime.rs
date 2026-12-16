@@ -114,15 +114,6 @@ transform!(
     rlmesh_obs_transform_equals,
     rlmesh_obs_transform_hash
 );
-transform!(
-    RLMeshRotationTransform,
-    RotationTransform,
-    rlmesh_rotation_transform_new,
-    rlmesh_rotation_transform_clone,
-    rlmesh_rotation_transform_free,
-    rlmesh_rotation_transform_equals,
-    rlmesh_rotation_transform_hash
-);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshAdapterVtable {

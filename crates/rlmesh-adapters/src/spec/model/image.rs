@@ -285,6 +285,39 @@ pub struct Image {
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
+impl Image {
+    /// An image input reading `role`, with every other field at its default.
+    pub fn new(role: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            part: None,
+            height: None,
+            width: None,
+            layout: ImageLayout::default(),
+            channels: None,
+            dtype: default_uint8(),
+            normalize: Normalize::default(),
+            lead_dims: 0,
+            upside_down: false,
+            resample: default_bilinear(),
+            allow_upscale: false,
+            fit: None,
+            optional: false,
+            fill: None,
+            stack: 1,
+            crop: None,
+            crop_area: None,
+            crop_mode: default_zoom(),
+            jpeg_quality: None,
+            channel_order: default_rgb(),
+            render: None,
+            offsets: None,
+            stack_pad: StackPad::default(),
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod part_tests {
     use super::Image;

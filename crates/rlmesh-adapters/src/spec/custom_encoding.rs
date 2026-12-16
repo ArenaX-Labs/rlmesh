@@ -43,6 +43,16 @@ pub struct CustomEncoding {
 }
 
 impl CustomEncoding {
+    /// A repacking of `base` named `custom`, with neither arm set.
+    pub fn new(base: RotationEncoding) -> Self {
+        Self {
+            base,
+            name: default_name(),
+            from_base: None,
+            to_base: None,
+        }
+    }
+
     /// The native base encoding this field resolves as.
     pub fn base(&self) -> RotationEncoding {
         self.base
