@@ -14,11 +14,10 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyT
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
 use rlmesh_adapters::v1::{
-    Advisory, ApplyError, CustomTransform, EncodingTransform, EnvTags, FrameBuffers, FramePolicy,
-    InputNode, ModelLeaf, ModelSpec, NoEncodings, NodePath, ObsPlan, PathSeg, ResolvedAdapter,
-    RolePolicy, SkipCustoms, SpaceView, SpaceViewKind, Value, assemble_obs,
-    build_describe_envelope, join, observe_obs, record_action, reject_unframed_roles_env,
-    reject_unframed_roles_model, reject_unknowns_env, reject_unknowns_model,
+    Advisory, ApplyError, CustomTransform, EncodingTransform, EnvTags, FrameBuffers, InputNode,
+    ModelLeaf, ModelSpec, NoEncodings, NodePath, ObsPlan, PathSeg, ResolvedAdapter, RolePolicy,
+    SkipCustoms, SpaceView, SpaceViewKind, Value, assemble_obs, build_describe_envelope, join,
+    observe_obs, record_action, reject_unknowns_env, reject_unknowns_model,
     reject_unsanctioned_roles_env, reject_unsanctioned_roles_model, resolve, roles,
 };
 use serde::de::DeserializeOwned;
@@ -836,18 +835,17 @@ pub fn adapters_convert_rotation<'py>(
     gen_stub_pyfunction(
         module = "rlmesh._rlmesh",
         python = r#"
-def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_policy: str = "passthrough", require_frames: bool = False) -> str: ...
+def adapters_spec_normalize(side: str, spec_json: str, allow_custom: bool, role_policy: str = "passthrough") -> str: ...
 "#
     )
 )]
 #[pyfunction]
-#[pyo3(signature = (side, spec_json, allow_custom, role_policy = "passthrough", require_frames = false))]
+#[pyo3(signature = (side, spec_json, allow_custom, role_policy = "passthrough"))]
 pub fn adapters_spec_normalize(
     side: &str,
     spec_json: &str,
     allow_custom: bool,
     role_policy: &str,
-    require_frames: bool,
 ) -> PyResult<String> {
     let role_gate = match role_policy {
         "passthrough" => None,
@@ -859,11 +857,6 @@ pub fn adapters_spec_normalize(
             )));
         }
     };
-    let frame_gate = if require_frames {
-        FramePolicy::Require
-    } else {
-        FramePolicy::Allow
-    };
     match side {
         "env" => {
             let tags: EnvTags = de_spec("env tags", spec_json)?;
@@ -874,8 +867,6 @@ pub fn adapters_spec_normalize(
                     PyValueError::new_err(format!("invalid env tags: {message}"))
                 })?;
             }
-            reject_unframed_roles_env(&tags, frame_gate)
-                .map_err(|message| PyValueError::new_err(format!("invalid env tags: {message}")))?;
             rlmesh::binding::adapter_json_format(
                 &serde_json::to_value(&tags)
                     .map_err(|err| PyValueError::new_err(err.to_string()))?,
@@ -892,9 +883,6 @@ pub fn adapters_spec_normalize(
                     PyValueError::new_err(format!("invalid model spec: {message}"))
                 })?;
             }
-            reject_unframed_roles_model(&spec, frame_gate).map_err(|message| {
-                PyValueError::new_err(format!("invalid model spec: {message}"))
-            })?;
             if !allow_custom {
                 reject_custom_leaves(&spec.input)?;
             }
