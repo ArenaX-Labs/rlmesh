@@ -28,6 +28,7 @@ watchexec = "2.7"
 
 sccache = "0.18"
 "github:nextest-rs/nextest" = { version = "0.9", version_prefix = "cargo-nextest-" }
+"github:sourcefrog/cargo-mutants" = "27"
 
 [settings]
 python.uv_venv_auto = "create|source"
