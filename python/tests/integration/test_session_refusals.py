@@ -52,19 +52,30 @@ def test_a_second_env_under_a_live_name_is_refused_at_construction() -> None:
         server.shutdown()
 
 
+class CountedEnv(Env):
+    def __init__(self) -> None:
+        self.steps = 0
+
+    def step(self, action: object):
+        self.steps += 1
+        return super().step(action)
+
+
 def test_a_second_env_in_an_armed_session_can_be_driven() -> None:
-    first = rlmesh.EnvServer(Env(), ":0/first")
+    envs = CountedEnv(), CountedEnv()
+    first = rlmesh.EnvServer(envs[0], ":0/first")
     first.start()
-    second = rlmesh.EnvServer(Env(), first.address.rsplit("/", 1)[0] + "/second")
+    second = rlmesh.EnvServer(envs[1], first.address.rsplit("/", 1)[0] + "/second")
     second.start()
     try:
         for address in (first.address, second.address, first.address):
             with rlmesh.RemoteEnv(address) as remote:
                 remote.reset(seed=0)
-                remote.step(0)
+                assert remote.step(0)[2] is True
     finally:
         second.shutdown()
         first.shutdown()
+    assert [env.steps for env in envs] == [2, 1]
 
 
 def test_a_driver_waiting_for_a_second_env_drives_it_once_it_serves() -> None:

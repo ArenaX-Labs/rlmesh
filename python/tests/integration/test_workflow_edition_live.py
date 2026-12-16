@@ -19,10 +19,12 @@ class CountEnv:
         self.observation_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
         self.action_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
         self._t = 0
+        self.resets = 0
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
         _ = seed, options
         self._t = 0
+        self.resets += 1
         return np.zeros(2, np.float32), {}
 
     def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
@@ -135,10 +137,14 @@ def test_a_local_run_refuses_a_vector_env_declaring_a_retired_edition(
 
 @pytest.mark.parametrize("path", LOCAL_PATHS)
 def test_a_local_run_drives_a_factory_declaring_this_builds_edition(path: str) -> None:
+    made: list[CountEnv] = []
+
     class CurrentFactory(rlmesh.EnvFactory):
         workflow_edition = current_workflow_edition()
 
         def make(self) -> Any:
-            return CountEnv()
+            made.append(CountEnv())
+            return made[-1]
 
     drive(path, CurrentFactory())
+    assert [env.resets for env in made] == [1]
