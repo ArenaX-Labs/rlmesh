@@ -33,6 +33,17 @@ pub struct TestEnv {
     pub endpoint_total_ns: Option<u64>,
     pub phases: EndpointPhases,
     pub step_delay: Option<Duration>,
+    pub fail_reset: bool,
+    pub fail_step_at: Option<usize>,
+    pub panic_step_at: Option<usize>,
+    pub step_gate: Option<StepGate>,
+}
+
+#[derive(Clone)]
+pub struct StepGate {
+    pub at: usize,
+    pub entered: mpsc::UnboundedSender<()>,
+    pub release: Shared<oneshot::Receiver<()>>,
 }
 
 impl Default for TestEnv {
@@ -47,6 +58,10 @@ impl Default for TestEnv {
             endpoint_total_ns: None,
             phases: EndpointPhases::default(),
             step_delay: None,
+            fail_reset: false,
+            fail_step_at: None,
+            panic_step_at: None,
+            step_gate: None,
         }
     }
 }
@@ -63,6 +78,9 @@ impl RuntimeEnv for TestEnv {
             .expect("reset option recorder lock poisoned")
             .push(request.options);
         self.step_count.store(0, Ordering::SeqCst);
+        if self.fail_reset {
+            return Err(RuntimeError::env_rpc("env.reset", 0, FakeTransportError));
+        }
         Ok(RuntimeEnvReset {
             observation: vec![payload([1])],
             infos: Some(info_map("phase", "reset")),
@@ -76,6 +94,16 @@ impl RuntimeEnv for TestEnv {
             tokio::time::sleep(delay).await;
         }
         let step = self.step_count.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(gate) = self.step_gate.as_ref().filter(|gate| gate.at == step) {
+            let _ = gate.entered.unbounded_send(());
+            let _ = gate.release.clone().await;
+        }
+        if self.panic_step_at == Some(step) {
+            panic!("env step {step} panicked");
+        }
+        if self.fail_step_at == Some(step) {
+            return Err(RuntimeError::env_rpc("env.step", 0, FakeTransportError));
+        }
         let terminal = step >= self.terminal_after;
         let mut infos = info_map("phase", "step");
         if terminal && let Some(final_info) = &self.final_info {
@@ -340,6 +368,7 @@ pub struct RecordingHooks {
     pub actions: AtomicUsize,
     pub ended: AtomicUsize,
     pub failed: AtomicUsize,
+    pub failure_reasons: Mutex<Vec<String>>,
     pub observation_marker: Option<u8>,
     pub fail_transform_on: Option<String>,
     pub emitted_observations: Mutex<Vec<EmittedObservation>>,
@@ -510,9 +539,13 @@ impl RuntimeHooks for RecordingHooks {
 
     async fn session_failed(
         &self,
-        _event: rlmesh::binding::runtime::SessionFailedEvent,
+        event: rlmesh::binding::runtime::SessionFailedEvent,
     ) -> Result<(), HookError> {
         self.failed.fetch_add(1, Ordering::SeqCst);
+        self.failure_reasons
+            .lock()
+            .expect("failure reason recorder lock poisoned")
+            .push(event.reason);
         Ok(())
     }
 }

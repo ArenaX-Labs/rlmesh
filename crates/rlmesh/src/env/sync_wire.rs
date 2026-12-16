@@ -523,3 +523,52 @@ impl traits::VectorEnv for SyncVector {
             .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spaces::{Discrete, DiscreteOptions, Space};
+    use traits::Env as _;
+
+    struct Panics;
+
+    impl Env for Panics {
+        fn observation_space(&self) -> Space {
+            Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+        }
+        fn action_space(&self) -> Space {
+            Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+        }
+        fn reset(
+            &mut self,
+            _seed: Option<i64>,
+            _options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            Ok((Value::Int(0), InfoDict::new()))
+        }
+        fn step(&mut self, _action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            panic!("the env's step panicked");
+        }
+    }
+
+    async fn steps_twice(mut lane: SyncLane) {
+        for _ in 0..2 {
+            let error = lane.step(StepRequest::default()).await.unwrap_err();
+            assert_eq!(
+                error,
+                EnvRuntimeError::Runtime("step task panicked".to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_env_callback_is_a_runtime_error_and_the_lane_keeps_serving() {
+        let contract = env_contract_of(&Panics).unwrap();
+        steps_twice(SyncLane::new(Box::new(Panics), &contract).unwrap()).await;
+
+        let (lane, runner) = SyncLane::relayed(Box::new(Panics), &contract).unwrap();
+        let serving = std::thread::spawn(move || runner.run());
+        steps_twice(lane).await;
+        serving.join().unwrap();
+    }
+}
