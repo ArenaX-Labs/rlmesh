@@ -24,7 +24,7 @@ use crate::authority::AuthorityEvent;
 use crate::clock::Clock;
 use crate::error::SessionError;
 use crate::host::history::{HistoryStore, HistorySync};
-use crate::host::peer::Echoes;
+use crate::host::peer::{Echoes, Seals};
 use crate::host::state::{HostState, Input, Io, Output, Paths, QueryId, Topic};
 use crate::host::{AccessChange, KeepRecording};
 use crate::metrics::ParticipantHealth;
@@ -73,6 +73,8 @@ pub(super) struct HostActor {
     pub(super) keys: SessionKeys,
     /// Shared with the echo callback.
     pub(super) epoch: Arc<AtomicU64>,
+    /// Shared with the heartbeat and report callbacks and the history store.
+    pub(super) seals: Seals,
     pub(super) echoes: Echoes,
     pub(super) publisher: zenoh::pubsub::Publisher<'static>,
     /// Signed `host/health`.
@@ -240,6 +242,11 @@ impl HostActor {
                         echoes.remove(&participant);
                     }
                 }
+                Output::Peer(seal) => self.seals.set(seal),
+                Output::PeerGone {
+                    participant,
+                    generation,
+                } => self.seals.retire(&participant, generation),
                 Output::Snapshot(snapshot) => {
                     self.snapshot_tx.send_replace(snapshot);
                 }

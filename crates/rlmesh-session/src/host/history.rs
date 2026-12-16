@@ -28,7 +28,7 @@ use zenoh::query::Query;
 use crate::authority::Access;
 use crate::clock::Clock;
 use crate::host::lock;
-use crate::host::peer::SharedPeers;
+use crate::host::peer::Seals;
 use crate::host::state::Wanted;
 use crate::transport::Transport;
 
@@ -205,7 +205,7 @@ pub(super) struct HistoryStore {
     pub(super) depth: usize,
     pub(super) clock: Option<Arc<dyn Clock>>,
     pub(super) rings: Arc<RwLock<HashMap<StreamKey, Arc<Ring>>>>,
-    pub(super) peers: SharedPeers,
+    pub(super) seals: Seals,
     pub(super) access: Arc<RwLock<Access>>,
 }
 
@@ -227,28 +227,23 @@ impl HistoryStore {
             .payload()
             .map(|p| p.to_bytes().into_owned())
             .unwrap_or_default();
-        let Some(peer) = Header::parse(&raw).ok().and_then(|h| {
-            let peers = self.peers.read().ok()?;
-            let peer = peers.by_key.get(&h.key_id)?;
-            peers
-                .current
-                .get(&peer.participant)
-                .filter(|current| Arc::ptr_eq(current, peer))
-                .cloned()
-        }) else {
+        let Some(seal) = Header::parse(&raw)
+            .ok()
+            .and_then(|h| self.seals.by_key(h.key_id))
+        else {
             debug!(%key, "a history query not sealed by a member refused");
             return;
         };
         let reads = self
             .access
             .read()
-            .is_ok_and(|a| a.may_read(&peer.identity.device, &robot, path));
+            .is_ok_and(|a| a.may_read(seal.device(), &robot, path));
         if !reads {
-            let device = &peer.identity.device;
+            let device = seal.device();
             debug!(%key, %device, "a history query without read permission refused");
             return;
         }
-        let request = match peer.seal.open(key, &mut raw) {
+        let request = match seal.open(key, &mut raw) {
             Ok(opened) if opened.header.kind == Kind::HistoryQuery => {
                 codec::decode_history_query(opened.body)
             }
@@ -277,8 +272,7 @@ impl HistoryStore {
             let sealed = codec::encode_batch(&page)
                 .map_err(|err| err.to_string())
                 .and_then(|encoded| {
-                    peer.seal
-                        .seal(Kind::HistoryPage, key, &encoded.to_vec())
+                    seal.seal(Kind::HistoryPage, key, &encoded.to_vec())
                         .map_err(|err| err.to_string())
                 });
             let sealed = match sealed {

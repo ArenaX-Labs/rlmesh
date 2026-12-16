@@ -30,6 +30,20 @@ impl PeerSeal {
         }))
     }
 
+    #[cfg(test)]
+    pub(in crate::host) fn fake(participant: &str, generation: u32, key_id: u32) -> Self {
+        use rlmesh_protocol::crypto::{Key, KindSet, Security};
+        let key = || Key::from_bytes([0; 32]);
+        Self::new(Candidate {
+            participant: ParticipantId::new(participant).expect("id"),
+            device: "dev".into(),
+            generation,
+            up_key_id: key_id,
+            up: SealReceiver::new(key_id, key(), KindSet::ALL, Security::Seal),
+            down: SealSender::new(key_id, key(), KindSet::ALL, Security::Seal),
+        })
+    }
+
     pub(in crate::host) fn participant(&self) -> &ParticipantId {
         &self.0.participant
     }

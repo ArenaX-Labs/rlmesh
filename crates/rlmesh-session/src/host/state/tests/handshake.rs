@@ -226,3 +226,110 @@ fn an_older_candidate_attaching_after_a_newer_generation_took_effect_is_refused(
         refused.message
     );
 }
+
+/// Each generation `outputs` put in effect or took out of it, in order.
+fn seals(outputs: &[Output]) -> Vec<String> {
+    outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::Peer(seal) => Some(format!(
+                "peer {} g{} k{}",
+                seal.participant(),
+                seal.generation(),
+                seal.key_id()
+            )),
+            Output::PeerGone {
+                participant,
+                generation,
+            } => Some(format!("gone {participant} g{generation}")),
+            _ => None,
+        })
+        .collect()
+}
+
+fn in_effect(client: &Client) -> String {
+    let accept = client.link.accept();
+    format!(
+        "peer {} g{} k{}",
+        client.id, accept.generation, accept.up_key_id
+    )
+}
+
+#[test]
+fn an_attach_publishes_its_generation_before_its_reply_and_a_restart_only_the_new_one() {
+    let (mut host, _) = Host::new();
+    let (mut first, _) = host.handshake(T0, "twin");
+    let (mut restarted, _) = host.handshake(T0 + MS, "twin");
+    for (case, client) in [("first", &mut first), ("restarted", &mut restarted)] {
+        let sealed = client.seal(1, &attach("twin", Role::Observer));
+        let (query, outputs) = host.send(T0 + 2 * MS, sealed);
+        client
+            .open(&outputs, query, 1)
+            .expect("a reply")
+            .expect("sealed")
+            .result
+            .expect("attached");
+        assert_eq!(seals(&outputs), [in_effect(client)], "{case}");
+        let labels = labels(&outputs);
+        assert_eq!(labels[0], "peer twin", "{case}: {labels:?}");
+        assert!(
+            !labels.contains(&"drop echo twin".to_string()),
+            "{case}: {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn a_generation_that_detaches_or_is_lost_is_published_gone() {
+    type Leave = fn(&mut Host, &mut Client) -> Vec<Output>;
+    fn detach(host: &mut Host, client: &mut Client) -> Vec<Output> {
+        let (reply, outputs) = host.call_with(T0 + MS, client, 2, Command::Detach);
+        reply.result.expect("detached");
+        outputs
+    }
+    fn lose(host: &mut Host, client: &mut Client) -> Vec<Output> {
+        let key = host.state.keys.participant(&client.id);
+        let mut outputs = host.step(T0, Input::Presence { key, deleted: true });
+        let mut now = T0;
+        while now <= T0 + GRACE {
+            now += TICK;
+            outputs.extend(host.tick(now));
+        }
+        outputs
+    }
+    let cases: [(&str, bool, Leave); 4] = [
+        ("detached", false, detach),
+        ("lost", false, lose),
+        ("restarted, then detached", true, detach),
+        ("restarted, then lost", true, lose),
+    ];
+    for (case, restart, leave) in cases {
+        let (mut host, _) = Host::new();
+        let mut twin = host.attach(T0, "twin", Role::Observer);
+        if restart {
+            twin = host.attach(T0, "twin", Role::Observer);
+        }
+        let generation = twin.link.accept().generation;
+        let outputs = leave(&mut host, &mut twin);
+        assert!(
+            host.state.snapshot().participant(&twin.id).is_none(),
+            "{case}"
+        );
+        assert_eq!(
+            seals(&outputs),
+            [format!("gone twin g{generation}")],
+            "{case}"
+        );
+        let labels = labels(&outputs);
+        let at = |label: &str| {
+            labels
+                .iter()
+                .position(|l| l == label)
+                .unwrap_or_else(|| panic!("{case}: {label} in {labels:?}"))
+        };
+        assert!(
+            at("peer gone twin") < at("event Detached"),
+            "{case}: {labels:?}"
+        );
+    }
+}

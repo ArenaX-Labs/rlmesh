@@ -509,6 +509,8 @@ fn labels(outputs: &[Output]) -> Vec<String> {
             },
             Output::DeclareEcho { participant, .. } => format!("declare echo {participant}"),
             Output::DropEcho { participant, .. } => format!("drop echo {participant}"),
+            Output::Peer(seal) => format!("peer {}", seal.participant()),
+            Output::PeerGone { participant, .. } => format!("peer gone {participant}"),
             Output::Snapshot(_) => "snapshot".into(),
             Output::Health(_) => "health".into(),
             Output::Event(event) => {
@@ -645,6 +647,7 @@ fn a_handshake_is_answered_alone_and_an_attach_is_answered_after_its_state_publi
     assert_eq!(
         labels(&outputs),
         labelled(&[
+            "peer operator",
             "declare echo operator",
             "event Attached",
             "epoch",

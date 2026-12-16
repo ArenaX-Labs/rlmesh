@@ -10,7 +10,7 @@ use tracing::{debug, info, warn};
 
 use crate::authority::Identity;
 use crate::host::peer::{Peer, Peers};
-use crate::host::state::{HostState, PeerSeal, QueryId};
+use crate::host::state::{HostState, Output, PeerSeal, QueryId};
 
 const CANDIDATE_TTL: Duration = Duration::from_secs(10);
 
@@ -101,5 +101,7 @@ impl HostState {
             });
             peers.current.insert(peer.participant.clone(), peer.clone());
         }
+        // Ahead of the Attach's reply: the hot paths know this generation before its participant does.
+        self.out.push(Output::Peer(peer.seal.clone()));
     }
 }

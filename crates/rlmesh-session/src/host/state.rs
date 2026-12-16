@@ -158,6 +158,13 @@ pub(in crate::host) enum Output {
         participant: ParticipantId,
         generation: u32,
     },
+    /// This participant generation took effect: the hot paths open and seal with it.
+    Peer(PeerSeal),
+    /// This participant generation is no longer in effect.
+    PeerGone {
+        participant: ParticipantId,
+        generation: u32,
+    },
     /// The new snapshot for the watch.
     Snapshot(AuthoritySnapshot),
     /// The new health rows for the watch.
@@ -280,7 +287,8 @@ pub(in crate::host) struct HostState {
     last_publish_ns: i64,
     authority: Authority,
     links: BTreeMap<ParticipantId, Link>,
-    /// Shared with the heartbeat and report callbacks, the history store and the datagram relay.
+    /// Candidates and the generations in effect: the hot paths see the latter through
+    /// [`Output::Peer`] and [`Output::PeerGone`].
     peers: SharedPeers,
     /// The host's own receivers of every stream key: what the history
     /// store and the datagram relay open samples with.
@@ -378,10 +386,6 @@ impl HostState {
 
     pub(in crate::host) fn keys(&self) -> &SessionKeys {
         &self.keys
-    }
-
-    pub(in crate::host) fn peers(&self) -> SharedPeers {
-        self.peers.clone()
     }
 
     pub(in crate::host) fn host_keys(&self) -> Arc<Mutex<Keyring>> {
@@ -564,6 +568,10 @@ impl HostState {
                         removed = Some(peer.identity.generation);
                     }
                     if let Some(generation) = removed {
+                        self.out.push(Output::PeerGone {
+                            participant: participant.clone(),
+                            generation,
+                        });
                         self.out.push(Output::DropEcho {
                             participant: participant.clone(),
                             generation,

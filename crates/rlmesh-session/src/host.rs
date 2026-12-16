@@ -51,7 +51,7 @@ use crate::authority::{AuthorityEvent, DeviceAccess};
 use crate::error::SessionError;
 use crate::host::actor::{HostActor, Periods, Ports, Routes};
 use crate::host::history::{HistoryStore, HistorySync};
-use crate::host::peer::{HeartbeatSink, on_heartbeat_sample, on_report_sample};
+use crate::host::peer::{HeartbeatSink, Seals, on_heartbeat_sample, on_report_sample};
 use crate::host::state::{HostState, Settings};
 use crate::metrics::ParticipantHealth;
 use crate::transport::{CONTROL_PRIORITY, RESENT_CONGESTION, TrafficClass, Transport};
@@ -126,7 +126,7 @@ impl SessionHost {
         let control = transport.control().clone();
 
         let (hb_tx, hb_rx) = mpsc::channel(HEARTBEAT_QUEUE);
-        let peers = state.peers();
+        let seals = Seals::default();
         let echoes = Arc::default();
         let heartbeats = control
             .declare_subscriber(keys.heartbeats())
@@ -135,7 +135,7 @@ impl SessionHost {
                     keys: keys.clone(),
                     clock: config.clock.clone(),
                     epoch: epoch.clone(),
-                    peers: peers.clone(),
+                    seals: seals.clone(),
                     echoes: Arc::clone(&echoes),
                     queue: hb_tx,
                 };
@@ -150,8 +150,8 @@ impl SessionHost {
             .session(TrafficClass::Data)
             .declare_subscriber(keys.reports())
             .callback({
-                let (keys, peers) = (keys.clone(), peers.clone());
-                move |sample| on_report_sample(&keys, &peers, &report_tx, &sample)
+                let (keys, seals) = (keys.clone(), seals.clone());
+                move |sample| on_report_sample(&keys, &seals, &report_tx, &sample)
             })
             .await?;
         let handshakes = control.declare_queryable(keys.handshake()).await?;
@@ -178,7 +178,7 @@ impl SessionHost {
             depth: config.history.depth.max(1),
             clock: Some(config.clock.clone()),
             rings: Arc::default(),
-            peers,
+            seals: seals.clone(),
             access: Arc::new(RwLock::new(state.access())),
         };
         let history = transport
@@ -236,6 +236,7 @@ impl SessionHost {
             transport,
             keys: keys.clone(),
             epoch,
+            seals,
             echoes,
             publisher,
             health_out,
