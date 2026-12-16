@@ -190,19 +190,19 @@ run = "cargo nextest run -p rlmesh-session --test slow_peer --run-ignored only"
 [tasks."test:python"]
 description = "Run Python unit, integration, and conformance tests plus the authoring-import guard"
 depends = ["setup:python"]
-run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance python/tests/test_no_authoring_import.py -q"
+run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance python/tests/test_no_authoring_import.py -q -n 4 --dist loadfile"
 
 [tasks."test:python:unit"]
 description = "Run Python unit tests"
-run = "uv run pytest python/tests/unit -q"
+run = "uv run pytest python/tests/unit -q -n 4 --dist loadfile"
 
 [tasks."test:python:integration"]
 description = "Run Python integration tests"
-run = "uv run pytest python/tests/integration -q"
+run = "uv run pytest python/tests/integration -q -n 4 --dist loadfile"
 
 [tasks."test:python:conformance"]
 description = "Run Python conformance gates: adapter-spec vectors (cross-engine parity) and Gymnasium (served envs behave as plain gymnasium, over lockstep)"
-run = "uv run pytest python/tests/conformance -q"
+run = "uv run pytest python/tests/conformance -q -n 4 --dist loadfile"
 
 [tasks."test:python:perf"]
 description = "Run the Python wall-clock budgets (pytest marker perf), which the other runs leave out"

@@ -59,6 +59,8 @@ pytest prints the reason for every skip (`-rs`), refuses a marker not listed in 
 
 pytest fails a test, its fixtures included, that runs longer than 120 s (`timeout` in `pyproject.toml`, from pytest-timeout) and carries on with the next. The Docker gate and the previous-release test set a longer limit with `pytest.mark.timeout`. The limit is a signal, so it cannot end a native call that never returns to Python.
 
+`test:python` and its `unit`, `integration` and `conformance` tasks run on four worker processes, each file's tests in one worker (`-n 4 --dist loadfile`, from pytest-xdist). A bare `uv run pytest` runs in one process; add `-n 4 --dist loadfile` to match the tasks.
+
 A loopback host leaves its key and link-gate files in the runtime directory. On Unix, nextest (every repo task, and a bare `cargo nextest run`) points `RLMESH_RUNTIME_DIR` at a directory of its own for each run, `target/rlmesh-test-runtime/<run id>`, unless it is already set; the Python suites use a temporary one. Each run then removes the directories of earlier runs whose nextest has exited and whose key files no live host still locks (`tools/dev/nextest_runtime_dir.py`). A bare `cargo test` sets none: its hosts write to your real runtime directory and remove their files when they close.
 
 ## CI Parity
