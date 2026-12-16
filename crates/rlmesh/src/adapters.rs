@@ -1,11 +1,46 @@
 //! Adapter declarations, resolution and per-step transforms.
 //!
 //! The declarations are the v1 types of `rlmesh-adapters`, re-exported here: an env's
-//! [`EnvTags`] and a model's [`ModelSpec`], built as plain values. [`resolve`] binds the two
-//! into an [`Adapter`], [`tag`] attaches tags to an env, and [`SpecMetadata`] reads and writes a
+//! [`EnvTags`] and a model's [`ModelSpec`], built with [`EnvTags::builder`] and
+//! [`ModelSpec::builder`] from leaves whose setters chain. [`resolve`] binds the two into an
+//! [`Adapter`], [`tag`] attaches tags to an env, and [`SpecMetadata`] reads and writes a
 //! declaration as contract metadata. A custom input, and each arm of a custom encoding, names
 //! an [`ObsTransform`] registered with
 //! [`register_entrypoint`](crate::ext::register_entrypoint).
+//!
+//! ```
+//! use rlmesh::adapters::*;
+//! use RotationEncoding::Rot6d;
+//!
+//! let spec = ModelSpec::builder()
+//!     .input("image", Image::new(IMAGE_PRIMARY).size(224))
+//!     .input("proprio", State::new([
+//!         part(EEF_POS),
+//!         part(EEF_ROT).encoding(Rot6d),
+//!         part(GRIPPER_POS),
+//!     ]))
+//!     .input("task", Text::new(INSTRUCTION))
+//!     .output(Action::new([
+//!         Actuator::new(ACTION_DELTA_POS, 3),
+//!         Actuator::new(ACTION_DELTA_ROT, 6).encoding(Rot6d),
+//!         Actuator::new(ACTION_GRIPPER, 1).range(-1.0, 1.0),
+//!     ]))
+//!     .build();
+//!
+//! let tags = EnvTags::builder()
+//!     .observation("wrist_rgb", ImageTag::new(IMAGE_PRIMARY))
+//!     .observation("ee_pos", StateTag::new(EEF_POS))
+//!     .observation("ee_quat", StateTag::new(EEF_ROT).encoding(RotationEncoding::QuatXyzw))
+//!     .observation("grip", StateTag::new(GRIPPER_POS))
+//!     .observation("goal", TextTag::new(INSTRUCTION))
+//!     .action(Action::new([
+//!         Actuator::new(ACTION_DELTA_POS, 3),
+//!         Actuator::new(ACTION_DELTA_ROT, 3).encoding(RotationEncoding::AxisAngle),
+//!         Actuator::new(ACTION_GRIPPER, 1).range(-1.0, 1.0),
+//!     ]).clip(-1.0, 1.0))
+//!     .build();
+//! # let _ = (spec, tags);
+//! ```
 mod callable;
 mod execute;
 mod metadata;
@@ -39,10 +74,11 @@ pub use rlmesh_adapters::roles::parts::{
 pub use rlmesh_adapters::v1::{
     AcceptSet, Action, ActionEncoding, Actuator, Advisory, AdvisorySeverity, CHANNEL_ORDERS,
     CROP_MODES, ConcatPart, Custom, CustomEncoding, ENV_BRANCH_METADATA_KEY, ENV_METADATA_KEY,
-    EnvTags, FRAMES, Field, FitMode, FrameRef, Image, ImageLayout, ImageTag, InputNode,
-    MODEL_METADATA_KEY, ModelLeaf, ModelSpec, Normalize, ObsLeaf, ObsNode, PROVENANCES, PartSource,
-    Polarity, Provenance, REFERENCES, RESAMPLES, RotationEncoding, RotationLiteral, SplitLayout,
-    StackPad, State, StateContainer, StateEncoding, StateTag, Text, TextContainer, TextTag, Timing,
+    EnvTags, EnvTagsBuilder, FRAMES, Field, FitMode, FrameRef, Image, ImageLayout, ImageTag,
+    InputNode, MODEL_METADATA_KEY, ModelLeaf, ModelSpec, ModelSpecBuilder, Normalize, ObsLeaf,
+    ObsNode, PROVENANCES, PartSource, Polarity, Provenance, REFERENCES, RESAMPLES,
+    RotationEncoding, RotationLiteral, SplitLayout, StackPad, State, StateContainer, StateEncoding,
+    StateTag, Text, TextContainer, TextTag, Timing, part,
 };
 pub use tag::{TagError, TagOptions, Tagged, tag, tag_vector};
 pub(crate) use tag::{stamp, validate};

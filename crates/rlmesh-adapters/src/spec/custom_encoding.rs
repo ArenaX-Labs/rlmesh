@@ -133,6 +133,24 @@ impl ActionEncoding {
     }
 }
 
+impl From<RotationEncoding> for StateEncoding {
+    fn from(encoding: RotationEncoding) -> Self {
+        Encoding::Native(AcceptSet::single(encoding))
+    }
+}
+
+impl From<RotationEncoding> for ActionEncoding {
+    fn from(encoding: RotationEncoding) -> Self {
+        Encoding::Native(encoding)
+    }
+}
+
+impl<N> From<CustomEncoding> for Encoding<N> {
+    fn from(custom: CustomEncoding) -> Self {
+        Encoding::Custom(custom)
+    }
+}
+
 impl<N: Serialize> Serialize for Encoding<N> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {

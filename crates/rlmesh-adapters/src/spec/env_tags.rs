@@ -139,6 +139,17 @@ impl Default for Field {
     }
 }
 
+impl Field {
+    /// A field of `dim` elements carrying `role`, every other field at its default.
+    pub fn new(role: impl Into<String>, dim: u32) -> Self {
+        Self {
+            role: Some(role.into()),
+            dim,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct FieldWire {
     #[serde(default)]
@@ -293,6 +304,15 @@ impl TryFrom<SplitLayoutWire> for SplitLayout {
 #[serde(try_from = "SplitLayoutWire")]
 pub struct SplitLayout {
     pub fields: Vec<Field>,
+}
+
+impl SplitLayout {
+    /// A split into `fields`, in order.
+    pub fn new(fields: impl IntoIterator<Item = Field>) -> Self {
+        Self {
+            fields: fields.into_iter().collect(),
+        }
+    }
 }
 
 /// One observation *leaf*: the semantics of a single space leaf, tagged by the

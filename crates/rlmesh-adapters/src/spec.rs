@@ -16,6 +16,7 @@
 
 mod accept_set;
 mod action;
+mod builder;
 mod conventions;
 mod custom_encoding;
 mod env;
@@ -27,6 +28,7 @@ mod model;
 mod num;
 mod rotation_literal;
 mod rotations;
+mod setters;
 pub(crate) mod strict;
 
 pub use crate::role::frames::{
@@ -34,6 +36,7 @@ pub use crate::role::frames::{
 };
 pub use accept_set::AcceptSet;
 pub use action::{Action, Actuator};
+pub use builder::{EnvTagsBuilder, ModelSpecBuilder};
 pub use conventions::Polarity;
 pub use custom_encoding::{ActionEncoding, CustomEncoding, StateEncoding};
 pub use env::{EnvFeature, EnvFeatures, EnvImage, EnvState, EnvText, UnknownFeature};
@@ -47,6 +50,7 @@ pub use model::{
 pub use rotation_literal::RotationLiteral;
 pub(crate) use rotation_literal::rotation_fault;
 pub use rotations::RotationEncoding;
+pub use setters::part;
 pub use strict::{
     FramePolicy, RolePolicy, reject_bare_fields_env, reject_bare_fields_model,
     reject_unframed_roles_env, reject_unframed_roles_model, reject_unknowns_env,

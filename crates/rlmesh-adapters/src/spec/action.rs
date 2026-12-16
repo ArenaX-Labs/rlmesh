@@ -143,6 +143,17 @@ impl Default for Actuator {
     }
 }
 
+impl Actuator {
+    /// An actuator of `dim` dims driving `role`, every other field at its default.
+    pub fn new(role: impl Into<String>, dim: u32) -> Self {
+        Self {
+            role: Some(role.into()),
+            dim,
+            ..Self::default()
+        }
+    }
+}
+
 fn is_default_fill(fill: &f64) -> bool {
     *fill == 0.0
 }

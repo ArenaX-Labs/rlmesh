@@ -7064,6 +7064,7 @@ also = [
   "rlmesh::adapters::AcceptSet::wire_names",
   "rlmesh::adapters::Actuator::axis_offset",
   "rlmesh::adapters::Actuator::axis_scale",
+  "rlmesh::adapters::Actuator::new",
   "rlmesh::adapters::Actuator::unknown",
   "rlmesh::adapters::Advisory::caution",
   "rlmesh::adapters::Advisory::info",
@@ -7074,6 +7075,7 @@ also = [
   "rlmesh::adapters::ConcatPart::axis_scale",
   "rlmesh::adapters::ConcatPart::dim",
   "rlmesh::adapters::ConcatPart::encoding",
+  "rlmesh::adapters::ConcatPart::encodings",
   "rlmesh::adapters::ConcatPart::fill",
   "rlmesh::adapters::ConcatPart::frame",
   "rlmesh::adapters::ConcatPart::index",
@@ -7085,6 +7087,7 @@ also = [
   "rlmesh::adapters::ConcatPart::polarity",
   "rlmesh::adapters::ConcatPart::post_rotate",
   "rlmesh::adapters::ConcatPart::provenance",
+  "rlmesh::adapters::ConcatPart::provenances",
   "rlmesh::adapters::ConcatPart::range",
   "rlmesh::adapters::ConcatPart::role",
   "rlmesh::adapters::ConcatPart::scale",
@@ -7108,7 +7111,19 @@ also = [
   "rlmesh::adapters::EnvTags::PartialEq",
   "rlmesh::adapters::EnvTags::Serialize",
   "rlmesh::adapters::EnvTags::StructuralPartialEq",
+  "rlmesh::adapters::EnvTags::builder",
+  "rlmesh::adapters::EnvTagsBuilder",
+  "rlmesh::adapters::EnvTagsBuilder::Clone",
+  "rlmesh::adapters::EnvTagsBuilder::Debug",
+  "rlmesh::adapters::EnvTagsBuilder::Default",
+  "rlmesh::adapters::EnvTagsBuilder::PartialEq",
+  "rlmesh::adapters::EnvTagsBuilder::StructuralPartialEq",
+  "rlmesh::adapters::EnvTagsBuilder::action",
+  "rlmesh::adapters::EnvTagsBuilder::build",
+  "rlmesh::adapters::EnvTagsBuilder::observation",
   "rlmesh::adapters::FRAMES",
+  "rlmesh::adapters::Field::encodings",
+  "rlmesh::adapters::Field::new",
   "rlmesh::adapters::Field::unknown",
   "rlmesh::adapters::FitMode::ALL",
   "rlmesh::adapters::FitMode::From<FitMode>",
@@ -7131,7 +7146,10 @@ also = [
   "rlmesh::adapters::Image::PartialEq",
   "rlmesh::adapters::Image::Serialize",
   "rlmesh::adapters::Image::StructuralPartialEq",
+  "rlmesh::adapters::Image::fits",
   "rlmesh::adapters::Image::new",
+  "rlmesh::adapters::Image::size",
+  "rlmesh::adapters::Image::stride",
   "rlmesh::adapters::Image::unknown",
   "rlmesh::adapters::ImageLayout::ALL",
   "rlmesh::adapters::ImageLayout::Default",
@@ -7155,7 +7173,19 @@ also = [
   "rlmesh::adapters::ModelSpec::PartialEq",
   "rlmesh::adapters::ModelSpec::Serialize",
   "rlmesh::adapters::ModelSpec::StructuralPartialEq",
+  "rlmesh::adapters::ModelSpec::builder",
   "rlmesh::adapters::ModelSpec::new",
+  "rlmesh::adapters::ModelSpecBuilder",
+  "rlmesh::adapters::ModelSpecBuilder::Clone",
+  "rlmesh::adapters::ModelSpecBuilder::Debug",
+  "rlmesh::adapters::ModelSpecBuilder::Default",
+  "rlmesh::adapters::ModelSpecBuilder::PartialEq",
+  "rlmesh::adapters::ModelSpecBuilder::StructuralPartialEq",
+  "rlmesh::adapters::ModelSpecBuilder::allow",
+  "rlmesh::adapters::ModelSpecBuilder::build",
+  "rlmesh::adapters::ModelSpecBuilder::input",
+  "rlmesh::adapters::ModelSpecBuilder::output",
+  "rlmesh::adapters::ModelSpecBuilder::timing",
   "rlmesh::adapters::Normalize::Default",
   "rlmesh::adapters::Normalize::range",
   "rlmesh::adapters::ObsLeaf::Deserialize<'de>",
@@ -7236,6 +7266,7 @@ also = [
   "rlmesh::adapters::SplitLayout::Serialize",
   "rlmesh::adapters::SplitLayout::StructuralPartialEq",
   "rlmesh::adapters::SplitLayout::fields",
+  "rlmesh::adapters::SplitLayout::new",
   "rlmesh::adapters::StackPad::Default",
   "rlmesh::adapters::State",
   "rlmesh::adapters::State::Clone",
@@ -7250,6 +7281,7 @@ also = [
   "rlmesh::adapters::State::unknown",
   "rlmesh::adapters::StateContainer::Default",
   "rlmesh::adapters::StateEncoding",
+  "rlmesh::adapters::StateTag::encodings",
   "rlmesh::adapters::StateTag::unknown",
   "rlmesh::adapters::Text::unknown",
   "rlmesh::adapters::TextContainer::Default",
@@ -7258,6 +7290,7 @@ also = [
   "rlmesh::adapters::Timing::Serialize",
   "rlmesh::adapters::Timing::check",
   "rlmesh::adapters::Timing::is_unset",
+  "rlmesh::adapters::part",
   "rlmesh::adapters::tag_vector",
   "rlmesh::prelude::EnvTags",
 ]
@@ -7415,6 +7448,48 @@ also_rules = { "rlmesh::adapters::tag_vector" = [
 ], "rlmesh::adapters::State::new" = [
   "R-3",
 ], "rlmesh::adapters::SpecMetadata" = [
+  "R-3",
+], "rlmesh::adapters::Actuator::new" = [
+  "R-3",
+], "rlmesh::adapters::ConcatPart::encodings" = [
+  "R-3",
+], "rlmesh::adapters::ConcatPart::provenances" = [
+  "R-3",
+], "rlmesh::adapters::EnvTags::builder" = [
+  "R-3",
+], "rlmesh::adapters::EnvTagsBuilder::action" = [
+  "R-3",
+], "rlmesh::adapters::EnvTagsBuilder::build" = [
+  "R-3",
+], "rlmesh::adapters::EnvTagsBuilder::observation" = [
+  "R-3",
+], "rlmesh::adapters::Field::encodings" = [
+  "R-3",
+], "rlmesh::adapters::Field::new" = [
+  "R-3",
+], "rlmesh::adapters::Image::fits" = [
+  "R-3",
+], "rlmesh::adapters::Image::size" = [
+  "R-3",
+], "rlmesh::adapters::Image::stride" = [
+  "R-3",
+], "rlmesh::adapters::ModelSpec::builder" = [
+  "R-3",
+], "rlmesh::adapters::ModelSpecBuilder::allow" = [
+  "R-3",
+], "rlmesh::adapters::ModelSpecBuilder::build" = [
+  "R-3",
+], "rlmesh::adapters::ModelSpecBuilder::input" = [
+  "R-3",
+], "rlmesh::adapters::ModelSpecBuilder::output" = [
+  "R-3",
+], "rlmesh::adapters::ModelSpecBuilder::timing" = [
+  "R-3",
+], "rlmesh::adapters::SplitLayout::new" = [
+  "R-3",
+], "rlmesh::adapters::StateTag::encodings" = [
+  "R-3",
+], "rlmesh::adapters::part" = [
   "R-3",
 ] }
 
