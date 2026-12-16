@@ -502,13 +502,6 @@ def test_hooks_fire_in_order_with_indices_and_seeds(path: str) -> None:
     assert recorder.late == []
 
 
-def test_a_bindings_hooks_carry_the_terminal_flag_on_the_terminal_step_only() -> None:
-    recorder = _Recorder()
-    _drive(_model(), CountEnv(episode_len=3), "bind", episodes=1, hooks=recorder)
-    flags = [(e.step, e.terminated, e.truncated) for e in recorder.events]
-    assert flags == [(0, False, False), (1, False, False), (2, True, False)]
-
-
 def test_hooks_carry_the_truncation_on_the_capped_step() -> None:
     recorder = _Recorder()
     _drive(

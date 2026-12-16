@@ -184,6 +184,38 @@ fn a_step_event_carries_the_steps_own_end_flags() {
 }
 
 #[test]
+fn a_bindings_step_event_carries_the_steps_own_end_flags() {
+    let model = ones();
+    for (row, truncates, last) in [
+        ("the env terminates", false, (0, 2, true, false)),
+        ("the env truncates", true, (0, 2, false, true)),
+    ] {
+        let mut asks = Asks::default();
+        let mut env = Counter {
+            truncates,
+            ..Counter::new(3, &Arc::default())
+        };
+        let options = BindOptions {
+            hooks: Some(&mut asks),
+            ..Default::default()
+        };
+        let mut binding = model.bind(&mut env, options).unwrap();
+        binding.reset(None, None).unwrap();
+        while !binding.done() {
+            binding.step(None).unwrap();
+        }
+        binding.close().unwrap();
+        drop(binding);
+        assert_eq!(
+            asks.flags,
+            vec![(0, 0, false, false), (0, 1, false, false), last],
+            "{row}"
+        );
+        assert_eq!(asks.ended[0].truncated, truncates, "{row}");
+    }
+}
+
+#[test]
 fn ending_one_lanes_episode_leaves_the_other_lanes_running() {
     let model = ones();
     let server = EnvServer::lanes(vec![Steps::new(), Steps::new()], quick()).unwrap();
@@ -292,6 +324,7 @@ fn merging_results_keeps_end_reasons_and_the_first_stop_reason() {
 
 struct Counter {
     length: i64,
+    truncates: bool,
     step: i64,
     played: Arc<Mutex<Vec<Vec<i64>>>>,
 }
@@ -300,6 +333,7 @@ impl Counter {
     fn new(length: i64, played: &Arc<Mutex<Vec<Vec<i64>>>>) -> Counter {
         Counter {
             length,
+            truncates: false,
             step: 0,
             played: Arc::clone(played),
         }
@@ -329,7 +363,13 @@ impl Env for Counter {
         self.played.lock().unwrap().last_mut().unwrap().push(action);
         self.step += 1;
         let ended = self.step >= self.length;
-        Ok((Value::Int(self.step), 0.0, ended, false, InfoDict::new()))
+        Ok((
+            Value::Int(self.step),
+            0.0,
+            ended && !self.truncates,
+            ended && self.truncates,
+            InfoDict::new(),
+        ))
     }
 }
 
