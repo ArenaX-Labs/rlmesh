@@ -291,12 +291,25 @@ def test_device_is_noop_and_guard_rejects_for_numpy_model() -> None:
         def predict(self, observation: Any) -> Any:
             return observation
 
+    class Env:
+        observation_space = rlmesh.spaces.Box(-1.0, 1.0, shape=(3,))
+        action_space = rlmesh.spaces.Box(-1.0, 1.0, shape=(3,))
+
+        def reset(self, **_: object) -> tuple[object, dict[str, object]]:
+            return np.zeros(3, np.float32), {}
+
+        def step(self, action: object) -> tuple[object, float, bool, bool, dict]:
+            return np.zeros(3, np.float32), 0.0, True, False, {}
+
     m = M()
     m.device = "cpu"
     arr = np.zeros(3)
     assert cast("dict[str, Any]", m._to_device({"x": arr}))["x"] is arr
-    with pytest.raises(ValueError, match="device"):
-        m._require_device_support()
+    refused = r"device=\.\.\. requires a torch/jax model"
+    with pytest.raises(ValueError, match=refused):
+        m.run(Env())
+    with pytest.raises(ValueError, match=refused):
+        m.bind(Env())
 
 
 def test_device_guard_allows_a_torch_model() -> None:
