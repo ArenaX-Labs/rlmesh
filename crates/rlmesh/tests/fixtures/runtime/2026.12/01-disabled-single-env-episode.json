@@ -63,9 +63,7 @@
       "observation": [
         1
       ],
-      "raw_observation": [
-        1
-      ]
+      "raw_observation": null
     }
   ],
   "report": {
