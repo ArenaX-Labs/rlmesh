@@ -700,28 +700,15 @@ pub fn vector_spec(num_envs: usize, max_episodes: u64) -> RuntimeSessionSpec {
         env_id: "VectorTestEnv-v0".to_string(),
         env_component_id: "env-vec".to_string(),
         model_component_id: "model-vec".to_string(),
-        driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
-            rlmesh::binding::Edition::E2026_12,
-        ),
         env_contract: EnvContract {
-            observation_space: Some(SpaceSpec::default()),
-            action_space: Some(SpaceSpec::default()),
             num_envs: num_envs as u32,
             autoreset_mode: AutoresetMode::NextStep,
-            ..Default::default()
+            ..one_episode_spec().env_contract
         },
         num_envs,
-        episode_seeds: Vec::new(),
-        base_seed: None,
         seed_key: "VectorTestEnv-v0".to_string(),
         max_episodes: Some(max_episodes),
-        trial_index_base: None,
-        max_episode_steps: None,
-        max_episode_seconds: None,
-        close_env_on_end: true,
-        close_model_on_end: false,
-        subset_step: false,
-        limits: Default::default(),
+        ..one_episode_spec()
     }
 }
 

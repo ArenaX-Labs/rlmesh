@@ -6,17 +6,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{CATALOG_MODEL_SPEC, CatalogEnv, Trace, mix};
+use common::{CATALOG_MODEL_SPEC, CatalogEnv, Trace, fnv, golden, mix};
 use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
 use rlmesh::{DType, EpisodeResult, Model, ModelOptions, RunHooks, RunOptions, StepEvent, Tensor};
 use rlmesh_spaces::AutoresetMode;
-
-fn fnv(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    })
-}
 
 struct CatalogPolicy {
     log: Arc<Mutex<Vec<String>>>,
@@ -25,7 +19,7 @@ struct CatalogPolicy {
 impl CatalogPolicy {
     fn action(&self, observation: &Value, frames: usize) -> rlmesh::Result<Value> {
         let seen = format!("{observation:?}");
-        let h = fnv(&seen);
+        let h = fnv(seen.as_bytes());
         let values: Vec<f32> = (0..frames * 7)
             .map(|i| ((mix(h ^ i as u64) % 2400) as f32 / 1000.0) - 1.2)
             .collect();
@@ -76,7 +70,7 @@ impl RunHooks for Hooks {
             event.step,
             format!(
                 "obs={:016x} action={:?} reward={:016x} term={} trunc={} info={:?}",
-                fnv(&format!("{:?}", event.observation)),
+                fnv(format!("{:?}", event.observation).as_bytes()),
                 event.action,
                 event.reward.to_bits(),
                 event.terminated,
@@ -213,22 +207,24 @@ fn run_once(shape: &Shape) -> Traces {
     }
 }
 
-fn golden(name: &str, traces: &Traces) {
+fn assert_traces(name: &str, traces: &Traces) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden/lockstep")
         .join(format!("{name}.txt"));
-    let kept = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        kept == format!("{traces:#?}\n"),
-        "traces differ from {}",
-        path.display()
+    golden::assert_golden(
+        &path,
+        &format!("{traces:#?}\n"),
+        &format!(
+            "rerun with {}=1 only for a deliberate change",
+            golden::UPDATE
+        ),
     );
 }
 
 fn assert_equivalent(name: &str, shape: &Shape) {
     let traces = run_once(shape);
     assert!(!traces.steps.is_empty() && !traces.model.is_empty());
-    golden(name, &traces);
+    assert_traces(name, &traces);
 }
 
 #[test]
@@ -309,26 +305,9 @@ async fn drive_managed(
         .await
         .unwrap();
     let spec = RuntimeSessionSpec {
-        session_id: "managed".into(),
-        env_id: "catalog".into(),
-        env_component_id: "catalog-env".into(),
-        model_component_id: "served-model".into(),
-        driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
-            rlmesh::binding::Edition::E2026_12,
-        ),
-        env_contract: contract.clone(),
-        num_envs: contract.num_envs as usize,
         base_seed: Some(5),
-        seed_key: "catalog".into(),
-        episode_seeds: Vec::new(),
         max_episodes: Some(episodes),
-        trial_index_base: None,
-        max_episode_steps: None,
-        max_episode_seconds: None,
-        close_env_on_end: false,
-        close_model_on_end: false,
-        limits: Default::default(),
-        subset_step: false,
+        ..common::runner_spec("catalog", &contract)
     };
     RuntimeDriver::new(
         spec,
@@ -402,5 +381,32 @@ fn run_managed() -> Traces {
 fn a_model_served_on_a_session_drives_a_lockstep_env_unchanged() {
     let traces = run_managed();
     assert!(!traces.model.is_empty() && traces.episodes.len() >= 9);
-    golden("served_model", &traces);
+    assert_traces("served_model", &traces);
+}
+
+#[test]
+fn a_golden_names_its_first_differing_line_and_an_update_still_fails() {
+    let dir = std::env::temp_dir().join(format!("rlmesh-lockstep-golden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trace.txt");
+    let (stored, changed) = ("reset 1\nstep 2\n", "reset 1\nstep 3\n");
+    std::fs::write(&path, stored).unwrap();
+    let read = || std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        golden::compare(&path, changed, false),
+        Err("line 2 differs\n  old: step 2\n  new: step 3".into())
+    );
+    assert_eq!(read(), stored);
+    assert!(golden::compare(&path, changed, true).is_err(), "rewritten");
+    assert_eq!(read(), changed);
+    assert_eq!(golden::compare(&path, changed, true), Ok(()));
+    assert_eq!(
+        golden::compare(&path, "reset 1\n", false),
+        Err("line 2 differs\n  old: step 3\n  new: (none)".into())
+    );
+    assert_eq!(
+        golden::compare(&dir.join("absent.txt"), changed, false),
+        Err("no stored file".into())
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

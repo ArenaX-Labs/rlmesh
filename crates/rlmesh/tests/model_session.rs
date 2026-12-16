@@ -5,13 +5,13 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::boxed;
+use common::echo_contract;
 use rlmesh::binding::model::{ModelHandler, ModelObservation, PredictFrames};
 use rlmesh::lockstep::map::contract_to_json;
 use rlmesh::lockstep::{ModelBinding, ModelConnection, ModelService};
 use rlmesh_session::wire::{ModelEpisode, ModelGroup, ModelReply, ModelRequest, ModelResolve};
 use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
-use rlmesh_spaces::{AutoresetMode, DType, EnvContract, SpaceValue, Tensor};
+use rlmesh_spaces::{DType, EnvContract, SpaceValue, Tensor};
 
 struct Echo;
 
@@ -48,18 +48,6 @@ impl ModelHandler for Echo {
     }
 }
 
-fn contract() -> EnvContract {
-    EnvContract {
-        id: "Echo-v0".into(),
-        action_space: Some(boxed(DType::Float32, &[2])),
-        observation_space: Some(boxed(DType::Float32, &[2])),
-        metadata: None,
-        render_mode: String::new(),
-        num_envs: 1,
-        autoreset_mode: AutoresetMode::Disabled,
-    }
-}
-
 fn value(v: f32) -> SpaceValue {
     let bytes = [v, -v].iter().flat_map(|x| x.to_le_bytes()).collect();
     SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap())
@@ -75,7 +63,7 @@ fn group(route: &str, values: &[f32]) -> ModelGroup {
                 seed: Some(i as i64),
             })
             .collect(),
-        observation: encode_leaf_slab(&rows, contract().observation_space.as_ref().unwrap())
+        observation: encode_leaf_slab(&rows, echo_contract().observation_space.as_ref().unwrap())
             .unwrap(),
         history: Vec::new(),
         step: Some(0),
@@ -85,7 +73,7 @@ fn group(route: &str, values: &[f32]) -> ModelGroup {
 fn resolve(route: &str, horizon: u32) -> ModelRequest {
     ModelRequest::Resolve(ModelResolve {
         route: route.into(),
-        contract_json: contract_to_json(&contract()).to_string(),
+        contract_json: contract_to_json(&echo_contract()).to_string(),
         execution_horizon: horizon,
         delivers_history: false,
         reads_advisories: false,
@@ -123,7 +111,7 @@ async fn a_served_model_answers_each_group_of_a_predict_with_its_own_outcome() {
     else {
         panic!("a predict reply")
     };
-    let space = contract().action_space.unwrap();
+    let space = echo_contract().action_space.unwrap();
     let frames = outcomes[0].as_ref().unwrap();
     assert_eq!(frames.len(), 3, "frame 0 and two replay frames");
     assert_eq!(
@@ -193,7 +181,7 @@ async fn a_served_model_is_a_handler_a_driver_drives_like_a_local_one() {
     routes
         .resolve_adapter(
             "a",
-            &contract(),
+            &echo_contract(),
             ResolveOptions {
                 execution_horizon: 3,
                 delivers_history: false,
@@ -260,7 +248,7 @@ async fn a_served_model_answers_in_the_session_it_is_invited_into() {
             routes
                 .resolve_adapter(
                     "a",
-                    &contract(),
+                    &echo_contract(),
                     ResolveOptions {
                         execution_horizon: 1,
                         delivers_history: false,
@@ -453,7 +441,7 @@ async fn predicts_from_several_sessions_coalesce_into_one_handler_call() {
             .unwrap()
             .resolve_adapter(
                 route,
-                &contract(),
+                &echo_contract(),
                 ResolveOptions {
                     execution_horizon: 1,
                     delivers_history: false,

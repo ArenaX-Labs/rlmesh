@@ -15,7 +15,7 @@ use rlmesh::binding::model::{
 use rlmesh::binding::runtime::telemetry::Snapshot;
 use rlmesh::binding::runtime::{
     EnvResetRequest, EnvStepRequest, EpisodeCompletedEvent, HookError, RuntimeDriver, RuntimeEnv,
-    RuntimeEnvReset, RuntimeEnvStep, RuntimeError, RuntimeHooks, RuntimeLimits, RuntimeSessionSpec,
+    RuntimeEnvReset, RuntimeEnvStep, RuntimeError, RuntimeHooks, RuntimeSessionSpec,
     StepCompletedEvent, TelemetrySnapshotEvent,
 };
 use rlmesh::lockstep::{ConnectOptions, ServedModel, is_v2_address};
@@ -178,24 +178,13 @@ fn session(
     defaults: rlmesh::binding::runtime::DriverDefaults,
 ) -> RuntimeSessionSpec {
     RuntimeSessionSpec {
-        session_id: "runner-1".into(),
-        env_id: contract.id.clone(),
-        env_component_id: "env".into(),
-        model_component_id: "model".into(),
         driver_defaults: defaults,
-        env_contract: contract.clone(),
         num_envs,
         base_seed: Some(7),
-        seed_key: contract.id.clone(),
-        episode_seeds: Vec::new(),
         max_episodes: Some(2),
-        trial_index_base: None,
         max_episode_steps: Some(50),
-        max_episode_seconds: None,
-        close_env_on_end: false,
-        close_model_on_end: false,
-        limits: RuntimeLimits::default(),
         subset_step,
+        ..common::runner_spec(&contract.id, contract)
     }
 }
 
@@ -344,10 +333,6 @@ async fn a_runner_drives_a_served_env_with_a_served_model() {
     assert_eq!(watch.episodes.lock().unwrap().len(), 2);
     assert!(report.total_steps > 0);
     assert_eq!(model.seen.lock().unwrap().len() as i64, report.total_steps);
-    let bare = rlmesh::lockstep::connect(&env_address, ConnectOptions::default())
-        .await
-        .unwrap();
-    let _env = LockstepEnv::new(bare);
 
     cancel.cancel();
     served_env.await.unwrap().unwrap();

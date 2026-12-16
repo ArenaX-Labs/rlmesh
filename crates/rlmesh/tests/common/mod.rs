@@ -1,10 +1,13 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod golden;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use rlmesh::binding::runtime::{DriverDefaults, RuntimeLimits, RuntimeSessionSpec};
 use rlmesh::lockstep::{Reset, Served, Step};
 use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{
@@ -15,6 +18,18 @@ use rlmesh_spaces::{
 
 pub fn boxed(dtype: DType, shape: &[i64]) -> SpaceSpec {
     bounded(dtype, shape, -1.0, 1.0)
+}
+
+pub fn echo_contract() -> EnvContract {
+    EnvContract {
+        id: "Echo-v0".into(),
+        action_space: Some(boxed(DType::Float32, &[2])),
+        observation_space: Some(boxed(DType::Float32, &[2])),
+        metadata: None,
+        render_mode: String::new(),
+        num_envs: 1,
+        autoreset_mode: AutoresetMode::Disabled,
+    }
 }
 
 pub fn bounded(dtype: DType, shape: &[i64], low: f64, high: f64) -> SpaceSpec {
@@ -180,6 +195,29 @@ pub fn catalog_contract(num_envs: u32, autoreset: AutoresetMode) -> EnvContract 
     }
 }
 
+pub fn runner_spec(env_id: &str, contract: &EnvContract) -> RuntimeSessionSpec {
+    RuntimeSessionSpec {
+        session_id: "runner-1".into(),
+        env_id: env_id.into(),
+        env_component_id: "env".into(),
+        model_component_id: "model".into(),
+        driver_defaults: DriverDefaults::of(rlmesh::binding::Edition::E2026_12),
+        env_contract: contract.clone(),
+        num_envs: contract.num_envs as usize,
+        base_seed: None,
+        seed_key: env_id.into(),
+        episode_seeds: Vec::new(),
+        max_episodes: None,
+        trial_index_base: None,
+        max_episode_steps: None,
+        max_episode_seconds: None,
+        close_env_on_end: false,
+        close_model_on_end: false,
+        limits: RuntimeLimits::default(),
+        subset_step: false,
+    }
+}
+
 pub fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -187,7 +225,7 @@ pub fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
+pub fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
     })

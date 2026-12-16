@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 #[path = "runtime_common/mod.rs"]
 mod common;
+#[path = "common/golden.rs"]
+mod golden;
 
 use common::*;
 
@@ -26,21 +28,11 @@ fn assert_frozen(name: &str, record: &Value) {
         "{}\n",
         serde_json::to_string_pretty(record).expect("the scenario record serializes")
     );
-    let path = fixture_path(name);
-    if std::env::var("RLMESH_UPDATE_FIXTURES").as_deref() == Ok("1") {
-        let parent = path.parent().expect("fixture path has a parent");
-        std::fs::create_dir_all(parent).expect("the fixture directory is writable");
-        std::fs::write(&path, &got).expect("the fixture is writable");
-        return;
-    }
-    let want = std::fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("{name}: cannot read fixture {}: {err}", path.display()));
-    assert_eq!(
-        got,
-        want,
-        "{name}: workflow edition 2026.12 behavior changed (this is a sealed-edition break, not a \
-         golden to update); the fix is a new edition, never an edit of {}",
-        path.display()
+    golden::assert_golden(
+        &fixture_path(name),
+        &got,
+        "workflow edition 2026.12 behavior changed: a sealed-edition break, not a golden to \
+         update; the fix is a new edition, never an edit of this fixture",
     );
 }
 
