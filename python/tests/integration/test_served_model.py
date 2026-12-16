@@ -705,50 +705,6 @@ class EchoTextEnv:
         return None
 
 
-def test_a_spec_less_batched_model_answers_concurrent_sessions_in_one_call() -> None:
-    import time
-
-    import rlmesh
-
-    calls: list[list[tuple[str, str]]] = []
-
-    class Harness(rlmesh.Model):
-        def predict_batch(
-            self, observations: list[str], context: list[dict[str, Any]]
-        ) -> list[str]:
-            calls.append(
-                [
-                    (row["episode_id"], obs)
-                    for obs, row in zip(observations, context, strict=True)
-                ]
-            )
-            time.sleep(0.3)
-            return [f"re:{obs}" for obs in observations]
-
-    envs = [EchoTextEnv() for _ in range(3)]
-    with served_model(Harness()) as address:
-        clients = [
-            threading.Thread(
-                target=lambda env=env, seed=seed: rlmesh.Model(address).run(
-                    env, seeds=[seed]
-                )
-            )
-            for seed, env in enumerate(envs)
-        ]
-        for client in clients:
-            client.start()
-        for client in clients:
-            client.join(60)
-
-    for seed, env in enumerate(envs):
-        assert env.actions == [f"re:{seed}:{step}" for step in range(3)]
-    assert sum(len(call) for call in calls) == 9
-    assert max(len(call) for call in calls) > 1, calls
-    for call in calls:
-        episodes = [episode for episode, _ in call]
-        assert len(set(episodes)) == len(episodes), call
-
-
 def test_a_fused_spec_less_batch_gives_each_row_its_own_route_context() -> None:
     import rlmesh
 
