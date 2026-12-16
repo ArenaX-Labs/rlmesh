@@ -342,6 +342,7 @@ fn select_state_encoding(
     Ok((Some(native), Some(dst)))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_state(
     model_input: &State,
     dtype: DType,

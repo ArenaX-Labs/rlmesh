@@ -5,12 +5,14 @@ use std::{
     sync::Arc,
 };
 
+type Transform = dyn Fn(&Value) -> Result<Value> + Send + Sync;
+
 /// A callback a spec names: a custom input, given the raw observation, or one arm of a custom
 /// encoding, given a flat rotation vector. Register it with
 /// [`register_entrypoint`](crate::ext::register_entrypoint) under the name the spec carries.
 /// Clones and equality retain its construction identity.
 #[derive(Clone)]
-pub struct ObsTransform(Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>);
+pub struct ObsTransform(Arc<Transform>);
 
 impl<F: Fn(&Value) -> Result<Value> + Send + Sync + 'static> From<F> for ObsTransform {
     fn from(f: F) -> Self {
