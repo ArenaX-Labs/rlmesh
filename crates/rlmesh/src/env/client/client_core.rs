@@ -72,7 +72,11 @@ impl EnvClientCore {
     }
 
     /// Dial `address` and handshake. A dial failure is the ConnectionError
-    /// class (a join that ran out of time too, saying why, as with no
+    /// class, and so is a join that runs out of its own bound, saying what it
+    /// waited for; a refused handshake is the ProtocolException class. With a
+    /// `connect_timeout` the join is bound a little under it, and a join still
+    /// pending when `connect_timeout` expires (a session host that never
+    /// answers, say) is the TimeoutError class, naming only the timeout.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
         let parsed = ConnectAddress::env(address)?;
         let address = parsed.as_str();

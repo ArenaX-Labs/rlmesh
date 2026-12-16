@@ -176,7 +176,7 @@ fn immediate_remote_completion_observes_handle_cancellation() {
 }
 
 #[test]
-fn a_connect_timeout_reports_why_the_join_ran_out() {
+fn a_host_that_never_answers_is_a_timeout_error_naming_the_connect_timeout() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = listener.local_addr().unwrap().port();
     let (_, key) = rlmesh_session::address::launch_identity().unwrap();
@@ -190,7 +190,8 @@ fn a_connect_timeout_reports_why_the_join_ran_out() {
         panic!("joined a host that never answers");
     };
     let waited = started.elapsed();
-    assert!(!err.to_string().contains("refused"), "{err}");
+    assert_eq!(err.class(), ErrorClass::TimeoutError, "{err}");
+    assert_eq!(err.to_string(), "operation timed out after 500ms");
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(listener);
 }
