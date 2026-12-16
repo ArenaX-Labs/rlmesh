@@ -3,6 +3,9 @@ mod lockstep;
 mod model;
 mod stream;
 
+#[path = "../../../tests/support/golden.rs"]
+mod golden;
+
 use super::*;
 use crate::edge::Rejection;
 use crate::wire::action::{ActionChunk, ChunkRef, InputRange};
@@ -74,16 +77,7 @@ impl Goldens {
             .join(alloc::format!("{}.txt", self.test));
         let mut text = self.lines.join("\n");
         text.push('\n');
-        if std::env::var_os("RLMESH_REGENERATE_WIRE_VECTORS").is_some() {
-            std::fs::create_dir_all(path.parent().expect("dir")).expect("mkdir");
-            std::fs::write(&path, &text).expect("write");
-        }
-        let want = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            want == text,
-            "{}: the v2 wire bytes changed (a wire change); regenerate only when it is deliberate",
-            path.display()
-        );
+        golden::assert_golden(&path, &text, "RLMESH_REGENERATE_WIRE_VECTORS");
     }
 }
 
