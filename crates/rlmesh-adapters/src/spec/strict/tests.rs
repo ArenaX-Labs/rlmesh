@@ -53,6 +53,30 @@ fn read_taint_flags_bare_field_but_tolerates_unknown_kind() {
 }
 
 #[test]
+fn the_publish_door_rejects_an_unknown_leaf_type() {
+    let env: EnvTags = serde_json::from_str(
+        r#"{"observation": {"mic": {"type": "audio", "role": "audio/mic", "sample_rate": 16000}},
+                "action": {"components": [{"role": "action/delta_eef_pos", "dim": 3}]}}"#,
+    )
+    .unwrap();
+    let err = reject_unknowns_env(&env).unwrap_err();
+    assert!(
+        err.contains(r#"observation "mic" declares unrecognized kind "audio""#),
+        "got: {err}"
+    );
+    let model: ModelSpec = serde_json::from_str(
+        r#"{"input": {"vibe": {"type": "haptics", "role": "touch", "channels": 12}},
+                "output": {"components": [{"role": "action/gripper", "dim": 1}]}}"#,
+    )
+    .unwrap();
+    let err = reject_unknowns_model(&model).unwrap_err();
+    assert!(
+        err.contains(r#"model input "vibe" declares unrecognized kind "haptics""#),
+        "got: {err}"
+    );
+}
+
+#[test]
 fn model_unknown_field_on_state_leaf_fails() {
     let dirty: ModelSpec = serde_json::from_str(
         r#"{"input": {"type": "state", "components": ["r"], "huh": true},

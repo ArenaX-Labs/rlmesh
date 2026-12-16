@@ -215,6 +215,47 @@ fn join_nudges_ad_hoc_roles_but_not_registered_or_escape() {
 }
 
 #[test]
+fn join_nudges_an_ad_hoc_observation_role_but_not_an_escape() {
+    let state = |role: &str| {
+        ObsNode::Leaf(ObsLeaf::State(StateTag {
+            role: role.to_owned(),
+            encoding: None,
+            range: None,
+            unknown: Default::default(),
+            frame: None,
+            provenance: None,
+            part: None,
+            labels: None,
+            polarity: None,
+        }))
+    };
+    let obs = dict_view(vec![
+        ("thing", box_view(vec![3], None, None)),
+        ("escaped", box_view(vec![3], None, None)),
+    ]);
+    let tags = EnvTags {
+        observation: ObsNode::Dict(BTreeMap::from([
+            ("thing".to_owned(), state("proprio/made_up")),
+            ("escaped".to_owned(), state("x/custom")),
+        ])),
+        action: action_layout(vec![component("action/gripper", 1, None)]),
+    };
+    let features = join(&tags, &obs, &box_view(vec![1], None, None)).expect("join");
+    let nudges: Vec<&Advisory> = features
+        .advisories
+        .iter()
+        .filter(|note| note.message.contains("role registry"))
+        .collect();
+    assert_eq!(nudges.len(), 1, "{:?}", features.advisories);
+    assert!(
+        nudges[0].message.contains(r#""proprio/made_up""#),
+        "{}",
+        nudges[0]
+    );
+    assert_eq!(nudges[0].severity, crate::advisory::AdvisorySeverity::Info);
+}
+
+#[test]
 fn join_nudges_a_kindless_role_toward_a_kind_prefix() {
     let obs = dict_view(vec![("instruction", text_view())]);
     let action_space = box_view(vec![1], None, None);

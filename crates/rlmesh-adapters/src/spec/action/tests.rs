@@ -173,6 +173,54 @@ fn offset_and_the_per_axis_forms_serialize_only_when_set() {
 }
 
 #[test]
+fn a_role_repeated_without_a_part_is_rejected() {
+    for (case, doc, role) in [
+        (
+            "a model output",
+            r#"{"components": [{"role": "g", "dim": 1}, {"role": "g", "dim": 1}]}"#,
+            "g",
+        ),
+        (
+            "an env action",
+            r#"{"components": [{"role": "action/delta_eef_pos", "dim": 3},
+                               {"role": "action/delta_eef_pos", "dim": 3},
+                               {"role": "action/gripper", "dim": 1}]}"#,
+            "action/delta_eef_pos",
+        ),
+    ] {
+        let err = serde_json::from_str::<Action>(doc).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("declares role {role:?} more than once")),
+            "{case}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_correction_of_the_wrong_json_type_is_rejected() {
+    let spec = |correction: &str| {
+        serde_json::from_str::<ModelSpec>(&format!(
+            r#"{{"input": {{}}, "output": {{"components": [
+                {{"role": "action/gripper", "dim": 1, {correction}}}]}}}}"#
+        ))
+    };
+    for correction in [
+        r#""invert": 1"#,
+        r#""invert": "yes""#,
+        r#""scale": "2""#,
+        r#""threshold": true"#,
+        r#""binary": 1"#,
+    ] {
+        assert!(spec(correction).is_err(), "{correction} parsed");
+    }
+    let ok = spec(r#""invert": true, "scale": 2.0, "threshold": 0.5, "binary": true"#).unwrap();
+    let gripper = &ok.output.components[0];
+    assert!(gripper.invert && gripper.binary);
+    assert_eq!((gripper.scale, gripper.threshold), (Some(2.0), Some(0.5)));
+}
+
+#[test]
 fn role_less_actuators_do_not_collide_on_the_dup_check() {
     let ok: Action = serde_json::from_str(r#"{"components": [{"dim": 1}, {"dim": 2}]}"#).unwrap();
     assert_eq!(ok.components.len(), 2);
