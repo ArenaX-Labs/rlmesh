@@ -1,65 +1,100 @@
-//! The session's robots on the host's datagram path: their routes, kept in
-//! step with their parts and bindings, and the fallbacks either end makes.
+//! The session's robots on the host's datagram path: which routes they get, kept in step with
+//! their parts and bindings, and the fallbacks either end makes. The routes themselves are the
+//! IO half's ([`Paths`]); this side keeps what it asked for.
 
 mod fallback;
 
-use std::collections::BTreeMap;
+use core::time::Duration;
 use std::sync::Arc;
-use std::time::Duration;
 
 use rlmesh_protocol::datagram::{self, HEADER_LEN, MAX_DATAGRAM};
 use tracing::{info, warn};
 
 use crate::clock::nanos;
-use crate::host::HostActor;
-use crate::host::datagram::{DatagramRelay, Down, RobotPath, Up};
-use crate::metrics::PathTime;
-use crate::transport::{TrafficClass, declare_publisher, stream_qos};
+use crate::host::datagram::PathCounts;
+use crate::host::peer::Peer;
+use crate::host::state::{HostState, Io};
+use crate::metrics::{PathTime, RelayTiming};
 use crate::wire::version::LINK_DATAGRAM;
 use crate::wire::{
-    AuthoritySnapshot, ChannelId, ChannelPriority, DataPath, DatagramRoute, DatagramRoutes,
-    DatagramStats, PartSpec, ParticipantId, Role,
+    AuthoritySnapshot, ChannelId, ChannelPriority, ClockMode, DataPath, DatagramRoute,
+    DatagramRoutes, DatagramStats, PartSpec, ParticipantId, Role, StreamSpec,
 };
 use fallback::{Fall, Fallback, Seen, Verdict};
 
 const HEALTHY: Duration = Duration::from_millis(300);
 
-pub(in crate::host) struct DatagramSession {
-    pub(in crate::host) relay: Arc<DatagramRelay>,
-    robots: BTreeMap<ParticipantId, Entry>,
+/// The datagram relay's routes for this session's robots, as the IO half keeps them.
+pub(in crate::host) trait Paths {
+    /// The relay's UDP port.
+    fn port(&self) -> u16;
+
+    /// Puts `robot` on the path with its probe route; `None` when no route is free.
+    fn add_robot(&mut self, robot: &ParticipantId, peer: Arc<Peer>) -> Option<u16>;
+
+    /// Takes `robot` and every route of it off the path.
+    fn remove_robot(&mut self, robot: &ParticipantId);
+
+    /// A route carrying the chunks published on `key` down to `robot`.
+    fn add_down(&mut self, robot: &ParticipantId, channel: ChannelId, key: String) -> Option<u16>;
+
+    /// A route carrying `robot`'s samples of `stream` up, published on `key`.
+    fn add_up(
+        &mut self,
+        robot: &ParticipantId,
+        stream: &StreamSpec,
+        key: String,
+        clock: ClockMode,
+    ) -> Option<u16>;
+
+    fn remove_route(&mut self, robot: &ParticipantId, route: u16);
+
+    /// The path stops carrying `robot`'s parts.
+    fn fall_back(&mut self, robot: &ParticipantId);
+
+    /// The path carries `robot`'s parts again.
+    fn reactivate(&mut self, robot: &ParticipantId);
+
+    /// The relay's counters for `robot`.
+    fn seen(&self, robot: &ParticipantId) -> Option<PathSeen>;
 }
 
-struct Entry {
-    path: Arc<RobotPath>,
-    downs: Vec<Arc<Down>>,
-    ups: Vec<Arc<Up>>,
+/// What the relay counted of one robot's path.
+#[derive(Clone, Debug)]
+pub(in crate::host) struct PathSeen {
+    pub(in crate::host) counts: PathCounts,
+    pub(in crate::host) stats: DatagramStats,
+    pub(in crate::host) relay: RelayTiming,
+    /// How long ago its newest probe arrived.
+    pub(in crate::host) probe_age: Option<Duration>,
+    /// Down routes a chunk too large for a datagram arrived on, with its size.
+    pub(in crate::host) oversize: Vec<(u16, usize)>,
+}
+
+pub(super) struct Robot {
+    generation: u32,
+    probe: u16,
+    /// The path carries its realtime parts.
+    active: bool,
+    downs: Vec<(u16, ChannelId)>,
+    ups: Vec<(u16, ChannelId)>,
     /// The realtime parts the routes were made for, by channel.
     parts: Vec<ChannelId>,
     fallback: Fallback,
 }
 
-impl DatagramSession {
-    pub(in crate::host) fn new(relay: Arc<DatagramRelay>) -> Self {
-        Self {
-            relay,
-            robots: BTreeMap::new(),
+impl Robot {
+    fn drop_routes(&mut self, robot: &ParticipantId, paths: &mut dyn Paths) {
+        for (route, _) in self.downs.drain(..) {
+            paths.remove_route(robot, route);
+        }
+        for (route, _) in self.ups.drain(..) {
+            paths.remove_route(robot, route);
         }
     }
 
-    fn remove(&mut self, robot: &ParticipantId) {
-        if let Some(mut entry) = self.robots.remove(robot) {
-            drop_routes(&self.relay, &mut entry);
-            self.relay.remove_probe(&entry.path);
-        }
-    }
-}
-
-fn drop_routes(relay: &DatagramRelay, entry: &mut Entry) {
-    for down in entry.downs.drain(..) {
-        relay.remove_down(&down);
-    }
-    for up in entry.ups.drain(..) {
-        relay.remove_up(&up);
+    fn routed(&self) -> bool {
+        !self.downs.is_empty() || !self.ups.is_empty()
     }
 }
 
@@ -92,9 +127,12 @@ fn chunk_too_large(state: &AuthoritySnapshot, part: &PartSpec) -> Option<(usize,
 
 const ROOM: usize = MAX_DATAGRAM - HEADER_LEN;
 
-impl HostActor {
-    pub(super) async fn sync_datagram(&mut self) {
-        let Some(mut session) = self.datagram.take() else {
+impl HostState {
+    pub(super) fn sync_datagram(&mut self, io: &mut dyn Io) {
+        if self.config.datagram.is_none() {
+            return;
+        }
+        let Some(paths) = io.paths() else {
             return;
         };
         let state = self.snapshot();
@@ -108,21 +146,22 @@ impl HostActor {
             })
             .map(|p| (p.id.clone(), p.generation))
             .collect();
-        let gone: Vec<ParticipantId> = session
-            .robots
+        let gone: Vec<ParticipantId> = self
+            .paths
             .iter()
-            .filter(|(id, entry)| {
+            .filter(|(id, robot)| {
                 !eligible
                     .iter()
-                    .any(|(e, g)| e == *id && *g == entry.path.generation)
+                    .any(|(e, g)| e == *id && *g == robot.generation)
             })
             .map(|(id, _)| id.clone())
             .collect();
         for robot in gone {
-            session.remove(&robot);
+            self.paths.remove(&robot);
+            paths.remove_robot(&robot);
         }
         for (robot, generation) in eligible {
-            if !session.robots.contains_key(&robot) {
+            if !self.paths.contains_key(&robot) {
                 let peer = self
                     .peers
                     .read()
@@ -132,19 +171,16 @@ impl HostActor {
                 let Some(peer) = peer else {
                     continue;
                 };
-                let probe_key = self.keys.datagram_probe(&robot);
-                let Some(path) =
-                    session
-                        .relay
-                        .add_robot(robot.clone(), peer, probe_key, self.host_keys.clone())
-                else {
+                let Some(probe) = paths.add_robot(&robot, peer) else {
                     warn!(%robot, "no free datagram route: its realtime parts ride TCP");
                     continue;
                 };
-                session.robots.insert(
+                self.paths.insert(
                     robot.clone(),
-                    Entry {
-                        path,
+                    Robot {
+                        generation,
+                        probe,
+                        active: true,
                         downs: Vec::new(),
                         ups: Vec::new(),
                         parts: Vec::new(),
@@ -152,21 +188,31 @@ impl HostActor {
                     },
                 );
             }
-            self.sync_routes(&mut session, &state, &robot).await;
+            self.sync_routes(paths, &state, &robot);
         }
-        self.datagram = Some(session);
     }
 
-    async fn sync_routes(
+    fn sync_routes(
         &mut self,
-        session: &mut DatagramSession,
+        paths: &mut dyn Paths,
         state: &AuthoritySnapshot,
         robot: &ParticipantId,
     ) {
-        let Some(entry) = session.robots.get_mut(robot) else {
+        let Some(mut entry) = self.paths.remove(robot) else {
             return;
         };
-        if !lock_active(&entry.path) {
+        self.route(&mut entry, paths, state, robot);
+        self.paths.insert(robot.clone(), entry);
+    }
+
+    fn route(
+        &mut self,
+        entry: &mut Robot,
+        paths: &mut dyn Paths,
+        state: &AuthoritySnapshot,
+        robot: &ParticipantId,
+    ) {
+        if !entry.active {
             return;
         }
         let parts: Vec<&PartSpec> = state
@@ -177,41 +223,33 @@ impl HostActor {
         let channels: Vec<ChannelId> = parts.iter().map(|p| p.channel).collect();
         if channels == entry.parts {
             let mut kept = Vec::with_capacity(entry.downs.len());
-            for down in entry.downs.drain(..) {
+            for (route, channel) in entry.downs.drain(..) {
                 let too_large = parts
                     .iter()
-                    .find(|p| p.channel == down.channel)
+                    .find(|p| p.channel == channel)
                     .and_then(|p| Some((p, chunk_too_large(state, p)?)));
                 match too_large {
                     Some((part, (bound, by, chunk))) => {
-                        session.relay.remove_down(&down);
+                        paths.remove_route(robot, route);
                         self.warn_chunk_too_large(part, bound, &by, chunk);
                     }
-                    None => kept.push(down),
+                    None => kept.push((route, channel)),
                 }
             }
             entry.downs = kept;
             return;
         }
-        drop_routes(&session.relay, entry);
+        entry.drop_routes(robot, paths);
         entry.parts = channels;
-        let path = entry.path.clone();
         let clock = state.clock_mode;
-        let mut downs = Vec::new();
-        let mut ups = Vec::new();
         for part in &parts {
             if part.command.is_some() {
                 match chunk_too_large(state, part) {
                     Some((bound, by, chunk)) => self.warn_chunk_too_large(part, bound, &by, chunk),
                     None => {
                         let key = self.keys.commands(robot, part.path.as_str());
-                        let realtime = self.transport.session(TrafficClass::Realtime).clone();
-                        if let Some(down) = session
-                            .relay
-                            .add_down(&path, part.channel, &realtime, key)
-                            .await
-                        {
-                            downs.push(down);
+                        if let Some(route) = paths.add_down(robot, part.channel, key) {
+                            entry.downs.push((route, part.channel));
                         }
                     }
                 }
@@ -243,47 +281,23 @@ impl HostActor {
                     continue;
                 }
                 let key = self.keys.data(robot, &stream.path);
-                let qos = stream_qos(&stream, clock);
-                let publisher = match declare_publisher(
-                    &self.transport,
-                    TrafficClass::Realtime,
-                    key.clone(),
-                    qos,
-                )
-                .await
-                {
-                    Ok(publisher) => publisher,
-                    Err(err) => {
-                        warn!(part = %stream.qualified(), %err, "no relay publisher: its samples stay on TCP");
-                        continue;
-                    }
-                };
-                if let Some(up) =
-                    session
-                        .relay
-                        .add_up(&path, stream.channel, stream.applied, key, publisher)
-                {
-                    ups.push(up);
+                if let Some(route) = paths.add_up(robot, &stream, key, clock) {
+                    entry.ups.push((route, stream.channel));
                 }
             }
         }
         let board = self.links.get(robot).and_then(|l| l.datagram);
-        let Some(entry) = session.robots.get_mut(robot) else {
-            return;
-        };
-        let routed = !downs.is_empty() || !ups.is_empty();
+        let counts = paths.seen(robot).map(|s| s.counts).unwrap_or_default();
         entry
             .fallback
-            .routed(self.now(), entry.path.counts(), board, routed);
+            .routed(self.now(), counts, board, entry.routed());
         info!(
             %robot,
-            port = session.relay.port(),
-            down = downs.len(),
-            up = ups.len(),
+            port = paths.port(),
+            down = entry.downs.len(),
+            up = entry.ups.len(),
             "realtime parts on the datagram path (UDP)"
         );
-        entry.downs = downs;
-        entry.ups = ups;
     }
 
     fn warn_chunk_too_large(&mut self, part: &PartSpec, bound: usize, by: &str, chunk: u32) {
@@ -301,15 +315,18 @@ impl HostActor {
         }
     }
 
-    pub(super) async fn check_datagram(&mut self) {
-        let Some(mut session) = self.datagram.take() else {
+    pub(super) fn check_datagram(&mut self, io: &mut dyn Io) {
+        if self.config.datagram.is_none() {
+            return;
+        }
+        let Some(paths) = io.paths() else {
             return;
         };
         let now_ns = self.now();
         let strict = self.config.datagram_strict;
         let mut changed = false;
         let mut retried = false;
-        let robots: Vec<ParticipantId> = session.robots.keys().cloned().collect();
+        let robots: Vec<ParticipantId> = self.paths.keys().cloned().collect();
         for robot in robots {
             let healthy = self
                 .links
@@ -317,20 +334,22 @@ impl HostActor {
                 .and_then(|l| l.stats.last_arrival_ns())
                 .is_some_and(|at| now_ns.saturating_sub(at) < nanos(HEALTHY));
             let board = self.links.get(&robot).and_then(|l| l.datagram);
-            let Some(entry) = session.robots.get_mut(&robot) else {
+            let Some(mut entry) = self.paths.remove(&robot) else {
                 continue;
             };
+            let relay = paths.seen(&robot);
             let seen = Seen {
-                active: lock_active(&entry.path),
+                active: entry.active,
                 healthy,
-                host: entry.path.counts(),
+                host: relay.as_ref().map(|s| s.counts).unwrap_or_default(),
                 board,
-                probe_age: entry.path.probe_age(),
+                probe_age: relay.as_ref().and_then(|s| s.probe_age),
             };
             let verdict = entry.fallback.judge(&seen, strict, now_ns);
             if !seen.active {
                 if let Verdict::Return(time) = verdict {
-                    entry.path.reactivate();
+                    paths.reactivate(&robot);
+                    entry.active = true;
                     entry.parts.clear();
                     info!(
                         %robot,
@@ -341,14 +360,16 @@ impl HostActor {
                     );
                     retried = true;
                 }
+                self.paths.insert(robot, entry);
                 continue;
             }
             if !matches!(verdict, Verdict::FallBack(Fall { by_board: true, .. })) {
-                changed |= self.drop_oversize(&session.relay, entry);
+                let oversize = relay.map(|s| s.oversize).unwrap_or_default();
+                changed |= self.drop_oversize(paths, &robot, &mut entry, &oversize);
             }
             match verdict {
                 Verdict::FallBack(fall) => {
-                    Self::move_back(&session.relay, entry, &robot, fall);
+                    Self::move_back(paths, &mut entry, &robot, fall);
                     changed = true;
                 }
                 Verdict::Strict(why) => {
@@ -365,28 +386,32 @@ impl HostActor {
                 }
                 Verdict::Stay | Verdict::Return(_) => {}
             }
+            self.paths.insert(robot, entry);
         }
-        self.datagram = Some(session);
         if retried {
-            self.sync_datagram().await;
+            self.sync_datagram(io);
             changed = true;
         }
         if changed {
-            self.publish().await;
+            self.publish();
         }
     }
 
-    fn drop_oversize(&self, relay: &DatagramRelay, entry: &mut Entry) -> bool {
-        let oversize: Vec<(ChannelId, usize)> = entry
-            .downs
-            .iter()
-            .filter_map(|d| Some((d.channel, d.oversize()?)))
-            .collect();
-        for &(channel, bytes) in &oversize {
-            if let Some(at) = entry.downs.iter().position(|d| d.channel == channel) {
-                let down = entry.downs.remove(at);
-                relay.remove_down(&down);
-            }
+    fn drop_oversize(
+        &self,
+        paths: &mut dyn Paths,
+        robot: &ParticipantId,
+        entry: &mut Robot,
+        oversize: &[(u16, usize)],
+    ) -> bool {
+        let mut dropped = false;
+        for &(route, bytes) in oversize {
+            let Some(at) = entry.downs.iter().position(|(r, _)| *r == route) else {
+                continue;
+            };
+            let (_, channel) = entry.downs.remove(at);
+            paths.remove_route(robot, route);
+            dropped = true;
             let name = self.authority.part_name(channel);
             warn!(
                 part = %name,
@@ -396,12 +421,13 @@ impl HostActor {
                  datagram path's {ROOM}; send fewer actions per chunk, or keep the part on TCP"
             );
         }
-        !oversize.is_empty()
+        dropped
     }
 
-    fn move_back(relay: &DatagramRelay, entry: &mut Entry, robot: &ParticipantId, fall: Fall) {
-        entry.path.fall_back();
-        drop_routes(relay, entry);
+    fn move_back(paths: &mut dyn Paths, entry: &mut Robot, robot: &ParticipantId, fall: Fall) {
+        paths.fall_back(robot);
+        entry.active = false;
+        entry.drop_routes(robot, paths);
         let Fall {
             why, retry, time, ..
         } = fall;
@@ -414,42 +440,35 @@ impl HostActor {
             "{why}: its realtime parts ride TCP, and go back on the datagram path when its \
              probes arrive, from {}s on (is UDP port {} open both ways?)",
             retry.as_secs(),
-            relay.port()
+            paths.port()
         );
     }
 
-    pub(in crate::host) fn routes_of(&self, robot: &ParticipantId) -> Option<DatagramRoutes> {
-        let entry = self.datagram.as_ref()?.robots.get(robot)?;
-        if !lock_active(&entry.path) {
+    pub(super) fn routes_of(&self, robot: &ParticipantId) -> Option<DatagramRoutes> {
+        let entry = self.paths.get(robot)?;
+        if !entry.active {
             return None;
         }
-        let downs = entry.downs.iter().map(|d| DatagramRoute {
-            route: d.id,
-            channel: d.channel,
+        let downs = entry.downs.iter().map(|&(route, channel)| DatagramRoute {
+            route,
+            channel,
             up: false,
         });
-        let ups = entry.ups.iter().map(|u| DatagramRoute {
-            route: u.id,
-            channel: u.channel,
+        let ups = entry.ups.iter().map(|&(route, channel)| DatagramRoute {
+            route,
+            channel,
             up: true,
         });
         Some(DatagramRoutes {
-            probe: entry.path.probe,
+            probe: entry.probe,
             routes: downs.chain(ups).collect(),
         })
     }
 
-    pub(in crate::host) fn data_path(
+    pub(super) fn data_path_time(
         &self,
         robot: &ParticipantId,
-    ) -> (DataPath, Option<DatagramStats>) {
-        let (path, stats, _) = self.data_path_time(robot);
-        (path, stats)
-    }
-
-    pub(in crate::host) fn data_path_time(
-        &self,
-        robot: &ParticipantId,
+        paths: Option<&dyn Paths>,
     ) -> (DataPath, Option<DatagramStats>, Option<PathTime>) {
         let is_robot = self
             .authority
@@ -458,12 +477,12 @@ impl HostActor {
         if !is_robot {
             return (DataPath::Unknown, None, None);
         }
-        let Some(entry) = self.datagram.as_ref().and_then(|d| d.robots.get(robot)) else {
+        let Some((entry, seen)) = self.paths.get(robot).zip(paths.and_then(|p| p.seen(robot)))
+        else {
             return (DataPath::Session, None, None);
         };
-        let stats = entry.path.stats();
-        let routed = !entry.downs.is_empty() || !entry.ups.is_empty();
-        let path = if stats.active && routed {
+        let stats = seen.stats;
+        let path = if stats.active && entry.routed() {
             DataPath::Datagram
         } else {
             DataPath::Session
@@ -471,12 +490,13 @@ impl HostActor {
         (path, Some(stats), Some(entry.fallback.time(self.now())))
     }
 
-    pub(in crate::host) fn datagram_relay(
+    pub(super) fn datagram_relay(
         &self,
         robot: &ParticipantId,
-    ) -> Option<crate::metrics::RelayTiming> {
-        let entry = self.datagram.as_ref()?.robots.get(robot)?;
-        Some(entry.path.relay_timing())
+        paths: Option<&dyn Paths>,
+    ) -> Option<RelayTiming> {
+        self.paths.get(robot)?;
+        Some(paths?.seen(robot)?.relay)
     }
 
     pub(super) fn log_data_path(&self, robot: &ParticipantId) {
@@ -487,15 +507,11 @@ impl HostActor {
             return;
         }
         let asks = info.supports.iter().any(|f| f == LINK_DATAGRAM);
-        let path = match (&self.datagram, asks) {
-            (Some(_), true) => "udp",
-            (Some(_), false) => "tcp (the robot does not take the datagram path)",
-            (None, _) => "tcp",
+        let path = match (self.config.datagram.is_some(), asks) {
+            (true, true) => "udp",
+            (true, false) => "tcp (the robot does not take the datagram path)",
+            (false, _) => "tcp",
         };
         info!(%robot, "realtime parts over {path}");
     }
-}
-
-fn lock_active(path: &RobotPath) -> bool {
-    path.stats().active
 }

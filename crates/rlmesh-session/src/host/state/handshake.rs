@@ -1,28 +1,26 @@
 //! Handshakes: a candidate's keys, and the generation taking effect on its `Attach`.
 
+use core::time::Duration;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use crate::wire::codec;
 use crate::wire::{CtlError, CtlStatus, Role};
 use rlmesh_protocol::auth::issuer::Joining;
 use tracing::{debug, info, warn};
-use zenoh::query::Query;
 
 use crate::authority::Identity;
-use crate::host::HostActor;
 use crate::host::peer::{Peer, Peers};
+use crate::host::state::{HostState, QueryId};
 
 const CANDIDATE_TTL: Duration = Duration::from_secs(10);
 
-impl HostActor {
-    pub(super) async fn on_handshake(&mut self, query: Query) {
+impl HostState {
+    pub(super) fn on_handshake(&mut self, query: QueryId, payload: Option<Vec<u8>>) {
         let now = self.now();
-        let answer = query
-            .payload()
+        let answer = payload
             .ok_or_else(|| CtlError::new(CtlStatus::InvalidRequest, "a handshake without msg 1"))
             .and_then(|payload| {
-                codec::decode_handshake_request(&payload.to_bytes())
+                codec::decode_handshake_request(&payload)
                     .map_err(|err| CtlError::new(CtlStatus::InvalidRequest, err))
             })
             .and_then(|request| {
@@ -47,7 +45,6 @@ impl HostActor {
                     up: Mutex::new(candidate.up),
                     down: Mutex::new(candidate.down),
                     requests: Mutex::default(),
-                    echo: std::sync::OnceLock::new(),
                     report: Mutex::default(),
                 });
                 if let Ok(mut peers) = self.peers.write() {
@@ -67,7 +64,7 @@ impl HostActor {
                 Err(err)
             }
         };
-        Self::reply(query, codec::encode_handshake_reply(&reply));
+        self.reply(query, codec::encode_handshake_reply(&reply));
     }
 
     pub(super) fn take_effect(&mut self, peer: &Arc<Peer>) {

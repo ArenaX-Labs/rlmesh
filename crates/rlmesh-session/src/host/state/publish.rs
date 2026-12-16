@@ -6,25 +6,23 @@ use crate::wire::{AuthoritySnapshot, DeviceView, Lease, ParticipantId, Role};
 use rlmesh_protocol::crypto::SignedKind;
 use rlmesh_protocol::crypto::sealed::Kind;
 use tracing::warn;
-use zenoh::Wait;
-use zenoh::query::Query;
 
-use crate::host::{HostActor, lock};
-use crate::transport::{CONTROL_PRIORITY, RESENT_CONGESTION};
+use crate::host::lock;
+use crate::host::state::{HostState, Output, QueryId, Topic};
 
 const BOARD_MESSAGE: usize = 4096;
 const REPLY_ENVELOPE: usize = 512;
 
-impl HostActor {
-    pub(super) async fn on_state_query(&mut self, query: Query) {
+impl HostState {
+    pub(super) fn on_state_query(&mut self, query: QueryId) {
         let snapshot = self.snapshot();
         let Some(signed) = self.sign_state(&snapshot) else {
-            return Self::discard(query);
+            return self.discard(query);
         };
         // A board drops a state larger than BOARD_MESSAGE unseen and would never join, so a larger
         // state is followed by its header alone.
         if signed.len() + REPLY_ENVELOPE <= BOARD_MESSAGE {
-            return Self::reply(query, signed);
+            return self.reply(query, signed);
         }
         let now = self.now();
         if has_board(&snapshot.roster)
@@ -41,43 +39,28 @@ impl HostActor {
         }
         let header = self
             .signer
-            .sign(SignedKind::AuthorityState, &self.keys.host_state(), &[]);
-        let at = self.transport.control().new_timestamp();
-        tokio::task::spawn_blocking(move || {
-            let key = query.key_expr().clone();
-            let sent = query
-                .reply(key.clone(), signed)
-                .timestamp(at)
-                .express(true)
-                .wait()
-                .map_err(|err| err.to_string())
-                .and_then(|()| header.map_err(|err| err.to_string()))
-                .and_then(|header| {
-                    query
-                        .reply(key, header)
-                        .express(true)
-                        .wait()
-                        .map_err(|err| err.to_string())
-                });
-            if let Err(err) = sent {
-                warn!(%err, "reply failed");
-            }
+            .sign(SignedKind::AuthorityState, &self.keys.host_state(), &[])
+            .map_err(|err| err.to_string());
+        self.out.push(Output::StateReply {
+            query,
+            state: signed,
+            header,
         });
     }
 
-    pub(super) async fn on_view_query(&mut self, query: Query) {
-        let Some(robot) = self.keys.view_of(query.key_expr().as_str()) else {
-            Self::discard(query);
+    pub(super) fn on_view_query(&mut self, query: QueryId, key: &str) {
+        let Some(robot) = self.keys.view_of(key) else {
+            self.discard(query);
             return;
         };
         let snapshot = self.snapshot();
         if !asks_for_view(&snapshot, &robot) {
-            Self::discard(query);
+            self.discard(query);
             return;
         }
         match self.sign_view(&self.view_for(&snapshot, &robot, false)) {
-            Some(signed) => Self::reply(query, signed),
-            None => Self::discard(query),
+            Some(signed) => self.reply(query, signed),
+            None => self.discard(query),
         }
     }
 
@@ -160,23 +143,7 @@ impl HostActor {
             .ok()
     }
 
-    pub(super) fn reply(query: Query, payload: Vec<u8>) {
-        tokio::task::spawn_blocking(move || {
-            if let Err(err) = query
-                .reply(query.key_expr().clone(), payload)
-                .express(true)
-                .wait()
-            {
-                warn!(%err, "reply failed");
-            }
-        });
-    }
-
-    pub(super) fn discard(query: Query) {
-        tokio::task::spawn_blocking(move || drop(query));
-    }
-
-    pub(super) fn snapshot(&self) -> AuthoritySnapshot {
+    pub(in crate::host) fn snapshot(&self) -> AuthoritySnapshot {
         let now = self.now();
         let clocks = self
             .links
@@ -194,14 +161,14 @@ impl HostActor {
         i64::try_from(self.config.lease_grace.as_nanos() / 4).unwrap_or(i64::MAX)
     }
 
-    pub(super) async fn publish_renewals(&mut self, every_tick: bool) {
+    pub(super) fn publish_renewals(&mut self, every_tick: bool) {
         if self.authority.lease_count() == 0 {
             return;
         }
         let quarter = self.refine_ns();
         let now = self.now();
         if every_tick || now.saturating_sub(self.last_publish_ns) >= quarter {
-            self.publish().await;
+            self.publish();
         } else if self
             .views
             .values()
@@ -209,58 +176,54 @@ impl HostActor {
         {
             let snapshot = self.snapshot();
             let views = self.views_due(&snapshot);
-            self.send_views(views).await;
+            self.send_views(views);
         }
     }
 
-    pub(in crate::host) async fn publish(&mut self) {
+    pub(super) fn publish(&mut self) {
         self.last_publish_ns = self.now();
         let snapshot = self.snapshot();
         let signed = self.sign_state(&snapshot);
         let views = self.views_due(&snapshot);
-        self.snapshot_tx.send_replace(snapshot);
-        if let Some(signed) = signed
-            && let Err(err) = self.publisher.put(signed).await
-        {
-            warn!(%err, "authority publish failed");
+        self.out.push(Output::Snapshot(snapshot));
+        if let Some(signed) = signed {
+            self.publish_on(Topic::HostState, signed);
         }
-        self.send_views(views).await;
+        self.send_views(views);
     }
 
-    async fn send_views(&mut self, views: Vec<(DeviceView, Option<Vec<u8>>)>) {
+    fn send_views(&mut self, views: Vec<(DeviceView, Option<Vec<u8>>)>) {
         for (view, sealed) in views {
-            let robot = view.robot.clone();
-            if let Some(sealed) = sealed {
-                let sent = self
-                    .transport
-                    .control()
-                    .put(self.keys.participant_view(&robot), sealed)
-                    .priority(CONTROL_PRIORITY)
-                    .congestion_control(RESENT_CONGESTION)
-                    .express(true)
-                    .await;
-                match sent {
-                    Ok(()) => continue,
-                    Err(err) => warn!(%robot, %err, "sealed device view publish failed"),
-                }
-            }
-            let Some(signed) = self.sign_view(&view) else {
-                self.views.remove(&robot);
-                continue;
-            };
-            let sent = self
-                .transport
-                .control()
-                .put(self.keys.host_view(&robot), signed)
-                .priority(CONTROL_PRIORITY)
-                .congestion_control(RESENT_CONGESTION)
-                .express(true)
-                .await;
-            if let Err(err) = sent {
-                self.views.remove(&robot);
-                warn!(%robot, %err, "device view publish failed");
+            match sealed {
+                Some(sealed) => self.publish_on(Topic::ParticipantView(view.robot), sealed),
+                None => self.publish_signed_view(&view),
             }
         }
+    }
+
+    fn publish_signed_view(&mut self, view: &DeviceView) {
+        match self.sign_view(view) {
+            Some(signed) => self.publish_on(Topic::HostView(view.robot.clone()), signed),
+            None => {
+                self.views.remove(&view.robot);
+            }
+        }
+    }
+
+    /// The publish of `robot`'s view failed: a sealed one goes out signed instead, and after a
+    /// signed one the next publish sends it again.
+    pub(in crate::host) fn view_unsent(
+        &mut self,
+        robot: &ParticipantId,
+        sealed: bool,
+    ) -> Vec<Output> {
+        match self.views.get(robot).cloned() {
+            Some(view) if sealed => self.publish_signed_view(&view),
+            _ => {
+                self.views.remove(robot);
+            }
+        }
+        std::mem::take(&mut self.out)
     }
 }
 

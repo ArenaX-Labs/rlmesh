@@ -1,11 +1,10 @@
 //! `ctl` requests: opening, dispatching and executing a verb, and its reply.
 
+use core::time::Duration;
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::wire::codec;
-use std::collections::BTreeMap;
-
 use crate::wire::{
     AuthoritySnapshot, Command, CtlError, CtlReply, CtlStatus, IssuedKey, Lease, ParticipantId,
     ViewReply,
@@ -14,13 +13,12 @@ use rlmesh_protocol::auth::Admit;
 use rlmesh_protocol::crypto::Kind;
 use rlmesh_protocol::crypto::sealed::Header;
 use tracing::{debug, info, warn};
-use zenoh::query::Query;
 
 use crate::authority::{Applied as Accepted, Identity};
-use crate::host::actor::Outcome;
-use crate::host::actor::publish::asks_for_view;
+use crate::host::lock;
 use crate::host::peer::Peer;
-use crate::host::{HostActor, lock};
+use crate::host::state::publish::asks_for_view;
+use crate::host::state::{HostState, Io, Outcome, QueryId};
 
 const UNSEALED: &str = "this session requires authenticated participants (feature auth.sealed): \
                         attach through the handshake with the session's address";
@@ -29,7 +27,7 @@ const KEEP_EVERY: Duration = Duration::from_secs(5);
 
 const KEEP_LABEL_MAX: usize = 64;
 
-impl HostActor {
+impl HostState {
     fn open_ctl(&self, mut raw: Vec<u8>) -> Result<(Arc<Peer>, Vec<u8>), CtlError> {
         let unauthenticated = |why: String| CtlError::new(CtlStatus::Unauthenticated, why);
         let header = Header::parse(&raw).map_err(|_| unauthenticated(UNSEALED.into()))?;
@@ -52,16 +50,13 @@ impl HostActor {
         Ok((peer, body))
     }
 
-    pub(super) async fn on_ctl(&mut self, query: Query) {
-        let raw = query
-            .payload()
-            .map(|p| p.to_bytes().into_owned())
-            .unwrap_or_default();
+    pub(super) fn on_ctl(&mut self, query: QueryId, raw: Vec<u8>, io: &mut dyn Io) {
         let (peer, body) = match self.open_ctl(raw) {
             Ok(opened) => opened,
             Err(err) => {
                 info!(status = ?err.status, "ctl refused: {}", err.message);
-                Self::reply(query, self.refusal(err, 0));
+                let refusal = self.refusal(err, 0);
+                self.reply(query, refusal);
                 return;
             }
         };
@@ -106,18 +101,19 @@ impl HostActor {
             }
             None => {
                 let outcome = match request {
-                    Ok(request) => self.execute(&peer, request).await,
+                    Ok(request) => self.execute(&peer, request, io),
                     Err(err) => Outcome::refused(CtlError::new(CtlStatus::InvalidRequest, err)),
                 };
                 let (result, leases, keys) = match outcome {
                     Outcome::Drop => {
-                        Self::discard(query);
+                        self.discard(query);
                         return;
                     }
                     Outcome::Deferred(id) => {
                         lock(&peer.requests).begin(request_id);
-                        if let Some(waiting) = self.waiting.get_mut(&id) {
-                            waiting.queries.push(query);
+                        match self.waiting.get_mut(&id) {
+                            Some(waiting) => waiting.queries.push(query),
+                            None => self.discard(query),
                         }
                         return;
                     }
@@ -139,12 +135,20 @@ impl HostActor {
         };
         let sealed = lock(&peer.down).seal(Kind::CtlReply, &self.keys.ctl(), &encoded);
         match sealed {
-            Ok(sealed) => Self::reply(query, sealed),
-            Err(err) => warn!(participant = %peer.participant, %err, "reply not sealed"),
+            Ok(sealed) => self.reply(query, sealed),
+            Err(err) => {
+                warn!(participant = %peer.participant, %err, "reply not sealed");
+                self.discard(query);
+            }
         }
     }
 
-    async fn execute(&mut self, peer: &Arc<Peer>, request: crate::wire::Request) -> Outcome {
+    fn execute(
+        &mut self,
+        peer: &Arc<Peer>,
+        request: crate::wire::Request,
+        io: &mut dyn Io,
+    ) -> Outcome {
         let now = self.now();
         if request.from != peer.participant {
             return Outcome::refused(CtlError::new(
@@ -185,9 +189,9 @@ impl HostActor {
                 return Outcome::Reply(Ok(()), Vec::new(), keys);
             }
             Command::GrantLease { .. } | Command::DeclareBinding { .. } => {
-                return self.mint(peer, request).await;
+                return self.mint(peer, request, io);
             }
-            Command::Keep { .. } => return self.keep(peer, request, now),
+            Command::Keep { .. } => return self.keep(peer, request, now, io),
             _ => {}
         }
         let attaching = matches!(request.command, Command::Attach { .. });
@@ -197,7 +201,7 @@ impl HostActor {
                 if !in_effect {
                     self.take_effect(peer);
                 }
-                self.record(events).await;
+                self.record(events, io);
                 let keys = if attaching {
                     let estop = self.auth.issuer().estop_key(&peer.participant, generation);
                     estop.into_iter().collect()
@@ -213,16 +217,22 @@ impl HostActor {
         }
     }
 
-    fn keep(&mut self, peer: &Arc<Peer>, request: crate::wire::Request, now: i64) -> Outcome {
+    fn keep(
+        &mut self,
+        peer: &Arc<Peer>,
+        request: crate::wire::Request,
+        now: i64,
+        io: &mut dyn Io,
+    ) -> Outcome {
         let Command::Keep { label } = &request.command else {
             return Outcome::Drop;
         };
-        let Some(keep) = self.config.keep.clone() else {
+        if !self.config.keep {
             return Outcome::refused(CtlError::new(
                 CtlStatus::Unsupported,
                 "this host records nothing to keep",
             ));
-        };
+        }
         if label.len() > KEEP_LABEL_MAX {
             return Outcome::refused(CtlError::new(
                 CtlStatus::InvalidRequest,
@@ -245,7 +255,7 @@ impl HostActor {
             return Outcome::refused(err);
         }
         self.last_keep = Some(now);
-        match keep(self.config.session, &label) {
+        match io.keep(&label) {
             Ok(dir) => {
                 info!(by = %peer.participant, %dir, "recording kept");
                 Outcome::Reply(Ok(()), Vec::new(), Vec::new())

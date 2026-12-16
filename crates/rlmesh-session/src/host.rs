@@ -1,6 +1,6 @@
 //! The session host: the single writer of authority state.
 //!
-//! One task owns the [`Authority`] and serialises handshakes, `ctl` queries, heartbeats,
+//! One task owns the [`Authority`](crate::authority::Authority) and serialises handshakes, `ctl` queries, heartbeats,
 //! liveliness changes and the expiry tick. Presence is heartbeats only: a liveliness delete
 //! only makes the host check a participant's heartbeats sooner. Heartbeat echoes are sent from
 //! the Zenoh callback, off the task, so queueing cannot inflate the measured round trip.
@@ -29,31 +29,30 @@ mod config;
 mod datagram;
 mod history;
 mod peer;
+mod state;
 
 pub use config::{HistoryConfig, HostConfig, KeepRecording};
 pub use datagram::{BOARD_DATA_VAR, BoardData, DatagramRelay};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use crate::wire::{AuthoritySnapshot, DeviceView, ParticipantId, SessionKeys};
-use rlmesh_protocol::auth::issuer::GrantId;
-use rlmesh_protocol::auth::{
-    Credential, Device, HostAuth, HostIdentity, Keyring, LOCAL_DEVICE, Pin,
-};
-use rlmesh_protocol::crypto::{Rng, RngError, SignedSender};
+use crate::wire::{AuthoritySnapshot, ParticipantId, SessionKeys};
+use rlmesh_protocol::auth::{Credential, Device, HostIdentity, Pin};
+use rlmesh_protocol::crypto::{Rng, RngError};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::authority::{Access, Authority, AuthorityConfig, AuthorityEvent, DeviceAccess};
+use crate::authority::{AuthorityEvent, DeviceAccess};
 use crate::error::SessionError;
-use crate::host::actor::{Link, Waiting};
+use crate::host::actor::{HostActor, Periods, Ports, Routes};
 use crate::host::history::{HistoryStore, HistorySync};
-use crate::host::peer::{SharedPeers, on_heartbeat_sample, on_report_sample};
+use crate::host::peer::{HeartbeatSink, on_heartbeat_sample, on_report_sample};
+use crate::host::state::{HostState, Settings};
 use crate::metrics::ParticipantHealth;
 use crate::transport::{CONTROL_PRIORITY, RESENT_CONGESTION, TrafficClass, Transport};
 
@@ -117,62 +116,31 @@ impl SessionHost {
     pub(crate) async fn start_with_rng(
         transport: Transport,
         config: HostConfig,
-        mut rng: Box<dyn Rng + Send + Sync>,
+        rng: Box<dyn Rng + Send + Sync>,
     ) -> Result<Self, SessionError> {
         config.validate()?;
-        let keys = SessionKeys::new(&config.tenant, config.session);
-        let mut access = Access::default();
-        for device in config.devices.iter().filter(|d| d.id != LOCAL_DEVICE) {
-            access.set(device.id.clone(), device.access.clone());
-        }
-        let authority = Authority::new(
-            config.session,
-            AuthorityConfig {
-                lease_grace_ns: u64::try_from(config.lease_grace.as_nanos()).unwrap_or(u64::MAX),
-                presence_grace_ns: u64::try_from(config.presence_grace.as_nanos())
-                    .unwrap_or(u64::MAX),
-                supports: config.supports.clone(),
-                seal: config.seal.clone(),
-                access: access.clone(),
-                rearm_robots: config.rearm_robots,
-            },
-        );
-        let epoch = Arc::new(AtomicU64::new(authority.epoch().0));
+        let state = HostState::new(settings(&config), rng, config.clock.now_ns())?;
+        let keys = state.keys().clone();
+        let epoch = Arc::new(AtomicU64::new(state.epoch().0));
         let control = transport.control().clone();
-        let mut instance = [0u8; 8];
-        rng.fill_bytes(&mut instance)
-            .map_err(|err| SessionError::Config(err.to_string()))?;
-        let host_instance = u64::from_le_bytes(instance);
-        let mut auth = HostAuth::new(
-            &config.identity,
-            config.tenant.as_str(),
-            &config.session.to_string(),
-            host_instance,
-        );
-        for device in &config.devices {
-            auth.enroll(device.public, device.id.clone());
-        }
-        for (robot, pin) in &config.pins {
-            auth.pin(robot, Some(pin.clone()));
-        }
-        let datagram = config.datagram.clone();
-        auth.offer_datagram(datagram.as_ref().map(|relay| relay.offer()));
-        let signer = config.identity.signer(host_instance);
 
         let (hb_tx, hb_rx) = mpsc::channel(HEARTBEAT_QUEUE);
-        let peers: SharedPeers = Arc::default();
+        let peers = state.peers();
+        let echoes = Arc::default();
         let heartbeats = control
             .declare_subscriber(keys.heartbeats())
             .callback({
-                let (keys, clock, epoch, peers) = (
-                    keys.clone(),
-                    config.clock.clone(),
-                    epoch.clone(),
-                    peers.clone(),
-                );
+                let sink = HeartbeatSink {
+                    keys: keys.clone(),
+                    clock: config.clock.clone(),
+                    epoch: epoch.clone(),
+                    peers: peers.clone(),
+                    echoes: Arc::clone(&echoes),
+                    queue: hb_tx,
+                };
                 move |sample| {
-                    let t2 = clock.now_ns();
-                    on_heartbeat_sample(&keys, &*clock, &epoch, &peers, &hb_tx, &sample, t2);
+                    let t2 = sink.clock.now_ns();
+                    on_heartbeat_sample(&sink, &sample, t2);
                 }
             })
             .await?;
@@ -186,7 +154,7 @@ impl SessionHost {
             .await?;
         let handshakes = control.declare_queryable(keys.handshake()).await?;
         let ctl = control.declare_queryable(keys.ctl()).await?;
-        let state = control.declare_queryable(keys.host_state()).await?;
+        let state_queries = control.declare_queryable(keys.host_state()).await?;
         let views = control.declare_queryable(keys.host_views()).await?;
         let presence = control
             .liveliness()
@@ -203,13 +171,13 @@ impl SessionHost {
             .declare_publisher(keys.host_health())
             .congestion_control(zenoh::qos::CongestionControl::Drop)
             .await?;
-        let host_keys = Arc::new(Mutex::new(Keyring::new(None, 0)));
+        let host_keys = state.host_keys();
         let store = HistoryStore {
             depth: config.history.depth.max(1),
             clock: Some(config.clock.clone()),
             rings: Arc::default(),
-            peers: peers.clone(),
-            access: Arc::new(RwLock::new(access)),
+            peers,
+            access: Arc::new(RwLock::new(state.access())),
         };
         let history = transport
             .session(TrafficClass::Data)
@@ -226,8 +194,7 @@ impl SessionHost {
             .declare_token(keys.host_liveliness())
             .await?;
 
-        let initial = authority.snapshot(Vec::new(), config.clock.now_ns());
-        let (snapshot_tx, snapshot) = watch::channel(initial);
+        let (snapshot_tx, snapshot) = watch::channel(state.snapshot());
         let (health_tx, health) = watch::channel(Vec::new());
         let (events, _) = broadcast::channel(256);
         let cancel = CancellationToken::new();
@@ -247,18 +214,27 @@ impl SessionHost {
                 )
             })
             .transpose()?;
+        let datagram = config
+            .datagram
+            .clone()
+            .map(|relay| Routes::new(relay, transport.clone(), keys.clone(), host_keys.clone()));
         let mut actor = HostActor {
+            state,
+            ports: Ports {
+                session: config.session,
+                keep: config.keep.clone(),
+                datagram,
+            },
+            periods: Periods {
+                tick: config.tick,
+                republish: config.republish,
+                health_log: config.health_log,
+            },
+            clock: config.clock.clone(),
             transport,
-            peers,
-            auth,
-            signer,
-            views: BTreeMap::new(),
-            last_publish_ns: 0,
             keys: keys.clone(),
-            config,
-            authority,
-            links: BTreeMap::new(),
             epoch,
+            echoes,
             publisher,
             health_out,
             snapshot_tx,
@@ -266,17 +242,11 @@ impl SessionHost {
             events: events.clone(),
             store,
             history: history_sync,
-            host_keys,
-            waiting: HashMap::new(),
-            failed: Vec::new(),
-            last_keep: None,
-            quiet: crate::quiet::Quiet::default(),
-            leased: std::collections::HashSet::new(),
-            datagram: datagram.map(actor::DatagramSession::new),
-            rng,
+            queries: HashMap::new(),
+            next_query: 0,
         };
-        actor.publish().await;
-        info!(session = %actor.config.session, key = actor.keys.prefix(), "session host up");
+        actor.start().await;
+        info!(session = %config.session, key = keys.prefix(), "session host up");
 
         let task = tokio::spawn({
             let cancel = cancel.clone();
@@ -286,7 +256,7 @@ impl SessionHost {
                         cancel,
                         hb_rx,
                         access_rx,
-                        (handshakes, ctl, state, views),
+                        (handshakes, ctl, state_queries, views),
                         presence,
                     )
                     .await;
@@ -422,51 +392,26 @@ impl Drop for SessionHost {
     }
 }
 
-struct HostActor {
-    transport: Transport,
-    peers: SharedPeers,
-    auth: HostAuth,
-    /// Signs `host/state`, `host/view/*` and `host/health`: one publication
-    /// counter.
-    signer: SignedSender,
-    /// The device view last published to each robot that asked for one.
-    views: BTreeMap<ParticipantId, DeviceView>,
-    /// Host clock at the last snapshot publish.
-    last_publish_ns: i64,
-    keys: SessionKeys,
-    config: HostConfig,
-    authority: Authority,
-    links: BTreeMap<ParticipantId, Link>,
-    /// Shared with the echo callback.
-    epoch: Arc<AtomicU64>,
-    publisher: zenoh::pubsub::Publisher<'static>,
-    /// Signed `host/health`.
-    health_out: zenoh::pubsub::Publisher<'static>,
-    snapshot_tx: watch::Sender<AuthoritySnapshot>,
-    health_tx: watch::Sender<Vec<ParticipantHealth>>,
-    events: broadcast::Sender<AuthorityEvent>,
-    store: HistoryStore,
-    /// The history subscriptions' thread, when history is on.
-    history: Option<HistorySync>,
-    /// The host's own receivers of every stream key: what the history
-    /// store opens samples with.
-    host_keys: Arc<Mutex<Keyring>>,
-    /// Grants waiting for their robots' keys.
-    waiting: HashMap<GrantId, Waiting>,
-    /// Grants a participant's end failed, still to answer.
-    failed: Vec<GrantId>,
-    /// Host clock at the last Keep.
-    last_keep: Option<i64>,
-    /// Warnings held back while their subject's last one is recent.
-    quiet: crate::quiet::Quiet,
-    /// Participants a lease has bound (holders and their robots): losing one
-    /// stops motion, so it warns; any other leaving is a lockstep peer's
-    /// normal end.
-    leased: std::collections::HashSet<ParticipantId>,
-    /// Its robots on the host's datagram path, when it offers one.
-    datagram: Option<actor::DatagramSession>,
-    /// Every key, nonce and id the host draws.
-    rng: Box<dyn Rng + Send + Sync>,
+fn settings(config: &HostConfig) -> Settings {
+    Settings {
+        tenant: config.tenant.clone(),
+        session: config.session,
+        identity: config.identity.clone(),
+        lease_grace: config.lease_grace,
+        presence_grace: config.presence_grace,
+        tick: config.tick,
+        health_log: config.health_log.is_some(),
+        offset: config.offset,
+        supports: config.supports.clone(),
+        seal: config.seal.clone(),
+        devices: config.devices.clone(),
+        pins: config.pins.clone(),
+        rearm_robots: config.rearm_robots,
+        history: config.history.enabled.then_some(config.history.bulk),
+        keep: config.keep.is_some(),
+        datagram: config.datagram.as_ref().map(|relay| relay.offer()),
+        datagram_strict: config.datagram_strict,
+    }
 }
 
 pub(crate) async fn token_declared(

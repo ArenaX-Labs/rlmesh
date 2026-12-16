@@ -7,15 +7,15 @@
 //! before the range) and the known gaps. A query must be sealed under the requester's `k_up`, and
 //! its pages are sealed under its `k_down` with the query's request id.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 use crate::wire::codec;
 use crate::wire::part::{MAX_BATCH, MAX_CHUNK_BYTES};
 use crate::wire::{
-    Applied, ChannelId, ChannelPriority, Epoch, HistoryQuery, ParticipantId, SampleBatch,
-    SampleMeta, SeqRange, SessionKeys, StreamSpec,
+    Applied, ChannelId, Epoch, HistoryQuery, ParticipantId, SampleBatch, SampleMeta, SeqRange,
+    SessionKeys, StreamSpec,
 };
 use bytes::Bytes;
 use rlmesh_protocol::auth::Keyring;
@@ -27,8 +27,9 @@ use zenoh::query::Query;
 
 use crate::authority::Access;
 use crate::clock::Clock;
+use crate::host::lock;
 use crate::host::peer::SharedPeers;
-use crate::host::{HostActor, lock};
+use crate::host::state::Wanted;
 use crate::transport::Transport;
 
 const MAX_GAPS: usize = 64;
@@ -318,8 +319,6 @@ struct Recorded {
     _subscriber: zenoh::pubsub::Subscriber<()>,
 }
 
-type Wanted = BTreeMap<StreamKey, StreamSpec>;
-
 pub(super) struct HistorySync {
     wanted: mpsc::Sender<Wanted>,
     last: Wanted,
@@ -353,7 +352,7 @@ impl HistorySync {
         })
     }
 
-    fn set(&mut self, wanted: Wanted) {
+    pub(super) fn set(&mut self, wanted: Wanted) {
         if wanted != self.last {
             self.last.clone_from(&wanted);
             let _ = self.wanted.send(wanted);
@@ -442,33 +441,10 @@ impl Subscriptions {
     }
 }
 
-impl HostActor {
-    pub(super) fn sync_history(&mut self) {
-        let Some(history) = &mut self.history else {
-            return;
-        };
-        let bulk = self.config.history.bulk;
-        let wanted: Wanted = self
-            .authority
-            .parts()
-            .flat_map(|part| {
-                [
-                    part.stream().ok(),
-                    part.applied_stream().and_then(Result::ok),
-                ]
-            })
-            .flatten()
-            .filter(|s| bulk || s.priority != ChannelPriority::Bulk)
-            .map(|s| ((s.owner.clone(), s.path.clone()), s))
-            .collect();
-        history.set(wanted);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Encoding, FieldSpec, Layout, Sample};
+    use crate::wire::{ChannelPriority, Encoding, FieldSpec, Layout, Sample};
 
     fn ring(fields: Vec<FieldSpec>) -> Ring {
         Ring {

@@ -6,10 +6,10 @@ use rlmesh_protocol::auth::issuer::StreamSlot;
 use rlmesh_protocol::crypto::Kind;
 use tracing::warn;
 
-use crate::host::{HostActor, lock};
-use crate::transport::{CONTROL_PRIORITY, RESENT_CONGESTION};
+use crate::host::lock;
+use crate::host::state::{HostState, Io, Topic};
 
-impl HostActor {
+impl HostState {
     pub(super) fn sync_streams(&mut self) {
         let streams: Vec<StreamSlot> = self
             .authority
@@ -35,7 +35,7 @@ impl HostActor {
         }
     }
 
-    pub(super) async fn flush_keys(&mut self) {
+    pub(super) fn flush_keys(&mut self, io: &mut dyn Io) {
         let now = self.now();
         while let Some(delivery) = self.auth.issuer().host_delivery() {
             let ack = lock(&self.host_keys).apply(&delivery, now);
@@ -56,36 +56,25 @@ impl HostActor {
                 &key,
                 &codec::encode_key_delivery(&delivery),
             );
-            let sent = match sealed {
-                Ok(sealed) => self
-                    .transport
-                    .control()
-                    .put(key, sealed)
-                    .priority(CONTROL_PRIORITY)
-                    .congestion_control(RESENT_CONGESTION)
-                    .express(true)
-                    .await
-                    .map_err(|err| err.to_string()),
-                Err(err) => Err(err.to_string()),
-            };
-            if let Err(err) = sent {
-                warn!(participant = %who, %err, "key delivery failed");
+            match sealed {
+                Ok(sealed) => self.publish_on(Topic::Keys(who), sealed),
+                Err(err) => warn!(participant = %who, %err, "key delivery failed"),
             }
         }
         for id in std::mem::take(&mut self.failed) {
             let gone = CtlError::new(CtlStatus::NotAttached, "the holder or a robot left");
-            self.finish_grant(id, Err(gone)).await;
+            self.finish_grant(id, Err(gone));
         }
         let decided = self.auth.issuer().ready_grants(now);
         for (id, ready) in decided {
             let outcome = match ready {
-                Ok(()) => self.commit_grant(id).await,
+                Ok(()) => self.commit_grant(id, io),
                 Err(err) => {
                     self.auth.issuer().refuse_grant(id);
                     Err(err)
                 }
             };
-            self.finish_grant(id, outcome).await;
+            self.finish_grant(id, outcome);
         }
     }
 }

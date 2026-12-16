@@ -6,15 +6,16 @@ use tracing::{info, warn};
 
 use crate::authority::{AuthorityEvent, DeviceAccess};
 use crate::error::SessionError;
-use crate::host::HostActor;
 #[cfg(doc)]
 use crate::host::SessionHost;
+use crate::host::state::{HostState, Io, Output};
 
-impl HostActor {
-    pub(super) async fn set_access(
+impl HostState {
+    pub(super) fn set_access(
         &mut self,
         device: &str,
         entry: DeviceAccess,
+        io: &mut dyn Io,
     ) -> Result<(), SessionError> {
         if self.authority.config().access.get(device).is_none() {
             return Err(SessionError::Config(format!(
@@ -23,11 +24,11 @@ impl HostActor {
         }
         let (events, detached) = self.authority.set_access(device, entry, self.now());
         info!(%device, ?detached, "device entry changed");
-        self.access_changed(events).await;
+        self.access_changed(events, io);
         Ok(())
     }
 
-    pub(super) async fn admit(&mut self, device: Device) -> Result<(), SessionError> {
+    pub(super) fn admit(&mut self, device: Device, io: &mut dyn Io) -> Result<(), SessionError> {
         if device.id == LOCAL_DEVICE || self.authority.config().access.get(&device.id).is_some() {
             return Err(SessionError::Config(format!(
                 "device {} is local or known already",
@@ -39,11 +40,11 @@ impl HostActor {
             .authority
             .set_access(&device.id, device.access, self.now());
         info!(device = %device.id, "device admitted");
-        self.access_changed(events).await;
+        self.access_changed(events, io);
         Ok(())
     }
 
-    pub(super) async fn revoke(&mut self, device: &str) -> Result<(), SessionError> {
+    pub(super) fn revoke(&mut self, device: &str, io: &mut dyn Io) -> Result<(), SessionError> {
         if self.authority.config().access.get(device).is_none() {
             return Err(SessionError::Config(format!(
                 "device {device} has no entry on this host"
@@ -52,23 +53,21 @@ impl HostActor {
         self.auth.unenroll(device);
         let (events, detached) = self.authority.revoke(device, self.now());
         info!(%device, ?detached, "device revoked");
-        self.access_changed(events).await;
+        self.access_changed(events, io);
         Ok(())
     }
 
-    async fn access_changed(&mut self, events: Vec<AuthorityEvent>) {
+    fn access_changed(&mut self, events: Vec<AuthorityEvent>, io: &mut dyn Io) {
         let access = self.authority.config().access.clone();
-        if let Ok(mut shared) = self.store.access.write() {
-            *shared = access.clone();
-        }
-        self.record(events).await;
+        self.out.push(Output::HistoryAccess(access.clone()));
+        self.record(events, io);
         let now = self.now();
         if let Err(err) = self.auth.issuer().reauthorize(&mut *self.rng, &access, now) {
             warn!(%err, "stream keys");
         }
     }
 
-    pub(super) async fn pin(&mut self, robot: &ParticipantId, pin: Option<Pin>) {
+    pub(super) fn pin(&mut self, robot: &ParticipantId, pin: Option<Pin>, io: &mut dyn Io) {
         let device = pin.as_ref().map(|p| p.device.clone());
         let before = self.auth.pin(robot, pin);
         let embodied = self
@@ -81,7 +80,7 @@ impl HostActor {
             && (before.is_some() || device.as_deref() != Some(embodied.as_str()))
         {
             let events = self.authority.participant_lost(robot, self.now());
-            self.record(events).await;
+            self.record(events, io);
         }
     }
 }

@@ -1,7 +1,7 @@
 //! When a robot's realtime parts leave the datagram path and when they go back:
 //! the judgment alone, on the host clock's nanoseconds.
 
-use std::time::Duration;
+use core::time::Duration;
 
 use crate::clock::{elapsed, nanos};
 use crate::host::datagram::PathCounts;

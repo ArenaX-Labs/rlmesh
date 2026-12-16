@@ -8,15 +8,16 @@ use rlmesh_protocol::auth::issuer::{GrantId, GrantPart, GrantRequest, Prepared};
 use rlmesh_protocol::crypto::Kind;
 use tracing::{info, warn};
 
-use crate::host::actor::{Outcome, Waiting};
+use crate::host::lock;
 use crate::host::peer::Peer;
-use crate::host::{HostActor, lock};
+use crate::host::state::{HostState, Io, Outcome, Waiting};
 
-impl HostActor {
-    pub(super) async fn mint(
+impl HostState {
+    pub(super) fn mint(
         &mut self,
         peer: &Arc<Peer>,
         request: crate::wire::Request,
+        io: &mut dyn Io,
     ) -> Outcome {
         let now = self.now();
         let token = self.authority.reserve_token();
@@ -35,7 +36,7 @@ impl HostActor {
             .collect();
         if minted.is_empty() {
             self.authority = trial;
-            self.record(applied.events).await;
+            self.record(applied.events, io);
             return Outcome::Reply(Ok(()), applied.leases, Vec::new());
         }
         let parts: Vec<GrantPart> = minted
@@ -88,7 +89,7 @@ impl HostActor {
                         CtlStatus::LeaseBusy,
                         "preempted: a higher class's grant took this robot's last pending slot",
                     );
-                    self.finish_grant(victim, Err(preempted)).await;
+                    self.finish_grant(victim, Err(preempted));
                 }
                 self.waiting.insert(
                     id,
@@ -110,9 +111,10 @@ impl HostActor {
         }
     }
 
-    pub(super) async fn commit_grant(
+    pub(super) fn commit_grant(
         &mut self,
         id: GrantId,
+        io: &mut dyn Io,
     ) -> Result<(Vec<Lease>, Vec<IssuedKey>), CtlError> {
         let changed = |why: &str| {
             CtlError::new(
@@ -182,11 +184,11 @@ impl HostActor {
             .map(|l| trial.lease(l.channel).cloned().unwrap_or_else(|| l.clone()))
             .collect();
         self.authority = trial;
-        self.record(applied.events).await;
+        self.record(applied.events, io);
         Ok((leases, committed.keys))
     }
 
-    pub(super) async fn finish_grant(
+    pub(super) fn finish_grant(
         &mut self,
         id: GrantId,
         outcome: Result<(Vec<Lease>, Vec<IssuedKey>), CtlError>,
@@ -208,8 +210,11 @@ impl HostActor {
         for query in waiting.queries {
             let sealed = lock(&waiting.peer.down).seal(Kind::CtlReply, &key, &encoded);
             match sealed {
-                Ok(sealed) => Self::reply(query, sealed),
-                Err(err) => warn!(%err, "grant reply not sealed"),
+                Ok(sealed) => self.reply(query, sealed),
+                Err(err) => {
+                    warn!(%err, "grant reply not sealed");
+                    self.discard(query);
+                }
             }
         }
     }

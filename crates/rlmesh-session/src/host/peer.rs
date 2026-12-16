@@ -24,7 +24,6 @@ pub(super) struct Peer {
     pub(super) up: Mutex<SealReceiver>,
     pub(super) down: Mutex<SealSender>,
     pub(super) requests: Mutex<RequestWindow<Vec<u8>>>,
-    pub(super) echo: std::sync::OnceLock<zenoh::pubsub::Publisher<'static>>,
     pub(super) report: Mutex<Option<ParticipantReport>>,
 }
 
@@ -35,6 +34,10 @@ pub(super) struct Peers {
 }
 
 pub(super) type SharedPeers = Arc<RwLock<Peers>>;
+
+/// Each participant's heartbeat-echo publisher, with the generation it was declared for.
+pub(super) type Echoes =
+    Arc<RwLock<HashMap<ParticipantId, (u32, Arc<zenoh::pubsub::Publisher<'static>>)>>>;
 
 pub(super) fn on_report_sample(
     keys: &SessionKeys,
@@ -68,15 +71,25 @@ pub(super) fn on_report_sample(
 
 type HeartbeatTx = mpsc::Sender<(ParticipantId, crate::wire::Heartbeat, i64)>;
 
-pub(super) fn on_heartbeat_sample(
-    keys: &SessionKeys,
-    clock: &dyn Clock,
-    epoch: &AtomicU64,
-    peers: &SharedPeers,
-    queue: &HeartbeatTx,
-    sample: &zenoh::sample::Sample,
-    t2: i64,
-) {
+/// What the heartbeat callback opens heartbeats with, echoes them on and queues them to.
+pub(super) struct HeartbeatSink {
+    pub(super) keys: SessionKeys,
+    pub(super) clock: Arc<dyn Clock>,
+    pub(super) epoch: Arc<AtomicU64>,
+    pub(super) peers: SharedPeers,
+    pub(super) echoes: Echoes,
+    pub(super) queue: HeartbeatTx,
+}
+
+pub(super) fn on_heartbeat_sample(sink: &HeartbeatSink, sample: &zenoh::sample::Sample, t2: i64) {
+    let HeartbeatSink {
+        keys,
+        clock,
+        epoch,
+        peers,
+        echoes,
+        queue,
+    } = sink;
     let Some(id) = keys.participant_of(sample.key_expr().as_str()) else {
         return;
     };
@@ -102,7 +115,13 @@ pub(super) fn on_heartbeat_sample(
             return;
         }
     };
-    if let Some(publisher) = peer.echo.get() {
+    let echo = echoes.read().ok().and_then(|echoes| {
+        echoes
+            .get(&id)
+            .filter(|(generation, _)| *generation == peer.identity.generation)
+            .map(|(_, publisher)| publisher.clone())
+    });
+    if let Some(publisher) = echo {
         let mut down = lock(&peer.down);
         let echo = HeartbeatEcho {
             seq: heartbeat.seq,

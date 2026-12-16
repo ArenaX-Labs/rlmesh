@@ -29,6 +29,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
+use zenoh::Wait;
 
 use crate::host::lock;
 use crate::host::peer::Peer;
@@ -75,7 +76,6 @@ enum Route {
 
 pub(super) struct Down {
     pub(super) id: u16,
-    pub(super) channel: ChannelId,
     /// The newest datagram the socket had no room for.
     waiting: Mutex<Latest<(Vec<u8>, SocketAddr, Instant)>>,
     /// A chunk too large for a datagram arrived: the part goes back to the
@@ -95,7 +95,6 @@ pub(super) struct Up {
 
 pub(super) struct RobotPath {
     pub(super) robot: ParticipantId,
-    pub(super) generation: u32,
     pub(super) probe: u16,
     probe_key: String,
     peer: Arc<Peer>,
@@ -339,7 +338,6 @@ impl DatagramRelay {
         let mut routes = lock(&self.inner.routes);
         let probe = routes.ids.take()?;
         let path = Arc::new(RobotPath {
-            generation: peer.identity.generation,
             robot,
             probe,
             probe_key,
@@ -361,7 +359,7 @@ impl DatagramRelay {
         Some(path)
     }
 
-    pub(super) async fn add_down(
+    pub(super) fn add_down(
         &self,
         path: &Arc<RobotPath>,
         channel: ChannelId,
@@ -371,7 +369,6 @@ impl DatagramRelay {
         let id = lock(&self.inner.routes).ids.take()?;
         let down = Arc::new(Down {
             id,
-            channel,
             waiting: Mutex::default(),
             oversize: Mutex::default(),
             subscriber: Mutex::default(),
@@ -392,7 +389,7 @@ impl DatagramRelay {
                     }
                 }
             })
-            .await;
+            .wait();
         let subscriber = match subscriber {
             Ok(subscriber) => subscriber,
             Err(err) => {

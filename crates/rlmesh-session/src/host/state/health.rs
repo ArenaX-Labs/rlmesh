@@ -1,16 +1,15 @@
-//! Heartbeats, presence and link health, and the echo publishers.
+//! Heartbeats, presence and link health, and which echo publishers to declare.
 
 use crate::wire::codec;
 use crate::wire::{HostHealth, LinkHealth, ParticipantId};
 use rlmesh_protocol::crypto::SignedKind;
-use tracing::{debug, warn};
-use zenoh::sample::SampleKind;
+use tracing::debug;
 
-use crate::host::{HostActor, lock};
+use crate::host::lock;
+use crate::host::state::{HostState, Io, Output, Topic};
 use crate::metrics::{ParticipantHealth, Report};
-use crate::transport::{CONTROL_PRIORITY, HEARTBEAT_CONGESTION};
 
-impl HostActor {
+impl HostState {
     pub(super) fn on_heartbeat(
         &mut self,
         id: ParticipantId,
@@ -42,18 +41,20 @@ impl HostActor {
         self.authority.heartbeat(&id, heartbeat.epoch, t2);
     }
 
-    pub(super) fn on_presence(&mut self, sample: &zenoh::sample::Sample) {
-        let Some(id) = self.keys.participant_of(sample.key_expr().as_str()) else {
+    pub(super) fn on_presence(&mut self, key: &str, deleted: bool) {
+        let Some(id) = self.keys.participant_of(key) else {
             return;
         };
-        if sample.kind() == SampleKind::Delete {
+        if deleted {
             debug!(%id, "participant liveliness withdrawn: checking its heartbeats");
             self.authority.presence_hint(&id, self.now());
         }
     }
 
-    fn health(&self, now: i64) -> HostHealth {
+    fn health(&self, now: i64, io: &mut dyn Io) -> HostHealth {
         let peers = self.peers.read().ok();
+        let paths = io.paths();
+        let paths = paths.as_deref();
         let links = self
             .links
             .iter()
@@ -63,7 +64,7 @@ impl HostActor {
                     .as_ref()
                     .and_then(|p| p.current.get(id))
                     .and_then(|peer| lock(&peer.report).clone());
-                let (data_path, datagram_host) = self.data_path(id);
+                let (data_path, datagram_host, _) = self.data_path_time(id, paths);
                 LinkHealth {
                     participant: Some(id.clone()),
                     heartbeats: row.heartbeats,
@@ -95,29 +96,24 @@ impl HostActor {
         }
     }
 
-    pub(super) async fn publish_health(&mut self) {
+    pub(super) fn publish_health(&mut self, io: &mut dyn Io) {
         let now = self.now();
-        let health = self.health(now);
+        let health = self.health(now, io);
         let signed = self.signer.sign(
             SignedKind::HostHealth,
             &self.keys.host_health(),
             &codec::encode_health(&health),
         );
-        let sent = match signed {
-            Ok(signed) => self
-                .health_out
-                .put(signed)
-                .await
-                .map_err(|err| err.to_string()),
-            Err(err) => Err(err.to_string()),
-        };
-        if let Err(err) = sent {
-            debug!(%err, "health publish failed");
+        match signed {
+            Ok(signed) => self.publish_on(Topic::HostHealth, signed),
+            Err(err) => debug!(%err, "health publish failed"),
         }
     }
 
-    pub(super) fn health_rows(&self) -> Vec<ParticipantHealth> {
+    pub(super) fn health_rows(&self, io: &mut dyn Io) -> Vec<ParticipantHealth> {
         let now = self.now();
+        let paths = io.paths();
+        let paths = paths.as_deref();
         self.links
             .iter()
             .map(|(id, link)| {
@@ -132,15 +128,15 @@ impl HostActor {
                     .collect();
                 row.chunk_timing = link.chunk_timing.clone();
                 row.chunks_accepted = link.chunks_accepted;
-                (row.data_path, row.datagram_host, row.path_time) = self.data_path_time(id);
-                row.datagram_relay = self.datagram_relay(id);
+                (row.data_path, row.datagram_host, row.path_time) = self.data_path_time(id, paths);
+                row.datagram_relay = self.datagram_relay(id, paths);
                 row.datagram_board = link.datagram;
                 row
             })
             .collect()
     }
 
-    pub(super) async fn declare_echo(&self, id: &ParticipantId) -> u32 {
+    pub(super) fn declare_echo(&mut self, id: &ParticipantId) -> u32 {
         let Some(peer) = self
             .peers
             .read()
@@ -149,22 +145,11 @@ impl HostActor {
         else {
             return 0;
         };
-        if peer.echo.get().is_none() {
-            match self
-                .transport
-                .control()
-                .declare_publisher(self.keys.heartbeat_echo(id))
-                .priority(CONTROL_PRIORITY)
-                .congestion_control(HEARTBEAT_CONGESTION)
-                .express(true)
-                .await
-            {
-                Ok(publisher) => {
-                    let _ = peer.echo.set(publisher);
-                }
-                Err(err) => warn!(%id, %err, "echo publisher"),
-            }
-        }
-        peer.identity.generation
+        let generation = peer.identity.generation;
+        self.out.push(Output::DeclareEcho {
+            participant: id.clone(),
+            generation,
+        });
+        generation
     }
 }
