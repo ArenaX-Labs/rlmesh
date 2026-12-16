@@ -48,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Fixed
 
+- An actuator with `dim` 0 is refused when its spec or tags are read, as a state field already was. It was accepted and bound as an empty segment.
 - A state part that sets only `role` and `polarity` keeps its polarity when its spec is serialized. It was written as the bare role, so a published spec lost the polarity.
 - `rlmeshd --version` (and `-V`) prints what `rlmesh --version` does, under its own name (`rlmeshd 0.2.0-alpha.6 (1a2b3c4d5e6f)`), where it failed with `unexpected argument '--version' found`.
 - An actuator's `invert` keeps a continuous command within its range. It reflects the value, `low + high - value`, within the env actuator's range (by default the action space's bounds), else the model's, where it used to negate it. A model declaring `range=(0, 1), invert=True` against a `(0, 1)` gripper sent `-0.3` for `0.3`, and now sends `0.7`. On a range symmetric about zero, such as `(-1, 1)`, nothing changes.

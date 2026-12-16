@@ -187,6 +187,9 @@ impl TryFrom<ActionWire> for Action {
                 return Err(format!("actuator {:?} fill must be finite", component.role));
             }
             let locus = format!("actuator {:?}", component.role);
+            if component.dim < 1 {
+                return Err(format!("{locus}: dim must be >= 1, got {}", component.dim));
+            }
             crate::spec::conventions::check_unit(component.unit, &locus)?;
             if let Some(encoding) = component.encoding.as_ref().map(|encoding| encoding.base())
                 && encoding.is_sink()
@@ -340,6 +343,17 @@ mod tolerant_field_contract {
 #[cfg(test)]
 mod opaque_actuator_contract {
     use super::Action;
+
+    #[test]
+    fn a_zero_width_actuator_is_rejected() {
+        for json in [
+            r#"{"components": [{"role": "action/gripper", "dim": 0}]}"#,
+            r#"{"components": [{"dim": 0}]}"#,
+        ] {
+            let err = serde_json::from_str::<Action>(json).unwrap_err();
+            assert!(err.to_string().contains("dim must be >= 1"), "got: {err}");
+        }
+    }
 
     #[test]
     fn role_less_actuator_carries_only_dim_and_fill() {
