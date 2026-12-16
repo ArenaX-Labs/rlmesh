@@ -9,12 +9,12 @@ mod model;
 mod nested;
 mod peer_info;
 mod sandbox;
-#[cfg(test)]
-mod secret_traces;
 mod server;
 mod session;
 mod spaces;
 mod telemetry;
+#[cfg(test)]
+mod tests;
 mod types;
 mod viewer;
 mod warnings_bridge;

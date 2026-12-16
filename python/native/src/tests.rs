@@ -111,12 +111,7 @@ fn no_secret_reaches_a_subscriber() {
     dir.create(scratch.join("state")).expect("state dir");
     dir.create(scratch.join("runtime")).expect("runtime dir");
     let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "--exact",
-            "secret_traces::child",
-            "--nocapture",
-            "--test-threads=1",
-        ])
+        .args(["--exact", "tests::child", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
         .env(
             rlmesh_session::address::HOST_IDENTITY_VAR,
