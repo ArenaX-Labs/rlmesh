@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
@@ -421,26 +422,7 @@ def test_step_event_read_is_lazy_and_never_resolves_unless_called(
     assert len(recorder.events) == 1
 
 
-def test_invalid_execution_horizon_raises_value_error_at_entry() -> None:
-    with pytest.raises(ValueError, match="execution_horizon must be >= 1"):
-        rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), execution_horizon=0)
-    with pytest.raises(ValueError, match="execution_horizon must be >= 1"):
-        rlmesh.run(rlmesh.Model(lambda obs: 0), _TinyEnv(), execution_horizon=-2)
-
-
-def test_negative_prefetch_lead_is_rejected_at_entry() -> None:
-    with pytest.raises(ValueError, match="prefetch_lead must be >= 0"):
-        rlmesh.run(rlmesh.Model(lambda obs: 0), _TinyEnv(), prefetch_lead=-1)
-    with pytest.raises(ValueError, match="prefetch_lead must be >= 0"):
-        rlmesh.Model(lambda obs: 0).run(_TinyEnv(), prefetch_lead=-1)
-
-
-def test_execution_horizon_over_the_bound_is_rejected() -> None:
-    with pytest.raises(ValueError, match="execution_horizon must be <= 1024"):
-        rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), execution_horizon=1025)
-
-
-def test_execution_horizon_over_the_declared_chunk_is_rejected() -> None:
+def _chunk4() -> rlmesh.Model:
     class _Chunky(rlmesh.Model):
         native_chunk = 4
 
@@ -450,8 +432,50 @@ def test_execution_horizon_over_the_declared_chunk_is_rejected() -> None:
         def predict_chunk(self, observation: object) -> list[int]:
             return [0, 1, 2, 3]
 
-    with pytest.raises(ValueError, match="native_chunk=4"):
-        _Chunky().bind(_ForeverEnv(), execution_horizon=8)
+    return _Chunky()
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        pytest.param(
+            lambda: rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), execution_horizon=0),
+            "execution_horizon must be >= 1",
+            id="bind-zero",
+        ),
+        pytest.param(
+            lambda: rlmesh.run(
+                rlmesh.Model(lambda obs: 0), _TinyEnv(), execution_horizon=-2
+            ),
+            "execution_horizon must be >= 1",
+            id="run-negative",
+        ),
+        pytest.param(
+            lambda: rlmesh.Model(lambda obs: 0).bind(
+                _TinyEnv(), execution_horizon=1025
+            ),
+            "execution_horizon must be <= 1024",
+            id="bind-over-the-bound",
+        ),
+        pytest.param(
+            lambda: _chunk4().bind(_ForeverEnv(), execution_horizon=8),
+            "native_chunk=4",
+            id="bind-over-the-declared-chunk",
+        ),
+    ],
+)
+def test_an_invalid_execution_horizon_is_rejected_at_entry(
+    call: Callable[[], object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        call()
+
+
+def test_negative_prefetch_lead_is_rejected_at_entry() -> None:
+    with pytest.raises(ValueError, match="prefetch_lead must be >= 0"):
+        rlmesh.run(rlmesh.Model(lambda obs: 0), _TinyEnv(), prefetch_lead=-1)
+    with pytest.raises(ValueError, match="prefetch_lead must be >= 0"):
+        rlmesh.Model(lambda obs: 0).run(_TinyEnv(), prefetch_lead=-1)
 
 
 def test_unchunked_warning_points_at_the_caller() -> None:
