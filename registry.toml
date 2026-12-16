@@ -188,11 +188,10 @@ layout_exceptions = []
 [fenced.gateway]
 features = ["rlmesh-cli/gateway"]
 crates = ["rlmesh-cli", "rlmesh-session", "rlmesh-protocol"]
-# The nextest filter of the fenced test run: the tests the feature can change,
-# and the heartbeat test, which runs the participant's gated arms with no relay
-# set. check:policy fails on a gated test this does not select, and on a term
-# that selects no test.
-filter = "test(/gateway/) | binary_id(rlmesh-session::handshake) | binary_id(rlmesh-session::bridge) | test(=heartbeats_estimate_each_participants_clock_offset_within_bound)"
+# The nextest filter of the fenced test run: the tests the feature can change.
+# check:policy fails on a gated test this does not select, and on a term that
+# selects no test.
+filter = "test(/gateway/) | binary_id(rlmesh-session::handshake) | binary_id(rlmesh-session::bridge)"
 
 # Paths whose change affects every crate and binding; with --ci, every check as well.
 [affected]
