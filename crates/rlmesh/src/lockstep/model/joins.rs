@@ -408,6 +408,53 @@ mod tests {
         target.close().await.unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_model_invited_where_no_driver_joins_leaves_the_session() {
+        let binding = ModelBinding::bind(":0/abandoned").await.unwrap();
+        let address = binding.address();
+        let cancel = CancellationToken::new();
+        let service = Arc::new(ModelService::new(
+            crate::model::random::RandomSampleHandler::default(),
+            String::new(),
+        ));
+        let served = tokio::spawn(binding.serve(service, Duration::from_secs(2), cancel.clone()));
+        let mut target = rlmesh_session::address::host_at(
+            "127.0.0.1:0".parse().unwrap(),
+            "bench",
+            Duration::from_secs(1),
+            false,
+        )
+        .await
+        .unwrap();
+        let session = target.address.invite();
+        let hold = leaving::hold("abandoned");
+
+        let own = ModelConnection::connect(&address, "driver", Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (reply, _) = own
+            .link
+            .call(
+                &ModelRequest::Join {
+                    session: session.clone(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, ModelReply::Done), "{reply:?}");
+        own.close().await;
+        hold.leaving.notified().await;
+        leaving::waits(&ParticipantId::new("abandoned").unwrap());
+
+        let late = format!("{session}/abandoned");
+        let late = ModelConnection::connect(&late, "late", Duration::from_millis(250)).await;
+        assert!(late.is_err(), "the model stayed in an abandoned session");
+        cancel.cancel();
+        served.await.unwrap().unwrap();
+        target.close().await.unwrap();
+    }
+
     #[test]
     fn dropping_a_model_answering_in_a_session_takes_no_wakeup_of_another_future() {
         let runtime = tokio::runtime::Runtime::new().unwrap();

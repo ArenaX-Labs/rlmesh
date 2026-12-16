@@ -298,10 +298,6 @@ async fn a_served_model_answers_in_the_session_it_is_invited_into() {
         .unwrap();
     assert!(matches!(reply, ModelReply::Done), "{reply:?}");
     own.close().await;
-    tokio::time::sleep(Duration::from_millis(3500)).await;
-    let late = format!("{session}/echo");
-    let late = ModelConnection::connect(&late, "late", Duration::from_secs(1)).await;
-    assert!(late.is_err(), "the model stayed in an abandoned session");
 
     let mut model = ServedModel::new(address, Duration::from_secs(10));
     model.join("127.0.0.1:1/nowhere").await.unwrap();
