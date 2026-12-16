@@ -90,6 +90,7 @@ pub struct Model {
 
 struct Handle {
     shared: Arc<Shared>,
+    drop_grace: Duration,
 }
 
 impl Drop for Handle {
@@ -107,7 +108,7 @@ impl Drop for Handle {
                 let _ = done.send(());
             });
         if wait {
-            let _ = finished.recv_timeout(SERVE_GRACE);
+            let _ = finished.recv_timeout(self.drop_grace);
         }
     }
 }
@@ -193,11 +194,22 @@ pub(crate) fn construct(
     };
     let shared = Shared::start(policy, resolved, on_episode_end, on_close)?;
     Ok(Model {
-        handle: Arc::new(Handle { shared }),
+        handle: Arc::new(Handle {
+            shared,
+            drop_grace: SERVE_GRACE,
+        }),
     })
 }
 
 impl Model {
+    #[cfg(test)]
+    pub(crate) fn with_drop_grace(mut self, grace: Duration) -> Self {
+        Arc::get_mut(&mut self.handle)
+            .expect("the only handle to a new model")
+            .drop_grace = grace;
+        self
+    }
+
     /// Build a model from `source`, loading it now with an empty config. A
     /// closure is a policy too (`Model::new(|obs| Ok(..),
     /// ModelOptions::default())`).

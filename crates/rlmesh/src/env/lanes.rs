@@ -53,6 +53,7 @@ struct LaneActor {
 pub struct LaneEnv {
     lanes: Vec<LaneActor>,
     abandoned: Option<JoinThreads>,
+    join_grace: Duration,
     observation_space: spaces::SpaceSpec,
     action_space: spaces::SpaceSpec,
     env_contract: spaces::EnvContract,
@@ -91,6 +92,7 @@ impl LaneEnv {
         Ok(Self {
             lanes,
             abandoned: None,
+            join_grace: LANE_JOIN_GRACE,
             observation_space,
             action_space,
             env_contract,
@@ -99,6 +101,12 @@ impl LaneEnv {
 
     pub(crate) fn track_abandoned(&mut self, threads: JoinThreads) {
         self.abandoned = Some(threads);
+    }
+
+    #[cfg(test)]
+    fn with_join_grace(mut self, grace: Duration) -> Self {
+        self.join_grace = grace;
+        self
     }
 
     /// The lane count (the endpoint's vector width).
@@ -180,7 +188,7 @@ impl Drop for LaneEnv {
         // Close every mailbox first so lanes wind down concurrently; the bounded join ensures each env is dropped
         // before this returns (an unjoined lane dropping a Python env after interpreter finalization is a crash).
         drop(senders);
-        let deadline = Instant::now() + LANE_JOIN_GRACE;
+        let deadline = Instant::now() + self.join_grace;
         for thread in threads {
             if thread.thread().id() == std::thread::current().id() {
                 continue;

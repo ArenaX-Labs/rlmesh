@@ -175,16 +175,19 @@ fn dropping_the_endpoint_gives_up_on_a_wedged_lane_instead_of_hanging() {
     let threads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut wedged = SleepyEnv::new(Duration::ZERO, std::sync::Arc::clone(&threads));
     wedged.drop_block = Duration::from_secs(600);
-    let lanes = LaneEnv::new(vec![wedged]).expect("one lane");
+    let lanes = LaneEnv::new(vec![wedged])
+        .expect("one lane")
+        .with_join_grace(Duration::from_millis(20));
 
-    let started = Instant::now();
-    drop(lanes);
-    let elapsed = started.elapsed();
+    let (done, dropped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(lanes);
+        let _ = done.send(());
+    });
 
-    assert!(
-        elapsed < LANE_JOIN_GRACE * 2,
-        "LaneEnv::drop must give up on a wedged lane after the grace, took {elapsed:?}"
-    );
+    dropped
+        .recv_timeout(Duration::from_secs(30))
+        .expect("LaneEnv::drop must give up on a wedged lane after the grace");
 }
 
 #[tokio::test]

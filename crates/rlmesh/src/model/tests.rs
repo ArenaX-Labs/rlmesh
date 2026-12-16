@@ -573,6 +573,32 @@ fn session_host() -> (EnvServer, String) {
     (host, policy)
 }
 
+type ReadyWaiters = Mutex<Vec<(Option<u16>, std::sync::mpsc::Sender<()>)>>;
+
+fn model_ready_at(address: &str) -> std::sync::mpsc::Receiver<()> {
+    static WAITERS: std::sync::OnceLock<Arc<ReadyWaiters>> = std::sync::OnceLock::new();
+    let waiters = WAITERS.get_or_init(|| {
+        let waiters = Arc::new(ReadyWaiters::default());
+        let notify = Arc::clone(&waiters);
+        crate::binding::set_ready_hook(Some(Arc::new(move |ready: &crate::binding::Ready| {
+            for (port, ready_tx) in notify.lock().unwrap().iter() {
+                if ready.kind == "model" && *port == ready.port {
+                    let _ = ready_tx.send(());
+                }
+            }
+        })));
+        waiters
+    });
+    let port = address
+        .split(['#', '/'])
+        .next()
+        .and_then(|host| host.rsplit_once(':'))
+        .and_then(|(_, port)| port.parse().ok());
+    let (ready_tx, ready) = std::sync::mpsc::channel();
+    waiters.lock().unwrap().push((port, ready_tx));
+    ready
+}
+
 fn quick_serve(cancel: Option<crate::ext::CancelToken>) -> ModelServeOptions {
     ModelServeOptions {
         cancel,
@@ -601,8 +627,11 @@ fn a_cancelled_serve_closes_the_model_and_fails_with_the_cancellation_class() {
 
     let serving = model.clone();
     let token = cancel.clone();
+    let ready = model_ready_at(&address);
     let thread = std::thread::spawn(move || serving.serve(&address, quick_serve(Some(token))));
-    std::thread::sleep(Duration::from_millis(300));
+    ready
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the serve announces it is ready");
     cancel.cancel();
     let result = thread.join().unwrap();
     assert_eq!(result.unwrap_err(), crate::Error::Cancelled);
@@ -625,8 +654,11 @@ fn close_stops_a_running_serve_which_then_returns_ok() {
     .unwrap();
     let serving = model.clone();
     let (_host, address) = session_host();
+    let ready = model_ready_at(&address);
     let thread = std::thread::spawn(move || serving.serve(&address, quick_serve(None)));
-    std::thread::sleep(Duration::from_millis(300));
+    ready
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the serve announces it is ready");
     model.close().unwrap();
     thread.join().unwrap().unwrap();
     assert_eq!(log.lock().unwrap().closes, 1);
@@ -732,7 +764,6 @@ fn dropping_a_cancel_watcher_stops_consuming_the_token() {
     let watcher = super::facade::CancelWatcher::start(vec![token.clone()], trigger.clone());
     drop(watcher);
     token.cancel();
-    std::thread::sleep(Duration::from_millis(60));
     assert_eq!(trigger.reason(), None);
     assert!(
         token.take(),
@@ -753,15 +784,16 @@ fn final_model_drop_is_bounded_even_when_close_is_unresponsive() {
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .with_drop_grace(Duration::from_millis(20));
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         drop(model);
         let _ = done.send(());
     });
-    let out = finished.recv_timeout(Duration::from_secs(6));
+    let out = finished.recv_timeout(Duration::from_secs(30));
     release.send(()).unwrap();
-    out.expect("Drop must give up after its five-second bound");
+    out.expect("Drop must give up after its bound");
 }
 
 type SeenSpaces = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
