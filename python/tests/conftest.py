@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import tempfile
+from collections.abc import Iterator
 
 import pytest
 
@@ -12,6 +13,17 @@ if "RLMESH_RUNTIME_DIR" not in os.environ:
     _runtime_dir = tempfile.mkdtemp(prefix="rlmesh-test-runtime-")
     atexit.register(shutil.rmtree, _runtime_dir, ignore_errors=True)
     os.environ["RLMESH_RUNTIME_DIR"] = _runtime_dir
+
+
+@pytest.fixture(autouse=True)
+def _restore_environ() -> Iterator[None]:
+    saved = dict(os.environ)
+    yield
+    for key in os.environ.keys() - saved.keys():
+        del os.environ[key]
+    for key, value in saved.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
 
 
 @pytest.fixture
