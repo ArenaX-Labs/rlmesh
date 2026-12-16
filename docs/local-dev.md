@@ -1,7 +1,5 @@
 # Local Development
 
-This page covers the maintainer workflow for the RLMesh repository.
-
 ## Requirements
 
 Install Git and [mise](https://mise.jdx.dev/getting-started.html). The remaining tools are pinned in `mise.toml`, including Python, Rust, uv, Protobuf tooling, and release build helpers.
@@ -10,52 +8,18 @@ The root `mise.toml` also creates and sources the repository `.venv` automatical
 
 ## Setup
 
-Install mise-managed tools:
-
 ```bash
-mise install
-```
-
-Then sync the Python development environment and install git hooks:
-
-```bash
-mise run setup
+mise install      # the pinned tools
+mise run setup    # the Python environment and the git hooks
 ```
 
 `mise run setup:python` syncs the Python environment alone. The wheel build tasks install the extra Python and the Rust targets they need themselves.
 
 ## Daily Checks
 
-Run static checks without modifying source files:
+`mise run check` runs the static checks without modifying source files. The Node addon (`javascript/native`) and the wasm crate (`javascript/wasm`) are members of the Rust workspace, so `check` formats and lints them for this machine, with no browser tools.
 
-```bash
-mise run check
-```
-
-The Node addon (`javascript/native`) and the wasm crate (`javascript/wasm`) are members of the Rust workspace, so `check` formats and lints them for this machine, with no browser tools.
-
-Run the default test set:
-
-```bash
-mise run test
-```
-
-Run what a pull request's CI job runs: `check`, then `test:ci` (which adds the API surface, examples, system harness, and an installed-wheel system profile), then the C/C++ package verification:
-
-```bash
-mise run ci
-```
-
-For faster iteration, run one part, or `mise watch <task>` to rerun a task on every file change:
-
-```bash
-mise run fmt --check
-mise run lint
-mise run typecheck
-mise run test:rust
-mise run test:python:unit
-mise run test:python:integration
-```
+`mise run test` runs the default test set, and `mise run ci` what a pull request's CI job runs. [Testing](testing.md) describes both. `mise watch <task>` reruns a task on every file change.
 
 `mise run fix` applies the safe clippy and ruff fixes and formats. `mise run deps:outdated` reports newer tools, crates and Python dependencies.
 
@@ -70,11 +34,9 @@ The format task and the commit hooks run `.venv/bin/ruff` directly, so a commit 
 
 At any other time the last build stays loaded. When a source build was stamped from a commit other than the checkout's HEAD, rlmesh warns once, on first use of the native core, to run `mise run build:python:develop`. Set `RLMESH_STALE_CHECK=0` to skip the check. Installed wheels are never checked.
 
-See [testing](testing.md) for the full test layering.
-
 ## Affected Tests and the Compile Cache
 
-`mise run test:affected` runs Rust tests (under [nextest](https://nexte.st)) for crates changed since `origin/main` plus every crate that depends on them, and the Python tests when Python sources or the extension crate are affected. Pass `-- --base <ref>` to compare elsewhere, or `-- --dry-run` to print the selection.
+`mise run test:affected` runs the tests a change can reach. Pass `-- --base <ref>` to compare against another commit, or `-- --dry-run` to print the selection.
 
 mise installs [sccache](https://github.com/mozilla/sccache), and CI compiles through it. It is off locally. To share compiled crates between checkouts, set `RUSTC_WRAPPER = "sccache"` under `[env]` in a gitignored `mise.local.toml`; `sccache --show-stats` shows hit rates.
 
@@ -82,18 +44,7 @@ uv uses one per-user cache (`~/.cache/uv`) for every checkout and hardlinks from
 
 ## Build
 
-Build the Rust workspace and current-platform Python wheels:
-
-```bash
-mise run build
-```
-
-Build only one side:
-
-```bash
-mise run build:rust
-mise run build:python
-```
+`mise run build` builds the Rust workspace and the current platform's Python wheels; `build:rust` and `build:python` build one side.
 
 Local wheel builds may use plain `linux_*` tags for smoke testing. Release wheels must use uploadable platform tags such as `manylinux`, `musllinux`, `macosx`, or `win`.
 
@@ -120,7 +71,3 @@ A build from this checkout is a **dev build**: `crates/rlmesh/build.rs` stamps i
 ## Docs
 
 The user docs and the Python API reference are published at [rlmesh.dev/docs](https://rlmesh.dev/docs/). Generate an API reference from this checkout with `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>`. This `docs/` directory keeps the maintainer docs, the CLI reference, the workflow edition specs, the language parity spec that `check:parity` reads, and the env tags JSON grammar.
-
-## Release Gate
-
-The release gate is `mise run release:check`. [Release check](testing.md#release-check) says what it runs, and [release](release.md) describes the release process.

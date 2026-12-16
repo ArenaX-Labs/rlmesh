@@ -1,26 +1,8 @@
 # Testing
 
-RLMesh uses a few test layers so local iteration stays fast while release checks still exercise packaged artifacts.
-
 ## Fast Tests
 
-Run the default Rust, Python unit, and Python integration tests:
-
-```bash
-mise run test
-```
-
-Focused variants:
-
-```bash
-mise run test:rust
-mise run test:python
-mise run test:python:unit
-mise run test:python:integration
-mise run test:python:conformance
-mise run test:python:perf
-mise run test:rust:slow
-```
+`mise run test` runs the default Rust, Python unit and Python integration tests. `mise tasks` lists the focused variants under `test:`.
 
 `test:python:perf` runs the tests marked `perf`, the ones that hold a
 wall-clock budget. A busy machine fails them whatever the code does, so every
@@ -50,8 +32,8 @@ mise run test:affected
 
 `test:affected` runs the Python tests itself. For every other binding or
 integration the change reaches, it prints the task that tests it, taken from
-`registry.toml`. C# and Unity are not part of CI. Use `mise run test:csharp` to
-run the managed suite directly.
+`registry.toml`. CI does not build or test the C#, Unity, Node or browser
+bindings; run their tasks directly.
 
 The Windows wheel is cross-built only at release, so the same planner selects
 `check:windows` for any change reaching the extension crate (and for workspace
@@ -67,13 +49,6 @@ first exercised by the release build.
 Rust tests run under [cargo-nextest](https://nexte.st) (configured in `.config/nextest.toml`); doctests still run through `cargo test --doc`.
 
 A loopback host leaves its key and link-gate files in the runtime directory. On Unix, nextest (every repo task, and a bare `cargo nextest run`) points `RLMESH_RUNTIME_DIR` at `target/rlmesh-test-runtime` unless it is already set; the Python suites use a temporary one. A bare `cargo test` does not: its hosts write to your real runtime directory and remove their files when they close.
-
-Rerun a task whenever a file changes:
-
-```bash
-mise watch test:rust
-mise watch test:python:unit
-```
 
 ## CI Parity
 
@@ -102,13 +77,7 @@ CC=gcc CXX=g++ mise run test:cpp
 
 ## API Surface Tests
 
-The Python API surface tests check exported symbols, native stub exports, and the stable API surface snapshot:
-
-```bash
-mise run test:python:api-surface
-```
-
-Run these when changing public Python modules, generated native stubs, or package exports.
+`mise run test:python:api-surface` checks exported symbols, native stub exports and the stable API surface snapshot.
 
 Every public Python symbol carries a stability label: Stable, Experimental, Bridge (a Python-only conversion helper) or Internal (binding plumbing). The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`, and the snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. `[api.*]` in `registry.toml` gives the Rust, C and C++ surfaces their labels (Preview or Experimental), and `check:policy` checks it.
 
@@ -124,44 +93,18 @@ It runs weekly in the `Dependency Floors` workflow and in `release:check`, so a 
 
 ## System Harness Tests
 
-The system harness tests validate the runner and private fixture package without building or installing a wheel:
-
-```bash
-mise run test:system:harness
-```
-
-Fixture scenarios and deterministic trace baselines live under `tests/system`.
+`mise run test:system:harness` validates the runner and private fixture package without building or installing a wheel. Fixture scenarios and deterministic trace baselines live under `tests/system`.
 
 ## Installed-Artifact System Tests
 
-Installed-artifact system tests validate built Python wheels in clean `uv` environments. They cover process boundaries, optional dependencies, deterministic traces, and artifact-level benchmark signal.
-
-List profiles and scenarios:
+Installed-artifact system tests validate built Python wheels in clean `uv` environments. They cover process boundaries, optional dependencies and deterministic traces.
 
 ```bash
-mise run test:system:list
-```
-
-Run the basic profile against `python/dist`:
-
-```bash
-mise run test:system -- --dry-run
-mise run test:system
-```
-
-Run heavier optional profiles:
-
-```bash
-mise run test:system -- --profile gymnasium
-mise run test:system -- --profile torch
-mise run test:system -- --profile mujoco
+mise run test:system:list                      # profiles and scenarios
+mise run test:system                           # the basic profile against python/dist
+mise run test:system -- --profile gymnasium    # also torch, mujoco
 mise run test:system:heavy
-```
-
-Clean system-test environments, logs, and reports:
-
-```bash
-mise run test:system:clean
+mise run test:system:clean                     # environments, logs and reports
 ```
 
 ## Sandbox Docker Gate
@@ -218,13 +161,7 @@ A runner relies on these rules:
 
 ## Release Check
 
-The local release gate combines static checks, tests, package verification, wheel builds, and installed-artifact validation:
-
-```bash
-mise run release:check
-```
-
-It includes the sandbox Docker gate with `--require`, so the release machine
+`mise run release:check` is the local release gate. It includes the sandbox Docker gate with `--require`, so the release machine
 needs a Docker daemon, and `test:python:wire-previous`, which installs the last
 release from PyPI and checks that it and this tree refuse each other by name
 when the session wire revision has changed since (it skips when it has not).

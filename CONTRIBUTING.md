@@ -59,5 +59,4 @@ Maintainer release process notes live in [docs/release.md](docs/release.md).
 
 - Keep Python public API changes reflected in `python/surface/api_surface.json`.
 - Keep generated native stubs current with `mise run generate:python`.
-- Keep release-prep changes scoped and testable.
 - Before adding a workflow edition default, read [Adding a Default](docs/editions/index.md#adding-a-default): a default the other side applies is published, never looked up by edition name.

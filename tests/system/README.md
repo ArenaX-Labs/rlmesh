@@ -56,8 +56,6 @@ model = "gymnasium.pendulum_zero_numpy"
 env = { gym = "Pendulum-v1" }
 ```
 
-IsaacSim and longer soak hooks are intentionally not part of this profile set yet; add them later as explicit profiles when the simulator launch contract is ready.
-
 ## Performance Drift
 
 The `perf` profile times the tensor conversion paths (NumPy/Torch/JAX views, encode/import copies) at 1 KiB / 1 MiB / 8 MiB in clean installed-wheel venvs:
