@@ -33,6 +33,9 @@ fn a_started_server_serves_the_gymnasium_shape_and_closes_the_env() {
     assert_eq!(observation, Value::Int(2));
     assert_eq!(reward, 1.0);
     assert_eq!(info.get("completed_episodes"), Some(&Value::Int(0)));
+    let (_, _, terminated, _, info) = step(&mut remote, 1).unwrap();
+    assert!(terminated);
+    assert_eq!(info.get("completed_episodes"), Some(&Value::Int(1)));
     remote.close().unwrap();
     remote.close().unwrap();
     let err = remote.reset(None, None).unwrap_err();
@@ -55,6 +58,80 @@ fn a_started_server_serves_the_gymnasium_shape_and_closes_the_env() {
     assert_eq!(
         err.to_string(),
         "serve() called after the server has been stopped"
+    );
+}
+
+struct InfoKeys;
+
+impl Env for InfoKeys {
+    fn observation_space(&self) -> Space {
+        Discrete::new(5, DiscreteOptions::default()).unwrap().into()
+    }
+    fn action_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn reset(&mut self, _: Option<i64>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        let mut info = InfoDict::new();
+        info.insert("episode_ids", supplied_ids());
+        Ok((Value::Int(0), info))
+    }
+    fn step(&mut self, _: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        let mut info = InfoDict::new();
+        info.insert("episode_ids", supplied_ids());
+        info.insert("completed_episodes", Value::Text("env-value".into()));
+        Ok((Value::Int(1), 1.0, true, false, info))
+    }
+}
+
+fn supplied_ids() -> Value {
+    Value::List(vec![Value::Text("env-supplied".into())])
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_client_keeps_env_info_under_reserved_names_and_logs_the_shadow_once() {
+    let server = EnvServer::new(InfoKeys, quick()).unwrap();
+    server.start().unwrap();
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let mut remote = dial(server.address()).unwrap();
+        for _ in 0..2 {
+            let (_, info) = reset(&mut remote, None);
+            assert_eq!(info.get("episode_ids"), Some(&supplied_ids()));
+            let (_, _, _, _, info) = step(&mut remote, 0).unwrap();
+            assert_eq!(info.get("episode_ids"), Some(&supplied_ids()));
+            assert_eq!(
+                info.get("completed_episodes"),
+                Some(&Value::Text("env-value".into()))
+            );
+        }
+        remote.close().unwrap();
+    });
+    server.shutdown().unwrap();
+    let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logged
+            .matches("shadows the runtime-reserved info key")
+            .count(),
+        1,
+        "{logged}"
     );
 }
 
