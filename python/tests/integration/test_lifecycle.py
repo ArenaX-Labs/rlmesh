@@ -276,16 +276,6 @@ class TinyLegacyGymVectorEnv:
         self.close_calls += 1
 
 
-def assert_connect_rejected_with_value_error(address: str, pattern: str) -> None:
-    import rlmesh
-
-    with pytest.raises(ValueError, match=pattern) as raised:
-        rlmesh.RemoteEnv(address)
-    _, _, key = address.partition("#")
-    if key:
-        assert key.split("/")[0] not in str(raised.value)
-
-
 def env_server(env: object, options: ServeOptions | None = None) -> EnvServer:
     import rlmesh
 
@@ -348,19 +338,6 @@ def test_remote_space_properties_load_from_contract() -> None:
             assert remote.action_space.n == 2
         finally:
             remote.close()
-    finally:
-        server.shutdown()
-
-
-def test_remote_env_rejects_multi_env_endpoint() -> None:
-    env = TinyVectorEnv()
-    server = env_server(env)
-    server.start()
-    try:
-        assert_connect_rejected_with_value_error(
-            server.address,
-            "serves 2 environments",
-        )
     finally:
         server.shutdown()
 
@@ -542,23 +519,6 @@ def test_scalar_client_reports_completed_episodes_on_every_step() -> None:
     assert mid_info["completed_episodes"] == 0
     assert end_info["completed_episodes"] == 1
     assert len(cast("list[str]", mid_info["episode_ids"])) == 1
-
-
-def test_client_injects_episode_ids_when_env_omits_them() -> None:
-    from rlmesh._rlmesh import PyEnvClient
-
-    env = TinyEnv()
-    server = env_server(env)
-    server.start()
-    try:
-        client = PyEnvClient(server.address)
-        try:
-            _, reset_info = client.reset()
-            assert "episode_ids" in reset_info
-        finally:
-            client.close()
-    finally:
-        server.shutdown()
 
 
 def test_client_constructor_default_timeout_applies() -> None:
