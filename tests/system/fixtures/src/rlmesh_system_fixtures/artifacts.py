@@ -11,6 +11,8 @@ from importlib.metadata import distribution, version
 from pathlib import Path
 from typing import Any
 
+SIZES = (1024, 1024 * 1024, 8 * 1024 * 1024)
+
 
 @dataclass(frozen=True)
 class Measurement:
@@ -50,12 +52,7 @@ def main() -> int:
     measurements: list[Measurement] = []
     for artifact in args.artifact:
         measurements.extend(
-            run_artifact(
-                artifact,
-                tier=args.tier,
-                samples=args.samples,
-                warmups=args.warmups,
-            )
+            run_artifact(artifact, samples=args.samples, warmups=args.warmups)
         )
 
     report: dict[str, Any] = {
@@ -89,40 +86,36 @@ def assert_installed_wheel() -> None:
         raise AssertionError("installed rlmesh distribution has no WHEEL metadata")
 
 
-def run_artifact(
-    name: str, *, tier: str, samples: int, warmups: int
-) -> list[Measurement]:
+def run_artifact(name: str, *, samples: int, warmups: int) -> list[Measurement]:
     if name in {"tensor-numpy-view", "tensor-numpy-readonly"}:
-        return tensor_numpy_readonly(tier=tier, samples=samples, warmups=warmups)
+        return tensor_numpy_readonly(samples=samples, warmups=warmups)
     if name == "tensor-numpy-copy":
-        return tensor_numpy_copy(tier=tier, samples=samples, warmups=warmups)
+        return tensor_numpy_copy(samples=samples, warmups=warmups)
     if name in {"tensor-torch-view", "tensor-torch-readonly"}:
-        return tensor_torch_readonly(tier=tier, samples=samples, warmups=warmups)
+        return tensor_torch_readonly(samples=samples, warmups=warmups)
     if name == "tensor-torch-copy":
-        return tensor_torch_copy(tier=tier, samples=samples, warmups=warmups)
+        return tensor_torch_copy(samples=samples, warmups=warmups)
     if name == "tensor-export-copy":
-        return tensor_export_copy(tier=tier, samples=samples, warmups=warmups)
+        return tensor_export_copy(samples=samples, warmups=warmups)
     if name == "tensor-torch-export-copy":
-        return tensor_torch_export_copy(tier=tier, samples=samples, warmups=warmups)
+        return tensor_torch_export_copy(samples=samples, warmups=warmups)
     if name in {"tensor-jax-view", "tensor-jax-readonly"}:
-        return tensor_jax_readonly(tier=tier, samples=samples, warmups=warmups)
+        return tensor_jax_readonly(samples=samples, warmups=warmups)
     if name == "tensor-jax-copy":
-        return tensor_jax_copy(tier=tier, samples=samples, warmups=warmups)
+        return tensor_jax_copy(samples=samples, warmups=warmups)
     if name == "tensor-dlpack-import":
-        return tensor_dlpack_import(tier=tier, samples=samples, warmups=warmups)
+        return tensor_dlpack_import(samples=samples, warmups=warmups)
     if name == "tensor-numpy-encode":
-        return tensor_numpy_encode(tier=tier, samples=samples, warmups=warmups)
+        return tensor_numpy_encode(samples=samples, warmups=warmups)
     raise SystemExit(f"unknown artifact {name!r}")
 
 
-def tensor_numpy_readonly(
-    *, tier: str, samples: int, warmups: int
-) -> list[Measurement]:
+def tensor_numpy_readonly(*, samples: int, warmups: int) -> list[Measurement]:
     import numpy as np
     from rlmesh import Tensor
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         tensor = Tensor(bytes(size), [size], "uint8")
         array = np.from_dlpack(tensor)
         assert isinstance(array, np.ndarray)
@@ -151,13 +144,13 @@ def tensor_numpy_readonly(
     return measurements
 
 
-def tensor_numpy_copy(*, tier: str, samples: int, warmups: int) -> list[Measurement]:
+def tensor_numpy_copy(*, samples: int, warmups: int) -> list[Measurement]:
     import numpy as np
     from rlmesh import Tensor
     from rlmesh import numpy as rlmesh_numpy
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         tensor = Tensor(bytes(size), [size], "uint8")
         array = rlmesh_numpy.asarray(tensor)
         assert isinstance(array, np.ndarray)
@@ -185,15 +178,13 @@ def tensor_numpy_copy(*, tier: str, samples: int, warmups: int) -> list[Measurem
     return measurements
 
 
-def tensor_torch_readonly(
-    *, tier: str, samples: int, warmups: int
-) -> list[Measurement]:
+def tensor_torch_readonly(*, samples: int, warmups: int) -> list[Measurement]:
     import torch
     from rlmesh import Tensor
     from rlmesh import torch as rlmesh_torch
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         tensor = Tensor(bytes(size), [size], "uint8")
         view = rlmesh_torch.as_tensor(tensor)
         assert isinstance(view, torch.Tensor)
@@ -220,13 +211,13 @@ def tensor_torch_readonly(
     return measurements
 
 
-def tensor_torch_copy(*, tier: str, samples: int, warmups: int) -> list[Measurement]:
+def tensor_torch_copy(*, samples: int, warmups: int) -> list[Measurement]:
     import torch
     from rlmesh import Tensor
     from rlmesh import torch as rlmesh_torch
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         tensor = Tensor(bytes(size), [size], "uint8")
         copied = rlmesh_torch.as_tensor(tensor, copy=True)
         assert isinstance(copied, torch.Tensor)
@@ -253,12 +244,22 @@ def tensor_torch_copy(*, tier: str, samples: int, warmups: int) -> list[Measurem
     return measurements
 
 
-def tensor_export_copy(*, tier: str, samples: int, warmups: int) -> list[Measurement]:
+def tensor_export_copy(*, samples: int, warmups: int) -> list[Measurement]:
     from rlmesh import Tensor
 
     measurements = []
-    for size in sizes_for_tier(tier):
-        tensor = Tensor(bytes(size), [size], "uint8")
+    for size in SIZES:
+        source = bytes(range(256)) * (size // 256)
+        tensor = Tensor(source, [size], "uint8")
+        view = memoryview(tensor)
+        assert view.readonly
+        assert view.format == "B"
+        assert view.shape == (size,)
+        assert view.nbytes == size
+        assert bytes(view) == source
+        copied = bytearray(view)
+        copied[0] ^= 0xFF
+        assert bytes(memoryview(tensor)) == source
         iterations = copy_iterations_for_size(size)
         measurements.append(
             measure(
@@ -280,14 +281,12 @@ def tensor_export_copy(*, tier: str, samples: int, warmups: int) -> list[Measure
     return measurements
 
 
-def tensor_torch_export_copy(
-    *, tier: str, samples: int, warmups: int
-) -> list[Measurement]:
+def tensor_torch_export_copy(*, samples: int, warmups: int) -> list[Measurement]:
     import torch
     from rlmesh import torch as rlmesh_torch
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         tensor = torch.zeros((size,), dtype=torch.uint8)
         iterations = copy_iterations_for_size(size)
         measurements.append(
@@ -312,13 +311,13 @@ def tensor_torch_export_copy(
     return measurements
 
 
-def tensor_jax_readonly(*, tier: str, samples: int, warmups: int) -> list[Measurement]:
+def tensor_jax_readonly(*, samples: int, warmups: int) -> list[Measurement]:
     import jax
     from rlmesh import Tensor
     from rlmesh import jax as rlmesh_jax
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         tensor = Tensor(bytes(size), [size], "uint8")
         array = rlmesh_jax.asarray(tensor)
         assert isinstance(array, jax.Array)
@@ -344,13 +343,13 @@ def tensor_jax_readonly(*, tier: str, samples: int, warmups: int) -> list[Measur
     return measurements
 
 
-def tensor_jax_copy(*, tier: str, samples: int, warmups: int) -> list[Measurement]:
+def tensor_jax_copy(*, samples: int, warmups: int) -> list[Measurement]:
     import jax
     from rlmesh import Tensor
     from rlmesh import jax as rlmesh_jax
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         tensor = Tensor(bytes(size), [size], "uint8")
         copied = rlmesh_jax.asarray(tensor).copy().block_until_ready()
         assert isinstance(copied, jax.Array)
@@ -378,12 +377,12 @@ def tensor_jax_copy(*, tier: str, samples: int, warmups: int) -> list[Measuremen
     return measurements
 
 
-def tensor_dlpack_import(*, tier: str, samples: int, warmups: int) -> list[Measurement]:
+def tensor_dlpack_import(*, samples: int, warmups: int) -> list[Measurement]:
     import numpy as np
     from rlmesh import Tensor
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         array = np.zeros(size, dtype=np.uint8)
         imported = Tensor.from_dlpack(array)
         assert imported.shape == [size]
@@ -408,13 +407,13 @@ def tensor_dlpack_import(*, tier: str, samples: int, warmups: int) -> list[Measu
     return measurements
 
 
-def tensor_numpy_encode(*, tier: str, samples: int, warmups: int) -> list[Measurement]:
+def tensor_numpy_encode(*, samples: int, warmups: int) -> list[Measurement]:
     import numpy as np
     from rlmesh import Tensor
     from rlmesh import numpy as rlmesh_numpy
 
     measurements = []
-    for size in sizes_for_tier(tier):
+    for size in SIZES:
         array = np.zeros(size, dtype=np.uint8)
         encoded = rlmesh_numpy.from_array(array)
         assert isinstance(encoded, Tensor)
@@ -498,11 +497,6 @@ def percentile(samples: list[float], percentile_value: float) -> float:
     values = sorted(samples)
     index = int((len(values) - 1) * percentile_value + 0.999999)
     return values[min(index, len(values) - 1)]
-
-
-def sizes_for_tier(tier: str) -> tuple[int, ...]:
-    _ = tier
-    return (1024, 1024 * 1024, 8 * 1024 * 1024)
 
 
 def view_iterations_for_size(size: int) -> int:

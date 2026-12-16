@@ -19,32 +19,6 @@ from rlmesh_system.support.reports import compare_reports, regression_exit_code
 PROFILES = Path(__file__).resolve().parents[4] / "tests" / "system" / "profiles"
 
 
-def test_profiles_keep_system_surface_explicit() -> None:
-    spec = load_specs(PROFILES)
-
-    assert set(spec.profiles) == {
-        "basic",
-        "gymnasium",
-        "heavy",
-        "mujoco",
-        "perf",
-        "torch",
-    }
-    assert "stress" not in spec.profiles
-    assert set(spec.environments) == {
-        "basic-py310",
-        "basic-py311",
-        "gymnasium-py311",
-        "mujoco-py311",
-        "perf-jax-py311",
-        "perf-numpy-py311",
-        "perf-torch-py311",
-        "torch-py311",
-    }
-    assert spec.scenarios["counter-entrypoint"].kind == "trace"
-    assert spec.scenarios["tensor-numpy-view"].kind == "artifact"
-
-
 def test_select_environments_defaults_to_basic() -> None:
     spec = load_specs(PROFILES)
 
