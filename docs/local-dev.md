@@ -6,6 +6,8 @@ Install Git and [mise](https://mise.jdx.dev/getting-started.html). The remaining
 
 The root `mise.toml` also creates and sources the repository `.venv` automatically when mise is active.
 
+The Rust tests also need `ffmpeg` and `ffprobe` on `PATH`, with libx264: the recorder's codec test encodes and decodes a video.
+
 ## Setup
 
 ```bash

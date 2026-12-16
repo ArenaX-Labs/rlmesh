@@ -70,6 +70,9 @@ jobs:
           mise run --skip-tools check:windows
           rm -rf "$CARGO_TARGET_DIR"
 
+      - name: Install ffmpeg for the recorder's codec test
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Tests
         run: mise run --skip-tools test:ci
 
