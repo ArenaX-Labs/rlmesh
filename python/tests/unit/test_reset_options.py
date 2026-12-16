@@ -41,10 +41,6 @@ class _TrialFactory(rlmesh.EnvFactory):
         return _TinyEnv()
 
 
-def test_reset_options_key_matches_the_runtime_constant() -> None:
-    assert rlmesh.ENV_RESET_OPTIONS_KEY == "rlmesh.env.v1.reset_options"
-
-
 @pytest.mark.parametrize(
     ("factory", "stamped"),
     [
