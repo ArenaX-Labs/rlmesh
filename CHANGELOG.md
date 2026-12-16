@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A connect to an environment by address that runs out of time raises `TimeoutError` and says what it waited for: `operation timed out after 500ms waiting for the session host at 127.0.0.1:7447`. A host that answers where the environment never appears raised `ConnectionError`. It raises `TimeoutError` naming the environment. The connect returns within its timeout as a whole. Each stage of it could take the full timeout before. Rust: `Error::Timeout` carries the reason as a second field, `Error::Timeout(Duration, Option<String>)`.
 - Rust: `Edge::tick_at(now_ns)` applies the stall guard on the wall clock, as `Edge::tick` does. A gap between tick times over half of `hold_max` listens for one `hold_max` before it judges.
 - Rust: `RuntimeDriver::with_inference_delay(steps, execution_horizon)` takes the execution horizon. A driver built directly refuses a delay above the horizon, or equal to it for a model that reads observation history, as `rlmesh.run` does. It handed such a model the reset observation twice.
+- `RemoteEnv` reports `completed_episodes` 1 only on the step that ends the episode. A step taken after the end without a reset reports 0, where it reported 1 again, and an episode a reset cut short is not counted on the next step, where that step reported 1, or 2 if it also ended an episode. A robot driven through its Gym view is unchanged.
 
 ### Removed
 

@@ -429,8 +429,14 @@ impl EnvClientCore {
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
-        let completed = if self.num_envs == 1 {
-            usize::from(terminated[0] || truncated[0]).max(completed_episodes.len())
+        let completed = if self.drives_view() {
+            usize::from(terminated[0] || truncated[0])
+        } else if self.num_envs == 1 {
+            // An episode a reset cut off carries the id that reset replaced.
+            completed_episodes
+                .iter()
+                .filter(|ended| ended.episode_id == self.episode_ids[0])
+                .count()
         } else {
             completed_episodes.len()
         };

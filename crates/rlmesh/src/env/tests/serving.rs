@@ -41,7 +41,7 @@ fn a_started_server_serves_the_gymnasium_shape_and_closes_the_env() {
     assert_eq!(info.get("episode_ids"), episode.as_ref());
     let (_, _, terminated, _, info) = step(&mut remote, 1).unwrap();
     assert!(terminated);
-    assert_eq!(info.get("completed_episodes"), Some(&Value::Int(1)));
+    assert_eq!(info.get("completed_episodes"), Some(&Value::Int(0)));
     assert_eq!(info.get("episode_ids"), episode.as_ref());
     let (_, info) = reset(&mut remote, Some(1));
     let next = info.get("episode_ids").cloned();
@@ -246,6 +246,42 @@ fn lanes_serve_one_endpoint_and_must_agree() {
 
     let err = EnvServer::lanes(Vec::<Counter>::new(), quick()).unwrap_err();
     assert_eq!(err.to_string(), "EnvServer needs at least one environment");
+}
+
+#[test]
+fn a_single_env_client_counts_only_the_step_that_ends_the_open_episode() {
+    let counters = Arc::new(Counters::default());
+    let server = EnvServer::new(Counter::new(&counters), quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial(server.address()).unwrap();
+    let mut counted = Vec::new();
+    let mut count = |remote: &mut RemoteEnv| {
+        let (_, _, terminated, _, info) = step(remote, 1).unwrap();
+        counted.push((terminated, info.get("completed_episodes").cloned()));
+    };
+    reset(&mut remote, Some(1));
+    count(&mut remote);
+    count(&mut remote);
+    count(&mut remote);
+    reset(&mut remote, Some(1));
+    count(&mut remote);
+    reset(&mut remote, Some(1));
+    count(&mut remote);
+    reset(&mut remote, Some(2));
+    count(&mut remote);
+    assert_eq!(
+        counted,
+        [
+            (false, Some(Value::Int(0))),
+            (true, Some(Value::Int(1))),
+            (true, Some(Value::Int(0))),
+            (false, Some(Value::Int(0))),
+            (false, Some(Value::Int(0))),
+            (true, Some(Value::Int(1))),
+        ]
+    );
+    drop(remote);
+    server.shutdown().unwrap();
 }
 
 #[test]

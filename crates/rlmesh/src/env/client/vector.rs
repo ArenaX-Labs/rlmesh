@@ -142,8 +142,9 @@ impl RemoteVectorEnv {
 
     /// Apply one batched action: the batched observation, per-lane rewards,
     /// terminated and truncated flags, and the info (`completed_episodes` is
-    /// the count of lanes whose episode ended on this step; a lane stepped
-    /// after its episode ended, without a reset, does not count).
+    /// the count of lanes whose episode ended on this step or was cut short
+    /// by a reset since the last step; a lane stepped after its episode
+    /// ended, without a reset, does not count).
     #[allow(clippy::type_complexity)]
     pub fn step(
         &mut self,
