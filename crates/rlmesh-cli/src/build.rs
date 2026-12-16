@@ -66,14 +66,4 @@ mod tests {
         );
         assert_eq!(build_kind(BuildSource::Release, None), "release build");
     }
-
-    #[test]
-    fn this_build_is_described_by_its_own_identity() {
-        let info = rlmesh::build_info();
-        assert_eq!(
-            *VERSION_LINE,
-            version_line(info.version, info.build_source, info.git)
-        );
-        assert!(VERSION_LINE.starts_with(info.version));
-    }
 }

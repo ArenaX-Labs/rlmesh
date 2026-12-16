@@ -360,29 +360,20 @@ mod tests {
 
         assert_eq!(code, 0);
         assert!(stderr.is_empty());
-        assert!(stdout.contains("version"));
-        assert!(stdout.contains("login"));
-        assert!(stdout.contains("logout"));
-        assert!(stdout.contains("registry"));
-        assert!(stdout.contains("profile"));
-        assert!(stdout.contains("whoami"));
-        assert!(stdout.contains("token"));
-        assert!(stdout.contains("eval"));
-        assert!(stdout.contains("check"));
-        assert!(stdout.contains("check-image"));
-        assert!(stdout.contains("describe"));
-        assert!(stdout.contains("doctor"));
-        assert!(stdout.contains("bench"));
-        assert!(!stdout.contains("viewer"));
-
-        let mut command = cli::Cli::command();
+        let listed: Vec<&str> = stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        let command = cli::Cli::command();
         let subcommands: Vec<&str> = command.get_subcommands().map(|c| c.get_name()).collect();
+        for visible in command.get_subcommands().filter(|c| !c.is_hide_set()) {
+            let name = visible.get_name();
+            assert!(listed.contains(&name), "{name} is not listed: {stdout}");
+        }
+        assert!(!stdout.contains("viewer"));
         for command_name in ["auth", "init", "probe", "build", "catalog"] {
             assert!(!subcommands.contains(&command_name), "{command_name}");
         }
-
-        let help = command.render_help().to_string();
-        assert!(!help.contains("viewer"));
     }
 
     #[tokio::test]
