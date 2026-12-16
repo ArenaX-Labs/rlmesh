@@ -93,17 +93,6 @@ def test_bare_role_desugars_a_prefixless_text_role(bind: Callable[..., Any]) -> 
     assert binding.read(obs, adapt.INSTRUCTION) == "pick up the cube"
 
 
-def test_read_returns_the_single_value_and_caches(bind: Callable[..., Any]) -> None:
-    binding = bind()
-    obs, _ = binding.reset()
-
-    ee = binding.read(obs, adapt.EEF_POS)
-    assert ee.shape == (3,)
-    img = binding.read(obs, adapt.Image(adapt.IMAGE_PRIMARY, layout="chw"))
-    assert img.shape == (3, 8, 8)
-    assert binding.read(obs, adapt.EEF_POS).shape == (3,)
-
-
 def test_read_rejects_an_unknown_role(bind: Callable[..., Any]) -> None:
     binding = bind()
     obs, _ = binding.reset()

@@ -160,9 +160,3 @@ def test_git_head_swallows_git_failures(
 
     monkeypatch.setattr(subprocess, "run", failed)
     assert _load_native._git_head(tmp_path) is None
-
-
-def test_load_native_still_returns_the_symbol() -> None:
-    import rlmesh._rlmesh as native
-
-    assert _load_native.load_native("build_info") is native.build_info

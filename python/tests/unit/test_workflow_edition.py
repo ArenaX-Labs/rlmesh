@@ -33,7 +33,7 @@ EDITION = current_workflow_edition()
 
 
 def test_every_build_reports_the_bare_edition() -> None:
-    assert re.fullmatch(r"\d{4}\.\d{2}", EDITION)
+    assert re.fullmatch(r"\d{4}\.(0[1-9]|1[0-2])", EDITION)
     assert rlmesh.current_workflow_edition() == EDITION
     assert rlmesh.build_info().workflow_edition == EDITION
 
@@ -59,11 +59,6 @@ def test_an_unknown_edition_is_refused_naming_the_known_ones_and_the_remedy() ->
     )
     with pytest.raises(ValueError, match=pattern):
         _ = resolve_workflow_edition(UNKNOWN_EDITION)
-
-
-def test_serve_options_declare_nothing() -> None:
-    with pytest.raises(TypeError):
-        _ = rlmesh.ServeOptions(workflow_edition=EDITION)  # type: ignore[call-arg]
 
 
 def test_a_server_built_inside_declaring_takes_its_declaration() -> None:

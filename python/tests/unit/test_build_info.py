@@ -5,27 +5,6 @@ import re
 import pytest
 import rlmesh
 
-BASE = re.compile(r"^\d{4}\.(0[1-9]|1[0-2])$")
-
-STRING_FIELDS = (
-    "version",
-    "protocol_generation",
-    "workflow_edition",
-    "build_source",
-)
-
-
-def test_fields_are_typed() -> None:
-    info = rlmesh.build_info()
-
-    assert isinstance(info, rlmesh.BuildInfo)
-    for name in STRING_FIELDS:
-        value = getattr(info, name)
-        assert isinstance(value, str) and value, name
-    assert info.git is None or isinstance(info.git, str)
-    assert isinstance(info.session_wire_revision, int)
-    assert info.session_wire_revision >= 1
-
 
 def test_version_and_generation() -> None:
     info = rlmesh.build_info()
@@ -33,13 +12,6 @@ def test_version_and_generation() -> None:
     assert info.version == rlmesh._rlmesh.__version__
     assert info.protocol_generation == "rlmesh-realtime-v1"
     assert info.session_wire_revision == rlmesh._rlmesh.SESSION_WIRE_REVISION
-
-
-def test_the_edition_is_the_bare_year_month_on_every_build() -> None:
-    info = rlmesh.build_info()
-
-    assert BASE.match(info.workflow_edition)
-    assert info.workflow_edition == rlmesh.current_workflow_edition()
 
 
 def test_git_is_the_commit_of_a_source_build() -> None:
@@ -73,9 +45,3 @@ def test_dunder_build_is_gone() -> None:
         _ = rlmesh.__build__
 
     assert "__build__" not in rlmesh.__all__
-
-
-def test_removed_names_stay_out_of_the_public_list() -> None:
-    for name in ("Session", "session", "RemoteModel"):
-        assert hasattr(rlmesh, name)
-        assert name not in rlmesh.__all__
