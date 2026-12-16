@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Changed
 
+- An environment or model server that joined another process's session stops with `ConnectionError: lost the session host at <host:port>; this server stopped because of it` when that host is lost, and `python -m rlmesh.serve` exits with status 1. It stayed up and never rejoined. A process that drives a run still hears that the served model or environment went away.
 - `rlmesh --version` (and `-V`, `python -m rlmesh --version`) prints the version alone for a release build, and adds the commit for a dev build (`rlmesh 0.2.0-alpha.6 (1a2b3c4d5e6f)`). The workflow edition and session wire revision are in `rlmesh version`.
 - `RunHooks.transform_observation` and `transform_action` run on a `Model.bind` as on `Model.run`: `reset` and `step` return the transformed observation, an action passed to `step(action)` is transformed too, and `on_run_end` gets the `runner.transform_observation` and `runner.transform_action` telemetry rows. A transform that raises ends the binding's episode. A viewer's skip or quit now ends a binding's episode at the step a run's would end, one step later than before.
 - A `SandboxEnv` or `SandboxModel` given an explicit `docker://` or `image://` source prints no `rlmesh: resolved` line, since nothing was resolved. A bare source still prints one.
@@ -49,6 +50,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Fixed
 
+- A `predict` that returns several actions on a leading axis fails with `returned 8 actions from predict for the action space ...: predict returns one action per call; return several from predict_chunk`. It failed with the generic action-space misfit.
 - An env actuator whose custom encoding has a `dim` other than its base encoding's width fails to resolve with `DimMismatch`, as a model actuator's already did. It bound when the model declared the same base at the same `dim`.
 - An actuator with `dim` 0 is refused when its spec or tags are read, as a state field already was. It was accepted and bound as an empty segment.
 - A state part that sets only `role` and `polarity` keeps its polarity when its spec is serialized. It was written as the bare role, so a published spec lost the polarity.
