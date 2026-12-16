@@ -24,8 +24,6 @@ pub mod client;
 pub mod error;
 pub mod escape;
 pub mod exchange;
-#[cfg(test)]
-pub(crate) mod linked_host;
 pub mod map;
 pub mod meta_json;
 pub mod model;
@@ -34,6 +32,8 @@ pub mod record;
 pub mod robot_env;
 pub mod served;
 pub mod session;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod view;
 
 /// The v1 adapter engine the compatibility path resolves `ModelSpec`s

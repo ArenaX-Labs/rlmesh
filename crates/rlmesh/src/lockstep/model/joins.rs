@@ -109,7 +109,7 @@ impl<H: ModelHandler + 'static> Joins<H> {
             match invited {
                 Invited::Wait(left) => {
                     #[cfg(test)]
-                    leaving::waits(&self.name);
+                    testing::waits(&self.name);
                     left.cancelled().await;
                 }
                 Invited::Follow(mut outcome) => {
@@ -195,7 +195,7 @@ impl<H: ModelHandler + 'static> Joins<H> {
                 warn!(%err, session = %address, "model left an invited session");
             }
             #[cfg(test)]
-            leaving::left(&joins.name).await;
+            testing::left(&joins.name).await;
             joins.forget(&key);
         });
         Ok(())
@@ -321,7 +321,7 @@ async fn serve_zenoh<H: ModelHandler + 'static, R>(
 }
 
 #[cfg(test)]
-mod leaving {
+mod testing {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
 
@@ -365,8 +365,8 @@ mod leaving {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lockstep::linked_host::{LinkedHost, timer_survives};
     use crate::lockstep::model::{ModelBinding, ModelConnection};
+    use crate::lockstep::testing::{LinkedHost, timer_survives};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_invitation_while_the_model_leaves_joins_once_it_has_left() {
@@ -399,7 +399,7 @@ mod tests {
         };
 
         let driver = invite("driver").await.unwrap();
-        let hold = leaving::hold("rejoin");
+        let hold = testing::hold("rejoin");
         driver.close().await;
         hold.leaving.notified().await;
         invite("driver-again").await.unwrap().close().await;
@@ -427,7 +427,7 @@ mod tests {
         .await
         .unwrap();
         let session = target.address.invite();
-        let hold = leaving::hold("abandoned");
+        let hold = testing::hold("abandoned");
 
         let own = ModelConnection::connect(&address, "driver", Duration::from_secs(5))
             .await
@@ -445,7 +445,7 @@ mod tests {
         assert!(matches!(reply, ModelReply::Done), "{reply:?}");
         own.close().await;
         hold.leaving.notified().await;
-        leaving::waits(&ParticipantId::new("abandoned").unwrap());
+        testing::waits(&ParticipantId::new("abandoned").unwrap());
 
         let late = format!("{session}/abandoned");
         let late = ModelConnection::connect(&late, "late", Duration::from_millis(250)).await;

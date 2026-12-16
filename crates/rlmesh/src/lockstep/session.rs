@@ -1207,7 +1207,7 @@ pub(crate) fn uuid_suffix() -> String {
 mod tests {
     use super::*;
     use crate::lockstep::exchange::Request;
-    use crate::lockstep::linked_host::{LinkedHost, timer_survives};
+    use crate::lockstep::testing::{LinkedHost, timer_survives};
     use rlmesh_session::wire::LockstepReply;
 
     const ROBOT: &str = r#"{

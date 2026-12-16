@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn dropping_a_zenoh_link_takes_no_wakeup_of_another_future() {
-        use crate::lockstep::linked_host::{LinkedHost, timer_survives};
+        use crate::lockstep::testing::{LinkedHost, timer_survives};
         use rlmesh_session::wire::{PriorityClass, Role};
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
