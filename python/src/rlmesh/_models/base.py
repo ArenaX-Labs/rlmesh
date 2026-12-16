@@ -1107,7 +1107,8 @@ class ModelBase(Generic[ObsT, ActT]):
         (:meth:`predict_batch` / :meth:`predict_chunk_batch` for a vectorized
         route), and ``execution_horizon`` (> 1) executes that many actions of
         each predicted chunk before re-planning (needs :meth:`predict_chunk`).
-        ``inference_delay`` (> 0, at most the execution horizon) simulates the
+        ``inference_delay`` (> 0, at most the execution horizon, and below it
+        for a model that reads observation history) simulates the
         world moving on while the model thinks: each chunk after an episode's
         first is computed from the observation that many steps before it
         starts, predicted while the chunk before it still plays, so the result

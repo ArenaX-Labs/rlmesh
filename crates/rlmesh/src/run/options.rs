@@ -38,7 +38,8 @@ pub struct RunOptions<'h> {
     /// A simulated inference delay, in steps: each chunk after an
     /// episode's first is computed from the observation this many steps
     /// before it starts, while the chunk before it plays (0 = synchronous; at
-    /// most the execution horizon).
+    /// most the execution horizon, and below it for a model that reads
+    /// observation history).
     pub inference_delay: u64,
     /// The first trial ordinal; episode `i` walks `trial_index_base + i`.
     pub trial_index_base: u64,

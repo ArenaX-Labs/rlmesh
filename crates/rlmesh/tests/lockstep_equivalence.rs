@@ -410,3 +410,55 @@ fn a_golden_names_its_first_differing_line_and_an_update_still_fails() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn run_stacked(horizon: u32, inference_delay: u64) -> rlmesh::Result<rlmesh::RunResult> {
+    let rt = runtime();
+    let address = serve(&rt, CatalogEnv::new(1, AutoresetMode::Disabled, false));
+    let spec = CATALOG_MODEL_SPEC.replacen(r#""width": 4}"#, r#""width": 4, "stack": 2}"#, 1);
+    let model = Model::new(
+        CatalogPolicy {
+            log: Arc::default(),
+        },
+        ModelOptions {
+            spec: Some(ModelSpec::from_json(&spec).unwrap().into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let result = model.run(
+        address.as_str(),
+        RunOptions {
+            episodes: Some(4),
+            seeds: Some(vec![1, 2, 3, 4]),
+            execution_horizon: Some(horizon),
+            inference_delay,
+            ..Default::default()
+        },
+    );
+    model.close().unwrap();
+    drop(rt);
+    result
+}
+
+#[test]
+fn a_stacked_model_runs_under_an_inference_delay_below_the_horizon_and_refuses_one_equal_to_it() {
+    for horizon in [2, 3] {
+        let result = run_stacked(horizon, u64::from(horizon) - 1).unwrap();
+        assert_eq!(result.num_episodes(), 4, "horizon {horizon}");
+        let refused = run_stacked(horizon, u64::from(horizon)).unwrap_err();
+        assert_eq!(refused.class(), rlmesh::ErrorClass::ValueError, "{refused}");
+        assert!(
+            refused.to_string().starts_with(&format!(
+                "inference_delay={horizon} equals execution_horizon={horizon} and the model \
+                 reads observation history"
+            )),
+            "{refused}"
+        );
+        assert!(
+            refused
+                .to_string()
+                .ends_with(&format!("use an inference_delay below {horizon}")),
+            "{refused}"
+        );
+    }
+}
