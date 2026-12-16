@@ -35,6 +35,12 @@ CASES: list[dict[str, Any]] = json.loads(SHARED.read_text())["cases"]
 MODULES = {"inputs": inputs, "actions": actions, "parts": parts}
 
 
+def numbered(rows: list[tuple[object, object]]) -> list[Any]:
+    return [
+        pytest.param(*row, id=f"built{i}-expected{i}") for i, row in enumerate(rows)
+    ]
+
+
 def build_case(case: dict[str, Any]) -> object:
     module, name = case["builder"].split(".")
     builder = getattr(MODULES[module], name)
@@ -85,236 +91,272 @@ def test_the_shared_cases_cover_every_builder_and_argument(
 
 @pytest.mark.parametrize(
     ("built", "expected"),
-    [
-        (
-            inputs.camera(
-                "cam",
-                size=224,
-                layout="chw",
-                format="bgr8",
-                resample="area",
-                crop=0.9,
-                upside_down=True,
-                dtype=np.float32,
-                range=(0, 1),
-                frame="optical",
-                history=2,
-                history_hz=15,
-                max_age_ms=200,
-                optional=True,
-                allow=["resize", "bgr"],
+    numbered(
+        [
+            (
+                lambda: inputs.camera(
+                    "cam",
+                    size=224,
+                    layout="chw",
+                    format="bgr8",
+                    resample="area",
+                    crop=0.9,
+                    upside_down=True,
+                    dtype=np.float32,
+                    range=(0, 1),
+                    frame="optical",
+                    history=2,
+                    history_hz=15,
+                    max_age_ms=200,
+                    optional=True,
+                    allow=["resize", "bgr"],
+                ),
+                {
+                    "kind": "camera",
+                    "at": "cam",
+                    "size": [224, 224],
+                    "layout": "chw",
+                    "format": "bgr8",
+                    "resample": "area",
+                    "crop": 0.9,
+                    "upside_down": True,
+                    "dtype": "float32",
+                    "range": [0, 1],
+                    "frame": "optical",
+                    "history": 2,
+                    "history_hz": 15,
+                    "max_age_ms": 200,
+                    "optional": True,
+                    "allow": ["resize", "bgr"],
+                },
             ),
-            {
-                "kind": "camera",
-                "at": "cam",
-                "size": [224, 224],
-                "layout": "chw",
-                "format": "bgr8",
-                "resample": "area",
-                "crop": 0.9,
-                "upside_down": True,
-                "dtype": "float32",
-                "range": [0, 1],
-                "frame": "optical",
-                "history": 2,
-                "history_hz": 15,
-                "max_age_ms": 200,
-                "optional": True,
-                "allow": ["resize", "bgr"],
-            },
-        ),
-        (inputs.camera(size=(96, 128)), {"kind": "camera", "size": [96, 128]}),
-        (
-            inputs.depth("d", size=(24, 32), units={"depth": "mm"}, dtype="uint16"),
-            {
-                "kind": "depth",
-                "at": "d",
-                "size": [24, 32],
-                "units": {"depth": "mm"},
-                "dtype": "uint16",
-            },
-        ),
-        (
-            inputs.joints(AT, names=("b", "a"), fields=["pos"], units={"pos": "deg"}),
-            {
-                "kind": "joints",
-                "at": AT,
-                "names": ["b", "a"],
-                "fields": ["pos"],
-                "units": {"pos": "deg"},
-            },
-        ),
-        (
-            inputs.hand("h", scale=0.5, offset=[1, 2]),
-            {"kind": "hand", "at": "h", "scale": 0.5, "offset": [1, 2]},
-        ),
-        (
-            inputs.wrench("ft", frame="tool0", point="tcp", fields=["force"]),
-            {
-                "kind": "wrench",
-                "at": "ft",
-                "frame": "tool0",
-                "point": "tcp",
-                "fields": ["force"],
-            },
-        ),
-        (
-            inputs.imu(
-                "imu", frame="base", fields=["orientation"], rotation="quat_wxyz"
+            (
+                lambda: inputs.camera(size=(96, 128)),
+                {"kind": "camera", "size": [96, 128]},
             ),
-            {
-                "kind": "imu",
-                "at": "imu",
-                "frame": "base",
-                "fields": ["orientation"],
-                "rotation": "quat_wxyz",
-            },
-        ),
-        (
-            inputs.pose("tcp", frame="base", child="tool0", rotation="rot6d"),
-            {
-                "kind": "pose",
-                "at": "tcp",
-                "frame": "base",
-                "child": "tool0",
-                "rotation": "rot6d",
-            },
-        ),
-        (
-            inputs.gripper("g", range=(0, 255), allow=["rescale"]),
-            {"kind": "gripper", "at": "g", "range": [0, 255], "allow": ["rescale"]},
-        ),
-        (
-            inputs.switch("relay", dtype=bool),
-            {"kind": "switch", "at": "relay", "dtype": "bool"},
-        ),
-        (
-            inputs.value("temp", units={"value": "degF"}),
-            {"kind": "value", "at": "temp", "units": {"value": "degF"}},
-        ),
-        (
-            inputs.velocity("base", frame="base", fields=["linear"]),
-            {"kind": "velocity", "at": "base", "frame": "base", "fields": ["linear"]},
-        ),
-        (
-            inputs.tactile("skin", shape=(4, 4)),
-            {"kind": "tactile", "at": "skin", "shape": [4, 4]},
-        ),
-        (
-            inputs.text("/task", optional=True),
-            {"kind": "text", "at": "/task", "optional": True},
-        ),
-        (
-            inputs.reward("r", max_age_ms=50),
-            {"kind": "reward", "at": "r", "max_age_ms": 50},
-        ),
-        (inputs.success(allow=["blank"]), {"kind": "success", "allow": ["blank"]}),
-    ],
+            (
+                lambda: inputs.depth(
+                    "d", size=(24, 32), units={"depth": "mm"}, dtype="uint16"
+                ),
+                {
+                    "kind": "depth",
+                    "at": "d",
+                    "size": [24, 32],
+                    "units": {"depth": "mm"},
+                    "dtype": "uint16",
+                },
+            ),
+            (
+                lambda: inputs.joints(
+                    AT, names=("b", "a"), fields=["pos"], units={"pos": "deg"}
+                ),
+                {
+                    "kind": "joints",
+                    "at": AT,
+                    "names": ["b", "a"],
+                    "fields": ["pos"],
+                    "units": {"pos": "deg"},
+                },
+            ),
+            (
+                lambda: inputs.hand("h", scale=0.5, offset=[1, 2]),
+                {"kind": "hand", "at": "h", "scale": 0.5, "offset": [1, 2]},
+            ),
+            (
+                lambda: inputs.wrench(
+                    "ft", frame="tool0", point="tcp", fields=["force"]
+                ),
+                {
+                    "kind": "wrench",
+                    "at": "ft",
+                    "frame": "tool0",
+                    "point": "tcp",
+                    "fields": ["force"],
+                },
+            ),
+            (
+                lambda: inputs.imu(
+                    "imu", frame="base", fields=["orientation"], rotation="quat_wxyz"
+                ),
+                {
+                    "kind": "imu",
+                    "at": "imu",
+                    "frame": "base",
+                    "fields": ["orientation"],
+                    "rotation": "quat_wxyz",
+                },
+            ),
+            (
+                lambda: inputs.pose(
+                    "tcp", frame="base", child="tool0", rotation="rot6d"
+                ),
+                {
+                    "kind": "pose",
+                    "at": "tcp",
+                    "frame": "base",
+                    "child": "tool0",
+                    "rotation": "rot6d",
+                },
+            ),
+            (
+                lambda: inputs.gripper("g", range=(0, 255), allow=["rescale"]),
+                {"kind": "gripper", "at": "g", "range": [0, 255], "allow": ["rescale"]},
+            ),
+            (
+                lambda: inputs.switch("relay", dtype=bool),
+                {"kind": "switch", "at": "relay", "dtype": "bool"},
+            ),
+            (
+                lambda: inputs.value("temp", units={"value": "degF"}),
+                {"kind": "value", "at": "temp", "units": {"value": "degF"}},
+            ),
+            (
+                lambda: inputs.velocity("base", frame="base", fields=["linear"]),
+                {
+                    "kind": "velocity",
+                    "at": "base",
+                    "frame": "base",
+                    "fields": ["linear"],
+                },
+            ),
+            (
+                lambda: inputs.tactile("skin", shape=(4, 4)),
+                {"kind": "tactile", "at": "skin", "shape": [4, 4]},
+            ),
+            (
+                lambda: inputs.text("/task", optional=True),
+                {"kind": "text", "at": "/task", "optional": True},
+            ),
+            (
+                lambda: inputs.reward("r", max_age_ms=50),
+                {"kind": "reward", "at": "r", "max_age_ms": 50},
+            ),
+            (
+                lambda: inputs.success(allow=["blank"]),
+                {"kind": "success", "allow": ["blank"]},
+            ),
+        ]
+    ),
 )
-def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -> None:
-    assert built == expected
-    assert json.loads(json.dumps(built)) == expected, "an entry is plain JSON"
+def test_an_input_is_its_dict(
+    built: Callable[[], dict[str, Any]], expected: dict[str, Any]
+) -> None:
+    entry = built()
+    assert entry == expected
+    assert json.loads(json.dumps(entry)) == expected, "an entry is plain JSON"
 
 
 @pytest.mark.parametrize(
     ("built", "expected"),
-    [
-        (
-            actions.joints(
-                AT, names=["a", "b"], count=2, t0="send", ttl_ms=150, optional=True
+    numbered(
+        [
+            (
+                lambda: actions.joints(
+                    AT, names=["a", "b"], count=2, t0="send", ttl_ms=150, optional=True
+                ),
+                {
+                    "kind": "joints",
+                    "at": AT,
+                    "names": ["a", "b"],
+                    "count": 2,
+                    "t0": "send",
+                    "ttl_ms": 150,
+                    "optional": True,
+                },
             ),
-            {
-                "kind": "joints",
-                "at": AT,
-                "names": ["a", "b"],
-                "count": 2,
-                "t0": "send",
-                "ttl_ms": 150,
-                "optional": True,
-            },
-        ),
-        (
-            actions.hand("h", command=Command.VELOCITY, units={"vel": "deg/s"}),
-            {
-                "kind": "hand",
-                "at": "h",
-                "command": "velocity",
-                "units": {"vel": "deg/s"},
-            },
-        ),
-        (
-            actions.wrench("ft", command=Command.WRENCH, frame="tool0"),
-            {"kind": "wrench", "at": "ft", "command": "wrench", "frame": "tool0"},
-        ),
-        (
-            actions.pose(
-                "tcp", command=Command.DELTA, reference="current", rotation="axis_angle"
+            (
+                lambda: actions.hand(
+                    "h", command=Command.VELOCITY, units={"vel": "deg/s"}
+                ),
+                {
+                    "kind": "hand",
+                    "at": "h",
+                    "command": "velocity",
+                    "units": {"vel": "deg/s"},
+                },
             ),
-            {
-                "kind": "pose",
-                "at": "tcp",
-                "command": "delta",
-                "reference": "current",
-                "rotation": "axis_angle",
-            },
-        ),
-        (
-            actions.gripper("g", command=Command.POSITION, open=0, closed=1),
-            {
-                "kind": "gripper",
-                "at": "g",
-                "command": "position",
-                "open": 0,
-                "closed": 1,
-            },
-        ),
-        (
-            actions.switch("relay", command=Command.SET, chunk=2),
-            {"kind": "switch", "at": "relay", "command": "set", "chunk": 2},
-        ),
-        (
-            actions.value(
-                "dimmer", command=Command.SET, range=(0, 1), allow=["rescale"]
+            (
+                lambda: actions.wrench("ft", command=Command.WRENCH, frame="tool0"),
+                {"kind": "wrench", "at": "ft", "command": "wrench", "frame": "tool0"},
             ),
-            {
-                "kind": "value",
-                "at": "dimmer",
-                "command": "set",
-                "range": [0, 1],
-                "allow": ["rescale"],
-            },
-        ),
-        (
-            actions.velocity(
-                "base", command=Command.VELOCITY, frame="base", scale=[1, 1, 0.5]
+            (
+                lambda: actions.pose(
+                    "tcp",
+                    command=Command.DELTA,
+                    reference="current",
+                    rotation="axis_angle",
+                ),
+                {
+                    "kind": "pose",
+                    "at": "tcp",
+                    "command": "delta",
+                    "reference": "current",
+                    "rotation": "axis_angle",
+                },
             ),
-            {
-                "kind": "velocity",
-                "at": "base",
-                "command": "velocity",
-                "frame": "base",
-                "scale": [1, 1, 0.5],
-            },
-        ),
-        (
-            actions.custom(
-                "game:move",
-                kind="x/move",
-                fields={"cell": parts.array(np.int64)},
-                command="play",
+            (
+                lambda: actions.gripper(
+                    "g", command=Command.POSITION, open=0, closed=1
+                ),
+                {
+                    "kind": "gripper",
+                    "at": "g",
+                    "command": "position",
+                    "open": 0,
+                    "closed": 1,
+                },
             ),
-            {
-                "kind": "x/move",
-                "at": "game:move",
-                "fields": {"cell": ["int64", []]},
-                "command": "play",
-            },
-        ),
-    ],
+            (
+                lambda: actions.switch("relay", command=Command.SET, chunk=2),
+                {"kind": "switch", "at": "relay", "command": "set", "chunk": 2},
+            ),
+            (
+                lambda: actions.value(
+                    "dimmer", command=Command.SET, range=(0, 1), allow=["rescale"]
+                ),
+                {
+                    "kind": "value",
+                    "at": "dimmer",
+                    "command": "set",
+                    "range": [0, 1],
+                    "allow": ["rescale"],
+                },
+            ),
+            (
+                lambda: actions.velocity(
+                    "base", command=Command.VELOCITY, frame="base", scale=[1, 1, 0.5]
+                ),
+                {
+                    "kind": "velocity",
+                    "at": "base",
+                    "command": "velocity",
+                    "frame": "base",
+                    "scale": [1, 1, 0.5],
+                },
+            ),
+            (
+                lambda: actions.custom(
+                    "game:move",
+                    kind="x/move",
+                    fields={"cell": parts.array(np.int64)},
+                    command="play",
+                ),
+                {
+                    "kind": "x/move",
+                    "at": "game:move",
+                    "fields": {"cell": ["int64", []]},
+                    "command": "play",
+                },
+            ),
+        ]
+    ),
 )
-def test_an_action_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -> None:
-    assert built == expected
-    assert json.loads(json.dumps(built)) == expected
+def test_an_action_is_its_dict(
+    built: Callable[[], dict[str, Any]], expected: dict[str, Any]
+) -> None:
+    entry = built()
+    assert entry == expected
+    assert json.loads(json.dumps(entry)) == expected
 
 
 def test_numpy_scalars_become_plain_numbers() -> None:
