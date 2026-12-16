@@ -178,11 +178,13 @@ test = "lint:deps"
 # `ci_workflow` (through the tasks it runs) unless it sets `ci = false` and a `ci_reason`.
 # The test-code rules are in tools/policy/hygiene.py; `baseline` holds the counts that may
 # only go down, and `layout_exceptions` the files that break the Rust unit-test layout
-# rule until they are fixed (an entry that no longer breaks it fails).
+# rule until they are fixed (an entry that no longer breaks it fails). `no_io` lists the
+# Rust files, and directories of them, that read no clock and do no IO; each must exist.
 [policy]
 ci_workflow = ".github/workflows/ci.yml"
 baseline = "tools/policy/baseline.toml"
 layout_exceptions = []
+no_io = ["crates/rlmesh-session/src/host/state.rs", "crates/rlmesh-session/src/host/state"]
 
 # Features built and tested apart from the default set until they ship.
 [fenced.gateway]

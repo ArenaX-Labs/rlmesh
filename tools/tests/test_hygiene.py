@@ -304,6 +304,83 @@ def test_scan_sorts_files_into_rust_crates_and_python_tests() -> None:
     assert lines(hits["python-sleeps"]) == ["python/tests/test_x.py:2"]
 
 
+@pytest.mark.parametrize(
+    ("code", "what", "line"),
+    [
+        ("use tokio::sync::mpsc;", "tokio", 1),
+        ("#[tokio::test]\nfn t() {}", "tokio", 1),
+        ("let s = zenoh::open(c);", "zenoh", 1),
+        ("use zenoh_ext::Flag;", "zenoh_ext", 1),
+        ("extern crate socket2;", "socket2", 1),
+        ("let _ = std::time::Instant::now();", "Instant", 1),
+        ("use std::time::{Duration, Instant};", "Instant", 1),
+        ("let _ = Instant::now();", "Instant", 1),
+        ("let _ = SystemTime::now();", "SystemTime", 1),
+        ("let _ = std::time::UNIX_EPOCH;", "UNIX_EPOCH", 1),
+        ("std::thread::spawn(f);", "std::thread", 1),
+        ("use std::thread;", "std::thread", 1),
+        ("thread::sleep(D);", "std::thread", 1),
+        ("use std::{collections::HashMap,\n    thread};", "std::thread", 2),
+        ("let s = std::net::UdpSocket::bind(a);", "std::net", 1),
+        ("let t = std::fs::read(p);", "std::fs", 1),
+        ("std::process::exit(1);", "std::process", 1),
+        ('let v = std::env::var("X");', "std::env", 1),
+        ("async fn run() {}", "async", 1),
+        ("let f = async move { 1 };", "async", 1),
+        ("rx.recv()\n    .await;", ".await", 2),
+    ],
+)
+def test_rust_io_flags_clocks_threads_async_and_io(
+    code: str, what: str, line: int
+) -> None:
+    (hit,) = hygiene.rust_io("s.rs", code)
+    assert str(hit) == (
+        f"s.rs:{line}: "
+        f"`{what}` in no-IO code: take the time as `now_ns`, return an `Output` for "
+        "the IO half to perform"
+    )
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "// let _ = std::time::Instant::now();",
+        "/* tokio::spawn(f) */",
+        "/// never awaits, sends, spawns or reads a clock: `Instant`\nfn f() {}",
+        'let s = "std::thread::spawn(f).await";',
+        'let s = r#"zenoh::open(c)"#;',
+        "use core::time::Duration;\nuse std::time::Duration as D;",
+        "use std::collections::{BTreeMap, HashMap, HashSet};",
+        "use std::sync::{Arc, Mutex, RwLock};",
+        "use std::io::Write;\nfn w() -> std::io::Result<()> { Ok(()) }",
+        "thread_local! { static X: u8 = 0; }",
+        "use crate::host::thread::Pool;",
+        "let instant_ns = now_ns; let threads = 1; let asynchronous = true;",
+    ],
+)
+def test_rust_io_reads_code_and_allows_pure_std(code: str) -> None:
+    assert hygiene.rust_io("s.rs", code) == []
+
+
+def test_scan_checks_no_io_rules_only_in_the_listed_paths() -> None:
+    probe = "fn f() { let _ = std::time::Instant::now(); }\n"
+    hits = hygiene.scan(
+        ["crates/s"],
+        [
+            ("crates/s/src/host/state.rs", probe),
+            ("crates/s/src/host/state/tests/a.rs", probe),
+            ("crates/s/src/host/stateful.rs", probe),
+            ("crates/s/src/host/io.rs", probe),
+        ],
+        ["crates/s/src/host/state.rs", "crates/s/src/host/state/"],
+    )
+    assert lines(hits["rust-no-io"]) == [
+        "crates/s/src/host/state.rs:1",
+        "crates/s/src/host/state/tests/a.rs:1",
+    ]
+    assert not hygiene.no_io_covers("crates/s/src/host/state", "crates/s/README.md")
+
+
 def test_rust_target_names_the_binary_and_module_of_a_file() -> None:
     def target(path: str) -> tuple[str, str, str] | None:
         return hygiene.rust_target("a-b", PurePosixPath(path))

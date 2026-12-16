@@ -320,6 +320,47 @@ def test_a_hard_rule_fails_naming_the_file_and_line(
     ]
 
 
+def test_no_io_code_fails_on_io_and_on_a_listed_path_that_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = _tree(tmp_path, "fn f() {\n    let _ = Instant::now();\n}\n", 0)
+    registry.manifest["policy"]["no_io"] = ["crates/demo/tests", "crates/demo/gone.rs"]
+    monkeypatch.setattr(
+        policy, "_git_output", lambda root, args: "crates/demo/tests/flow.rs\0"
+    )
+    assert policy._validate_test_code(registry) == [
+        "[policy].no_io names crates/demo/gone.rs, which is not a Rust file or a "
+        "directory with one; name the code's current path",
+        "crates/demo/tests/flow.rs:2: `Instant` in no-IO code: take the time as "
+        "`now_ns`, return an `Output` for the IO half to perform",
+    ]
+
+
+def test_a_no_io_entry_needs_a_rust_file() -> None:
+    paths = ["crates/a/src/state.rs", "crates/a/src/state/x.rs", "crates/a/notes.md"]
+    assert (
+        policy.check_no_io_paths(["crates/a/src/state.rs", "crates/a/src/state"], paths)
+        == []
+    )
+    assert policy.check_no_io_paths(
+        ["crates/a/notes.md", "crates/a/src/stat"], paths
+    ) == [
+        f"[policy].no_io names {entry}, which is not a Rust file or a directory with "
+        "one; name the code's current path"
+        for entry in ("crates/a/notes.md", "crates/a/src/stat")
+    ]
+
+
+def test_the_registry_no_io_code_does_no_io() -> None:
+    registry = policy.registry_module.load(ROOT)
+    files = policy._test_code_files(ROOT)
+    assert files is not None and policy._no_io(registry)
+    assert (
+        policy.check_no_io_paths(policy._no_io(registry), [p for p, _ in files]) == []
+    )
+    assert policy._scan(registry, files)["rust-no-io"] == []
+
+
 def test_write_baseline_only_lowers(tmp_path: Path) -> None:
     registry = _tree(tmp_path, SLEEPY, 0)
     hits = {rule: [] for rule in policy.hygiene.RATCHETS}

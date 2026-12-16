@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         "--list",
         metavar="RULE",
         choices=[*hygiene.HARD, *hygiene.RATCHETS],
-        help="print every file and line one test-code rule counts",
+        help="print every file and line one test-code or no-IO rule counts",
     )
     actions.add_argument(
         "--write-baseline",
@@ -369,13 +369,33 @@ def _test_code_files(root: Path) -> list[tuple[str, str]] | None:
     return files
 
 
+def _no_io(registry: Registry) -> list[str]:
+    return list(registry.manifest.get("policy", {}).get("no_io", []))
+
+
+def _scan(
+    registry: Registry, files: list[tuple[str, str]]
+) -> dict[str, list[hygiene.Hit]]:
+    return hygiene.scan(
+        (crate.dir.as_posix() for crate in registry.crates.values()),
+        files,
+        _no_io(registry),
+    )
+
+
 def _test_code_hits(registry: Registry) -> dict[str, list[hygiene.Hit]] | None:
     files = _test_code_files(registry.root)
-    if files is None:
-        return None
-    return hygiene.scan(
-        (crate.dir.as_posix() for crate in registry.crates.values()), files
-    )
+    return None if files is None else _scan(registry, files)
+
+
+def check_no_io_paths(listed: list[str], paths: list[str]) -> list[str]:
+    """Every `[policy].no_io` entry still names Rust code, so a rename cannot drop the rule."""
+    return [
+        f"[policy].no_io names {entry}, which is not a Rust file or a directory "
+        "with one; name the code's current path"
+        for entry in listed
+        if not any(hygiene.no_io_covers(entry, path) for path in paths)
+    ]
 
 
 def check_layout(hits: list[hygiene.Hit], exceptions: list[str]) -> list[str]:
@@ -435,12 +455,15 @@ def _baseline_path(registry: Registry) -> Path | None:
 
 
 def _validate_test_code(registry: Registry) -> list[str]:
-    """The test-code rules: hard ones fail on any hit, ratchets on a count off its baseline."""
+    """The test-code and no-IO rules: hard ones fail on any hit, ratchets on a count off
+    its baseline."""
     policy = registry.manifest.get("policy", {})
-    hits = _test_code_hits(registry)
-    if hits is None:
+    files = _test_code_files(registry.root)
+    if files is None:
         return [GIT_LS_FILES_FAILED]
-    errors = check_layout(
+    hits = _scan(registry, files)
+    errors = check_no_io_paths(_no_io(registry), [path for path, _ in files])
+    errors += check_layout(
         hits["rust-layout"], list(policy.get("layout_exceptions", []))
     )
     errors += [

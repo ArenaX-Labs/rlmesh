@@ -1,4 +1,4 @@
-"""check:policy's rules over test code, counted by reading files.
+"""check:policy's rules over test code and no-IO code, counted by reading files.
 
 Every rule is a function of a file's path and text, so its tests feed it
 strings. Nothing here builds, runs or imports the code it reads, and every
@@ -74,6 +74,21 @@ PY_TIMING_CALLS = {
 PY_SKIP_TEXT = re.compile(r"\bskip(?:if)?\b")
 PY_TIMING_TEXT = re.compile(r"monotonic|perf_counter|\btime\.time|elapsed")
 PY_SOCKET_PROBES = {"bind", "getsockname", "close", "setsockopt"}
+RUST_IO_CRATES = (
+    r"(?:tokio|zenoh|mio|socket2|tonic|hyper|async_std|getrandom|libc)(?:_\w+)?"
+)
+RUST_IO_MODULES = r"thread|net|fs|process|env"
+RUST_IO = re.compile(
+    rf"\b(?P<crate>{RUST_IO_CRATES})\s*::"
+    rf"|\b(?:use|crate)\s+(?P<used>{RUST_IO_CRATES})\b"
+    rf"|\bstd\s*::\s*(?P<std>{RUST_IO_MODULES})\b"
+    rf"|\bstd\s*::\s*\{{[^}}]*?\b(?P<grouped>{RUST_IO_MODULES})\b"
+    r"|\b(?P<clock>Instant|SystemTime|UNIX_EPOCH)\b"
+    r"|(?<![\w:])(?P<thread>thread)\s*::"
+    r"|\b(?P<async>async)\b"
+    r"|\.\s*(?P<await>await)\b"
+)
+NO_IO_FIX = "take the time as `now_ns`, return an `Output` for the IO half to perform"
 
 
 @dataclass(frozen=True, order=True)
@@ -386,6 +401,35 @@ def rust_port_helpers(path: str, in_crate: PurePosixPath, text: str) -> list[Hit
                 )
                 break
     return hits
+
+
+def no_io_covers(entry: str, path: str) -> bool:
+    """A `[policy].no_io` entry covers path: the Rust file itself, or one under the directory."""
+    entry = entry.rstrip("/")
+    return path.endswith(".rs") and (path == entry or path.startswith(entry + "/"))
+
+
+def rust_io(path: str, text: str) -> list[Hit]:
+    """Each clock, thread, async or IO crate or module a Rust file uses.
+
+    It reads code, not comments or strings: `tokio`, `zenoh` and the other IO
+    crates, `std::thread`, `std::net`, `std::fs`, `std::process` and
+    `std::env`, `Instant`, `SystemTime` and `UNIX_EPOCH`, `async` and `.await`.
+    """
+    masked = rust_mask(text)
+    hits = set()
+    for match in RUST_IO.finditer(masked):
+        group = next(name for name, value in match.groupdict().items() if value)
+        name = match.group(group)
+        what = {
+            "std": f"std::{name}",
+            "grouped": f"std::{name}",
+            "thread": "std::thread",
+            "await": ".await",
+        }.get(group, name)
+        line = line_of(masked, match.start(group))
+        hits.add(Hit(path, line, f"`{what}` in no-IO code: {NO_IO_FIX}"))
+    return sorted(hits)
 
 
 def python_test_file(path: PurePosixPath) -> bool:
@@ -864,7 +908,7 @@ def nextest_filter(expression: str) -> Callable[[str, RustTest], bool]:
     return selects
 
 
-HARD = ("rust-layout", "rust-ignore-reason", "python-skip-reason")
+HARD = ("rust-layout", "rust-ignore-reason", "python-skip-reason", "rust-no-io")
 RATCHETS = (
     "rust-sleeps",
     "python-sleeps",
@@ -876,13 +920,19 @@ RATCHETS = (
 
 
 def scan(
-    crate_dirs: Iterable[str], files: Iterable[tuple[str, str]]
+    crate_dirs: Iterable[str],
+    files: Iterable[tuple[str, str]],
+    no_io: Iterable[str] = (),
 ) -> dict[str, list[Hit]]:
-    """Every rule's hits over (path, text) pairs, given the workspace crates' directories."""
+    """Every rule's hits over (path, text) pairs, given the workspace crates' directories
+    and the `[policy].no_io` paths."""
     dirs = sorted((d.rstrip("/") + "/" for d in crate_dirs), key=len, reverse=True)
+    no_io = list(no_io)
     hits: dict[str, list[Hit]] = {rule: [] for rule in (*HARD, *RATCHETS)}
     for path, text in files:
         posix = PurePosixPath(path)
+        if any(no_io_covers(entry, path) for entry in no_io):
+            hits["rust-no-io"] += rust_io(path, text)
         if posix.suffix == ".rs":
             crate = next((d for d in dirs if path.startswith(d)), None)
             if crate is None:
