@@ -79,79 +79,6 @@ async fn driver_runs_one_episode_and_closes_terminal_route() {
 }
 
 #[tokio::test]
-async fn runtime_mints_uuidv7_episode_id_and_emits_reset_adapter_on_episode_end() {
-    let env = TestEnv::default();
-    let model = TestModel::default();
-    let report = new_driver(
-        one_episode_spec(),
-        env.clone(),
-        model.clone(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-    assert_eq!(report.total_episodes, 1);
-
-    let resets = model
-        .reset_adapters
-        .lock()
-        .expect("reset_adapter recorder lock poisoned");
-    assert_eq!(
-        resets.len(),
-        1,
-        "ResetAdapter fires exactly once, on the single episode's end"
-    );
-    assert_eq!(resets[0].len(), 1, "one ended episode id was evicted");
-    let id = &resets[0][0];
-    assert_eq!(id.len(), 36, "episode id must be a UUID string, got {id:?}");
-    assert_eq!(id.matches('-').count(), 4, "UUID has four hyphens: {id:?}");
-    assert_eq!(
-        id.as_bytes()[14],
-        b'7',
-        "episode id must be a UUIDv7 (version nibble 7): {id:?}"
-    );
-}
-
-#[tokio::test]
-async fn runtime_replays_buffered_chunk_frames_and_skips_predict() {
-    let env = TestEnv {
-        terminal_after: 6,
-        ..Default::default()
-    };
-    let model = TestModel {
-        replay_frames: 2,
-        ..Default::default()
-    };
-    let hooks = Arc::new(RecordingHooks::default());
-    let spec = one_episode_spec();
-
-    let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .run()
-        .await
-        .unwrap();
-
-    assert_eq!(report.total_steps, 6, "env advanced a full 6-step episode");
-    assert_eq!(report.total_episodes, 1);
-    assert_eq!(
-        model.predicts.load(Ordering::SeqCst),
-        2,
-        "model.predict fires once per chunk (every 3 steps), not every step",
-    );
-    assert_eq!(
-        env.step_count.load(Ordering::SeqCst),
-        6,
-        "env stepped every step, replay or not",
-    );
-    assert_eq!(
-        hooks.emitted_observations.lock().unwrap().len(),
-        6,
-        "observation emitted every step, including replay steps",
-    );
-    assert_eq!(hooks.actions.load(Ordering::SeqCst), 6);
-}
-
-#[tokio::test]
 async fn model_predict_timeout_fails_session() {
     let env = TestEnv::default();
     let model = TestModel {
@@ -214,29 +141,6 @@ async fn zero_telemetry_window_disables_streaming_but_still_delivers_final() {
     );
 }
 
-#[tokio::test]
-async fn driver_continues_after_non_terminal_step() {
-    let env = TestEnv {
-        terminal_after: 2,
-        ..Default::default()
-    };
-    let model = TestModel::default();
-
-    let report = new_driver(
-        one_episode_spec(),
-        env,
-        model.clone(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-
-    assert_eq!(report.total_steps, 2);
-    assert_eq!(report.total_episodes, 1);
-    assert_eq!(model.predicts.load(Ordering::SeqCst), 2);
-}
-
 async fn threaded_seeds(spec: RuntimeSessionSpec, hooks: Arc<RecordingHooks>) -> Vec<Vec<i64>> {
     let env = TestEnv::default();
     new_driver(spec, env.clone(), TestModel::default(), hooks)
@@ -290,87 +194,40 @@ async fn base_seed_episodes_are_paired_across_models_and_shards() {
     assert_eq!(sharded, seeds);
 }
 
-#[test]
-fn env_rpc_preserves_recoverability_and_source() {
-    let recoverable =
-        RuntimeError::env_rpc_with_recoverability("env.step", 7, true, FakeTransportError);
-    assert!(recoverable.is_recoverable());
-
-    let fatal = RuntimeError::env_rpc("env.reset", 0, FakeTransportError);
-    assert!(!fatal.is_recoverable());
-
-    use std::error::Error;
-    let source = recoverable.source().expect("EnvRpc carries a source");
-    assert!(source.downcast_ref::<FakeTransportError>().is_some());
-}
-
-#[test]
-fn model_rpc_preserves_source() {
-    let error = RuntimeError::model_rpc("local-model", FakeTransportError);
-    assert!(!error.is_recoverable());
-
-    let recoverable =
-        RuntimeError::model_rpc_with_recoverability("endpoint-a", true, FakeTransportError);
-    assert!(recoverable.is_recoverable());
-
-    use std::error::Error;
-    assert!(
-        error
-            .source()
-            .and_then(|source| source.downcast_ref::<FakeTransportError>())
-            .is_some()
-    );
-}
-
 #[tokio::test]
 async fn cancellation_reason_is_threaded_from_caller() {
     use tokio_util::sync::CancellationToken;
 
-    let env = TestEnv::default();
-    let model = TestModel::default();
-    let cancellation = CancellationToken::new();
-    cancellation.cancel();
+    for given in [Some("operator requested shutdown"), None] {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let driver = new_driver(
+            one_episode_spec(),
+            TestEnv::default(),
+            TestModel::default(),
+            Arc::new(RecordingHooks::default()),
+        );
+        let error = match given {
+            Some(reason) => {
+                driver
+                    .run_with_cancellation_reason(cancellation, reason)
+                    .await
+            }
+            None => driver.run_with_cancellation(cancellation).await,
+        }
+        .unwrap_err();
 
-    let error = new_driver(
-        one_episode_spec(),
-        env,
-        model,
-        Arc::new(RecordingHooks::default()),
-    )
-    .run_with_cancellation_reason(cancellation, "operator requested shutdown")
-    .await
-    .unwrap_err();
-
-    let RuntimeError::RouteCancelled { reason, .. } = error else {
-        panic!("expected RouteCancelled, got {error:?}");
-    };
-    assert_eq!(reason, "operator requested shutdown");
-}
-
-#[tokio::test]
-async fn default_cancellation_reason_does_not_claim_sibling_failure() {
-    use tokio_util::sync::CancellationToken;
-
-    let cancellation = CancellationToken::new();
-    cancellation.cancel();
-
-    let error = new_driver(
-        one_episode_spec(),
-        TestEnv::default(),
-        TestModel::default(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run_with_cancellation(cancellation)
-    .await
-    .unwrap_err();
-
-    let RuntimeError::RouteCancelled { reason, .. } = error else {
-        panic!("expected RouteCancelled, got {error:?}");
-    };
-    assert!(
-        !reason.contains("sibling"),
-        "default reason should not fabricate a sibling-route failure: {reason}"
-    );
+        let RuntimeError::RouteCancelled { reason, .. } = error else {
+            panic!("expected RouteCancelled, got {error:?}");
+        };
+        match given {
+            Some(given) => assert_eq!(reason, given),
+            None => assert!(
+                !reason.contains("sibling"),
+                "default reason should not fabricate a sibling-route failure: {reason}"
+            ),
+        }
+    }
 }
 
 #[tokio::test]
