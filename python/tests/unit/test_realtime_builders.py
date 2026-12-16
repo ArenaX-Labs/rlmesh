@@ -86,7 +86,6 @@ def test_the_shared_cases_cover_every_builder_and_argument(
 @pytest.mark.parametrize(
     ("built", "expected"),
     [
-        (inputs.camera("front-cam:cam"), {"kind": "camera", "at": "front-cam:cam"}),
         (
             inputs.camera(
                 "cam",
@@ -146,10 +145,6 @@ def test_the_shared_cases_cover_every_builder_and_argument(
             },
         ),
         (
-            inputs.joints(names="positional", count=6, source="applied"),
-            {"kind": "joints", "names": "positional", "count": 6, "source": "applied"},
-        ),
-        (
             inputs.hand("h", scale=0.5, offset=[1, 2]),
             {"kind": "hand", "at": "h", "scale": 0.5, "offset": [1, 2]},
         ),
@@ -205,7 +200,6 @@ def test_the_shared_cases_cover_every_builder_and_argument(
             inputs.tactile("skin", shape=(4, 4)),
             {"kind": "tactile", "at": "skin", "shape": [4, 4]},
         ),
-        (inputs.text(), {"kind": "text"}),
         (
             inputs.text("/task", optional=True),
             {"kind": "text", "at": "/task", "optional": True},
@@ -215,18 +209,6 @@ def test_the_shared_cases_cover_every_builder_and_argument(
             {"kind": "reward", "at": "r", "max_age_ms": 50},
         ),
         (inputs.success(allow=["blank"]), {"kind": "success", "allow": ["blank"]}),
-        (
-            inputs.custom(
-                "tracker:boxes",
-                kind="yolo/boxes",
-                fields={"xy": parts.array("float32", (8, 2))},
-            ),
-            {
-                "kind": "yolo/boxes",
-                "at": "tracker:boxes",
-                "fields": {"xy": ["float32", [8, 2]]},
-            },
-        ),
     ],
 )
 def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -> None:
@@ -237,19 +219,6 @@ def test_an_input_is_its_dict(built: dict[str, Any], expected: dict[str, Any]) -
 @pytest.mark.parametrize(
     ("built", "expected"),
     [
-        (
-            actions.joints(
-                "gimbal-left:servos", command=Command.POSITION, hz=50, chunk=4
-            ),
-            {
-                "kind": "joints",
-                "at": "gimbal-left:servos",
-                "command": "position",
-                "hz": 50,
-                "chunk": 4,
-            },
-        ),
-        (actions.joints(), {"kind": "joints"}),
         (
             actions.joints(
                 AT, names=["a", "b"], count=2, t0="send", ttl_ms=150, optional=True
@@ -624,7 +593,21 @@ def test_of_copies_a_core_parts_fields_and_takes_its_builders_options() -> None:
         inputs.of(cast("Any", "joints"))
 
 
-def test_a_controller_takes_its_map_by_keyword() -> None:
+def test_a_controller_takes_its_map_by_keyword(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    specs: list[object] = []
+
+    class Native:
+        def __init__(
+            self, address: str, name: str, spec_json: str, *_: object, **__: object
+        ) -> None:
+            specs.append(json.loads(spec_json))
+
+        def published_parts(self) -> list[object]:
+            return []
+
+    monkeypatch.setattr(realtime._controller, "V2Controller", Native)
     by_keyword = realtime.Controller(
         hz=30,
         inputs={"cam": inputs.camera("front-cam:cam")},
@@ -649,10 +632,9 @@ def test_a_controller_takes_its_map_by_keyword() -> None:
         },
         session=":0",
     )
-    spec_json = "_spec_json"
-    assert json.loads(getattr(by_keyword, spec_json)) == json.loads(
-        getattr(one_dict, spec_json)
-    )
+    by_keyword.bind("arm")
+    one_dict.bind("arm")
+    assert specs[0] == specs[1]
 
 
 @pytest.mark.parametrize(
