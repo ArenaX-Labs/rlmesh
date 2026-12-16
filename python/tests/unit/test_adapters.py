@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import io
 import warnings
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple, cast
 
@@ -199,7 +199,7 @@ def test_smolvla_obs_matches_bespoke_adapter():
 
 def test_adapter_value_path_uses_native_tensor_leaves():
     from rlmesh._rlmesh import Tensor
-    from rlmesh.numpy import _numpy_bridge
+    from rlmesh.numpy import _numpy_bridge, asarray
 
     obs = make_obs()
     adapter = resolve(LIBERO_ENV, SMOLVLA)
@@ -208,15 +208,21 @@ def test_adapter_value_path_uses_native_tensor_leaves():
     )
 
     assert isinstance(payload, dict)
-    assert isinstance(payload["observation.images.image"], Tensor)
-    assert isinstance(payload["observation.images.image2"], Tensor)
+    image = payload["observation.images.image"]
+    wrist = payload["observation.images.image2"]
+    assert isinstance(image, Tensor)
+    assert isinstance(wrist, Tensor)
+    np.testing.assert_array_equal(asarray(image), obs["agentview_image"])
+    np.testing.assert_array_equal(asarray(wrist), obs["robot0_eye_in_hand_image"])
+    assert payload["observation.state"] == pytest.approx(
+        adapter.transform_obs(obs)["observation.state"]
+    )
     assert payload["instruction"] == "pick up the bowl"
 
-    action = adapter.transform_action_value(
-        np.array([0.1, -0.2, 0.3, 0.4, -0.5, 0.6, 0.7], dtype=np.float32),
-        action_bridge=_numpy_bridge,
-    )
+    raw = np.array([0.1, -0.2, 0.3, 1.4, -1.5, 0.6, 0.7], dtype=np.float32)
+    action = adapter.transform_action_value(raw, action_bridge=_numpy_bridge)
     assert isinstance(action, Tensor)
+    np.testing.assert_allclose(asarray(action), np.clip(raw, -1.0, 1.0))
 
 
 def test_smolvla_omits_missing_instruction():
@@ -232,26 +238,6 @@ def test_smolvla_action_passthrough_with_clip():
     raw = np.array([0.1, -0.2, 0.3, 1.7, -1.7, 0.0, 0.5], dtype=np.float32)
     result = adapter.transform_action(raw)
     np.testing.assert_allclose(result, np.clip(raw, -1.0, 1.0), rtol=1e-6)
-
-
-def test_env_gripper_invert_and_binary_flips_model_sign():
-    env = Env(
-        tags=adapt.EnvTags(
-            observation={"instruction": adapt.TextTag(role=adapt.INSTRUCTION)},
-            action=adapt.Action(
-                adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, invert=True, binary=True),
-            ),
-        ),
-        obs_space=gym.spaces.Dict({"instruction": text_space()}),
-        action_space=box(1, low=-1.0, high=1.0),
-    )
-    model = adapt.ModelSpec(
-        input={"instruction": adapt.Text(role=adapt.INSTRUCTION)},
-        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-    )
-    adapter = resolve(env, model)
-    result = adapter.transform_action(np.array([0.8], dtype=np.float32))
-    np.testing.assert_allclose(result, [-1.0], rtol=1e-6)
 
 
 def _gripper(
@@ -283,41 +269,126 @@ def _actions(adapter: adapt.Adapter, values: list[float]) -> list[float]:
     ]
 
 
+_UNBOUNDED = (-np.inf, np.inf)
+
+
 @pytest.mark.parametrize(
-    ("env_range", "expected"),
+    ("env", "model", "space", "flip", "values", "expected"),
     [
-        ((-1.0, 1.0), [1.0, 0.4, -1.0]),
-        ((0.0, 1.0), [1.0, 0.7, 0.0]),
-        ((0.0, 2.0), [2.0, 1.4, 0.0]),
+        pytest.param(
+            {"invert": True, "binary": True},
+            {},
+            (-1.0, 1.0),
+            False,
+            [0.8],
+            [-1.0],
+            id="env-invert-and-binary-flip-the-model-sign",
+        ),
+        *(
+            pytest.param(
+                {"range": env_range},
+                {"range": (0.0, 1.0), "invert": True},
+                _UNBOUNDED,
+                False,
+                [0.0, 0.3, 1.0],
+                expected,
+                id=f"model-invert-reflects-within-env-range-{env_range[0]}-to-{env_range[1]}",
+            )
+            for env_range, expected in [
+                ((-1.0, 1.0), [1.0, 0.4, -1.0]),
+                ((0.0, 1.0), [1.0, 0.7, 0.0]),
+                ((0.0, 2.0), [2.0, 1.4, 0.0]),
+            ]
+        ),
+        pytest.param(
+            {"range": (0.0, 1.0), "invert": True},
+            {"range": (0.0, 1.0)},
+            _UNBOUNDED,
+            False,
+            [0.0, 0.3, 1.0],
+            [1.0, 0.7, 0.0],
+            id="env-invert-reflects-within-its-range",
+        ),
+        pytest.param(
+            {"range": (0.0, 1.0), "invert": True},
+            {"range": (0.0, 1.0), "invert": True},
+            _UNBOUNDED,
+            False,
+            [0.0, 0.3, 1.0],
+            [0.0, 0.3, 1.0],
+            id="env-and-model-inverts-cancel",
+        ),
+        pytest.param(
+            {"range": (0.0, 1.0), "binary": True},
+            {"range": (0.0, 1.0)},
+            _UNBOUNDED,
+            False,
+            [0.1, 0.3, 0.6, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            id="env-binary-on-zero-to-one-sends-zero-or-one",
+        ),
+        pytest.param(
+            {"range": (0.0, 1.0), "binary": True, "threshold": 0.25},
+            {"range": (0.0, 1.0)},
+            _UNBOUNDED,
+            False,
+            [0.1, 0.3, 1.0],
+            [0.0, 1.0, 1.0],
+            id="threshold-on-zero-to-one-splits-there",
+        ),
+        pytest.param(
+            {"range": (0.0, 1.0), "binary": True, "invert": True, "threshold": -0.5},
+            {"range": (0.0, 1.0)},
+            _UNBOUNDED,
+            False,
+            [0.2, 0.4, 0.6, 0.8],
+            [1.0, 1.0, 0.0, 0.0],
+            id="inverted-env-threshold-keeps-its-split-and-sends-the-range-ends",
+        ),
+        pytest.param(
+            {"polarity": "close"},
+            {"range": (0.0, 1.0), "polarity": "open"},
+            _UNBOUNDED,
+            True,
+            [0.0, 0.3, 1.0],
+            [1.0, 0.7, 0.0],
+            id="polarity-flip-reflects-within-the-model-range-when-env-has-none",
+        ),
+        pytest.param(
+            {"invert": True},
+            {},
+            (-1.0, 1.0),
+            False,
+            [0.0, 0.3, 1.0],
+            [0.0, -0.3, -1.0],
+            id="invert-range-from-action-space-bounds--1-to-1",
+        ),
+        pytest.param(
+            {"invert": True},
+            {},
+            (0.0, 1.0),
+            False,
+            [0.0, 0.3, 1.0],
+            [1.0, 0.7, 0.0],
+            id="invert-range-from-action-space-bounds-0-to-1",
+        ),
     ],
 )
-def test_a_model_invert_reflects_within_the_env_range(
-    env_range: tuple[float, float], expected: list[float]
+def test_a_gripper_correction_sends_the_expected_values(
+    env: dict[str, Any],
+    model: dict[str, Any],
+    space: tuple[float, float],
+    flip: bool,
+    values: list[float],
+    expected: list[float],
 ) -> None:
-    adapter = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=env_range),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
+    adapter = (_flip_gripper if flip else _gripper)(
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, **env),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, **model),
+        low=space[0],
+        high=space[1],
     )
-    sent = _actions(adapter, [0.0, 0.3, 1.0])
-    np.testing.assert_allclose(sent, expected, atol=1e-6)
-    assert all(env_range[0] <= value <= env_range[1] for value in sent), sent
-
-
-def test_an_env_invert_reflects_within_its_range_and_two_inverts_cancel() -> None:
-    env_inverts = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
-    )
-    np.testing.assert_allclose(
-        _actions(env_inverts, [0.0, 0.3, 1.0]), [1.0, 0.7, 0.0], atol=1e-6
-    )
-    both_invert = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-    )
-    np.testing.assert_allclose(
-        _actions(both_invert, [0.0, 0.3, 1.0]), [0.0, 0.3, 1.0], atol=1e-6
-    )
+    np.testing.assert_allclose(_actions(adapter, values), expected, atol=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -335,45 +406,6 @@ def test_an_inverted_binary_gripper_snaps_to_the_env_range_at_its_middle(
     )
     np.testing.assert_allclose(
         _actions(adapter, [0.0, 0.3, 0.6, 1.0]), expected, atol=1e-6
-    )
-
-
-def test_an_env_binary_gripper_on_zero_to_one_sends_zero_or_one() -> None:
-    adapter = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
-    )
-    np.testing.assert_allclose(
-        _actions(adapter, [0.1, 0.3, 0.6, 1.0]), [0.0, 0.0, 1.0, 1.0], atol=1e-6
-    )
-
-
-def test_a_threshold_on_zero_to_one_splits_there_and_sends_zero_or_one() -> None:
-    adapter = _gripper(
-        adapt.Actuator(
-            adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True, threshold=0.25
-        ),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
-    )
-    np.testing.assert_allclose(
-        _actions(adapter, [0.1, 0.3, 1.0]), [0.0, 1.0, 1.0], atol=1e-6
-    )
-
-
-def test_an_inverted_env_threshold_keeps_its_split_and_sends_the_range_ends() -> None:
-    adapter = _gripper(
-        adapt.Actuator(
-            adapt.ACTION_GRIPPER,
-            dim=1,
-            range=(0.0, 1.0),
-            binary=True,
-            invert=True,
-            threshold=-0.5,
-        ),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0)),
-    )
-    np.testing.assert_allclose(
-        _actions(adapter, [0.2, 0.4, 0.6, 0.8]), [1.0, 1.0, 0.0, 0.0], atol=1e-6
     )
 
 
@@ -443,34 +475,6 @@ def test_a_polarity_flip_closes_a_binary_gripper_as_invert_does(
     np.testing.assert_allclose(_actions(flipped, values), expected, atol=1e-6)
     np.testing.assert_allclose(_actions(inverted, values), expected, atol=1e-6)
     assert split in flipped.explain(), flipped.explain()
-
-
-def test_a_polarity_flip_reflects_within_the_models_range_when_the_env_has_none() -> (
-    None
-):
-    adapter = _flip_gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, polarity="close"),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), polarity="open"),
-    )
-    np.testing.assert_allclose(
-        _actions(adapter, [0.0, 0.3, 1.0]), [1.0, 0.7, 0.0], atol=1e-6
-    )
-
-
-@pytest.mark.parametrize(
-    ("low", "high", "expected"),
-    [(-1.0, 1.0, [0.0, -0.3, -1.0]), (0.0, 1.0, [1.0, 0.7, 0.0])],
-)
-def test_invert_uses_a_range_taken_from_the_action_space_bounds(
-    low: float, high: float, expected: list[float]
-) -> None:
-    adapter = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, invert=True),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1),
-        low=low,
-        high=high,
-    )
-    np.testing.assert_allclose(_actions(adapter, [0.0, 0.3, 1.0]), expected, atol=1e-6)
 
 
 def test_a_binary_split_outside_the_range_is_advised() -> None:
@@ -551,12 +555,6 @@ def test_actuator_clip_requires_range() -> None:
         adapt.Actuator("action/x", dim=1, clip=True)
 
 
-def test_action_component_positional_binary_is_unchanged() -> None:
-    c = adapt.Actuator(adapt.ACTION_GRIPPER, 1, None, None, True)
-    assert c.binary is True
-    assert c.scale is None and c.invert is False and c.threshold is None
-
-
 def test_action_layout_loosely_typed_corrections_rejected() -> None:
     def spec(**correction: Any) -> dict[str, Any]:
         return {
@@ -595,14 +593,6 @@ OPENVLA = adapt.ModelSpec(
         adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
     ),
 )
-
-
-def test_openvla_obs_matches_bespoke_adapter():
-    obs = make_obs()
-    adapter = resolve(LIBERO_ENV, OPENVLA)
-    payload = adapter.transform_obs(obs)
-    assert set(payload) == {"image", "instruction"}
-    np.testing.assert_array_equal(payload["image"], obs["agentview_image"])
 
 
 XVLA = adapt.ModelSpec(
@@ -855,13 +845,6 @@ def test_custom_adapter_subclass_is_interchangeable():
     )
     assert "JointSpaceAdapter" in adapter.explain()
     assert isinstance(resolve(LIBERO_ENV, SMOLVLA), adapt.AdapterBase)
-
-
-def test_custom_adapter_reset_is_a_no_op_by_default():
-    adapter = resolve(LIBERO_ENV, SMOLVLA)
-    adapter.reset()
-    payload = adapter.transform_obs(make_obs())
-    assert "observation.state" in payload
 
 
 GR00T = adapt.ModelSpec(
@@ -1156,7 +1139,18 @@ def test_jpeg_roundtrip_loses_more_at_a_lower_quality():
     assert coarse > fine
 
 
-def test_jpeg_quality_needs_a_three_channel_camera():
+@pytest.mark.parametrize(
+    ("option", "message"),
+    [
+        pytest.param({"jpeg_quality": 95}, "jpeg_quality needs a 3-channel", id="jpeg"),
+        pytest.param(
+            {"channel_order": "bgr"}, 'channel_order "bgr" needs a 3-channel', id="bgr"
+        ),
+    ],
+)
+def test_an_rgb_only_option_needs_a_three_channel_camera(
+    option: dict[str, Any], message: str
+):
     env = Env(
         tags=adapt.EnvTags(
             observation={"rgb": adapt.ImageTag(role=adapt.IMAGE_PRIMARY)},
@@ -1168,10 +1162,10 @@ def test_jpeg_quality_needs_a_three_channel_camera():
         action_space=ACTION7,
     )
     spec = adapt.ModelSpec(
-        input={"image": adapt.Image(role=adapt.IMAGE_PRIMARY, jpeg_quality=95)},
+        input={"image": adapt.Image(role=adapt.IMAGE_PRIMARY, **option)},
         output=SMOLVLA.output,
     )
-    with pytest.raises(adapt.AdapterResolutionError, match="3-channel"):
+    with pytest.raises(adapt.AdapterResolutionError, match=message):
         resolve(env, spec)
 
 
@@ -1189,25 +1183,6 @@ def test_bgr_swaps_red_and_blue_after_the_resize():
     rgb = _cropped(env, image, 4, 4, "bilinear_aa")
     bgr = _cropped(env, image, 4, 4, "bilinear_aa", channel_order="bgr")
     assert np.array_equal(bgr, rgb[:, :, ::-1])
-
-
-def test_bgr_needs_a_three_channel_camera():
-    env = Env(
-        tags=adapt.EnvTags(
-            observation={"rgb": adapt.ImageTag(role=adapt.IMAGE_PRIMARY)},
-            action=LIBERO_ACTION,
-        ),
-        obs_space=gym.spaces.Dict(
-            {"rgb": gym.spaces.Box(low=0, high=255, shape=(8, 8, 1), dtype=np.uint8)}
-        ),
-        action_space=ACTION7,
-    )
-    spec = adapt.ModelSpec(
-        input={"image": adapt.Image(role=adapt.IMAGE_PRIMARY, channel_order="bgr")},
-        output=SMOLVLA.output,
-    )
-    with pytest.raises(adapt.AdapterResolutionError, match="3-channel"):
-        resolve(env, spec)
 
 
 def test_crop_guards_reject_an_impossible_box_at_construction():
@@ -1578,21 +1553,33 @@ def test_spec_normalize_rejects_trailing_tokens():
         )
 
 
-def test_action_component_missing_dim_is_rejected() -> None:
-    with pytest.raises(ValueError):
-        adapt.ModelSpec.from_dict(
-            {"input": {}, "output": {"components": [{"role": adapt.ACTION_GRIPPER}]}}
-        )
-
-
-def test_empty_state_layout_rejected_by_codec() -> None:
-    with pytest.raises(ValueError):
-        adapt.EnvTags.from_dict(
+@pytest.mark.parametrize(
+    ("cls", "doc", "message"),
+    [
+        pytest.param(
+            adapt.ModelSpec,
+            {"input": {}, "output": {"components": [{"role": adapt.ACTION_GRIPPER}]}},
+            r"output\.components\[0\]: missing field `dim`",
+            id="actuator-missing-dim",
+        ),
+        pytest.param(
+            adapt.EnvTags,
             {
                 "observation": {"type": "split", "fields": []},
                 "action": {"components": []},
-            }
-        )
+            },
+            "at observation: a state layout needs at least one field",
+            id="empty-state-layout",
+        ),
+    ],
+)
+def test_from_dict_rejects_a_structurally_incomplete_spec(
+    cls: type[adapt.ModelSpec] | type[adapt.EnvTags],
+    doc: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        cls.from_dict(doc)
 
 
 def test_normalize_door_rejects_structurally_unconsumable_specs() -> None:
@@ -1642,6 +1629,7 @@ def test_unreferenced_unencodable_obs_key_is_ignored():
     obs["debug_handle"] = object()
     payload = adapter.transform_obs(obs)
     assert set(payload) == {"image", "instruction"}
+    np.testing.assert_array_equal(payload["image"], obs["agentview_image"])
 
 
 def test_observation_roles_groups_a_dict_tree_in_declaration_order():
@@ -1701,28 +1689,71 @@ def test_observation_roles_handles_bare_leaf_and_nested_containers():
     )
 
 
-def test_env_tags_json_round_trip():
-    tags = LIBERO_ENV.tags
-    assert adapt.EnvTags.from_json(tags.to_json()) == tags
+def _gripper_only() -> adapt.Action:
+    return adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1))
 
 
-def test_model_spec_json_round_trip():
-    for spec in (SMOLVLA, OPENVLA, XVLA, GR00T):
-        assert adapt.ModelSpec.from_json(spec.to_json()) == spec
+def _optional_actuator_tags() -> adapt.EnvTags:
+    return adapt.EnvTags(
+        observation={"pos": adapt.StateTag(role=adapt.EEF_POS)},
+        action=adapt.Action(
+            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
+            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, optional=True, fill=0.5),
+        ),
+    )
 
 
-def test_env_tags_metadata_round_trip():
-    tags = LIBERO_ENV.tags
-    metadata = {"render_fps": 20, **tags.to_metadata()}
-    assert adapt.EnvTags.from_metadata(metadata) == tags
-    assert adapt.EnvTags.from_metadata({"render_fps": 20}) is None
-
-
-def test_model_spec_metadata_round_trip():
-    for spec in (SMOLVLA, OPENVLA, XVLA, GR00T):
-        metadata = {"max_batch": 8, **spec.to_metadata()}
-        assert adapt.ModelSpec.from_metadata(metadata) == spec
-    assert adapt.ModelSpec.from_metadata({"max_batch": 8}) is None
+@pytest.mark.parametrize(
+    ("transport", "build", "extra"),
+    [
+        pytest.param("json", lambda: LIBERO_ENV.tags, {}, id="json-libero-env"),
+        pytest.param("json", lambda: SMOLVLA, {}, id="json-smolvla"),
+        pytest.param("json", lambda: OPENVLA, {}, id="json-openvla"),
+        pytest.param("json", lambda: XVLA, {}, id="json-xvla"),
+        pytest.param("json", lambda: GR00T, {}, id="json-gr00t"),
+        pytest.param(
+            "metadata",
+            lambda: LIBERO_ENV.tags,
+            {"render_fps": 20},
+            id="metadata-libero-env",
+        ),
+        pytest.param(
+            "metadata", lambda: SMOLVLA, {"max_batch": 8}, id="metadata-smolvla"
+        ),
+        pytest.param(
+            "metadata", lambda: OPENVLA, {"max_batch": 8}, id="metadata-openvla"
+        ),
+        pytest.param("metadata", lambda: XVLA, {"max_batch": 8}, id="metadata-xvla"),
+        pytest.param("metadata", lambda: GR00T, {"max_batch": 8}, id="metadata-gr00t"),
+        pytest.param(
+            "metadata",
+            lambda: adapt.ModelSpec(input={}, output=_gripper_only()),
+            {},
+            id="metadata-empty-model-input",
+        ),
+        pytest.param(
+            "metadata",
+            lambda: adapt.EnvTags(observation={}, action=_gripper_only()),
+            {},
+            id="metadata-empty-env-observation",
+        ),
+        pytest.param("dict", _optional_actuator_tags, {}, id="dict-optional-actuator"),
+    ],
+)
+def test_a_spec_round_trips(
+    transport: str,
+    build: Callable[[], adapt.ModelSpec | adapt.EnvTags],
+    extra: dict[str, Any],
+) -> None:
+    spec = build()
+    cls = type(spec)
+    if transport == "json":
+        assert cls.from_json(spec.to_json()) == spec
+    elif transport == "dict":
+        assert cls.from_dict(spec.to_dict()) == spec
+    else:
+        assert cls.from_metadata({**extra, **spec.to_metadata()}) == spec
+        assert cls.from_metadata(extra) is None
 
 
 def test_metadata_keys_are_side_specific():
@@ -1735,35 +1766,52 @@ def test_metadata_keys_are_side_specific():
     assert adapt.ModelSpec.from_metadata(tags.to_metadata()) is None
 
 
-@pytest.mark.parametrize("method", ["to_dict", "to_metadata"])
-def test_custom_callable_spec_is_not_serializable(method: str):
-    spec = adapt.ModelSpec(
-        input={"x": adapt.Custom(transform=lambda obs: 0)},
-        output=SMOLVLA.output,
-    )
-    with pytest.raises(ValueError, match="cannot be serialized"):
-        getattr(spec, method)()
-
-
-@pytest.mark.parametrize("method", ["to_dict", "to_metadata", "to_json"])
-def test_custom_entrypoint_is_not_serializable(method: str):
-    spec = adapt.ModelSpec(
-        input={"x": adapt.Custom(entrypoint="builtins:len")},
-        output=SMOLVLA.output,
-    )
-    with pytest.raises(ValueError, match="entrypoint"):
+@pytest.mark.parametrize(
+    ("custom", "method", "message"),
+    [
+        *(
+            pytest.param(
+                {"transform": lambda obs: 0},
+                method,
+                "cannot be serialized",
+                id=f"callable-{method}",
+            )
+            for method in ("to_dict", "to_metadata")
+        ),
+        *(
+            pytest.param(
+                {"entrypoint": "builtins:len"},
+                method,
+                "entrypoint",
+                id=f"entrypoint-{method}",
+            )
+            for method in ("to_dict", "to_metadata", "to_json")
+        ),
+    ],
+)
+def test_a_custom_input_is_not_serializable(
+    custom: dict[str, Any], method: str, message: str
+):
+    spec = adapt.ModelSpec(input={"x": adapt.Custom(**custom)}, output=SMOLVLA.output)
+    with pytest.raises(ValueError, match=message):
         getattr(spec, method)()
 
 
 def test_host_placeholder_custom_cannot_be_reconstructed_from_wire():
-    from rlmesh.adapters.specs.model_serialization import model_input_from_dict
+    def wire(transform: str) -> dict[str, Any]:
+        return {
+            "input": {"x": {"type": "custom", "transform": transform}},
+            "output": {"components": [{"role": adapt.ACTION_GRIPPER, "dim": 1}]},
+        }
 
     with pytest.raises(ValueError, match="host-placeholder"):
-        model_input_from_dict({"type": "custom", "transform": "host:x"})
+        adapt.ModelSpec.from_dict(wire("host:x"))
 
-    rebuilt = model_input_from_dict({"type": "custom", "transform": "builtins:len"})
-    assert isinstance(rebuilt, adapt.Custom)
-    assert rebuilt.entrypoint == "builtins:len"
+    rebuilt = adapt.ModelSpec.from_dict(wire("builtins:len"))
+    assert isinstance(rebuilt.input, dict)
+    custom = rebuilt.input["x"]
+    assert isinstance(custom, adapt.Custom)
+    assert custom.entrypoint == "builtins:len"
 
 
 def test_missing_state_role_is_an_error():
@@ -2069,25 +2117,8 @@ def test_image_input_size_shorthand() -> None:
     )
     with pytest.raises(ValueError, match="size=, or height"):
         adapt.Image(role=adapt.IMAGE_PRIMARY, size=224, height=10)
-
-
-def test_state_input_single_component_shorthand() -> None:
-    s = adapt.State(adapt.EEF_POS, encoding="axis_angle")
-    assert s == adapt.State(adapt.EEF_POS, encoding="axis_angle")
-    c = adapt.Concat(adapt.EEF_POS, adapt.State(adapt.GRIPPER_POS, dim=1))
-    assert len(c.parts) == 2
-
-
-def test_state_input_sugar_resolves_like_explicit() -> None:
-    spec = adapt.ModelSpec(
-        input={"state": adapt.State(adapt.EEF_POS)},
-        output=SMOLVLA.output,
-    )
-    adapter = resolve(LIBERO_ENV, spec)
-    np.testing.assert_allclose(
-        adapter.transform_obs(make_obs())["state"],
-        np.asarray(make_obs()["robot0_eef_pos"], dtype=np.float32),
-    )
+    with pytest.raises(ValueError, match=r"'image/primary'.*not both"):
+        adapt.Image(adapt.IMAGE_PRIMARY, height=8, size=8)
 
 
 def test_image_frame_stacking_buffers_and_pads() -> None:
@@ -2109,27 +2140,6 @@ def test_image_frame_stacking_buffers_and_pads() -> None:
     )
     np.testing.assert_array_equal(
         adapter.transform_obs({"rgb": f3})["img"], np.stack([f1, f2, f3])
-    )
-
-    adapter.reset()
-    np.testing.assert_array_equal(
-        adapter.transform_obs({"rgb": f2})["img"], np.stack([f2, f2, f2])
-    )
-
-
-def test_per_lane_reset_only_clears_on_whole_vector_or_lane_zero() -> None:
-    env = image_env(4, 4)
-    spec = adapt.ModelSpec(
-        input={"img": adapt.Image(role=adapt.IMAGE_PRIMARY, stack=3)},
-        output=SMOLVLA.output,
-    )
-    adapter = resolve(env, spec)
-    f1 = np.full((4, 4, 3), 10, dtype=np.uint8)
-    f2 = np.full((4, 4, 3), 20, dtype=np.uint8)
-
-    adapter.transform_obs({"rgb": f1})
-    np.testing.assert_array_equal(
-        adapter.transform_obs({"rgb": f2})["img"], np.stack([f1, f1, f2])
     )
 
     adapter.reset()
@@ -2216,25 +2226,6 @@ def test_euler_xyz_encoding_converts_end_to_end() -> None:
         {"rpy": np.array([0.0, 0.0, np.pi / 2], dtype=np.float32)}
     )["rot"]
     np.testing.assert_allclose(out, [0.0, 0.0, np.pi / 2], atol=1e-4)
-
-
-def test_bare_layout_observation_stored_as_bare_leaf():
-    tags = adapt.EnvTags(
-        observation=adapt.Split(
-            adapt.Field(adapt.EEF_POS, 3),
-            adapt.Field(adapt.GRIPPER_POS, 1),
-        ),
-        action=LIBERO_ACTION,
-    )
-    assert isinstance(tags.observation, adapt.Split)
-
-
-def test_bare_obs_tag_observation_stored_as_bare_leaf():
-    tags = adapt.EnvTags(
-        observation=adapt.ImageTag(role=adapt.IMAGE_PRIMARY),
-        action=LIBERO_ACTION,
-    )
-    assert isinstance(tags.observation, adapt.ImageTag)
 
 
 def test_action_and_state_layout_take_varargs():
@@ -2980,10 +2971,6 @@ def test_platform_resolve_rejects_a_width_changing_custom_dim():
         )
 
 
-def test_encoding_free_spec_still_serializes_unchanged():
-    assert adapt.ModelSpec.from_dict(SMOLVLA.to_dict()) == SMOLVLA
-
-
 def test_scalar_reshape_survives_serialization_and_resolve():
     env = single_state_env("g", gym.spaces.Dict({"g": box(1)}), role=adapt.GRIPPER_POS)
     spec = adapt.ModelSpec(
@@ -3150,62 +3137,40 @@ def test_fill_only_text_is_not_a_referenced_obs_key():
     assert "pos" in referenced
 
 
-def test_nonfinite_range_rejected_at_from_dict():
-    with pytest.raises(ValueError):
-        adapt.ModelSpec.from_dict(
-            {
-                "input": {},
-                "output": {
-                    "components": [
-                        {
-                            "role": adapt.ACTION_GRIPPER,
-                            "dim": 1,
-                            "range": [float("inf"), 1.0],
-                        }
-                    ]
-                },
-            }
-        )
+def _gripper_doc(**fields: Any) -> dict[str, Any]:
+    return {
+        "input": {},
+        "output": {"components": [{"role": adapt.ACTION_GRIPPER, "dim": 1, **fields}]},
+    }
 
 
-def test_nonfinite_scale_rejected_at_from_dict():
-    with pytest.raises(ValueError):
-        adapt.ModelSpec.from_dict(
-            {
-                "input": {},
-                "output": {
-                    "components": [
-                        {"role": adapt.ACTION_GRIPPER, "dim": 1, "scale": float("inf")}
-                    ]
-                },
-            }
-        )
-
-
-def test_nonfinite_rejected_on_emit_to_json():
-    spec = adapt.ModelSpec(
-        input={},
-        output=adapt.Action(
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(float("inf"), 1.0)),
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            lambda: adapt.ModelSpec.from_dict(_gripper_doc(range=[float("inf"), 1.0])),
+            id="range-at-from-dict",
         ),
-    )
-    with pytest.raises(ValueError):
-        spec.to_json()
-
-
-def test_from_metadata_reads_v1_and_returns_none_when_absent():
-    spec = adapt.ModelSpec(
-        input={},
-        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-    )
-    assert adapt.ModelSpec.from_metadata(spec.to_metadata()) == spec
-    assert adapt.ModelSpec.from_metadata({}) is None
-
-    tags = adapt.EnvTags(
-        observation={}, action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1))
-    )
-    assert adapt.EnvTags.from_metadata(tags.to_metadata()) == tags
-    assert adapt.EnvTags.from_metadata({}) is None
+        pytest.param(
+            lambda: adapt.ModelSpec.from_dict(_gripper_doc(scale=float("inf"))),
+            id="scale-at-from-dict",
+        ),
+        pytest.param(
+            lambda: adapt.ModelSpec(
+                input={},
+                output=adapt.Action(
+                    adapt.Actuator(
+                        adapt.ACTION_GRIPPER, dim=1, range=(float("inf"), 1.0)
+                    )
+                ),
+            ).to_json(),
+            id="range-at-to-json",
+        ),
+    ],
+)
+def test_a_nonfinite_number_is_refused(call: Callable[[], object]) -> None:
+    with pytest.raises(ValueError, match="Out of range float values"):
+        call()
 
 
 def _rot_model(encoding) -> adapt.ModelSpec:
@@ -3423,20 +3388,6 @@ def test_image_and_text_fill_travel_under_the_fill_wire_key():
     assert adapt.ModelSpec.from_dict(wire) == spec
 
 
-def test_optional_actuator_round_trips_through_the_wire():
-    tags = adapt.EnvTags(
-        observation={"pos": adapt.StateTag(role=adapt.EEF_POS)},
-        action=adapt.Action(
-            adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-            adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, optional=True, fill=0.5),
-        ),
-    )
-    back = adapt.EnvTags.from_dict(tags.to_dict())
-    assert back == tags
-    assert back.action.components[1].optional is True
-    assert back.action.components[1].fill == 0.5
-
-
 def test_declarative_spec_resolves_without_numpy(monkeypatch):
     import sys
 
@@ -3479,38 +3430,54 @@ def test_env_tags_reject_duplicate_observation_roles():
         )
 
 
-def test_model_spec_hash_is_key_order_insensitive():
-    a = adapt.ModelSpec(
-        input={
-            "state": adapt.State(adapt.EEF_POS),
-            "instruction": adapt.Text(role=adapt.INSTRUCTION),
-        },
-        output=SMOLVLA.output,
+def _custom_spec() -> adapt.ModelSpec:
+    return adapt.ModelSpec(
+        input={"extra": adapt.Custom(transform=lambda obs: 0)}, output=SMOLVLA.output
     )
-    b = adapt.ModelSpec(
-        input={
-            "instruction": adapt.Text(role=adapt.INSTRUCTION),
-            "state": adapt.State(adapt.EEF_POS),
-        },
-        output=SMOLVLA.output,
-    )
-    assert a == b
-    assert hash(a) == hash(b)
-    custom = adapt.ModelSpec(
-        input={"extra": adapt.Custom(transform=lambda obs: 0)},
-        output=SMOLVLA.output,
-    )
-    assert isinstance(hash(custom), int)
 
 
-def test_env_tags_hash_is_key_order_insensitive():
-    forward = {
+def _model_spec(*keys: str) -> adapt.ModelSpec:
+    leaves = {
+        "state": adapt.State(adapt.EEF_POS),
+        "instruction": adapt.Text(role=adapt.INSTRUCTION),
+    }
+    return adapt.ModelSpec(
+        input={key: leaves[key] for key in keys}, output=SMOLVLA.output
+    )
+
+
+def _env_tags(*keys: str) -> adapt.EnvTags:
+    leaves = {
         "pos": adapt.StateTag(role=adapt.EEF_POS),
         "cam": adapt.ImageTag(role=adapt.IMAGE_PRIMARY),
     }
-    backward = dict(reversed(list(forward.items())))
-    a = adapt.EnvTags(observation=forward, action=LIBERO_ACTION)
-    b = adapt.EnvTags(observation=backward, action=LIBERO_ACTION)
+    return adapt.EnvTags(
+        observation={key: leaves[key] for key in keys}, action=LIBERO_ACTION
+    )
+
+
+@pytest.mark.parametrize(
+    ("build_a", "build_b"),
+    [
+        pytest.param(
+            lambda: _model_spec("state", "instruction"),
+            lambda: _model_spec("instruction", "state"),
+            id="model-spec-input-key-order",
+        ),
+        pytest.param(
+            lambda: _env_tags("pos", "cam"),
+            lambda: _env_tags("cam", "pos"),
+            id="env-tags-observation-key-order",
+        ),
+        pytest.param(_custom_spec, None, id="model-spec-with-a-callable"),
+    ],
+)
+def test_equal_specs_hash_alike_regardless_of_key_order(
+    build_a: Callable[[], adapt.ModelSpec | adapt.EnvTags],
+    build_b: Callable[[], adapt.ModelSpec | adapt.EnvTags] | None,
+) -> None:
+    a = build_a()
+    b = a if build_b is None else build_b()
     assert a == b
     assert hash(a) == hash(b)
 
@@ -3551,16 +3518,6 @@ def test_observation_role_walk_rejects_a_list_container():
             observation=cast("Any", [adapt.ImageTag(role=adapt.IMAGE_PRIMARY)]),
             action=LIBERO_ACTION,
         )
-
-
-def test_actuator_rejects_non_positive_dim():
-    with pytest.raises(ValueError, match=r"dim must be >= 1, got -2"):
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=-2)
-
-
-def test_image_size_conflict_error_names_the_role():
-    with pytest.raises(ValueError, match=r"'image/primary'.*not both"):
-        adapt.Image(adapt.IMAGE_PRIMARY, height=8, size=8)
 
 
 def test_serve_route_rejects_colliding_custom_placements():
@@ -3942,6 +3899,8 @@ def test_constant_part_shifts_a_later_custom_encoding_slice():
 def test_frame_and_reference_are_keyword_only_and_omitted_when_unset() -> None:
     positional = adapt.Actuator(adapt.ACTION_GRIPPER, 1, None, None, True)
     assert positional.binary is True
+    assert positional.scale is None and positional.invert is False
+    assert positional.threshold is None
     assert positional.frame is None and positional.reference is None
     assert adapt.StateTag(adapt.EEF_POS, "quat_xyzw").frame is None
     assert adapt.Field(adapt.EEF_POS, 3).frame is None
@@ -4163,7 +4122,10 @@ def test_image_stride_sugar_builds_the_declared_offsets() -> None:
         adapt.Image(adapt.IMAGE_PRIMARY, stack=2, stride=2, offsets=(-1, 0))
 
 
-def test_frame_history_budget_is_gated_at_connect() -> None:
+def test_frame_history_budget_is_gated_at_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import rlmesh
     from rlmesh.numpy import Model
 
     env = image_env(4, 4)
@@ -4172,24 +4134,9 @@ def test_frame_history_budget_is_gated_at_connect() -> None:
         output=SMOLVLA.output,
     )
     model = Model(lambda obs: np.zeros(7, dtype=np.float32), spec=spec)
-    with pytest.raises(Exception, match="64-byte"):
-        with _frame_history_limit(64):
-            model.bind(_StackedFrameEnv(env.tags, env.obs_space, env.action_space))
-
-
-@contextlib.contextmanager
-def _frame_history_limit(limit: int) -> Any:
-    import os
-
-    previous = os.environ.get("RLMESH_FRAME_HISTORY_LIMIT_BYTES")
-    os.environ["RLMESH_FRAME_HISTORY_LIMIT_BYTES"] = str(limit)
-    try:
-        yield
-    finally:
-        if previous is None:
-            del os.environ["RLMESH_FRAME_HISTORY_LIMIT_BYTES"]
-        else:
-            os.environ["RLMESH_FRAME_HISTORY_LIMIT_BYTES"] = previous
+    monkeypatch.setenv("RLMESH_FRAME_HISTORY_LIMIT_BYTES", "64")
+    with pytest.raises(rlmesh.ModelException, match="above the 64-byte budget"):
+        model.bind(_StackedFrameEnv(env.tags, env.obs_space, env.action_space))
 
 
 def _two_arm_env() -> Env:
@@ -4727,10 +4674,7 @@ def _go2_body_model(
     )
 
 
-def test_body_role_constants_mirror_the_rust_rows() -> None:
-    assert adapt.BASE_ANG_VEL == "proprio/base_ang_vel"
-    assert adapt.BASE_ROT == "proprio/base_rot"
-    assert adapt.COMMAND_BASE_VEL == "command/base_vel"
+def test_gravity_xyz_is_three_wide() -> None:
     assert adapt.ROTATION_DIMS["gravity_xyz"] == 3
 
 
