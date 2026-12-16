@@ -1,11 +1,20 @@
-use rlmesh_protocol::auth::{self, Link, ReplyOutcome};
-use rlmesh_protocol::crypto::{RngError, signed};
+use rlmesh_protocol::auth::{self, Attached, Credential, Link, ReplyOutcome};
+use rlmesh_protocol::crypto::{RngError, StaticKeypair, signed};
 
 use super::*;
-use crate::wire::version::{FEATURES, SPEC_VERSION};
+use crate::wire::version::{FEATURES, SPEC_VERSION, VIEW_DEVICE};
 use crate::wire::{
-    ChannelId, Command, CtlReply, CtlStatus, Fingerprint, Health, Mode, PriorityClass, Role, codec,
+    ChannelId, Command, CtlReply, CtlStatus, Fingerprint, HandshakeRequest, Health, Mode,
+    PriorityClass, Role, ViewReply, codec,
 };
+
+mod access;
+mod ctl;
+mod datagram;
+mod grant;
+mod handshake;
+mod health;
+mod publish;
 
 const MS: i64 = 1_000_000;
 const T0: i64 = 1_000 * MS;
@@ -30,15 +39,31 @@ impl Rng for Counter {
     }
 }
 
-struct NoIo;
+/// The IO a decision waits on: what `keep` answers and was asked, and the datagram path's routes.
+struct TestIo {
+    keep: Result<String, String>,
+    kept: Vec<String>,
+    paths: Option<datagram::Fake>,
+}
 
-impl Io for NoIo {
-    fn keep(&mut self, _label: &str) -> Result<String, String> {
-        Err("kept nowhere".into())
+impl Default for TestIo {
+    fn default() -> Self {
+        Self {
+            keep: Err("kept nowhere".into()),
+            kept: Vec::new(),
+            paths: None,
+        }
+    }
+}
+
+impl Io for TestIo {
+    fn keep(&mut self, label: &str) -> Result<String, String> {
+        self.kept.push(label.to_string());
+        self.keep.clone()
     }
 
     fn paths(&mut self) -> Option<&mut dyn Paths> {
-        None
+        self.paths.as_mut().map(|p| p as &mut dyn Paths)
     }
 }
 
@@ -67,6 +92,7 @@ fn settings(seed: u64) -> Settings {
 /// A host on synthetic time, driven by protocol-level clients.
 struct Host {
     state: HostState,
+    io: TestIo,
     instance: u64,
     queries: u64,
     draws: Counter,
@@ -84,8 +110,17 @@ impl Host {
     }
 
     fn seeded(seed: u64) -> (Self, Vec<Output>) {
-        let mut state =
-            HostState::new(settings(seed), Box::new(Counter(seed)), T0).expect("a host");
+        Self::with(settings(seed), seed)
+    }
+
+    fn configured(configure: impl FnOnce(&mut Settings)) -> Self {
+        let mut config = settings(7);
+        configure(&mut config);
+        Self::with(config, 7).0
+    }
+
+    fn with(config: Settings, seed: u64) -> (Self, Vec<Output>) {
+        let mut state = HostState::new(config, Box::new(Counter(seed)), T0).expect("a host");
         let started = state.start(T0);
         let instance = started
             .iter()
@@ -99,6 +134,7 @@ impl Host {
             .expect("a state publish");
         let host = Self {
             state,
+            io: TestIo::default(),
             instance,
             queries: 0,
             draws: Counter(seed + 100),
@@ -112,16 +148,27 @@ impl Host {
     }
 
     fn step(&mut self, now: i64, input: Input) -> Vec<Output> {
-        self.state.step(now, input, &mut NoIo)
+        self.state.step(now, input, &mut self.io)
     }
 
-    fn handshake(&mut self, now: i64, name: &str) -> (Client, Vec<Output>) {
+    fn local(&self) -> Credential {
+        self.state.config.identity.local_credential()
+    }
+
+    /// Msg 1 from `credential` as `name`, edited by `edit`: the host's answer, and its outputs.
+    fn shake(
+        &mut self,
+        now: i64,
+        name: &str,
+        credential: &Credential,
+        edit: impl FnOnce(&mut HandshakeRequest),
+    ) -> (Result<Attached, CtlError>, Vec<Output>) {
         let id = ParticipantId::new(name).expect("id");
-        let credential = self.state.config.identity.local_credential();
         let session = self.state.config.session.to_string();
-        let (initiator, hello) = credential
+        let (initiator, mut hello) = credential
             .start(&mut self.draws, "test", &session, self.instance, &id)
             .expect("msg 1");
+        edit(&mut hello);
         let query = self.query();
         let outputs = self.step(
             now,
@@ -130,16 +177,35 @@ impl Host {
                 payload: Some(codec::encode_handshake_request(&hello)),
             },
         );
-        let msg2 = codec::decode_handshake_reply(reply_to(&outputs, query).expect("a reply"))
+        let answer = codec::decode_handshake_reply(reply_to(&outputs, query).expect("a reply"))
             .expect("decodes")
-            .expect("accepted");
-        let attached = auth::finish(initiator, &msg2).expect("msg 2");
-        let client = Client {
+            .map(|msg2| auth::finish(initiator, &msg2).expect("msg 2"));
+        (answer, outputs)
+    }
+
+    fn handshake(&mut self, now: i64, name: &str) -> (Client, Vec<Output>) {
+        let credential = self.local();
+        self.handshake_with(now, name, &credential)
+    }
+
+    fn handshake_with(
+        &mut self,
+        now: i64,
+        name: &str,
+        credential: &Credential,
+    ) -> (Client, Vec<Output>) {
+        let (attached, outputs) = self.shake(now, name, credential, |_| {});
+        let client = self.client(name, attached.expect("accepted"));
+        (client, outputs)
+    }
+
+    fn client(&self, name: &str, attached: Attached) -> Client {
+        let id = ParticipantId::new(name).expect("id");
+        Client {
             id: id.clone(),
             link: Link::new(id, attached),
             ctl: self.state.keys.ctl(),
-        };
-        (client, outputs)
+        }
     }
 
     fn send(&mut self, now: i64, payload: Vec<u8>) -> (QueryId, Vec<Output>) {
@@ -155,12 +221,38 @@ impl Host {
         request_id: u64,
         command: Command,
     ) -> CtlReply {
+        self.call_with(now, client, request_id, command).0
+    }
+
+    fn call_with(
+        &mut self,
+        now: i64,
+        client: &mut Client,
+        request_id: u64,
+        command: Command,
+    ) -> (CtlReply, Vec<Output>) {
+        let sealed = client.seal(request_id, &command);
+        let (query, outputs) = self.send(now, sealed);
+        let reply = client
+            .open(&outputs, query, request_id)
+            .expect("an answer")
+            .expect("a sealed answer");
+        (reply, outputs)
+    }
+
+    /// A call by a robot that asked for its device view: answered with its view.
+    fn call_view(
+        &mut self,
+        now: i64,
+        client: &mut Client,
+        request_id: u64,
+        command: Command,
+    ) -> ViewReply {
         let sealed = client.seal(request_id, &command);
         let (query, outputs) = self.send(now, sealed);
         client
-            .open(&outputs, query, request_id)
-            .expect("an answer")
-            .expect("a sealed answer")
+            .open_view(&outputs, query, request_id)
+            .expect("a view answer")
     }
 
     fn attach(&mut self, now: i64, name: &str, role: Role) -> Client {
@@ -168,6 +260,44 @@ impl Host {
         let reply = self.call(now, &mut client, 1, attach(name, role));
         reply.result.expect("attached");
         client
+    }
+
+    fn robot(&mut self, now: i64, name: &str, supports: &[&str], parts: &str) -> Client {
+        let credential = self.local();
+        self.robot_with(now, name, &credential, supports, parts)
+    }
+
+    fn robot_with(
+        &mut self,
+        now: i64,
+        name: &str,
+        credential: &Credential,
+        supports: &[&str],
+        parts: &str,
+    ) -> Client {
+        let (mut robot, _) = self.handshake_with(now, name, credential);
+        let hello = attach_supporting(name, Role::Embodiment, supports);
+        let declare = Command::DeclareParts {
+            spec_version: SPEC_VERSION,
+            robot_json: parts.into(),
+            seal: Vec::new(),
+        };
+        if supports.contains(&VIEW_DEVICE) {
+            self.call_view(now, &mut robot, 1, hello)
+                .result
+                .expect("attached");
+            self.call_view(now, &mut robot, 2, declare)
+                .result
+                .expect("declared");
+        } else {
+            self.call(now, &mut robot, 1, hello)
+                .result
+                .expect("attached");
+            self.call(now, &mut robot, 2, declare)
+                .result
+                .expect("declared");
+        }
+        robot
     }
 
     fn tick(&mut self, now: i64) -> Vec<Output> {
@@ -180,7 +310,19 @@ impl Host {
     }
 
     fn heartbeat(&mut self, now: i64, client: &Client) -> Vec<Output> {
-        let heartbeat = Heartbeat {
+        let heartbeat = self.beat(now, client);
+        self.step(
+            now,
+            Input::Heartbeat {
+                from: client.id.clone(),
+                heartbeat,
+                t2_ns: now,
+            },
+        )
+    }
+
+    fn beat(&self, now: i64, client: &Client) -> Heartbeat {
+        Heartbeat {
             participant: client.id.clone(),
             epoch: self.state.authority.epoch(),
             mode: self.state.authority.mode(),
@@ -197,15 +339,7 @@ impl Host {
             chunk_timing: Vec::new(),
             chunks_accepted: 0,
             datagram: None,
-        };
-        self.step(
-            now,
-            Input::Heartbeat {
-                from: client.id.clone(),
-                heartbeat,
-                t2_ns: now,
-            },
-        )
+        }
     }
 
     /// Acknowledges every key delivery to `robot` in `outputs`: the outputs of each ack.
@@ -227,6 +361,20 @@ impl Host {
             acked.push(outputs);
         }
         acked
+    }
+
+    fn change(&mut self, now: i64, change: Change) -> (Result<(), String>, Vec<Output>) {
+        let outputs = self.step(now, Input::Access(change));
+        let applied = outputs
+            .iter()
+            .find_map(|o| match o {
+                Output::Changed(applied) => {
+                    Some(applied.as_ref().map(|_| ()).map_err(ToString::to_string))
+                }
+                _ => None,
+            })
+            .expect("a result");
+        (applied, outputs)
     }
 
     fn leases(&self) -> usize {
@@ -256,9 +404,30 @@ impl Client {
             },
         )
     }
+
+    fn open_view(
+        &mut self,
+        outputs: &[Output],
+        query: QueryId,
+        request_id: u64,
+    ) -> Option<ViewReply> {
+        let mut reply = reply_to(outputs, query)?.to_vec();
+        match self.link.reply_view(&self.ctl, &mut reply, request_id, 0) {
+            Ok(ReplyOutcome::Answer(reply)) => Some(*reply),
+            other => panic!("not a view answer: {other:?}"),
+        }
+    }
+}
+
+fn pid(name: &str) -> ParticipantId {
+    ParticipantId::new(name).expect("id")
 }
 
 fn attach(name: &str, role: Role) -> Command {
+    attach_supporting(name, role, &[])
+}
+
+fn attach_supporting(name: &str, role: Role, supports: &[&str]) -> Command {
     Command::Attach {
         name: name.into(),
         roles: vec![role],
@@ -267,11 +436,26 @@ fn attach(name: &str, role: Role) -> Command {
             _ => PriorityClass::Operator,
         },
         protocol_minor: 0,
-        supports: Vec::new(),
+        supports: supports.iter().map(ToString::to_string).collect(),
         requires: Vec::new(),
         workflow_edition: String::new(),
         estop: None,
     }
+}
+
+fn device(
+    id: &str,
+    seed: u64,
+    access: crate::authority::DeviceAccess,
+    identity: &HostIdentity,
+) -> (Device, Credential) {
+    let keypair = StaticKeypair::generate(&mut Counter(seed)).expect("key");
+    let device = Device {
+        id: id.into(),
+        public: *keypair.public(),
+        access,
+    };
+    (device, Credential::new(keypair, *identity.static_public()))
 }
 
 fn reply_to(outputs: &[Output], query: QueryId) -> Option<&[u8]> {
@@ -294,16 +478,18 @@ fn deliveries<'a>(outputs: &'a [Output], to: &ParticipantId) -> Vec<&'a [u8]> {
         .collect()
 }
 
+fn published<'a>(outputs: &'a [Output], topic: &Topic) -> Vec<&'a [u8]> {
+    outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::Publish { topic: t, payload } if t == topic => Some(payload.as_slice()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn state_published(outputs: &[Output]) -> bool {
-    outputs.iter().any(|o| {
-        matches!(
-            o,
-            Output::Publish {
-                topic: Topic::HostState,
-                ..
-            }
-        )
-    })
+    !published(outputs, &Topic::HostState).is_empty()
 }
 
 /// Each output, in order, as `what subject`.
@@ -344,40 +530,55 @@ fn labelled(expected: &[&str]) -> Vec<String> {
 
 /// A robot with an `arm`, and a controller bound to it in an armed session.
 fn armed() -> (Host, Client, Client, ChannelId, Fingerprint) {
-    let (mut host, _) = Host::new();
-    let mut robot = host.attach(T0, "robot", Role::Embodiment);
-    let declare = Command::DeclareParts {
-        spec_version: SPEC_VERSION,
-        robot_json: ARM.into(),
-        seal: Vec::new(),
-    };
-    host.call(T0, &mut robot, 2, declare)
-        .result
-        .expect("declared");
+    armed_on(Host::new().0, &[], ARM)
+}
+
+/// [`armed`] on `host`, its robot supporting `supports` with `parts`, the controller bound to
+/// every commandable part: the first is returned.
+fn armed_on(
+    mut host: Host,
+    supports: &[&str],
+    parts: &str,
+) -> (Host, Client, Client, ChannelId, Fingerprint) {
+    let robot = host.robot(T0, "robot", supports, parts);
     let mut controller = host.attach(T0, "controller", Role::Controller);
-    let arm = host.state.snapshot().parts[0].channel;
+    let commanded: Vec<ChannelId> = host
+        .state
+        .snapshot()
+        .parts
+        .iter()
+        .filter(|p| p.command.is_some())
+        .map(|p| p.channel)
+        .collect();
     let binding = Fingerprint::from(7);
-    let bind = Command::DeclareBinding {
-        fingerprint: binding,
-        revision: 0,
-        table_json: "{}".into(),
-        channels: vec![arm],
-        replan_hz: 0.0,
-        contracts: Vec::new(),
-        grids: Vec::new(),
-    };
-    host.call(T0, &mut controller, 2, bind)
+    host.call(T0, &mut controller, 2, bind(binding, commanded.clone()))
         .result
         .expect("bound");
     host.call(T0, &mut controller, 3, Command::Arm)
         .result
         .expect("armed");
-    (host, robot, controller, arm, binding)
+    (host, robot, controller, commanded[0], binding)
+}
+
+fn bind(fingerprint: Fingerprint, channels: Vec<ChannelId>) -> Command {
+    Command::DeclareBinding {
+        fingerprint,
+        revision: 0,
+        table_json: "{}".into(),
+        channels,
+        replan_hz: 0.0,
+        contracts: Vec::new(),
+        grids: Vec::new(),
+    }
 }
 
 fn grant(arm: ChannelId, binding: Fingerprint) -> Command {
+    grant_of(vec![arm], binding)
+}
+
+fn grant_of(channels: Vec<ChannelId>, binding: Fingerprint) -> Command {
     Command::GrantLease {
-        channels: vec![arm],
+        channels,
         release: Vec::new(),
         binding,
         ttl_ns: None,
@@ -386,7 +587,18 @@ fn grant(arm: ChannelId, binding: Fingerprint) -> Command {
 
 /// `armed`, with the controller's lease granted at `T0`: the host, the robot, the controller.
 fn leased() -> (Host, Client, Client) {
-    let (mut host, mut robot, mut controller, arm, binding) = armed();
+    let (host, robot, controller, arm, binding) = armed();
+    granted(host, robot, controller, arm, binding)
+}
+
+/// The controller's lease on `arm` granted at `T0`, its robot acknowledging its keys.
+fn granted(
+    mut host: Host,
+    mut robot: Client,
+    mut controller: Client,
+    arm: ChannelId,
+    binding: Fingerprint,
+) -> (Host, Client, Client) {
     let sealed = controller.seal(4, &grant(arm, binding));
     let (query, mut outputs) = host.send(T0, sealed);
     let mut next = 3;
@@ -568,6 +780,39 @@ fn a_lease_lapses_when_its_holders_heartbeats_stop_for_the_lease_grace() {
 }
 
 #[test]
+fn a_lapsed_lease_leaves_its_holder_attached_and_the_session_armed_for_a_fresh_grant() {
+    let (mut host, mut robot, mut controller) = leased();
+    let token = host.state.snapshot().leases[0].token;
+    let mut now = T0;
+    while now <= T0 + GRACE {
+        now += TICK;
+        host.heartbeat(now, &robot);
+        host.tick(now);
+    }
+    let state = host.state.snapshot();
+    assert!(state.leases.is_empty());
+    assert_eq!(state.mode, Mode::Armed);
+    assert!(state.participant(&controller.id).is_some());
+
+    let arm = state.parts[0].channel;
+    let binding = state.bindings[0].fingerprint;
+    let sealed = controller.seal(5, &grant(arm, binding));
+    let (query, outputs) = host.send(now, sealed);
+    let mut next = 50;
+    let acked: Vec<Output> = host
+        .ack(now, &mut robot, &outputs, &mut next)
+        .into_iter()
+        .flatten()
+        .collect();
+    let again = controller
+        .open(&acked, query, 5)
+        .expect("answered")
+        .expect("sealed");
+    again.result.expect("granted");
+    assert_ne!(again.leases[0].token, token);
+}
+
+#[test]
 fn after_a_gap_in_ticks_the_host_listens_for_a_lease_grace_before_it_judges() {
     let (mut host, _robot, controller) = leased();
     host.heartbeat(T0, &controller);
@@ -600,4 +845,48 @@ fn a_held_lease_is_republished_every_quarter_of_the_lease_grace() {
     }
     assert_eq!(published, [70, 140, 210, 280]);
     assert_eq!(host.leases(), 1);
+}
+
+#[test]
+fn the_history_store_is_told_every_parts_streams_and_bulk_ones_only_when_it_keeps_bulk() {
+    const PARTS: &str = r#"{
+      "arm": {"kind": "joints", "hz": 1000, "count": 6, "fields": ["pos"],
+              "command": "position", "safe": "stop", "priority": "control", "group": "arm"},
+      "cam": {"kind": "camera", "width": 8, "height": 8, "hz": 30, "priority": "bulk"}}"#;
+    let cases = [
+        ("no history", None, None),
+        ("history", Some(false), Some(vec!["arm", "arm/_applied"])),
+        (
+            "history with bulk",
+            Some(true),
+            Some(vec!["arm", "arm/_applied", "cam"]),
+        ),
+    ];
+    for (case, history, expected) in cases {
+        let mut host = Host::configured(|c| c.history = history);
+        let (mut robot, _) = host.handshake(T0, "robot");
+        host.call(T0, &mut robot, 1, attach("robot", Role::Embodiment))
+            .result
+            .expect("attached");
+        let declare = Command::DeclareParts {
+            spec_version: SPEC_VERSION,
+            robot_json: PARTS.into(),
+            seal: Vec::new(),
+        };
+        let (_, outputs) = host.call_with(T0, &mut robot, 2, declare);
+        let wanted = outputs.iter().find_map(|o| match o {
+            Output::HistoryWanted(wanted) => Some(
+                wanted
+                    .keys()
+                    .map(|(owner, path)| {
+                        assert_eq!(owner, &robot.id, "{case}");
+                        path.clone()
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        });
+        let expected = expected.map(|paths| paths.iter().map(ToString::to_string).collect());
+        assert_eq!(wanted, expected, "{case}");
+    }
 }
