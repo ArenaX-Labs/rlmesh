@@ -58,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Fixed
 
 - A controller binds again after the host refuses its rebind for a grant that raced a change (`StaleEpoch`, `Expired`) or for a full pending-grant slot (`LeaseBusy`). It recorded the refusal as final and stopped binding. It retries for its bind timeout. Then the run ends with `RunError::Rebind` (`BindingRefused` in Python): `controller driver could not bind again within 10s (its bind timeout), so its run stopped.`
+- Rust: `SessionHost::pin` keeps a robot that is pinned again to the same device, or unpinned when it had no pin. It marked the robot lost (`ROBOT_LOST`), which only a moved or removed pin should.
 - A `predict` that returns several actions on a leading axis fails with `returned 8 actions from predict for the action space ...: predict returns one action per call; return several from predict_chunk`. It failed with the generic action-space misfit.
 - An env actuator whose custom encoding has a `dim` other than its base encoding's width fails to resolve with `DimMismatch`, as a model actuator's already did. It bound when the model declared the same base at the same `dim`.
 - An actuator with `dim` 0 is refused when its spec or tags are read, as a state field already was. It was accepted and bound as an empty segment.

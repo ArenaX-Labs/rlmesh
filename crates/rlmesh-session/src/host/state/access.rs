@@ -69,14 +69,15 @@ impl HostState {
 
     pub(super) fn pin(&mut self, robot: &ParticipantId, pin: Option<Pin>, io: &mut dyn Io) {
         let device = pin.as_ref().map(|p| p.device.clone());
-        let before = self.auth.pin(robot, pin);
+        let before = self.auth.pin(robot, pin.clone());
         let embodied = self
             .authority
             .participant(robot)
             .filter(|p| p.present && p.has_role(Role::Embodiment))
             .map(|p| p.device.clone());
         info!(%robot, ?device, "pin changed");
-        if let Some(embodied) = embodied
+        if before != pin
+            && let Some(embodied) = embodied
             && (before.is_some() || device.as_deref() != Some(embodied.as_str()))
         {
             let events = self.authority.participant_lost(robot, self.now());

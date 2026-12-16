@@ -241,9 +241,9 @@ fn a_moved_or_removed_pin_loses_the_robot_and_a_first_pin_to_its_device_changes_
         (
             "the same pin again",
             vec![pin(LOCAL_DEVICE), pin(LOCAL_DEVICE)],
-            true,
+            false,
         ),
-        ("no pin removed", vec![None], true),
+        ("no pin removed", vec![None], false),
     ];
     for (case, pins, lost) in cases {
         let (mut host, _robot, _controller) = leased();
