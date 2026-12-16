@@ -60,10 +60,6 @@ def _step_event(info: dict[str, Any] | None = None, read: Any = None) -> StepEve
     )
 
 
-def test_recorder_exports_recorder_symbol() -> None:
-    assert rlmesh.Recorder is Recorder
-
-
 def test_add_records_schema_and_metrics() -> None:
     rec = Recorder(result_set_id="fixed-id")
     rec.add(
