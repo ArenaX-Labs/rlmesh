@@ -7,10 +7,10 @@ import signal
 import subprocess
 import sys
 import textwrap
-import time
 from pathlib import Path
 
 import pytest
+from live_support import wait_until
 
 pytest.importorskip("gymnasium")
 pytest.importorskip("numpy")
@@ -37,6 +37,8 @@ SERVED = textwrap.dedent(
 
         def step(self, action):
             self.t += 1
+            if os.environ.get("STEP_MARK"):
+                open(os.environ["STEP_MARK"], "a").close()
             time.sleep(float(os.environ.get("STEP_SECONDS", "0")))
             return np.full(1, self.t, np.float32), 1.0, False, self.t >= 3, {}
 
@@ -157,16 +159,15 @@ def test_shutting_down_an_env_right_after_a_run_on_it_is_quiet(
 class _Served:
     def __init__(self, project: Path, step_seconds: float = 0.0) -> None:
         from rlmesh import launch
-        from rlmesh._rlmesh import sandbox_session_port
 
         identity, _ = launch.launch_identity()
-        port = sandbox_session_port()
-        self.address = launch.launched_address(identity, f"127.0.0.1:{port}", "env")
         self.ready = project / "ready" / "env.json"
         self.ready.parent.mkdir()
+        self.stepping = project / "stepping"
         self.environment = {
             **_environment(project),
             "STEP_SECONDS": str(step_seconds),
+            "STEP_MARK": str(self.stepping),
         }
         self.log = project / "served.log"
         self.process = subprocess.Popen(
@@ -177,7 +178,7 @@ class _Served:
                 "--env",
                 "served:Env",
                 "--address",
-                f"127.0.0.1:{port}",
+                "127.0.0.1:0",
             ],
             cwd=project,
             env={
@@ -189,11 +190,18 @@ class _Served:
             stderr=subprocess.STDOUT,
             text=True,
         )
-        deadline = time.monotonic() + 60
-        while not self.ready.exists():
-            if self.process.poll() is not None or time.monotonic() > deadline:
+        try:
+            wait_until(
+                "the env to serve",
+                lambda: self.ready.exists() or self.process.poll() is not None,
+                interval=0.05,
+            )
+        finally:
+            if not self.ready.exists():
+                self.process.kill()
                 pytest.fail(self.output())
-            time.sleep(0.05)
+        port = json.loads(self.ready.read_text(encoding="utf-8"))["port"]
+        self.address = launch.launched_address(identity, f"127.0.0.1:{port}", "env")
 
     def output(self) -> str:
         return self.log.read_text(encoding="utf-8")
@@ -244,7 +252,7 @@ def test_ctrl_c_of_a_driver_is_quiet_on_both_sides(project: Path) -> None:
         driver = served.driver(project, episodes=50)
         assert driver.stdout is not None
         assert driver.stdout.readline().strip() == "EPISODE"
-        time.sleep(0.5)
+        wait_until("the driver to wait on a step", served.stepping.exists)
         driver.send_signal(signal.SIGINT)
         out, _ = driver.communicate(timeout=60)
         assert "INTERRUPTED" in out, out

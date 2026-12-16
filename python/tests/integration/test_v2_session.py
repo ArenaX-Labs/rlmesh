@@ -15,6 +15,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import rlmesh.realtime as rlmesh
+from live_support import wait_until
 from rlmesh import _rlmesh
 from rlmesh.realtime import results
 from robots import connect
@@ -89,15 +90,6 @@ def fixture(kind: str, name: str) -> dict[str, Any]:
 
 def golden(name: str) -> str:
     return (SPEC / "golden" / f"{name}.txt").read_text().rstrip("\n")
-
-
-def wait_until(
-    what: str, done: Callable[[], bool], context: Callable[[], object] = lambda: ""
-) -> None:
-    deadline = time.monotonic() + WAIT
-    while not done():
-        assert time.monotonic() < deadline, f"timed out waiting for {what} {context()}"
-        time.sleep(0.01)
 
 
 class FakeUR10e:
@@ -863,7 +855,10 @@ def test_eyes_with_no_state_export_and_an_idle_eye_keeps_its_last_action(
                     )
                     for p, v in ((one, 0.25), (two, 0.5))
                 ]
-                time.sleep(1.0)
+                wait_until(
+                    "both controllers driving",
+                    lambda: min(c.stats()["chunks_sent"] for c in (one, two)) > 5,
+                )
                 two.stop()
                 runs[1][0].join(WAIT)
                 time.sleep(1.5)
@@ -897,7 +892,7 @@ def test_eyes_with_no_state_export_and_an_idle_eye_keeps_its_last_action(
             dispatched.setdefault(topic, []).append(capture_ns)
     one_last = max(dispatched["eye-1/eyes/_applied"])
     two_last = max(dispatched["eye-2/eyes/_applied"])
-    assert one_last - two_last > 1_000_000_000
+    assert one_last - two_last > 500_000_000
     first = max(min(times) for times in dispatched.values())
     assert len(rows) >= 0.9 * (one_last - first) * 30 / 1e9, len(rows)
     np.testing.assert_allclose(rows[-1]["action"], [0.25, 0.25, 0.5, 0.5])

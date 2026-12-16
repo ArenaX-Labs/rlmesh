@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
 import pytest
 import rlmesh.realtime as rlmesh
+from live_support import wait_until
 from robots import connect
 
 WAIT = 10.0
@@ -45,13 +45,6 @@ VIEWER = {
         }
     },
 }
-
-
-def wait_until(what: str, done: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + WAIT
-    while not done():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
 
 
 def in_thread(target: Callable[[], object]) -> tuple[threading.Thread, list[object]]:

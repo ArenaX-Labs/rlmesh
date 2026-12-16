@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from live_support import wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX processes")
 
@@ -70,11 +71,15 @@ def serve(tmp_path: Path) -> Iterator[Any]:
         )
         served = Served(proc, "", log)
         started.append(served)
-        deadline = time.monotonic() + 60
-        while not ready.exists():
-            if proc.poll() is not None or time.monotonic() > deadline:
-                return served
-            time.sleep(0.05)
+        wait_until(
+            "the server to be ready or exit",
+            lambda: ready.exists() or proc.poll() is not None,
+            served.output,
+            timeout=60,
+            interval=0.05,
+        )
+        if not ready.exists():
+            return served
         port = json.loads(ready.read_text())["port"]
         served.address = launched_address(identity, f"127.0.0.1:{port}", "env")
         return served
@@ -105,13 +110,12 @@ def _lane_pids(client: Any) -> list[int]:
     return [lane["pid"] for lane in info["final_info"]]
 
 
-def _gone(pids: list[int], within: float) -> bool:
-    deadline = time.monotonic() + within
-    while any(_alive(pid) for pid in pids):
-        if time.monotonic() > deadline:
-            return False
-        time.sleep(0.05)
-    return True
+def _wait_gone(pids: list[int]) -> None:
+    wait_until(
+        f"lane processes {pids} to exit",
+        lambda: not any(_alive(pid) for pid in pids),
+        timeout=20,
+    )
 
 
 def _observe(served: Served) -> dict[str, Any]:
@@ -190,7 +194,7 @@ def test_a_lane_whose_process_dies_stops_the_endpoint(serve: Any) -> None:
     assert served.proc.wait(30) == 1
     assert time.monotonic() - started < 30
     assert "RLMesh stopped: lane 1" in served.output()
-    assert _gone(pids, within=20)
+    _wait_gone(pids)
 
 
 @pytest.mark.parametrize("ending", [signal.SIGTERM, signal.SIGKILL])
@@ -201,7 +205,7 @@ def test_no_lane_process_outlives_the_server(
     pids = _lane_pids(_client(served.address))
     served.proc.send_signal(ending)
     served.proc.wait(30)
-    assert _gone(pids, within=20)
+    _wait_gone(pids)
     if ending == signal.SIGTERM or not sys.platform.startswith("linux"):
         assert not list((tmp_path / "temp").glob("rlmesh-lanes-*"))
 
@@ -262,7 +266,7 @@ def test_an_env_error_from_a_live_lane_returns_promptly(serve: Any) -> None:
     started = time.monotonic()
     with pytest.raises(ValueError, match="action 2 is refused"):
         client.step(np.array([2, 0]))
-    assert time.monotonic() - started < 0.9
+    assert time.monotonic() - started < 10, "before the 15 s lane finalize wait"
 
 
 def _raised(served: Served, actions: list[int]) -> tuple[list[str], str]:
@@ -293,11 +297,10 @@ def test_a_supervisor_stopping_the_server_and_its_lanes_is_a_clean_stop(
     pids = _lane_pids(_client(served.address))
     for pid in pids:
         os.kill(pid, signal.SIGTERM)
-    time.sleep(0.3)
+    _wait_gone(pids)
     served.proc.send_signal(signal.SIGTERM)
     assert served.proc.wait(30) == 0, served.output()
     assert "RLMesh stopped" not in served.output()
-    assert _gone(pids, within=20)
 
 
 def test_a_command_line_target_a_child_can_resolve_again_runs_in_processes(

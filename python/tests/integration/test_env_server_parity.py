@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import threading
-import time
 
 import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
+from live_support import wait_until
 
 
 class _Env:
@@ -30,17 +30,6 @@ class _Env:
             raise self.close_error
 
 
-def _connect(address: str) -> rlmesh.RemoteEnv:
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            return rlmesh.RemoteEnv(address)
-        except ConnectionError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.02)
-
-
 def test_a_failed_close_is_an_rlmesh_exception_with_the_serve_prefix():
     server = rlmesh.EnvServer(_Env(close_error=ValueError("boom")), ":0/env")
     server.start()
@@ -49,7 +38,9 @@ def test_a_failed_close_is_an_rlmesh_exception_with_the_serve_prefix():
     assert str(raised.value) == "serve failed: close failed: boom"
 
 
-def test_a_foreground_serve_failure_has_the_serve_prefix():
+def test_a_foreground_serve_failure_has_the_serve_prefix(tmp_path, monkeypatch):
+    ready = tmp_path / "ready.json"
+    monkeypatch.setenv("RLMESH_READY_FILE", str(ready))
     server = rlmesh.EnvServer(_Env(close_error=ValueError("boom")), ":0/env")
     result: list[BaseException] = []
 
@@ -61,7 +52,7 @@ def test_a_foreground_serve_failure_has_the_serve_prefix():
 
     worker = threading.Thread(target=serve)
     worker.start()
-    time.sleep(0.3)
+    wait_until("the server to serve", lambda: ready.exists() or result)
     server.shutdown()
     worker.join(10)
     assert len(result) == 1
@@ -74,7 +65,7 @@ def test_shutdown_from_a_callback_under_start_only_triggers_the_drain():
     server = rlmesh.EnvServer(env, ":0/env")
     env.server = server
     server.start()
-    remote = _connect(server.address)
+    remote = rlmesh.RemoteEnv(server.address)
     remote.reset(seed=0)
     remote.step(0)
     assert server.wait(10) is True
@@ -129,7 +120,7 @@ def test_foreground_callback_shutdown_marks_stopped_before_serve_finishes():
     env.server = server
     worker = threading.Thread(target=server.serve)
     worker.start()
-    remote = _connect(server.address)
+    remote = rlmesh.RemoteEnv(server.address)
     try:
         remote.reset()
     finally:

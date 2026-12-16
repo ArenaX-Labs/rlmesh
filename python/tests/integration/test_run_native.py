@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
+from live_support import wait_until
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("gymnasium")
@@ -280,10 +282,12 @@ def test_run_warns_once_per_episode_for_an_undeclared_short_chunk() -> None:
     with pytest.warns(RuntimeWarning, match="the model returned 2 actions") as record:
         Short().run(CountEnv(episode_len=6), episodes=2, execution_horizon=4)
     short = [w for w in record if "the model returned 2 actions" in str(w.message)]
-    assert len(short) >= 1
+    assert len(short) == 2, [str(w.message) for w in short]
 
 
-def test_close_stops_a_running_serve_which_then_returns() -> None:
+def test_close_stops_a_running_serve_which_then_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import threading
 
     closes: list[str] = []
@@ -296,9 +300,11 @@ def test_close_stops_a_running_serve_which_then_returns() -> None:
         except BaseException as error:  # pragma: no cover - surfaced below
             errors.append(error)
 
+    ready = tmp_path / "ready.json"
+    monkeypatch.setenv("RLMESH_READY_FILE", str(ready))
     thread = threading.Thread(target=serve)
     thread.start()
-    time.sleep(0.5)
+    wait_until("the model to serve", lambda: ready.exists() or errors)
     model.close()
     thread.join(timeout=15)
     assert not thread.is_alive()

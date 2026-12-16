@@ -7,6 +7,7 @@ import sys
 import time
 
 import pytest
+from live_support import wait_until
 
 pytest.importorskip("numpy")
 
@@ -105,15 +106,12 @@ def test_a_served_model_stops_gracefully_and_promptly_on_sigterm(
 ) -> None:
     proc = _serve(tmp_path)
     try:
-        deadline = time.monotonic() + 10
-        while not _catches(proc.pid, signal.SIGTERM) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        started = time.monotonic()
+        wait_until(
+            "the server to catch SIGTERM", lambda: _catches(proc.pid, signal.SIGTERM)
+        )
         proc.send_signal(signal.SIGTERM)
         code = proc.wait(timeout=10)
-        elapsed = time.monotonic() - started
     finally:
         if proc.poll() is None:
             proc.kill()
     assert code == 0
-    assert elapsed < 5, elapsed

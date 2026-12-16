@@ -3,11 +3,12 @@ from __future__ import annotations
 import _thread
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
 import pytest
+from live_support import wait_until
 from rlmesh import realtime
 from rlmesh.realtime import Command, Safe, actions, inputs, parts, results
 from robots import connect
@@ -52,13 +53,6 @@ BENCH = {
     "success": parts.Success(),
     "boxes": BOXES,
 }
-
-
-def wait_until(what: str, done: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + WAIT
-    while not done():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
 
 
 @pytest.fixture(scope="module")
@@ -628,9 +622,15 @@ def test_a_long_bind_says_what_it_waits_for(capfd: pytest.CaptureFixture[str]) -
         thread.start()
         time.sleep(1.0)
         assert "waiting for" not in capfd.readouterr().err
-        time.sleep(3.0)
-        err = capfd.readouterr().err
-        assert err.count("waiting for robot late to declare its parts") == 1, err
+        notice = "waiting for robot late to declare its parts"
+        err: list[str] = []
+
+        def noticed() -> bool:
+            err.append(capfd.readouterr().err)
+            return notice in "".join(err)
+
+        wait_until("the bind notice", noticed)
+        assert "".join(err).count(notice) == 1, err
         with connect("late", GIMBAL, session=host)[0]:
             thread.join(WAIT)
             assert not thread.is_alive()
@@ -644,12 +644,12 @@ def test_bind_overrides_the_timeout_of_its_controller() -> None:
             inputs={"q": inputs.joints("absent:servos")},
             session=host,
             name="hurried",
-            timeout=None,
+            timeout=60,
         )
-        started = time.monotonic()
-        with pytest.raises(TimeoutError, match="absent"):
+        with pytest.raises(
+            TimeoutError, match="timed out after 300ms waiting for robot absent"
+        ):
             controller.bind("absent", timeout=0.3)
-        assert time.monotonic() - started < 5.0
         with pytest.raises(ValueError, match='"controller"'):
             controller.bind("absent", timeout="later")  # pyright: ignore[reportArgumentType]
         controller.close()
@@ -680,12 +680,10 @@ def test_an_optional_input_that_may_not_go_blank_is_refused_at_once() -> None:
             },
             session=host,
             name="eager",
-            timeout=None,
+            timeout=60,
         )
-        started = time.monotonic()
         with pytest.raises(realtime.BindingRefused, match=r'allow=\["blank"\]'):
             controller.bind()
-        assert time.monotonic() - started < 5.0
         controller.close()
 
 

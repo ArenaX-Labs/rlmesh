@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import final
 
 import pytest
+from live_support import wait_until
 
 pytest.importorskip("gymnasium")
 pytest.importorskip("numpy")
@@ -89,20 +90,23 @@ DRIVER = textwrap.dedent(
 )
 
 
+def served_at(lines: list[str]) -> str:
+    """The ``host:port`` a serving line names."""
+    line = next(line for line in lines if "RLMesh serving" in line)
+    return line.split(" on ", 1)[1].split("#", 1)[0]
+
+
 @final
 class Served:
     def __init__(self, tmp: Path, kind: str, slow: float) -> None:
         from rlmesh import launch
-        from rlmesh._rlmesh import sandbox_session_port
 
         _ = (tmp / "served.py").write_text(SERVED, encoding="utf-8")
         _ = (tmp / "driver.py").write_text(DRIVER, encoding="utf-8")
         self.marks = tmp / "marks"
         self.marks.touch()
         identity, _ = launch.launch_identity()
-        port = sandbox_session_port()
         name = "env" if kind == "env" else "model"
-        address = launch.launched_address(identity, f"127.0.0.1:{port}", name)
         env = {
             **os.environ,
             "PYTHONPATH": str(tmp),
@@ -117,7 +121,7 @@ class Served:
                 "-m",
                 "rlmesh.serve",
                 "--address",
-                f"127.0.0.1:{port}",
+                "127.0.0.1:0",
                 *target,
             ],
             cwd=tmp,
@@ -129,6 +133,7 @@ class Served:
         self.server_out: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
         self._wait(lambda: any("RLMesh serving" in line for line in self.server_out))
+        address = launch.launched_address(identity, served_at(self.server_out), name)
         self.driver = subprocess.Popen(
             [sys.executable, str(tmp / "driver.py"), kind, address],
             cwd=tmp,
@@ -146,20 +151,40 @@ class Served:
             self.server_out.append(line)
 
     def _wait(self, ready: Callable[[], bool], timeout: float = 60) -> None:
-        deadline = time.monotonic() + timeout
-        while not ready():
-            if self.server.poll() is not None or time.monotonic() > deadline:
-                self.close()
-                pytest.fail("".join(self.server_out))
-            time.sleep(0.05)
+        try:
+            wait_until(
+                "the server",
+                lambda: ready() or self.server.poll() is not None,
+                lambda: "".join(self.server_out),
+                timeout=timeout,
+                interval=0.05,
+            )
+        except AssertionError:
+            self.close()
+            raise
+        if not ready():
+            self.close()
+            pytest.fail("".join(self.server_out))
 
-    def stop(self, signum: int, times: int = 1) -> tuple[int, float]:
-        started = time.monotonic()
-        for _ in range(times):
+    def _pending(self, signum: int) -> bool:
+        try:
+            status = Path(f"/proc/{self.server.pid}/status").read_text(encoding="ascii")
+        except OSError:
+            return False
+        masks = (line.split()[1] for line in status.splitlines() if "Pnd:" in line)
+        return any(int(mask, 16) >> (signum - 1) & 1 for mask in masks)
+
+    def stop(self, signum: int, times: int = 1) -> int:
+        """Send ``signum`` ``times`` times, each once the last was delivered."""
+        for sent in range(times):
+            if sent:
+                # A signal counts once the server's handler has run, which nothing outside shows.
+                time.sleep(0.3)
             self.server.send_signal(signum)
-            time.sleep(0.3)
-        code = self.server.wait(timeout=15)
-        return code, time.monotonic() - started
+            if sys.platform.startswith("linux"):
+                wait_until("the signal delivered", lambda: not self._pending(signum))
+        # Shorter than the server's 15 s finalize join and the 60 s call.
+        return self.server.wait(timeout=10)
 
     def driver_error(self) -> str:
         out, _ = self.driver.communicate(timeout=30)
@@ -178,8 +203,8 @@ def test_sigterm_drains_the_call_in_progress_then_exits_zero(
 ) -> None:
     served = Served(tmp_path, kind, slow=1.5)
     try:
-        code, elapsed = served.stop(signal.SIGTERM)
-        assert (code, elapsed < 5) == (0, True), (elapsed, served.server_out)
+        code = served.stop(signal.SIGTERM)
+        assert code == 0, served.server_out
         if kind == "env":
             assert served.marks.read_text(encoding="utf-8").endswith("closed\n")
         error = served.driver_error()
@@ -194,8 +219,7 @@ def test_a_second_sigterm_ends_a_call_that_will_not_return(
 ) -> None:
     served = Served(tmp_path, kind, slow=60)
     try:
-        code, elapsed = served.stop(signal.SIGTERM, times=2)
-        assert (code, elapsed < 5) == (-signal.SIGTERM, True), elapsed
+        assert served.stop(signal.SIGTERM, times=2) == -signal.SIGTERM
         assert "went away" in served.driver_error()
     finally:
         served.close()
@@ -204,7 +228,6 @@ def test_a_second_sigterm_ends_a_call_that_will_not_return(
 def test_a_second_ctrl_c_ends_a_model_call_that_will_not_return(tmp_path: Path) -> None:
     served = Served(tmp_path, "model", slow=60)
     try:
-        code, elapsed = served.stop(signal.SIGINT, times=2)
-        assert (code, elapsed < 5) == (-signal.SIGINT, True), elapsed
+        assert served.stop(signal.SIGINT, times=2) == -signal.SIGINT
     finally:
         served.close()

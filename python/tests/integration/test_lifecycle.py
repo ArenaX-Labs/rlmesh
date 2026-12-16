@@ -3,11 +3,11 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from live_support import wait_until
 
 if TYPE_CHECKING:
     import numpy as np
@@ -276,40 +276,14 @@ class TinyLegacyGymVectorEnv:
         self.close_calls += 1
 
 
-RemoteT = TypeVar("RemoteT")
-
-
-def connect_with_retry(factory: Callable[[str], RemoteT], address: str) -> RemoteT:
-    deadline = time.monotonic() + 3.0
-    last_error: BaseException | None = None
-    while time.monotonic() < deadline:
-        try:
-            return factory(address)
-        except Exception as exc:
-            last_error = exc
-            time.sleep(0.05)
-    raise AssertionError(f"failed to connect to {address}") from last_error
-
-
 def assert_connect_rejected_with_value_error(address: str, pattern: str) -> None:
     import rlmesh
 
-    deadline = time.monotonic() + 3.0
-    last_error: BaseException | None = None
-    while time.monotonic() < deadline:
-        try:
-            with pytest.raises(ValueError, match=pattern) as raised:
-                rlmesh.RemoteEnv(address)
-            _, _, key = address.partition("#")
-            if key:
-                assert key.split("/")[0] not in str(raised.value)
-            return
-        except Exception as exc:
-            last_error = exc
-            time.sleep(0.05)
-    raise AssertionError(
-        f"failed to observe RemoteEnv rejection for {address}"
-    ) from last_error
+    with pytest.raises(ValueError, match=pattern) as raised:
+        rlmesh.RemoteEnv(address)
+    _, _, key = address.partition("#")
+    if key:
+        assert key.split("/")[0] not in str(raised.value)
 
 
 def env_server(env: object, options: ServeOptions | None = None) -> EnvServer:
@@ -325,7 +299,10 @@ def env_server(env: object, options: ServeOptions | None = None) -> EnvServer:
 
 def test_env_server_auto_detects_vector_env_shape() -> None:
     server = env_server(TinyVectorEnv())
-    server.shutdown()
+    try:
+        assert server.env_contract.num_envs == 2
+    finally:
+        server.shutdown()
 
 
 def test_remote_close_detaches_without_stopping_endpoint() -> None:
@@ -335,14 +312,14 @@ def test_remote_close_detaches_without_stopping_endpoint() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         with pytest.raises(AttributeError, match="shutdown"):
             remote.shutdown("an owner shutdown")
         remote.close()
 
         assert env.close_calls == 0
 
-        second = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        second = rlmesh.RemoteEnv(server.address)
         try:
             observation, info = second.reset(seed=123)
             assert observation == 0
@@ -363,7 +340,7 @@ def test_remote_space_properties_load_from_contract() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         try:
             assert isinstance(remote.observation_space, spaces.Discrete)
             assert remote.observation_space.n == 2
@@ -480,7 +457,7 @@ def test_remote_render_preserves_source_channel_count(
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         try:
             remote.reset(seed=0)
             frame = remote.render()
@@ -611,7 +588,7 @@ def test_recoverable_env_error_keeps_the_session() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         remote.reset(seed=0)
 
         env.fail_with = rlmesh.RecoverableEnvironmentException("solver hiccup")
@@ -647,7 +624,7 @@ def test_model_exception_raised_in_an_env_is_not_recoverable() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         remote.reset(seed=0)
         env.fail_with = rlmesh.ModelException("not an env failure", is_recoverable=True)
         with pytest.raises(
@@ -666,19 +643,18 @@ def test_close_is_best_effort_when_the_peer_is_already_gone() -> None:
 
     server = env_server(TinyEnv())
     server.start()
-    remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+    remote = rlmesh.RemoteEnv(server.address)
     remote.reset(seed=0)
     server.shutdown()
 
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
+    def noticed() -> bool:
         try:
             remote.step(0)
         except ConnectionError:
-            break
-        time.sleep(0.05)
-    else:
-        pytest.fail("the client never noticed the shut-down server")
+            return True
+        return False
+
+    wait_until("the client to notice the shut-down server", noticed, interval=0.05)
 
     remote.close()
 
@@ -690,7 +666,7 @@ def test_concurrent_client_calls_name_the_single_caller_rule() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         remote.reset(seed=0)
         worker = threading.Thread(target=lambda: remote.step(0))
         worker.start()
@@ -731,18 +707,19 @@ def test_background_server_survives_unrelated_sigint() -> None:
     env = TinyEnv()
     server = env_server(env)
 
+    handled = threading.Event()
     previous_handler = signal_module.getsignal(signal_module.SIGINT)
-    signal_module.signal(signal_module.SIGINT, lambda *_: None)
+    signal_module.signal(signal_module.SIGINT, lambda *_: handled.set())
     try:
         server.start()
         try:
-            remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+            remote = rlmesh.RemoteEnv(server.address)
             remote.close()
 
             os.kill(os.getpid(), signal_module.SIGINT)
-            time.sleep(0.5)
+            assert handled.wait(10), "the SIGINT never reached its handler"
 
-            survivor = connect_with_retry(rlmesh.RemoteEnv, server.address)
+            survivor = rlmesh.RemoteEnv(server.address)
             try:
                 observation, _ = survivor.reset(seed=7)
                 assert observation == 0
@@ -799,14 +776,14 @@ def test_remote_vector_close_detaches_without_stopping_endpoint() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteVectorEnv, server.address)
+        remote = rlmesh.RemoteVectorEnv(server.address)
         with pytest.raises(AttributeError, match="shutdown"):
             remote.shutdown("an owner shutdown")
         remote.close()
 
         assert env.close_calls == 0
 
-        second = connect_with_retry(rlmesh.RemoteVectorEnv, server.address)
+        second = rlmesh.RemoteVectorEnv(server.address)
         try:
             _observations, info = second.reset(seed=[1, 2])
             assert info["seed"] == [1, 2]
@@ -869,7 +846,7 @@ def test_remote_vector_space_properties_load_from_contract() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteVectorEnv, server.address)
+        remote = rlmesh.RemoteVectorEnv(server.address)
         try:
             assert isinstance(remote.single_observation_space, spaces.Discrete)
             assert remote.single_observation_space.n == 2
@@ -891,7 +868,7 @@ def test_numpy_remote_vector_step_accepts_ndarray_action_batch() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh_numpy.RemoteVectorEnv, server.address)
+        remote = rlmesh_numpy.RemoteVectorEnv(server.address)
         try:
             observations, info = remote.reset(seed=[1, 2])
             assert isinstance(observations, np.ndarray)
@@ -923,7 +900,7 @@ def test_legacy_gym_single_reset_and_step_shapes_are_normalized() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         try:
             observation, info = remote.reset(seed=123)
             assert observation == 0
@@ -950,7 +927,7 @@ def test_legacy_gym_single_done_without_time_limit_is_terminated() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         try:
             _observation, _info = remote.reset()
             _observation, _reward, terminated, truncated, _info = remote.step(0)
@@ -971,7 +948,7 @@ def test_legacy_gym_vector_reset_and_step_shapes_are_normalized() -> None:
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteVectorEnv, server.address)
+        remote = rlmesh.RemoteVectorEnv(server.address)
         try:
             observations, info = remote.reset(seed=[1, 2])
             assert observations == [0, 0]
@@ -1234,7 +1211,7 @@ def test_a_closed_client_is_misuse_and_lanes_are_checked_before_any_request() ->
     server = env_server(env)
     server.start()
     try:
-        remote = connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         with pytest.raises(ValueError, match="out of range"):
             remote.render(env_index=2**32)
         remote.close()

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
 import pytest
 import rlmesh.realtime as rlmesh
+from live_support import wait_until
 from robots import connect
 
 WAIT = 10.0
@@ -62,13 +62,6 @@ PROBE = {
         }
     },
 }
-
-
-def wait_until(what: str, done: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + WAIT
-    while not done():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
 
 
 @pytest.fixture
@@ -143,18 +136,17 @@ def test_a_viewer_reads_every_link_and_each_robots_refusals(host: rlmesh.Host) -
 
         wait_until("eye 2 refusing a chunk for its value", refused)
 
-        health = viewer.health()
-        deadline = time.monotonic() + WAIT
-        while (
-            health["links"]
-            .get("eye-2", {})
-            .get("rejected_by", {})
-            .get("invalid_value", 0)
-            == 0
-        ):
-            assert time.monotonic() < deadline, health
-            health = viewer.health(wait=True)
-        links = health["links"]
+        seen = [viewer.health()]
+
+        def reported() -> bool:
+            eye = seen[-1]["links"].get("eye-2", {})
+            if eye.get("rejected_by", {}).get("invalid_value", 0) > 0:
+                return True
+            seen.append(viewer.health(wait=True))
+            return False
+
+        wait_until("the viewer's health to show eye 2's refusal", reported, interval=0)
+        links = seen[-1]["links"]
         assert {"eye-1", "eye-2", "tracker", "viewer", "prober"} <= set(links), links
         for name in ("eye-1", "eye-2", "tracker", "viewer", "prober"):
             link = links[name]
