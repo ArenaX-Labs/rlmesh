@@ -11,7 +11,6 @@ use crate::authority::SealPolicy;
 use crate::clock::{Clock, MonotonicClock, OffsetEstimatorConfig};
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::virtual_clock::VirtualConfig;
 #[cfg(doc)]
 use crate::{authority::AuthorityConfig, host::SessionHost};
 
@@ -65,8 +64,6 @@ pub struct HostConfig {
     pub supports: Vec<String>,
     /// The history store.
     pub history: HistoryConfig,
-    /// Virtual clock mode; `None` is wall mode.
-    pub virtual_clock: Option<VirtualConfig>,
     /// The parts whose streams, chunks and lockstep traffic are encrypted
     /// rather than signed: none by default.
     pub seal: SealPolicy,
@@ -135,7 +132,6 @@ impl HostConfig {
                 .map(ToString::to_string)
                 .collect(),
             history: HistoryConfig::default(),
-            virtual_clock: None,
             seal: SealPolicy::None,
             devices: Vec::new(),
             pins: BTreeMap::new(),
@@ -156,9 +152,6 @@ impl HostConfig {
             return Err(SessionError::Config(
                 "tick and republish must be positive".into(),
             ));
-        }
-        if self.virtual_clock.is_some_and(|v| v.tick_ns == 0) {
-            return Err(SessionError::Config("tick_ns must be positive".into()));
         }
         for (i, device) in self.devices.iter().enumerate() {
             if self.devices[..i]
@@ -188,7 +181,6 @@ impl std::fmt::Debug for HostConfig {
             .field("offset", &self.offset)
             .field("supports", &self.supports)
             .field("history", &self.history)
-            .field("virtual_clock", &self.virtual_clock)
             .field("seal", &self.seal)
             .field("devices", &self.devices)
             .field("pins", &self.pins)

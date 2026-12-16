@@ -1,7 +1,7 @@
 use super::*;
 
 const STATE: &str = "rlmesh/v2/acme/s/demo/host/state";
-const TICK: &str = "rlmesh/v2/acme/s/demo/host/tick";
+const HEALTH: &str = "rlmesh/v2/acme/s/demo/host/health";
 
 #[test]
 fn a_checker_verifies_and_the_receiver_takes_what_it_checked() {
@@ -31,7 +31,7 @@ fn a_checker_refuses_what_verify_refuses() {
         .sign(SignedKind::AuthorityState, STATE, b"state")
         .unwrap();
     assert_eq!(
-        checker.check(TICK, msg.clone()),
+        checker.check(HEALTH, msg.clone()),
         Err(SignedError::BadSignature),
         "signed for another key expression"
     );
@@ -52,7 +52,7 @@ fn a_receiver_holds_a_checked_broadcast_to_its_key_instance_expression_and_floor
         .unwrap();
     let checked = checker.check(STATE, msg).unwrap();
 
-    assert_eq!(rx.take(TICK, &checked), Err(SignedError::BadSignature));
+    assert_eq!(rx.take(HEALTH, &checked), Err(SignedError::BadSignature));
     let other = SignedSender::new(&[9; 32], 7);
     let mut stranger = SignedReceiver::new(&other.verifying_key(), 7).unwrap();
     assert_eq!(
@@ -77,17 +77,17 @@ fn host() -> SignedSender {
 }
 
 #[test]
-fn verifies_and_counts_across_both_kinds() {
+fn verifies_and_counts_across_kinds() {
     let mut tx = host();
     let mut rx = SignedReceiver::new(&tx.verifying_key(), 77).unwrap();
     let a = tx
         .sign(SignedKind::AuthorityState, STATE, b"state")
         .unwrap();
-    let b = tx.sign(SignedKind::VirtualTick, TICK, b"tick").unwrap();
+    let b = tx.sign(SignedKind::HostHealth, HEALTH, b"health").unwrap();
     let v = rx.verify(STATE, &a).unwrap();
     assert_eq!(v.body, b"state");
     assert_eq!(v.header.seq, 1);
-    assert_eq!(rx.verify(TICK, &b).unwrap().header.seq, 2);
+    assert_eq!(rx.verify(HEALTH, &b).unwrap().header.seq, 2);
     assert_eq!(rx.last(SignedKind::AuthorityState), Some(1));
 }
 
@@ -104,7 +104,7 @@ fn rejects_a_seq_not_above_the_last_for_its_kind() {
     let mut tx = host();
     let mut rx = SignedReceiver::new(&tx.verifying_key(), 77).unwrap();
     let s1 = tx.sign(SignedKind::AuthorityState, STATE, b"1").unwrap();
-    let t2 = tx.sign(SignedKind::VirtualTick, TICK, b"2").unwrap();
+    let t2 = tx.sign(SignedKind::HostHealth, HEALTH, b"2").unwrap();
     let s3 = tx.sign(SignedKind::AuthorityState, STATE, b"3").unwrap();
     assert!(rx.verify(STATE, &s3).is_ok());
     assert_eq!(rx.verify(STATE, &s1), Err(SignedError::Stale(1)));
@@ -113,7 +113,7 @@ fn rejects_a_seq_not_above_the_last_for_its_kind() {
         Err(SignedError::Stale(3)),
         "a repeat"
     );
-    assert!(rx.verify(TICK, &t2).is_ok());
+    assert!(rx.verify(HEALTH, &t2).is_ok());
 }
 
 #[test]
@@ -131,12 +131,12 @@ fn rejects_a_bad_signature_or_changed_bytes() {
         );
     }
     assert_eq!(
-        rx.verify(TICK, &msg),
+        rx.verify(HEALTH, &msg),
         Err(SignedError::BadSignature),
         "another key expression"
     );
     let mut kind = msg.clone();
-    kind[1] = SignedKind::VirtualTick.as_u8();
+    kind[1] = SignedKind::HostHealth.as_u8();
     assert_eq!(rx.verify(STATE, &kind), Err(SignedError::BadSignature));
     let mut other =
         SignedReceiver::new(&SignedSender::new(&[4; 32], 77).verifying_key(), 77).unwrap();
@@ -156,7 +156,7 @@ fn rejects_bad_headers() {
     let mut bad = msg.clone();
     bad[0] = 0;
     assert_eq!(rx.verify(STATE, &bad), Err(SignedError::Version(0)));
-    for kind in [0, 19, 24] {
+    for kind in [0, 19, 21, 24] {
         let mut bad = msg.clone();
         bad[1] = kind;
         assert_eq!(rx.verify(STATE, &bad), Err(SignedError::UnknownKind(kind)));
@@ -173,7 +173,6 @@ fn every_kind_has_its_own_window() {
     let mut rx = SignedReceiver::new(&tx.verifying_key(), 77).unwrap();
     let kinds = [
         SignedKind::AuthorityState,
-        SignedKind::VirtualTick,
         SignedKind::DeviceView,
         SignedKind::HostHealth,
     ];
@@ -214,9 +213,9 @@ fn rejects_a_weak_or_invalid_host_key() {
 fn seq_exhaustion_stops_signing() {
     let mut tx = host();
     tx.set_next(u64::MAX);
-    assert!(tx.sign(SignedKind::VirtualTick, TICK, b"").is_ok());
+    assert!(tx.sign(SignedKind::HostHealth, HEALTH, b"").is_ok());
     assert_eq!(
-        tx.sign(SignedKind::VirtualTick, TICK, b""),
+        tx.sign(SignedKind::HostHealth, HEALTH, b""),
         Err(SignError::SeqExhausted)
     );
 }
@@ -226,14 +225,14 @@ fn rejects_a_key_expression_over_lp_max() {
     let mut tx = host();
     let long = "k".repeat(super::super::lp::LP_MAX + 1);
     assert_eq!(
-        tx.sign(SignedKind::VirtualTick, &long, b""),
+        tx.sign(SignedKind::HostHealth, &long, b""),
         Err(SignError::KeyExprTooLong)
     );
     let mut rx = SignedReceiver::new(&tx.verifying_key(), 77).unwrap();
-    let msg = tx.sign(SignedKind::VirtualTick, TICK, b"").unwrap();
+    let msg = tx.sign(SignedKind::HostHealth, HEALTH, b"").unwrap();
     assert_eq!(rx.verify(&long, &msg), Err(SignedError::KeyExprTooLong));
     assert_eq!(
-        rx.verify(TICK, &msg).unwrap().header.seq,
+        rx.verify(HEALTH, &msg).unwrap().header.seq,
         1,
         "the failed sign used no seq"
     );

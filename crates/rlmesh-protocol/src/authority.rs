@@ -33,8 +33,6 @@
 //! - **Reasons**: every mode change records a [`Reason`], every lease ending goes into a bounded
 //!   ring of [`LeaseEnd`]s, and `last_stop` marks the last entry into SAFE, DISARMED or ESTOP. An
 //!   embodiment's `EnterSafe` ends that robot's leases and holds it until a `Rearm` names it.
-//! - In virtual clock mode the authority also runs the tick barrier ([`crate::virtual_clock`]),
-//!   drained with [`Authority::take_ticks`].
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -45,7 +43,6 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::wire::Command;
 use crate::wire::authority::fence;
 use crate::wire::part::PartSpec;
-use crate::wire::tick::VirtualTick;
 use crate::wire::version::PROTOCOL_MINOR;
 use crate::wire::{
     AuthoritySnapshot, BindingRecord, ChannelId, ClockMapping, ClockMode, Demand, Epoch,
@@ -53,10 +50,7 @@ use crate::wire::{
     ParticipantInfo, Reason, SessionId,
 };
 
-use crate::virtual_clock::{VirtualClock, VirtualConfig};
-
 pub mod access;
-mod barrier;
 mod binding;
 mod event;
 mod leases;
@@ -79,8 +73,6 @@ pub struct AuthorityConfig {
     pub presence_grace_ns: u64,
     /// The features the session implements (see [`crate::wire::version`]).
     pub supports: Vec<String>,
-    /// Virtual clock mode; `None` is wall mode.
-    pub virtual_clock: Option<VirtualConfig>,
     /// The parts whose streams, chunks and lockstep traffic are encrypted; every other part is
     /// signed.
     pub seal: SealPolicy,
@@ -126,7 +118,6 @@ impl Default for AuthorityConfig {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
-            virtual_clock: None,
             seal: SealPolicy::None,
             access: Access::default(),
             rearm_robots: false,
@@ -181,17 +172,12 @@ pub struct Authority {
     last_token: u64,
     minting: Option<LeaseToken>,
     sealed: BTreeSet<ChannelId>,
-    clock: Option<VirtualClock>,
-    ticks: Vec<VirtualTick>,
     held: BTreeMap<ParticipantId, Reason>,
 }
 
 impl Authority {
     /// A fresh session: DISARMED in epoch 1.
     pub fn new(session: SessionId, config: AuthorityConfig) -> Self {
-        let clock = config
-            .virtual_clock
-            .map(|virtual_clock| VirtualClock::new(virtual_clock, Epoch::FIRST, 0));
         Self {
             session,
             config,
@@ -221,8 +207,6 @@ impl Authority {
             last_token: 0,
             minting: None,
             sealed: BTreeSet::new(),
-            clock,
-            ticks: Vec::new(),
             held: BTreeMap::new(),
         }
     }
@@ -302,11 +286,6 @@ impl Authority {
         self.roster.get(id).is_some_and(|p| p.present)
     }
 
-    /// The virtual ticks emitted since the last call, in order.
-    pub fn take_ticks(&mut self) -> Vec<VirtualTick> {
-        core::mem::take(&mut self.ticks)
-    }
-
     /// The host-side fence, expiry included.
     pub fn check_fence(
         &self,
@@ -337,12 +316,8 @@ impl Authority {
             parts: self.parts.values().cloned().collect(),
             protocol_minor: PROTOCOL_MINOR,
             supports: self.config.supports.clone(),
-            clock_mode: if self.clock.is_some() {
-                ClockMode::Virtual
-            } else {
-                ClockMode::Wall
-            },
-            tick_ns: self.config.virtual_clock.map_or(0, |c| c.tick_ns),
+            clock_mode: ClockMode::Wall,
+            tick_ns: 0,
             bindings: self.bindings.values().cloned().collect(),
             contract: self.contract.clone(),
             demands: self.demands.values().cloned().collect(),

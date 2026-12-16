@@ -25,7 +25,7 @@ A part's stream key `k_stream` is shared by its publisher and every reader. In `
 
 ## Host broadcasts are signed, not sealed
 
-`host/state` (the authority: roster, leases, mode and why), `host/tick` and `host/health` (each participant's link timing, edge queue and refused chunks, and its observer counters) are signed by the host, so no one can forge them, but anyone on the LAN can read them. Heartbeats and observer reports are sealed to the host; the host relays what observers need in `host/health`. Treat a session's membership and health as visible to the LAN.
+`host/state` (the authority: roster, leases, mode and why) and `host/health` (each participant's link timing, edge queue and refused chunks, and its observer counters) are signed by the host, so no one can forge them, but anyone on the LAN can read them. Heartbeats and observer reports are sealed to the host; the host relays what observers need in `host/health`. Treat a session's membership and health as visible to the LAN.
 
 ## Robots fail safe on their own
 

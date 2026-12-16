@@ -1,6 +1,6 @@
-//! Lockstep and virtual clock modes of a real-time RLMesh session
-//! (protocol v2), and the Gymnasium compatibility path: existing Gym envs and
-//! v1 model servers run unchanged on v2.
+//! Lockstep mode of a real-time RLMesh session (protocol v2), and the
+//! Gymnasium compatibility path: existing Gym envs and v1 model servers run
+//! unchanged on v2.
 //!
 //! - `exchange`: one `LockstepStep`, one `LockstepReply`; the env-side
 //!   `Gate` (epoch, lease token and e-stop checked locally per step) and the
@@ -12,8 +12,8 @@
 //! - `session`: attach, declare, arm and one lease grant.
 //! - `model`: a model served on a session (`m/{model}`) and the driver's
 //!   link to it.
-//! - `view`, `virtual_mode`, `record`: the Gym view over a v2-native
-//!   robot, the virtual clock's run loop, and the tee into the recorder.
+//! - `view`, `record`: the Gym view over a v2-native robot, and the tee
+//!   into the recorder.
 //! - `robot_env`, `part_roles`: a lockstep robot as the env a model runs,
 //!   and the table of which part each v1 role lives on.
 //! - [`adapters`]: the v1 adapter engine a v1 `ModelSpec` resolves through.
@@ -35,7 +35,6 @@ pub mod robot_env;
 pub mod served;
 pub mod session;
 pub mod view;
-pub mod virtual_mode;
 
 /// The v1 adapter engine the compatibility path resolves `ModelSpec`s
 /// with: the `rlmesh-adapters` resolver and its `join` lowering,

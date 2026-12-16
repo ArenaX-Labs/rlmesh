@@ -7,7 +7,7 @@ use crate::wire::{
     AuthoritySnapshot, ClockMapping, Command, Fingerprint, InputRange, Lease, PriorityClass,
     ReasonCode, Request, Role, SessionId,
 };
-use crate::{Authority, AuthorityConfig, VirtualConfig};
+use crate::{Authority, AuthorityConfig};
 
 use super::*;
 
@@ -56,6 +56,7 @@ struct Fixture {
     snapshot: Option<AuthoritySnapshot>,
     observed: i64,
     mapping: Option<(i64, u64)>,
+    tick_ns: Option<u64>,
 }
 
 impl Fixture {
@@ -63,17 +64,11 @@ impl Fixture {
         Self::with(EdgeConfig::default(), true, &["cmd"], None)
     }
 
-    fn with(
-        config: EdgeConfig,
-        hold_last: bool,
-        paths: &[&str],
-        virtual_clock: Option<VirtualConfig>,
-    ) -> Self {
+    fn with(config: EdgeConfig, hold_last: bool, paths: &[&str], tick_ns: Option<u64>) -> Self {
         let mut auth = Authority::new(
             SessionId::named("edge"),
             AuthorityConfig {
                 lease_grace_ns: GRACE as u64,
-                virtual_clock,
                 ..AuthorityConfig::default()
             },
         );
@@ -143,6 +138,7 @@ impl Fixture {
             snapshot: None,
             observed: 0,
             mapping: Some((0, 0)),
+            tick_ns,
         }
     }
 
@@ -214,7 +210,12 @@ impl Fixture {
             })
             .unwrap_or_default();
         self.observed = now;
-        self.snapshot = Some(self.auth.snapshot(clocks, now));
+        let mut snapshot = self.auth.snapshot(clocks, now);
+        if let Some(tick_ns) = self.tick_ns {
+            snapshot.clock_mode = ClockMode::Virtual;
+            snapshot.tick_ns = tick_ns;
+        }
+        self.snapshot = Some(snapshot);
     }
 
     #[allow(clippy::too_many_arguments)]

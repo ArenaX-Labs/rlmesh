@@ -371,13 +371,8 @@ fn limits_and_the_binary_snap_apply_before_queueing() {
 }
 
 #[test]
-fn a_virtual_session_runs_the_edge_on_session_ticks() {
-    let mut f = Fixture::with(
-        EdgeConfig::default(),
-        true,
-        &["cmd"],
-        Some(VirtualConfig::default()),
-    );
+fn a_ticked_session_runs_the_edge_on_session_ticks() {
+    let mut f = Fixture::with(EdgeConfig::default(), true, &["cmd"], Some(MS as u64));
     let lease = f.grant("controller", 0);
     f.mapping = None;
     f.publish(0);

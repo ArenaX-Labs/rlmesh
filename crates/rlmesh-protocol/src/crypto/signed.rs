@@ -1,10 +1,10 @@
-//! The host's `Signed` broadcasts: authority state, virtual ticks and device views, in
-//! clear, signed with the host's Ed25519 key.
+//! The host's `Signed` broadcasts: authority state, device views and host health, in clear,
+//! signed with the host's Ed25519 key.
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
 //! | 0 | 1 | `version` = 1 |
-//! | 1 | 1 | `kind`: 20 authority state, 21 virtual tick, 22 device view |
+//! | 1 | 1 | `kind`: 20 authority state, 22 device view, 23 host health |
 //! | 2 | 8 | `host_instance` (u64 LE) |
 //! | 10 | 8 | `seq` (u64 LE): one counter per host instance, across every kind |
 //! | 18 | n | `body` |
@@ -30,8 +30,6 @@ pub const LABEL: &[u8] = b"rlmesh/v2 signed";
 pub enum SignedKind {
     /// `AuthorityState` on `host/state`.
     AuthorityState = 20,
-    /// `VirtualTick` on `host/tick`.
-    VirtualTick = 21,
     /// `DeviceView` on `host/view/{robot}`.
     DeviceView = 22,
     /// `HostHealth` on `host/health`.
@@ -43,7 +41,6 @@ impl SignedKind {
     pub fn from_u8(byte: u8) -> Option<Self> {
         match byte {
             20 => Some(Self::AuthorityState),
-            21 => Some(Self::VirtualTick),
             22 => Some(Self::DeviceView),
             23 => Some(Self::HostHealth),
             _ => None,
@@ -56,11 +53,15 @@ impl SignedKind {
     }
 
     fn index(self) -> usize {
-        usize::from(self.as_u8() - 20)
+        match self {
+            Self::AuthorityState => 0,
+            Self::DeviceView => 1,
+            Self::HostHealth => 2,
+        }
     }
 }
 
-const KINDS: usize = 4;
+const KINDS: usize = 3;
 
 /// A parsed `Signed` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

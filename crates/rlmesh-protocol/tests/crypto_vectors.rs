@@ -223,8 +223,8 @@ fn signed_vector() -> Value {
     let mut tx = SignedSender::new(&secret, host_instance);
     for _ in 0..4 {
         tx.sign(
-            SignedKind::VirtualTick,
-            "rlmesh/v2/acme/s/demo/host/tick",
+            SignedKind::HostHealth,
+            "rlmesh/v2/acme/s/demo/host/health",
             b"",
         )
         .expect("sign");

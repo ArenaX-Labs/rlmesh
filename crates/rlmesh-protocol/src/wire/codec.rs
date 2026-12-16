@@ -5,8 +5,7 @@
 //! `rlmesh.session.v2` (`proto/rlmesh/session/v2/session.proto`); the key says which.
 //!
 //! - Control messages ([`Request`], [`CtlReply`], [`AuthoritySnapshot`], [`DeviceView`],
-//!   [`Heartbeat`], [`HeartbeatEcho`], [`ParticipantReport`], [`VirtualTick`],
-//!   [`HistoryQuery`]) encode to one buffer and decode from any byte slice.
+//!   [`Heartbeat`], [`HeartbeatEcho`], [`ParticipantReport`], [`HistoryQuery`]) encode to one buffer and decode from any byte slice.
 //! - [`Sample`]s, [`SampleBatch`]es and [`ActionChunk`]s carry their values as one packed
 //!   `bytes` payload. [`encode_sample`], [`encode_batch`] and [`encode_chunk`] emit
 //!   [`Encoded`] segments, the payload as its own [`Bytes`] segment, so a transport that
@@ -30,7 +29,6 @@ use crate::wire::{
     heartbeat::{Heartbeat, HeartbeatEcho},
     report::ParticipantReport,
     sample::{HistoryQuery, Sample, SampleBatch},
-    tick::VirtualTick,
     view::DeviceView,
 };
 #[cfg(doc)]
@@ -78,7 +76,6 @@ mod part;
 mod reader;
 mod state;
 mod stream;
-mod tick;
 mod view;
 pub use ctl::{
     decode_estop_signal, decode_reply, decode_request, decode_unauthenticated, decode_view_reply,
@@ -108,9 +105,9 @@ pub use pair::{
 };
 pub use state::{decode_binding, decode_state, encode_binding, encode_state};
 pub use stream::{
-    Encoded, decode_batch, decode_chunk, decode_sample, encode_batch, encode_chunk, encode_sample,
+    Encoded, decode_batch, decode_chunk, decode_history_query, decode_sample, encode_batch,
+    encode_chunk, encode_history_query, encode_sample,
 };
-pub use tick::{decode_history_query, decode_tick, encode_history_query, encode_tick};
 pub use view::{
     MAX_VIEW_CLOCKS, MAX_VIEW_DEMANDS, MAX_VIEW_GRIDS, MAX_VIEW_LEASES, MAX_VIEW_MEMBERS,
     MAX_VIEW_PARTS, decode_view, decode_view_into, encode_view,

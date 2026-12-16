@@ -1,4 +1,4 @@
-//! What the host publishes: the signed state, device views, virtual ticks and lease renewals.
+//! What the host publishes: the signed state, device views and lease renewals.
 
 use crate::wire::codec;
 use crate::wire::version::{VIEW_DEVICE, VIEW_DEVICE_LEAN, VIEW_DEVICE_SEALED};
@@ -175,23 +175,6 @@ impl HostActor {
 
     pub(super) fn discard(query: Query) {
         tokio::task::spawn_blocking(move || drop(query));
-    }
-
-    pub(super) async fn publish_ticks(&mut self) {
-        for tick in self.authority.take_ticks() {
-            let signed = self.signer.sign(
-                SignedKind::VirtualTick,
-                &self.keys.host_tick(),
-                &codec::encode_tick(&tick),
-            );
-            let sent = match signed {
-                Ok(signed) => self.ticks.put(signed).await.map_err(|err| err.to_string()),
-                Err(err) => Err(err.to_string()),
-            };
-            if let Err(err) = sent {
-                warn!(%err, "tick publish failed");
-            }
-        }
     }
 
     pub(super) fn snapshot(&self) -> AuthoritySnapshot {

@@ -34,7 +34,7 @@ impl Authority {
     }
 
     /// Lapses leases whose holder stopped heartbeating (only those parts stop), loses
-    /// participants whose heartbeats lapsed, and ends a virtual run whose barrier stalled.
+    /// participants whose heartbeats lapsed.
     pub fn expire(&mut self, now_ns: i64) -> Vec<AuthorityEvent> {
         self.now_ns = now_ns;
         let mut events = Vec::new();
@@ -68,15 +68,6 @@ impl Authority {
             .collect();
         for id in &lost {
             self.lose(id, &mut events);
-        }
-        if let Some(tick) = self.clock.as_mut().and_then(|c| c.check_timeout(now_ns)) {
-            events.push(AuthorityEvent::BarrierTimeout { tick });
-            let why = self.reason(
-                ReasonCode::Unspecified,
-                "",
-                &format!("virtual barrier timed out at tick {tick}"),
-            );
-            self.enter_safe(why, &mut events);
         }
         if !events.is_empty() {
             self.revision += 1;
@@ -138,7 +129,6 @@ impl Authority {
         }
         self.needed.retain(|(p, _), _| p != id);
         self.recompute_demands(events);
-        self.barrier_gone(id, self.now_ns);
     }
 
     pub(super) fn detach(
@@ -167,7 +157,6 @@ impl Authority {
             reason,
         });
         self.settle_after_release(id, "holder detached", events);
-        self.barrier_gone(id, self.now_ns);
     }
 
     fn forget(&mut self, id: &ParticipantId) {

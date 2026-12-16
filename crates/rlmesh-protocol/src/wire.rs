@@ -9,9 +9,9 @@
 //! - The messages: authority state and control verbs ([`authority`]), heartbeats and clock
 //!   pings ([`heartbeat`]), observer telemetry ([`report`]), parts and payload packing
 //!   ([`part`]), delivery contracts ([`contract`]), samples and history queries ([`sample`]),
-//!   timed action chunks ([`action`]), virtual-mode ticks ([`tick`]), the lockstep fast path
-//!   ([`lockstep`]), served models ([`model`]), endpoint timing ([`timing`]), machine pairing
-//!   ([`pair`]) and one robot's device view ([`view`]).
+//!   timed action chunks ([`action`]), the lockstep fast path ([`lockstep`]), served models
+//!   ([`model`]), endpoint timing ([`timing`]), machine pairing ([`pair`]) and one robot's
+//!   device view ([`view`]).
 //! - [`codec`]: the only module that knows the byte encoding.
 //!
 //! # Encoding
@@ -49,17 +49,16 @@ pub mod part;
 pub mod path;
 pub mod report;
 pub mod sample;
-pub mod tick;
 pub mod timing;
 pub mod version;
 pub mod view;
 
-pub use action::{ActionChunk, ChunkRef, InputRange};
+pub use action::{ActionChunk, InputRange};
 pub use authority::{
     AuthoritySnapshot, BindingRecord, ClockMapping, ClockMode, Command, CtlError, CtlReply,
     CtlStatus, EstopSignal, FenceError, HandshakeAccept, HandshakeRequest, HeldRobot, LastStop,
     Lease, LeaseEnd, Mode, ParticipantInfo, PriorityClass, Reason, ReasonCode, Request, RobotClock,
-    Role, Watermark,
+    Role,
 };
 pub use codec::Encoded;
 pub use contract::{ActionGrid, ContractMode, Demand, Plan, StreamContract};
@@ -91,6 +90,5 @@ pub use part::{
 pub use path::PartPath;
 pub use report::{ParticipantReport, PublisherCounters, RunCounters};
 pub use sample::{Applied, EdgeMode, HistoryQuery, Sample, SampleBatch, SampleMeta, SeqRange};
-pub use tick::{Step, TickState, VirtualTick};
 pub use timing::EndpointTiming;
 pub use view::{AuthorityView, DeviceView, Member, ViewGrid, ViewReply};

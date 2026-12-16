@@ -125,6 +125,7 @@ impl Authority {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn enter_safe(&mut self, reason: Reason, events: &mut Vec<AuthorityEvent>) {
         if self.mode == Mode::Active {
             self.revoke_all(ReasonCode::VoidedBySafe, &reason, events);

@@ -33,7 +33,7 @@ pub use credential::{Attached, AuthError, Credential, finish};
 pub use host::{Candidate, Device, HostAuth, HostIdentity, Pin};
 pub use issuer::KeyIssuer;
 pub use keyring::{KeyError, Keyring, StreamWindows};
-pub use link::{Link, LinkError, ReplyOutcome, open_health, open_state, open_tick, open_view};
+pub use link::{Link, LinkError, ReplyOutcome, open_health, open_state, open_view};
 pub use window::{Admit, REQUEST_WINDOW, RequestWindow};
 
 #[cfg(doc)]

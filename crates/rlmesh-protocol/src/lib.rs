@@ -11,7 +11,6 @@
 //!   generations, name to device bindings and the reply cache.
 //! - [`lease`]: the holder's side of a lease: a local deadline that never
 //!   outlives the host's expiry, renewal, loss and fenced chunks.
-//! - [`virtual_clock`]: the virtual-mode tick barrier.
 //! - [`clock`]: NTP-style offset estimation with an error bound.
 //! - [`crypto`]: the safety layer's envelopes and handshakes (`Sealed`,
 //!   `Signed`, replay windows, the IK handshake and pairing), with the caller's
@@ -123,7 +122,6 @@ pub mod lease;
 pub mod schedule;
 pub mod spec;
 pub mod stream;
-pub mod virtual_clock;
 pub mod wire;
 
 pub use authority::{Authority, AuthorityConfig, AuthorityEvent, DetachReason, Identity};
@@ -132,4 +130,3 @@ pub use clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
 pub use lease::{LeaseChange, LeaseClient, LeaseError, LeaseGroup, LeaseState};
 pub use schedule::{InputStats, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
 pub use stream::SampleStats;
-pub use virtual_clock::VirtualConfig;

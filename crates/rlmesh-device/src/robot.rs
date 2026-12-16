@@ -53,8 +53,6 @@ pub const CLASS_CONTROL: u8 = 0;
 /// Subscription ids, for [`Robot::sample`]: `host/view/{id}`, this robot's signed device
 /// view.
 pub const SUB_VIEW: u8 = 0;
-/// `host/tick`.
-pub const SUB_TICK: u8 = 1;
 /// `p/{id}/hb/echo`.
 pub const SUB_ECHO: u8 = 2;
 /// `p/{id}/keys`.

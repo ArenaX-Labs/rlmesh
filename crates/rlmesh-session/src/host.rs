@@ -10,7 +10,8 @@
 //! heartbeat must be sealed under the `k_up` of the generation in effect, and every reply and
 //! echo is sealed under its `k_down`; anything else is `UNAUTHENTICATED`. A newer generation
 //! supersedes the older one. Request ids and a per-generation reply cache make a retried verb
-//! idempotent. `host/state` and `host/tick` are signed with the host's Ed25519 key.
+//! idempotent. `host/state`, `host/view/*` and `host/health` are signed with the host's Ed25519
+//! key.
 //!
 //! **Keys**: the host draws every other key, delivers it on `p/{participant}/keys` sealed under
 //! the recipient's `k_down`, and retries until the recipient's `KeysAck`. A grant that mints a
@@ -18,12 +19,10 @@
 //! its keys in the reply, and a retry of the pending request joins it.
 //!
 //! **Slow peers**: the host task never makes a send that could block on a link that stopped
-//! reading. What it publishes is dropped for a congested link and sent again; virtual ticks are
-//! the exception. The listening [`Transport`] cuts a link whose peer stopped reading.
+//! reading. What it publishes is dropped for a congested link and sent again. The listening [`Transport`] cuts a link whose peer stopped reading.
 //!
 //! The host is a library ([`SessionHost::start`] on any [`Transport`]); `rlmesh host` runs one
-//! in the foreground. In a virtual-clock session it also runs the tick barrier and publishes
-//! `host/tick`.
+//! in the foreground.
 
 mod actor;
 mod config;
@@ -56,9 +55,7 @@ use crate::host::actor::{Link, Waiting};
 use crate::host::history::{HistoryStore, HistorySync};
 use crate::host::peer::{SharedPeers, on_heartbeat_sample, on_report_sample};
 use crate::metrics::ParticipantHealth;
-use crate::transport::{
-    CONTROL_CONGESTION, CONTROL_PRIORITY, RESENT_CONGESTION, TrafficClass, Transport,
-};
+use crate::transport::{CONTROL_PRIORITY, RESENT_CONGESTION, TrafficClass, Transport};
 
 const HEARTBEAT_QUEUE: usize = 4096;
 const PRESENCE_QUERY: Duration = Duration::from_millis(500);
@@ -127,7 +124,6 @@ impl SessionHost {
                 presence_grace_ns: u64::try_from(config.presence_grace.as_nanos())
                     .unwrap_or(u64::MAX),
                 supports: config.supports.clone(),
-                virtual_clock: config.virtual_clock,
                 seal: config.seal.clone(),
                 access: access.clone(),
                 rearm_robots: config.rearm_robots,
@@ -152,11 +148,7 @@ impl SessionHost {
         for (robot, pin) in &config.pins {
             auth.pin(robot, Some(pin.clone()));
         }
-        // Wall-clock sessions only: a virtual clock's barrier counts on every sample, which a datagram may lose.
-        let datagram = config
-            .datagram
-            .clone()
-            .filter(|_| config.virtual_clock.is_none());
+        let datagram = config.datagram.clone();
         auth.offer_datagram(datagram.as_ref().map(|relay| relay.offer()));
         let signer = config.identity.signer(host_instance);
 
@@ -198,12 +190,6 @@ impl SessionHost {
             .declare_publisher(keys.host_state())
             .priority(CONTROL_PRIORITY)
             .congestion_control(RESENT_CONGESTION)
-            .express(true)
-            .await?;
-        let ticks = control
-            .declare_publisher(keys.host_tick())
-            .priority(CONTROL_PRIORITY)
-            .congestion_control(CONTROL_CONGESTION)
             .express(true)
             .await?;
         let health_out = control
@@ -267,7 +253,6 @@ impl SessionHost {
             links: BTreeMap::new(),
             epoch,
             publisher,
-            ticks,
             health_out,
             snapshot_tx,
             health_tx,
@@ -433,7 +418,7 @@ struct HostActor {
     transport: Transport,
     peers: SharedPeers,
     auth: HostAuth,
-    /// Signs `host/state`, `host/tick` and `host/view/*`: one publication
+    /// Signs `host/state`, `host/view/*` and `host/health`: one publication
     /// counter.
     signer: SignedSender,
     /// The device view last published to each robot that asked for one.
@@ -447,7 +432,6 @@ struct HostActor {
     /// Shared with the echo callback.
     epoch: Arc<AtomicU64>,
     publisher: zenoh::pubsub::Publisher<'static>,
-    ticks: zenoh::pubsub::Publisher<'static>,
     /// Signed `host/health`.
     health_out: zenoh::pubsub::Publisher<'static>,
     snapshot_tx: watch::Sender<AuthoritySnapshot>,

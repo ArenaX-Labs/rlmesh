@@ -4,7 +4,6 @@
 //! rlmesh/v2/{tenant}/server                                    multi-session host (queryable)
 //! rlmesh/v2/{tenant}/s/{session}/host                          host liveliness
 //! rlmesh/v2/{tenant}/s/{session}/host/state                    authority snapshot (queryable) + updates, signed
-//! rlmesh/v2/{tenant}/s/{session}/host/tick                     virtual-mode ticks, signed
 //! rlmesh/v2/{tenant}/s/{session}/host/view/{robot}             a robot's device view (queryable) + updates, signed
 //! rlmesh/v2/{tenant}/s/{session}/host/health                   every link's health, relayed to observers, signed
 //! rlmesh/v2/{tenant}/s/{session}/hs                            the attach handshake (query/reply)
@@ -86,11 +85,6 @@ impl SessionKeys {
     /// (signed) about once a second.
     pub fn host_health(&self) -> String {
         format!("{}/host/health", self.prefix)
-    }
-
-    /// Virtual-mode ticks, published by the host.
-    pub fn host_tick(&self) -> String {
-        format!("{}/host/tick", self.prefix)
     }
 
     /// One robot's device view: queryable, and published when it changes.
@@ -291,7 +285,6 @@ mod tests {
             (keys.host_liveliness(), format!("{p}/host")),
             (keys.host_state(), format!("{p}/host/state")),
             (keys.host_health(), format!("{p}/host/health")),
-            (keys.host_tick(), format!("{p}/host/tick")),
             (keys.host_views(), format!("{p}/host/view/*")),
             (keys.handshake(), format!("{p}/hs")),
             (keys.ctl(), format!("{p}/ctl")),
@@ -315,7 +308,6 @@ mod tests {
             keys.commands(&ur, "arm"),
             keys.history(&ur, "arm"),
             keys.host_state(),
-            keys.host_tick(),
             keys.handshake(),
             keys.ctl(),
         ] {

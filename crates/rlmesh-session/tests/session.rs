@@ -17,16 +17,14 @@ use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::codec;
 use rlmesh_session::wire::version::{VIEW_DEVICE, WIRE_REVISION, host_revision_mismatch};
 use rlmesh_session::wire::{
-    AuthoritySnapshot, AuthorityView, ChannelId, ClockMode, Command, ContractMode, CtlError,
-    CtlReply, CtlStatus, Encoding, Epoch, EstopSignal, FenceError, Fingerprint, HandshakeAccept,
+    AuthoritySnapshot, AuthorityView, ChannelId, Command, ContractMode, CtlError, CtlReply,
+    CtlStatus, Encoding, Epoch, EstopSignal, FenceError, Fingerprint, HandshakeAccept,
     HandshakeRequest, HistoryQuery, LastStop, Mode, ParticipantId, Plan, PriorityClass, Reason,
-    ReasonCode, Request, Role, Sample, SessionId, SessionKeys, TenantId, ViewReply, VirtualTick,
-    Watermark,
+    ReasonCode, Request, Role, Sample, SessionId, SessionKeys, TenantId, ViewReply,
 };
 use rlmesh_session::{
     AuthorityEvent, ChunkDraft, HostConfig, MonotonicClock, Participant, ParticipantConfig,
     SessionError, SessionHost, SubscribeOptions, TrafficClass, Transport, TransportConfig,
-    VirtualConfig,
 };
 use zenoh::query::ConsolidationMode;
 
@@ -1714,127 +1712,6 @@ async fn each_class_rides_its_own_session_and_jpeg_frames_decode() {
         )
         .expect_err("not a jpeg");
     assert!(refused.to_string().contains("not a JPEG"), "{refused}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_virtual_session_steps_through_the_tick_barrier() {
-    const TICK_NS: u64 = 1_000_000;
-    let world = World::start_with(|config| {
-        config.virtual_clock = Some(VirtualConfig {
-            tick_ns: TICK_NS,
-            latency_ticks: 1,
-            barrier_timeout_ns: 5_000_000_000,
-        });
-    })
-    .await;
-    let robot = world.robot().await;
-    let controller = world
-        .join(
-            "controller",
-            vec![Role::Controller],
-            PriorityClass::Model,
-            0,
-        )
-        .await;
-    let arm = channel(&controller, "arm");
-    controller
-        .declare_binding(fingerprint_of(&controller, 0), "{}", vec![arm], 500.0)
-        .await
-        .expect("bind");
-    arm_seen_by(&controller, &[&robot]).await;
-    let view = controller.authority().expect("view");
-    assert_eq!(
-        (view.clock_mode, view.tick_ns),
-        (ClockMode::Virtual, TICK_NS)
-    );
-    let lease = controller.grant_lease(arm, None).await.expect("grant");
-    let chunks = controller.chunk_publisher(&lease).await.expect("publisher");
-    let ft = robot.publisher("ft").await.expect("publisher");
-    let mut robot_ticks = robot.virtual_ticks().await.expect("ticks");
-    let mut controller_ticks = controller.virtual_ticks().await.expect("ticks");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let ft_channel = ft.spec().channel;
-
-    let controller = tokio::spawn(async move {
-        let mut decided = Vec::new();
-        while decided.len() < 3 {
-            let tick = controller_ticks
-                .wait_for(WAIT, |t| matches!(t, VirtualTick::Observe(_)))
-                .await
-                .expect("observe");
-            let VirtualTick::Observe(state) = tick else {
-                continue;
-            };
-            if !state.due.contains(controller.id()) {
-                continue;
-            }
-            let k = state.tick;
-            let t0 = i64::try_from((k + 1) * TICK_NS).expect("ns");
-            let seq = chunks
-                .send(ChunkDraft {
-                    t0_ns: t0,
-                    replace_from_ns: t0,
-                    valid_until_ns: t0 + 50_000_000,
-                    actions: Bytes::from(vec![0_u8; 24 * 4]),
-                    tick: k,
-                    ..ChunkDraft::default()
-                })
-                .expect("send");
-            let reference = rlmesh_session::wire::ChunkRef {
-                channel: arm,
-                lease_token: lease.token,
-                seq,
-            };
-            controller
-                .decided(k, vec![reference])
-                .await
-                .expect("decided");
-            decided.push((k, reference));
-        }
-        (controller, decided)
-    });
-
-    let mut steps = Vec::new();
-    for k in 0..6_u64 {
-        let seq = ft
-            .publish_sample(
-                i64::try_from(k * TICK_NS).expect("ns"),
-                k,
-                ft_payload(k as f32),
-                None,
-            )
-            .expect("publish")
-            .expect("virtual mode sends every sample");
-        robot
-            .ready(
-                k,
-                vec![Watermark {
-                    channel: ft_channel,
-                    seq,
-                }],
-            )
-            .await
-            .expect("ready");
-        let step = robot_ticks
-            .wait_for(WAIT, |t| matches!(t, VirtualTick::Step(s) if s.tick == k))
-            .await
-            .expect("step");
-        let VirtualTick::Step(step) = step else {
-            unreachable!("matched a step");
-        };
-        steps.push((step.tick, step.chunks));
-    }
-    let (_controller, decided) = controller.await.expect("controller");
-    assert_eq!(
-        decided.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-        vec![0, 2, 4],
-        "due on even ticks"
-    );
-    for (k, reference) in &decided {
-        let (_, chunks) = &steps[usize::try_from(k + 1).expect("tick")];
-        assert_eq!(chunks, &vec![*reference], "tick {}", k + 1);
-    }
-    assert!(steps[0].1.is_empty() && steps[2].1.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

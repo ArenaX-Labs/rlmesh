@@ -9,7 +9,7 @@
 //!
 //! | Class | Zenoh priority | Reliability | Congestion | Express | Carries |
 //! |---|---|---|---|---|---|
-//! | [`TrafficClass::Control`] | RealTime | reliable | BLOCK | yes | liveliness, `ctl`, virtual ticks, the authority state, device views, key deliveries, heartbeats and echoes (those five DROP), chunks of `priority: control` parts |
+//! | [`TrafficClass::Control`] | RealTime | reliable | BLOCK | yes | liveliness, `ctl`, the authority state, device views, key deliveries, heartbeats and echoes (those five DROP), chunks of `priority: control` parts |
 //! | [`TrafficClass::Realtime`] | InteractiveHigh | best effort | DROP | yes | small state samples, chunks, `_applied` |
 //! | [`TrafficClass::Data`] | Data | best effort; reliable for events | DROP; BLOCK for events | no | small custom kinds, events, history replies |
 //! | [`TrafficClass::Bulk`] | DataLow | best effort | DROP | no | cameras, depth, large custom kinds |
@@ -18,7 +18,7 @@
 //! of every participant dials. Each key belongs to one class, so each class
 //! session subscribes only its own class's keys. [`stream_qos`] applies these
 //! settings per publisher; in a virtual-clock session every data stream is
-//! reliable with BLOCK (the tick barrier counts on seqs). Heartbeats, echoes
+//! reliable with BLOCK. Heartbeats, echoes
 //! and the host's state, views and key deliveries are DROP: a stale timing
 //! sample is worthless, the echo is sent from a transport callback that must
 //! never block, and the host's broadcasts are resent until they land.

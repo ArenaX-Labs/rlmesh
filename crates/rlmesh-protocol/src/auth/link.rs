@@ -13,7 +13,6 @@ use crate::prelude::*;
 use crate::wire::codec;
 use crate::wire::error::{Unread, WireError};
 use crate::wire::heartbeat::{Heartbeat, HeartbeatEcho};
-use crate::wire::tick::VirtualTick;
 use crate::wire::{
     ActionChunk, AuthoritySnapshot, AuthorityView, Command, CtlError, CtlReply, CtlStatus,
     DeviceView, Epoch, EstopSignal, HandshakeAccept, HistoryQuery, HostHealth, KeysAck, LeaseToken,
@@ -99,18 +98,6 @@ fn decode_view_of(keyexpr: &str, body: &[u8]) -> Result<DeviceView, LinkError> {
         return Err(WireError::malformed("device view", "another robot's").into());
     }
     Ok(view)
-}
-
-/// Verifies a `host/tick` broadcast received on `keyexpr` under `host`.
-///
-/// # Errors
-/// [`LinkError`].
-pub fn open_tick(
-    host: &mut SignedReceiver,
-    keyexpr: &str,
-    msg: &[u8],
-) -> Result<VirtualTick, LinkError> {
-    Ok(codec::decode_tick(host.verify(keyexpr, msg)?.body)?)
 }
 
 /// Verifies the host's `host/health` broadcast received on `keyexpr` under `host`: signed
@@ -760,23 +747,5 @@ impl Link {
             return Err(SignedError::UnknownKind(verified.header.kind.as_u8()).into());
         }
         decode_view_into_of(keyexpr, verified.body, into)
-    }
-
-    /// Verifies a `host/tick` broadcast on `keyexpr`.
-    ///
-    /// # Errors
-    /// [`LinkError`].
-    pub fn tick(&mut self, keyexpr: &str, msg: &[u8]) -> Result<VirtualTick, LinkError> {
-        open_tick(&mut self.host, keyexpr, msg)
-    }
-
-    /// Verifies a `host/tick` broadcast on `keyexpr`, keeping the host's sequence floor,
-    /// without decoding it: for a robot that runs no lockstep.
-    ///
-    /// # Errors
-    /// [`LinkError`].
-    pub fn verify_tick(&mut self, keyexpr: &str, msg: &[u8]) -> Result<(), LinkError> {
-        self.host.verify(keyexpr, msg)?;
-        Ok(())
     }
 }

@@ -159,7 +159,7 @@ message BindingRecord {
   string table_json = 4;
   // The commandable parts it may lease.
   repeated uint32 channels = 5;
-  // Its replan rate R: in virtual mode, the ticks it is due on.
+  // Its replan rate R.
   double replan_hz = 6;
   // One per bound input stream.
   repeated StreamContract contracts = 7;
@@ -718,7 +718,7 @@ message DeclareBinding {
   repeated uint32 channels = 4;
   // One per bound input stream.
   repeated StreamContract contracts = 5;
-  // Its replan rate R (virtual mode: the ticks it is due on); 0 = never due.
+  // Its replan rate R; 0 = unset.
   double replan_hz = 6;
   // One per commanded part.
   repeated ActionGrid grids = 7;
@@ -771,35 +771,10 @@ message EnterSafe {
   ReasonCode code = 2;
 }
 
-message Watermark {
-  uint32 channel = 1;
-  uint64 seq = 2;
-}
-
 // Publisher -> host: the plan of demand revision `revision` is installed.
 message DemandAck {
   uint32 channel = 1;
   uint64 revision = 2;
-}
-
-// One chunk, by identity.
-message ChunkRef {
-  uint32 channel = 1;
-  uint64 lease_token = 2;
-  uint64 seq = 3;
-}
-
-// Virtual mode, embodiment -> host: tick k's samples are published.
-message Ready {
-  uint64 tick = 1;
-  // The last seq per stream.
-  repeated Watermark watermarks = 2;
-}
-
-// Virtual mode, due controller -> host: its decision for tick k.
-message Decided {
-  uint64 tick = 1;
-  repeated ChunkRef chunks = 2;
 }
 
 // A control verb, the payload of a query on `ctl`, sealed under the sender's `k_up` (kind
@@ -824,8 +799,6 @@ message CtlRequest {
     EnterSafe enter_safe = 13;
     DeclareBinding declare_binding = 14;
     DemandAck demand_ack = 15;
-    Ready ready = 16;
-    Decided decided = 17;
     KeysAck keys_ack = 18;
     GetKeys get_keys = 19;
     Keep keep = 20;
@@ -976,7 +949,7 @@ message HandshakeAccept {
   uint32 generation = 1;
   string device = 2;
   PriorityClass max_priority = 3;
-  // The host's Ed25519 key, which signs `host/state` and `host/tick`.
+  // The host's Ed25519 key, which signs `host/state`, `host/view/{robot}` and `host/health`.
   bytes host_sign_key = 4;
   uint64 host_instance = 5;
   uint32 up_key_id = 6;
@@ -1051,29 +1024,6 @@ message PairInfo {
   bytes host_key = 2;
   string host_id = 3;
   repeated string addresses = 4;
-}
-
-// Virtual mode, host -> participants on `host/tick`.
-message TickState {
-  uint64 epoch = 1;
-  uint64 tick = 2;
-  repeated Watermark watermarks = 3;
-  // Controllers whose policy period falls on this tick.
-  repeated string due = 4;
-}
-
-message Step {
-  uint64 epoch = 1;
-  uint64 tick = 2;
-  // The chunks scheduled for delivery at this tick.
-  repeated ChunkRef chunks = 3;
-}
-
-message VirtualTick {
-  oneof phase {
-    TickState observe = 1;
-    Step step = 2;
-  }
 }
 
 // What the edge did on one control tick (the `_applied` streams).

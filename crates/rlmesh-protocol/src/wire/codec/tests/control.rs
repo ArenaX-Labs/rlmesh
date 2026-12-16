@@ -191,21 +191,6 @@ fn control_messages_round_trip() {
             reason: "queue dry".into(),
             code: ReasonCode::DeviceWatchdog,
         },
-        Command::Ready {
-            tick: 7,
-            watermarks: vec![Watermark {
-                channel: ChannelId(2),
-                seq: 8,
-            }],
-        },
-        Command::Decided {
-            tick: 7,
-            chunks: vec![ChunkRef {
-                channel: ChannelId(1),
-                lease_token: LeaseToken(3),
-                seq: 9,
-            }],
-        },
         Command::Keep {
             label: "eye-2 froze".into(),
         },
@@ -515,31 +500,6 @@ fn control_messages_round_trip() {
     );
     assert!(decode_state(b"\xff\xff\xff").is_err());
 
-    for tick in [
-        VirtualTick::Observe(TickState {
-            epoch: Epoch(2),
-            tick: 40,
-            watermarks: vec![Watermark {
-                channel: ChannelId(1),
-                seq: 41,
-            }],
-            due: vec![pid("policy")],
-        }),
-        VirtualTick::Step(Step {
-            epoch: Epoch(2),
-            tick: 40,
-            chunks: vec![ChunkRef {
-                channel: ChannelId(1),
-                lease_token: LeaseToken(3),
-                seq: 2,
-            }],
-        }),
-    ] {
-        assert_eq!(
-            decode_tick(g.add("tick", &encode_tick(&tick))).expect("decode"),
-            tick
-        );
-    }
     let query = HistoryQuery {
         epoch: Epoch(2),
         after_seq: 10,

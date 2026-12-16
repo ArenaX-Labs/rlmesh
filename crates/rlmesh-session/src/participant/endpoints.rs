@@ -1,15 +1,12 @@
-//! Endpoints by robot and path: publishers, subscribers, history, ticks and host health.
+//! Endpoints by robot and path: publishers, subscribers, history and host health.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::wire::{
-    ChunkRef, Command, Epoch, HistoryQuery, HostHealth, Lease, ParticipantId, SampleBatch,
-    StreamSpec, VirtualTick, Watermark,
-};
+use crate::wire::{Epoch, HistoryQuery, HostHealth, Lease, ParticipantId, SampleBatch, StreamSpec};
 use rlmesh_protocol::auth;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tracing::debug;
 
 use crate::chunk::ChunkPublisher;
@@ -188,61 +185,6 @@ impl Participant {
         .await
     }
 
-    /// Virtual mode: this embodiment published tick `tick`'s samples, up to
-    /// `watermarks`.
-    pub async fn ready(&self, tick: u64, watermarks: Vec<Watermark>) -> Result<(), SessionError> {
-        self.shared
-            .ctl(Command::Ready { tick, watermarks })
-            .await
-            .map(|_| ())
-    }
-
-    /// Virtual mode: this controller's decision for tick `tick` (the chunks
-    /// it sent for it; none is "no action").
-    pub async fn decided(&self, tick: u64, chunks: Vec<ChunkRef>) -> Result<(), SessionError> {
-        self.shared
-            .ctl(Command::Decided { tick, chunks })
-            .await
-            .map(|_| ())
-    }
-
-    /// Virtual mode: the host's ticks from now on (`host/tick`), verified
-    /// and in the host's (epoch, tick, phase) order: a tick that is not
-    /// signed by the host, or not after the last one taken, is dropped.
-    pub async fn virtual_ticks(&self) -> Result<TickStream, SessionError> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let verifier = Mutex::new(self.host_verifier().ok_or(SessionError::Closed)?);
-        let key = self.shared.keys.host_tick();
-        let last = Mutex::new(None);
-        let subscriber = self
-            .shared
-            .transport
-            .control()
-            .declare_subscriber(key.clone())
-            .callback(move |sample| {
-                let bytes = sample.payload().to_bytes();
-                let tick = match auth::open_tick(&mut lock(&verifier), &key, &bytes) {
-                    Ok(tick) => tick,
-                    Err(err) => {
-                        debug!(%err, "tick dropped");
-                        return;
-                    }
-                };
-                let mut last = lock(&last);
-                if last.is_none_or(|last| tick.order() > last) {
-                    *last = Some(tick.order());
-                    let _ = tx.send(tick);
-                } else {
-                    debug!(order = ?tick.order(), "a tick out of order dropped");
-                }
-            })
-            .await?;
-        Ok(TickStream {
-            rx,
-            _subscriber: subscriber,
-        })
-    }
-
     /// Calls `on_health` with each of the host's health messages
     /// (`host/health`, about once a second) on the transport's callback thread.
     /// Messages not signed by the host, or not newer than the last, are ignored.
@@ -347,36 +289,5 @@ impl Participant {
                 "the session host's health (published once a second)".into(),
             ))
         })
-    }
-}
-
-/// The host's virtual-mode ticks, as they arrive.
-pub struct TickStream {
-    rx: mpsc::UnboundedReceiver<VirtualTick>,
-    _subscriber: zenoh::pubsub::Subscriber<()>,
-}
-
-impl TickStream {
-    /// The next tick (`None` once the subscription is gone).
-    pub async fn next(&mut self) -> Option<VirtualTick> {
-        self.rx.recv().await
-    }
-
-    /// Waits for the next tick matching `predicate`, up to `timeout`.
-    pub async fn wait_for(
-        &mut self,
-        timeout: Duration,
-        mut predicate: impl FnMut(&VirtualTick) -> bool,
-    ) -> Result<VirtualTick, SessionError> {
-        tokio::time::timeout(timeout, async {
-            while let Some(tick) = self.rx.recv().await {
-                if predicate(&tick) {
-                    return Ok(tick);
-                }
-            }
-            Err(SessionError::Closed)
-        })
-        .await
-        .map_err(|_| SessionError::Timeout(timeout, "a virtual tick".into()))?
     }
 }

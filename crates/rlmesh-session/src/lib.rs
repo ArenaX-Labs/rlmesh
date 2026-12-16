@@ -3,7 +3,7 @@
 //! A session is a long-lived shared world that participants (embodiments,
 //! controllers, observers) attach to. This crate is the network end over
 //! Zenoh; the sans-IO core ([`wire`], [`spec`], [`authority`], [`lease`],
-//! [`virtual_clock`], [`schedule`]) is re-exported from `rlmesh-protocol`.
+//! [`schedule`]) is re-exported from `rlmesh-protocol`.
 //!
 //! - [`address`]: the address grammar (`[host/][session/]participant`), the
 //!   hosting rule, and joining a session from another process.
@@ -14,12 +14,10 @@
 //! - [`authority`]: epoch, roster, the DISARMED/ARMED/ACTIVE/SAFE/ESTOP mode
 //!   machine with a latched e-stop, parts, bindings and leases.
 //! - [`lease`]: the holder's side of a lease.
-//! - [`virtual_clock`]: the virtual-mode tick barrier.
 //! - [`clock`]: clock domains and offset estimation.
 //! - `gateway` (feature `gateway`): the browser gateway.
 //! - [`host`]: the [`SessionHost`]: `ctl` verbs, the published authority
-//!   snapshot, heartbeat echoes, lease expiry, virtual ticks and the history
-//!   store. `rlmesh host` runs one in the foreground.
+//!   snapshot, heartbeat echoes, lease expiry and the history store. `rlmesh host` runs one in the foreground.
 //! - [`server`]: the [`SessionServer`], a multi-session host that starts a
 //!   session's host for its first participant.
 //! - [`participant`]: the [`Participant`] and its endpoints ([`sample`],
@@ -74,7 +72,6 @@ pub use rlmesh_protocol::lease;
 pub use rlmesh_protocol::schedule;
 pub use rlmesh_protocol::spec;
 pub mod transport;
-pub use rlmesh_protocol::virtual_clock;
 
 /// The log filter a binary or binding starts with when `RUST_LOG` is unset: warnings, none of
 /// Zenoh's. What of Zenoh's matters reaches the caller as a session error.
@@ -97,7 +94,7 @@ pub use media::{ImagePublisher, MediaStats, Offer};
 pub use metrics::ParticipantHealth;
 pub use participant::{
     AuthorityView, EdgeReport, HealthSubscription, ManualView, Participant, ParticipantConfig,
-    Pending, SafeReporter, Sealer, TickStream,
+    Pending, SafeReporter, Sealer,
 };
 pub use sample::{
     Fresh, Received, SamplePublisher, SampleStats, SampleSubscriber, SubscribeOptions,
@@ -105,7 +102,6 @@ pub use sample::{
 pub use schedule::{InputStats, PhaseAlign, RunEvent, RunStats, SkipReason, StartSchedule};
 pub use server::SessionServer;
 pub use transport::{ClassQos, TrafficClass, Transport, TransportConfig, TransportTuning};
-pub use virtual_clock::VirtualConfig;
 
 /// The wire types, re-exported so users need one dependency.
 pub use rlmesh_protocol::wire;

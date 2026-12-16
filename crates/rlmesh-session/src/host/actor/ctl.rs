@@ -137,8 +137,6 @@ impl HostActor {
                 encoded
             }
         };
-        // Ticks go out before the reply: a `Ready` that completed a step returns after the step is published.
-        self.publish_ticks().await;
         let sealed = lock(&peer.down).seal(Kind::CtlReply, &self.keys.ctl(), &encoded);
         match sealed {
             Ok(sealed) => Self::reply(query, sealed),

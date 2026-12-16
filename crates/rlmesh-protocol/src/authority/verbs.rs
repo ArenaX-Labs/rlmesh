@@ -61,7 +61,7 @@ impl Authority {
                     &mut applied.events,
                 );
             }
-            Command::Arm => self.on_arm(from, sender, now_ns, &mut applied)?,
+            Command::Arm => self.on_arm(from, sender, &mut applied)?,
             Command::Rearm { robot } => self.on_rearm(from, robot, sender, &mut applied)?,
             Command::Disarm => self.on_disarm(from, sender, &mut applied)?,
             Command::DeclareParts {
@@ -131,22 +131,6 @@ impl Authority {
             Command::Clear => self.on_clear(from, sender, &mut applied)?,
             Command::EnterSafe { reason, code } => {
                 self.on_enter_safe(from, reason, code, &mut applied)?
-            }
-            Command::Ready { tick, watermarks } => {
-                self.require_tick_verb(&from, request.epoch)?;
-                let who = self.barrier_participants();
-                if let Some(clock) = &mut self.clock {
-                    let ticks = clock.on_ready(&from, tick, &watermarks, &who, now_ns)?;
-                    self.ticks.extend(ticks);
-                }
-            }
-            Command::Decided { tick, chunks } => {
-                self.require_tick_verb(&from, request.epoch)?;
-                let who = self.barrier_participants();
-                if let Some(clock) = &mut self.clock {
-                    let ticks = clock.on_decided(&from, tick, &chunks, &who, now_ns)?;
-                    self.ticks.extend(ticks);
-                }
             }
             Command::KeysAck(_) | Command::GetKeys => {
                 self.require_attached(&from)?;
@@ -262,7 +246,6 @@ impl Authority {
         &mut self,
         from: ParticipantId,
         sender: &Identity,
-        now_ns: i64,
         applied: &mut Applied,
     ) -> Result<(), CtlError> {
         self.require_attached(&from)?;
@@ -270,9 +253,6 @@ impl Authority {
         match self.mode {
             Mode::Disarmed | Mode::Safe => {
                 self.epoch = self.epoch.next();
-                if let Some(clock) = &mut self.clock {
-                    clock.reset(self.epoch, now_ns);
-                }
                 let why = self.reason(ReasonCode::Armed, &from, "");
                 self.set_mode(Mode::Armed, why, &mut applied.events);
             }

@@ -610,8 +610,8 @@ pub struct HostArgs {
     /// its probes arrive, and runs on TCP alone, after one warning, when the
     /// port won't open. `udp-only` is a measurement setting: the parts stay
     /// on UDP whatever it loses, and loss is simply loss. A board that can't
-    /// take the datagram path, a virtual-clock session and every non-board
-    /// participant keep TCP. Boards re-attach to switch.
+    /// take the datagram path and every non-board participant keep TCP.
+    /// Boards re-attach to switch.
     #[arg(long, value_enum, env = "RLMESH_BOARD_DATA", default_value_t)]
     pub board_data: BoardData,
     /// Host at most this many sessions: the default one and those its

@@ -3,9 +3,9 @@
 //! [`Participant::attach`] announces presence, waits for the host, subscribes to authority
 //! updates, runs the handshake with its [`Credential`], attaches through `ctl` and starts
 //! heartbeating. Every verb and heartbeat it sends is sealed under its `k_up`, every reply and
-//! echo it takes is opened under its `k_down`, and every `host/state` and `host/tick` is verified
-//! against the host's signing key: anything else is dropped. Verbs carry rising request ids, so
-//! a retry is answered once.
+//! echo it takes is opened under its `k_down`, and every `host/state` is verified against the
+//! host's signing key: anything else is dropped. Verbs carry rising request ids, so a retry is
+//! answered once.
 //!
 //! **Keys.** The host delivers the participant's other keys on `p/{id}/keys`, and a grant's reply
 //! carries the holder's; the participant installs and acknowledges each delivery, and a message
@@ -14,8 +14,7 @@
 //! subscribers, edges and history queries open under them ([`Sealer`]).
 //!
 //! From then on it keeps the newest authority snapshot and hands out endpoints addressed by robot
-//! and path: sample publishers and subscribers, chunk publishers, history queries, the
-//! virtual-mode tick stream, and the hooks an edge runtime needs ([`AuthorityView`],
+//! and path: sample publishers and subscribers, chunk publishers, history queries and the hooks an edge runtime needs ([`AuthorityView`],
 //! [`EdgeReport`], [`Participant::report_safe`], the local e-stop latch). An embodiment's
 //! publishers follow the publication plans (`Demand`) the host publishes for their streams, so
 //! controllers bound to a stream can be granted leases.
@@ -32,7 +31,7 @@ mod verbs;
 pub use config::ParticipantConfig;
 pub(crate) use edge::LocalLatch;
 pub use edge::{AuthorityView, EdgeReport, ManualView, SafeReporter};
-pub use endpoints::{HealthSubscription, TickStream};
+pub use endpoints::HealthSubscription;
 pub use sealer::Sealer;
 pub use shared::Pending;
 
@@ -236,7 +235,7 @@ impl Participant {
         self.authority().ok_or(SessionError::NoReply(timeout))
     }
 
-    /// A verifier of the host's broadcasts (`host/state`, `host/tick`), for
+    /// A verifier of the host's broadcasts (`host/state`, `host/health`), for
     /// a subscriber of this process's own (a recorder, the gateway's relay):
     /// the host's key and instance from this participant's handshake, and
     /// the floor of its own state updates.

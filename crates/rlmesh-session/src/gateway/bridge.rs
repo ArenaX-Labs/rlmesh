@@ -710,8 +710,6 @@ fn verb_name(command: &Command) -> &'static str {
         Command::DemandAck { .. } => "demand_ack",
         Command::Clear => "clear",
         Command::EnterSafe { .. } => "enter_safe",
-        Command::Ready { .. } => "ready",
-        Command::Decided { .. } => "decided",
         Command::Keep { .. } => "keep",
         _ => "this verb",
     }

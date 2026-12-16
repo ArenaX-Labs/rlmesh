@@ -1,4 +1,3 @@
-mod barrier;
 mod demand;
 mod handback;
 mod leases;

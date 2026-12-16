@@ -6,8 +6,8 @@ use rlmesh_protocol::crypto::{Checked, OpenError, SignedChecker, SignedError};
 use rlmesh_protocol::wire::{Command, DeviceView, Reason, ReasonCode, Unread};
 
 use super::{
-    MAX_RECEIVED, Robot, SUB_COMMANDS, SUB_ECHO, SUB_ESTOP, SUB_KEYS, SUB_TICK, SUB_VIEW,
-    SUB_VIEW_SEALED, copied, ns,
+    MAX_RECEIVED, Robot, SUB_COMMANDS, SUB_ECHO, SUB_ESTOP, SUB_KEYS, SUB_VIEW, SUB_VIEW_SEALED,
+    copied, ns,
 };
 
 /// What a robot received and dropped ([`Robot::dropped`]).
@@ -103,7 +103,6 @@ impl Robot {
         match sub {
             SUB_VIEW => self.sample_view(payload, now_us),
             SUB_VIEW_SEALED => self.sample_sealed_view(payload, now_us),
-            SUB_TICK => self.sample_tick(payload),
             SUB_ECHO => self.sample_echo(payload, now_us),
             SUB_ESTOP => self.sample_estop(key, payload, now),
             SUB_KEYS => self.sample_keys(payload, now),
@@ -123,7 +122,7 @@ impl Robot {
     pub fn drop_received(&mut self, sub: u8, why: Dropped) {
         let what = match sub {
             SUB_VIEW | SUB_VIEW_SEALED => Received::View,
-            SUB_TICK | SUB_ECHO | SUB_KEYS | SUB_ESTOP => Received::Other,
+            SUB_ECHO | SUB_KEYS | SUB_ESTOP => Received::Other,
             _ => Received::Chunk,
         };
         self.drop(what, why);
@@ -244,14 +243,6 @@ impl Robot {
         let opened = link.take_view_into(&self.routes.view, checked, &mut view);
         if self.took_view(opened, view, now_us) {
             self.signed_views += 1;
-        }
-    }
-
-    #[inline(never)]
-    fn sample_tick(&mut self, payload: &mut [u8]) {
-        let key = self.keys.host_tick();
-        if let Some(link) = self.link.as_mut() {
-            let _ = link.verify_tick(&key, payload);
         }
     }
 

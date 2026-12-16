@@ -15,7 +15,9 @@ use crate::wire::action::{ActionChunk, InputRange};
 use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken, ParticipantId};
 use crate::wire::part::{MAX_BATCH, MAX_CHUNK_ACTIONS, MAX_CHUNK_BYTES};
-use crate::wire::sample::{Applied, EdgeMode, Sample, SampleBatch, SampleMeta, SeqRange};
+use crate::wire::sample::{
+    Applied, EdgeMode, HistoryQuery, Sample, SampleBatch, SampleMeta, SeqRange,
+};
 
 /// An encoded message as buffer segments, to be sent in order. Gathering
 /// transports send the payload segment without copying it.
@@ -181,6 +183,30 @@ pub fn decode_batch(buf: Bytes) -> Result<SampleBatch, WireError> {
             })
             .collect(),
         request_id: b.request_id,
+    })
+}
+
+/// Encodes a history query.
+pub fn encode_history_query(query: &HistoryQuery) -> Vec<u8> {
+    pb::HistoryQuery {
+        epoch: query.epoch.0,
+        after_seq: query.after_seq,
+        until_seq: query.until_seq.unwrap_or(0),
+        limit: query.limit.unwrap_or(0),
+        request_id: query.request_id,
+    }
+    .encode_to_vec()
+}
+
+/// Decodes a history query.
+pub fn decode_history_query(buf: &[u8]) -> Result<HistoryQuery, WireError> {
+    let q = pb::HistoryQuery::decode(buf)?;
+    Ok(HistoryQuery {
+        epoch: Epoch(q.epoch),
+        after_seq: q.after_seq,
+        until_seq: (q.until_seq > 0).then_some(q.until_seq),
+        limit: (q.limit > 0).then_some(q.limit),
+        request_id: q.request_id,
     })
 }
 

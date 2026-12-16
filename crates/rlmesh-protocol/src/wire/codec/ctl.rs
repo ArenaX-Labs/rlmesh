@@ -14,7 +14,6 @@ use super::state::{
     reason_code_from_pb, reason_code_to_pb, reason_from_pb, reason_to_pb, state_from_pb,
     state_to_pb,
 };
-use super::tick::{chunk_ref_from_pb, chunk_ref_to_pb, watermark_from_pb, watermark_to_pb};
 use super::view::{decode_view_into, view_to_pb};
 use crate::prelude::*;
 
@@ -384,14 +383,6 @@ fn request_to_pb(r: &Request) -> pb::CtlRequest {
             reason: reason.clone(),
             code: reason_code_to_pb(*code),
         }),
-        Command::Ready { tick, watermarks } => Verb::Ready(pb::Ready {
-            tick: *tick,
-            watermarks: watermarks.iter().map(watermark_to_pb).collect(),
-        }),
-        Command::Decided { tick, chunks } => Verb::Decided(pb::Decided {
-            tick: *tick,
-            chunks: chunks.iter().map(chunk_ref_to_pb).collect(),
-        }),
         Command::KeysAck(ack) => Verb::KeysAck(pb::KeysAck {
             installed: ack.installed.clone(),
             sending: ack.sending.clone(),
@@ -479,18 +470,6 @@ fn request_from_pb(r: pb::CtlRequest) -> Result<Request, WireError> {
         Verb::EnterSafe(e) => Command::EnterSafe {
             reason: e.reason,
             code: reason_code_from_pb(e.code),
-        },
-        Verb::Ready(ready) => Command::Ready {
-            tick: ready.tick,
-            watermarks: ready
-                .watermarks
-                .into_iter()
-                .map(watermark_from_pb)
-                .collect(),
-        },
-        Verb::Decided(decided) => Command::Decided {
-            tick: decided.tick,
-            chunks: decided.chunks.into_iter().map(chunk_ref_from_pb).collect(),
         },
         Verb::KeysAck(ack) => Command::KeysAck(KeysAck {
             installed: ack.installed,

@@ -120,7 +120,6 @@ fn a_robot_through_the_c_abi_asks_for_its_subscriptions_then_the_host() {
         [
             (RLMESH_DEVICE_SUBSCRIBE, 0, 0, 0),
             (RLMESH_DEVICE_SUBSCRIBE, 0, 255, 0),
-            (RLMESH_DEVICE_SUBSCRIBE, 0, 1, 0),
             (RLMESH_DEVICE_SUBSCRIBE, 0, 2, 0),
             (RLMESH_DEVICE_SUBSCRIBE, 0, 3, 0),
             (RLMESH_DEVICE_SUBSCRIBE, 0, 4, 0),
@@ -130,9 +129,9 @@ fn a_robot_through_the_c_abi_asks_for_its_subscriptions_then_the_host() {
     );
     assert!(keys[0].ends_with("/host/view/eyes"), "{keys:?}");
     assert!(keys[1].ends_with("/p/eyes/view"), "{keys:?}");
-    assert!(keys[7].ends_with("/host/state"), "{keys:?}");
-    assert!(keys[4].ends_with("/p/eyes/keys"), "{keys:?}");
-    assert!(keys[5].ends_with("/estop/*"), "{keys:?}");
+    assert!(keys[6].ends_with("/host/state"), "{keys:?}");
+    assert!(keys[3].ends_with("/p/eyes/keys"), "{keys:?}");
+    assert!(keys[4].ends_with("/estop/*"), "{keys:?}");
     assert_eq!(action.query_id, 1);
 
     let mut status = RlmeshDeviceRobotStatus::default();

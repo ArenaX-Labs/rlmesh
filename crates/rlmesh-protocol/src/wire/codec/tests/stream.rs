@@ -144,7 +144,6 @@ fn chunks_round_trip_through_plain_protobuf_without_copying_the_actions() {
         "action 4 at a 24-byte stride"
     );
     assert_eq!(decoded.action(5, 24), None);
-    assert_eq!(decoded.reference().seq, 9);
 
     let mut huge = chunk.clone();
     huge.count = u32::try_from(MAX_CHUNK_ACTIONS + 1).expect("count");

@@ -8,7 +8,6 @@ use crate::prelude::*;
 use alloc::collections::BTreeMap;
 use core::fmt;
 
-use crate::wire::action::ChunkRef;
 use crate::wire::contract::{ActionGrid, Demand, StreamContract};
 use crate::wire::heartbeat::ClockRefusal;
 use crate::wire::ids::{ChannelId, Epoch, Fingerprint, LeaseToken, ParticipantId, SessionId};
@@ -385,8 +384,7 @@ pub struct BindingRecord {
     pub table_json: String,
     /// The commandable parts it may lease.
     pub channels: Vec<ChannelId>,
-    /// Its replan rate R; in virtual mode, the ticks it is due on (0: never
-    /// due).
+    /// Its replan rate R (0: unset).
     pub replan_hz: f64,
     /// Its delivery contracts, one per bound input stream.
     pub contracts: Vec<StreamContract>,
@@ -663,15 +661,6 @@ pub fn fence(
     Ok(lease)
 }
 
-/// The last seq of one stream.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Watermark {
-    /// The stream.
-    pub channel: ChannelId,
-    /// Its last seq.
-    pub seq: u64,
-}
-
 /// A member's e-stop signal, published on
 /// `estop/{participant}` under its `k_estop`: every robot edge latches it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -739,7 +728,7 @@ pub enum Command {
         table_json: String,
         /// The commandable parts it will lease.
         channels: Vec<ChannelId>,
-        /// Its replan rate (virtual mode).
+        /// Its replan rate (0: unset).
         replan_hz: f64,
         /// One delivery contract per bound input stream.
         contracts: Vec<StreamContract>,
@@ -798,20 +787,6 @@ pub enum Command {
         /// The cause.
         code: ReasonCode,
     },
-    /// Virtual mode: an embodiment published tick `tick`'s samples.
-    Ready {
-        /// The tick.
-        tick: u64,
-        /// The last seq per stream it publishes.
-        watermarks: Vec<Watermark>,
-    },
-    /// Virtual mode: a due controller's decision for tick `tick`.
-    Decided {
-        /// The tick.
-        tick: u64,
-        /// The chunks it sent for it (none: no action).
-        chunks: Vec<ChunkRef>,
-    },
     /// What a key delivery changed at the sender.
     KeysAck(KeysAck),
     /// Every key issued to the sender's generation, in the reply.
@@ -829,8 +804,7 @@ pub enum Command {
 pub struct Request {
     /// The sender.
     pub from: ParticipantId,
-    /// The epoch the sender believes current; lease grants and tick verbs
-    /// enforce it.
+    /// The epoch the sender believes current; lease grants enforce it.
     pub epoch: Option<Epoch>,
     /// Rising per participant generation from 1; a retry keeps it.
     pub request_id: u64,
@@ -940,7 +914,7 @@ pub struct HandshakeAccept {
     /// The highest class the device may attach at (`None`: observer
     /// only).
     pub max_priority: Option<PriorityClass>,
-    /// The host's Ed25519 key, which signs `host/state` and `host/tick`.
+    /// The host's Ed25519 key, which signs `host/state`, `host/view/{robot}` and `host/health`.
     pub host_sign_key: [u8; 32],
     /// The host instance, which those broadcasts carry.
     pub host_instance: u64,

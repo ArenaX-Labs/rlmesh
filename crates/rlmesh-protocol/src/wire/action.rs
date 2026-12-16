@@ -30,17 +30,6 @@ impl InputRange {
     }
 }
 
-/// A chunk, by identity `(channel, lease_token, seq)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ChunkRef {
-    /// The commandable part.
-    pub channel: ChannelId,
-    /// Its lease token.
-    pub lease_token: LeaseToken,
-    /// Its seq under that token.
-    pub seq: u64,
-}
-
 /// A run of `count` actions for one commandable part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionChunk {
@@ -80,15 +69,6 @@ pub struct ActionChunk {
 }
 
 impl ActionChunk {
-    /// Its identity.
-    pub fn reference(&self) -> ChunkRef {
-        ChunkRef {
-            channel: self.channel,
-            lease_token: self.lease_token,
-            seq: self.seq,
-        }
-    }
-
     /// Action `i` at `stride` (a slice of the payload, no copy).
     pub fn action(&self, i: usize, stride: usize) -> Option<Bytes> {
         let start = i.checked_mul(stride)?;

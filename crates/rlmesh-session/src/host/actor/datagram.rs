@@ -634,7 +634,6 @@ impl HostActor {
         let path = match (&self.datagram, asks) {
             (Some(_), true) => "udp",
             (Some(_), false) => "tcp (the robot does not take the datagram path)",
-            (None, _) if self.config.datagram.is_some() => "tcp (a virtual-clock session)",
             (None, _) => "tcp",
         };
         info!(%robot, "realtime parts over {path}");

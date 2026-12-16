@@ -199,7 +199,6 @@ impl HostActor {
                         let events = self.authority.expire(self.now());
                         self.record(events).await;
                     }
-                    self.publish_ticks().await;
                     self.publish_renewals(heard.listening()).await;
                     self.check_datagram().await;
                 }

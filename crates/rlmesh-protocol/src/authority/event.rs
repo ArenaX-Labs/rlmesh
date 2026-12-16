@@ -174,11 +174,6 @@ pub enum AuthorityEvent {
         /// The installed revision.
         revision: u64,
     },
-    /// The virtual-mode barrier waited past its timeout.
-    BarrierTimeout {
-        /// The tick it was on.
-        tick: u64,
-    },
 }
 
 impl fmt::Display for AuthorityEvent {
@@ -272,7 +267,6 @@ impl fmt::Display for AuthorityEvent {
             Self::DemandInstalled { part, revision, .. } => {
                 write!(f, "demand {part} revision {revision} installed")
             }
-            Self::BarrierTimeout { tick } => write!(f, "virtual barrier timed out at tick {tick}"),
         }
     }
 }
