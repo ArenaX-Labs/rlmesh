@@ -93,6 +93,20 @@ fn check_action_dims(model: &Actuator, env: &Actuator, role: &str) -> Result<()>
             ));
         }
     }
+    if let Some(custom) = env.encoding.as_ref().and_then(|encoding| encoding.custom()) {
+        let base = Rotation::from(custom.base);
+        if env.dim != base.width() {
+            return Err(err(
+                ErrorCode::DimMismatch,
+                format!(
+                    "action role {}: a custom encoding preserves its base width {} but the env actuator declares dim {}",
+                    quoted(role),
+                    base.width(),
+                    env.dim
+                ),
+            ));
+        }
+    }
     let model_encoding = encoding(model);
     let env_encoding = encoding(env);
     let converting = match (model_encoding, env_encoding) {
@@ -918,6 +932,12 @@ mod tests {
                 custom(false, 6),
                 rot(6, Some(RotationEncoding::Rot6d)),
                 Some(ErrorCode::Unsupported),
+            ),
+            (
+                "an env custom off its base width",
+                rot(3, Some(RotationEncoding::Rot6d)),
+                custom(true, 3),
+                Some(ErrorCode::DimMismatch),
             ),
             ("a quaternion to Euler", rot(4, quat), rot(3, euler), None),
             (

@@ -48,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Fixed
 
+- An env actuator whose custom encoding has a `dim` other than its base encoding's width fails to resolve with `DimMismatch`, as a model actuator's already did. It bound when the model declared the same base at the same `dim`.
 - An actuator with `dim` 0 is refused when its spec or tags are read, as a state field already was. It was accepted and bound as an empty segment.
 - A state part that sets only `role` and `polarity` keeps its polarity when its spec is serialized. It was written as the bare role, so a published spec lost the polarity.
 - `rlmeshd --version` (and `-V`) prints what `rlmesh --version` does, under its own name (`rlmeshd 0.2.0-alpha.6 (1a2b3c4d5e6f)`), where it failed with `unexpected argument '--version' found`.
