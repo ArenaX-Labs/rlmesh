@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import io
-import threading
-import time
+from collections.abc import Callable
 from typing import Any, cast
 
 import numpy as np
@@ -16,6 +15,7 @@ from rlmesh._models._view import (
     ViewerDriver,
     _resolve_render,
     _to_hwc_u8,
+    _ttys_can_quit,
     resolve_view,
 )
 
@@ -242,9 +242,29 @@ class _FakePV:
         self.closed = True
 
 
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.waits: list[float] = []
+        self.script: dict[int, Callable[[], object]] = {}
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+        if action := self.script.get(len(self.waits)):
+            action()
+
+
 def _driver(
-    monkeypatch: pytest.MonkeyPatch, view: View
+    monkeypatch: pytest.MonkeyPatch,
+    view: View,
+    clock: _Clock | None = None,
+    interactive: bool | None = None,
 ) -> tuple[ViewerDriver, _FakePV]:
+    clock = clock or _Clock()
     pv = _FakePV()
     monkeypatch.setattr(native, "PyViewer", lambda *a, **k: pv)
     monkeypatch.setattr(
@@ -256,7 +276,7 @@ def _driver(
             render=lambda: np.zeros((4, 6, 3), dtype=np.uint8),
         ),
     )
-    driver = ViewerDriver(view)
+    driver = ViewerDriver(view, clock=clock, sleep=clock.sleep, interactive=interactive)
     driver.feed(
         contract=None,
         client=None,
@@ -283,20 +303,20 @@ def test_viewer_selects_the_image_role_not_render_by_default(
 def test_viewer_closes_immediately_without_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver, pv = _driver(monkeypatch, View(backend="http"))
-    start = time.monotonic()
+    clock = _Clock()
+    driver, pv = _driver(monkeypatch, View(backend="http"), clock)
     driver.close()
-    assert time.monotonic() - start < 0.5
+    assert clock.waits == []
     assert pv.closed and pv.outcomes == ["success"]
 
 
 def test_viewer_hold_serves_the_final_frame_until_it_elapses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver, pv = _driver(monkeypatch, View(backend="http", hold=0.2))
-    start = time.monotonic()
+    clock = _Clock()
+    driver, pv = _driver(monkeypatch, View(backend="http", hold=0.2), clock)
     driver.close()
-    assert time.monotonic() - start >= 0.2
+    assert clock.waits == [0.05] * 4
     assert pv.closed
     assert pv.outcomes[-1] == "success [held]"
     assert len(pv.frames) == 2
@@ -305,28 +325,26 @@ def test_viewer_hold_serves_the_final_frame_until_it_elapses(
 def test_viewer_hold_redraws_on_source_switch_and_ends_on_quit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver, pv = _driver(monkeypatch, View(backend="http", hold=True))
-    monkeypatch.setattr("sys.stdin", _Tty())
-
-    def user() -> None:
-        time.sleep(0.15)
-        pv.selected = 0
-        time.sleep(0.15)
-        pv.quit = True
-
-    thread = threading.Thread(target=user)
-    thread.start()
+    clock = _Clock()
+    driver, pv = _driver(
+        monkeypatch, View(backend="http", hold=True), clock, interactive=True
+    )
+    clock.script = {
+        3: lambda: setattr(pv, "selected", 0),
+        6: lambda: setattr(pv, "quit", True),
+    }
     driver.close()
-    thread.join()
+    assert clock.waits == [0.05] * 6
     assert pv.closed
-    assert (6, 4) in pv.frames
+    assert pv.frames == [(3, 2), (3, 2), (6, 4)]
 
 
 def test_unbounded_hold_without_a_way_to_quit_does_not_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver, pv = _driver(monkeypatch, View(backend="terminal", hold=True))
-    monkeypatch.setattr("sys.stdin", io.StringIO())
+    driver, pv = _driver(
+        monkeypatch, View(backend="terminal", hold=True), interactive=False
+    )
     with pytest.warns(UserWarning, match="hold=True needs an interactive terminal"):
         driver.close()
     assert pv.closed
@@ -335,9 +353,11 @@ def test_unbounded_hold_without_a_way_to_quit_does_not_block(
 def test_unbounded_http_hold_without_a_tty_does_not_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver, pv = _driver(monkeypatch, View(backend="http", hold=True))
-    monkeypatch.setattr("sys.stdin", io.StringIO())
-    _hold_quits_on_first_wait(monkeypatch, pv)
+    clock = _Clock()
+    driver, pv = _driver(
+        monkeypatch, View(backend="http", hold=True), clock, interactive=False
+    )
+    _hold_quits_on_first_wait(clock, pv)
     with pytest.warns(UserWarning, match="hold=True needs an interactive terminal"):
         driver.close()
     assert pv.closed
@@ -347,11 +367,25 @@ def test_unbounded_http_hold_without_a_tty_does_not_block(
 def test_bounded_http_hold_runs_without_a_tty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver, pv = _driver(monkeypatch, View(backend="http", hold=30.0))
-    monkeypatch.setattr("sys.stdin", io.StringIO())
-    _hold_quits_on_first_wait(monkeypatch, pv)
+    clock = _Clock()
+    driver, pv = _driver(
+        monkeypatch, View(backend="http", hold=30.0), clock, interactive=False
+    )
+    _hold_quits_on_first_wait(clock, pv)
     driver.close()
     assert pv.closed and pv.outcomes[-1] == "success [held]"
+
+
+def test_an_unbounded_hold_asks_the_ttys_whether_someone_can_quit() -> None:
+    tty, pipe, closed = _Tty(), io.StringIO(), io.StringIO()
+    closed.close()
+    assert _ttys_can_quit("terminal", tty, tty)
+    assert not _ttys_can_quit("terminal", tty, pipe)
+    assert not _ttys_can_quit("terminal", pipe, tty)
+    assert _ttys_can_quit("http", tty, pipe)
+    assert not _ttys_can_quit("both", pipe, tty)
+    assert not _ttys_can_quit("http", None, None)
+    assert not _ttys_can_quit("http", closed, closed)
 
 
 def _held(pv: _FakePV) -> bool:
@@ -363,11 +397,8 @@ class _Tty(io.StringIO):
         return True
 
 
-def _hold_quits_on_first_wait(monkeypatch: pytest.MonkeyPatch, pv: _FakePV) -> None:
-    def sleep(_: float) -> None:
-        pv.quit = True
-
-    monkeypatch.setattr(_view.time, "sleep", sleep)
+def _hold_quits_on_first_wait(clock: _Clock, pv: _FakePV) -> None:
+    clock.script = {1: lambda: setattr(pv, "quit", True)}
 
 
 class _CrashEnv:
@@ -399,10 +430,12 @@ def _held_binding(
 ) -> tuple[Binding[Any, Any], _FakePV]:
     import rlmesh
 
-    driver, pv = _driver(monkeypatch, View(backend="http", hold=True))
+    clock = _Clock()
+    driver, pv = _driver(
+        monkeypatch, View(backend="http", hold=True), clock, interactive=True
+    )
     pv.sources, pv.selected = ["render"], 0
-    monkeypatch.setattr("sys.stdin", _Tty())
-    _hold_quits_on_first_wait(monkeypatch, pv)
+    _hold_quits_on_first_wait(clock, pv)
     binding = rlmesh.Model(lambda obs: 0).bind(env or _CrashEnv())
     binding._view = driver  # pyright: ignore[reportPrivateUsage]
     return binding, pv
@@ -455,7 +488,8 @@ def test_a_binding_ending_normally_still_holds(
 
 
 def test_hold_is_skipped_after_the_user_quit(monkeypatch: pytest.MonkeyPatch) -> None:
-    driver, pv = _driver(monkeypatch, View(backend="http", hold=30.0))
+    clock = _Clock()
+    driver, pv = _driver(monkeypatch, View(backend="http", hold=30.0), clock)
     pv.quit = True
     driver.feed(
         contract=None,
@@ -467,21 +501,22 @@ def test_hold_is_skipped_after_the_user_quit(monkeypatch: pytest.MonkeyPatch) ->
         outcome="",
     )
     assert driver.quit_requested()
-    start = time.monotonic()
     driver.close()
-    assert time.monotonic() - start < 0.5
+    assert clock.waits == []
+    assert pv.closed
 
 
 def test_step_hz_paces_steps_without_bursting() -> None:
-    driver = ViewerDriver(View(step_hz=50.0))
-    start = time.perf_counter()
+    clock = _Clock()
+    driver = ViewerDriver(View(step_hz=8.0), clock=clock, sleep=clock.sleep)
     slept = [driver.pace() for _ in range(6)]
-    elapsed = time.perf_counter() - start
-    assert slept[0] == 0.0
-    assert elapsed >= 5 * 0.02 * 0.9
-    time.sleep(0.1)
+    assert slept == [0.0] + [0.125] * 5
+    assert clock.waits == [0.125] * 5
+    clock.now += 1.0
     assert driver.pace() == 0.0
-    assert ViewerDriver(View()).pace() == 0.0
+    assert driver.pace() == 0.125
+    assert clock.waits == [0.125] * 6
+    assert ViewerDriver(View(), clock=clock, sleep=clock.sleep).pace() == 0.0
 
 
 @pytest.mark.parametrize(

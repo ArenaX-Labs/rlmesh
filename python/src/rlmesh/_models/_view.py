@@ -196,11 +196,23 @@ class ViewerDriver:
     """Drive a native ``PyViewer`` from a binding.
 
     Discovers the sources (render + declared image roles), then feeds the
-    selected one each step.
+    selected one each step. ``clock`` and ``sleep`` pace steps and time the
+    hold; ``interactive``, when not ``None``, says whether someone can quit an
+    unbounded hold instead of asking the terminal.
     """
 
-    def __init__(self, view: View) -> None:
+    def __init__(
+        self,
+        view: View,
+        *,
+        clock: Callable[[], float] = time.perf_counter,
+        sleep: Callable[[float], None] = time.sleep,
+        interactive: bool | None = None,
+    ) -> None:
         self._view = view
+        self._clock = clock
+        self._sleep = sleep
+        self._interactive = interactive
         self._pv: Any = None
         self._items: dict[str, Any] = {}
         self._render_ok = False
@@ -378,12 +390,12 @@ class ViewerDriver:
         if hz is None or self._quit:
             return 0.0
         period = 1.0 / hz
-        now = time.perf_counter()
+        now = self._clock()
         due = self._next_step_t
         if due is None or due < now:
             self._next_step_t = now + period
             return 0.0
-        time.sleep(due - now)
+        self._sleep(due - now)
         self._next_step_t = due + period
         return due - now
 
@@ -463,15 +475,15 @@ class ViewerDriver:
                 stacklevel=3,
             )
             return
-        deadline = None if hold is True else time.monotonic() + float(hold)
-        if deadline is not None and deadline <= time.monotonic():
+        deadline = None if hold is True else self._clock() + float(hold)
+        if deadline is not None and deadline <= self._clock():
             return
         pv = self._pv
         try:
             self._feed_hud("[held]")
             redraw = True
             while not pv.should_quit():
-                if deadline is not None and time.monotonic() >= deadline:
+                if deadline is not None and self._clock() >= deadline:
                     break
                 selected = pv.selected_source()
                 if (redraw or selected != self._drawn_source) and pv.wants_frame():
@@ -479,26 +491,32 @@ class ViewerDriver:
                     if self._last_read is not None:
                         self._draw(self._last_obs, self._last_read, selected)
                     self._feed_hud("[held]")
-                time.sleep(0.05)
+                self._sleep(0.05)
         except KeyboardInterrupt:
             pass
         except Exception as exc:
             warnings.warn(f"rlmesh view: hold ended after error: {exc}", stacklevel=3)
 
     def _quittable(self) -> bool:
-        """Whether someone is there to end an unbounded hold.
+        if self._interactive is not None:
+            return self._interactive
+        return _ttys_can_quit(self._view.backend, sys.stdin, sys.stdout)
 
-        The terminal backend reads ``q`` from stdin and draws on stdout, so it
-        needs both to be a tty. The http page has its own quit button, but a
-        process with no interactive stdin (CI, a detached job) has nobody
-        watching it either, so it needs a tty on stdin.
-        """
-        try:
-            if self._view.backend in ("http", "both"):
-                return sys.stdin.isatty()
-            return sys.stdin.isatty() and sys.stdout.isatty()
-        except (AttributeError, ValueError):
-            return False
+
+def _ttys_can_quit(backend: str, stdin: Any, stdout: Any) -> bool:
+    """Whether someone is there to end an unbounded hold.
+
+    The terminal backend reads ``q`` from stdin and draws on stdout, so it
+    needs both to be a tty. The http page has its own quit button, but a
+    process with no interactive stdin (CI, a detached job) has nobody
+    watching it either, so it needs a tty on stdin.
+    """
+    try:
+        if backend in ("http", "both"):
+            return bool(stdin.isatty())
+        return bool(stdin.isatty() and stdout.isatty())
+    except (AttributeError, ValueError):
+        return False
 
 
 def _resolve_render(client: Any) -> Callable[[], object]:
