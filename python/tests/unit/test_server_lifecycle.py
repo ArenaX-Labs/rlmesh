@@ -267,16 +267,17 @@ def test_non_finite_serve_timeouts_raise_value_error(value: float) -> None:
         rlmesh.ServeOptions(close_timeout_seconds=value)
 
 
-def test_serve_cli_reports_a_clean_stop_on_ctrl_c(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_serve_cli_reports_a_clean_stop_on_ctrl_c() -> None:
     def interrupted(*_args: Any, **_kwargs: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(serve_cli, "resolve_entrypoint", lambda *a, **k: object())
-    monkeypatch.setattr(serve_cli, "serve_env", interrupted)
-
-    assert serve_cli.main(["--env", "pkg.module:make_env"]) == 130
+    plan = serve_cli._parse(
+        ["--env", "pkg.module:make_env", "--address", "127.0.0.1:1"], {}
+    )
+    code = serve_cli._execute(
+        plan, resolve=lambda *a, **k: object(), serve_env=interrupted
+    )
+    assert code == 130
 
 
 def test_shutting_down_an_unstarted_lockstep_server_stops_its_session_host() -> None:

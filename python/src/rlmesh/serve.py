@@ -64,7 +64,8 @@ import os
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ._authoring import render_binding
 from ._entrypoint import resolve_entrypoint
@@ -181,8 +182,13 @@ class _NoHostIdentityError(ValueError):
     """An all-interfaces address served without a launch identity."""
 
 
-class _LaneModeValueError(ValueError):
-    """A lane mode that is neither ``thread`` nor ``process``."""
+_LANE_MODE_VAR = "RLMESH_LANE_MODE"
+
+
+def _lane_mode_refusal(named: str, lane_mode: str | None) -> str | None:
+    if lane_mode in (None, "thread", "process"):
+        return None
+    return f"{named} must be 'thread' or 'process', got {lane_mode!r}"
 
 
 #: The ``--env`` text the command line resolved the served source from, which a lane's
@@ -192,9 +198,26 @@ _entrypoint_text: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
-def _refuse_unlaunched_wide_bind(address: str) -> None:
+def _port_in_use(port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def _refuse_unlaunched_wide_bind(
+    address: str,
+    *,
+    host_identity: bool | None = None,
+    port_in_use: Callable[[int], bool] = _port_in_use,
+) -> None:
     """Refuse ``address`` before anything loads when it cannot host here."""
-    if os.environ.get(_HOST_IDENTITY_VAR):
+    if host_identity is None:
+        host_identity = bool(os.environ.get(_HOST_IDENTITY_VAR))
+    if host_identity:
         return
     first = address.removeprefix("rlmesh://").split("/", 1)[0].split("#", 1)[0]
     if first.startswith("["):
@@ -204,13 +227,8 @@ def _refuse_unlaunched_wide_bind(address: str) -> None:
         host, _, port = first.rpartition(":")
     if host not in ("0.0.0.0", "::") or not port.isdigit():
         return
-    import socket
-
-    try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.2):
-            return
-    except OSError:
-        pass
+    if port_in_use(int(port)):
+        return
     raise _NoHostIdentityError(
         f"serving on {first} (all interfaces) needs a host identity: set "
         f"{_HOST_IDENTITY_VAR}, through the environment, to the identity "
@@ -302,7 +320,9 @@ def _add_batching_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _batching(
-    args: argparse.Namespace, parser: argparse.ArgumentParser
+    args: argparse.Namespace,
+    environ: Mapping[str, str],
+    parser: argparse.ArgumentParser,
 ) -> BatchOptions | None:
     """The batch options the flags and their variables set, else ``None``."""
     from ._models import BatchOptions
@@ -310,7 +330,7 @@ def _batching(
     values: dict[str, int] = {}
     for field, var, minimum, _ in _BATCH_INTEGERS:
         value = cast("int | None", getattr(args, field))
-        raw = os.environ.get(var)
+        raw = environ.get(var)
         if value is None and raw:
             try:
                 value = _batch_integer(raw, minimum)
@@ -318,9 +338,7 @@ def _batching(
                 parser.error(f"{var} {exc}, got {raw!r}")
         if value is not None:
             values[field] = value
-    records = cast("str | None", args.batch_records) or os.environ.get(
-        _BATCH_RECORDS_VAR
-    )
+    records = cast("str | None", args.batch_records) or environ.get(_BATCH_RECORDS_VAR)
     if not values and not records:
         return None
     return BatchOptions(
@@ -370,8 +388,7 @@ def _reject_vectorized_framework(
         )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Parse ``[model | --env]`` and serve it on ``--address``/``RLMESH_ADDRESS``."""
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m rlmesh.serve",
         epilog=(
@@ -397,7 +414,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--env", help="module:Class for an environment")
     parser.add_argument(
         "--address",
-        default=os.environ.get("RLMESH_ADDRESS") or None,
         help=(
             f"Where to serve (default {_ADDRESS}, every interface; 127.0.0.1:PORT "
             "for this machine only). Defaults to RLMESH_ADDRESS."
@@ -405,7 +421,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--name",
-        default=os.environ.get("RLMESH_NAME") or None,
         help=(
             "The participant name in the session, reached at '<address>/<name>'. "
             "Defaults to RLMESH_NAME, then 'model' (or 'env' with --env)."
@@ -413,7 +428,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--framework",
-        default=os.environ.get("RLMESH_FRAMEWORK") or None,
         help=(
             "Array framework for the env's obs/action seam: 'torch', 'jax', or "
             "'numpy' (default). Needed only when --env resolves to a bare "
@@ -423,7 +437,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--device",
-        default=os.environ.get("RLMESH_DEVICE") or None,
         help=(
             "Device for the incoming action (torch/jax only), e.g. 'cuda:0'. "
             "Defaults to RLMESH_DEVICE. Env only."
@@ -440,19 +453,51 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     _add_batching_arguments(parser)
-    args = parser.parse_args(argv)
-    if not args.env and (target := os.environ.get("RLMESH_SERVE_TARGET")):
-        args.model = target
+    return parser
 
-    if bool(args.model) == bool(args.env):
+
+@dataclass(frozen=True)
+class _ServePlan:
+    kind: Literal["env", "model"]
+    target: str
+    # For an env, its participant address '<address>/<name>'.
+    address: str
+    name: str
+    binding: dict[str, Any]
+    batching: BatchOptions | None
+    num_envs: int
+    vectorization_mode: str | None
+    framework: str | None
+    device: str | None
+    lane_mode: str | None
+    render_size: tuple[int, int] | None
+    # Whether RLMESH_HOST_IDENTITY is set; a plan never holds the identity itself.
+    host_identity: bool
+
+
+def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
+    """What ``argv`` and ``environ`` ask to serve; exits with status 2 on a bad value."""
+    parser = _parser()
+    args = parser.parse_args(argv)
+
+    def flag_or_var(flag: str | None, var: str) -> str | None:
+        return flag if flag is not None else environ.get(var) or None
+
+    model = cast("str | None", args.model)
+    env = cast("str | None", args.env)
+    if not env and (target := environ.get("RLMESH_SERVE_TARGET")):
+        model = target
+    if bool(model) == bool(env):
         parser.error("provide exactly one of a model entrypoint or --env")
-    if args.model and (args.framework is not None or args.device is not None):
+    framework = flag_or_var(args.framework, "RLMESH_FRAMEWORK")
+    device = flag_or_var(args.device, "RLMESH_DEVICE")
+    if model and (framework is not None or device is not None):
         parser.error(
             "--framework/--device apply only to an env (--env); unset them (and "
             "RLMESH_FRAMEWORK / RLMESH_DEVICE) when serving a model"
         )
-    batching = _batching(args, parser)
-    if args.env and batching is not None:
+    batching = _batching(args, environ, parser)
+    if env and batching is not None:
         parser.error(
             "the batching options apply only to a model; unset them (and "
             "RLMESH_MAX_BATCH_SIZE, RLMESH_BATCH_WINDOW_MS, "
@@ -462,17 +507,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Honor RLMESH_NUM_ENVS (set by start_prebuilt_container) by fanning the factory out into a vector env.
     num_envs = 1
-    raw_num_envs = os.environ.get("RLMESH_NUM_ENVS")
+    raw_num_envs = environ.get("RLMESH_NUM_ENVS")
     if raw_num_envs:
         try:
             num_envs = int(raw_num_envs)
         except ValueError:
             parser.error(f"RLMESH_NUM_ENVS must be an integer, got {raw_num_envs!r}")
-    vectorization_mode = os.environ.get("RLMESH_VECTORIZATION_MODE") or None
+    vectorization_mode = environ.get("RLMESH_VECTORIZATION_MODE") or None
 
-    binding = args.kwargs_json
+    binding = cast("dict[str, Any] | None", args.kwargs_json)
     if binding is None:
-        raw = os.environ.get("RLMESH_MAKE_KWARGS")
+        raw = environ.get("RLMESH_MAKE_KWARGS")
         if raw:
             try:
                 binding = _json_object(raw)
@@ -481,70 +526,68 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             binding = {}
 
-    try:
-        if args.env:
-            # These are serve controls, not make() kwargs; a binding key of the same name would collide as an opaque
-            # "multiple values" TypeError.
-            control_collisions = {
-                "num_envs",
-                "vectorization_mode",
-                "framework",
-                "device",
-                "lane_mode",
-            } & binding.keys()
-            if control_collisions:
-                parser.error(
-                    f"{', '.join(sorted(control_collisions))} control serving, not "
-                    "env construction; set RLMESH_NUM_ENVS / RLMESH_VECTORIZATION_MODE "
-                    "/ RLMESH_LANE_MODE / --framework / --device instead of passing "
-                    "them in RLMESH_MAKE_KWARGS / --kwargs-json"
-                )
-            env = resolve_entrypoint(args.env, label="env entrypoint")
-            _entrypoint_text.set(args.env)
-            _mark("imports")
-            binding = render_binding(env, _render_size(parser)) | binding
-            serve_env(
-                env,
-                f"{(args.address or _ADDRESS).rstrip('/')}/{args.name or 'env'}",
-                num_envs=num_envs,
-                vectorization_mode=vectorization_mode,
-                framework=args.framework,
-                device=args.device,
-                lane_mode=None,
-                **binding,
-            )
-        else:
-            model = resolve_entrypoint(args.model, label="model entrypoint")
-            _mark("imports")
-            serve_model(
-                model,
-                args.address or _ADDRESS,
-                name=args.name or "model",
-                binding=binding,
-                batching=batching,
-            )
-    except (_NoHostIdentityError, _LaneModeValueError) as exc:
-        parser.error(str(exc))
-    except Exception as exc:
-        # Set only once lanes run in processes; `python -m rlmesh.serve` runs this module as __main__.
-        lanes = sys.modules.get("rlmesh._process_lanes")
-        if lanes is None:
-            raise
-        if isinstance(exc, lanes.LaneModeError):
-            parser.error(str(exc))
-        if not isinstance(exc, lanes.LaneExitedError):
-            raise
-        print(f"RLMesh stopped: {exc}", file=sys.stderr, flush=True)
-        return 1
-    except KeyboardInterrupt:
-        # The serve loop has already drained by now; report the SIGINT exit status, not 0
-        # (an interrupt during startup served nothing).
-        return 130
-    return 0
+    address = flag_or_var(args.address, "RLMESH_ADDRESS") or _ADDRESS
+    name = flag_or_var(args.name, "RLMESH_NAME")
+    host_identity = bool(environ.get(_HOST_IDENTITY_VAR))
+    if not env:
+        return _ServePlan(
+            kind="model",
+            target=cast("str", model),
+            address=address,
+            name=name or "model",
+            binding=binding,
+            batching=batching,
+            num_envs=num_envs,
+            vectorization_mode=vectorization_mode,
+            framework=None,
+            device=None,
+            lane_mode=None,
+            render_size=None,
+            host_identity=host_identity,
+        )
+
+    # These are serve controls, not make() kwargs; a binding key of the same name would collide as an opaque
+    # "multiple values" TypeError.
+    control_collisions = {
+        "num_envs",
+        "vectorization_mode",
+        "framework",
+        "device",
+        "lane_mode",
+    } & binding.keys()
+    if control_collisions:
+        parser.error(
+            f"{', '.join(sorted(control_collisions))} control serving, not "
+            "env construction; set RLMESH_NUM_ENVS / RLMESH_VECTORIZATION_MODE "
+            "/ RLMESH_LANE_MODE / --framework / --device instead of passing "
+            "them in RLMESH_MAKE_KWARGS / --kwargs-json"
+        )
+    render_size = _render_size(environ, parser)
+    lane_mode = environ.get(_LANE_MODE_VAR) or None
+    if refusal := _lane_mode_refusal(_LANE_MODE_VAR, lane_mode):
+        parser.error(refusal)
+    name = name or "env"
+    return _ServePlan(
+        kind="env",
+        target=env,
+        address=f"{address.rstrip('/')}/{name}",
+        name=name,
+        binding=binding,
+        batching=None,
+        num_envs=num_envs,
+        vectorization_mode=vectorization_mode,
+        framework=framework,
+        device=device,
+        lane_mode=lane_mode,
+        render_size=render_size,
+        host_identity=host_identity,
+    )
 
 
-def _render_size(parser: argparse.ArgumentParser) -> tuple[int, int] | None:
-    raw = os.environ.get("RLMESH_RENDER_SIZE")
+def _render_size(
+    environ: Mapping[str, str], parser: argparse.ArgumentParser
+) -> tuple[int, int] | None:
+    raw = environ.get("RLMESH_RENDER_SIZE")
     if not raw:
         return None
     height, sep, width = raw.partition("x")
@@ -680,14 +723,9 @@ def serve_env(
     framework = _normalize_framework(framework)
     named = "lane_mode"
     if lane_mode is None:
-        named, lane_mode = (
-            "RLMESH_LANE_MODE",
-            os.environ.get("RLMESH_LANE_MODE") or None,
-        )
-    if lane_mode not in (None, "thread", "process"):
-        raise _LaneModeValueError(
-            f"{named} must be 'thread' or 'process', got {lane_mode!r}"
-        )
+        named, lane_mode = _LANE_MODE_VAR, os.environ.get(_LANE_MODE_VAR) or None
+    if refusal := _lane_mode_refusal(named, lane_mode):
+        raise ValueError(refusal)
     if num_envs > 1:
         from ._editions import edition_declared_by, resolve_workflow_edition
         from ._process_lanes import choose_lane_mode
@@ -807,6 +845,72 @@ def _serve_lane_processes(
         lanes.stop()
     if lanes.failure is not None:
         raise lanes.failure
+
+
+def _execute(
+    plan: _ServePlan,
+    *,
+    resolve: Callable[..., object] = resolve_entrypoint,
+    serve_env: Callable[..., None] = serve_env,
+    serve_model: Callable[..., None] = serve_model,
+    port_in_use: Callable[[int], bool] = _port_in_use,
+) -> int:
+    """Load and serve ``plan``; the process exit status."""
+    try:
+        if plan.kind == "env":
+            env = resolve(plan.target, label="env entrypoint")
+            _entrypoint_text.set(plan.target)
+            _mark("imports")
+            binding = render_binding(env, plan.render_size) | plan.binding
+            _refuse_unlaunched_wide_bind(
+                plan.address, host_identity=plan.host_identity, port_in_use=port_in_use
+            )
+            serve_env(
+                env,
+                plan.address,
+                num_envs=plan.num_envs,
+                vectorization_mode=plan.vectorization_mode,
+                framework=plan.framework,
+                device=plan.device,
+                lane_mode=plan.lane_mode,
+                **binding,
+            )
+        else:
+            model = resolve(plan.target, label="model entrypoint")
+            _mark("imports")
+            _refuse_unlaunched_wide_bind(
+                plan.address, host_identity=plan.host_identity, port_in_use=port_in_use
+            )
+            serve_model(
+                model,
+                plan.address,
+                name=plan.name,
+                binding=plan.binding,
+                batching=plan.batching,
+            )
+    except _NoHostIdentityError as exc:
+        _parser().error(str(exc))
+    except Exception as exc:
+        # Set only once lanes run in processes; `python -m rlmesh.serve` runs this module as __main__.
+        lanes = sys.modules.get("rlmesh._process_lanes")
+        if lanes is None:
+            raise
+        if isinstance(exc, lanes.LaneModeError):
+            _parser().error(str(exc))
+        if not isinstance(exc, lanes.LaneExitedError):
+            raise
+        print(f"RLMesh stopped: {exc}", file=sys.stderr, flush=True)
+        return 1
+    except KeyboardInterrupt:
+        # The serve loop has already drained by now; report the SIGINT exit status, not 0
+        # (an interrupt during startup served nothing).
+        return 130
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Parse ``[model | --env]`` and serve it on ``--address``/``RLMESH_ADDRESS``."""
+    return _execute(_parse(sys.argv[1:] if argv is None else argv, os.environ))
 
 
 if __name__ == "__main__":

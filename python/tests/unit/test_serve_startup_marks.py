@@ -238,24 +238,27 @@ def test_an_env_prints_no_serving_line_before_it_answers(
 
 
 def test_all_interfaces_without_a_launch_identity_stops_before_loading(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
     made: list[object] = []
-    monkeypatch.delenv("RLMESH_HOST_IDENTITY", raising=False)
-    monkeypatch.setattr(
-        serve, "resolve_entrypoint", lambda *a, **k: lambda: made.append(1)
-    )
+    probed: list[int] = []
+    plan = serve._parse(["--env", "pkg:Env", "--address", "0.0.0.0:7610"], {})
+
+    def port_in_use(port: int) -> bool:
+        probed.append(port)
+        return False
 
     with pytest.raises(SystemExit) as stopped:
-        serve.main(["--env", "pkg:Env", "--address", f"0.0.0.0:{port}"])
+        serve._execute(
+            plan,
+            resolve=lambda *a, **k: lambda: made.append(1),
+            serve_env=lambda *a, **k: made.append("served"),
+            port_in_use=port_in_use,
+        )
 
     assert stopped.value.code == 2
+    assert probed == [7610]
     assert made == [], "nothing is constructed before the refusal"
     err = capsys.readouterr().err
     assert "RLMESH_HOST_IDENTITY" in err
-    assert f"RLMESH_ADDRESS=127.0.0.1:{port}" in err
+    assert "RLMESH_ADDRESS=127.0.0.1:7610" in err

@@ -7,119 +7,99 @@ import pytest
 import rlmesh
 from rlmesh import serve
 
-
-def _capture_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    captured: dict[str, Any] = {}
-    sentinel = object()
-    monkeypatch.setattr(serve, "resolve_entrypoint", lambda *a, **k: sentinel)
-
-    def fake_serve_env(
-        env: object,
-        address: str,
-        *,
-        num_envs: int = 1,
-        vectorization_mode: str | None = None,
-        framework: object = None,
-        device: object = None,
-        lane_mode: str | None = None,
-        **binding: object,
-    ) -> None:
-        captured["env"] = env
-        captured["lane_mode"] = lane_mode
-        captured["address"] = address
-        captured["num_envs"] = num_envs
-        captured["vectorization_mode"] = vectorization_mode
-        captured["framework"] = framework
-        captured["device"] = device
-        captured["binding"] = binding
-
-    monkeypatch.setattr(serve, "serve_env", fake_serve_env)
-    return captured
+_LOCAL = ["--address", "127.0.0.1:1"]
 
 
-def test_env_forwards_kwargs_json_binding(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = _capture_env(monkeypatch)
-    code = serve.main(
-        ["--env", "pkg:Env", "--kwargs-json", '{"suite": "a", "task_id": 3}']
+def _refused(
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    environ: dict[str, str] | None = None,
+) -> str:
+    with pytest.raises(SystemExit) as exited:
+        serve._parse(argv, environ or {})
+    assert exited.value.code == 2
+    return capsys.readouterr().err
+
+
+class _Served:
+    def __init__(self) -> None:
+        self.env: dict[str, Any] = {}
+        self.model: dict[str, Any] = {}
+
+    def serve_env(self, env: object, address: str, /, **kwargs: Any) -> None:
+        self.env = {"env": env, "address": address, **kwargs}
+
+    def serve_model(self, model: object, address: str, **kwargs: Any) -> None:
+        self.model = {"model": model, "address": address, **kwargs}
+
+    def execute(self, plan: serve._ServePlan, resolved: object = None) -> int:
+        return serve._execute(
+            plan,
+            resolve=lambda target, **_: resolved or target,
+            serve_env=self.serve_env,
+            serve_model=self.serve_model,
+            port_in_use=lambda port: False,
+        )
+
+
+def test_env_forwards_kwargs_json_binding() -> None:
+    plan = serve._parse(
+        ["--env", "pkg:Env", "--kwargs-json", '{"suite": "a", "task_id": 3}'], {}
     )
-    assert code == 0
-    assert captured["binding"] == {"suite": "a", "task_id": 3}
+    assert plan.kind == "env"
+    assert plan.binding == {"suite": "a", "task_id": 3}
 
 
 @pytest.mark.parametrize(
-    ("make_kwargs", "binding"),
+    ("environ", "binding"),
     [
-        pytest.param('{"suite": "b"}', {"suite": "b"}, id="set"),
-        pytest.param(None, {}, id="absent-serves-defaults"),
+        pytest.param(
+            {"RLMESH_MAKE_KWARGS": '{"suite": "b"}'}, {"suite": "b"}, id="set"
+        ),
+        pytest.param({}, {}, id="absent-serves-defaults"),
     ],
 )
 def test_env_reads_binding_from_environment(
-    monkeypatch: pytest.MonkeyPatch, make_kwargs: str | None, binding: dict[str, Any]
+    environ: dict[str, str], binding: dict[str, Any]
 ) -> None:
-    captured = _capture_env(monkeypatch)
-    if make_kwargs is None:
-        monkeypatch.delenv("RLMESH_MAKE_KWARGS", raising=False)
-    else:
-        monkeypatch.setenv("RLMESH_MAKE_KWARGS", make_kwargs)
-    code = serve.main(["--env", "pkg:Env"])
-    assert code == 0
-    assert captured["binding"] == binding
+    assert serve._parse(["--env", "pkg:Env"], environ).binding == binding
 
 
-def test_explicit_flag_wins_over_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = _capture_env(monkeypatch)
-    monkeypatch.setenv("RLMESH_MAKE_KWARGS", '{"suite": "env"}')
-    serve.main(["--env", "pkg:Env", "--kwargs-json", '{"suite": "flag"}'])
-    assert captured["binding"] == {"suite": "flag"}
-
-
-def test_non_object_kwargs_json_is_rejected() -> None:
-    with pytest.raises(SystemExit):
-        serve.main(["--env", "pkg:Env", "--kwargs-json", "[]"])
-
-
-def test_model_binding_is_forwarded(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
-    monkeypatch.setattr(serve, "resolve_entrypoint", lambda *a, **k: object())
-
-    def fake_serve_model(
-        model: object,
-        address: str,
-        *,
-        name: str,
-        binding: object = None,
-        batching: object = None,
-    ) -> None:
-        captured["binding"] = binding
-
-    monkeypatch.setattr(serve, "serve_model", fake_serve_model)
-    code = serve.main(["pkg:Model", "--kwargs-json", '{"checkpoint": "x"}'])
-    assert code == 0
-    assert captured["binding"] == {"checkpoint": "x"}
-
-
-@pytest.mark.parametrize(
-    ("argv", "expected"),
-    [(["pkg:Default"], "pkg:Checkpoint"), ([], "pkg:Checkpoint")],
-)
-def test_serve_target_overrides_the_model_entrypoint(
-    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected: str
-) -> None:
-    resolved: list[str] = []
-    monkeypatch.setattr(
-        serve, "resolve_entrypoint", lambda target, **k: resolved.append(target)
+def test_explicit_flag_wins_over_environment() -> None:
+    plan = serve._parse(
+        ["--env", "pkg:Env", "--kwargs-json", '{"suite": "flag"}'],
+        {"RLMESH_MAKE_KWARGS": '{"suite": "env"}'},
     )
-    monkeypatch.setattr(serve, "serve_model", lambda *a, **k: None)
-    monkeypatch.setenv("RLMESH_SERVE_TARGET", expected)
-    assert serve.main(argv) == 0
-    assert resolved == [expected]
+    assert plan.binding == {"suite": "flag"}
 
 
-def test_serve_target_leaves_an_env_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = _capture_env(monkeypatch)
-    monkeypatch.setenv("RLMESH_SERVE_TARGET", "pkg:Model")
-    assert serve.main(["--env", "pkg:Env"]) == 0
-    assert "env" in captured
+def test_non_object_kwargs_json_is_rejected(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    err = _refused(capsys, ["--env", "pkg:Env", "--kwargs-json", "[]"])
+    assert "--kwargs-json: must be a JSON object" in err
+
+
+def test_model_binding_is_forwarded() -> None:
+    served = _Served()
+    plan = serve._parse(
+        ["pkg:Model", *_LOCAL, "--kwargs-json", '{"checkpoint": "x"}'], {}
+    )
+    assert served.execute(plan) == 0
+    assert served.model["model"] == "pkg:Model"
+    assert served.model["binding"] == {"checkpoint": "x"}
+    assert served.env == {}
+
+
+@pytest.mark.parametrize("argv", [["pkg:Default"], []])
+def test_serve_target_overrides_the_model_entrypoint(argv: list[str]) -> None:
+    plan = serve._parse(argv, {"RLMESH_SERVE_TARGET": "pkg:Checkpoint"})
+    assert (plan.kind, plan.target) == ("model", "pkg:Checkpoint")
+
+
+def test_serve_target_leaves_an_env_alone() -> None:
+    plan = serve._parse(["--env", "pkg:Env"], {"RLMESH_SERVE_TARGET": "pkg:Model"})
+    assert (plan.kind, plan.target) == ("env", "pkg:Env")
 
 
 def test_serve_env_binding_named_address_does_not_collide(
@@ -145,22 +125,27 @@ def test_serve_env_binding_named_address_does_not_collide(
     assert captured["make_kwargs"] == {"address": "from-binding"}
 
 
-def test_main_forwards_runtime_vectorization(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = _capture_env(monkeypatch)
-    monkeypatch.setenv("RLMESH_NUM_ENVS", "4")
-    monkeypatch.setenv("RLMESH_VECTORIZATION_MODE", "async")
-    code = serve.main(["--env", "pkg:Env"])
-    assert code == 0
-    assert captured["num_envs"] == 4
-    assert captured["vectorization_mode"] == "async"
-    assert captured["binding"] == {}
+def test_main_forwards_runtime_vectorization() -> None:
+    served = _Served()
+    plan = serve._parse(
+        ["--env", "pkg:Env", *_LOCAL],
+        {"RLMESH_NUM_ENVS": "4", "RLMESH_VECTORIZATION_MODE": "async"},
+    )
+    assert served.execute(plan) == 0
+    assert served.env == {
+        "env": "pkg:Env",
+        "address": "127.0.0.1:1/env",
+        "num_envs": 4,
+        "vectorization_mode": "async",
+        "framework": None,
+        "device": None,
+        "lane_mode": None,
+    }
 
 
-def test_main_rejects_non_integer_num_envs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(serve, "resolve_entrypoint", lambda *a, **k: object())
-    monkeypatch.setenv("RLMESH_NUM_ENVS", "lots")
-    with pytest.raises(SystemExit):
-        serve.main(["--env", "pkg:Env"])
+def test_main_rejects_non_integer_num_envs(capsys: pytest.CaptureFixture[str]) -> None:
+    err = _refused(capsys, ["--env", "pkg:Env"], {"RLMESH_NUM_ENVS": "lots"})
+    assert "RLMESH_NUM_ENVS must be an integer, got 'lots'" in err
 
 
 def test_serve_env_serves_factory_lanes_and_keeps_tags(
@@ -222,21 +207,26 @@ def test_serve_env_serves_factory_lanes_and_keeps_tags(
 
 
 def test_cli_rejects_framework_and_device_for_model_target(
-    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.delenv("RLMESH_FRAMEWORK", raising=False)
-    monkeypatch.delenv("RLMESH_DEVICE", raising=False)
-    with pytest.raises(SystemExit):
-        serve.main(["pkg:Model", "--framework", "torch"])
-    with pytest.raises(SystemExit):
-        serve.main(["pkg:Model", "--device", "cuda:0"])
+    for argv, environ in [
+        (["pkg:Model", "--framework", "torch"], {}),
+        (["pkg:Model", "--device", "cuda:0"], {}),
+        (["pkg:Model"], {"RLMESH_FRAMEWORK": "torch"}),
+        (["pkg:Model"], {"RLMESH_DEVICE": "cuda:0"}),
+    ]:
+        err = _refused(capsys, argv, environ)
+        assert "--framework/--device apply only to an env" in err
+        assert "RLMESH_FRAMEWORK / RLMESH_DEVICE" in err
 
 
-def test_cli_rejects_serve_controls_in_binding() -> None:
-    with pytest.raises(SystemExit):
-        serve.main(["--env", "pkg:Env", "--kwargs-json", '{"framework": "torch"}'])
-    with pytest.raises(SystemExit):
-        serve.main(["--env", "pkg:Env", "--kwargs-json", '{"device": "cuda:0"}'])
+def test_cli_rejects_serve_controls_in_binding(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for key in ("framework", "device"):
+        argv = ["--env", "pkg:Env", "--kwargs-json", f'{{"{key}": 0}}']
+        err = _refused(capsys, argv)
+        assert f"{key} control serving, not env construction" in err
 
 
 def test_resolve_entrypoint_accepts_env_factory_instance(
@@ -299,11 +289,8 @@ def test_serve_env_reads_the_lane_mode_variable_below_its_keyword(
     serve.serve_env(LaneFactory, "127.0.0.1:1/env", num_envs=2, lane_mode="thread")
     with pytest.raises(ValueError, match="lane_mode must be"):
         serve.serve_env(LaneFactory, "127.0.0.1:1/env", lane_mode="fork")
-    monkeypatch.setattr(serve, "resolve_entrypoint", lambda *a, **k: LaneFactory)
-    with pytest.raises(SystemExit) as refused:
-        serve.main(["--env", "pkg:Env", "--address", "127.0.0.1:1"])
-    assert refused.value.code == 2
-    assert "RLMESH_LANE_MODE must be" in capsys.readouterr().err
+    err = _refused(capsys, ["--env", "pkg:Env", *_LOCAL], {"RLMESH_LANE_MODE": "fork"})
+    assert "RLMESH_LANE_MODE must be 'thread' or 'process', got 'fork'" in err
 
 
 class LaneFactory(rlmesh.EnvFactory):

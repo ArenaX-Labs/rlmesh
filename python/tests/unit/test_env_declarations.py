@@ -59,16 +59,19 @@ def test_a_run_without_a_cap_is_refused_and_a_capped_run_ends() -> None:
     assert [e.steps for e in result.episodes] == [3, 3]
 
 
-def test_serve_binds_the_render_size_under_the_explicit_binding(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_serve_binds_the_render_size_under_the_explicit_binding() -> None:
     captured: dict[str, object] = {}
-    monkeypatch.setattr(serve, "resolve_entrypoint", lambda *a, **k: _Uncapped)
-    monkeypatch.setattr(serve, "serve_env", lambda env, addr, **kw: captured.update(kw))
-    monkeypatch.setenv("RLMESH_RENDER_SIZE", "224x256")
-    monkeypatch.setenv("RLMESH_MAKE_KWARGS", '{"cam_width": 300}')
+    plan = serve._parse(
+        ["--env", "pkg:Env", "--address", "127.0.0.1:1"],
+        {"RLMESH_RENDER_SIZE": "224x256", "RLMESH_MAKE_KWARGS": '{"cam_width": 300}'},
+    )
 
-    assert serve.main(["--env", "pkg:Env"]) == 0
+    code = serve._execute(
+        plan,
+        resolve=lambda *a, **k: _Uncapped,
+        serve_env=lambda env, addr, **kw: captured.update(kw),
+    )
+    assert code == 0
     assert captured["cam_height"] == 224
     assert captured["cam_width"] == 300
 
