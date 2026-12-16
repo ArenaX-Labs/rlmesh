@@ -332,7 +332,10 @@ def test_a_container_that_exits_during_startup_is_the_error_not_the_dial(
     info = sandbox.SandboxInfo(**_start_result())
 
     for raised in (
-        ConnectionError("timed out after 900ms waiting for the session host"),
+        TimeoutError(
+            "operation timed out after 900ms waiting for the session host at "
+            "127.0.0.1:40000"
+        ),
         rlmesh.ProtocolException("the session closed"),
     ):
 
