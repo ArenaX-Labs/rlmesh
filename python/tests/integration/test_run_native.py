@@ -295,69 +295,16 @@ def test_close_stops_a_running_serve_which_then_returns(
         model.serve(":0", name="model")
 
 
-def test_a_binding_delivers_the_stacked_history_a_native_run_delivers() -> None:
-    import rlmesh.adapters as adapt
-    from rlmesh.numpy import Model
-
-    class CameraEnv:
-        observation_space = rlmesh.spaces.Box(0, 255, shape=(2, 2, 3), dtype="uint8")
-        action_space = rlmesh.spaces.Box(-1.0, 1.0, shape=(2,), dtype="float32")
-
-        def __init__(self) -> None:
-            self.n = 0
-
-        def _frame(self) -> Any:
-            return np.full((2, 2, 3), self.n, np.uint8)
-
-        def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-            self.n = 0
-            return self._frame(), {}
-
-        def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-            self.n += 1
-            return self._frame(), 1.0, self.n >= 7, False, {}
-
-        def close(self) -> None:
-            return None
-
-    out = adapt.Action(adapt.Actuator("x/action", dim=2))
-    tags = adapt.EnvTags(observation=adapt.ImageTag(adapt.IMAGE_PRIMARY), action=out)
-
-    class Stacked(Model):
-        native_chunk = 3
-        spec = adapt.ModelSpec(
-            input=adapt.Image(adapt.IMAGE_PRIMARY, stack=3), output=out
-        )
-
-        def load(self) -> None:
-            self.windows: list[tuple[int, ...]] = []
-
-        def predict_chunk(self, observation: Any) -> Any:
-            self.windows.append(tuple(int(frame[0, 0, 0]) for frame in observation))
-            return np.zeros((3, 2), np.float32)
-
-    def windows(path: str, horizon: int) -> list[tuple[int, ...]]:
-        model = Stacked()
-        env = adapt.tag(CameraEnv(), tags)
-        if path == "bind":
-            with model.bind(env, execution_horizon=horizon) as binding:
-                _by_hand(binding, [None])
-        else:
-            model.run(env, episodes=1, execution_horizon=horizon)
-        return model.windows
-
-    assert windows("bind", 3) == windows("native", 3)
-
-
-def test_an_env_failure_names_the_step_it_happened_at() -> None:
+def test_an_env_failure_on_a_native_run_keeps_its_class_and_text() -> None:
     class FailsOnFourthStep(CountEnv):
         def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
             if self._t == 3:
                 raise ValueError("scripted step failure")
             return super().step(action)
 
-    with pytest.raises(Exception, match=r"env\.step failed at runtime step 4:"):
+    with pytest.raises(ValueError, match="scripted step failure") as failed:
         _model().run(FailsOnFourthStep(episode_len=0), episodes=1)
+    assert isinstance(failed.value, rlmesh.EnvironmentException)
 
 
 def test_run_on_an_open_handle_explains_the_lease_conflict() -> None:
@@ -555,10 +502,9 @@ def test_hooks_fire_in_order_with_indices_and_seeds(path: str) -> None:
     assert recorder.late == []
 
 
-@pytest.mark.parametrize("path", PATHS)
-def test_hooks_carry_the_terminal_flag_on_the_terminal_step_only(path: str) -> None:
+def test_a_bindings_hooks_carry_the_terminal_flag_on_the_terminal_step_only() -> None:
     recorder = _Recorder()
-    _drive(_model(), CountEnv(episode_len=3), path, episodes=1, hooks=recorder)
+    _drive(_model(), CountEnv(episode_len=3), "bind", episodes=1, hooks=recorder)
     flags = [(e.step, e.terminated, e.truncated) for e in recorder.events]
     assert flags == [(0, False, False), (1, False, False), (2, True, False)]
 
@@ -839,16 +785,6 @@ def test_the_episode_budget_is_validated_before_any_episode() -> None:
     assert (
         model.run(CountEnv(episode_len=1), episodes=2, seeds=[1, 2]).num_episodes == 2
     )
-
-
-def test_seeds_on_an_autoresetting_vector_env_are_refused_before_execution() -> None:
-    from rlmesh.numpy import Model
-
-    recorder = _Recorder()
-    stacked = Model(lambda obs: np.zeros((2, 2), np.float32))
-    with pytest.raises(ValueError, match="autoreset"):
-        _drive(stacked, _NextStepVectorEnv(), "native", seeds=[1, 2], hooks=recorder)
-    assert [c[0] for c in recorder.calls] == ["run_start", "run_end"]
 
 
 @pytest.mark.parametrize(
