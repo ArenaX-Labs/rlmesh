@@ -407,6 +407,12 @@ async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_re
     arm_loop.end();
 }
 
+// The arm gets no chunk while the base is away, so it must hold for longer than the base's return.
+const PATIENT_ARM: &str = r#"{
+    "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
+            "command": "position", "safe": "stop", "hold_max_ms": 1000, "max_action_age_ms": 1000}
+}"#;
+
 const BASE: &str = r#"{
     "wheels": {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 100,
                "command": "position", "safe": "stop", "hold_max_ms": 100},
@@ -416,7 +422,7 @@ const BASE: &str = r#"{
 #[tokio::test(flavor = "multi_thread")]
 async fn a_robot_whose_state_is_read_leaves_and_comes_back_and_the_arm_keeps_its_lease() {
     let world = World::start().await;
-    let arm = world.robot("ur10e", ARM).await;
+    let arm = world.robot("ur10e", PATIENT_ARM).await;
     arm.participant().arm().await.expect("arm");
     let log: Log = Arc::default();
     let arm_loop = spin_arm(arm.clone(), log.clone());
