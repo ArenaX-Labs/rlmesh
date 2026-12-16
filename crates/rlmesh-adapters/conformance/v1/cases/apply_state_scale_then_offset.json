@@ -1,0 +1,126 @@
+{
+  "action_space": {
+    "dtype": "float32",
+    "kind": "box",
+    "shape": [1]
+  },
+  "env_tags": {
+    "action": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    },
+    "observation": {
+      "gripper": {
+        "encoding": null,
+        "range": null,
+        "role": "proprio/gripper",
+        "type": "state"
+      },
+      "pos": {
+        "encoding": null,
+        "range": null,
+        "role": "proprio/eef_pos",
+        "type": "state"
+      }
+    }
+  },
+  "expect": {
+    "action": {
+      "data": [0.5],
+      "dtype": "float32",
+      "kind": "array",
+      "shape": [1]
+    },
+    "atol": 1e-6,
+    "payload": {
+      "data": {
+        "state": {
+          "data": [0.25, -0.5, 1.5, 0.9399999976158142],
+          "dtype": "float32",
+          "kind": "array",
+          "shape": [4]
+        }
+      },
+      "kind": "map"
+    }
+  },
+  "kind": "apply",
+  "model_output": {
+    "data": [0.5],
+    "dtype": "float32",
+    "kind": "array",
+    "shape": [1]
+  },
+  "model_spec": {
+    "allow": ["select_state"],
+    "input": {
+      "state": {
+        "components": [
+          "proprio/eef_pos",
+          {
+            "dim": 1,
+            "offset": 1.0,
+            "role": "proprio/gripper",
+            "scale": -2.0
+          }
+        ],
+        "dtype": "float32",
+        "type": "state"
+      }
+    },
+    "output": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    }
+  },
+  "observation": {
+    "data": {
+      "gripper": {
+        "data": [0.03, -0.03],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [2]
+      },
+      "pos": {
+        "data": [0.25, -0.5, 1.5],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [3]
+      }
+    },
+    "kind": "map"
+  },
+  "observation_space": {
+    "children": [
+      {
+        "dtype": "float32",
+        "kind": "box",
+        "shape": [3]
+      },
+      {
+        "dtype": "float32",
+        "kind": "box",
+        "shape": [2]
+      }
+    ],
+    "dtype": "unspecified",
+    "keys": ["pos", "gripper"],
+    "kind": "dict"
+  }
+}
