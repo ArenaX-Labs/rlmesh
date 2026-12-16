@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn a_virtual_session_ticks_through_the_barrier() {
     let mut auth = Authority::new(
-        SessionId::new(),
+        SessionId::named("barrier"),
         AuthorityConfig {
             virtual_clock: Some(VirtualConfig::default()),
             ..AuthorityConfig::default()
@@ -89,7 +89,7 @@ fn a_virtual_session_ticks_through_the_barrier() {
 
 fn armed_at(replan_hz: f64) -> Fixture {
     let mut auth = Authority::new(
-        SessionId::new(),
+        SessionId::named("barrier"),
         AuthorityConfig {
             virtual_clock: Some(VirtualConfig::default()),
             ..AuthorityConfig::default()

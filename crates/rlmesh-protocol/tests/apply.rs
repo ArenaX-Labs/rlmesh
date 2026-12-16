@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+#[path = "support/fixtures.rs"]
+mod fixtures;
+
+use fixtures::{controller_json, number_channels, robot_json};
 
 use rlmesh_protocol::spec::apply::{Tensor, Value};
 use rlmesh_protocol::spec::{Binding, ControllerSpec, RunOptions, bind, normalise};
@@ -6,31 +9,15 @@ use rlmesh_protocol::wire::part::{DType, Layout, PartSpec};
 use rlmesh_protocol::wire::version::SPEC_VERSION;
 use rlmesh_protocol::wire::{ChannelId, ParticipantId};
 
-fn fixture(kind: &str, name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(kind)
-        .join(format!("{name}.json"));
-    std::fs::read_to_string(path).expect("fixture")
-}
-
 fn binding(controller: &str, robot: &str) -> Binding {
     let mut parts = normalise(
         &ParticipantId::new(robot).expect("id"),
         SPEC_VERSION,
-        &fixture("robots", robot),
+        robot_json(robot),
     )
     .expect("robot");
-    let mut next = 0;
-    for part in &mut parts {
-        next += 1;
-        part.channel = ChannelId(next);
-        if part.command.is_some() {
-            next += 1;
-            part.applied_channel = Some(ChannelId(next));
-        }
-    }
-    let spec = ControllerSpec::parse(&fixture("controllers", controller)).expect("controller");
+    number_channels(&mut parts);
+    let spec = ControllerSpec::parse(controller_json(controller)).expect("controller");
     bind(&spec, &parts, &RunOptions::named("test")).expect("bound")
 }
 

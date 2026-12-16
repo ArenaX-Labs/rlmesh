@@ -44,7 +44,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let mut auth = Authority::new(
-            SessionId::new(),
+            SessionId::named("authority"),
             AuthorityConfig {
                 lease_grace_ns: GRACE,
                 ..AuthorityConfig::default()
@@ -100,6 +100,27 @@ impl Fixture {
             },
             now,
         )
+    }
+
+    fn run_as(
+        &mut self,
+        device: &str,
+        from: &str,
+        generation: u32,
+        command: Command,
+        now: i64,
+    ) -> Result<Applied, CtlError> {
+        let sender = Identity {
+            device: device.into(),
+            generation,
+        };
+        let request = Request {
+            from: pid(from),
+            epoch: None,
+            request_id: 0,
+            command,
+        };
+        self.auth.apply_from(request, &sender, now)
     }
 
     fn bind(&mut self, from: &str, fp: u64, paths: &[&str]) -> Result<Applied, CtlError> {

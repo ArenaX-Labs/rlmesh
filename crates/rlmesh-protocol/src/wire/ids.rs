@@ -281,11 +281,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_ids_are_v7_and_round_trip() {
-        let id = SessionId::new();
-        assert_eq!(id.as_uuid().get_version_num(), 7);
-        let parsed: SessionId = id.to_string().parse().expect("parses");
-        assert_eq!(parsed, id);
+    fn session_ids_round_trip_and_refuse_other_versions() {
+        let text = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let id: SessionId = text.parse().expect("parses");
+        assert_eq!(id.to_string(), text);
         assert!(
             "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
                 .parse::<SessionId>()

@@ -378,11 +378,7 @@ fn a_robot_on_a_newer_kind_table_is_told_to_upgrade_the_host() {
     let err = normalise(&robot(), SPEC_VERSION + 1, "{}").expect_err("newer");
     assert_eq!(err.status, CtlStatus::Incompatible);
     assert!(err.message.contains("upgrade the host"), "{}", err.message);
-}
-
-#[test]
-fn kind_table_versions_start_at_one() {
-    let err = normalise(&robot(), 0, "{}").expect_err("zero");
+    let err = normalise(&robot(), 0, "{}").expect_err("versions start at 1");
     assert_eq!(err.status, CtlStatus::Incompatible);
 }
 

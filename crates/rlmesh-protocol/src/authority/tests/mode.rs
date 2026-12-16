@@ -197,30 +197,10 @@ fn a_rearm_needs_an_armed_session_a_known_robot_and_the_verb() {
         },
     );
     f.auth.config.access = access;
-    let guest = Identity {
-        device: "guest".into(),
-        generation: 1,
-    };
-    let request = |command| Request {
-        from: pid("guest"),
-        epoch: None,
-        request_id: 0,
-        command,
-    };
-    f.auth
-        .apply_from(
-            request(attach(
-                "guest",
-                vec![Role::Observer],
-                PriorityClass::Scripted,
-            )),
-            &guest,
-            3,
-        )
-        .expect("attach");
+    let observer = attach("guest", vec![Role::Observer], PriorityClass::Scripted);
+    f.run_as("guest", "guest", 1, observer, 3).expect("attach");
     let refused = f
-        .auth
-        .apply_from(request(rearm("other")), &guest, 3)
+        .run_as("guest", "guest", 1, rearm("other"), 3)
         .expect_err("no verb");
     assert_eq!(refused.status, CtlStatus::NotAuthorized);
     assert!(f.auth.held(&pid("other")).is_some());
@@ -236,7 +216,15 @@ fn a_hold_outlasts_a_session_wide_safe_and_a_disarm() {
     f.auth.enter_safe(why, &mut Vec::new());
     assert_eq!(f.auth.mode(), Mode::Safe);
     f.run("operator", Command::Arm, 2).expect("arm from SAFE");
-    assert!(f.auth.held(&pid("other")).is_some());
+    assert_eq!(
+        held_in(&f, 2),
+        [(
+            "other".to_string(),
+            ReasonCode::DeviceWatchdog,
+            "board link".to_string(),
+            0
+        )]
+    );
     f.run("operator", Command::Disarm, 3).expect("disarm");
     f.run("operator", Command::Arm, 4).expect("arm");
     assert!(f.auth.held(&pid("other")).is_some());
@@ -309,40 +297,11 @@ fn the_snapshot_lists_a_held_robot_from_its_fault_until_its_rearm() {
 }
 
 #[test]
-fn the_snapshot_keeps_a_hold_through_a_session_wide_safe_and_a_new_arm() {
-    let mut f = two_held_robots();
-    f.run("operator", Command::Arm, 1).expect("arm");
-    f.run("operator", rearm("robot"), 1).expect("re-arm");
-    f.grant("controller", "cmd1", 1).expect("lease");
-    let why = f.auth.reason(ReasonCode::Unspecified, "test", "");
-    f.auth.enter_safe(why, &mut Vec::new());
-    assert_eq!(f.auth.mode(), Mode::Safe);
-    f.run("operator", Command::Arm, 2).expect("arm from SAFE");
-    assert_eq!(
-        held_in(&f, 2),
-        [(
-            "other".to_string(),
-            ReasonCode::DeviceWatchdog,
-            "board link".to_string(),
-            0
-        )]
-    );
-}
-
-#[test]
 fn a_robot_lost_or_restarted_while_armed_is_held_and_one_while_disarmed_is_not() {
     let restart = |f: &mut Fixture, generation: u32, now: i64| {
-        let sender = Identity {
-            device: crate::auth::LOCAL_DEVICE.into(),
-            generation,
-        };
-        let request = Request {
-            from: pid("robot"),
-            epoch: None,
-            request_id: 0,
-            command: attach("robot", vec![Role::Embodiment], PriorityClass::Scripted),
-        };
-        f.auth.apply_from(request, &sender, now).expect("restart");
+        let robot = attach("robot", vec![Role::Embodiment], PriorityClass::Scripted);
+        f.run_as(crate::auth::LOCAL_DEVICE, "robot", generation, robot, now)
+            .expect("restart");
     };
     let mut f = Fixture::new();
     restart(&mut f, 1, 1);
@@ -375,20 +334,7 @@ fn only_the_robot_that_latched_an_estop_or_local_clears_it() {
     }
     f.auth.config.access = access;
     let as_board = |f: &mut Fixture, board: &str, command: Command, now: i64| {
-        let sender = Identity {
-            device: board.into(),
-            generation: 1,
-        };
-        f.auth.apply_from(
-            Request {
-                from: pid(board),
-                epoch: None,
-                request_id: 0,
-                command,
-            },
-            &sender,
-            now,
-        )
+        f.run_as(board, board, 1, command, now)
     };
     for (board, now) in [("eye-1", 1), ("eye-2", 2)] {
         as_board(
@@ -498,17 +444,14 @@ fn estop_latches_and_needs_clear_disarm_arm() {
 #[test]
 fn a_participant_that_only_publishes_is_never_held() {
     let as_tracker = |f: &mut Fixture, generation: u32, command: Command, now: i64| {
-        let sender = Identity {
-            device: crate::auth::LOCAL_DEVICE.into(),
+        f.run_as(
+            crate::auth::LOCAL_DEVICE,
+            "tracker",
             generation,
-        };
-        let request = Request {
-            from: pid("tracker"),
-            epoch: None,
-            request_id: 0,
             command,
-        };
-        f.auth.apply_from(request, &sender, now).expect("tracker");
+            now,
+        )
+        .expect("tracker");
     };
     let attach_tracker = || attach("tracker", vec![Role::Embodiment], PriorityClass::Scripted);
     let target =
@@ -545,35 +488,15 @@ fn a_hold_ends_when_the_robot_commands_nothing_or_leaves() {
     f.run("operator", Command::Arm, 1).expect("arm");
     f.auth.participant_lost(&pid("robot"), 2);
     assert!(f.auth.held(&pid("robot")).is_some());
-    let back = Identity {
-        device: crate::auth::LOCAL_DEVICE.into(),
-        generation: 2,
+    let back = |f: &mut Fixture, command: Command, now: i64| {
+        f.run_as(crate::auth::LOCAL_DEVICE, "robot", 2, command, now)
     };
-    let as_robot = |command| Request {
-        from: pid("robot"),
-        epoch: None,
-        request_id: 0,
-        command,
-    };
-    f.auth
-        .apply_from(
-            as_robot(attach(
-                "robot",
-                vec![Role::Embodiment],
-                PriorityClass::Scripted,
-            )),
-            &back,
-            3,
-        )
-        .expect("back");
+    let robot = attach("robot", vec![Role::Embodiment], PriorityClass::Scripted);
+    back(&mut f, robot, 3).expect("back");
     let sensor = r#"{"ft": {"kind": "x/ft", "hz": 1000, "fields": {"wrench": ["float32", [6]]}}}"#;
-    f.auth
-        .apply_from(as_robot(declare(sensor)), &back, 3)
-        .expect("declare");
+    back(&mut f, declare(sensor), 3).expect("declare");
     assert!(f.auth.held(&pid("robot")).is_none(), "re-declared");
-    f.auth
-        .apply_from(as_robot(declare(&robot_map(""))), &back, 4)
-        .expect("declare");
+    back(&mut f, declare(&robot_map("")), 4).expect("declare");
     assert!(f.auth.held(&pid("robot")).is_some());
     f.run("robot", Command::Detach, 5).expect("detach");
     assert!(f.auth.held(&pid("robot")).is_none(), "detached");

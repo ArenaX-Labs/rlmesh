@@ -70,7 +70,7 @@ impl Fixture {
         virtual_clock: Option<VirtualConfig>,
     ) -> Self {
         let mut auth = Authority::new(
-            SessionId::new(),
+            SessionId::named("edge"),
             AuthorityConfig {
                 lease_grace_ns: GRACE as u64,
                 virtual_clock,

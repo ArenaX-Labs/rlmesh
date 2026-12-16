@@ -101,6 +101,19 @@ fn binding_records_round_trip() {
     let decoded =
         decode_binding(g.add("binding_chunk", &encode_binding(&chunked))).expect("decodes");
     assert_eq!(decoded, chunked);
+    let mut every = binding.clone();
+    every.contracts.push(StreamContract {
+        channel: ChannelId(2),
+        mode: ContractMode::Every,
+        delivery_hz: 10.0,
+        history: 1,
+        max_age: None,
+        max_age_explicit: false,
+    });
+    assert_eq!(
+        decode_binding(&encode_binding(&every)).expect("decode"),
+        every
+    );
     g.check();
 }
 
@@ -539,6 +552,17 @@ fn control_messages_round_trip() {
             .expect("decode"),
         query
     );
+    for (until_seq, limit) in [(None, None), (Some(20), Some(5))] {
+        let query = HistoryQuery {
+            until_seq,
+            limit,
+            ..query
+        };
+        assert_eq!(
+            decode_history_query(&encode_history_query(&query)).expect("decode"),
+            query
+        );
+    }
     g.check();
 }
 
@@ -789,8 +813,9 @@ fn a_hostile_or_oversized_view_is_refused_unread() {
     );
 }
 
+#[cfg(feature = "std")]
 #[test]
-fn a_view_decoded_into_the_one_held_keeps_its_buffers() {
+fn a_view_decoded_into_the_one_held_allocates_nothing() {
     let view = full_view();
     let mut next = view.clone();
     next.host_ns += 1;
@@ -799,20 +824,9 @@ fn a_view_decoded_into_the_one_held_keeps_its_buffers() {
     let (one, two) = (encode_view(&view), encode_view(&next));
     let mut held = DeviceView::empty(pid("x"));
     decode_view_into(&one, &mut held, false).expect("decodes");
-    let buffers = |v: &DeviceView| {
-        (
-            v.robot.as_str().as_ptr(),
-            v.leases.as_ptr(),
-            v.leases[0].holder.as_str().as_ptr(),
-            v.clocks.as_ptr(),
-            v.members.as_ptr(),
-            v.members[0].id.as_str().as_ptr(),
-        )
-    };
-    let before = buffers(&held);
-    decode_view_into(&two, &mut held, false).expect("decodes");
+    crate::testing::failing_from(1, || decode_view_into(&two, &mut held, false))
+        .expect("decodes with no allocation");
     assert_eq!(held.leases[0].expires_ns, next.leases[0].expires_ns);
-    assert_eq!(buffers(&held), before, "every buffer reused");
     assert!(decode_view_into(&two[..two.len() - 3], &mut held, false).is_err());
     decode_view_into(&one, &mut held, false).expect("decodes");
     assert_eq!(
@@ -1208,39 +1222,4 @@ fn a_view_at_every_cap_a_board_holds_decodes() {
         view.leases[0].priority = class;
         assert_eq!(decode_view(&encode_view(&view)).expect("decode"), view);
     }
-}
-
-#[test]
-fn a_history_query_without_an_end_or_limit_reads_back_none() {
-    for (until_seq, limit) in [(None, None), (Some(20), Some(5))] {
-        let query = HistoryQuery {
-            epoch: Epoch(2),
-            after_seq: 10,
-            until_seq,
-            limit,
-            request_id: 1,
-        };
-        assert_eq!(
-            decode_history_query(&encode_history_query(&query)).expect("decode"),
-            query
-        );
-    }
-}
-
-#[test]
-fn an_every_contract_round_trips() {
-    let state = snapshot();
-    let mut binding = state.bindings[0].clone();
-    binding.contracts.push(StreamContract {
-        channel: ChannelId(2),
-        mode: ContractMode::Every,
-        delivery_hz: 10.0,
-        history: 1,
-        max_age: None,
-        max_age_explicit: false,
-    });
-    assert_eq!(
-        decode_binding(&encode_binding(&binding)).expect("decode"),
-        binding
-    );
 }

@@ -116,19 +116,7 @@ fn rotation_installs_above_the_floor_then_the_first_newer_message_and_retire_dro
 
 #[test]
 fn a_lease_key_goes_when_its_token_ends_or_never_appears() {
-    let command = |id, token| IssuedKey {
-        key_id: id,
-        purpose: KeyPurpose::Command,
-        sender: Some(pid("controller")),
-        robot: Some(pid("arm")),
-        channels: vec![ChannelId(3)],
-        token: LeaseToken(token),
-        version: 0,
-        key: KeyBytes([id as u8; 32]),
-        send: false,
-        security: Security::Mac,
-        generation: 1,
-    };
+    let command = |id, token| lease_key(id, KeyPurpose::Command, "controller", "arm", token, false);
     let mut edge = Keyring::new(Some(pid("arm")), 1);
     edge.install(&command(20, 5), 0);
     edge.install(&command(21, 6), 0);
@@ -200,37 +188,12 @@ fn each_subscription_gets_every_sample_once_and_a_newer_key_restarts_it() {
 #[test]
 fn a_delayed_recovery_never_brings_back_an_ended_lease_key() {
     let key = IssuedKey {
-        key_id: 30,
-        purpose: KeyPurpose::Command,
-        sender: Some(pid("controller")),
-        robot: Some(pid("arm")),
-        channels: vec![ChannelId(3)],
-        token: LeaseToken(5),
-        version: 0,
-        key: KeyBytes([30; 32]),
-        send: true,
         security: Security::Seal,
-        generation: 1,
+        ..lease_key(30, KeyPurpose::Command, "controller", "arm", 5, true)
     };
     let mut holder = Keyring::new(Some(pid("controller")), 1);
     assert_eq!(holder.install(&key, 0), Some(true));
-    let chunk = ActionChunk {
-        channel: ChannelId(3),
-        epoch: Epoch(1),
-        lease_token: LeaseToken(5),
-        seq: 1,
-        source: pid("controller"),
-        binding: Fingerprint::default(),
-        based_on: Vec::new(),
-        t0_ns: 0,
-        dt_ns: 1,
-        replace_from_ns: 0,
-        valid_until_ns: 1,
-        count: 1,
-        actions: Bytes::from_static(b"a"),
-        publish_ns: 0,
-        tick: 0,
-    };
+    let chunk = chunk(5, ChannelId(3), "controller");
     let first = holder.seal_chunk(KEY, &pid("arm"), &chunk).expect("seal");
     let mut snapshot = crate::authority::Authority::new(
         crate::wire::SessionId::named("demo"),

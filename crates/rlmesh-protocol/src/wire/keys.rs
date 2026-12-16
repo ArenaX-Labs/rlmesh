@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn keys_follow_the_layout_and_parse_back() {
         let tenant = TenantId::new("acme").expect("tenant");
-        let session = SessionId::new();
+        let session = SessionId::named("keys");
         let keys = SessionKeys::new(&tenant, session);
         let me = ParticipantId::new("haply-emu").expect("id");
         let ur = ParticipantId::new("ur10e").expect("id");

@@ -1,5 +1,12 @@
+#[path = "support/fixtures.rs"]
+mod fixtures;
+#[path = "support/golden.rs"]
+mod golden;
+
 use std::path::PathBuf;
 use std::time::Duration;
+
+use fixtures::{controller_json, number_channels, robot_json};
 
 use rlmesh_protocol::spec::bind::{BindError, Binding, Code, Status, waiting_before_any};
 use rlmesh_protocol::spec::controller::Allow;
@@ -9,47 +16,56 @@ use rlmesh_protocol::wire::{
     ChannelId, ContractMode, PartSpec, ParticipantId, ParticipantInfo, PriorityClass, Role,
 };
 
-fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests")
-}
-
 fn robot(name: &str) -> Vec<PartSpec> {
     robot_as(name, name)
 }
 
 fn robot_as(file: &str, id: &str) -> Vec<PartSpec> {
-    let json = std::fs::read_to_string(fixtures().join(format!("fixtures/robots/{file}.json")))
-        .expect("robot fixture");
-    let mut parts = normalise(&ParticipantId::new(id).expect("id"), SPEC_VERSION, &json)
-        .unwrap_or_else(|err| panic!("{file}: {err}"));
-    let mut next = 0;
-    for part in &mut parts {
-        next += 1;
-        part.channel = ChannelId(next);
-        if part.command.is_some() {
-            next += 1;
-            part.applied_channel = Some(ChannelId(next));
-        }
-    }
+    let mut parts = normalise(
+        &ParticipantId::new(id).expect("id"),
+        SPEC_VERSION,
+        robot_json(file),
+    )
+    .unwrap_or_else(|err| panic!("{file}: {err}"));
+    number_channels(&mut parts);
     parts
 }
 
 fn controller(name: &str) -> ControllerSpec {
-    let json =
-        std::fs::read_to_string(fixtures().join(format!("fixtures/controllers/{name}.json")))
-            .expect("controller fixture");
-    ControllerSpec::parse(&json).unwrap_or_else(|err| panic!("{name}: {err}"))
+    ControllerSpec::parse(controller_json(name)).unwrap_or_else(|err| panic!("{name}: {err}"))
 }
 
 fn golden(name: &str, text: &str) {
-    let path = fixtures().join(format!("golden/{name}.txt"));
-    if std::env::var_os("RLMESH_BLESS").is_some() {
-        std::fs::write(&path, text).expect("bless");
-        return;
-    }
-    let want = std::fs::read_to_string(&path)
-        .unwrap_or_else(|_| panic!("no golden file {}; run with RLMESH_BLESS=1", path.display()));
-    assert_eq!(text, want, "{name} differs from {}", path.display());
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.txt"));
+    golden::assert_golden(&path, text, "RLMESH_BLESS");
+}
+
+#[test]
+fn a_golden_names_its_first_differing_line_and_a_rewrite_still_fails() {
+    let dir = std::env::temp_dir().join(format!("rlmesh-golden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("control.txt");
+    let stored = "request#1 0a\nrequest#2 0b\n";
+    let changed = "request#1 0a\nrequest#2 0c\n";
+    std::fs::write(&path, stored).expect("write");
+    let read = || std::fs::read_to_string(&path).expect("read");
+    assert_eq!(
+        golden::compare(&path, changed, false),
+        Err("line 2 differs\n  old: request#2 0b\n  new: request#2 0c".into())
+    );
+    assert_eq!(read(), stored);
+    assert!(golden::compare(&path, changed, true).is_err(), "rewritten");
+    assert_eq!(read(), changed);
+    assert_eq!(golden::compare(&path, changed, true), Ok(()));
+    assert_eq!(
+        golden::compare(&path, "request#1 0a\n", false),
+        Err("line 2 differs\n  old: request#2 0c\n  new: (none)".into())
+    );
+    assert_eq!(
+        golden::compare(&dir.join("absent.txt"), changed, false),
+        Err("no stored file".into())
+    );
+    std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
 fn bound(controller_name: &str, robot_name: &str, options: RunOptions) -> Binding {
@@ -531,13 +547,6 @@ fn a_custom_schema_binds_in_any_authored_field_order() {
 
 #[test]
 fn two_actions_on_one_command_group_are_refused() {
-    let text = refusal_text(
-        r#"{"hz": 10, "actions": {
-            "joints": {"kind": "joints", "at": "arm", "chunk": 1},
-            "cartesian": {"kind": "pose", "at": "arm/tcp", "command": "delta", "chunk": 1}}}"#,
-        "ur10e",
-    );
-    assert!(text.contains("[duplicate_target] actions \"joints\" and \"cartesian\" command ur10e:arm and ur10e:arm/tcp, members of one command group \"arm\"."), "{text}");
     let Err(BindError::Refused(refusal)) = inline(
         r#"{"hz": 10, "actions": {
             "joints": {"kind": "joints", "at": "arm", "chunk": 1},
@@ -546,6 +555,8 @@ fn two_actions_on_one_command_group_are_refused() {
     ) else {
         panic!("bound");
     };
+    let text = refusal.to_string();
+    assert!(text.contains("[duplicate_target] actions \"joints\" and \"cartesian\" command ur10e:arm and ur10e:arm/tcp, members of one command group \"arm\"."), "{text}");
     assert_eq!(
         codes(&refusal),
         [(Code::DuplicateTarget, "cartesian".into())],
@@ -719,6 +730,11 @@ fn mismatches_with_no_conversion_are_incompatible() {
             "ur10e",
             "the model has 7 joints; ur10e:arm has 6.",
         ),
+        (
+            r#"{"hz": 20, "inputs": {"q": {"kind": "joints", "at": "arm", "count": 7}}}"#,
+            "ur10e",
+            "the model has 7 joints; ur10e:arm has 6.",
+        ),
     ] {
         let text = refusal_text(json, robot_name);
         assert!(text.contains("[incompatible]"), "{json}:\n{text}");
@@ -770,6 +786,11 @@ fn an_optional_entry_that_may_not_stay_unbound_is_refused_at_once() {
         (
             r#"{"hz": 20, "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"],
                 "optional": true}}}"#,
+            "blank",
+        ),
+        (
+            r#"{"hz": 20, "inputs": {"target": {"kind": "joints", "at": "tracker:target",
+                "fields": ["pos"], "count": 2, "optional": true}}}"#,
             "blank",
         ),
     ] {
@@ -1116,15 +1137,7 @@ fn a_custom_kind_blanks_from_its_fields_schema() {
 fn inline_robot(json: &str) -> Vec<PartSpec> {
     let mut parts =
         normalise(&ParticipantId::new("bot").expect("id"), SPEC_VERSION, json).expect("robot");
-    let mut next = 0;
-    for part in &mut parts {
-        next += 1;
-        part.channel = ChannelId(next);
-        if part.command.is_some() {
-            next += 1;
-            part.applied_channel = Some(ChannelId(next));
-        }
-    }
+    number_channels(&mut parts);
     parts
 }
 
@@ -1515,18 +1528,6 @@ fn units_name_their_conversion_and_gripper_metres_need_a_width() {
 }
 
 #[test]
-fn a_joint_count_must_match_the_robots() {
-    let text = refusal_text(
-        r#"{"hz": 20, "inputs": {"q": {"kind": "joints", "at": "arm", "count": 7}}}"#,
-        "ur10e",
-    );
-    assert!(
-        text.contains("the model has 7 joints; ur10e:arm has 6."),
-        "{text}"
-    );
-}
-
-#[test]
 fn a_given_capture_narrows_the_others_candidates() {
     let parts = inline_robot(r#"{"l/x": {"kind": "text"}, "r/y": {"kind": "text"}}"#);
     let spec =
@@ -1609,23 +1610,6 @@ fn an_optional_entry_blanks_instead_of_binding_a_departed_robots_part() {
     };
     let b = bind_in(&required, &target, &options).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(b.input("c").expect("c").status, Status::Bound);
-}
-
-#[test]
-fn an_optional_entry_on_an_absent_robot_without_blank_is_refused_not_waited_for() {
-    let spec = ControllerSpec::parse(
-        r#"{"hz": 20, "inputs": {"target": {"kind": "joints", "at": "tracker:target",
-            "fields": ["pos"], "count": 2, "optional": true}}}"#,
-    )
-    .expect("controller");
-    let options = RunOptions::named("reader").robot("ur10e").expect("robot");
-    let err = bind(&spec, &robot("ur10e"), &options).expect_err("refused");
-    assert_eq!(err.waiting_for(), None);
-    let text = err.to_string();
-    assert!(
-        text.contains("is optional, but nothing allows it to read blank"),
-        "{text}"
-    );
 }
 
 #[test]

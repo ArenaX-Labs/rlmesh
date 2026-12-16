@@ -1,9 +1,11 @@
 use super::*;
 use crate::authority::Access;
-use crate::crypto::sealed::Kind;
+use crate::crypto::sealed::{Kind, OpenError};
+use crate::crypto::signed::SignedError;
 use crate::crypto::testing::TestRng;
 use crate::prelude::*;
 use crate::wire::codec;
+use crate::wire::error::{Unread, WireError};
 use crate::wire::heartbeat::{Heartbeat, HeartbeatEcho};
 use crate::wire::{
     ChannelId, Command, CtlError, CtlReply, CtlStatus, DeviceView, Epoch, HistoryQuery, IssuedKey,
@@ -204,19 +206,30 @@ fn a_link_seals_verbs_and_heartbeats_and_takes_only_the_hosts_replies_and_broadc
         .expect("sign");
     let mut verifier = link.host_verifier();
     assert!(link.state("state", &second).is_ok());
-    assert!(link.state("state", &first).is_err(), "stale");
+    let stale = link.state("state", &first).expect_err("stale");
+    assert!(
+        matches!(stale, LinkError::Signed(SignedError::Stale(1))),
+        "{stale:?}"
+    );
     assert!(
         open_state(&mut verifier, "state", &first).is_ok(),
         "its own floor"
     );
-    assert!(link.state("state", &body).is_err(), "unsigned");
+    let unsigned = link.state("state", &body).expect_err("unsigned");
+    assert!(
+        matches!(unsigned, LinkError::Signed(SignedError::Version(_))),
+        "{unsigned:?}"
+    );
     let stranger =
         identity
             .signer(8)
             .sign(crate::crypto::SignedKind::AuthorityState, "state", &body);
+    let another = link
+        .state("state", &stranger.expect("sign"))
+        .expect_err("another instance");
     assert!(
-        link.state("state", &stranger.expect("sign")).is_err(),
-        "another instance"
+        matches!(another, LinkError::Signed(SignedError::WrongInstance(8))),
+        "{another:?}"
     );
 
     let key = "s/demo/host/view/robot";
@@ -229,23 +242,53 @@ fn a_link_seals_verbs_and_heartbeats_and_takes_only_the_hosts_replies_and_broadc
         .sign(crate::crypto::SignedKind::DeviceView, key, &body)
         .expect("sign");
     assert_eq!(link.open_view(key, &newer).expect("verified"), view);
-    assert!(link.open_view(key, &older).is_err(), "stale");
-    assert!(link.open_view(key, &newer).is_err(), "replayed");
-    let forged = HostIdentity::generate(&mut TestRng::new(3))
+    for (msg, why) in [(&older, "stale"), (&newer, "replayed")] {
+        let err = link.open_view(key, msg).expect_err(why);
+        assert!(
+            matches!(err, LinkError::Signed(SignedError::Stale(_))),
+            "{why}: {err:?}"
+        );
+    }
+    let mut forger = HostIdentity::generate(&mut TestRng::new(3))
         .expect("identity")
-        .signer(7)
+        .signer(7);
+    forger.set_next(100);
+    let forged = forger
         .sign(crate::crypto::SignedKind::DeviceView, key, &body)
         .expect("sign");
-    assert!(link.open_view(key, &forged).is_err(), "another host's key");
+    let err = link
+        .open_view(key, &forged)
+        .expect_err("another host's key");
+    assert!(
+        matches!(err, LinkError::Signed(SignedError::BadSignature)),
+        "{err:?}"
+    );
     let state = signer
         .sign(crate::crypto::SignedKind::AuthorityState, key, &body)
         .expect("sign");
-    assert!(link.open_view(key, &state).is_err(), "not a view");
+    let err = link.open_view(key, &state).expect_err("not a view");
+    assert!(
+        matches!(err, LinkError::Signed(SignedError::UnknownKind(kind))
+            if kind == crate::crypto::SignedKind::AuthorityState.as_u8()),
+        "{err:?}"
+    );
     let other = "s/demo/host/view/arm";
     let misnamed = signer
         .sign(crate::crypto::SignedKind::DeviceView, other, &body)
         .expect("sign");
-    assert!(link.open_view(other, &misnamed).is_err(), "another robot's");
+    let err = link
+        .open_view(other, &misnamed)
+        .expect_err("another robot's");
+    assert!(
+        matches!(
+            err,
+            LinkError::Wire(WireError::Malformed {
+                message: "device view",
+                ..
+            })
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -291,23 +334,61 @@ fn only_a_newer_generation_takes_effect() {
 
 #[test]
 fn the_request_window_answers_retries_from_its_cache_and_expires_old_ids() {
-    let mut window = RequestWindow::<&str>::default();
-    assert_eq!(window.admit(0), Admit::Expired, "ids start at 1");
-    assert_eq!(window.admit(1), Admit::Execute);
-    window.complete(1, "one");
-    assert_eq!(
-        window.admit(1),
-        Admit::Done(&"one"),
-        "a retry is answered again"
-    );
-    assert_eq!(window.admit(64), Admit::Execute);
-    assert_eq!(window.admit(1), Admit::Done(&"one"), "64 ids fit");
-    assert_eq!(window.admit(65), Admit::Execute);
-    assert_eq!(window.admit(1), Admit::Expired);
-    window.complete(65, "sixty-five");
-    assert_eq!(window.admit(200), Admit::Execute);
-    assert_eq!(window.admit(65), Admit::Expired);
-    assert_eq!(window.admit(137), Admit::Execute);
+    use Admit::{Done, Execute, Expired, Pending};
+    enum Op {
+        Ask(u64, Admit<'static, &'static str>),
+        Begin(u64),
+        Complete(u64, &'static str),
+    }
+    use Op::{Ask, Begin, Complete};
+    for (case, ops) in [
+        (
+            "ids start at 1, 64 fit and one inside the window keeps the floor",
+            vec![
+                Ask(0, Expired),
+                Ask(1, Execute),
+                Complete(1, "one"),
+                Ask(1, Done(&"one")),
+                Ask(64, Execute),
+                Ask(1, Done(&"one")),
+                Ask(65, Execute),
+                Ask(1, Expired),
+                Complete(65, "sixty-five"),
+                Ask(200, Execute),
+                Ask(65, Expired),
+                Ask(137, Execute),
+                Ask(136, Expired),
+            ],
+        ),
+        (
+            "a far id moves the floor to just below it",
+            vec![
+                Ask(65, Execute),
+                Ask(100, Execute),
+                Ask(36, Expired),
+                Ask(37, Execute),
+            ],
+        ),
+        (
+            "a retry of a request still executing joins it",
+            vec![
+                Ask(3, Execute),
+                Begin(3),
+                Ask(3, Pending),
+                Complete(3, "three"),
+                Ask(3, Done(&"three")),
+            ],
+        ),
+    ] {
+        let mut window = RequestWindow::default();
+        for (step, op) in ops.into_iter().enumerate() {
+            match op {
+                Ask(id, want) => assert_eq!(window.admit(id), want, "{case}: step {step}"),
+                Begin(id) => window.begin(id),
+                Complete(id, reply) => window.complete(id, reply),
+            }
+        }
+    }
 }
 
 fn linked_pair() -> (Link, Link, Candidate) {
@@ -489,12 +570,6 @@ fn an_unenrolled_device_is_refused_and_the_others_stay() {
 }
 
 #[test]
-fn a_host_auth_reports_the_instance_it_serves() {
-    let (_, auth) = host();
-    assert_eq!(auth.host_instance(), 7);
-}
-
-#[test]
 fn a_host_id_is_a_stable_name_of_its_keys() {
     let identity = || HostIdentity::from_secrets(&mut [6; 32], &mut [7; 32], &mut [8; 32]);
     let id = identity().host_id();
@@ -550,24 +625,6 @@ fn a_credentials_debug_output_never_shows_its_private_key() {
 }
 
 #[test]
-fn an_id_inside_the_window_never_moves_its_floor() {
-    let mut window = RequestWindow::<&str>::default();
-    assert_eq!(window.admit(200), Admit::Execute);
-    assert_eq!(window.admit(137), Admit::Execute, "the floor");
-    assert_eq!(window.admit(136), Admit::Expired);
-}
-
-#[test]
-fn a_retry_of_a_request_still_executing_joins_it() {
-    let mut window = RequestWindow::<&str>::default();
-    assert_eq!(window.admit(3), Admit::Execute);
-    window.begin(3);
-    assert_eq!(window.admit(3), Admit::Pending);
-    window.complete(3, "three");
-    assert_eq!(window.admit(3), Admit::Done(&"three"));
-}
-
-#[test]
 fn a_view_reply_answers_its_own_request_and_names_any_other() {
     let (mut robot, _, mut candidate) = linked_pair();
     let answer = |request_id| {
@@ -595,15 +652,6 @@ fn a_view_reply_answers_its_own_request_and_names_any_other() {
         robot.reply_view("ctl", &mut other, 1, 0).expect("other"),
         ReplyOutcome::Other(2)
     );
-}
-
-#[test]
-fn a_far_id_moves_the_floor_to_just_below_it() {
-    let mut window = RequestWindow::<&str>::default();
-    assert_eq!(window.admit(65), Admit::Execute);
-    assert_eq!(window.admit(100), Admit::Execute);
-    assert_eq!(window.admit(36), Admit::Expired);
-    assert_eq!(window.admit(37), Admit::Execute);
 }
 
 #[test]
@@ -637,16 +685,33 @@ fn a_sealed_view_opens_only_for_its_robot_generation_key_and_expression() {
     let opened = link.open_sealed_view(key, &mut msg).expect("open");
     assert_eq!((opened.revision, opened.generation), (3, generation));
     let mut again = replay;
-    assert!(link.open_sealed_view(key, &mut again).is_err());
-    let mut other = seal(&mut first, &view("eyes", generation, 4));
-    assert!(link.open_sealed_view(key, &mut other).is_err());
-    let mut later = seal(&mut first, &view("robot", generation + 1, 5));
-    assert!(link.open_sealed_view(key, &mut later).is_err());
-    let mut moved = seal(&mut first, &view("robot", generation, 6));
+    let err = link
+        .open_sealed_view(key, &mut again)
+        .expect_err("replayed");
     assert!(
-        link.open_sealed_view("rlmesh/v2/local/s/demo/p/eyes/view", &mut moved)
-            .is_err()
+        matches!(err, LinkError::Open(OpenError::Replayed(_))),
+        "{err:?}"
     );
+    let not_ours = |err: LinkError| {
+        matches!(
+            err,
+            LinkError::Wire(WireError::Unread {
+                message: "device view",
+                why: Unread::Malformed(_)
+            })
+        )
+    };
+    let mut other = seal(&mut first, &view("eyes", generation, 4));
+    let err = link.open_sealed_view(key, &mut other).expect_err("eyes");
+    assert!(not_ours(err), "another robot's");
+    let mut later = seal(&mut first, &view("robot", generation + 1, 5));
+    let err = link.open_sealed_view(key, &mut later).expect_err("later");
+    assert!(not_ours(err), "another generation's");
+    let mut moved = seal(&mut first, &view("robot", generation, 6));
+    let err = link
+        .open_sealed_view("rlmesh/v2/local/s/demo/p/eyes/view", &mut moved)
+        .expect_err("moved");
+    assert!(matches!(err, LinkError::Open(OpenError::Auth)), "{err:?}");
     let mut reply = first
         .down
         .seal(
@@ -655,12 +720,22 @@ fn a_sealed_view_opens_only_for_its_robot_generation_key_and_expression() {
             &codec::encode_view(&view("robot", generation, 7)),
         )
         .expect("seal");
-    assert!(link.open_sealed_view(key, &mut reply).is_err());
+    let err = link.open_sealed_view(key, &mut reply).expect_err("a reply");
+    assert!(
+        matches!(err, LinkError::Open(OpenError::WrongKind(Kind::CtlReply))),
+        "{err:?}"
+    );
 
     let (attached, mut second) = handshake(&identity, &mut auth, &local, "robot").expect("second");
     let mut relinked = Link::new(pid("robot"), attached);
     let mut stale = seal(&mut first, &view("robot", generation, 8));
-    assert!(relinked.open_sealed_view(key, &mut stale).is_err());
+    let err = relinked
+        .open_sealed_view(key, &mut stale)
+        .expect_err("an old generation's key");
+    assert!(
+        matches!(err, LinkError::Open(OpenError::WrongKey(_))),
+        "{err:?}"
+    );
     let renewed = second.generation;
     let mut fresh = seal(&mut second, &view("robot", renewed, 9));
     assert_eq!(

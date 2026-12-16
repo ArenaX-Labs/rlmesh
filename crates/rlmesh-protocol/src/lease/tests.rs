@@ -28,7 +28,7 @@ fn lease(holder: &str, token: u64, expires_ns: i64) -> Lease {
 
 fn snapshot(revision: u64, host_ns: i64, mode: Mode, leases: Vec<Lease>) -> AuthoritySnapshot {
     AuthoritySnapshot {
-        session: SessionId::new(),
+        session: SessionId::named("lease"),
         epoch: Epoch(1),
         revision,
         mode,

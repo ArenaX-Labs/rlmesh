@@ -84,17 +84,12 @@ mod tests {
     #[test]
     fn accepts_in_order_and_rejects_duplicates() {
         let mut w = ReplayWindow::new();
+        assert_eq!(w.check(0), Err(Replayed(0)));
         for seq in 1..=200 {
             w.insert(seq).unwrap();
             assert_eq!(w.insert(seq), Err(Replayed(seq)));
+            assert_eq!(w.check(0), Err(Replayed(0)));
         }
-        assert_eq!(w.check(0), Err(Replayed(0)));
-    }
-
-    #[test]
-    fn seq_zero_is_always_a_replay() {
-        let w = ReplayWindow::new();
-        assert_eq!(w.check(0), Err(Replayed(0)));
     }
 
     #[test]
