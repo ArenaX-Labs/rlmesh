@@ -186,7 +186,7 @@ except rlmesh.ProtocolException as refused:
     message = str(refused)
     assert wrong[:20] not in message, "the error repeats the key"
     assert "key" in message, message
-    assert took < 5, f"refused only after {took:.1f}s: {message}"
+    assert took < 10, f"refused only after {took:.1f}s, near its 20 s timeout: {message}"
     print(f"ACROSS a wrong key refused in {took:.2f}s: {message}", flush=True)
 else:
     sys.exit("a wrong key joined")

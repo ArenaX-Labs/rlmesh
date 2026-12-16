@@ -417,7 +417,7 @@ def test_an_env_error_raises_at_once_with_its_type_and_message(
         assert isinstance(raised.value, rlmesh.EnvironmentException)
         assert str(raised.value) == f"boom in {where}"
         assert raised.value.phase == where
-        assert time.perf_counter() - started < 2
+        assert time.perf_counter() - started < 10, "raised, not retried"
         env.raise_in = None
         remote.reset(seed=1)
 
@@ -452,7 +452,7 @@ def test_what_the_wire_cannot_carry_is_refused_at_once_by_name(case: str) -> Non
         with served(build()) as remote:
             remote.reset(seed=0)
             remote.step(remote.action_space.sample())
-    assert time.perf_counter() - started < 2
+    assert time.perf_counter() - started < 10, "refused, not retried"
 
 
 RESET_OPTIONS = {

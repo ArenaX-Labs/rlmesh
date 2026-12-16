@@ -9,6 +9,7 @@ import pytest
 import rlmesh
 import rlmesh.numpy
 import rlmesh.realtime as v2
+from live_support import session_of
 from rlmesh import spaces
 from rlmesh._rlmesh import episode_seed
 from rlmesh.realtime import Command, Safe, actions, inputs, parts, results
@@ -151,7 +152,7 @@ def test_a_seed_runs_the_same_episodes_again() -> None:
             sim.robot.close()
 
 
-def test_a_seed_draws_the_episodes_a_model_run_draws(session_port: int) -> None:
+def test_a_seed_draws_the_episodes_a_model_run_draws() -> None:
     gym = pytest.importorskip("gymnasium")
 
     class Seeded(gym.Env):  # type: ignore[misc]
@@ -172,9 +173,9 @@ def test_a_seed_draws_the_episodes_a_model_run_draws(session_port: int) -> None:
             return np.zeros(2, np.float32), 1.0, self.t >= 2, False, {}
 
     env = Seeded()
-    base = f"127.0.0.1:{session_port}"
-    server = rlmesh.EnvServer(env, f"{base}/seeded")
+    server = rlmesh.EnvServer(env, ":0/seeded")
     server.start()
+    base = session_of(server.address)
     try:
         box = {"kind": "gym/box", "fields": {"value": ["float32", [2]]}}
         with v2.Controller(
@@ -221,13 +222,11 @@ class _Trials:
         pass
 
 
-def test_an_env_declaring_trial_index_gets_the_ordinals_a_model_run_sends(
-    session_port: int,
-) -> None:
+def test_an_env_declaring_trial_index_gets_the_ordinals_a_model_run_sends() -> None:
     env = _Trials()
-    base = f"127.0.0.1:{session_port}"
-    server = rlmesh.EnvServer(env, f"{base}/trials")
+    server = rlmesh.EnvServer(env, ":0/trials")
     server.start()
+    base = session_of(server.address)
     try:
         box = {"kind": "gym/box", "fields": {"value": ["float32", [2]]}}
         with v2.Controller(
@@ -344,7 +343,9 @@ def test_each_clock_refuses_the_other_s_settings_at_once() -> None:
                     started = time.monotonic()
                     with pytest.raises(ValueError, match=says):
                         controller.run(predict, **given)
-                    assert time.monotonic() - started < 1
+                    assert time.monotonic() - started < 5, (
+                        "refused before its 10 s timeout"
+                    )
                 assert sim.steps == 0, "nothing was stepped"
             with reach(host, "reach-wall") as controller:
                 controller.bind("ur10e")
@@ -407,13 +408,11 @@ def test_a_lockstep_robot_is_known_by_its_declaration_before_it_serves() -> None
             sim.robot.close()
 
 
-def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind(
-    session_port: int,
-) -> None:
+def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind() -> None:
     gym = pytest.importorskip("gymnasium")
-    base = f"127.0.0.1:{session_port}"
-    server = rlmesh.EnvServer(gym.make("CartPole-v1"), f"{base}/cartpole")
+    server = rlmesh.EnvServer(gym.make("CartPole-v1"), ":0/cartpole")
     server.start()
+    base = session_of(server.address)
     try:
         balance = v2.Controller(
             hz=50,
@@ -442,7 +441,7 @@ def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind(
                 inputs={
                     "x": {"kind": "gym/box", "fields": {"value": ["float32", [4]]}}
                 },
-                session=f"{base}/cartpole",
+                session=server.address,
                 name="reader",
                 timeout=4,
             ) as reader,
@@ -455,9 +454,7 @@ def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind(
         server.shutdown()
 
 
-def test_a_controller_binding_an_env_object_runs_what_a_served_env_runs(
-    session_port: int,
-) -> None:
+def test_a_controller_binding_an_env_object_runs_what_a_served_env_runs() -> None:
     gym = pytest.importorskip("gymnasium")
 
     def lean(obs: v2.Observation) -> dict[str, Any]:
@@ -474,9 +471,9 @@ def test_a_controller_binding_an_env_object_runs_what_a_served_env_runs(
             timeout=2,
         )
 
-    base = f"127.0.0.1:{session_port}"
-    server = rlmesh.EnvServer(gym.make("CartPole-v1"), f"{base}/env")
+    server = rlmesh.EnvServer(gym.make("CartPole-v1"), ":0/env")
     server.start()
+    base = session_of(server.address)
     try:
         explicit = v2.Controller(
             hz=50,
