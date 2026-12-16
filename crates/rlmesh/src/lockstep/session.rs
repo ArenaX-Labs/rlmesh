@@ -337,7 +337,8 @@ pub struct ServeOptions {
     pub driver_defaults: Option<crate::editions::DriverDefaults>,
     /// Record the session to this MCAP file (the lockstep tee).
     pub record: Option<PathBuf>,
-    /// Announce the robot once it answers (`None` for a run's own server).
+    /// Announce the robot once it answers (`None` for a run's own server). A server that
+    /// announces and joined another process's session stops when that session's host is lost.
     pub announce: Option<crate::binding::Announce>,
 }
 
@@ -468,7 +469,7 @@ impl LockstepBinding {
             }
         };
         let robot_json = map.robot_json.clone();
-        let host = (!self.placed.hosts())
+        let host = (options.announce.is_some() && !self.placed.hosts())
             .then(|| (self.participant.host_present(), self.address.session.base));
         serve_while_hosted(host, &shutdown, |stop| {
             self.serve_map(&robot_json, options, stop, false, move |declared| {
