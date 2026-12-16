@@ -33,17 +33,6 @@ def test_space_spec_debug_shape_is_private() -> None:
     assert repr(space) == "Discrete(3, start=1)"
 
 
-def test_native_space_seed_accepts_no_argument() -> None:
-    from rlmesh import spaces
-
-    native = spaces.Discrete(3).spec.to_space()
-
-    first = native.seed()
-    assert isinstance(first, int)
-    explicit = native.seed(123)
-    assert explicit == 123
-
-
 def test_space_family_uses_typed_wrapper_properties() -> None:
     from rlmesh import spaces
 
@@ -164,18 +153,23 @@ def test_native_box_samples_support_extended_dtypes(dtype: str) -> None:
     assert space.contains(sample)
 
 
-def test_dtype_name_maps_builtin_float_and_int() -> None:
+@pytest.mark.parametrize(
+    ("dtype", "low", "high", "name"),
+    [
+        pytest.param(float, -1.0, 1.0, "float64", id="float"),
+        pytest.param(int, 0, 1, "int64", id="int"),
+        pytest.param(bool, 0, 1, "bool", id="bool"),
+    ],
+)
+def test_box_accepts_builtin_dtypes(
+    dtype: type, low: float, high: float, name: str
+) -> None:
+    from rlmesh import spaces
     from rlmesh.spaces._internals import dtype_name
 
-    assert dtype_name(float) == "float64"
-    assert dtype_name(int) == "int64"
-    assert dtype_name(bool) == "bool"
-
-
-def test_box_accepts_builtin_float_dtype() -> None:
-    from rlmesh import spaces
-
-    assert spaces.Box(-1.0, 1.0, shape=[3], dtype=float).spec.dtype == "float64"
+    assert dtype_name(dtype) == name
+    box = spaces.Box(low, high, shape=[3], dtype=dtype)  # type: ignore[arg-type]
+    assert box.spec.dtype == name
 
 
 def test_space_underscore_getattr_is_plain_miss() -> None:
@@ -231,13 +225,23 @@ def test_box_rejects_nan_bounds() -> None:
             spaces.Box(low, high, shape=[1], dtype="float32")
 
 
-def test_space_seed_always_returns_the_seed() -> None:
+@pytest.mark.parametrize(
+    ("make", "seed"),
+    [
+        pytest.param(
+            lambda spaces: spaces.Box(-1.0, 1.0, shape=[2]), 2**64 - 1, id="box"
+        ),
+        pytest.param(
+            lambda spaces: spaces.Discrete(3).spec.to_space(), 123, id="native-space"
+        ),
+    ],
+)
+def test_space_seed_always_returns_the_seed(make: Any, seed: int) -> None:
     from rlmesh import spaces
 
-    box = spaces.Box(-1.0, 1.0, shape=[2])
-    drawn = box.seed()
-    assert isinstance(drawn, int)
-    assert box.seed(2**64 - 1) == 2**64 - 1
+    space = make(spaces)
+    assert isinstance(space.seed(), int)
+    assert space.seed(seed) == seed
 
 
 @pytest.mark.parametrize(

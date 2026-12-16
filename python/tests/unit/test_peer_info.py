@@ -24,26 +24,6 @@ def test_register_forwards_extra_to_the_native_setter(
     assert captured["extra"] == {}
 
 
-def test_collect_peer_info_reports_python_runtime() -> None:
-    info = collect_peer_info()
-
-    assert info["component"] == "rlmesh-python"
-    assert info["language"] == "python"
-    assert isinstance(info["language_version"], str)
-    assert info["language_version"]
-    assert isinstance(info["arch"], str)
-    assert info["arch"]
-
-
-def test_collect_peer_info_includes_installed_framework_versions() -> None:
-    info = collect_peer_info()
-    frameworks = info["framework_versions"]
-
-    assert isinstance(frameworks, dict)
-    assert "numpy" in frameworks
-    assert frameworks["numpy"]
-
-
 def test_collect_peer_info_normalizes_os_to_rust_vocabulary() -> None:
     import platform
 
@@ -70,8 +50,10 @@ def test_framework_versions_skip_uninstalled_without_importing(
     monkeypatch.setattr(peer_info_mod, "_dist_version", fake_version)
 
     frameworks = collect_peer_info()["framework_versions"]
+    assert isinstance(frameworks, dict)
     assert "torch" not in frameworks
     assert "numpy" in frameworks
+    assert frameworks["numpy"]
 
 
 def test_register_python_peer_info_is_robust_to_missing_native_symbol(
@@ -87,6 +69,12 @@ def test_native_set_python_peer_info_accepts_collected_info() -> None:
     from rlmesh._rlmesh import _set_python_peer_info
 
     info = collect_peer_info()
+    assert info["component"] == "rlmesh-python"
+    assert info["language"] == "python"
+    assert isinstance(info["language_version"], str)
+    assert info["language_version"]
+    assert isinstance(info["arch"], str)
+    assert info["arch"]
     _set_python_peer_info(
         language=str(info["language"]),
         language_version=str(info["language_version"]),

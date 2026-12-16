@@ -78,40 +78,38 @@ def test_encode_actions_passes_through_on_count_mismatch() -> None:
     assert env._encode_actions(actions) is actions
 
 
-def test_normalize_autoreset_mode_restores_enum() -> None:
+@pytest.mark.parametrize(
+    ("given", "as_enum", "expected"),
+    [
+        pytest.param("NextStep", False, "NEXT_STEP", id="restores-enum-from-string"),
+        pytest.param("SAME_STEP", True, "SAME_STEP", id="idempotent-on-enum"),
+    ],
+)
+def test_normalize_autoreset_mode_restores_enum(
+    given: str, as_enum: bool, expected: str
+) -> None:
     autoreset = pytest.importorskip("gymnasium.vector").AutoresetMode
     from rlmesh._client._remote_vector_env import _normalize_autoreset_mode
 
-    normalized = _normalize_autoreset_mode({"autoreset_mode": "NextStep"})
+    mode = autoreset[given] if as_enum else given
+    normalized = _normalize_autoreset_mode({"autoreset_mode": mode})
 
-    assert isinstance(normalized["autoreset_mode"], autoreset)
-    assert normalized["autoreset_mode"] is autoreset.NEXT_STEP
+    assert normalized["autoreset_mode"] is autoreset[expected]
 
 
-def test_normalize_autoreset_mode_passes_through_other_keys() -> None:
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        pytest.param({"render_fps": 30}, id="other-keys"),
+        pytest.param({"autoreset_mode": "bogus"}, id="unknown-string"),
+    ],
+)
+def test_normalize_autoreset_mode_leaves_unknown_string(
+    metadata: dict[str, object],
+) -> None:
     from rlmesh._client._remote_vector_env import _normalize_autoreset_mode
 
-    metadata = {"render_fps": 30}
-    normalized = _normalize_autoreset_mode(metadata)
-
-    assert normalized == metadata
-
-
-def test_normalize_autoreset_mode_leaves_unknown_string() -> None:
-    from rlmesh._client._remote_vector_env import _normalize_autoreset_mode
-
-    normalized = _normalize_autoreset_mode({"autoreset_mode": "bogus"})
-
-    assert normalized["autoreset_mode"] == "bogus"
-
-
-def test_normalize_autoreset_mode_idempotent_on_enum() -> None:
-    autoreset = pytest.importorskip("gymnasium.vector").AutoresetMode
-    from rlmesh._client._remote_vector_env import _normalize_autoreset_mode
-
-    normalized = _normalize_autoreset_mode({"autoreset_mode": autoreset.SAME_STEP})
-
-    assert normalized["autoreset_mode"] is autoreset.SAME_STEP
+    assert _normalize_autoreset_mode(metadata) == metadata
 
 
 class _FakeNativeClient:

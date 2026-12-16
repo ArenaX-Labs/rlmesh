@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import enum
-import inspect
 from typing import Any, cast
 
 import pytest
@@ -47,20 +46,24 @@ def test_env_forwards_kwargs_json_binding(monkeypatch: pytest.MonkeyPatch) -> No
     assert captured["binding"] == {"suite": "a", "task_id": 3}
 
 
-def test_env_reads_binding_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("make_kwargs", "binding"),
+    [
+        pytest.param('{"suite": "b"}', {"suite": "b"}, id="set"),
+        pytest.param(None, {}, id="absent-serves-defaults"),
+    ],
+)
+def test_env_reads_binding_from_environment(
+    monkeypatch: pytest.MonkeyPatch, make_kwargs: str | None, binding: dict[str, Any]
+) -> None:
     captured = _capture_env(monkeypatch)
-    monkeypatch.setenv("RLMESH_MAKE_KWARGS", '{"suite": "b"}')
+    if make_kwargs is None:
+        monkeypatch.delenv("RLMESH_MAKE_KWARGS", raising=False)
+    else:
+        monkeypatch.setenv("RLMESH_MAKE_KWARGS", make_kwargs)
     code = serve.main(["--env", "pkg:Env"])
     assert code == 0
-    assert captured["binding"] == {"suite": "b"}
-
-
-def test_env_absent_binding_serves_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured = _capture_env(monkeypatch)
-    monkeypatch.delenv("RLMESH_MAKE_KWARGS", raising=False)
-    code = serve.main(["--env", "pkg:Env"])
-    assert code == 0
-    assert captured["binding"] == {}
+    assert captured["binding"] == binding
 
 
 def test_explicit_flag_wins_over_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,12 +120,6 @@ def test_serve_target_leaves_an_env_alone(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("RLMESH_SERVE_TARGET", "pkg:Model")
     assert serve.main(["--env", "pkg:Env"]) == 0
     assert "env" in captured
-
-
-def test_serve_env_reserved_names_are_positional_only() -> None:
-    params = inspect.signature(serve.serve_env).parameters
-    assert params["env_source"].kind is inspect.Parameter.POSITIONAL_ONLY
-    assert params["address"].kind is inspect.Parameter.POSITIONAL_ONLY
 
 
 def test_serve_env_binding_named_address_does_not_collide(

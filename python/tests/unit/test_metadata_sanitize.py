@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections import namedtuple
 from collections.abc import Callable
 from enum import Enum, IntEnum
 from typing import Any, TypeVar, cast
@@ -17,21 +18,50 @@ class _Pose:
         return "Pose([0, 0, 0], [1, 0, 0, 0])"
 
 
-def test_accepted_shapes_pass_through_unchanged() -> None:
-    info: dict[str, Any] = {
-        "none": None,
-        "flag": True,
-        "big": 2**53 + 1,
-        "lr": 2.0,
-        "name": "cartpole",
-        "blob": b"\x00\x01\xff",
-        "nested": {"a": [1, "b", {"c": False}]},
-    }
-    assert rlmesh.sanitize_metadata(info) == info
+class _Color(Enum):
+    RED = "red"
 
 
-def test_tuples_become_lists_like_the_codec() -> None:
-    assert rlmesh.sanitize_metadata({"t": (1, 2, (3,))}) == {"t": [1, 2, [3]]}
+class _Count(IntEnum):
+    ONE = 1
+
+
+class _Opaque(Enum):
+    X = _Pose()
+
+
+_Point = namedtuple("_Point", ["x", "y"])
+
+_ACCEPTED: dict[str, Any] = {
+    "none": None,
+    "flag": True,
+    "big": 2**53 + 1,
+    "lr": 2.0,
+    "name": "cartpole",
+    "blob": b"\x00\x01\xff",
+    "nested": {"a": [1, "b", {"c": False}]},
+}
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        pytest.param(_ACCEPTED, _ACCEPTED, id="accepted-shapes-unchanged"),
+        pytest.param({"t": (1, 2, (3,))}, {"t": [1, 2, [3]]}, id="tuples-become-lists"),
+        pytest.param(
+            {"p": _Point(1, 2)}, {"p": {"x": 1, "y": 2}}, id="namedtuple-via-asdict"
+        ),
+        pytest.param(
+            {"c": _Color.RED, "n": _Count.ONE, "o": _Opaque.X},
+            {"c": "red", "n": 1, "o": "X"},
+            id="enums-like-the-codec",
+        ),
+    ],
+)
+def test_each_shape_sanitizes_like_the_codec(
+    info: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    assert rlmesh.sanitize_metadata(info) == expected
 
 
 def test_numpy_wrappers_unwrap_via_tolist_and_item() -> None:
@@ -46,27 +76,6 @@ def test_numpy_wrappers_unwrap_via_tolist_and_item() -> None:
     assert out == {"scalar": 1.5, "count": 7, "arr": [0, 1, 2]}
     assert type(out["scalar"]) is float
     assert type(out["count"]) is int
-
-
-def test_namedtuple_unwraps_via_asdict() -> None:
-    from collections import namedtuple
-
-    Point = namedtuple("Point", ["x", "y"])
-    assert rlmesh.sanitize_metadata({"p": Point(1, 2)}) == {"p": {"x": 1, "y": 2}}
-
-
-def test_enum_handling_matches_the_codec() -> None:
-    class Color(Enum):
-        RED = "red"
-
-    class Count(IntEnum):
-        ONE = 1
-
-    class Opaque(Enum):
-        X = _Pose()
-
-    out = rlmesh.sanitize_metadata({"c": Color.RED, "n": Count.ONE, "o": Opaque.X})
-    assert out == {"c": "red", "n": 1, "o": "X"}
 
 
 def test_rich_leaf_becomes_str_and_non_str_keys_are_stringified() -> None:

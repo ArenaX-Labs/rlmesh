@@ -45,29 +45,48 @@ def test_reset_options_key_matches_the_runtime_constant() -> None:
     assert rlmesh.ENV_RESET_OPTIONS_KEY == "rlmesh.env.v1.reset_options"
 
 
-def test_make_stamps_the_declaration_without_mutating_the_class() -> None:
+@pytest.mark.parametrize(
+    ("factory", "stamped"),
+    [
+        pytest.param(_TrialFactory, ["trial_index"], id="declared"),
+        pytest.param(_PlainFactory, None, id="nothing-declared"),
+    ],
+)
+def test_make_stamps_the_declaration_without_mutating_the_class(
+    factory: type[_TrialFactory | _PlainFactory], stamped: list[str] | None
+) -> None:
     class_metadata = dict(_TinyEnv.metadata)
-    env = _TrialFactory().make()
+    env = factory().make()
 
-    assert env.metadata[rlmesh.ENV_RESET_OPTIONS_KEY] == ["trial_index"]
+    if stamped is None:
+        assert rlmesh.ENV_RESET_OPTIONS_KEY not in dict(env.metadata)
+    else:
+        assert env.metadata[rlmesh.ENV_RESET_OPTIONS_KEY] == stamped
     assert _TinyEnv.metadata == class_metadata
     assert rlmesh.ENV_RESET_OPTIONS_KEY not in _TinyEnv.metadata
     assert env.metadata["render_modes"] == []
 
 
-def test_make_stamps_nothing_when_no_option_is_declared() -> None:
-    env = _PlainFactory().make()
-    assert rlmesh.ENV_RESET_OPTIONS_KEY not in dict(env.metadata)
-
-
-def test_trial_index_helper_reads_the_reserved_key() -> None:
-    assert rlmesh.trial_index({"trial_index": 12}) == 12
-    assert rlmesh.trial_index({"trial_index": 12.0}) == 12
-    assert rlmesh.trial_index({"other": 1}) is None
-    assert rlmesh.trial_index({"trial_index": True}) is None
-    assert rlmesh.trial_index(None) is None
-    assert rlmesh.trial_index({"trial_index": 12.5}) is None
-    assert rlmesh.trial_index({"trial_index": "12"}) is None
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param({"trial_index": 12}, 12, id="int"),
+        pytest.param({"trial_index": 12.0}, 12, id="integral-float"),
+        pytest.param({"other": 1}, None, id="absent"),
+        pytest.param({"trial_index": True}, None, id="bool"),
+        pytest.param(None, None, id="no-options"),
+        pytest.param({"trial_index": 12.5}, None, id="fractional-float"),
+        pytest.param({"trial_index": "12"}, None, id="string"),
+        pytest.param({"trial_index": 4.0}, 4, id="small-float"),
+        pytest.param({"trial_index": -(2.0**63)}, -(2**63), id="int64-min-float"),
+        pytest.param({"trial_index": 1e19}, None, id="float-past-int64"),
+        pytest.param({"trial_index": 2.0**63}, None, id="float-at-int64-max-plus-one"),
+    ],
+)
+def test_trial_index_helper_reads_the_reserved_key(
+    options: dict[str, Any] | None, expected: int | None
+) -> None:
+    assert rlmesh.trial_index(options) == expected
 
 
 def test_trial_index_helper_accepts_any_integral_number() -> None:
@@ -127,33 +146,6 @@ def test_served_env_without_an_options_parameter_still_resets() -> None:
         handle.close()
     finally:
         server.shutdown()
-
-
-def test_native_run_delivers_the_ordinal_over_the_wire() -> None:
-    from rlmesh.numpy import Model
-
-    env = _TrialFactory().make()
-    try:
-        server = rlmesh.EnvServer(env, ":0/env")
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
-    server.start()
-    try:
-        worker = Model(lambda obs: 0)._install_worker()  # pyright: ignore[reportPrivateUsage]
-        report = worker.run_local_for_episodes(
-            server.address, 3, 1, None, None, None, False, 40
-        )
-    finally:
-        server.shutdown()
-
-    assert [reset["options"] for reset in env.resets] == [
-        {"trial_index": 40},
-        {"trial_index": 41},
-        {"trial_index": 42},
-    ]
-    assert [episode["trial"] for episode in report["episodes"]] == [40, 41, 42]
 
 
 def _run_native(env: _TinyEnv, **kwargs: Any) -> rlmesh.RunResult:

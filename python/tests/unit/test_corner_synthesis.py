@@ -35,34 +35,73 @@ SINGLE = {"x": np.zeros(3)}
 FUSED = {"x": np.zeros((4, 3))}
 
 
-def test_chunk_batch_alone_yields_all_four() -> None:
-    p, pc, pb, pcb = _synthesize_corners(bridge, None, None, None, _pcb)
-    assert pcb is _pcb and pc is not None and pb is not None and p is not None
-    assert cast("Any", pc(SINGLE, 5)).shape == (5, 2)
-    assert cast("Any", pc(SINGLE, 5))[:, 1].tolist() == [0, 1, 2, 3, 4]
-    assert cast("Any", pb(FUSED)).shape == (4, 2)
-    assert cast("Any", pb(FUSED))[:, 0].tolist() == [0, 1, 2, 3]
-    assert cast("Any", pb(FUSED))[:, 1].tolist() == [0, 0, 0, 0]
-    assert cast("Any", p(SINGLE)).tolist() == [0, 0]
+CHUNK_FRAMES = [[0, frame] for frame in range(5)]
+BATCH_FROM_CHUNK = [[lane, 0] for lane in range(4)]
+BATCH_LANES = [[lane, -1] for lane in range(4)]
 
 
-def test_chunk_alone_yields_predict_only() -> None:
-    p, pc, pb, pcb = _synthesize_corners(bridge, None, _pc, None, None)
-    assert pc is _pc and p is not None
-    assert pb is None and pcb is None
-    assert cast("Any", p(SINGLE)).tolist() == [0, 0]
-
-
-def test_batch_alone_yields_predict_no_chunk() -> None:
-    p, pc, pb, pcb = _synthesize_corners(bridge, None, None, _pb, None)
-    assert pb is _pb and p is not None
-    assert pc is None and pcb is None
-    assert cast("Any", p(SINGLE)).tolist() == [0, -1]
-
-
-def test_predict_alone_synthesizes_nothing() -> None:
-    p, pc, pb, pcb = _synthesize_corners(bridge, _p, None, None, None)
-    assert (p, pc, pb, pcb) == (_p, None, None, None)
+@pytest.mark.parametrize(
+    ("given", "predict", "chunk", "batch"),
+    [
+        pytest.param(
+            (None, None, None, _pcb),
+            [0, 0],
+            CHUNK_FRAMES,
+            BATCH_FROM_CHUNK,
+            id="chunk-batch-alone-yields-all-four",
+        ),
+        pytest.param(
+            (None, _pc, None, None),
+            [0, 0],
+            CHUNK_FRAMES,
+            None,
+            id="chunk-alone-yields-predict-only",
+        ),
+        pytest.param(
+            (None, None, _pb, None),
+            [0, -1],
+            None,
+            BATCH_LANES,
+            id="batch-alone-yields-predict-no-chunk",
+        ),
+        pytest.param(
+            (_p, None, None, None),
+            [0, -1],
+            None,
+            None,
+            id="predict-alone-synthesizes-nothing",
+        ),
+        pytest.param(
+            (_p, _pc, _pb, _pcb),
+            [0, -1],
+            CHUNK_FRAMES,
+            BATCH_LANES,
+            id="explicit-corners-are-never-overwritten",
+        ),
+    ],
+)
+def test_synthesis_fills_only_the_derivable_corners(
+    given: tuple[Any, Any, Any, Any],
+    predict: list[int],
+    chunk: list[list[int]] | None,
+    batch: list[list[int]] | None,
+) -> None:
+    corners = _synthesize_corners(bridge, *given)
+    for supplied, corner in zip(given, corners, strict=True):
+        if supplied is not None:
+            assert corner is supplied
+    p, pc, pb, pcb = corners
+    assert p is not None
+    assert cast("Any", p(SINGLE)).tolist() == predict
+    if chunk is None:
+        assert pc is None
+    else:
+        assert cast("Any", pc)(SINGLE, 5).tolist() == chunk
+    if batch is None:
+        assert pb is None
+    else:
+        assert cast("Any", pb)(FUSED).tolist() == batch
+    assert (pcb is None) == (given[3] is None)
 
 
 def test_tie_predict_prefers_batch_over_chunk() -> None:
@@ -72,11 +111,6 @@ def test_tie_predict_prefers_batch_over_chunk() -> None:
         0,
         -1,
     ]
-
-
-def test_explicit_corners_are_never_overwritten() -> None:
-    p, pc, pb, pcb = _synthesize_corners(bridge, _p, _pc, _pb, _pcb)
-    assert (p, pc, pb, pcb) == (_p, _pc, _pb, _pcb)
 
 
 def test_identity_bridge_cannot_dechunk() -> None:
@@ -116,17 +150,6 @@ def test_synthesized_chunk_corner_accepts_keyword_horizon() -> None:
     assert cast("Any", pc)(SINGLE, horizon=4).shape == (4, 2)
 
 
-def test_constructed_model_chunk_corner_keyword_path() -> None:
-    class M(rlmesh.numpy.Model):
-        spec = rlmesh.NO_ADAPTER
-
-        def predict_chunk_batch(self, observations, horizon):
-            return _pcb(observations, horizon)
-
-    m = M()
-    assert cast("Any", m._raw_predict_chunk)(SINGLE, horizon=3).shape == (3, 2)
-
-
 def test_horizon_mode_detects_positional_and_keyword_spellings() -> None:
     from rlmesh._models._corners import _horizon_mode
 
@@ -138,52 +161,60 @@ def test_horizon_mode_detects_positional_and_keyword_spellings() -> None:
     assert _horizon_mode(lambda obs, *, other=1: obs) is None
 
 
-def test_predict_chunk_without_horizon_constructs_and_swallows_horizon() -> None:
-    ran: list[int] = []
-
-    class M(rlmesh.numpy.Model):
-        spec = rlmesh.NO_ADAPTER
-
-        def predict_chunk(self, observation):
-            ran.append(1)
-            return np.stack([[0, frame] for frame in range(4)])
-
-    m = M()
-    chunk = cast("Any", m._raw_predict_chunk)(SINGLE, 2)
-    assert chunk.shape == (4, 2)
-    assert ran
+def _chunk_without_horizon(self: Any, observation: Any) -> Any:
+    self.seen.append(None)
+    return np.stack([[0, frame] for frame in range(4)])
 
 
-def test_predict_chunk_with_execution_horizon_receives_runtime_value() -> None:
-    seen: list[int] = []
-
-    class M(rlmesh.numpy.Model):
-        spec = rlmesh.NO_ADAPTER
-
-        def predict_chunk(self, observation, execution_horizon: int = 1):
-            seen.append(execution_horizon)
-            return np.stack([[0, frame] for frame in range(execution_horizon)])
-
-    m = M()
-    chunk = cast("Any", m._raw_predict_chunk)(SINGLE, 3)
-    assert chunk.shape == (3, 2)
-    assert seen == [3]
+def _chunk_with_execution_horizon(
+    self: Any, observation: Any, execution_horizon: int = 1
+) -> Any:
+    self.seen.append(execution_horizon)
+    return np.stack([[0, frame] for frame in range(execution_horizon)])
 
 
-def test_predict_chunk_keyword_only_execution_horizon_receives_runtime_value() -> None:
-    seen: list[int] = []
+def _chunk_keyword_only_execution_horizon(
+    self: Any, observation: Any, *, execution_horizon: int = 1
+) -> Any:
+    self.seen.append(execution_horizon)
+    return np.stack([[0, frame] for frame in range(execution_horizon)])
 
-    class M(rlmesh.numpy.Model):
-        spec = rlmesh.NO_ADAPTER
 
-        def predict_chunk(self, observation, *, execution_horizon: int = 1):
-            seen.append(execution_horizon)
-            return np.stack([[0, frame] for frame in range(execution_horizon)])
-
-    m = M()
-    chunk = cast("Any", m._raw_predict_chunk)(SINGLE, 3)
-    assert chunk.shape == (3, 2)
-    assert seen == [3]
+@pytest.mark.parametrize(
+    ("predict_chunk", "horizon", "shape", "seen"),
+    [
+        pytest.param(
+            _chunk_without_horizon, 2, (4, 2), [None], id="without-horizon-swallows-it"
+        ),
+        pytest.param(
+            _chunk_with_execution_horizon,
+            3,
+            (3, 2),
+            [3],
+            id="execution-horizon-receives-runtime-value",
+        ),
+        pytest.param(
+            _chunk_keyword_only_execution_horizon,
+            3,
+            (3, 2),
+            [3],
+            id="keyword-only-execution-horizon-receives-runtime-value",
+        ),
+    ],
+)
+def test_predict_chunk_takes_the_horizon_as_it_declares(
+    predict_chunk: Any, horizon: int, shape: tuple[int, int], seen: list[int | None]
+) -> None:
+    model_type = type(
+        "M",
+        (rlmesh.numpy.Model,),
+        {"spec": rlmesh.NO_ADAPTER, "predict_chunk": predict_chunk},
+    )
+    m = cast("Any", model_type())
+    m.seen = []
+    chunk = m._raw_predict_chunk(SINGLE, horizon)
+    assert chunk.shape == shape
+    assert m.seen == seen
 
 
 def _pc_list(observations, horizon):

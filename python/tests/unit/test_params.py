@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from typing import cast
 
 import pytest
@@ -31,17 +32,78 @@ def _spec(extra: str = "forbid") -> ParamSpec:
     )
 
 
-def test_resolve_keeps_supplied_and_defers_defaults_to_signature() -> None:
-    assert resolve(_spec(), _make, {"suite": "a"}) == {"suite": "a"}
+def _task_target(*, task: str = "reach") -> None: ...
+
+
+@pytest.mark.parametrize(
+    ("spec", "target", "supplied", "expected"),
+    [
+        pytest.param(_spec(), _make, {"suite": "a"}, {"suite": "a"}, id="supplied"),
+        pytest.param(
+            ParamSpec(Param("task")), _task_target, {}, {}, id="optional-defers"
+        ),
+    ],
+)
+def test_resolve_keeps_supplied_and_defers_defaults_to_signature(
+    spec: ParamSpec,
+    target: Callable[..., object],
+    supplied: dict[str, object],
+    expected: object,
+) -> None:
+    assert resolve(spec, target, supplied) == expected
 
 
 def test_resolve_coerces_integral_float_to_int() -> None:
     assert resolve(_spec(), _make, {"suite": "a", "task_id": 3.0})["task_id"] == 3
 
 
-def test_resolve_rejects_bool_for_int() -> None:
-    with pytest.raises(ParamError, match="expected int, got bool"):
-        resolve(_spec(), _make, {"suite": "a", "task_id": True})
+def _lr_target(*, lr: float = 0.1) -> None: ...
+
+
+def _level_target(*, level: object = 0) -> None: ...
+
+
+@pytest.mark.parametrize(
+    ("spec", "target", "supplied", "match"),
+    [
+        pytest.param(
+            _spec(),
+            _make,
+            {"suite": "a", "task_id": True},
+            "expected int, got bool",
+            id="bool-for-int",
+        ),
+        pytest.param(
+            ParamSpec(Param("lr", "float")),
+            _lr_target,
+            {"lr": float("nan")},
+            "finite float",
+            id="nan-float",
+        ),
+        pytest.param(
+            ParamSpec(Param("lr", "float")),
+            _lr_target,
+            {"lr": float("inf")},
+            "finite float",
+            id="inf-float",
+        ),
+        pytest.param(
+            ParamSpec(Param("level", "enum", choices=(0, 1, 2))),
+            _level_target,
+            {"level": True},
+            "choices",
+            id="bool-for-int-enum-choice",
+        ),
+    ],
+)
+def test_resolve_rejects_an_invalid_scalar(
+    spec: ParamSpec,
+    target: Callable[..., object],
+    supplied: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(ParamError, match=match):
+        resolve(spec, target, supplied)
 
 
 def test_resolve_missing_required_raises_before_construction() -> None:
@@ -195,33 +257,6 @@ def test_load_env_from_spec_factory_kind_builds_a_binding() -> None:
     assert (env.suite, env.task_id) == ("b", 1)
 
 
-def test_resolve_rejects_non_finite_float() -> None:
-    spec = ParamSpec(Param("lr", "float"))
-
-    def target(*, lr: float = 0.1) -> None: ...
-
-    for bad in (float("nan"), float("inf")):
-        with pytest.raises(ParamError, match="finite float"):
-            resolve(spec, target, {"lr": bad})
-
-
-def test_resolve_enum_choices_do_not_accept_bool_as_int() -> None:
-    spec = ParamSpec(Param("level", "enum", choices=(0, 1, 2)))
-
-    def target(*, level: object = 0) -> None: ...
-
-    with pytest.raises(ParamError, match="choices"):
-        resolve(spec, target, {"level": True})
-
-
-def test_optional_param_defers_to_signature_default() -> None:
-    spec = ParamSpec(Param("task"))
-
-    def target(*, task: str = "reach") -> None: ...
-
-    assert resolve(spec, target, {}) == {}
-
-
 def test_to_metadata_preserves_structured_binding() -> None:
     spec = ParamSpec(Param("cfg", "enum"))
 
@@ -289,28 +324,19 @@ def test_vector_canonicalizes_json_list_to_tuple() -> None:
     assert isinstance(out["cam_quat"], tuple)
 
 
-def test_vector_rejects_wrong_length() -> None:
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        pytest.param((1.0, 2.0), "3-vector", id="wrong-length"),
+        pytest.param(1.0, "3-vector", id="non-sequence"),
+        pytest.param((1.0, float("nan"), 0.0), "not finite", id="non-finite-element"),
+        pytest.param((True, 0.0, 0.0), "not a number", id="bool-element"),
+    ],
+)
+def test_vector_rejects_an_invalid_value(value: object, match: str) -> None:
     spec = ParamSpec(Param("cam_pos", type=Vector(3)))
-    with pytest.raises(ParamError, match="3-vector"):
-        resolve(spec, _vec_target, {"cam_pos": (1.0, 2.0)})
-
-
-def test_vector_rejects_non_sequence() -> None:
-    spec = ParamSpec(Param("cam_pos", type=Vector(3)))
-    with pytest.raises(ParamError, match="3-vector"):
-        resolve(spec, _vec_target, {"cam_pos": 1.0})
-
-
-def test_vector_rejects_non_finite_element() -> None:
-    spec = ParamSpec(Param("cam_pos", type=Vector(3)))
-    with pytest.raises(ParamError, match="not finite"):
-        resolve(spec, _vec_target, {"cam_pos": (1.0, float("nan"), 0.0)})
-
-
-def test_vector_rejects_bool_element() -> None:
-    spec = ParamSpec(Param("cam_pos", type=Vector(3)))
-    with pytest.raises(ParamError, match="not a number"):
-        resolve(spec, _vec_target, {"cam_pos": (True, 0.0, 0.0)})
+    with pytest.raises(ParamError, match=match):
+        resolve(spec, _vec_target, {"cam_pos": value})
 
 
 def test_vector_unit_accepts_unit_norm_and_rejects_otherwise() -> None:

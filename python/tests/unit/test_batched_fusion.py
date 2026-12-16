@@ -72,24 +72,30 @@ def test_unstack_rejects_wrong_leading_axis() -> None:
         bridge.tree_unstack(np.zeros((2, 5)), 3)
 
 
-def test_ragged_leaf_raises_instead_of_silent_list() -> None:
-    with pytest.raises(ValueError, match="ragged"):
-        bridge.tree_stack([{"x": np.zeros(2)}, {"x": np.zeros(3)}])
-
-
-def test_none_leaf_raises_instead_of_object_array() -> None:
-    with pytest.raises(ValueError, match="None observation leaf"):
-        bridge.tree_stack([{"x": None}, {"x": None}])
-
-
-def test_ragged_keys_raise_curated_error() -> None:
-    with pytest.raises(ValueError, match="ragged keys across 2 lanes"):
-        bridge.tree_stack([{"x": np.zeros(2)}, {"y": np.zeros(2)}])
-
-
-def test_ragged_container_lengths_raise_curated_error() -> None:
-    with pytest.raises(ValueError, match="ragged container lengths across 2 lanes"):
-        bridge.tree_stack([[np.zeros(2), np.zeros(2)], [np.zeros(2)]])
+@pytest.mark.parametrize(
+    ("lanes", "match"),
+    [
+        pytest.param(
+            [{"x": np.zeros(2)}, {"x": np.zeros(3)}], "ragged", id="ragged-leaf"
+        ),
+        pytest.param(
+            [{"x": None}, {"x": None}], "None observation leaf", id="none-leaf"
+        ),
+        pytest.param(
+            [{"x": np.zeros(2)}, {"y": np.zeros(2)}],
+            "ragged keys across 2 lanes",
+            id="ragged-keys",
+        ),
+        pytest.param(
+            [[np.zeros(2), np.zeros(2)], [np.zeros(2)]],
+            "ragged container lengths across 2 lanes",
+            id="ragged-container-lengths",
+        ),
+    ],
+)
+def test_unstackable_lanes_raise_a_curated_error(lanes: list[Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        bridge.tree_stack(lanes)
 
 
 def test_identity_bridge_unstack_requires_per_lane_list() -> None:

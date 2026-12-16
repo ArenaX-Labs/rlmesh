@@ -6,13 +6,6 @@ import pytest
 import rlmesh
 
 
-def test_trial_index_reads_only_floats_that_fit_int64():
-    assert rlmesh.trial_index({"trial_index": 4.0}) == 4
-    assert rlmesh.trial_index({"trial_index": -(2.0**63)}) == -(2**63)
-    assert rlmesh.trial_index({"trial_index": 1e19}) is None
-    assert rlmesh.trial_index({"trial_index": 2.0**63}) is None
-
-
 class _Spaceless:
     def reset(self, *, seed=None, options=None):
         return 0, {}
