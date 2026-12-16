@@ -524,7 +524,7 @@ impl Controller {
     /// A refusal (`LEASE_BUSY`, `GROUP_BUSY`, `NOT_READY`, ...) leaves the keeper
     /// as it was, parked parts too.
     pub async fn acquire(&self) -> Result<Vec<Lease>, SessionError> {
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         self.leases
             .wait_for_clocks(&self.participant, self.wait_timeout)
             .await?;
