@@ -155,4 +155,4 @@ pub(crate) fn adapted_env(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -27,17 +27,25 @@ const MODEL_SPEC: &str = r#"{
         "output": {"components": [{"role": "action/gripper", "dim": 1, "range": [0.0, 10.0]}]}
     }"#;
 
-struct TagResolver;
+struct JsonResolver {
+    tags: &'static str,
+    spec: &'static str,
+}
+
+const TAG_RESOLVER: JsonResolver = JsonResolver {
+    tags: ENV_TAGS,
+    spec: MODEL_SPEC,
+};
 
 #[async_trait]
-impl RouteResolver for TagResolver {
+impl RouteResolver for JsonResolver {
     async fn resolve(
         &self,
         _route_key: &str,
         env_contract: &EnvContract,
     ) -> Result<Option<RouteConfig>> {
-        let tags: EnvTags = serde_json::from_str(ENV_TAGS).expect("env tags parse");
-        let spec: ModelSpec = serde_json::from_str(MODEL_SPEC).expect("model spec parse");
+        let tags: EnvTags = serde_json::from_str(self.tags).expect("env tags parse");
+        let spec: ModelSpec = serde_json::from_str(self.spec).expect("model spec parse");
         let obs = env_contract
             .observation_space
             .clone()
@@ -283,7 +291,7 @@ async fn spec_handler(
     envs: &[(&str, u32)],
     horizon: u32,
 ) -> (AdaptedModelHandler, Vec<Arc<spaces::EnvContract>>) {
-    let handler = AdaptedModelHandler::new(predict, Some(Arc::new(TagResolver)));
+    let handler = AdaptedModelHandler::new(predict, Some(Arc::new(TAG_RESOLVER)));
     let setup = handler.route_setup().expect("resolver-backed route setup");
     let mut contracts = Vec::with_capacity(envs.len());
     for (env_id, lanes) in envs {
@@ -519,44 +527,10 @@ const IMAGE_MODEL_SPEC: &str = r#"{
                             "components": [{"role": "proprio/gripper", "dim": 1}]}},
         "output": {"components": [{"role": "action/gripper", "dim": 1, "range": [0.0, 10.0]}]}
     }"#;
-
-struct ImageTagResolver;
-
-#[async_trait]
-impl RouteResolver for ImageTagResolver {
-    async fn resolve(
-        &self,
-        _route_key: &str,
-        env_contract: &EnvContract,
-    ) -> Result<Option<RouteConfig>> {
-        let tags: EnvTags = serde_json::from_str(IMAGE_ENV_TAGS).expect("image env tags parse");
-        let spec: ModelSpec =
-            serde_json::from_str(IMAGE_MODEL_SPEC).expect("image model spec parse");
-        let obs = env_contract
-            .observation_space
-            .clone()
-            .expect("contract obs space");
-        let action = env_contract
-            .action_space
-            .clone()
-            .expect("contract action space");
-        let adapter = resolve(
-            &tags,
-            &SpaceView::from(&obs),
-            &SpaceView::from(&action),
-            &spec,
-            true,
-        )
-        .map_err(|err| Error::model(err.message))?;
-        Ok(Some(RouteConfig::new(
-            adapter,
-            obs,
-            action,
-            Box::new(NoCustoms),
-            Box::new(NoEncodings),
-        )))
-    }
-}
+const IMAGE_RESOLVER: JsonResolver = JsonResolver {
+    tags: IMAGE_ENV_TAGS,
+    spec: IMAGE_MODEL_SPEC,
+};
 
 fn image_obs_space() -> spaces::SpaceSpec {
     spaces::spaces::DictSpaceBuilder::new()
@@ -633,7 +607,7 @@ fn grouped_image_obs(env_id: &str, seed: u32, value: f32) -> ModelObservation {
 async fn camera_grouped_predict_timing() {
     let echo = EchoModel::new(true, false);
     let handler_predict = Arc::clone(&echo) as Arc<dyn PredictFn>;
-    let mut handler = AdaptedModelHandler::new(handler_predict, Some(Arc::new(ImageTagResolver)));
+    let mut handler = AdaptedModelHandler::new(handler_predict, Some(Arc::new(IMAGE_RESOLVER)));
     let setup = handler.route_setup().expect("resolver-backed route setup");
     let names: Vec<String> = (0..32).map(|i| format!("cam-{i}")).collect();
     for name in &names {
@@ -811,7 +785,7 @@ mod mixed_spec_less {
         async fn resolve(&self, key: &str, contract: &EnvContract) -> Result<Option<RouteConfig>> {
             self.0.resolve(key, contract).await?;
             if key == "routed" {
-                TagResolver.resolve(key, contract).await
+                TAG_RESOLVER.resolve(key, contract).await
             } else {
                 Ok(None)
             }
@@ -1126,42 +1100,40 @@ async fn resolve_once(
         .await
 }
 
-async fn frame_count(handler: &mut AdaptedModelHandler, obs: ModelObservation) -> usize {
-    let frames = handler
-        .predict_chunked(obs)
-        .await
-        .expect("predict succeeds");
-    1 + frames.replay.len()
-}
-
 #[tokio::test]
-async fn resolve_refuses_a_horizon_over_the_bound() {
-    let error = resolve_once(
-        DeclaredChunkModel::new(4, None),
-        Arc::new(TagResolver),
-        1,
-        MAX_EXECUTION_HORIZON + 1,
-    )
-    .await
-    .expect_err("over the bound");
-    assert!(
-        error
-            .to_string()
-            .contains(&MAX_EXECUTION_HORIZON.to_string()),
-        "the bound should name itself: {error}"
-    );
-}
-
-#[tokio::test]
-async fn resolve_accepts_the_horizon_bound_exactly() {
-    resolve_once(
-        DeclaredChunkModel::new(4, None),
-        Arc::new(TagResolver),
-        1,
-        MAX_EXECUTION_HORIZON,
-    )
-    .await
-    .expect("the bound itself resolves");
+async fn resolve_bounds_the_horizon_and_answers_the_declared_chunk() {
+    let bound = MAX_EXECUTION_HORIZON.to_string();
+    let rows = [
+        (
+            "over the bound",
+            4,
+            None,
+            1,
+            MAX_EXECUTION_HORIZON + 1,
+            Err(bound.as_str()),
+        ),
+        ("at the bound", 4, None, 1, MAX_EXECUTION_HORIZON, Ok(None)),
+        (
+            "over the declared chunk",
+            6,
+            Some(6),
+            1,
+            8,
+            Err("native_chunk=6"),
+        ),
+        ("at the declared chunk", 6, Some(6), 1, 6, Ok(Some(6))),
+        ("undeclared", 6, None, 1, 4, Ok(None)),
+        ("served lanes", 6, Some(6), 4, 4, Ok(Some(6))),
+    ];
+    for (row, emit, declared, lanes, horizon, expected) in rows {
+        let model = DeclaredChunkModel::new(emit, declared);
+        let resolved = resolve_once(model, Arc::new(TAG_RESOLVER), lanes, horizon).await;
+        match (resolved, expected) {
+            (Ok(needs), Ok(native)) => assert_eq!(needs.native_chunk, native, "{row}"),
+            (Err(error), Err(text)) => assert!(error.to_string().contains(text), "{row}: {error}"),
+            (resolved, expected) => panic!("{row}: {resolved:?}, expected {expected:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -1180,7 +1152,7 @@ async fn the_horizon_doors_guard_the_spec_less_branch_too() {
 async fn resolve_refuses_a_declared_chunk_with_no_chunk_corner() {
     let error = resolve_once(
         DeclaredChunkModel::cornerless(6),
-        Arc::new(TagResolver),
+        Arc::new(TAG_RESOLVER),
         1,
         1,
     )
@@ -1193,101 +1165,38 @@ async fn resolve_refuses_a_declared_chunk_with_no_chunk_corner() {
 }
 
 #[tokio::test]
-async fn resolve_refuses_a_horizon_over_the_declared_chunk() {
-    let error = resolve_once(
-        DeclaredChunkModel::new(6, Some(6)),
-        Arc::new(TagResolver),
-        1,
-        8,
-    )
-    .await
-    .expect_err("h > K");
-    assert!(
-        error.to_string().contains("native_chunk=6"),
-        "unexpected error: {error}"
-    );
-}
-
-#[tokio::test]
-async fn resolve_answers_the_declared_native_chunk() {
-    let needs = resolve_once(
-        DeclaredChunkModel::new(6, Some(6)),
-        Arc::new(TagResolver),
-        1,
-        6,
-    )
-    .await
-    .expect("h == K resolves");
-    assert_eq!(needs.native_chunk, Some(6));
-}
-
-#[tokio::test]
-async fn resolve_answers_none_when_undeclared() {
-    let needs = resolve_once(
-        DeclaredChunkModel::new(6, None),
-        Arc::new(TagResolver),
-        1,
-        4,
-    )
-    .await
-    .expect("undeclared resolves");
-    assert_eq!(needs.native_chunk, None);
-}
-
-#[tokio::test]
-async fn served_resolve_sees_no_lanes() {
-    resolve_once(
-        DeclaredChunkModel::new(6, Some(6)),
-        Arc::new(TagResolver),
-        4,
-        4,
-    )
-    .await
-    .expect("the engine carries no lane check");
-}
-
-#[tokio::test]
-async fn a_declared_model_replays_the_horizon_prefix_of_its_whole_chunk() {
-    let model = DeclaredChunkModel::new(6, Some(6));
-    let (mut handler, contracts) =
-        spec_handler(model as Arc<dyn PredictFn>, &[("env-a", 1)], 4).await;
-    let obs = single_obs_with_episode("env-a", 1.0, "ep", None, &contracts[0]);
-    assert_eq!(frame_count(&mut handler, obs).await, 4);
-}
-
-#[tokio::test]
-async fn a_declared_model_at_the_full_horizon_replays_every_frame() {
-    let model = DeclaredChunkModel::new(6, Some(6));
-    let (mut handler, contracts) =
-        spec_handler(model as Arc<dyn PredictFn>, &[("env-a", 1)], 6).await;
-    let obs = single_obs_with_episode("env-a", 1.0, "ep", None, &contracts[0]);
-    assert_eq!(frame_count(&mut handler, obs).await, 6);
-}
-
-#[tokio::test]
-async fn a_declared_model_that_slices_its_own_chunk_fails_the_predict() {
-    let model = DeclaredChunkModel::new(4, Some(6));
-    let (mut handler, contracts) =
-        spec_handler(model as Arc<dyn PredictFn>, &[("env-a", 1)], 4).await;
-    let obs = single_obs_with_episode("env-a", 1.0, "ep", None, &contracts[0]);
-    let error = handler
-        .predict_chunked(obs)
-        .await
-        .expect_err("a declared K is exact");
-    let message = error.to_string();
-    assert!(
-        message.contains("native_chunk=6") && message.contains("4"),
-        "the error should name both lengths: {message}"
-    );
-}
-
-#[tokio::test]
-async fn an_undeclared_short_chunk_replays_what_there_is() {
-    let model = DeclaredChunkModel::new(3, None);
-    let (mut handler, contracts) =
-        spec_handler(model as Arc<dyn PredictFn>, &[("env-a", 1)], 6).await;
-    let obs = single_obs_with_episode("env-a", 1.0, "ep", None, &contracts[0]);
-    assert_eq!(frame_count(&mut handler, obs).await, 3);
+async fn a_chunked_predict_replays_the_horizon_prefix_of_the_chunk() {
+    let rows = [
+        ("a declared chunk under the horizon", 6, Some(6), 4, Ok(4)),
+        ("a declared chunk at the full horizon", 6, Some(6), 6, Ok(6)),
+        (
+            "a declared chunk the model slices",
+            4,
+            Some(6),
+            4,
+            Err(["native_chunk=6", "4"]),
+        ),
+        ("an undeclared short chunk", 3, None, 6, Ok(3)),
+    ];
+    for (row, emit, declared, horizon, expected) in rows {
+        let model = DeclaredChunkModel::new(emit, declared);
+        let (mut handler, contracts) =
+            spec_handler(model as Arc<dyn PredictFn>, &[("env-a", 1)], horizon).await;
+        let obs = single_obs_with_episode("env-a", 1.0, "ep", None, &contracts[0]);
+        let frames = handler.predict_chunked(obs).await;
+        match (frames, expected) {
+            (Ok(frames), Ok(count)) => assert_eq!(1 + frames.replay.len(), count, "{row}"),
+            (Err(error), Err(texts)) => {
+                let message = error.to_string();
+                assert!(
+                    texts.iter().all(|text| message.contains(text)),
+                    "{row}: {message}"
+                );
+            }
+            (Ok(frames), Err(_)) => panic!("{row}: replayed {} frames", 1 + frames.replay.len()),
+            (Err(error), Ok(_)) => panic!("{row}: {error}"),
+        }
+    }
 }
 
 #[test]
@@ -1329,43 +1238,10 @@ const STACK_MODEL_SPEC: &str = r#"{
                   "stack": 3},
         "output": {"components": [{"role": "action/gripper", "dim": 1, "range": [0.0, 10.0]}]}
     }"#;
-
-struct StackResolver;
-
-#[async_trait]
-impl RouteResolver for StackResolver {
-    async fn resolve(
-        &self,
-        _route_key: &str,
-        env_contract: &EnvContract,
-    ) -> Result<Option<RouteConfig>> {
-        let tags: EnvTags = serde_json::from_str(STACK_ENV_TAGS).expect("env tags parse");
-        let spec: ModelSpec = serde_json::from_str(STACK_MODEL_SPEC).expect("spec parse");
-        let obs = env_contract
-            .observation_space
-            .clone()
-            .expect("contract obs space");
-        let action = env_contract
-            .action_space
-            .clone()
-            .expect("contract action space");
-        let adapter = resolve(
-            &tags,
-            &SpaceView::from(&obs),
-            &SpaceView::from(&action),
-            &spec,
-            true,
-        )
-        .map_err(|err| Error::model(err.message))?;
-        Ok(Some(RouteConfig::new(
-            adapter,
-            obs,
-            action,
-            Box::new(NoCustoms),
-            Box::new(NoEncodings),
-        )))
-    }
-}
+const STACK_RESOLVER: JsonResolver = JsonResolver {
+    tags: STACK_ENV_TAGS,
+    spec: STACK_MODEL_SPEC,
+};
 
 fn cam_obs_space() -> spaces::SpaceSpec {
     spaces::spaces::DictSpaceBuilder::new()
@@ -1474,7 +1350,7 @@ async fn stacked_handler(
     });
     let handler = AdaptedModelHandler::new(
         Arc::clone(&recorder) as Arc<dyn PredictFn>,
-        Some(Arc::new(StackResolver) as Arc<dyn RouteResolver>),
+        Some(Arc::new(STACK_RESOLVER) as Arc<dyn RouteResolver>),
     );
     let needs = handler
         .route_setup()
@@ -1512,7 +1388,7 @@ async fn a_stacked_route_needs_history_only_when_the_runtime_offers_it() {
 
     let handler = AdaptedModelHandler::new(
         EchoModel::new(false, false) as Arc<dyn PredictFn>,
-        Some(Arc::new(TagResolver) as Arc<dyn RouteResolver>),
+        Some(Arc::new(TAG_RESOLVER) as Arc<dyn RouteResolver>),
     );
     let needs = handler
         .route_setup()
@@ -1637,43 +1513,6 @@ const PLAIN_MODEL_SPEC: &str = r#"{
         "input": {"type": "state", "components": ["proprio/gripper"]},
         "output": {"components": [{"role": "action/joint_pos", "dim": 2}]}
     }"#;
-
-struct PreviousResolver(&'static str);
-
-#[async_trait]
-impl RouteResolver for PreviousResolver {
-    async fn resolve(
-        &self,
-        _route_key: &str,
-        env_contract: &EnvContract,
-    ) -> Result<Option<RouteConfig>> {
-        let tags: EnvTags = serde_json::from_str(PREVIOUS_ENV_TAGS).expect("env tags parse");
-        let spec: ModelSpec = serde_json::from_str(self.0).expect("spec parse");
-        let obs = env_contract
-            .observation_space
-            .clone()
-            .expect("contract obs space");
-        let action = env_contract
-            .action_space
-            .clone()
-            .expect("contract action space");
-        let adapter = resolve(
-            &tags,
-            &SpaceView::from(&obs),
-            &SpaceView::from(&action),
-            &spec,
-            true,
-        )
-        .map_err(|err| Error::model(err.message))?;
-        Ok(Some(RouteConfig::new(
-            adapter,
-            obs,
-            action,
-            Box::new(NoCustoms),
-            Box::new(NoEncodings),
-        )))
-    }
-}
 
 fn g_obs_space() -> spaces::SpaceSpec {
     spaces::spaces::DictSpaceBuilder::new()
@@ -1811,7 +1650,10 @@ async fn previous_handler(
     });
     let handler = AdaptedModelHandler::new(
         Arc::clone(&recorder) as Arc<dyn PredictFn>,
-        Some(Arc::new(PreviousResolver(spec)) as Arc<dyn RouteResolver>),
+        Some(Arc::new(JsonResolver {
+            tags: PREVIOUS_ENV_TAGS,
+            spec,
+        }) as Arc<dyn RouteResolver>),
     );
     let needs = handler
         .route_setup()
@@ -2043,7 +1885,7 @@ async fn fresh_lanes_are_admitted_against_the_endpoint_window_budget() {
     });
     let mut handler = AdaptedModelHandler::new(
         recorder as Arc<dyn PredictFn>,
-        Some(Arc::new(StackResolver) as Arc<dyn RouteResolver>),
+        Some(Arc::new(STACK_RESOLVER) as Arc<dyn RouteResolver>),
     );
     handler.history_limit = 2 * LANE_BYTES;
     let setup = handler.route_setup().expect("resolver-backed");

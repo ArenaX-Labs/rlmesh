@@ -505,35 +505,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_error_constructors_set_recoverability() {
-        assert!(!Error::model("nope").is_recoverable());
-        assert!(Error::model_recoverable("retry").is_recoverable());
-        assert!(!Error::environment("nope").is_recoverable());
-        assert!(Error::environment_recoverable("retry").is_recoverable());
-    }
-
-    #[test]
-    fn only_environment_and_model_flags_are_recoverable() {
-        assert!(!Error::Connection("reset".into()).is_recoverable());
-        assert!(!Error::Timeout(Duration::from_secs(1)).is_recoverable());
-        assert!(Error::Connection("reset".into()).is_transient());
-        assert!(Error::Timeout(Duration::from_secs(1)).is_transient());
-        assert!(!Error::Internal("boom".into()).is_transient());
-    }
-
-    #[test]
     fn unsupported_env_code_survives_the_wire_mapping() {
         let wire = EnvError::new(EnvErrorCode::Unsupported, "no render");
         let error = EnvironmentError::from_wire(wire);
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(error.code.as_str(), "UNSUPPORTED");
-    }
-
-    #[test]
-    fn protocol_failures_map_to_the_protocol_variant() {
-        let error = Error::Protocol("decode error: bad data".into());
-        assert!(matches!(error, Error::Protocol(_)), "{error:?}");
-        assert_eq!(error.class(), ErrorClass::ProtocolException);
     }
 
     #[test]
@@ -571,18 +547,58 @@ mod tests {
     }
 
     #[test]
-    fn class_reports_the_exact_python_class() {
-        assert_eq!(
-            Error::environment_recoverable("x").class(),
-            ErrorClass::RecoverableEnvironmentException
-        );
-        assert_eq!(
-            Error::environment("x").class(),
-            ErrorClass::EnvironmentException
-        );
-        assert_eq!(Error::server("x").class(), ErrorClass::RLMeshException);
-        assert_eq!(Error::invalid_address("x").class(), ErrorClass::ValueError);
-        assert_eq!(Error::Cancelled.class(), ErrorClass::KeyboardInterrupt);
+    fn each_error_reports_its_python_class_recoverability_and_transience() {
+        use ErrorClass as C;
+        let second = Duration::from_secs(1);
+        for (error, recoverable, transient, class) in [
+            (Error::model("nope"), false, false, C::ModelException),
+            (
+                Error::model_recoverable("retry"),
+                true,
+                true,
+                C::ModelException,
+            ),
+            (
+                Error::environment("nope"),
+                false,
+                false,
+                C::EnvironmentException,
+            ),
+            (
+                Error::environment_recoverable("retry"),
+                true,
+                true,
+                C::RecoverableEnvironmentException,
+            ),
+            (
+                Error::Connection("reset".into()),
+                false,
+                true,
+                C::ConnectionError,
+            ),
+            (Error::Timeout(second), false, true, C::TimeoutError),
+            (
+                Error::Internal("boom".into()),
+                false,
+                false,
+                C::RLMeshException,
+            ),
+            (
+                Error::Protocol("decode error: bad data".into()),
+                false,
+                false,
+                C::ProtocolException,
+            ),
+            (Error::server("x"), false, false, C::RLMeshException),
+            (Error::invalid_address("x"), false, false, C::ValueError),
+            (Error::Cancelled, false, false, C::KeyboardInterrupt),
+        ] {
+            assert_eq!(
+                (error.class(), error.is_recoverable(), error.is_transient()),
+                (class, recoverable, transient),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

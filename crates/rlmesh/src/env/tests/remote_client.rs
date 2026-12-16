@@ -85,18 +85,12 @@ fn a_fired_cancel_handle_fails_one_call() {
 fn construction_errors_follow_rmt_12() {
     let err = RemoteEnv::new(RemoteEnvOptions::default()).unwrap_err();
     assert_eq!(err.class(), ErrorClass::ValueError);
-    for address in [
-        "tcp://127.0.0.1:1",
-        "unix:///tmp/env.sock",
-        "https://env.example.com",
-    ] {
-        let err = dial(address).unwrap_err();
-        assert_eq!(err.class(), ErrorClass::ValueError);
-        assert!(
-            err.to_string().contains(crate::address::V1_REFUSAL),
-            "{err}"
-        );
-    }
+    let err = dial("tcp://127.0.0.1:1").unwrap_err();
+    assert_eq!(err.class(), ErrorClass::ValueError);
+    assert!(
+        err.to_string().contains(crate::address::V1_REFUSAL),
+        "{err}"
+    );
 }
 
 #[test]

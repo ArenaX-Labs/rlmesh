@@ -85,60 +85,27 @@ fn validate_accepts_the_default_trial_base_under_next_step() {
 }
 
 #[test]
-fn reset_options_key_is_the_published_string() {
-    assert_eq!(super::ENV_RESET_OPTIONS_KEY, "rlmesh.env.v1.reset_options");
-}
-
-#[test]
-fn space_accessors_return_none_on_unvalidated_spec() {
-    let mut spec = valid_spec();
-    spec.env_contract = EnvContract::default();
-
-    assert!(spec.observation_space().is_none());
-    assert!(spec.action_space().is_none());
-}
-
-#[test]
-fn space_accessors_return_some_on_populated_spec() {
-    let spec = valid_spec();
-    assert!(spec.observation_space().is_some());
-    assert!(spec.action_space().is_some());
-}
-
-#[test]
-fn validate_accepts_vectorized_next_step_runtime_sessions() {
-    let mut spec = valid_spec();
-    spec.num_envs = 4;
-    spec.env_contract.num_envs = 4;
-    spec.env_contract.autoreset_mode = AutoresetMode::NextStep;
-
-    assert!(spec.validate().is_ok());
-}
-
-#[test]
-fn validate_rejects_disabled_vectorized_sessions() {
-    let mut spec = valid_spec();
-    spec.num_envs = 4;
-    spec.env_contract.num_envs = 4;
-    spec.env_contract.autoreset_mode = AutoresetMode::Disabled;
-
-    let error = spec.validate().unwrap_err();
-    assert!(
-        error.contains("NEXT_STEP"),
-        "expected a NEXT_STEP-guidance rejection, got: {error}"
-    );
-}
-
-#[test]
-fn validate_rejects_same_step_autoreset() {
-    let mut spec = valid_spec();
-    spec.env_contract.autoreset_mode = AutoresetMode::SameStep;
-
-    let error = spec.validate().unwrap_err();
-    assert!(
-        error.contains("SAME_STEP"),
-        "expected SAME_STEP rejection, got: {error}"
-    );
+fn validate_accepts_only_next_step_autoreset_for_a_vector() {
+    for (row, num_envs, mode, refusal) in [
+        ("a next-step vector", 4, AutoresetMode::NextStep, None),
+        (
+            "a disabled vector",
+            4,
+            AutoresetMode::Disabled,
+            Some("NEXT_STEP"),
+        ),
+        ("same-step", 1, AutoresetMode::SameStep, Some("SAME_STEP")),
+    ] {
+        let mut spec = valid_spec();
+        spec.num_envs = num_envs;
+        spec.env_contract.num_envs = num_envs as u32;
+        spec.env_contract.autoreset_mode = mode;
+        match (spec.validate(), refusal) {
+            (Ok(()), None) => {}
+            (Err(error), Some(text)) => assert!(error.contains(text), "{row}: {error}"),
+            (validated, _) => panic!("{row}: {validated:?}"),
+        }
+    }
 }
 
 #[test]

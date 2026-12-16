@@ -7,33 +7,6 @@ fn unit_box() -> Box {
 }
 
 #[test]
-fn shape_example_round_trips() {
-    let pos = unit_box();
-    let id = Discrete::new(
-        4,
-        DiscreteOptions {
-            start: 1,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let obs = Dict::new([("pos", SpaceSpec::from(&pos)), ("id", SpaceSpec::from(&id))]).unwrap();
-    assert_eq!(obs.seed(Some(7)), 7);
-    let x = obs.sample().unwrap();
-    assert!(obs.contains(&x));
-    assert_eq!(obs.keys().collect::<Vec<_>>(), ["id", "pos"]);
-    assert_eq!(
-        obs["pos"].as_box().unwrap().low(),
-        Some(BoxBound::Uniform(Bound::Float(-1.0)))
-    );
-    assert_eq!(obs.len(), 2);
-    assert!(obs.contains_key("id") && !obs.contains_key("nope"));
-    assert!(obs.get("nope").is_none());
-    assert_eq!((&obs).into_iter().rev().collect::<Vec<_>>(), ["pos", "id"]);
-    assert_eq!(obs.items().len(), 2);
-}
-
-#[test]
 fn seeding_reproduces_and_clones_share_the_rng() {
     let space = unit_box();
     let other = space.clone();
@@ -196,12 +169,30 @@ fn kind_spellings_match_python() {
 }
 
 #[test]
-fn samples_are_values_of_python_kinds() {
+fn a_dict_reads_like_python_and_samples_values_of_python_kinds() {
     let pos = unit_box();
-    let id = Discrete::new(4, DiscreteOptions::default()).unwrap();
+    let id = Discrete::new(
+        4,
+        DiscreteOptions {
+            start: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let obs = Dict::new([("pos", SpaceSpec::from(&pos)), ("id", SpaceSpec::from(&id))]).unwrap();
-    obs.seed(Some(1));
+    assert_eq!(obs.keys().collect::<Vec<_>>(), ["id", "pos"]);
+    assert_eq!((&obs).into_iter().rev().collect::<Vec<_>>(), ["pos", "id"]);
+    assert_eq!((obs.len(), obs.items().len()), (2, 2));
+    assert!(obs.contains_key("id") && !obs.contains_key("nope"));
+    assert!(obs.get("nope").is_none());
+    assert_eq!(
+        obs["pos"].as_box().unwrap().low(),
+        Some(BoxBound::Uniform(Bound::Float(-1.0)))
+    );
+
+    assert_eq!(obs.seed(Some(7)), 7);
     let value = obs.sample().unwrap();
+    assert!(obs.contains(&value));
     let map = value.as_dict().unwrap();
     assert_eq!(
         map.keys().collect::<Vec<_>>(),
@@ -213,7 +204,7 @@ fn samples_are_values_of_python_kinds() {
         (&[3usize][..], DType::Float32)
     );
     let n = map.get("id").unwrap().as_int().unwrap();
-    assert!((0..4).contains(&n));
+    assert!((1..5).contains(&n), "{n}");
 }
 
 #[test]

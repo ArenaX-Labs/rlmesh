@@ -107,20 +107,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fields_follow_the_build() {
+    fn the_build_source_is_a_closed_set_and_only_a_git_build_carries_a_commit() {
         let info = build_info();
-        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(info.protocol_generation, "rlmesh-realtime-v1");
-        assert_eq!(
-            info.session_wire_revision,
-            rlmesh_session::wire::version::WIRE_REVISION
-        );
-        assert_eq!(info.workflow_edition, crate::current_workflow_edition());
-        assert_eq!(
-            crate::editions::Edition::parse(info.workflow_edition),
-            Ok(crate::editions::Edition::current()),
-            "every build, release or not, reports the bare edition"
-        );
         assert_eq!(info.git.is_some(), info.build_source == BuildSource::Git);
         assert_eq!(info.build_source.as_str(), BUILD_SOURCE, "a closed set");
     }

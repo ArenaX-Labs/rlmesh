@@ -23,25 +23,59 @@ fn register(name: &str, f: impl Fn(&Value) -> crate::Result<Value> + Send + Sync
 }
 #[test]
 fn a_spec_built_in_code_round_trips_through_json_and_metadata() {
-    let spec = ModelSpec::new(
-        dict([
-            ("z", Text::new(INSTRUCTION).into()),
-            ("a", Image::new(IMAGE_PRIMARY).into()),
-        ]),
-        action(),
-    );
-    assert_eq!(
-        ModelSpec::from_json(&spec.to_json().unwrap()).unwrap(),
-        spec
-    );
-    assert_eq!(
-        ModelSpec::from_dict(&spec.to_dict().unwrap()).unwrap(),
-        spec
-    );
-    assert_eq!(
-        ModelSpec::from_metadata(&spec.to_metadata().unwrap()).unwrap(),
-        Some(spec)
-    );
+    let encoding: AcceptSet<RotationEncoding> =
+        serde_json::from_str(r#"["future", "axis_angle"]"#).unwrap();
+    for (row, spec) in [
+        (
+            "a dict of text and image",
+            ModelSpec::new(
+                dict([
+                    ("z", Text::new(INSTRUCTION).into()),
+                    ("a", Image::new(IMAGE_PRIMARY).into()),
+                ]),
+                action(),
+            ),
+        ),
+        (
+            "a state encoding and axis values",
+            ModelSpec::new(
+                state(ConcatPart {
+                    dim: Some(3),
+                    axis_scale: Some(vec![1.0, 2.0, 3.0]),
+                    encoding: Some(StateEncoding::Native(encoding)),
+                    ..ConcatPart::new(EEF_ROT)
+                }),
+                action(),
+            ),
+        ),
+        (
+            "a previous-action source",
+            ModelSpec::new(
+                state(ConcatPart {
+                    source: PartSource::Action,
+                    fill: 2.0,
+                    ..ConcatPart::new(ACTION_GRIPPER)
+                }),
+                action(),
+            ),
+        ),
+    ] {
+        assert_eq!(
+            ModelSpec::from_json(&spec.to_json().unwrap()).unwrap(),
+            spec,
+            "{row}"
+        );
+        assert_eq!(
+            ModelSpec::from_dict(&spec.to_dict().unwrap()).unwrap(),
+            spec,
+            "{row}"
+        );
+        assert_eq!(
+            ModelSpec::from_metadata(&spec.to_metadata().unwrap()).unwrap(),
+            Some(spec),
+            "{row}"
+        );
+    }
 }
 #[test]
 fn parse_checks_run_on_a_spec_built_in_code_when_it_is_serialized() {
@@ -128,22 +162,6 @@ fn metadata_type_errors_are_resolution_errors_and_absence_is_none() {
         Error::adapter_resolution("authored").class(),
         ErrorClass::AdapterResolutionError
     );
-}
-#[test]
-fn state_encodings_and_axis_values_round_trip() {
-    let encoding: AcceptSet<RotationEncoding> =
-        serde_json::from_str(r#"["future", "axis_angle"]"#).unwrap();
-    let spec = ModelSpec::new(
-        state(ConcatPart {
-            dim: Some(3),
-            axis_scale: Some(vec![1.0, 2.0, 3.0]),
-            encoding: Some(StateEncoding::Native(encoding)),
-            ..ConcatPart::new(EEF_ROT)
-        }),
-        action(),
-    );
-    let text = spec.to_json().unwrap();
-    assert_eq!(ModelSpec::from_json(&text).unwrap(), spec);
 }
 
 fn box_spec(width: usize) -> crate::spaces::SpaceSpec {
@@ -270,28 +288,55 @@ fn inverse_checks_are_value_distinct_and_fail_with_resolution_class() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let value = adapter.transform_obs(floats(&[0., 0., 0., 1.])).unwrap();
     assert!(matches!(value, Value::Tuple(_)));
-}
-#[test]
-fn an_unregistered_encoding_arm_is_a_resolution_error() {
-    let spec = ModelSpec::new(
-        state(custom_rotation(Some("parity:test:no-such-arm"), None)),
-        action(),
-    );
+
+    register("parity:test:not-inverse", |_: &Value| {
+        Ok(floats(&[1., 0., 0., 0.]))
+    });
+    let part = custom_rotation(Some("parity:test:counted"), Some("parity:test:not-inverse"));
     let err = resolve(
         &rotation_tags(),
         &box_spec(4),
         &box_spec(1),
-        &spec,
+        &ModelSpec::new(state(part), action()),
         Default::default(),
     )
     .err()
     .unwrap();
     assert_eq!(err.class(), ErrorClass::AdapterResolutionError);
     assert!(
-        err.to_string()
-            .contains("unregistered custom encoding entrypoint"),
+        err.to_string().contains("failed its inverse self-check"),
         "{err}"
     );
+}
+#[test]
+fn an_unregistered_entrypoint_is_a_resolution_error() {
+    for (row, tags, width, spec, options, text) in [
+        (
+            "an encoding arm",
+            rotation_tags(),
+            4,
+            ModelSpec::new(
+                state(custom_rotation(Some("parity:test:no-such-arm"), None)),
+                action(),
+            ),
+            ResolveOptions::default(),
+            "unregistered custom encoding entrypoint",
+        ),
+        (
+            "a trusted custom input",
+            flat_tags(),
+            1,
+            ModelSpec::new(Custom::new("parity:unregistered:input"), action()),
+            trusted(),
+            "unregistered custom input entrypoint",
+        ),
+    ] {
+        let err = resolve(&tags, &box_spec(width), &box_spec(1), &spec, options)
+            .err()
+            .unwrap();
+        assert_eq!(err.class(), ErrorClass::AdapterResolutionError, "{row}");
+        assert!(err.to_string().contains(text), "{row}: {err}");
+    }
 }
 
 #[test]
@@ -388,22 +433,6 @@ fn typed_metadata_refuses_nonfinite_numbers_instead_of_converting_them_to_null()
 }
 
 #[test]
-fn previous_action_source_round_trips_as_a_single_state_leaf() {
-    let spec = ModelSpec::new(
-        state(ConcatPart {
-            source: PartSource::Action,
-            fill: 2.0,
-            ..ConcatPart::new(ACTION_GRIPPER)
-        }),
-        action(),
-    );
-    assert_eq!(
-        ModelSpec::from_json(&spec.to_json().unwrap()).unwrap(),
-        spec
-    );
-}
-
-#[test]
 fn custom_encoding_numeric_tensors_do_not_pass_through_json() {
     register("parity:test:nan", |_: &Value| {
         Ok(Value::Tensor(crate::Tensor::new(
@@ -463,25 +492,6 @@ fn a_registered_custom_input_runs_untrusted_and_an_unregistered_one_is_refused()
     assert_eq!(
         err.to_string(),
         "custom input entrypoint requires trust_entrypoints=True"
-    );
-}
-
-#[test]
-fn trusted_unregistered_custom_entrypoint_is_resolution_error() {
-    let spec = ModelSpec::new(Custom::new("parity:unregistered:input"), action());
-    let err = resolve(
-        &flat_tags(),
-        &box_spec(1),
-        &box_spec(1),
-        &spec,
-        ResolveOptions::default().trust_entrypoints(true),
-    )
-    .err()
-    .unwrap();
-    assert_eq!(err.class(), ErrorClass::AdapterResolutionError);
-    assert!(
-        err.to_string()
-            .contains("unregistered custom input entrypoint")
     );
 }
 

@@ -16,7 +16,7 @@ mod runs;
 
 type Reset = (Option<i64>, Option<InfoDict>);
 
-struct Steps {
+pub(crate) struct Steps {
     step: i64,
     closes: Arc<AtomicUsize>,
     resets: Arc<Mutex<Vec<Reset>>>,
@@ -25,7 +25,7 @@ struct Steps {
 }
 
 impl Steps {
-    fn new() -> Steps {
+    pub(crate) fn new() -> Steps {
         Steps {
             step: 0,
             closes: Arc::default(),

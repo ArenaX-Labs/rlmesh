@@ -79,47 +79,39 @@ fn close_env_on_shutdown_false_leaves_the_env_open() {
 }
 
 #[test]
-fn an_authored_failure_reads_op_failed_at_the_client() {
-    let counters = Arc::new(Counters::default());
-    let mut env = Counter::new(&counters);
-    env.fail_step = Some(Error::environment_recoverable("try again"));
-    let server = EnvServer::new(env, quick()).unwrap();
-    server.start().unwrap();
-    let mut remote = dial(server.address()).unwrap();
-    reset(&mut remote, None);
-    let err = step(&mut remote, 0).unwrap_err();
-    assert_eq!(err.class(), ErrorClass::RecoverableEnvironmentException);
-    assert_eq!(err.to_string(), "[INTERNAL] step failed: try again");
-    drop(remote);
-    server.shutdown().unwrap();
-
-    let mut env = Counter::new(&counters);
-    env.fail_step = Some(Error::invalid_argument("boom"));
-    let server = EnvServer::new(env, quick()).unwrap();
-    server.start().unwrap();
-    let mut remote = dial(server.address()).unwrap();
-    reset(&mut remote, None);
-    let err = step(&mut remote, 0).unwrap_err();
-    assert_eq!(err.class(), ErrorClass::EnvironmentException);
-    assert_eq!(err.to_string(), "[INTERNAL] step failed: boom");
-    drop(remote);
-    server.shutdown().unwrap();
-}
-
-#[test]
-fn attached_authored_failures_keep_their_wire_class_and_raw_text() {
-    for (error, class, text) in [
+fn authored_step_failures_keep_their_wire_class_and_raw_text() {
+    for (row, attached, error, class, text) in [
         (
+            "recoverable",
+            false,
             Error::environment_recoverable("try again"),
             ErrorClass::RecoverableEnvironmentException,
             "[INTERNAL] step failed: try again",
         ),
         (
+            "invalid argument",
+            false,
+            Error::invalid_argument("boom"),
+            ErrorClass::EnvironmentException,
+            "[INTERNAL] step failed: boom",
+        ),
+        (
+            "attached recoverable",
+            true,
+            Error::environment_recoverable("try again"),
+            ErrorClass::RecoverableEnvironmentException,
+            "[INTERNAL] step failed: try again",
+        ),
+        (
+            "attached environment",
+            true,
             Error::environment("failed"),
             ErrorClass::EnvironmentException,
             "[INTERNAL] step failed: failed",
         ),
         (
+            "attached invalid argument",
+            true,
             Error::invalid_argument("bad value"),
             ErrorClass::EnvironmentException,
             "[INTERNAL] step failed: bad value",
@@ -127,14 +119,18 @@ fn attached_authored_failures_keep_their_wire_class_and_raw_text() {
     ] {
         let counters = Arc::new(Counters::default());
         let mut env = Counter::new(&counters);
-        env.fail_step = Some(crate::binding::AttachedError::attach(error, ()));
+        env.fail_step = Some(if attached {
+            crate::binding::AttachedError::attach(error, ())
+        } else {
+            error
+        });
         let server = EnvServer::new(env, quick()).unwrap();
         server.start().unwrap();
         let mut remote = dial(server.address()).unwrap();
         reset(&mut remote, None);
         let err = step(&mut remote, 0).unwrap_err();
-        assert_eq!(err.class(), class);
-        assert_eq!(err.to_string(), text);
+        assert_eq!(err.class(), class, "{row}");
+        assert_eq!(err.to_string(), text, "{row}");
         drop(remote);
         server.shutdown().unwrap();
     }

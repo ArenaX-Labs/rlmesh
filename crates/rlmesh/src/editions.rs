@@ -448,6 +448,9 @@ mod tests {
                     && message.contains("rebuild the image"),
                 "{message}"
             );
+            let error = validate_workflow_edition(name).expect_err("not a known edition");
+            assert_eq!(error.class(), crate::ErrorClass::ValueError, "{name:?}");
+            assert_eq!(error.to_string(), message);
         }
     }
 
@@ -526,16 +529,6 @@ mod tests {
         assert!(
             err.to_string().contains("edition = \"2026.12\"")
                 && err.to_string().contains("workflow_edition = \"2027.06\""),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn an_unknown_edition_is_a_value_error() {
-        let err = validate_workflow_edition("2099.01").unwrap_err();
-        assert_eq!(err.class(), crate::ErrorClass::ValueError);
-        assert!(
-            err.to_string().contains("upgrade the rlmesh runtime"),
             "{err}"
         );
     }

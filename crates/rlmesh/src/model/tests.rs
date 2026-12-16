@@ -1,47 +1,16 @@
 use super::*;
 use crate::binding::model::{RunLocalOptions, run_model_local};
 use crate::binding::spaces;
-use crate::spaces::{Discrete, DiscreteOptions, Space};
+use crate::spaces::Space;
 use crate::{Env, EnvServer, EnvServerOptions, ErrorClass, InfoDict, Kwargs, Result, Value};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-struct Steps {
-    step: i64,
-}
-
-impl Env for Steps {
-    fn observation_space(&self) -> Space {
-        Discrete::new(5, DiscreteOptions::default()).unwrap().into()
-    }
-    fn action_space(&self) -> Space {
-        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
-    }
-    fn reset(
-        &mut self,
-        _seed: Option<i64>,
-        _options: Option<&InfoDict>,
-    ) -> Result<(Value, InfoDict)> {
-        self.step = 0;
-        Ok((Value::Int(0), InfoDict::new()))
-    }
-    fn step(&mut self, _action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
-        self.step += 1;
-        Ok((
-            Value::Int(self.step),
-            1.0,
-            self.step >= 3,
-            false,
-            InfoDict::new(),
-        ))
-    }
-}
-
 fn served_env() -> (EnvServer, String) {
     let server = EnvServer::new(
-        Steps { step: 0 },
+        crate::run::tests::Steps::new(),
         EnvServerOptions {
             address: Some(crate::tests::ENV_ADDRESS.into()),
             options: Some(crate::tests::env_serve_options()),

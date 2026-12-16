@@ -261,11 +261,12 @@ mod tests {
     }
 
     #[test]
-    fn ensure_decodable_catches_malformed_requests_without_decoding() {
+    fn malformed_requests_are_refused_by_ensure_decodable_and_decoded_lanes() {
         assert!(observation(&[box_u8(3)]).ensure_decodable().is_ok());
         let mut no_obs = observation(&[box_u8(3)]);
         no_obs.observation = None;
-        assert!(no_obs.ensure_decodable().is_err());
+        assert!(no_obs.ensure_decodable().is_err(), "ensure_decodable");
+        assert!(no_obs.decoded_lanes().is_err(), "decoded_lanes");
         let mut no_contract = observation(&[box_u8(3)]);
         no_contract.env_contract = None;
         assert!(no_contract.ensure_decodable().is_err());
@@ -275,13 +276,6 @@ mod tests {
     fn decoded_requires_exactly_one_lane() {
         assert_eq!(observation(&[box_u8(7)]).decoded().unwrap(), box_u8(7));
         assert!(observation(&[box_u8(1), box_u8(2)]).decoded().is_err());
-    }
-
-    #[test]
-    fn absent_observation_errors_not_empty_vec() {
-        let mut obs = observation(&[box_u8(3)]);
-        obs.observation = None;
-        assert!(obs.decoded_lanes().is_err());
     }
 
     #[test]
