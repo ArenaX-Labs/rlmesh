@@ -8,9 +8,10 @@ use crate::wire::codec;
 use crate::wire::error::{Unread, WireError};
 use crate::wire::heartbeat::{Heartbeat, HeartbeatEcho};
 use crate::wire::{
-    ChannelId, Command, CtlError, CtlReply, CtlStatus, DeviceView, Epoch, HistoryQuery, IssuedKey,
-    KeyBytes, KeyPurpose, LeaseToken, LockstepOp, LockstepRequest, LockstepResponse,
-    LockstepResult, ParticipantId, Sample, Security, ViewReply,
+    ActionChunk, Applied, ChannelId, Command, CtlError, CtlReply, CtlStatus, DeviceView, EdgeMode,
+    Epoch, Fingerprint, HistoryQuery, IssuedKey, KeyBytes, KeyPurpose, LeaseToken, LockstepOp,
+    LockstepRequest, LockstepResponse, LockstepResult, ParticipantId, Sample, SampleBatch,
+    SampleMeta, Security, ViewReply,
 };
 
 fn pid(id: &str) -> ParticipantId {
@@ -95,6 +96,7 @@ fn a_link_seals_verbs_and_heartbeats_and_takes_only_the_hosts_replies_and_broadc
     let mut link = Link::new(pid("robot"), attached);
 
     let (id, mut msg) = link.request("ctl", None, &Command::Arm).expect("seal");
+    assert!(link.unanswered(id));
     let opened = candidate.up.open("ctl", &mut msg).expect("open");
     let request = codec::decode_request(opened.body).expect("request");
     assert_eq!((request.request_id, request.command), (1, Command::Arm));
@@ -142,12 +144,14 @@ fn a_link_seals_verbs_and_heartbeats_and_takes_only_the_hosts_replies_and_broadc
         link.request("ctl", None, &Command::Arm),
         Err(LinkError::Outstanding(id)) if id == lost
     ));
+    assert!(link.unanswered(lost));
     let mut late = candidate
         .down
         .seal(Kind::CtlReply, "ctl", &codec::encode_reply(&reply(lost)))
         .expect("seal");
     link.reply("ctl", &mut late, lost, 0)
         .expect("the retry's answer");
+    assert!(!link.unanswered(lost));
     assert!(link.request("ctl", None, &Command::Arm).is_ok());
     let refusal = CtlError::new(CtlStatus::Unauthenticated, "superseded");
     let mut plain = codec::encode_reply(&CtlReply {
@@ -311,7 +315,35 @@ fn unknown_keys_stale_instances_and_taken_names_are_refused() {
     let err = handshake(&identity, &mut auth, &laptop, "eye-3").expect_err("taken");
     assert_eq!(err.status, CtlStatus::NotAuthorized);
     assert!(err.message.contains("belongs to device local"), "{err}");
+    handshake(&identity, &mut auth, &identity.local_credential(), "eye-3")
+        .expect("the name's own device");
     handshake(&identity, &mut auth, &laptop, "viewer").expect("another name is free");
+}
+
+#[test]
+fn a_pinned_name_admits_only_its_device_until_unpinned() {
+    let (identity, mut auth) = host();
+    let laptop = Credential::local(&[9; 32], *identity.static_public());
+    let local = identity.local_credential();
+    let pin = Pin {
+        device: "laptop-josh".into(),
+    };
+    assert_eq!(auth.pin(&pid("arm"), Some(pin.clone())), None);
+    let err = handshake(&identity, &mut auth, &local, "arm").expect_err("pinned elsewhere");
+    assert_eq!(err.status, CtlStatus::NotAuthorized);
+    let (_, candidate) = handshake(&identity, &mut auth, &laptop, "arm").expect("its device");
+    let err = auth
+        .may_take_effect(&pid("arm"), LOCAL_DEVICE, candidate.generation)
+        .expect_err("pinned elsewhere");
+    assert_eq!(err.status, CtlStatus::NotAuthorized);
+    auth.may_take_effect(
+        &candidate.participant,
+        &candidate.device,
+        candidate.generation,
+    )
+    .expect("its device");
+    assert_eq!(auth.pin(&pid("arm"), None), Some(pin));
+    handshake(&identity, &mut auth, &local, "arm").expect("unpinned, the name is free");
 }
 
 #[test]
@@ -424,7 +456,7 @@ fn delivered(link: &Link, id: u32, purpose: KeyPurpose, sender: &str, send: bool
 }
 
 #[test]
-fn a_links_samples_and_lockstep_reach_the_other_side_under_delivered_keys() {
+fn a_links_samples_chunks_and_lockstep_reach_the_other_side_under_delivered_keys() {
     let (mut robot, mut controller, _) = linked_pair();
     for (id, purpose, sender, sending) in [
         (20, KeyPurpose::Stream, "robot", true),
@@ -481,6 +513,127 @@ fn a_links_samples_and_lockstep_reach_the_other_side_under_delivered_keys() {
             .expect("open"),
         response
     );
+
+    let chunk = ActionChunk {
+        channel: ChannelId(3),
+        epoch: Epoch(1),
+        lease_token: token,
+        seq: 1,
+        source: pid("controller"),
+        binding: Fingerprint::default(),
+        based_on: Vec::new(),
+        t0_ns: 0,
+        dt_ns: 1,
+        replace_from_ns: 0,
+        valid_until_ns: 1,
+        count: 1,
+        actions: bytes::Bytes::from_static(b"a"),
+        publish_ns: 0,
+        tick: 0,
+    };
+    let sealed = controller
+        .seal_chunk("c", &pid("robot"), &chunk)
+        .expect("seal");
+    assert_eq!(robot.open_chunk("c", sealed).expect("open"), chunk);
+    let other_token = ActionChunk {
+        lease_token: LeaseToken(6),
+        ..chunk
+    };
+    assert!(matches!(
+        controller.seal_chunk("c", &pid("robot"), &other_token),
+        Err(LinkError::Key(_))
+    ));
+}
+
+#[test]
+fn a_history_reply_is_the_hosts_page_for_this_query_or_an_event_streams_last_sample() {
+    let (mut robot, mut controller, mut candidate) = linked_pair();
+    let at_robot = delivered(&robot, 20, KeyPurpose::Stream, "robot", true);
+    let at_controller = delivered(&controller, 20, KeyPurpose::Stream, "robot", false);
+    robot.keyring_mut().install(&at_robot, 0).expect("robot");
+    controller
+        .keyring_mut()
+        .install(&at_controller, 0)
+        .expect("controller");
+    let sample = Sample {
+        channel: ChannelId(3),
+        epoch: Epoch(1),
+        seq: 4,
+        capture_ns: 10,
+        publish_ns: 11,
+        tick: 0,
+        payload: bytes::Bytes::from_static(b"wrench!!"),
+        applied: None,
+    };
+    let applied = Sample {
+        applied: Some(Applied::absent(EdgeMode::Driving)),
+        ..sample.clone()
+    };
+    for (key, sample, is_applied) in [("d", &sample, false), ("d/_applied", &applied, true)] {
+        let sealed = robot.seal_sample(key, sample, is_applied).expect("seal");
+        let page = controller
+            .history_page("h", key, sealed, 7, &pid("robot"))
+            .expect("a page of one");
+        assert_eq!(
+            page,
+            SampleBatch {
+                channel: ChannelId(3),
+                epoch: Epoch(1),
+                publish_ns: 11,
+                samples: vec![SampleMeta {
+                    seq: 4,
+                    capture_ns: 10,
+                    tick: 0,
+                    applied: sample.applied,
+                }],
+                payload: sample.payload.clone(),
+                truncated: false,
+                gaps: Vec::new(),
+                request_id: 7,
+            },
+            "{key}"
+        );
+    }
+
+    let page = |request_id| SampleBatch {
+        channel: ChannelId(3),
+        epoch: Epoch(1),
+        publish_ns: 11,
+        samples: vec![SampleMeta {
+            seq: 4,
+            capture_ns: 10,
+            tick: 0,
+            applied: None,
+        }],
+        payload: bytes::Bytes::from_static(b"wrench!!"),
+        truncated: true,
+        gaps: Vec::new(),
+        request_id,
+    };
+    let mut sealed = |kind, request_id| {
+        let body = codec::encode_batch(&page(request_id)).expect("encode");
+        candidate
+            .down
+            .seal(kind, "h", &body.to_vec())
+            .expect("seal")
+    };
+    let ours = sealed(Kind::HistoryPage, 7);
+    let other = sealed(Kind::HistoryPage, 8);
+    let not_a_page = sealed(Kind::CtlReply, 7);
+    assert_eq!(
+        robot
+            .history_page("h", "d", ours, 7, &pid("robot"))
+            .expect("the host's page"),
+        page(7)
+    );
+    assert!(matches!(
+        robot.history_page("h", "d", other, 7, &pid("robot")),
+        Err(LinkError::OtherQuery(8))
+    ));
+    assert!(matches!(
+        robot.history_page("h", "d", not_a_page, 7, &pid("robot")),
+        Err(LinkError::Open(OpenError::WrongKind(Kind::CtlReply)))
+    ));
 }
 
 #[test]

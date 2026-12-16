@@ -303,6 +303,7 @@ mod tests {
         }
         let err = ParticipantId::new("a/b").expect_err("refused");
         assert_eq!(err.kind, "participant id");
+        assert_eq!(TenantId::new("acme-1").expect("tenant").as_str(), "acme-1");
     }
 
     #[test]

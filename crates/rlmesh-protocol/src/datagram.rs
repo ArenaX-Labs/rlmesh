@@ -500,8 +500,27 @@ mod tests {
             payload: Bytes::from_static(&[0; 8]),
             applied: Some(Applied::absent(EdgeMode::Driving)),
         };
+        let widest = Sample {
+            epoch: Epoch(u64::MAX),
+            seq: u64::MAX,
+            capture_ns: i64::MIN,
+            publish_ns: i64::MIN,
+            tick: u64::MAX,
+            applied: Some(Applied {
+                mode: EdgeMode::Estop,
+                present: true,
+                lease_token: LeaseToken(u64::MAX),
+                chunk_seq: u64::MAX,
+                action_index: u32::MAX,
+                reason: ReasonCode::Unspecified,
+            }),
+            ..real.clone()
+        };
         let bound = sample_bound(&stream);
-        assert!(codec::encode_sample(&real).to_vec().len() + OVERHEAD <= bound);
+        for sample in [&real, &widest] {
+            let sealed = codec::encode_sample(sample).to_vec().len() + OVERHEAD;
+            assert!(sealed <= bound, "{sealed} > {bound}");
+        }
         assert!(fits(bound), "a two-joint state fits: {bound} bytes");
 
         let source = ParticipantId::new("controller").expect("id");
@@ -511,8 +530,12 @@ mod tests {
             lease_token: LeaseToken(u64::MAX),
             seq: u64::MAX,
             source: source.clone(),
-            binding: Fingerprint::from(9),
-            based_on: vec![InputRange::one(ChannelId(1), u64::MAX)],
+            binding: Fingerprint::from(u64::MAX),
+            based_on: vec![InputRange {
+                channel: ChannelId(u32::MAX),
+                seq_first: u64::MAX,
+                seq_last: u64::MAX,
+            }],
             t0_ns: i64::MIN,
             dt_ns: u64::MAX,
             replace_from_ns: i64::MIN,

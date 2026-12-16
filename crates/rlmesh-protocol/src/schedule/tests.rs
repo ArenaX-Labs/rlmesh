@@ -17,6 +17,30 @@ fn slots_falling_while_busy_are_skipped_never_replayed() {
     assert_eq!(s.stats().skipped(SkipReason::Busy), 3);
     assert_eq!((s.stats().starts, s.stats().completions), (2, 2));
     assert_eq!(s.stats().latency_max, Some(Duration::from_millis(35)));
+    s.shadowed();
+    s.shadowed();
+    assert_eq!(s.stats().shadow_predictions, 2);
+}
+
+#[test]
+fn drift_is_judged_from_one_window_after_the_first_start() {
+    let mut s = StartSchedule::new(10.0);
+    let mut now = s.next_start(0);
+    s.start(now);
+    assert!(s.finish(MS).is_none());
+    now = s.next_start(MS);
+    while now < 1_000 * MS {
+        assert!(s.skip(now, SkipReason::Decode).is_none(), "at {now}");
+        now = s.next_start(now);
+    }
+    assert!(matches!(
+        s.skip(now, SkipReason::Decode),
+        Some(RunEvent::RateDrift {
+            drifting: true,
+            cause: "decode",
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -159,6 +183,18 @@ fn jitter_is_ignored_and_slow_drift_is_followed() {
         align.update();
     }
     assert!(worst < 3 * MS, "ages stay near the margin, worst {worst}");
+}
+
+#[test]
+fn a_correction_inside_the_deadband_is_ignored() {
+    for (age, change) in [(950_001, 0), (950_000, 50_000)] {
+        let mut align = PhaseAlign::new(0, 10 * MS);
+        for _ in 0..PhaseAlign::FIRST {
+            align.record(age);
+        }
+        assert_eq!(align.update(), change, "{age}");
+        assert_eq!(align.offset_ns, change, "{age}");
+    }
 }
 
 #[test]

@@ -928,3 +928,22 @@ pub struct HandshakeAccept {
     /// (0: a build from before revisions were sent).
     pub wire_revision: u32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_mapping_moves_a_participants_time_by_its_offset_and_keeps_its_error() {
+        let mapping = ClockMapping {
+            participant: ParticipantId::new("robot").expect("id"),
+            offset_ns: -5,
+            error_ns: 7,
+            rtt_ns: 0,
+            sample_ns: 0,
+            drift_bound_ppm: 0.0,
+        };
+        assert_eq!(mapping.to_session_ns(100), (95, 7));
+        assert_eq!(mapping.to_session_ns(i64::MIN), (i64::MIN, 7));
+    }
+}

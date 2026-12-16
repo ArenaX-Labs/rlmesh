@@ -267,13 +267,16 @@ fn a_group_is_granted_all_or_none_and_released_per_token() {
         ..lease("supervisor", 10, 2_000 * MS)
     };
     let changes = group.on_snapshot(
-        &snapshot(6, 1, Mode::Active, vec![safety, other]),
+        &snapshot(6, 1, Mode::Active, vec![safety.clone(), other]),
         None,
         3 * MS,
     );
     assert!(
         matches!(changes.as_slice(), [(ChannelId(3), LeaseChange::Revoked(r)), (ChannelId(4), LeaseChange::Renewed)] if r.contains("preempted"))
     );
+    assert_eq!(group.preempted_by(ChannelId(3)), Some(&safety));
+    assert_eq!(group.preempted_by(ChannelId(4)), None, "still held");
+    assert_eq!(group.preempted_by(ChannelId(5)), None, "not a part");
     assert!(!group.holds_all(3 * MS));
     assert!(group.lease(ChannelId(4), 3 * MS).is_some());
     assert_eq!(

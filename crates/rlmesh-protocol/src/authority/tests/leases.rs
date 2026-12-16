@@ -594,3 +594,35 @@ fn an_estop_ends_every_lease_as_voided_by_it() {
         Some(ReasonCode::VoidedByEstop)
     );
 }
+
+#[test]
+fn a_reserved_token_is_newer_than_any_issued_and_never_issued_again() {
+    let mut f = Fixture::new();
+    f.run("operator", Command::Arm, 0).expect("arm");
+    let first = f.grant("controller", "cmd1", 0).expect("grant");
+    let reserved = f.auth.reserve_token();
+    assert!(reserved > first.token);
+    let request = Request {
+        from: pid("script"),
+        epoch: Some(f.auth.epoch()),
+        request_id: 0,
+        command: Command::GrantLease {
+            channels: vec![f.ch("cmd2")],
+            release: Vec::new(),
+            binding: f.fingerprint("script"),
+            ttl_ns: None,
+        },
+    };
+    let local = Identity {
+        device: crate::auth::LOCAL_DEVICE.into(),
+        generation: 0,
+    };
+    let minted = f
+        .auth
+        .apply_minting(request, &local, 1, reserved)
+        .expect("grant");
+    assert_eq!(minted.leases[0].token, reserved);
+    let unused = f.auth.reserve_token();
+    let next = f.grant("operator", "cmd3", 2).expect("grant");
+    assert!(next.token > unused && unused > reserved);
+}

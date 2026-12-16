@@ -35,7 +35,21 @@ fn a_preempted_controllers_queued_and_inflight_chunks_are_fenced() {
     assert_eq!(stats.rejected(Rejection::StaleToken), 1);
     assert_eq!(stats.rejected(Rejection::WrongSource), 1);
     assert_eq!(stats.rejected(Rejection::WrongBinding), 1);
+    assert_eq!(stats.rejected.len(), 3, "non-zero reasons only");
     assert_eq!(stats.queue.fenced, 49, "{stats:?}");
+}
+
+#[test]
+fn a_newer_chunk_replaces_the_queued_suffix_and_the_stats_count_it() {
+    let mut f = Fixture::new();
+    let lease = f.grant("controller", 0);
+    f.publish(0);
+    f.accept(f.chunk("controller", &lease, 1, 0, 50), 0)
+        .expect("accept");
+    f.accept(f.chunk("controller", &lease, 2, 10 * MS, 10), 0)
+        .expect("accept");
+    let queue = f.edge.stats().queue;
+    assert_eq!((queue.queued, queue.replaced), (60, 40), "{queue:?}");
 }
 
 #[test]
@@ -124,7 +138,13 @@ fn the_lease_lapses_by_the_edge_clock_alone_and_the_edge_reports_safe() {
     assert_eq!(tick.mode, EdgeMode::Safe, "safe at once, no hold");
     assert_eq!(tick.safe_behavior.as_deref(), Some("brake"));
     assert!(tick.report.is_none(), "the host may be losing the holder");
-    let mut late = f.chunk("controller", &lease, 2, GRACE + 2 * MS, 10);
+    f.accept(f.chunk("controller", &lease, 2, GRACE, 10), GRACE)
+        .expect("the lease covers its expiry instant");
+    assert_eq!(
+        f.accept(f.chunk("controller", &lease, 3, GRACE, 10), GRACE + 1),
+        Err(Rejection::LeaseExpired)
+    );
+    let mut late = f.chunk("controller", &lease, 3, GRACE + 2 * MS, 10);
     late.publish_ns = GRACE + 2 * MS;
     assert_eq!(f.accept(late, GRACE + 2 * MS), Err(Rejection::LeaseExpired));
     let epoch = f.auth.epoch();

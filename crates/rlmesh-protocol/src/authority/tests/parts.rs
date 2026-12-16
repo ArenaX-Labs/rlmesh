@@ -141,3 +141,58 @@ fn a_seal_policy_seals_exactly_the_parts_it_names() {
         assert_eq!(policy.seals(robot, path), sealed, "{robot}/{path}");
     }
 }
+
+#[test]
+fn a_sealed_part_stays_sealed_whoever_declares_next() {
+    use crate::wire::Security;
+    let mut auth = Authority::new(
+        SessionId::named("sealed"),
+        AuthorityConfig {
+            seal: SealPolicy::Parts(vec!["robot/ft".into(), "robot/cmd1".into()]),
+            ..AuthorityConfig::default()
+        },
+    );
+    let mut apply = |from: &str, command| {
+        auth.apply(
+            Request {
+                from: pid(from),
+                epoch: None,
+                request_id: 0,
+                command,
+            },
+            0,
+        )
+    };
+    for id in ["robot", "other"] {
+        apply(
+            id,
+            attach(id, vec![Role::Embodiment], PriorityClass::Scripted),
+        )
+        .expect("attach");
+    }
+    let err = apply("robot", declare(&robot_map(""))).expect_err("cannot seal");
+    assert_eq!(err.status, CtlStatus::Unsupported);
+    let sealing = Command::DeclareParts {
+        spec_version: SPEC_VERSION,
+        robot_json: robot_map(""),
+        seal: vec!["ft".into(), "cmd1".into()],
+    };
+    apply("robot", sealing).expect("declare");
+    apply("other", declare(&robot_map(""))).expect("declare");
+    let part = |owner: &str, path: &str| {
+        auth.parts()
+            .find(|p| p.owner == pid(owner) && p.path.as_str() == path)
+            .cloned()
+            .expect(path)
+    };
+    let cmd1 = part("robot", "cmd1");
+    for (channel, security) in [
+        (part("robot", "ft").channel, Security::Seal),
+        (cmd1.channel, Security::Seal),
+        (cmd1.applied_channel.expect("applied"), Security::Seal),
+        (part("robot", "cmd2").channel, Security::Mac),
+        (part("other", "ft").channel, Security::Mac),
+    ] {
+        assert_eq!(auth.security(channel), security, "{channel}");
+    }
+}

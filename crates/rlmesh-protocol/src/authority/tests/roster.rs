@@ -69,14 +69,17 @@ fn heartbeats_renew_and_a_lapse_ends_only_that_holders_leases() {
     let a = f.grant("controller", "cmd1", 0).expect("lease");
     f.grant("script", "cmd2", 0).expect("lease");
     let epoch = f.auth.epoch();
+    let revision = f.auth.revision();
     for now in [50, 100, 150] {
         f.auth.heartbeat(&pid("controller"), epoch, now);
         f.auth.heartbeat(&pid("script"), epoch, now);
         assert!(f.auth.expire(now).is_empty());
     }
+    assert_eq!(f.auth.revision(), revision, "renewals are not structural");
     f.auth.heartbeat(&pid("controller"), Epoch(1), 200);
     f.auth.heartbeat(&pid("script"), epoch, 200);
     let events = f.auth.expire(251);
+    assert!(f.auth.revision() > revision, "a lapse is a newer state");
     assert_eq!((f.auth.mode(), f.auth.epoch()), (Mode::Active, epoch));
     assert!(events.iter().any(|e| matches!(
         e,
@@ -97,10 +100,24 @@ fn a_lost_holder_stops_only_its_parts_of_one_robot() {
     f.grant_with("controller", &["cmd1", "cmd3"], &[], 0)
         .expect("lease");
     f.grant("script", "cmd2", 0).expect("lease");
+    let released = f.grant("operator", "cmd4", 0).expect("lease");
+    f.release("operator", &released, 0).expect("release");
     let epoch = f.auth.epoch();
     assert!(f.auth.participant_lost(&pid("viewer"), 0).len() == 1);
     let events = f.auth.participant_lost(&pid("controller"), 1);
     assert_eq!((f.auth.mode(), f.auth.epoch()), (Mode::Active, epoch));
+    let ended: Vec<ParticipantId> = f
+        .auth
+        .snapshot(Vec::new(), 1)
+        .ended
+        .into_iter()
+        .map(|e| e.lease.holder)
+        .collect();
+    assert_eq!(
+        ended,
+        [pid("operator")],
+        "a gone holder's endings go with it"
+    );
     assert!(f.auth.lease(f.ch("cmd1")).is_none());
     assert!(f.auth.lease(f.ch("cmd2")).is_some());
     assert!(f.auth.held(&pid("robot")).is_none());
@@ -256,4 +273,37 @@ fn presence_is_heartbeats_and_a_lost_robot_stays_in_the_roster() {
     let view = f.auth.snapshot(Vec::new(), 0);
     assert!(view.participant(&pid("viewer")).is_none());
     assert!(view.participant(&pid("robot")).is_some_and(|r| !r.present));
+}
+
+#[test]
+fn revoking_a_device_detaches_its_participants_and_no_one_elses() {
+    let mut f = Fixture::new();
+    f.auth
+        .config
+        .access
+        .set("laptop", DeviceAccess::new(Some(PriorityClass::Model)));
+    f.run_as(
+        "laptop",
+        "web",
+        1,
+        attach("web", vec![Role::Controller], PriorityClass::Model),
+        0,
+    )
+    .expect("attach");
+    let (events, detached) = f.auth.revoke("laptop", 1);
+    assert_eq!(detached, [pid("web")]);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AuthorityEvent::Detached { participant, reason: DetachReason::Revoked }
+            if participant == &pid("web")
+    )));
+    assert!(!f.auth.is_attached(&pid("web")));
+    for id in ["robot", "controller", "operator", "script", "viewer"] {
+        assert!(f.auth.is_attached(&pid(id)), "{id}");
+    }
+    let again = attach("web", vec![Role::Controller], PriorityClass::Model);
+    assert_eq!(
+        Fixture::status(f.run_as("laptop", "web", 2, again, 2)),
+        CtlStatus::NotAuthorized
+    );
 }
