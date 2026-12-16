@@ -292,15 +292,16 @@ fn synchronous_shutdown_joins_an_unpolled_async_drain() {
             .is_pending()
     );
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+    let observed = Arc::clone(&wakes);
     let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(100));
+        let woken = observed.0.load(Ordering::Relaxed);
         release.send(()).unwrap();
+        woken
     });
     server.shutdown().unwrap();
     drop(shutdown);
-    release.join().unwrap();
+    assert_eq!(release.join().unwrap(), 0);
 }
 
 #[test]
@@ -348,6 +349,7 @@ fn async_wait_sleeps_until_a_started_or_ready_drain_completes() {
             this.0.fetch_add(1, Ordering::Relaxed);
         }
     }
+    let mut cases = Vec::new();
     for started in [false, true] {
         for timeout in [None, Some(Duration::from_secs(5))] {
             let (closing, entered) = std::sync::mpsc::channel();
@@ -368,32 +370,42 @@ fn async_wait_sleeps_until_a_started_or_ready_drain_completes() {
             if started {
                 server.start().unwrap();
             }
-            let mut shutdown = Box::pin(server.shutdown_async());
-            let noop = futures::task::noop_waker();
-            assert!(
-                shutdown
-                    .as_mut()
-                    .poll(&mut std::task::Context::from_waker(&noop))
-                    .is_pending()
-            );
-            entered.recv_timeout(Duration::from_secs(5)).unwrap();
-            let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
-            let waker = futures::task::waker(Arc::clone(&wakes));
-            let mut waiting = Box::pin(server.wait_async(timeout));
-            assert!(
-                waiting
-                    .as_mut()
-                    .poll(&mut std::task::Context::from_waker(&waker))
-                    .is_pending()
-            );
-            std::thread::sleep(Duration::from_millis(120));
-            let count = wakes.0.load(Ordering::Relaxed);
-            release.send(()).unwrap();
-            assert!(futures::executor::block_on(waiting).unwrap());
-            futures::executor::block_on(shutdown).unwrap();
-            assert_eq!(count, 0, "no timer may wake wait_async every 50ms");
+            cases.push((server, entered, release, timeout));
         }
     }
+    let mut waits = Vec::new();
+    for (server, entered, release, timeout) in &cases {
+        let mut shutdown = Box::pin(server.shutdown_async());
+        let noop = futures::task::noop_waker();
+        assert!(
+            shutdown
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&noop))
+                .is_pending()
+        );
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+        let waker = futures::task::waker(Arc::clone(&wakes));
+        let mut waiting = Box::pin(server.wait_async(*timeout));
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
+        waits.push((shutdown, waiting, wakes, release));
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    let counts: Vec<usize> = waits
+        .iter()
+        .map(|(_, _, wakes, _)| wakes.0.load(Ordering::Relaxed))
+        .collect();
+    for (shutdown, waiting, _, release) in waits {
+        release.send(()).unwrap();
+        assert!(futures::executor::block_on(waiting).unwrap());
+        futures::executor::block_on(shutdown).unwrap();
+    }
+    assert_eq!(counts, [0; 4], "no timer may wake wait_async every 50ms");
 }
 
 #[test]

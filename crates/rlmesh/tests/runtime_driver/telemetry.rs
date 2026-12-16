@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn telemetry_ticks_on_wall_clock_during_a_stalled_step() {
     let env = TestEnv {
         terminal_after: 1,

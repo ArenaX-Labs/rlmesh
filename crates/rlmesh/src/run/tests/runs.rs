@@ -499,9 +499,12 @@ fn an_undeclared_model_runs_and_binds_without_an_edition_warning() {
 
 #[test]
 fn dropped_native_run_closes_its_factory_env() {
+    let (entered, mut predicting) = futures::channel::mpsc::unbounded();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
     let model = Model::new(
-        |_: Value| {
-            std::thread::sleep(Duration::from_millis(100));
+        move |_: Value| {
+            let _ = entered.unbounded_send(());
+            let _ = gate.recv();
             Ok(Value::Int(0))
         },
         ModelOptions::default(),
@@ -513,15 +516,16 @@ fn dropped_native_run_closes_its_factory_env() {
     };
     let closes = factory.closes.clone();
     crate::drive::block_on_library(async {
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(50),
-                model.run_async(EnvTarget::factory(&mut factory), RunOptions::default())
-            )
-            .await
-            .is_err()
-        );
-        for _ in 0..100 {
+        {
+            let run = model.run_async(EnvTarget::factory(&mut factory), RunOptions::default());
+            futures::pin_mut!(run);
+            tokio::select! {
+                ended = &mut run => panic!("the run ended before its predict: {ended:?}"),
+                _ = futures::StreamExt::next(&mut predicting) => {}
+            }
+        }
+        drop(release);
+        for _ in 0..3000 {
             if closes.load(Ordering::SeqCst) > 0 {
                 break;
             }

@@ -51,7 +51,7 @@ async fn an_abandoned_predict_at_route_end_sends_no_evict() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lane_sessions_score_exactly_the_budgeted_slots_whatever_the_lane_timing() {
     let env = LaneTestEnv::new(vec![
         (2, Duration::from_millis(20)),

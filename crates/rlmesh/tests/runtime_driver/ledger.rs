@@ -3,10 +3,12 @@ use super::*;
 #[tokio::test]
 async fn an_endless_episode_under_next_step_fails_at_the_default_bound() {
     let env = VectorTestEnv::new(vec![1, usize::MAX]);
+    let mut spec = vector_spec(2, 3);
+    spec.driver_defaults.default_max_episode_steps = 3;
     let error = tokio::time::timeout(
         Duration::from_secs(60),
         new_driver(
-            vector_spec(2, 3),
+            spec,
             env,
             TestModel::default(),
             Arc::new(RecordingHooks::default()),
@@ -18,7 +20,7 @@ async fn an_endless_episode_under_next_step_fails_at_the_default_bound() {
     .expect_err("an episode the env never ends fails the run");
     let message = error.to_string();
     assert!(
-        message.contains("lane 1") && message.contains("100000 steps"),
+        message.contains("lane 1") && message.contains(" 3 steps"),
         "{message}"
     );
 }

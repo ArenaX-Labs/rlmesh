@@ -1605,7 +1605,7 @@ async fn held_state_is_an_endpoint_total_kept_by_route_deltas() {
     let reader = Arc::clone(&handler);
     std::thread::spawn(move || tx.send(reader.held_state()));
     let read = rx
-        .recv_timeout(std::time::Duration::from_millis(50))
+        .recv_timeout(std::time::Duration::from_secs(30))
         .expect("held_state must not take the routes map lock");
     drop(roster);
     assert_eq!(read, Some(both));

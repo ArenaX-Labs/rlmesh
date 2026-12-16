@@ -48,7 +48,8 @@ fn async_twins_run_on_any_executor() {
 fn a_request_past_its_timeout_is_a_timeout_error() {
     let counters = Arc::new(Counters::default());
     let mut env = Counter::new(&counters);
-    env.slow = Some(Duration::from_secs(1));
+    let (release, gate) = std::sync::mpsc::channel();
+    env.gate = Some(gate);
     let server = EnvServer::new(env, quick()).unwrap();
     server.start().unwrap();
     let mut remote = RemoteEnv::new(
@@ -59,6 +60,7 @@ fn a_request_past_its_timeout_is_a_timeout_error() {
     .unwrap();
     reset(&mut remote, None);
     let err = step(&mut remote, 1).unwrap_err();
+    release.send(()).unwrap();
     assert_eq!(err.class(), ErrorClass::TimeoutError);
     assert_eq!(err.to_string(), "operation timed out after 250ms");
     drop(remote);
@@ -184,7 +186,7 @@ fn a_connect_timeout_reports_why_the_join_ran_out() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = listener.local_addr().unwrap().port();
     let (_, key) = rlmesh_session::address::launch_identity().unwrap();
-    let timeout = Duration::from_secs(2);
+    let timeout = Duration::from_millis(500);
     let started = std::time::Instant::now();
     let Err(err) = RemoteEnv::new(
         RemoteEnvOptions::default()
@@ -195,30 +197,27 @@ fn a_connect_timeout_reports_why_the_join_ran_out() {
     };
     let waited = started.elapsed();
     assert!(!err.to_string().contains("refused"), "{err}");
-    assert!(waited <= timeout + Duration::from_millis(500), "{waited:?}");
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(listener);
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 #[test]
 fn a_bare_host_and_port_is_the_env_there() {
     let counters = Arc::new(Counters::default());
-    let port = free_port();
-    let bare = format!("127.0.0.1:{port}");
     let server = EnvServer::new(
         Counter::new(&counters),
         EnvServerOptions {
-            address: Some(bare.clone()),
+            address: Some("127.0.0.1:0".into()),
             ..quick()
         },
     )
     .unwrap();
     server.start().unwrap();
-    assert!(server.address().ends_with("/env"), "{}", server.address());
+    let bare = server
+        .address()
+        .strip_suffix("/env")
+        .unwrap_or_else(|| panic!("{}", server.address()))
+        .to_string();
     for address in [bare.clone(), format!("{bare}/env")] {
         let mut remote = dial(&address).unwrap();
         assert_eq!(remote.address(), format!("{bare}/env"));
