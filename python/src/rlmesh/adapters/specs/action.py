@@ -67,11 +67,11 @@ class Actuator:
             ``[-1, 1]`` but rotation in ``[-pi/2, pi/2]``). ``clip=True`` requires
             ``range``.
         frame: Coordinate frame a Cartesian command's axes are expressed in.
-            Required of an absolute pose (``action/eef_*``) under the
-            require-frames tier; a delta (``action/delta_eef_*``) may declare it
-            too (a tool-frame delta and a base-frame delta are different
-            commands), and when both sides do they must agree. Keyword-only,
-            omitted from the wire when unset.
+            An absolute pose (``action/eef_*``) or a delta
+            (``action/delta_eef_*``) may declare it. A tool-frame delta and a
+            base-frame delta are different commands. When both sides declare a
+            frame, resolve refuses a mismatch. Keyword-only, omitted from the
+            wire when unset.
         reference: What a *delta* command is integrated against
             (``action/delta_eef_*``): an env declares what its Cartesian
             controller adds the delta to -- the measured pose (``"current"``) or
