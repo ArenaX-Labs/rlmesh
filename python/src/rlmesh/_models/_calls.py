@@ -28,10 +28,25 @@ def _reentry_text(what: str) -> str:
     )
 
 
-class ModelCalls:
-    """The serialized call gate and close state of one model."""
+def _ignore(*_args: object) -> None:
+    return None
 
-    def __init__(self) -> None:
+
+class ModelCalls:
+    """The serialized call gate and close state of one model.
+
+    ``on_admit(ticket)`` and ``on_closing()`` run under the gate's lock when a
+    call takes its place in the queue and when ``close()`` starts refusing.
+    """
+
+    def __init__(
+        self,
+        *,
+        on_admit: Callable[[int], object] = _ignore,
+        on_closing: Callable[[], object] = _ignore,
+    ) -> None:
+        self._on_admit = on_admit
+        self._on_closing = on_closing
         self._next_ticket = 0
         self._serving_ticket = 0
         self._state = threading.Condition()
@@ -82,6 +97,7 @@ class ModelCalls:
                 raise RuntimeError(CLOSED_TEXT)
             ticket = self._next_ticket
             self._next_ticket += 1
+            self._on_admit(ticket)
             self._state.notify_all()
             self._state.wait_for(lambda: self._serving_ticket == ticket)
             self._owner = threading.get_ident()
@@ -156,6 +172,7 @@ class ModelCalls:
                 return False
             self._phase = "closing"
             self._refuse = True
+            self._on_closing()
             admitted = self._next_ticket
             self._closing_thread = threading.get_ident()
             stops = list(self._serves.values())
