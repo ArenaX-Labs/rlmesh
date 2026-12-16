@@ -14,7 +14,7 @@ def find_repo_root() -> Path | None:
     for parent in current_file.parents:
         if not (parent / "Cargo.toml").exists():
             continue
-        if not (parent / "python" / "rlmesh" / "pyproject.toml").exists():
+        if not (parent / "python" / "pyproject.toml").exists():
             continue
         if not (parent / "crates" / "rlmesh-cli" / "Cargo.toml").exists():
             continue

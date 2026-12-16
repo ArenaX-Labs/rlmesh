@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import rlmesh.__main__ as cli_main
+import rlmesh._cli.main as cli_paths
 
 _MARKERS = ("RLMESH_CLI_DISTRIBUTION", "RLMESH_PYTHON")
 _AMBIENT = {name: os.environ.get(name) for name in _MARKERS}
@@ -161,6 +162,17 @@ def test_import_error_from_cli_execution_propagates(
 
     with pytest.raises(ImportError, match="boom from inside the CLI"):
         cli_main.main(["version"])
+
+
+def test_find_repo_root_finds_the_checkout_the_module_lives_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = Path(__file__).resolve().parents[3]
+    module = root / "python" / "src" / "rlmesh" / "_cli" / "main.py"
+    assert module.is_file()
+    monkeypatch.setattr(cli_paths, "__file__", str(module))
+
+    assert cli_paths.find_repo_root() == root
 
 
 def test_the_entrypoint_tests_leave_the_cli_markers_as_they_found_them() -> None:
