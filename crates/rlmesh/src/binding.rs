@@ -135,8 +135,8 @@ pub use crate::run::runtime::{TRIAL_INDEX_OPTION, episode_seed};
 /// driver's cancellation token: the bindings' native-loop plumbing.
 pub use crate::run::runtime::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, NoopRuntimeHooks,
-    ObservationEmittedEvent, RunDirective, RuntimeHooks, RuntimeReport, SessionStartedEvent,
-    StepCompletedEvent, telemetry,
+    ObservationEmittedEvent, RuntimeHooks, RuntimeReport, SessionStartedEvent, StepCompletedEvent,
+    telemetry,
 };
 pub use tokio_util::sync::CancellationToken;
 

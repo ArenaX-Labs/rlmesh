@@ -8,7 +8,7 @@ use crate::contract::RLMeshEnvContract;
 use crate::ffi;
 use crate::run_results::{RLMeshEpisodeResult, RLMeshRunResult};
 use crate::value::handle::{RLMeshValue, value_ref, write_out};
-use rlmesh::{RunContext, RunHooks, StepEvent, Value};
+use rlmesh::{Flow, RunContext, RunHooks, StepEvent, Value};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Clone)]
@@ -388,7 +388,7 @@ impl RunHooks for Hooks {
         }
         Ok(())
     }
-    fn on_episode_start(&mut self, e: i64, s: Option<i64>) -> rlmesh::Result<()> {
+    fn on_episode_start(&mut self, e: i64, s: Option<i64>) -> rlmesh::Result<Flow> {
         if let Some(h) = &mut self.native {
             return h.on_episode_start(e, s);
         }
@@ -402,9 +402,9 @@ impl RunHooks for Hooks {
                 )
             })?;
         }
-        Ok(())
+        Ok(Flow::Continue)
     }
-    fn on_step(&mut self, e: &StepEvent) -> rlmesh::Result<()> {
+    fn on_step(&mut self, e: &StepEvent) -> rlmesh::Result<Flow> {
         if let Some(h) = &mut self.native {
             return h.on_step(e);
         }
@@ -438,7 +438,7 @@ impl RunHooks for Hooks {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
             callback(unsafe { f(self.user as *mut c_void, &lent) })?;
         }
-        Ok(())
+        Ok(Flow::Continue)
     }
     fn on_episode_end(&mut self, e: &rlmesh::EpisodeResult) -> rlmesh::Result<()> {
         if let Some(h) = &mut self.native {
@@ -468,7 +468,7 @@ impl BoundHooks {
     pub(crate) unsafe fn new(p: *mut RLMeshRunHooks) -> Self {
         Self(p)
     }
-    fn call(&mut self, f: impl FnOnce(&mut Hooks) -> rlmesh::Result<()>) -> rlmesh::Result<()> {
+    fn call<R>(&mut self, f: impl FnOnce(&mut Hooks) -> rlmesh::Result<R>) -> rlmesh::Result<R> {
         // SAFETY: the caller keeps the handle alive while the binding lives.
         let hooks = unsafe { &*self.0 };
         let mut hooks = hooks
@@ -482,10 +482,10 @@ impl RunHooks for BoundHooks {
     fn on_run_start(&mut self, context: Arc<dyn RunContext>) -> rlmesh::Result<()> {
         self.call(|h| h.on_run_start(context))
     }
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> rlmesh::Result<()> {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> rlmesh::Result<Flow> {
         self.call(|h| h.on_episode_start(episode, seed))
     }
-    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<Flow> {
         self.call(|h| h.on_step(event))
     }
     fn on_episode_end(&mut self, result: &rlmesh::EpisodeResult) -> rlmesh::Result<()> {
@@ -586,6 +586,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_episode_start(
     guard(|| {
         hooks(p)?
             .on_episode_start(e, unsafe { s.as_ref() }.copied())
+            .map(drop)
             .map_err(Into::into)
     })
 }
@@ -599,7 +600,7 @@ pub unsafe extern "C" fn rlmesh_run_hooks_on_step(
         let mut h = hooks(p)?;
         let context = unsafe { (*e).context.as_ref() }.cloned();
         h.context = context;
-        h.on_step(&core).map_err(Into::into)
+        h.on_step(&core).map(drop).map_err(Into::into)
     })
 }
 #[unsafe(no_mangle)]

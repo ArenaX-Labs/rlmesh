@@ -425,6 +425,15 @@ def test_missing_gap_must_be_in_spec_table():
     )
 
 
+def test_an_unmapped_parameter_needs_a_gap_from_the_spec_table():
+    expected, manifest, surfaces = fixture()
+    del manifest["rlmesh:run"]["c"]["params"]["episodes"]
+    manifest["rlmesh:run"]["c"]["gaps"] = {"episodes": "G-99999"}
+    errors = check(expected, manifest, surfaces)
+    assert any("gaps.episodes" in e and "spec table" in e for e in errors)
+    assert not any("parameter episodes has no mapping" in e for e in errors)
+
+
 def test_out_prefix_does_not_exempt_scalar_or_const_input():
     from rlmesh_api_surface.parity import structural
 

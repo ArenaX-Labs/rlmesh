@@ -146,6 +146,7 @@ class Recorder:
         ``rlmesh.run``. For video/frames, use :meth:`capture` instead.
         """
         workload = self._new_workload(model, env, task, config)
+        workload.stop_reason = result.stop_reason
         self._telemetry[id(workload)] = list(result.telemetry)
         for episode in result.episodes:
             workload.episodes.append(

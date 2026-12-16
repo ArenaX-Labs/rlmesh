@@ -63,7 +63,8 @@ class EpisodeRecord:
 
     Fields mirror :class:`rlmesh.EpisodeResult`. ``included_in_metrics`` (default
     ``True``) lets a caller mark warmup/discarded episodes so aggregates and
-    viewers skip them.
+    viewers skip them. ``end_reason`` is why a run hook ended the episode, as
+    :attr:`rlmesh.EpisodeResult.end_reason`.
     """
 
     index: int
@@ -76,6 +77,7 @@ class EpisodeRecord:
     duration_s: float = 0.0
     included_in_metrics: bool = True
     media: tuple[MediaRef, ...] = ()
+    end_reason: str | None = None
 
     @classmethod
     def from_result(
@@ -103,10 +105,11 @@ class EpisodeRecord:
             duration_s=result.duration_s,
             included_in_metrics=included_in_metrics,
             media=media,
+            end_reason=result.end_reason,
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-native episode record (SDK vocabulary; media only when present)."""
+        """JSON-native episode record (SDK vocabulary; media and end reason only when present)."""
         out: dict[str, Any] = {
             "index": self.index,
             "seed": self.seed,
@@ -118,6 +121,8 @@ class EpisodeRecord:
             "durationS": self.duration_s,
             "includedInMetrics": self.included_in_metrics,
         }
+        if self.end_reason is not None:
+            out["endReason"] = self.end_reason
         if self.media:
             out["media"] = [m.to_dict() for m in self.media]
         return out
@@ -130,6 +135,8 @@ class WorkloadRecord:
     ``task`` is the natural workload key the dashboard groups by; it defaults to
     ``env`` when the caller does not distinguish tasks within an env. ``config`` is
     free-form caller metadata (seeds, horizon, notes) carried verbatim.
+    ``stop_reason`` is the first :attr:`rlmesh.RunResult.stop_reason` recorded
+    into the workload.
     """
 
     model: str
@@ -137,6 +144,7 @@ class WorkloadRecord:
     task: str
     config: dict[str, Any] = field(default_factory=dict)
     episodes: list[EpisodeRecord] = field(default_factory=list)
+    stop_reason: str | None = None
 
     def _metric_episodes(self) -> list[EpisodeRecord]:
         return [e for e in self.episodes if e.included_in_metrics]
@@ -166,7 +174,7 @@ class WorkloadRecord:
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-native workload record with computed metrics and its episodes."""
-        return {
+        out: dict[str, Any] = {
             "model": self.model,
             "env": self.env,
             "task": self.task,
@@ -179,6 +187,9 @@ class WorkloadRecord:
             },
             "episodes": [e.to_dict() for e in self.episodes],
         }
+        if self.stop_reason is not None:
+            out["stopReason"] = self.stop_reason
+        return out
 
 
 @dataclass

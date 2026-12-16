@@ -33,6 +33,8 @@ pub struct BundleWorkload {
     pub episodes: Vec<EpisodeRecord>,
     /// The telemetry rows of the runs recorded into the workload.
     pub telemetry: Vec<TelemetryRow>,
+    /// Why a run hook stopped a run recorded into the workload, or `None`.
+    pub stop_reason: Option<String>,
 }
 
 /// Every workload the bundles at `paths` hold, in order. A path is a bundle (a folder holding `result.json`, or a zip) or a folder of bundles.
@@ -118,6 +120,7 @@ fn read_bundle(bundle: &Path) -> Result<Vec<BundleWorkload>> {
                         duration_s: e["durationS"].as_f64().unwrap_or(0.0),
                         included_in_metrics: e["includedInMetrics"].as_bool().unwrap_or(true),
                         media: Vec::new(),
+                        end_reason: e["endReason"].as_str().map(str::to_string),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -144,13 +147,14 @@ fn read_bundle(bundle: &Path) -> Result<Vec<BundleWorkload>> {
                 suite: w["config"][SUITE_CONFIG_KEY].as_str().map(str::to_string),
                 episodes,
                 telemetry,
+                stop_reason: w["stopReason"].as_str().map(str::to_string),
             })
         })
         .collect()
 }
 
 /// The workloads as one [`RunResult`]: their counted episodes in order, indexed afresh from 0,
-/// and their telemetry merged. Episodes left out of the metrics (`includedInMetrics: false`)
+/// their telemetry merged, and the first stop reason recorded. Episodes left out of the metrics (`includedInMetrics: false`)
 /// are dropped.
 ///
 /// # Errors
@@ -179,12 +183,14 @@ pub fn merge(workloads: &[BundleWorkload]) -> Result<RunResult> {
             truncated: e.truncated,
             success: e.success,
             duration_s: e.duration_s,
+            end_reason: e.end_reason.clone(),
             ..Default::default()
         })
         .collect();
     Ok(RunResult {
         episodes,
         telemetry: merge_telemetry(workloads.iter().flat_map(|w| &w.telemetry)),
+        stop_reason: workloads.iter().find_map(|w| w.stop_reason.clone()),
         ..Default::default()
     })
 }

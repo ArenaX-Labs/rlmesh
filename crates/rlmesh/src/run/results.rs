@@ -39,8 +39,8 @@ pub struct EpisodeResult {
     pub reward: f64,
     /// Whether the env reported a terminal state.
     pub terminated: bool,
-    /// Whether the episode was cut short (env truncation, a cap, or the
-    /// built-in step bound).
+    /// Whether the episode was cut short (env truncation, a cap, the built-in
+    /// step bound, or a hook's [`Flow`](crate::Flow)).
     pub truncated: bool,
     /// The env-reported task outcome from the final step's info, or `None`.
     pub success: Option<bool>,
@@ -52,6 +52,10 @@ pub struct EpisodeResult {
     pub step_ms: Option<f64>,
     /// The trial ordinal the episode walked, or `None`.
     pub trial: Option<i64>,
+    /// Why a hook ended the episode: the reason of its [`Flow::EndEpisode`](crate::Flow) or
+    /// [`Flow::Stop`](crate::Flow), `"ended by a run hook"` or `"stopped by a run hook"` when
+    /// it gave none. `None` for an episode no hook ended.
+    pub end_reason: Option<String>,
 }
 
 impl fmt::Display for EpisodeResult {
@@ -59,7 +63,7 @@ impl fmt::Display for EpisodeResult {
         write!(
             f,
             "EpisodeResult(index={}, seed={}, steps={}, reward={}, terminated={}, truncated={}, \
-             success={}, duration_s={}, predict_ms={}, step_ms={}, trial={})",
+             success={}, duration_s={}, predict_ms={}, step_ms={}, trial={}, end_reason={})",
             self.index,
             py_opt_int(self.seed),
             self.steps,
@@ -71,6 +75,9 @@ impl fmt::Display for EpisodeResult {
             py_opt_float(self.predict_ms),
             py_opt_float(self.step_ms),
             py_opt_int(self.trial),
+            self.end_reason
+                .as_deref()
+                .map_or_else(|| "None".to_string(), py_str),
         )
     }
 }
@@ -126,6 +133,9 @@ pub struct RunResult {
     pub telemetry: Vec<TelemetryRow>,
     /// Notes raised while resolving the model adapter.
     pub advisories: Vec<crate::adapters::Advisory>,
+    /// Why a hook stopped the run: the reason of its [`Flow::Stop`](crate::Flow),
+    /// `"stopped by a run hook"` when it gave none. `None` when the run ran to its end.
+    pub stop_reason: Option<String>,
 }
 
 /// Options for [`RunResult::save`]: the labels of the one workload it writes.
@@ -368,6 +378,7 @@ pub(crate) fn from_report(report: &crate::run::runtime::RuntimeReport) -> RunRes
         advisories: report.advisories.clone(),
         episodes: report.episodes.iter().map(episode_from_summary).collect(),
         telemetry: telemetry_rows(&report.telemetry),
+        stop_reason: None,
     }
 }
 
@@ -386,6 +397,7 @@ pub(crate) fn episode_from_summary(
         predict_ms: episode.predict_ms,
         step_ms: episode.step_ms,
         trial: episode.trial_index.map(|trial| trial as i64),
+        end_reason: None,
     }
 }
 

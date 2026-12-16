@@ -460,7 +460,11 @@ impl EpisodeArtifacts {
     /// Close the episode's encoders and trajectory, apply the `when`
     /// filters and write `episode.json`. Every tail failure is warned about
     /// rather than returned, so the record lists whatever succeeded.
-    pub fn episode_completed(&mut self, event: &EpisodeCompletedEvent) -> Result<()> {
+    pub fn episode_completed(
+        &mut self,
+        event: &EpisodeCompletedEvent,
+        end_reason: Option<String>,
+    ) -> Result<()> {
         let Some(episode) = self.episodes.remove(&event.episode_record_id) else {
             return Ok(());
         };
@@ -526,6 +530,7 @@ impl EpisodeArtifacts {
             verdict,
             terminated: event.terminated,
             truncated: event.truncated,
+            end_reason,
             files,
             recordings,
             flags,

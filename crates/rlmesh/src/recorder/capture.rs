@@ -1,7 +1,9 @@
 //! Best-effort live capture shared by both run drivers.
 use super::{EpisodeRecord, MediaRef, RecorderCaptureOptions, State, lock, os};
 use crate::value::repr::{py_repr, py_str};
-use crate::{EpisodeResult, Error, Result, RunContext, RunHooks, RunResult, StepEvent, Value};
+use crate::{
+    EpisodeResult, Error, Flow, Result, RunContext, RunHooks, RunResult, StepEvent, Value,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -225,7 +227,7 @@ impl RunHooks for Capture {
     fn artifacts(&mut self) -> Option<super::ArtifactTap> {
         self.tap.clone()
     }
-    fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<()> {
+    fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<Flow> {
         if (self.cameras.as_ref().is_none_or(|c| !c.is_empty()))
             && let Some(ctx) = &self.context
             && ctx.num_envs()? > 1
@@ -236,9 +238,9 @@ impl RunHooks for Capture {
         }
         self.writers.clear();
         self.video_path = None;
-        Ok(())
+        Ok(Flow::Continue)
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<Flow> {
         self.sources();
         for key in &self.options.video_info_keys {
             if let Some(Value::Text(path)) = event.info.get(key)
@@ -281,7 +283,7 @@ impl RunHooks for Capture {
                 ));
             }
         }
-        Ok(())
+        Ok(Flow::Continue)
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
         let index = lock(&self.state).workloads[self.index].episodes.len() as i64;
@@ -342,7 +344,13 @@ impl RunHooks for Capture {
                 lock(&self.state).adopt(windows, rel);
             }
         }
-        lock(&self.state).telemetry[self.index].extend(result.telemetry.iter().cloned());
+        let mut state = lock(&self.state);
+        state.telemetry[self.index].extend(result.telemetry.iter().cloned());
+        let workload = &mut state.workloads[self.index];
+        if workload.stop_reason.is_none() {
+            workload.stop_reason.clone_from(&result.stop_reason);
+        }
+        drop(state);
         let missing: Vec<_> = self
             .cameras
             .as_ref()

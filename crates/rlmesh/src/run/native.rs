@@ -18,7 +18,7 @@ use super::options::{check_caps, check_horizon, check_prefetch, episode_budget};
 use super::results::{self, EpisodeResult, RunResult, StepEvent};
 use super::routes::RouteSpec;
 use super::targets::{EnvKind, EnvTarget};
-use super::{LoopbackEnv, RunHooks, RunOptions};
+use super::{Flow, LoopbackEnv, RunHooks, RunOptions};
 use crate::drive::{
     self, CallerPort, CallerSide, CancelWatch, LocalEnv, block_on_caller, caller_channel,
 };
@@ -247,6 +247,7 @@ pub(crate) async fn run_route(
             (Ok(result), _) => Ok(result),
             (Err(err), Some(hooks)) if !ended.load(std::sync::atomic::Ordering::SeqCst) => {
                 let partial = RunResult {
+                    stop_reason: None,
                     advisories: Vec::new(),
                     episodes: relay
                         .as_ref()
@@ -344,6 +345,12 @@ async fn run_body(
     if let Some(hooks) = hooks.as_deref_mut() {
         let context: Arc<dyn super::RunContext> = context.clone();
         mode.call(|| hooks.on_run_start(context))?;
+        if let flow @ Flow::Stop(_) = hooks.take_flow() {
+            return Ok(RunResult {
+                stop_reason: flow.hook_reason(),
+                ..RunResult::default()
+            });
+        }
     }
     if plan.budget == 0 {
         return Ok(RunResult::default());
@@ -538,6 +545,9 @@ async fn run_body(
     let outcome = report.and_then(|report| {
         release.map(|()| {
             let mut result = results::from_report(&report);
+            if let Some(relay) = &relay {
+                relay.annotate(&mut result);
+            }
             let local = context.advisories();
             if !local.is_empty() {
                 result.advisories = local;
@@ -610,13 +620,25 @@ struct RelayState {
     outcomes: HashMap<i32, &'static str>,
 }
 
+/// What hooks and the viewer asked of the loop. A reason is `None` when the viewer asked.
+#[derive(Default)]
+struct Flows {
+    ends: HashMap<String, Option<String>>,
+    stop: Option<Option<String>>,
+    /// The end reason of each episode the loop ended as asked, by episode id.
+    reasons: HashMap<String, String>,
+    driver_resets: bool,
+    /// The viewer's asks, which take effect at the route's next step.
+    viewer: Vec<(String, Flow)>,
+}
+
 pub(crate) struct HookRelay {
     port: Mutex<Option<CallerPort>>,
     driver: CancellationToken,
     error: Mutex<Option<Error>>,
     state: Mutex<RelayState>,
     context: Arc<LibraryContext>,
-    directive: Arc<Mutex<super::runtime::RunDirective>>,
+    flows: Mutex<Flows>,
     artifacts: Mutex<Option<ArtifactTap>>,
 }
 
@@ -645,7 +667,7 @@ impl HookRelay {
             error: Mutex::new(None),
             state: Mutex::new(RelayState::default()),
             context,
-            directive: Arc::default(),
+            flows: Mutex::default(),
             artifacts: Mutex::default(),
         }
     }
@@ -681,6 +703,56 @@ impl HookRelay {
     fn fail(&self, err: Error) {
         lock(&self.error).get_or_insert(err);
         self.driver.cancel();
+    }
+
+    /// Notes a hook's `flow` for `episode_id`; the first ask for an episode decides.
+    fn ask(&self, episode_id: Option<&str>, flow: Flow) {
+        self.note(episode_id, flow, false);
+    }
+
+    fn note(&self, episode_id: Option<&str>, flow: Flow, viewer: bool) {
+        if flow == Flow::Continue {
+            return;
+        }
+        let stops = matches!(flow, Flow::Stop(_));
+        let reason = if viewer { None } else { flow.hook_reason() };
+        let mut flows = lock(&self.flows);
+        if stops {
+            flows.stop.get_or_insert(reason);
+            return;
+        }
+        let Some(episode_id) = episode_id else {
+            return;
+        };
+        if !flows.driver_resets {
+            if viewer {
+                return;
+            }
+            drop(flows);
+            self.fail(Error::Runtime(
+                "a run hook ended one episode, but the env resets its own lanes (autoreset), so \
+                 the run cannot end one: stop the run instead, or serve the env with autoreset \
+                 disabled"
+                    .into(),
+            ));
+            return;
+        }
+        flows.ends.entry(episode_id.to_string()).or_insert(reason);
+    }
+
+    /// `result` with the end reason of each episode the loop ended as asked, and the stop
+    /// reason.
+    fn annotate(&self, result: &mut RunResult) {
+        let state = lock(&self.state);
+        let reasons: HashMap<i64, &String> = state
+            .results
+            .iter()
+            .filter_map(|episode| Some((episode.index, episode.end_reason.as_ref()?)))
+            .collect();
+        for episode in &mut result.episodes {
+            episode.end_reason = reasons.get(&episode.index).map(|reason| (*reason).clone());
+        }
+        result.stop_reason = lock(&self.flows).stop.clone().flatten();
     }
 
     async fn dispatch(&self, call: impl FnOnce(&mut dyn RunHooks) -> Result<()> + Send + 'static) {
@@ -734,7 +806,8 @@ impl HookRelay {
             .transform(move |hooks| {
                 let mut changed = false;
                 let mut values = values;
-                for (value, lane) in values.iter_mut().zip(lanes) {
+                let mut flows = Vec::new();
+                for (index, (value, lane)) in values.iter_mut().zip(lanes).enumerate() {
                     let Some((episode, step)) = lane else {
                         continue;
                     };
@@ -742,13 +815,20 @@ impl HookRelay {
                         *value = replaced;
                         changed = true;
                     }
+                    match hooks.take_flow() {
+                        Flow::Continue => {}
+                        flow => flows.push((index, flow)),
+                    }
                 }
-                Ok((values, changed))
+                Ok((values, changed, flows))
             })
             .await?;
-        let Some((values, changed)) = out else {
+        let Some((values, changed, flows)) = out else {
             return Ok(None);
         };
+        for (index, flow) in flows {
+            self.ask(episode_ids.get(index).map(String::as_str), flow);
+        }
         let leaves = changed
             .then(|| encode_lanes(&values, space))
             .transpose()
@@ -759,12 +839,24 @@ impl HookRelay {
 
 #[async_trait]
 impl RuntimeHooks for HookRelay {
-    fn directive(&self) -> super::runtime::RunDirective {
-        let mut directive = lock(&self.directive);
-        match *directive {
-            super::runtime::RunDirective::EndEpisode => std::mem::take(&mut *directive),
-            held => held,
+    fn directive(&self, episode_id: Option<&str>) -> Flow {
+        let mut flows = lock(&self.flows);
+        let Some(episode_id) = episode_id else {
+            return match flows.stop {
+                Some(_) => Flow::Stop(None),
+                None => Flow::Continue,
+            };
+        };
+        let (flow, reason) = match (flows.ends.remove(episode_id), &flows.stop) {
+            (Some(reason), Some(_)) => (Flow::Stop(None), reason),
+            (Some(reason), None) => (Flow::EndEpisode(None), reason),
+            (None, Some(reason)) => (Flow::Stop(None), reason.clone()),
+            (None, None) => return Flow::Continue,
+        };
+        if let Some(reason) = reason {
+            flows.reasons.insert(episode_id.to_string(), reason);
         }
+        flow
     }
 
     async fn session_started(
@@ -773,6 +865,7 @@ impl RuntimeHooks for HookRelay {
     ) -> std::result::Result<(), HookError> {
         let tap = self.transform(|hooks| Ok(hooks.artifacts())).await?;
         *lock(&self.artifacts) = tap.flatten();
+        lock(&self.flows).driver_resets = event.driver_resets;
         lock(&self.state).success_keys = event.success_info_keys.clone();
         self.record(move |artifacts| artifacts.session_started(&event))
             .await;
@@ -811,7 +904,7 @@ impl RuntimeHooks for HookRelay {
         }
         let index = event.episode_index - 1;
         lock(&self.state).episodes.insert(
-            event.episode_id,
+            event.episode_id.clone(),
             Episode {
                 index,
                 seed: event.seed,
@@ -823,8 +916,12 @@ impl RuntimeHooks for HookRelay {
             },
         );
         let seed = event.seed;
-        self.dispatch(move |hooks| hooks.on_episode_start(index, seed))
-            .await;
+        if let Ok(Some(flow)) = self
+            .transform(move |hooks| hooks.on_episode_start(index, seed))
+            .await
+        {
+            self.ask(Some(&event.episode_id), flow);
+        }
         Ok(())
     }
 
@@ -984,6 +1081,10 @@ impl RuntimeHooks for HookRelay {
         &self,
         event: StepCompletedEvent,
     ) -> std::result::Result<(), HookError> {
+        let viewer = std::mem::take(&mut lock(&self.flows).viewer);
+        for (episode_id, flow) in viewer {
+            self.note(Some(&episode_id), flow, true);
+        }
         if lock(&self.artifacts).is_some() {
             let recorded = event.clone();
             self.record(move |artifacts| artifacts.step(&recorded))
@@ -1045,23 +1146,26 @@ impl RuntimeHooks for HookRelay {
                     return Ok(());
                 };
                 let observation = group.observations.get(lane).cloned().unwrap_or(Value::None);
-                events.push(StepEvent {
-                    read: super::read::read_fn(self.context.clone(), observation.clone()),
-                    episode: episode.index,
-                    seed: episode.seed,
-                    step: episode.steps,
-                    observation,
-                    action,
-                    reward: event.rewards.get(lane).copied().unwrap_or_default(),
-                    terminated: event.terminated.get(lane).copied().unwrap_or_default(),
-                    truncated: event.truncated.get(lane).copied().unwrap_or_default(),
-                    info: info.clone(),
-                    predict_ms: event.predict_ms,
-                    step_ms: event.step_ms,
-                    final_observation: ended(lane)
-                        .then(|| finals.as_ref().and_then(|values| values.get(lane).cloned()))
-                        .flatten(),
-                });
+                events.push((
+                    episode_id.clone(),
+                    StepEvent {
+                        read: super::read::read_fn(self.context.clone(), observation.clone()),
+                        episode: episode.index,
+                        seed: episode.seed,
+                        step: episode.steps,
+                        observation,
+                        action,
+                        reward: event.rewards.get(lane).copied().unwrap_or_default(),
+                        terminated: event.terminated.get(lane).copied().unwrap_or_default(),
+                        truncated: event.truncated.get(lane).copied().unwrap_or_default(),
+                        info: info.clone(),
+                        predict_ms: event.predict_ms,
+                        step_ms: event.step_ms,
+                        final_observation: ended(lane)
+                            .then(|| finals.as_ref().and_then(|values| values.get(lane).cloned()))
+                            .flatten(),
+                    },
+                ));
                 episode.steps += 1;
                 episode.reward += event.rewards.get(lane).copied().unwrap_or_default();
                 episode.predict_ms = event.predict_ms;
@@ -1077,19 +1181,17 @@ impl RuntimeHooks for HookRelay {
                 );
             }
         }
-        for step in events {
-            let directive = self.directive.clone();
+        for (episode_id, step) in events {
             let context = self.context.clone();
-            self.dispatch(move |hooks| {
-                hooks.on_step(&step)?;
-                let asked = context.directive()?;
-                let mut current = lock(&directive);
-                if *current != super::runtime::RunDirective::Stop {
-                    *current = asked;
+            let asked = self
+                .transform(move |hooks| Ok((hooks.on_step(&step)?, context.directive()?)))
+                .await;
+            if let Ok(Some((flow, viewer))) = asked {
+                self.ask(Some(&episode_id), flow);
+                if viewer != Flow::Continue {
+                    lock(&self.flows).viewer.push((episode_id, viewer));
                 }
-                Ok(())
-            })
-            .await;
+            }
         }
         Ok(())
     }
@@ -1098,9 +1200,18 @@ impl RuntimeHooks for HookRelay {
         &self,
         event: EpisodeCompletedEvent,
     ) -> std::result::Result<(), HookError> {
+        let end_reason = {
+            let mut flows = lock(&self.flows);
+            flows.ends.remove(&event.episode_id);
+            flows
+                .viewer
+                .retain(|(id, flow)| id != &event.episode_id || matches!(flow, Flow::Stop(_)));
+            flows.reasons.remove(&event.episode_id)
+        };
         if lock(&self.artifacts).is_some() {
             let recorded = event.clone();
-            self.record(move |artifacts| artifacts.episode_completed(&recorded))
+            let reason = end_reason.clone();
+            self.record(move |artifacts| artifacts.episode_completed(&recorded, reason))
                 .await;
         }
         let result = EpisodeResult {
@@ -1115,14 +1226,22 @@ impl RuntimeHooks for HookRelay {
             predict_ms: event.predict_ms,
             step_ms: event.step_ms,
             trial: event.trial_index.map(|trial| trial as i64),
+            end_reason,
         };
         {
             let mut state = lock(&self.state);
             state.episodes.remove(&event.episode_id);
             state.results.push(result.clone());
         }
-        self.dispatch(move |hooks| hooks.on_episode_end(&result))
-            .await;
+        if let Ok(Some(flow)) = self
+            .transform(move |hooks| {
+                hooks.on_episode_end(&result)?;
+                Ok(hooks.take_flow())
+            })
+            .await
+        {
+            self.ask(None, flow);
+        }
         Ok(())
     }
 }

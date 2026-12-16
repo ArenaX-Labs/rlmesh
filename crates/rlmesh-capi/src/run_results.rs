@@ -67,6 +67,7 @@ impl RLMeshEpisodeResult {
             terminated: e.terminated,
             truncated: e.truncated,
             success: e.has_success.then_some(e.success),
+            end_reason: None,
         })
     }
 }

@@ -12,6 +12,7 @@ use crate::{
 mod adapted;
 mod bindings;
 mod envs;
+mod flows;
 mod runs;
 
 type Reset = (Option<i64>, Option<InfoDict>);
@@ -109,11 +110,11 @@ impl RunHooks for Log {
         self.context = Some(context);
         Ok(())
     }
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<()> {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
         self.calls.push(format!("episode_start {episode} {seed:?}"));
-        Ok(())
+        Ok(crate::Flow::Continue)
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
         self.async_context.push(drive::in_async_context());
         self.calls.push(format!(
             "step {} {} obs={} action={} reward={}",
@@ -126,7 +127,7 @@ impl RunHooks for Log {
         if self.fail_on_step == Some(event.step) {
             return Err(Error::invalid_argument("hook failed"));
         }
-        Ok(())
+        Ok(crate::Flow::Continue)
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
         self.calls.push(format!(

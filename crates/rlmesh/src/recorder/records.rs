@@ -89,6 +89,8 @@ pub struct EpisodeRecord {
     pub included_in_metrics: bool,
     /// Media captured for this episode.
     pub media: Vec<MediaRef>,
+    /// Why a run hook ended the episode, or `None`.
+    pub end_reason: Option<String>,
 }
 impl Default for EpisodeRecord {
     fn default() -> Self {
@@ -103,6 +105,7 @@ impl Default for EpisodeRecord {
             duration_s: 0.0,
             included_in_metrics: true,
             media: Vec::new(),
+            end_reason: None,
         }
     }
 }
@@ -124,9 +127,10 @@ impl EpisodeRecord {
             duration_s: result.duration_s,
             included_in_metrics: included,
             media,
+            end_reason: result.end_reason.clone(),
         }
     }
-    /// JSON-native episode row, with media only when present.
+    /// JSON-native episode row, with media and the end reason only when present.
     pub fn to_dict(&self) -> Metadata {
         let mut out: Metadata = [
             ("index", self.index.into()),
@@ -141,6 +145,9 @@ impl EpisodeRecord {
         ]
         .into_iter()
         .collect();
+        if let Some(reason) = &self.end_reason {
+            out.insert("endReason", Value::Text(reason.clone()));
+        }
         if !self.media.is_empty() {
             out.insert(
                 "media",
@@ -168,7 +175,7 @@ impl fmt::Display for EpisodeRecord {
             .join(", ");
         write!(
             f,
-            "EpisodeRecord(index={}, seed={}, steps={}, reward={}, terminated={}, truncated={}, success={}, duration_s={}, included_in_metrics={}, media=({}{}))",
+            "EpisodeRecord(index={}, seed={}, steps={}, reward={}, terminated={}, truncated={}, success={}, duration_s={}, included_in_metrics={}, media=({}{}), end_reason={})",
             self.index,
             self.seed.map_or_else(|| "None".into(), |v| v.to_string()),
             self.steps,
@@ -179,7 +186,10 @@ impl fmt::Display for EpisodeRecord {
             py_float(self.duration_s),
             boolean(self.included_in_metrics),
             media,
-            if self.media.len() == 1 { "," } else { "" }
+            if self.media.len() == 1 { "," } else { "" },
+            self.end_reason
+                .as_deref()
+                .map_or_else(|| "None".into(), py_str)
         )
     }
 }
@@ -196,6 +206,9 @@ pub struct WorkloadRecord {
     pub config: Metadata,
     /// Episodes accumulated into this workload.
     pub episodes: Vec<EpisodeRecord>,
+    /// Why a run hook stopped the first run recorded into this workload that a hook stopped,
+    /// or `None`.
+    pub stop_reason: Option<String>,
 }
 impl WorkloadRecord {
     /// Mean reward of metric-counted episodes, or zero.
@@ -237,7 +250,7 @@ impl WorkloadRecord {
         ]
         .into_iter()
         .collect();
-        [
+        let mut out: Metadata = [
             ("model", self.model.clone().into()),
             ("env", self.env.clone().into()),
             ("task", self.task.clone().into()),
@@ -255,14 +268,18 @@ impl WorkloadRecord {
             ),
         ]
         .into_iter()
-        .collect()
+        .collect();
+        if let Some(reason) = &self.stop_reason {
+            out.insert("stopReason", Value::Text(reason.clone()));
+        }
+        out
     }
 }
 impl fmt::Display for WorkloadRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "WorkloadRecord(model={}, env={}, task={}, config={}, episodes=[{}])",
+            "WorkloadRecord(model={}, env={}, task={}, config={}, episodes=[{}], stop_reason={})",
             py_str(&self.model),
             py_str(&self.env),
             py_str(&self.task),
@@ -271,7 +288,10 @@ impl fmt::Display for WorkloadRecord {
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            self.stop_reason
+                .as_deref()
+                .map_or_else(|| "None".into(), py_str)
         )
     }
 }

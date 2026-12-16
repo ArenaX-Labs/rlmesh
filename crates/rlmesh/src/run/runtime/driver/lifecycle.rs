@@ -103,14 +103,19 @@ where
         positions: &[usize],
         env_completed: &[CompletedEpisode],
         infos: Option<&MetaMap>,
-        ended: bool,
+        ended: Option<&[bool]>,
     ) -> Vec<CompletedEpisode> {
-        let step_cap = self.spec.max_episode_steps.or_else(|| {
-            self.driver_owns_resets()
-                .then_some(self.spec.driver_defaults.default_max_episode_steps)
-        });
-        let time_cap = self.spec.max_episode_seconds;
-        if step_cap.is_none() && time_cap.is_none() && !ended {
+        let (step_cap, time_cap) = match ended {
+            Some(_) => (None, None),
+            None => (
+                self.spec.max_episode_steps.or_else(|| {
+                    self.driver_owns_resets()
+                        .then_some(self.spec.driver_defaults.default_max_episode_steps)
+                }),
+                self.spec.max_episode_seconds,
+            ),
+        };
+        if step_cap.is_none() && time_cap.is_none() && ended.is_none() {
             return Vec::new();
         }
         let env_done: Vec<u32> = env_completed
@@ -131,7 +136,8 @@ where
                 let steps_capped = step_cap.is_some_and(|cap| slot.step >= cap);
                 let time_capped =
                     time_cap.is_some_and(|cap| slot.started_at.elapsed().as_secs_f64() >= cap);
-                (ended || steps_capped || time_capped).then(|| CompletedEpisode {
+                let forced = ended.is_some_and(|lanes| lanes.get(lane).copied().unwrap_or(false));
+                (forced || steps_capped || time_capped).then(|| CompletedEpisode {
                     episode_id: episode.episode_id.clone(),
                     env_index,
                     step_count: slot.step,

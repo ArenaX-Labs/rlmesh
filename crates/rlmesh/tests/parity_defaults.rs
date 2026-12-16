@@ -26,6 +26,10 @@ fn defaults_match_python_literals() {
     );
     assert!(value.step_ms.is_none(), "rlmesh:EpisodeResult.step_ms");
     assert!(value.trial.is_none(), "rlmesh:EpisodeResult.trial");
+    assert!(
+        value.end_reason.is_none(),
+        "rlmesh:EpisodeResult.end_reason"
+    );
     let value = rlmesh::ModelOptions::default();
     assert!(value.spec.is_none(), "rlmesh:Model.spec");
     assert!(
@@ -129,6 +133,7 @@ fn defaults_match_python_literals() {
     assert!(value.episodes.is_empty(), "rlmesh:RunResult.episodes");
     assert!(value.telemetry.is_empty(), "rlmesh:RunResult.telemetry");
     assert!(value.advisories.is_empty(), "rlmesh:RunResult.advisories");
+    assert!(value.stop_reason.is_none(), "rlmesh:RunResult.stop_reason");
     let value = rlmesh::RunResultSaveOptions::default();
     assert_eq!(
         value.model.to_string(),
@@ -297,6 +302,10 @@ fn defaults_match_python_literals() {
         value.media.is_empty(),
         "rlmesh.recorder:EpisodeRecord.media"
     );
+    assert!(
+        value.end_reason.is_none(),
+        "rlmesh.recorder:EpisodeRecord.end_reason"
+    );
     let value = rlmesh::recorder::MediaRef::default();
     assert!(
         value.frame_count.is_none(),
@@ -313,6 +322,10 @@ fn defaults_match_python_literals() {
     assert!(
         value.episodes.is_empty(),
         "rlmesh.recorder:WorkloadRecord.episodes"
+    );
+    assert!(
+        value.stop_reason.is_none(),
+        "rlmesh.recorder:WorkloadRecord.stop_reason"
     );
     let value = rlmesh::spaces::BoxOptions::default();
     assert_eq!(

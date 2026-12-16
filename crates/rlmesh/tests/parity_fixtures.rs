@@ -174,11 +174,11 @@ struct Hooks {
     fail: bool,
 }
 impl RunHooks for Hooks {
-    fn on_step(&mut self, _: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, _: &StepEvent) -> Result<rlmesh::Flow> {
         if self.fail {
             Err(Error::Type("hook abort".into()))
         } else {
-            Ok(())
+            Ok(rlmesh::Flow::Continue)
         }
     }
     fn on_run_end(&mut self, result: &RunResult) -> Result<()> {
@@ -512,8 +512,8 @@ fn context(variant: &str) -> Json {
         "sync_hook" | "async_hook" => {
             struct Nested;
             impl RunHooks for Nested {
-                fn on_step(&mut self, _: &StepEvent) -> Result<()> {
-                    call().map(|_| ())
+                fn on_step(&mut self, _: &StepEvent) -> Result<rlmesh::Flow> {
+                    call().map(|_| rlmesh::Flow::Continue)
                 }
             }
             let counts = Arc::default();

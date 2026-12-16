@@ -349,6 +349,8 @@ class CaptureHooks(RunHooks):
     def on_run_end(self, result: RunResult) -> None:
         """Keep the run's telemetry; flag cameras that never yielded a frame."""
         self._telemetry.extend(result.telemetry)
+        if self._workload.stop_reason is None:
+            self._workload.stop_reason = result.stop_reason
         if self._tree is not None:
             _, root, prefix = self._tree
             windows = os.path.join(root, "telemetry", "windows.jsonl")

@@ -98,6 +98,37 @@ def test_add_records_schema_and_metrics() -> None:
     assert "cumulativeReward" not in ep and "media" not in ep
 
 
+def test_a_bundle_keeps_why_hooks_ended_episodes_and_stopped_the_run(
+    tmp_path: Path,
+) -> None:
+    rec = Recorder()
+    rec.add(
+        RunResult(
+            episodes=(
+                _episode(0, reward=1.0, success=True),
+                EpisodeResult(
+                    index=1,
+                    seed=None,
+                    steps=1,
+                    reward=0.0,
+                    terminated=False,
+                    truncated=True,
+                    end_reason="unsafe",
+                ),
+            ),
+            stop_reason="enough",
+        ),
+        model="m",
+        env="e",
+    )
+    workload = rec.to_dict(recorded_at="2026-07-07T00:00:00+00:00")["workloads"][0]
+    assert workload["stopReason"] == "enough"
+    assert ["endReason" in e for e in workload["episodes"]] == [False, True]
+    loaded = RunResult.load(rec.export(tmp_path / "bundle"))
+    assert [e.end_reason for e in loaded.episodes] == [None, "unsafe"]
+    assert loaded.stop_reason == "enough"
+
+
 def test_task_defaults_to_env() -> None:
     rec = Recorder()
     wl = rec.add(_run(_episode(0, reward=1.0, success=True)), model="m", env="cartpole")

@@ -3,6 +3,8 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 
+use crate::run::Flow;
+
 use super::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, LogEvent,
     ObservationEmittedEvent, SessionEndedEvent, SessionFailedEvent, SessionStartedEvent,
@@ -15,16 +17,6 @@ use super::{
 pub enum HookError {
     #[error("{0}")]
     Message(String),
-}
-
-/// What an observer asks of the loop at a group's next step: a live viewer's
-/// skip (end the episode, truncated) and quit (that, and start no more).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RunDirective {
-    #[default]
-    Continue,
-    EndEpisode,
-    Stop,
 }
 
 /// A [`RuntimeHooks`] that ignores every event — the default when a session
@@ -113,7 +105,12 @@ pub trait RuntimeHooks: Send + Sync {
         Ok(())
     }
 
-    fn directive(&self) -> RunDirective {
-        RunDirective::Continue
+    /// What the observer asks of the loop for the running episode `episode_id`, or of the
+    /// route alone when `None`: [`Flow::EndEpisode`] ends that episode, truncated, and
+    /// [`Flow::Stop`] ends every running episode and starts no more. Asked after each step's,
+    /// observation's and action transform's fan-out; the loop acts on every answer other than
+    /// `Continue` it gets for a running episode, and ignores reasons.
+    fn directive(&self, _episode_id: Option<&str>) -> Flow {
+        Flow::Continue
     }
 }

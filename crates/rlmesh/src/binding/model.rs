@@ -296,5 +296,5 @@ pub fn binding_renderer(
 /// shared core supplies accounting and applies its truncation/quit requests.
 pub trait Presentation: Send {
     fn on_frame(&mut self, frame: &RunFrame<'_>) -> Result<()>;
-    fn directive(&mut self) -> Result<crate::run::runtime::RunDirective>;
+    fn directive(&mut self) -> Result<crate::Flow>;
 }

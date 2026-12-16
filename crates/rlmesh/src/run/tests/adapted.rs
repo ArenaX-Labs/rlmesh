@@ -221,7 +221,7 @@ impl RunHooks for ReadHooks {
         self.context = Some(context);
         Ok(())
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
         let value = event.read(crate::adapters::GRIPPER_POS)?;
         assert!(matches!(value, Value::Tensor(_)));
         let context = self.context.as_ref().unwrap();
@@ -230,7 +230,7 @@ impl RunHooks for ReadHooks {
         assert!(sources.render.as_mut().is_some());
         assert_eq!(sources.render.as_mut().unwrap().call()?, Value::Int(1));
         self.reads += 1;
-        Ok(())
+        Ok(crate::Flow::Continue)
     }
     fn on_run_end(&mut self, _result: &RunResult) -> Result<()> {
         let mut sources = self.context.as_ref().unwrap().frame_sources()?;

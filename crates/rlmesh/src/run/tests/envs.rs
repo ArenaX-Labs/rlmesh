@@ -1,6 +1,6 @@
 use super::*;
 
-struct Lanes {
+pub(super) struct Lanes {
     counts: Vec<i64>,
     ended: Vec<bool>,
 }
@@ -60,6 +60,13 @@ impl crate::VectorEnv for Lanes {
 }
 
 impl Lanes {
+    pub(super) fn new(lanes: usize) -> Lanes {
+        Lanes {
+            counts: vec![0; lanes],
+            ended: vec![false; lanes],
+        }
+    }
+
     fn observations(&self) -> Value {
         Value::List(self.counts.iter().map(|count| Value::Int(*count)).collect())
     }

@@ -22,9 +22,8 @@ pub use driver::{
 pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 pub use hooks::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, LogEvent, LogLevel,
-    NoopRuntimeHooks, ObservationEmittedEvent, RunDirective, RuntimeEnvContext, RuntimeHooks,
-    SessionEndedEvent, SessionFailedEvent, SessionStartedEvent, StepCompletedEvent,
-    TelemetrySnapshotEvent,
+    NoopRuntimeHooks, ObservationEmittedEvent, RuntimeEnvContext, RuntimeHooks, SessionEndedEvent,
+    SessionFailedEvent, SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent,
 };
 pub use seeding::episode_seed;
 pub use spec::{

@@ -9,6 +9,7 @@
       "BatchOptions",
       "Binding",
       "BuildInfo",
+      "EndEpisode",
       "EnvFactory",
       "EnvServer",
       "EnvironmentException",
@@ -37,6 +38,7 @@
       "SandboxVectorEnv",
       "ServeOptions",
       "StepEvent",
+      "StopRun",
       "TelemetryRow",
       "Tensor",
       "Variant",
@@ -178,6 +180,17 @@
         "signature": "ENV_RESET_OPTIONS_KEY = str",
         "stability": "Stable"
       },
+      "EndEpisode": {
+        "kind": "class",
+        "members": {
+          "reason": {
+            "kind": "attribute",
+            "signature": "reason"
+          }
+        },
+        "signature": "EndEpisode(reason: str | None = None)",
+        "stability": "Stable"
+      },
       "EnvFactory": {
         "kind": "class",
         "members": {
@@ -295,6 +308,10 @@
             "kind": "attribute",
             "signature": "duration_s: float"
           },
+          "end_reason": {
+            "kind": "attribute",
+            "signature": "end_reason: str | None"
+          },
           "index": {
             "kind": "attribute",
             "signature": "index: int"
@@ -336,7 +353,7 @@
             "signature": "truncated: bool"
           }
         },
-        "signature": "EpisodeResult(index: int, seed: int | None, steps: int, reward: float, terminated: bool, truncated: bool, success: bool | None = None, duration_s: float = 0.0, predict_ms: float | None = None, step_ms: float | None = None, trial: int | None = None)",
+        "signature": "EpisodeResult(index: int, seed: int | None, steps: int, reward: float, terminated: bool, truncated: bool, success: bool | None = None, duration_s: float = 0.0, predict_ms: float | None = None, step_ms: float | None = None, trial: int | None = None, end_reason: str | None = None)",
         "stability": "Stable"
       },
       "EvalReport": {
@@ -877,6 +894,10 @@
             "kind": "function",
             "signature": "save(path: str | os.PathLike[str], *, model: str = 'model', env: str = 'env', config: Mapping[str, Any] | None = None)"
           },
+          "stop_reason": {
+            "kind": "attribute",
+            "signature": "stop_reason: str | None"
+          },
           "success_rate": {
             "kind": "property",
             "signature": "property success_rate: float | None"
@@ -890,7 +911,7 @@
             "signature": "property total_steps: int"
           }
         },
-        "signature": "RunResult(episodes: tuple[EpisodeResult, ...] = (), telemetry: tuple[TelemetryRow, ...] = (), advisories: tuple[Advisory, ...] = ())",
+        "signature": "RunResult(episodes: tuple[EpisodeResult, ...] = (), telemetry: tuple[TelemetryRow, ...] = (), advisories: tuple[Advisory, ...] = (), stop_reason: str | None = None)",
         "stability": "Stable"
       },
       "SandboxBuild": {
@@ -1216,6 +1237,17 @@
           }
         },
         "signature": "StepEvent(episode: int, seed: int | None, step: int, observation: Any, action: Any, reward: float, terminated: bool, truncated: bool, info: Mapping[str, Any], predict_ms: float, step_ms: float, read: Callable[[object], object], final_observation: Any = None)",
+        "stability": "Stable"
+      },
+      "StopRun": {
+        "kind": "class",
+        "members": {
+          "reason": {
+            "kind": "attribute",
+            "signature": "reason"
+          }
+        },
+        "signature": "StopRun(reason: str | None = None)",
         "stability": "Stable"
       },
       "TelemetryRow": {
@@ -6712,6 +6744,10 @@
             "kind": "attribute",
             "signature": "duration_s: float"
           },
+          "end_reason": {
+            "kind": "attribute",
+            "signature": "end_reason: str | None"
+          },
           "from_result": {
             "kind": "function",
             "signature": "from_result(result: EpisodeResult, *, index: int | None = None, included_in_metrics: bool = True, media: tuple[MediaRef, ...] = ()) -> EpisodeRecord",
@@ -6758,7 +6794,7 @@
             "signature": "truncated: bool"
           }
         },
-        "signature": "EpisodeRecord(index: int, seed: int | None, steps: int, reward: float, terminated: bool, truncated: bool, success: bool | None = None, duration_s: float = 0.0, included_in_metrics: bool = True, media: tuple[MediaRef, ...] = ())",
+        "signature": "EpisodeRecord(index: int, seed: int | None, steps: int, reward: float, terminated: bool, truncated: bool, success: bool | None = None, duration_s: float = 0.0, included_in_metrics: bool = True, media: tuple[MediaRef, ...] = (), end_reason: str | None = None)",
         "stability": "Stable"
       },
       "MediaRef": {
@@ -6891,6 +6927,10 @@
             "kind": "attribute",
             "signature": "model: str"
           },
+          "stop_reason": {
+            "kind": "attribute",
+            "signature": "stop_reason: str | None"
+          },
           "success_rate": {
             "kind": "property",
             "signature": "property success_rate: float | None"
@@ -6908,7 +6948,7 @@
             "signature": "property total_steps: int"
           }
         },
-        "signature": "WorkloadRecord(model: str, env: str, task: str, config: dict[str, Any] = dict(), episodes: list[EpisodeRecord] = list())",
+        "signature": "WorkloadRecord(model: str, env: str, task: str, config: dict[str, Any] = dict(), episodes: list[EpisodeRecord] = list(), stop_reason: str | None = None)",
         "stability": "Stable"
       }
     }

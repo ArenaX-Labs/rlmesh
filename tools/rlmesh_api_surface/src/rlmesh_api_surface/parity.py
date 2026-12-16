@@ -777,6 +777,13 @@ def check(
                 if target is None:
                     if name in mapping.get("bridges", []) and "R-24" in rules:
                         continue
+                    if name in mapping.get("gaps", {}):
+                        if mapping["gaps"][name] not in gaps:
+                            fail(
+                                1,
+                                f"{path}.{language}.gaps.{name}: requires a gap from the spec table",
+                            )
+                        continue
                     if decisions.intersection(mapping.get("refused", {}).get(name, [])):
                         continue
                     fail(1, f"{path}.{language}: parameter {name} has no mapping")
@@ -928,6 +935,7 @@ def check(
                                 "rlmesh::BatchOptions",
                                 "rlmesh::Error::Attached",
                                 "rlmesh::RunHooks::artifacts",
+                                "rlmesh::RunHooks::take_flow",
                                 "rlmesh::RunHooks::transform_action",
                                 "rlmesh::RunHooks::transform_observation",
                                 "rlmesh::recorder::RecorderCaptureOptions::record",

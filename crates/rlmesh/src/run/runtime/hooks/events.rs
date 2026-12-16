@@ -28,6 +28,9 @@ pub struct SessionStartedEvent {
     pub env_contract: Arc<EnvContract>,
     /// The `info` keys an episode's outcome is read from, as the env published them.
     pub success_info_keys: Vec<String>,
+    /// Whether the driver issues the env's resets. When it does not, the loop cannot end one
+    /// episode and ignores [`Flow::EndEpisode`](crate::Flow).
+    pub driver_resets: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

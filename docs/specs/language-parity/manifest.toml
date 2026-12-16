@@ -811,6 +811,54 @@ status = "present"
 path = "rlmesh::ENV_RESET_OPTIONS_KEY"
 params = {}
 
+["rlmesh:EndEpisode"]
+area = "running"
+rule = ["R-4"]
+parameters = { "reason" = { "default" = "None" } }
+
+["rlmesh:EndEpisode".rust]
+status = "present"
+path = "rlmesh::Flow::end_episode"
+params = { "reason" = "rlmesh::Flow::end_episode#reason" }
+default_skip = { "reason" = "Python's reason=None is Rust's Flow::EndEpisode(None); the constructor takes a reason." }
+also = [
+  "rlmesh::Flow",
+  "rlmesh::Flow::Clone",
+  "rlmesh::Flow::Continue",
+  "rlmesh::Flow::Debug",
+  "rlmesh::Flow::Default",
+  "rlmesh::Flow::EndEpisode",
+  "rlmesh::Flow::Eq",
+  "rlmesh::Flow::PartialEq",
+  "rlmesh::Flow::StructuralPartialEq",
+]
+
+["rlmesh:EndEpisode".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:EndEpisode".cpp]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:EndEpisode.reason"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EndEpisode.reason".rust]
+status = "present"
+path = "rlmesh::Flow::reason"
+params = {}
+
+["rlmesh:EndEpisode.reason".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:EndEpisode.reason".cpp]
+status = "missing"
+gap = "G-34"
+
 ["rlmesh:EnvFactory"]
 area = "env"
 rule = ["R-4"]
@@ -1677,12 +1725,12 @@ params = {}
 ["rlmesh:EpisodeResult"]
 area = "running"
 rule = ["R-4"]
-parameters = { "index" = {}, "seed" = {}, "steps" = {}, "reward" = {}, "terminated" = {}, "truncated" = {}, "success" = { "default" = "None" }, "duration_s" = { "default" = "0.0" }, "predict_ms" = { "default" = "None" }, "step_ms" = { "default" = "None" }, "trial" = { "default" = "None" } }
+parameters = { "index" = {}, "seed" = {}, "steps" = {}, "reward" = {}, "terminated" = {}, "truncated" = {}, "success" = { "default" = "None" }, "duration_s" = { "default" = "0.0" }, "predict_ms" = { "default" = "None" }, "step_ms" = { "default" = "None" }, "trial" = { "default" = "None" }, "end_reason" = { "default" = "None" } }
 
 ["rlmesh:EpisodeResult".rust]
 status = "present"
 path = "rlmesh::EpisodeResult"
-params = { "index" = "rlmesh::EpisodeResult#index", "seed" = "rlmesh::EpisodeResult#seed", "steps" = "rlmesh::EpisodeResult#steps", "reward" = "rlmesh::EpisodeResult#reward", "terminated" = "rlmesh::EpisodeResult#terminated", "truncated" = "rlmesh::EpisodeResult#truncated", "success" = "rlmesh::EpisodeResult#success", "duration_s" = "rlmesh::EpisodeResult#duration_s", "predict_ms" = "rlmesh::EpisodeResult#predict_ms", "step_ms" = "rlmesh::EpisodeResult#step_ms", "trial" = "rlmesh::EpisodeResult#trial" }
+params = { "index" = "rlmesh::EpisodeResult#index", "seed" = "rlmesh::EpisodeResult#seed", "steps" = "rlmesh::EpisodeResult#steps", "reward" = "rlmesh::EpisodeResult#reward", "terminated" = "rlmesh::EpisodeResult#terminated", "truncated" = "rlmesh::EpisodeResult#truncated", "success" = "rlmesh::EpisodeResult#success", "duration_s" = "rlmesh::EpisodeResult#duration_s", "predict_ms" = "rlmesh::EpisodeResult#predict_ms", "step_ms" = "rlmesh::EpisodeResult#step_ms", "trial" = "rlmesh::EpisodeResult#trial", "end_reason" = "rlmesh::EpisodeResult#end_reason" }
 also = [
   "rlmesh::EpisodeResult::Clone",
   "rlmesh::EpisodeResult::Debug",
@@ -1697,6 +1745,7 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshEpisodeResult"
 params = { "index" = "RLMeshEpisodeResult#index", "seed" = "RLMeshEpisodeResult#seed", "steps" = "RLMeshEpisodeResult#steps", "reward" = "RLMeshEpisodeResult#reward", "terminated" = "RLMeshEpisodeResult#terminated", "truncated" = "RLMeshEpisodeResult#truncated", "success" = "RLMeshEpisodeResult#success", "duration_s" = "RLMeshEpisodeResult#duration_s", "predict_ms" = "RLMeshEpisodeResult#predict_ms", "step_ms" = "RLMeshEpisodeResult#step_ms", "trial" = "RLMeshEpisodeResult#trial" }
+gaps = { "end_reason" = "G-34" }
 also = [
   "RLMESH_EPISODE_RESULT_INIT",
   "RLMESH_EPISODE_RESULT_MIN_SIZE",
@@ -1717,6 +1766,7 @@ also_rules = { "rlmesh_episode_result_equals" = ["R-10"], "rlmesh_episode_result
 status = "present"
 path = "rlmesh::EpisodeResult"
 params = { "index" = "rlmesh::EpisodeResult#index", "seed" = "rlmesh::EpisodeResult#seed", "steps" = "rlmesh::EpisodeResult#steps", "reward" = "rlmesh::EpisodeResult#reward", "terminated" = "rlmesh::EpisodeResult#terminated", "truncated" = "rlmesh::EpisodeResult#truncated", "success" = "rlmesh::EpisodeResult#success", "duration_s" = "rlmesh::EpisodeResult#duration_s", "predict_ms" = "rlmesh::EpisodeResult#predict_ms", "step_ms" = "rlmesh::EpisodeResult#step_ms", "trial" = "rlmesh::EpisodeResult#trial" }
+gaps = { "end_reason" = "G-34" }
 also = ["rlmesh::EpisodeResult::from_raw", "rlmesh::EpisodeResult::raw"]
 rule = ["R-3"]
 
@@ -1745,6 +1795,24 @@ params = {}
 status = "present"
 path = "rlmesh::EpisodeResult::duration_s"
 params = {}
+
+["rlmesh:EpisodeResult.end_reason"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EpisodeResult.end_reason".rust]
+status = "present"
+path = "rlmesh::EpisodeResult::end_reason"
+params = {}
+
+["rlmesh:EpisodeResult.end_reason".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:EpisodeResult.end_reason".cpp]
+status = "missing"
+gap = "G-34"
 
 ["rlmesh:EpisodeResult.index"]
 area = "running"
@@ -4979,12 +5047,12 @@ params = { "event" = "rlmesh::RunHooks::on_step#event" }
 ["rlmesh:RunResult"]
 area = "running"
 rule = ["R-4"]
-parameters = { "episodes" = { "default" = "()" }, "telemetry" = { "default" = "()" }, "advisories" = { "default" = "()" } }
+parameters = { "episodes" = { "default" = "()" }, "telemetry" = { "default" = "()" }, "advisories" = { "default" = "()" }, "stop_reason" = { "default" = "None" } }
 
 ["rlmesh:RunResult".rust]
 status = "present"
 path = "rlmesh::RunResult"
-params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories" }
+params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories", "stop_reason" = "rlmesh::RunResult#stop_reason" }
 also = [
   "rlmesh::RunResult::Clone",
   "rlmesh::RunResult::Debug",
@@ -4999,6 +5067,7 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshRunResult"
 params = { "episodes" = "RLMeshRunResultOptions#episodes", "telemetry" = "RLMeshRunResultOptions#telemetry", "advisories" = "RLMeshRunResultOptions#advisories" }
+gaps = { "stop_reason" = "G-34" }
 also = [
   "RLMESH_RUN_RESULT_OPTIONS_INIT",
   "RLMESH_RUN_RESULT_OPTIONS_MIN_SIZE",
@@ -5043,6 +5112,7 @@ also_rules = { "rlmesh_run_result_advisories_len" = [
 status = "present"
 path = "rlmesh::RunResult"
 params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories" }
+gaps = { "stop_reason" = "G-34" }
 also = ["rlmesh::RunResult::from_raw", "rlmesh::RunResult::raw", "rlmesh::RunResult::take"]
 rule = ["R-3"]
 
@@ -5218,6 +5288,24 @@ also = [
   "rlmesh::RunResultSaveOptions::with_model",
 ]
 rule = ["R-3"]
+
+["rlmesh:RunResult.stop_reason"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:RunResult.stop_reason".rust]
+status = "present"
+path = "rlmesh::RunResult::stop_reason"
+params = {}
+
+["rlmesh:RunResult.stop_reason".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:RunResult.stop_reason".cpp]
+status = "missing"
+gap = "G-34"
 
 ["rlmesh:RunResult.success_rate"]
 area = "running"
@@ -5697,6 +5785,44 @@ params = {}
 status = "present"
 path = "rlmesh::StepEvent::truncated"
 params = {}
+
+["rlmesh:StopRun"]
+area = "running"
+rule = ["R-4"]
+parameters = { "reason" = { "default" = "None" } }
+
+["rlmesh:StopRun".rust]
+status = "present"
+path = "rlmesh::Flow::stop"
+params = { "reason" = "rlmesh::Flow::stop#reason" }
+default_skip = { "reason" = "Python's reason=None is Rust's Flow::Stop(None); the constructor takes a reason." }
+also = ["rlmesh::Flow::Stop"]
+
+["rlmesh:StopRun".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:StopRun".cpp]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:StopRun.reason"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:StopRun.reason".rust]
+status = "present"
+path = "rlmesh::Flow::reason"
+params = {}
+
+["rlmesh:StopRun.reason".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh:StopRun.reason".cpp]
+status = "missing"
+gap = "G-34"
 
 ["rlmesh:TelemetryRow"]
 area = "running"
@@ -13800,12 +13926,12 @@ status = "bridge"
 ["rlmesh.recorder:EpisodeRecord"]
 area = "running"
 rule = ["R-4"]
-parameters = { "index" = {}, "seed" = {}, "steps" = {}, "reward" = {}, "terminated" = {}, "truncated" = {}, "success" = { "default" = "None" }, "duration_s" = { "default" = "0.0" }, "included_in_metrics" = { "default" = "True" }, "media" = { "default" = "()" } }
+parameters = { "index" = {}, "seed" = {}, "steps" = {}, "reward" = {}, "terminated" = {}, "truncated" = {}, "success" = { "default" = "None" }, "duration_s" = { "default" = "0.0" }, "included_in_metrics" = { "default" = "True" }, "media" = { "default" = "()" }, "end_reason" = { "default" = "None" } }
 
 ["rlmesh.recorder:EpisodeRecord".rust]
 status = "present"
 path = "rlmesh::recorder::EpisodeRecord"
-params = { "index" = "rlmesh::recorder::EpisodeRecord#index", "seed" = "rlmesh::recorder::EpisodeRecord#seed", "steps" = "rlmesh::recorder::EpisodeRecord#steps", "reward" = "rlmesh::recorder::EpisodeRecord#reward", "terminated" = "rlmesh::recorder::EpisodeRecord#terminated", "truncated" = "rlmesh::recorder::EpisodeRecord#truncated", "success" = "rlmesh::recorder::EpisodeRecord#success", "duration_s" = "rlmesh::recorder::EpisodeRecord#duration_s", "included_in_metrics" = "rlmesh::recorder::EpisodeRecord#included_in_metrics", "media" = "rlmesh::recorder::EpisodeRecord#media" }
+params = { "index" = "rlmesh::recorder::EpisodeRecord#index", "seed" = "rlmesh::recorder::EpisodeRecord#seed", "steps" = "rlmesh::recorder::EpisodeRecord#steps", "reward" = "rlmesh::recorder::EpisodeRecord#reward", "terminated" = "rlmesh::recorder::EpisodeRecord#terminated", "truncated" = "rlmesh::recorder::EpisodeRecord#truncated", "success" = "rlmesh::recorder::EpisodeRecord#success", "duration_s" = "rlmesh::recorder::EpisodeRecord#duration_s", "included_in_metrics" = "rlmesh::recorder::EpisodeRecord#included_in_metrics", "media" = "rlmesh::recorder::EpisodeRecord#media", "end_reason" = "rlmesh::recorder::EpisodeRecord#end_reason" }
 also = [
   "rlmesh::EpisodeRecord",
   "rlmesh::recorder::EpisodeRecord::Clone",
@@ -13821,6 +13947,7 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshEpisodeRecord"
 params = { "index" = "rlmesh_episode_record_new#index", "seed" = "rlmesh_episode_record_new#seed", "steps" = "rlmesh_episode_record_new#steps", "reward" = "rlmesh_episode_record_new#reward", "terminated" = "rlmesh_episode_record_new#terminated", "truncated" = "rlmesh_episode_record_new#truncated", "success" = "RLMeshEpisodeRecordOptions#success", "duration_s" = "RLMeshEpisodeRecordOptions#duration_s", "included_in_metrics" = "RLMeshEpisodeRecordOptions#included_in_metrics", "media" = "RLMeshEpisodeRecordOptions#media" }
+gaps = { "end_reason" = "G-34" }
 also = [
   "RLMESH_EPISODE_RECORD_OPTIONS_INIT",
   "RLMESH_EPISODE_RECORD_OPTIONS_MIN_SIZE",
@@ -13856,6 +13983,7 @@ also_rules = { "rlmesh_episode_record_equals" = [
 status = "present"
 path = "rlmesh::EpisodeRecord"
 params = { "index" = "rlmesh::EpisodeRecord#index", "seed" = "rlmesh::EpisodeRecord#seed", "steps" = "rlmesh::EpisodeRecord#steps", "reward" = "rlmesh::EpisodeRecord#reward", "terminated" = "rlmesh::EpisodeRecord#terminated", "truncated" = "rlmesh::EpisodeRecord#truncated", "success" = "rlmesh::EpisodeRecord#success", "duration_s" = "rlmesh::EpisodeRecord#duration_s", "included_in_metrics" = "rlmesh::EpisodeRecord#included_in_metrics", "media" = "rlmesh::EpisodeRecord#media" }
+gaps = { "end_reason" = "G-34" }
 also = ["rlmesh::EpisodeRecord::from_raw", "rlmesh::EpisodeRecord::raw"]
 rule = ["R-3"]
 
@@ -13884,6 +14012,24 @@ params = {}
 status = "present"
 path = "rlmesh::EpisodeRecord::duration_s"
 params = {}
+
+["rlmesh.recorder:EpisodeRecord.end_reason"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.recorder:EpisodeRecord.end_reason".rust]
+status = "present"
+path = "rlmesh::recorder::EpisodeRecord::end_reason"
+params = {}
+
+["rlmesh.recorder:EpisodeRecord.end_reason".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh.recorder:EpisodeRecord.end_reason".cpp]
+status = "missing"
+gap = "G-34"
 
 ["rlmesh.recorder:EpisodeRecord.included_in_metrics"]
 area = "running"
@@ -14623,12 +14769,12 @@ params = {}
 ["rlmesh.recorder:WorkloadRecord"]
 area = "running"
 rule = ["R-4"]
-parameters = { "model" = {}, "env" = {}, "task" = {}, "config" = { "default" = "{}", "expression" = "dict()" }, "episodes" = { "default" = "[]", "expression" = "list()" } }
+parameters = { "model" = {}, "env" = {}, "task" = {}, "config" = { "default" = "{}", "expression" = "dict()" }, "episodes" = { "default" = "[]", "expression" = "list()" }, "stop_reason" = { "default" = "None" } }
 
 ["rlmesh.recorder:WorkloadRecord".rust]
 status = "present"
 path = "rlmesh::recorder::WorkloadRecord"
-params = { "model" = "rlmesh::recorder::WorkloadRecord#model", "env" = "rlmesh::recorder::WorkloadRecord#env", "task" = "rlmesh::recorder::WorkloadRecord#task", "config" = "rlmesh::recorder::WorkloadRecord#config", "episodes" = "rlmesh::recorder::WorkloadRecord#episodes" }
+params = { "model" = "rlmesh::recorder::WorkloadRecord#model", "env" = "rlmesh::recorder::WorkloadRecord#env", "task" = "rlmesh::recorder::WorkloadRecord#task", "config" = "rlmesh::recorder::WorkloadRecord#config", "episodes" = "rlmesh::recorder::WorkloadRecord#episodes", "stop_reason" = "rlmesh::recorder::WorkloadRecord#stop_reason" }
 also = [
   "rlmesh::WorkloadRecord",
   "rlmesh::recorder::WorkloadRecord::Clone",
@@ -14644,6 +14790,7 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshWorkloadRecord"
 params = { "model" = "rlmesh_workload_record_new#model", "env" = "rlmesh_workload_record_new#env", "task" = "rlmesh_workload_record_new#task", "config" = "RLMeshWorkloadRecordOptions#config", "episodes" = "RLMeshWorkloadRecordOptions#episodes" }
+gaps = { "stop_reason" = "G-34" }
 also = [
   "RLMESH_WORKLOAD_RECORD_OPTIONS_INIT",
   "RLMESH_WORKLOAD_RECORD_OPTIONS_MIN_SIZE",
@@ -14679,6 +14826,7 @@ also_rules = { "rlmesh_workload_record_episodes_get" = [
 status = "present"
 path = "rlmesh::WorkloadRecord"
 params = { "model" = "rlmesh::WorkloadRecord#model", "env" = "rlmesh::WorkloadRecord#env", "task" = "rlmesh::WorkloadRecord#task", "config" = "rlmesh::WorkloadRecord#config", "episodes" = "rlmesh::WorkloadRecord#episodes" }
+gaps = { "stop_reason" = "G-34" }
 also = ["rlmesh::WorkloadRecord::from_raw", "rlmesh::WorkloadRecord::raw"]
 rule = ["R-3"]
 
@@ -14787,6 +14935,24 @@ params = {}
 status = "present"
 path = "rlmesh::WorkloadRecord::model"
 params = {}
+
+["rlmesh.recorder:WorkloadRecord.stop_reason"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.recorder:WorkloadRecord.stop_reason".rust]
+status = "present"
+path = "rlmesh::recorder::WorkloadRecord::stop_reason"
+params = {}
+
+["rlmesh.recorder:WorkloadRecord.stop_reason".c]
+status = "missing"
+gap = "G-34"
+
+["rlmesh.recorder:WorkloadRecord.stop_reason".cpp]
+status = "missing"
+gap = "G-34"
 
 ["rlmesh.recorder:WorkloadRecord.success_rate"]
 area = "running"
@@ -18635,6 +18801,7 @@ rust = [
   { path = "rlmesh::serve_options::BatchOptions::max_in_flight_batches", rule = "R-25" },
   { path = "rlmesh::Error::Attached", rule = "R-12" },
   { path = "rlmesh::RunHooks::artifacts", rule = "R-25" },
+  { path = "rlmesh::RunHooks::take_flow", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_action", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_observation", rule = "R-25" },
   { path = "rlmesh::recorder::RecorderCaptureOptions::record", rule = "R-25" },

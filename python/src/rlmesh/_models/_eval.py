@@ -28,12 +28,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "RANDOM_SAMPLE",
+    "EndEpisode",
     "EpisodeResult",
     "EvalReport",
     "Interrupted",
     "RunHooks",
     "RunResult",
     "StepEvent",
+    "StopRun",
     "TelemetryRow",
     "resolve_adapter",
 ]
@@ -65,8 +67,8 @@ class EpisodeResult:
         reward: Total reward accumulated over the episode.
         terminated: Whether the env reported a terminal state.
         truncated: Whether the episode was cut short (env truncation, a
-            ``max_episode_steps`` / ``max_episode_seconds`` cap, or the built-in
-            step bound).
+            ``max_episode_steps`` / ``max_episode_seconds`` cap, the built-in
+            step bound, or a hook raising :class:`EndEpisode` or :class:`StopRun`).
         success: The env-reported task outcome from the final step's ``info``
             (the first of the success keys the env publishes in its
             ``driver_defaults`` that holds a bool or number decides), or
@@ -87,6 +89,10 @@ class EpisodeResult:
             the sweep can be read off the result. ``None`` for a hand-driven
             :meth:`Session.reset` that passed no ``trial_index``, and for an env
             that owns its resets (``NEXT_STEP`` autoreset on the native loop).
+        end_reason: Why a hook ended the episode: the reason of the
+            :class:`EndEpisode` or :class:`StopRun` it raised, or
+            ``"ended by a run hook"`` / ``"stopped by a run hook"`` when it gave
+            none. ``None`` for an episode no hook ended.
     """
 
     index: int
@@ -100,6 +106,7 @@ class EpisodeResult:
     predict_ms: float | None = None
     step_ms: float | None = None
     trial: int | None = None
+    end_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +167,10 @@ class RunResult:
     #: camera or an allowed projection (``select_state``). A served model sends
     #: them to a driver that reads them. Empty for a spec-less model.
     advisories: tuple[Advisory, ...] = ()
+    #: Why a hook stopped the run: the reason of the :class:`StopRun` it raised,
+    #: or ``"stopped by a run hook"`` when it gave none. ``None`` when the run
+    #: ran to its end.
+    stop_reason: str | None = None
 
     @property
     def num_episodes(self) -> int:
@@ -279,9 +290,10 @@ class RunResult:
         """Several results as one.
 
         Experimental. The episodes in order, indexed afresh from 0 (each keeps
-        its seed and trial ordinal), the telemetry merged per series as
-        :meth:`load` merges workloads, and each advisory once. Joins the
-        per-route results of :meth:`Model.run_routes <rlmesh.Model.run_routes>`.
+        its seed, trial ordinal and end reason), the telemetry merged per series
+        as :meth:`load` merges workloads, each advisory once, and the first stop
+        reason. Joins the per-route results of :meth:`Model.run_routes
+        <rlmesh.Model.run_routes>`.
         """
         from .._rlmesh import merge_telemetry
 
@@ -296,6 +308,9 @@ class RunResult:
             episodes=tuple(replace(e, index=i) for i, e in enumerate(episodes)),
             telemetry=tuple(TelemetryRow(**row) for row in merge_telemetry(rows)),
             advisories=tuple(advisories),
+            stop_reason=next(
+                (r.stop_reason for r in results if r.stop_reason is not None), None
+            ),
         )
 
     def __repr__(self) -> str:
@@ -366,6 +381,59 @@ class Interrupted(KeyboardInterrupt):
         )
         #: The episodes that completed before the interrupt.
         self.result = result
+
+
+class EndEpisode(Exception):  # noqa: N818
+    """Raised by a run hook to end the current episode and go on to the next.
+
+    Raise it from :meth:`RunHooks.on_step`, :meth:`~RunHooks.on_episode_start`,
+    :meth:`~RunHooks.transform_observation` or :meth:`~RunHooks.transform_action`:
+    the episode ends at that tick, truncated, with ``reason`` in
+    :attr:`EpisodeResult.end_reason`, and the run carries on. From
+    ``transform_action`` the action is not sent, so the episode ends at the
+    previous tick. On a vector env it ends only the lane whose event raised it;
+    an env that resets its own lanes (autoreset) cannot end one, and the run
+    fails. On a :meth:`Model.bind <rlmesh.Model.bind>` binding the episode ends
+    (``binding.done`` becomes true) and the caller decides what comes next.
+    Raised from any other hook it is an ordinary error.
+
+    A signal, not an error: the run does not raise it.
+
+    Args:
+        reason: Why, recorded as the episode's ``end_reason``; ``None``
+            records ``"ended by a run hook"``.
+    """
+
+    def __init__(self, reason: str | None = None) -> None:
+        super().__init__(*(() if reason is None else (reason,)))
+        #: The reason given, or ``None``.
+        self.reason = reason
+
+
+class StopRun(Exception):  # noqa: N818
+    """Raised by a run hook to end the run cleanly.
+
+    Raised where :class:`EndEpisode` may be, it ends the current episode the
+    same way (every running lane's, on a vector env), starts no further
+    episode, fires :meth:`RunHooks.on_run_end` once as always, and the run
+    returns the :class:`RunResult` of what finished, with ``reason`` in
+    :attr:`RunResult.stop_reason`, instead of raising. From
+    :meth:`RunHooks.on_run_start` it stops the run before the first episode,
+    from :meth:`RunHooks.on_episode_end` before the next one; from
+    :meth:`RunHooks.on_run_end` it is an ordinary error. On a binding it ends
+    the current episode and leaves the binding open.
+
+    A signal, not an error: the run does not raise it.
+
+    Args:
+        reason: Why, recorded as the result's ``stop_reason``; ``None``
+            records ``"stopped by a run hook"``.
+    """
+
+    def __init__(self, reason: str | None = None) -> None:
+        super().__init__(*(() if reason is None else (reason,)))
+        #: The reason given, or ``None``.
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -455,7 +523,9 @@ class RunHooks:
     :meth:`Model.bind <rlmesh.Model.bind>`. A run and a binding fire the same
     callbacks in the same per-episode order. Hook exceptions propagate and abort the run with their own
     type; :meth:`on_run_end` still fires exactly once with the completed
-    episodes. Hooks run inline, so a slow hook slows the loop.
+    episodes. To end an episode or the run without an error, raise
+    :class:`EndEpisode` or :class:`StopRun`; with a list of hooks, the first
+    to raise one decides. Hooks run inline, so a slow hook slows the loop.
     """
 
     def on_run_start(self, context: RunContext) -> None:

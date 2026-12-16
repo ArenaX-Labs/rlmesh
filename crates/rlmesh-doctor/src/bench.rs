@@ -165,11 +165,11 @@ struct PredictTimes {
 }
 
 impl RunHooks for PredictTimes {
-    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<rlmesh::Flow> {
         if event.step >= self.warmup {
             self.ms.push(event.predict_ms);
         }
-        Ok(())
+        Ok(rlmesh::Flow::Continue)
     }
 }
 

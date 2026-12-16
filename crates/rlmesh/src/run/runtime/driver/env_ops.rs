@@ -22,9 +22,7 @@ use super::{
 };
 use crate::model::handler::ModelHandler;
 use crate::model::types::EpisodeInfo;
-use crate::run::runtime::hooks::{
-    ActionReceivedEvent, LogEvent, LogLevel, RunDirective, StepCompletedEvent,
-};
+use crate::run::runtime::hooks::{ActionReceivedEvent, LogEvent, LogLevel, StepCompletedEvent};
 use crate::run::runtime::state::{RequestPhase, RouteState};
 use crate::run::runtime::telemetry::{Aggregator, Sample, metrics};
 
@@ -141,6 +139,11 @@ where
             if groups[gid].phase != EnvPhase::Ready {
                 continue;
             }
+            if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
+                self.end_by_hooks(gid, groups, state, env_ops, ended, None)
+                    .await;
+                continue;
+            }
             let model_action = if groups[gid].per_lane.is_empty() {
                 if groups[gid].replay.is_empty() {
                     match std::mem::replace(&mut groups[gid].predict, PredictState::None) {
@@ -199,6 +202,11 @@ where
                     started.elapsed(),
                 );
                 action_event.raw_action = action_event.action.replace(action);
+            }
+            if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
+                self.end_by_hooks(gid, groups, state, env_ops, ended, None)
+                    .await;
+                continue;
             }
             let action = action_event.action.clone().unwrap_or_default();
             fan_out_event!(self, action_received, action_event);
@@ -313,6 +321,13 @@ where
             } => {
                 groups[gid].env = Some(env);
                 let reset = result?;
+                if self.stop_asked() {
+                    let group = &mut groups[gid];
+                    group.pending_start = None;
+                    group.phase = EnvPhase::Idle;
+                    group.predict = PredictState::None;
+                    return Ok(());
+                }
                 record_op(
                     telemetry,
                     SRC_RESET,
@@ -419,14 +434,12 @@ where
         state.record_step_at(&positions, &response.rewards, rpc, predict);
         let snapshot = state.snapshot_at(&positions);
         let mut completed_episodes = self.env_completions(state, &groups[gid], &response);
-
-        let directive = self.hooks.directive();
         let capped = self.capped_completions(
             state,
             &positions,
             &completed_episodes,
             response.infos.as_ref(),
-            directive != RunDirective::Continue && self.driver_owns_resets(),
+            None,
         );
         completed_episodes.extend(capped);
         let lane_ids = state.episode_ids_at(&positions);
@@ -470,10 +483,24 @@ where
                     .then(|| response.observation.clone()),
             }
         );
+        let hook_ended = self.hook_flow(state, &groups[gid], &completed_episodes);
+        let stop = hook_ended.as_ref().is_some_and(|ended| ended.stop);
+        if let Some(ended) = hook_ended {
+            let forced = self.capped_completions(
+                state,
+                &positions,
+                &completed_episodes,
+                response.infos.as_ref(),
+                Some(&ended.lanes),
+            );
+            completed_episodes.extend(forced);
+        }
 
-        if rolled {
+        if rolled && !stop {
             let completions = std::mem::take(&mut groups[gid].pending_completed);
             self.fan_out_completions(completions).await;
+        }
+        if rolled && !stop && !self.stop_asked() {
             let pending_roll = std::mem::take(&mut groups[gid].pending_roll);
             if groups[gid].per_lane.is_empty() {
                 // The env ignored the action this step and started a new episode, so the rest of a
@@ -580,7 +607,8 @@ where
             .spec
             .max_episodes
             .is_some_and(|limit| state.total_episodes() >= limit as i64);
-        if directive == RunDirective::Stop
+        if stop
+            || self.stop_asked()
             || ((!lane_group || !self.driver_owns_resets()) && budget_spent)
             || state.all_surplus_at(&positions)
         {

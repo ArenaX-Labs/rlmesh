@@ -61,6 +61,8 @@ struct Track<'a> {
     info: InfoDict,
     last: Value,
     telemetry: Aggregator,
+    asked: super::Flow,
+    stop_reason: Option<String>,
 }
 
 type Transform = fn(&mut dyn RunHooks, i64, i64, &Value) -> Result<Option<Value>>;
@@ -77,7 +79,26 @@ impl Track<'_> {
         if replaced.is_some() {
             record_transform(&mut self.telemetry, source, started.elapsed());
         }
+        let flow = self.hooks.take_flow();
+        self.ask(flow);
         Ok(replaced)
+    }
+
+    /// Notes a hook's `flow`: a stop's reason, and the first ask to end the episode.
+    fn ask(&mut self, flow: super::Flow) {
+        if let super::Flow::Stop(_) = &flow
+            && self.stop_reason.is_none()
+        {
+            self.stop_reason = flow.clone().hook_reason();
+        }
+        if self.asked == super::Flow::Continue {
+            self.asked = flow;
+        }
+    }
+
+    /// Why a hook asked to end the episode since the last call, taken.
+    fn ended(&mut self) -> Option<String> {
+        std::mem::take(&mut self.asked).hook_reason()
     }
 }
 
@@ -320,8 +341,13 @@ impl<'a> Binding<'a> {
             info: InfoDict::new(),
             last: Value::None,
             telemetry: Aggregator::default(),
+            asked: super::Flow::Continue,
+            stop_reason: None,
         });
         track.hooks.on_run_start(self.context.clone())?;
+        let flow = track.hooks.take_flow();
+        track.ask(flow);
+        track.asked = super::Flow::Continue;
         Ok(())
     }
 
@@ -404,7 +430,7 @@ impl<'a> Binding<'a> {
         if self.inner.is_none() {
             return Err(closed_error());
         }
-        self.end_episode(false, true)?;
+        self.end_episode(false, true, None)?;
         let mut inner = self.engine()?;
         let out = self.drive(inner.reset(seed, options));
         self.inner = Some(inner);
@@ -422,9 +448,16 @@ impl<'a> Binding<'a> {
             track.predict_ms.clear();
             track.step_ms.clear();
             track.info = info.clone();
-            track.hooks.on_episode_start(track.index, seed)?;
+            track.asked = super::Flow::Continue;
+            let flow = track.hooks.on_episode_start(track.index, seed)?;
+            track.ask(flow);
         }
-        let observation = self.transform_observation(observation)?;
+        let mut ended = self.track.as_mut().and_then(Track::ended);
+        let observation = match ended {
+            Some(_) => observation,
+            None => self.transform_observation(observation)?,
+        };
+        ended = ended.or_else(|| self.track.as_mut().and_then(Track::ended));
         if let Some(track) = &mut self.track {
             track.last = observation.clone();
             self.context.frame(&super::RunFrame {
@@ -438,6 +471,9 @@ impl<'a> Binding<'a> {
                 step_ms: 0.0,
                 elapsed_s: track.started.elapsed().as_secs_f64(),
             })?;
+        }
+        if ended.is_some() {
+            self.end_episode(false, true, ended)?;
         }
         Ok((observation, info))
     }
@@ -460,6 +496,13 @@ impl<'a> Binding<'a> {
         self.inner = Some(inner);
         let (action, predict) = planned?;
         let (action, hooked) = self.transform_action(action)?;
+        if let Some(track) = &mut self.track
+            && let Some(reason) = track.ended()
+        {
+            let observation = track.last.clone();
+            self.end_episode(false, true, Some(reason))?;
+            return Ok((observation, 0.0, false, true, InfoDict::new()));
+        }
         let mut inner = self.engine()?;
         let out = self.drive(inner.step(&action));
         self.inner = Some(inner);
@@ -472,6 +515,7 @@ impl<'a> Binding<'a> {
             .info
             .map_or_else(Metadata::new, meta_codec::metadata_from_wire);
         let mut truncated = step.truncated;
+        let mut reason = None;
         let predict_ms = predict.as_secs_f64() * 1000.0;
         let step_ms = step.env.as_secs_f64() * 1000.0;
         if let Some((track, action)) = self.track.as_mut().zip(hooked) {
@@ -480,12 +524,12 @@ impl<'a> Binding<'a> {
             track.predict_ms.push(predict_ms);
             track.step_ms.push(step_ms);
             track.info = info.clone();
-            if self.context.directive()? != super::runtime::RunDirective::Continue {
+            if self.context.directive()? != super::Flow::Continue {
                 truncated = true;
             }
             let context: Arc<dyn RunContext> = self.context.clone();
             let before = std::mem::replace(&mut track.last, Value::None);
-            track.hooks.on_step(&StepEvent {
+            let flow = track.hooks.on_step(&StepEvent {
                 read: super::read::read_fn(context, before.clone()),
                 episode: track.index,
                 seed: track.seed,
@@ -500,11 +544,15 @@ impl<'a> Binding<'a> {
                 step_ms,
                 final_observation: (step.terminated || truncated).then(|| observation.clone()),
             })?;
+            track.ask(flow);
+            reason = track.ended().filter(|_| !step.terminated && !truncated);
         }
-        let ended = step.terminated || truncated;
-        if !ended {
+        if reason.is_none() && !step.terminated && !truncated {
             observation = self.transform_observation(observation)?;
+            reason = self.track.as_mut().and_then(Track::ended);
         }
+        truncated |= reason.is_some();
+        let ended = step.terminated || truncated;
         if let Some(track) = &mut self.track {
             track.last = observation.clone();
             self.context.frame(&super::RunFrame {
@@ -520,7 +568,7 @@ impl<'a> Binding<'a> {
             })?;
         }
         if ended {
-            self.end_episode(step.terminated, truncated)?;
+            self.end_episode(step.terminated, truncated, reason)?;
         }
         Ok((observation, step.reward, step.terminated, truncated, info))
     }
@@ -595,7 +643,12 @@ impl<'a> Binding<'a> {
         error
     }
 
-    fn end_episode(&mut self, terminated: bool, truncated: bool) -> Result<()> {
+    fn end_episode(
+        &mut self,
+        terminated: bool,
+        truncated: bool,
+        end_reason: Option<String>,
+    ) -> Result<()> {
         if self.done.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return Ok(());
         }
@@ -621,6 +674,7 @@ impl<'a> Binding<'a> {
             predict_ms: mean(&track.predict_ms),
             step_ms: mean(&track.step_ms),
             trial: None,
+            end_reason,
         };
         track.episodes.push(result.clone());
         track.hooks.on_episode_end(&result)
@@ -702,7 +756,7 @@ impl<'a> Binding<'a> {
         };
         refuse_in_async_context("Binding::close")?;
         self.inner = Some(inner);
-        let ended = self.end_episode(false, true);
+        let ended = self.end_episode(false, true, None);
         let inner = self.inner.take().ok_or_else(closed_error)?;
         self.context.close();
         let mut result = ended.and(self.drive(inner.close()));
@@ -737,6 +791,7 @@ impl<'a> Binding<'a> {
                 telemetry: super::results::telemetry_rows(
                     &track.telemetry.snapshot(Horizon::Session),
                 ),
+                stop_reason: track.stop_reason,
                 ..RunResult::default()
             }));
         }

@@ -4,8 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::gen_stub_pyfunction;
-use rlmesh::binding::RunDirective;
-use rlmesh::{EpisodeResult, RunContext, RunHooks, RunResult, StepEvent, Value};
+use rlmesh::{EpisodeResult, Flow, RunContext, RunHooks, RunResult, StepEvent, Value};
 use std::sync::Arc;
 
 pub(crate) fn value_to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
@@ -29,6 +28,7 @@ pub(crate) fn episode_to_py<'py>(
     out.set_item("duration_s", e.duration_s)?;
     out.set_item("predict_ms", e.predict_ms)?;
     out.set_item("step_ms", e.step_ms)?;
+    out.set_item("end_reason", e.end_reason.as_deref())?;
     Ok(out)
 }
 
@@ -71,6 +71,7 @@ pub(crate) fn result_to_py<'py>(
         ))?;
     }
     out.set_item("advisories", advisories)?;
+    out.set_item("stop_reason", result.stop_reason.as_deref())?;
     Ok(out)
 }
 
@@ -190,6 +191,19 @@ pub(crate) struct PyFacadeHooks {
     /// Whether the Python hooks override a transform, asked once so a run
     /// without one never takes the GIL for them.
     transforms: Option<bool>,
+    /// What a hook asked from a callback that returns no [`Flow`], until taken.
+    flow: Flow,
+}
+
+/// The relay's `("end" | "stop", reason)` answer as a [`Flow`].
+fn flow_of(answer: &Bound<'_, PyAny>) -> PyResult<Flow> {
+    Ok(
+        match answer.extract::<Option<(String, Option<String>)>>()? {
+            Some((kind, reason)) if kind == "stop" => Flow::Stop(reason),
+            Some((_, reason)) => Flow::EndEpisode(reason),
+            None => Flow::Continue,
+        },
+    )
 }
 impl PyFacadeHooks {
     pub(crate) fn new(relay: Py<PyAny>, error: LastPyError) -> Self {
@@ -197,6 +211,7 @@ impl PyFacadeHooks {
             relay: Some(Arc::new(relay)),
             error,
             transforms: None,
+            flow: Flow::Continue,
         }
     }
     pub(crate) fn optional(relay: Option<Py<PyAny>>, error: LastPyError) -> Self {
@@ -204,6 +219,7 @@ impl PyFacadeHooks {
             relay: relay.map(Arc::new),
             error,
             transforms: None,
+            flow: Flow::Continue,
         }
     }
     fn call(
@@ -242,37 +258,56 @@ impl PyFacadeHooks {
             return Ok(None);
         }
         let mut out = None;
+        let mut flow = Flow::Continue;
         self.call(|py, relay| {
-            let replaced = relay.call_method1(method, (value_to_py(py, value)?, episode, step))?;
+            let (replaced, asked) = relay
+                .call_method1(method, (value_to_py(py, value)?, episode, step))?
+                .extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>()?;
+            flow = flow_of(&asked)?;
             if !replaced.is_none() {
                 let value = crate::adapters::decode_value(&replaced)?;
                 out = Some(rlmesh::binding::model::facade_value(value).map_err(to_py_err)?);
             }
             Ok(())
         })?;
+        self.ask(flow);
         Ok(out)
+    }
+
+    fn ask(&mut self, flow: Flow) {
+        if self.flow == Flow::Continue {
+            self.flow = flow;
+        }
+    }
+
+    fn asked(
+        &self,
+        call: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>,
+    ) -> rlmesh::Result<Flow> {
+        let mut flow = Flow::Continue;
+        self.call(|py, relay| {
+            flow = flow_of(&call(py, relay)?)?;
+            Ok(())
+        })?;
+        Ok(flow)
     }
 }
 
 impl RunHooks for PyFacadeHooks {
     fn on_run_start(&mut self, context: Arc<dyn RunContext>) -> rlmesh::Result<()> {
-        self.call(|py, relay| {
-            relay
-                .call_method1("start", (Py::new(py, PyRunContext { inner: context })?,))
-                .map(drop)
-        })
+        let flow = self.asked(|py, relay| {
+            relay.call_method1("start", (Py::new(py, PyRunContext { inner: context })?,))
+        })?;
+        self.ask(flow);
+        Ok(())
     }
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> rlmesh::Result<()> {
-        self.call(|_, relay| {
-            relay
-                .call_method1("episode_start", (episode, seed))
-                .map(drop)
-        })
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> rlmesh::Result<Flow> {
+        self.asked(|_, relay| relay.call_method1("episode_start", (episode, seed)))
     }
-    fn on_step(&mut self, e: &StepEvent) -> rlmesh::Result<()> {
-        self.call(|py, relay| {
+    fn on_step(&mut self, e: &StepEvent) -> rlmesh::Result<Flow> {
+        self.asked(|py, relay| {
             if !relay.call_method0("wants_step")?.extract::<bool>()? {
-                return Ok(());
+                return Ok(py.None().into_bound(py));
             }
             let data = PyDict::new(py);
             data.set_item("episode", e.episode)?;
@@ -291,15 +326,14 @@ impl RunHooks for PyFacadeHooks {
                 None => py.None().into_bound(py),
             };
             data.set_item("final_observation", final_observation)?;
-            relay.call_method1("step", (data,)).map(drop)
+            relay.call_method1("step", (data,))
         })
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> rlmesh::Result<()> {
-        self.call(|py, relay| {
-            relay
-                .call_method1("episode_end", (episode_to_py(py, result)?,))
-                .map(drop)
-        })
+        let flow = self
+            .asked(|py, relay| relay.call_method1("episode_end", (episode_to_py(py, result)?,)))?;
+        self.ask(flow);
+        Ok(())
     }
     fn on_run_end(&mut self, result: &RunResult) -> rlmesh::Result<()> {
         self.call(|py, relay| {
@@ -323,6 +357,9 @@ impl RunHooks for PyFacadeHooks {
         action: &Value,
     ) -> rlmesh::Result<Option<Value>> {
         self.transform("transform_action", episode, step, action)
+    }
+    fn take_flow(&mut self) -> Flow {
+        std::mem::take(&mut self.flow)
     }
     fn artifacts(&mut self) -> Option<rlmesh::binding::artifacts::ArtifactTap> {
         let mut tap = None;
@@ -367,17 +404,17 @@ impl rlmesh::binding::model::Presentation for PyFacadeHooks {
                 .map(drop)
         })
     }
-    fn directive(&mut self) -> rlmesh::Result<RunDirective> {
-        let mut asked = RunDirective::Continue;
+    fn directive(&mut self) -> rlmesh::Result<Flow> {
+        let mut asked = Flow::Continue;
         self.call(|_, relay| {
             asked = match relay
                 .call_method0("directive")?
                 .extract::<Option<String>>()?
                 .as_deref()
             {
-                Some("skip") => RunDirective::EndEpisode,
-                Some("quit") => RunDirective::Stop,
-                _ => RunDirective::Continue,
+                Some("skip") => Flow::EndEpisode(None),
+                Some("quit") => Flow::Stop(None),
+                _ => Flow::Continue,
             };
             Ok(())
         })?;

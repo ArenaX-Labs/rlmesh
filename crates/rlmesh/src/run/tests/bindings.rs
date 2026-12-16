@@ -243,11 +243,11 @@ impl crate::Policy for Chunked {
 struct Transforms(Vec<String>);
 
 impl RunHooks for Transforms {
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<()> {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
         self.0.push(format!("episode_start {episode} {seed:?}"));
-        Ok(())
+        Ok(crate::Flow::Continue)
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
         self.0.push(format!(
             "step {} {} obs={} action={} reward={} terminated={} final={:?}",
             event.episode,
@@ -258,7 +258,7 @@ impl RunHooks for Transforms {
             event.terminated,
             event.final_observation,
         ));
-        Ok(())
+        Ok(crate::Flow::Continue)
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
         self.0.push(format!(

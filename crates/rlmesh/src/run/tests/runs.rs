@@ -292,10 +292,10 @@ fn options_are_checked_before_anything_dials() {
 fn a_model_runs_one_run_at_a_time() {
     struct Reenter<'m>(&'m Model, Option<Error>);
     impl RunHooks for Reenter<'_> {
-        fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<()> {
+        fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<crate::Flow> {
             let mut env = Steps::new();
             self.1 = self.0.run(&mut env, RunOptions::default()).err();
-            Ok(())
+            Ok(crate::Flow::Continue)
         }
     }
     let model = ones();
@@ -425,11 +425,12 @@ fn results_print_as_python_does() {
         predict_ms: Some(1.0),
         step_ms: None,
         trial: Some(0),
+        end_reason: None,
     };
     assert_eq!(
         episode.to_string(),
         "EpisodeResult(index=0, seed=3, steps=2, reward=1.5, terminated=True, truncated=False, \
-         success=None, duration_s=0.25, predict_ms=1.0, step_ms=None, trial=0)"
+         success=None, duration_s=0.25, predict_ms=1.0, step_ms=None, trial=0, end_reason=None)"
     );
     let result = RunResult {
         advisories: Vec::new(),
@@ -445,6 +446,7 @@ fn results_print_as_python_does() {
             p95: 2.5,
             p99: 2.5,
         }],
+        stop_reason: None,
     };
     assert_eq!(
         result.to_string(),

@@ -64,7 +64,7 @@ struct Steps {
 struct Hooks(Arc<Mutex<Steps>>);
 
 impl RunHooks for Hooks {
-    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> rlmesh::Result<rlmesh::Flow> {
         self.0.lock().unwrap().events.push((
             event.seed,
             event.step,
@@ -78,7 +78,7 @@ impl RunHooks for Hooks {
                 event.info
             ),
         ));
-        Ok(())
+        Ok(rlmesh::Flow::Continue)
     }
 
     fn on_episode_end(&mut self, result: &EpisodeResult) -> rlmesh::Result<()> {

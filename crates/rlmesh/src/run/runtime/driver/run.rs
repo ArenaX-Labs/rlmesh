@@ -175,6 +175,7 @@ where
                 env_id: self.spec.env_id.clone(),
                 env_contract: Arc::new(self.spec.env_contract.clone()),
                 success_info_keys: self.spec.driver_defaults.success_info_keys.clone(),
+                driver_resets: self.driver_owns_resets(),
             }
         );
 
@@ -209,6 +210,9 @@ where
             let force = env_ops.is_empty() && predicts.is_empty();
             self.dispatch_predict(&mut groups, state, predicts, force);
             if env_ops.is_empty() && predicts.is_empty() {
+                if groups.iter().all(|group| group.phase == EnvPhase::Idle) {
+                    return Ok("completed requested episodes");
+                }
                 return Err(RuntimeError::Protocol(format!(
                     "route {} stalled with no operation in flight",
                     state.env_id()

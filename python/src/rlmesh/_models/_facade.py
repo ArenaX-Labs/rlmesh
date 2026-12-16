@@ -8,14 +8,18 @@ from functools import partial
 from typing import Any, cast
 
 from ._eval import (
+    EndEpisode,
     EpisodeResult,
     RunHooks,
     RunResult,
     StepEvent,
+    StopRun,
     TelemetryRow,
     artifact_tap,
     overrides_transforms,
 )
+
+Flow = tuple[str, str | None] | None
 
 
 def result_from_native(report: dict[str, Any]) -> RunResult:
@@ -23,7 +27,12 @@ def result_from_native(report: dict[str, Any]) -> RunResult:
         episodes=tuple(EpisodeResult(**e) for e in report["episodes"]),
         telemetry=tuple(TelemetryRow(**row) for row in report["telemetry"]),
         advisories=tuple(report.get("advisories", ())),
+        stop_reason=report.get("stop_reason"),
     )
+
+
+def _flow(signal: EndEpisode | StopRun) -> Flow:
+    return ("stop" if isinstance(signal, StopRun) else "end", signal.reason)
 
 
 class FacadeHookRelay:
@@ -51,16 +60,24 @@ class FacadeHookRelay:
     def context(self) -> Any:
         return self._weak_context() if self._weak_context is not None else self._context
 
-    def start(self, core: object) -> None:
+    def start(self, core: object) -> Flow:
         self.context._core = core
         if self.hooks is not None:
             with self.context._dispatch():
-                self.hooks.on_run_start(self.context)
+                try:
+                    self.hooks.on_run_start(self.context)
+                except StopRun as signal:
+                    return _flow(signal)
+        return None
 
-    def episode_start(self, episode: int, seed: int | None) -> None:
+    def episode_start(self, episode: int, seed: int | None) -> Flow:
         if self.hooks is not None:
             with self.context._dispatch():
-                self.hooks.on_episode_start(episode=episode, seed=seed)
+                try:
+                    self.hooks.on_episode_start(episode=episode, seed=seed)
+                except (EndEpisode, StopRun) as signal:
+                    return _flow(signal)
+        return None
 
     def _viewer(self) -> Any:
         return getattr(self.context, "_view", self.view)
@@ -79,21 +96,29 @@ class FacadeHookRelay:
 
     def transform_observation(
         self, observation: object, episode: int, step: int
-    ) -> Any:
+    ) -> tuple[Any, Flow]:
         assert self.hooks is not None
         with self.context._dispatch():
-            out = self.hooks.transform_observation(
-                self.context._decode(observation), episode=episode, step=step
-            )
-        return None if out is None else self.context._bridge.encode(out)
+            try:
+                out = self.hooks.transform_observation(
+                    self.context._decode(observation), episode=episode, step=step
+                )
+            except (EndEpisode, StopRun) as signal:
+                return None, _flow(signal)
+        return (None if out is None else self.context._bridge.encode(out)), None
 
-    def transform_action(self, action: object, episode: int, step: int) -> Any:
+    def transform_action(
+        self, action: object, episode: int, step: int
+    ) -> tuple[Any, Flow]:
         assert self.hooks is not None
         with self.context._dispatch():
-            out = self.hooks.transform_action(
-                self.context._decode(action), episode=episode, step=step
-            )
-        return None if out is None else self.context._bridge.encode(out)
+            try:
+                out = self.hooks.transform_action(
+                    self.context._decode(action), episode=episode, step=step
+                )
+            except (EndEpisode, StopRun) as signal:
+                return None, _flow(signal)
+        return (None if out is None else self.context._bridge.encode(out)), None
 
     def frame(
         self,
@@ -126,21 +151,26 @@ class FacadeHookRelay:
                 elapsed_s=elapsed_s,
             )
 
-    def step(self, data: dict[str, Any]) -> None:
+    def step(self, data: dict[str, Any]) -> Flow:
         data["observation"] = self.context._decode(data["observation"])
         data["action"] = self.context._decode(data["action"])
         if data["final_observation"] is not None:
             data["final_observation"] = self.context._decode(data["final_observation"])
+        flow: Flow = None
         if self.hooks is not None:
             with self.context._dispatch():
-                self.hooks.on_step(
-                    StepEvent(
-                        **data, read=partial(self.context.read, data["observation"])
+                try:
+                    self.hooks.on_step(
+                        StepEvent(
+                            **data, read=partial(self.context.read, data["observation"])
+                        )
                     )
-                )
+                except (EndEpisode, StopRun) as signal:
+                    flow = _flow(signal)
         viewer = self._viewer()
         if viewer is not None:
             viewer.pace()
+        return flow
 
     def directive(self) -> str | None:
         viewer = self._viewer()
@@ -150,10 +180,14 @@ class FacadeHookRelay:
             return "quit"
         return "skip" if viewer.consume_skip() else None
 
-    def episode_end(self, data: dict[str, Any]) -> None:
+    def episode_end(self, data: dict[str, Any]) -> Flow:
         if self.hooks is not None:
             with self.context._dispatch():
-                self.hooks.on_episode_end(EpisodeResult(**data))
+                try:
+                    self.hooks.on_episode_end(EpisodeResult(**data))
+                except StopRun as signal:
+                    return _flow(signal)
+        return None
 
     def end(self, report: dict[str, Any]) -> None:
         self.result = result_from_native(report)

@@ -217,6 +217,7 @@ impl State {
             task: task.unwrap_or_else(|| env.into()),
             config: config.unwrap_or_default(),
             episodes: Vec::new(),
+            stop_reason: None,
         });
         self.telemetry.push(Vec::new());
         self.trees.push(None);
@@ -396,6 +397,9 @@ impl Recorder {
         let index = state.workload(model, env, options.task, options.config);
         state.telemetry[index].extend(result.telemetry.iter().cloned());
         let workload = &mut state.workloads[index];
+        if workload.stop_reason.is_none() {
+            workload.stop_reason.clone_from(&result.stop_reason);
+        }
         workload
             .episodes
             .extend(result.episodes.iter().enumerate().map(|(i, e)| {

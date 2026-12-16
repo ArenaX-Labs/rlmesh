@@ -1316,6 +1316,7 @@ partial), `—` matched already or does not apply, `open` not yet closed. File r
 | G-31 | The edition declaration is `edition` in Python and Rust; the C ABI and the C++ wrapper keep `workflow_edition` in 0.2 (a field alias needs a C11 anonymous union and the header serves pre-C11 hosts), and Rust's `Model::workflow_edition(&self)` instance read keeps its name                                                                  | —           | open | open | open |
 | G-32 | `rlmesh.adapters.convert_rotation` (and its `RotationForm`) converts rotations on NumPy arrays for an environment author; the `rlmesh` facade, C and C++ have no public rotation conversion. The function it wraps, `rlmesh_adapters::v1::convert_rotation`, is public only in the internal `rlmesh-adapters` crate                              | —           | open | open | open |
 | G-33 | Adapter declarations are the v1 types of `rlmesh-adapters` in Rust (`rlmesh::adapters` re-exports them) and opaque `from_json` handles in C and C++. Python's authoring classes and their sugar (`Concat`, `Constant`, `Previous`, `Split`, `Image.size`, in-process callables in `Custom` and `CustomEncoding`) have no typed counterpart there | —           | open | open | open |
+| G-34 | Run hooks end an episode or stop a run (`EndEpisode`, `StopRun`; Rust's `Flow`), and results carry `end_reason` / `stop_reason`, in Python and Rust; the C ABI and the C++ wrapper do not yet                                                                                                                                                    | —           | —    | open | open |
 
 ## Enforcement
 
@@ -1363,6 +1364,8 @@ params = { seed = "rlmesh::Session::reset#seed", trial_index = "rlmesh::Session:
 - `also` inventories individual translation types, helpers and members, never
   a wildcard over a type's future members. `bridges` names R-24 parameters;
   `translations` cites decisions for deliberate parameter translations;
+  `gaps` names a gap from the spec table for a parameter a present native item
+  does not carry yet;
   `refused` cites the decision (D-4) for a 0.1 keyword Python keeps only to
   refuse with its 0.2 form, which has no native counterpart.
   `protocol` records C++ detected authoring methods (R-12), `injected` the

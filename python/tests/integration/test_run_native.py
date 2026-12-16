@@ -1246,3 +1246,113 @@ def test_native_run_hooks_run_on_the_calling_thread() -> None:
     )
     assert result.num_episodes == 2
     assert threads == {threading.get_ident()}
+
+
+class _Signals(_Recorder):
+    def __init__(self, **at: tuple[int, int, BaseException]) -> None:
+        super().__init__()
+        self.at = at
+
+    def _signal(self, hook: str, episode: int, step: int) -> None:
+        planned = self.at.get(hook)
+        if planned is not None and planned[:2] == (episode, step):
+            raise planned[2]
+
+    def on_episode_start(self, *, episode: int, seed: int | None) -> None:
+        super().on_episode_start(episode=episode, seed=seed)
+        self._signal("on_episode_start", episode, 0)
+
+    def on_step(self, event: rlmesh.StepEvent) -> None:
+        super().on_step(event)
+        self._signal("on_step", event.episode, event.step)
+
+    def transform_observation(
+        self, observation: Any, *, episode: int, step: int
+    ) -> Any:
+        self._signal("transform_observation", episode, step)
+        return None
+
+    def transform_action(self, action: Any, *, episode: int, step: int) -> Any:
+        self._signal("transform_action", episode, step)
+        return None
+
+
+def _outcomes(result: rlmesh.RunResult) -> list[tuple[Any, ...]]:
+    return [(e.steps, e.truncated, e.end_reason) for e in result.episodes]
+
+
+def test_a_hook_ends_one_episode_and_stops_the_run_without_raising() -> None:
+    hooks = _Signals(
+        on_step=(0, 1, rlmesh.EndEpisode("unsafe")),
+        on_episode_start=(2, 0, rlmesh.StopRun("enough")),
+    )
+    result = _model().run(CountEnv(episode_len=3), episodes=5, hooks=hooks)
+    assert _outcomes(result) == [
+        (2, True, "unsafe"),
+        (3, False, None),
+        (0, True, "enough"),
+    ]
+    assert result.stop_reason == "enough"
+    assert hooks.run_results == [result]
+    assert hooks.episode_results == list(result.episodes)
+
+
+@pytest.mark.parametrize(
+    ("hook", "signal", "expected", "stop_reason"),
+    [
+        (
+            "transform_observation",
+            rlmesh.EndEpisode("seen"),
+            [(1, True, "seen"), (3, False, None)],
+            None,
+        ),
+        (
+            "transform_action",
+            rlmesh.EndEpisode(),
+            [(1, True, "ended by a run hook"), (3, False, None)],
+            None,
+        ),
+        ("transform_action", rlmesh.StopRun("held"), [(1, True, "held")], "held"),
+    ],
+)
+def test_a_transform_raises_a_signal_for_its_lane(
+    hook: str, signal: BaseException, expected: list[Any], stop_reason: str | None
+) -> None:
+    hooks = _Signals(**{hook: (0, 1, signal)})
+    result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=hooks)
+    assert _outcomes(result) == expected
+    assert result.stop_reason == stop_reason
+
+
+def test_the_first_listed_hook_to_signal_decides() -> None:
+    first = _Signals(on_step=(0, 0, rlmesh.EndEpisode("first")))
+    second = _Signals(on_step=(0, 0, rlmesh.StopRun("second")))
+    result = _model().run(CountEnv(episode_len=3), episodes=2, hooks=[first, second])
+    assert _outcomes(result) == [(1, True, "first"), (3, False, None)]
+    assert result.stop_reason is None
+    assert ("step", 0, 0) not in second.calls
+    assert second.episode_results == list(result.episodes)
+    assert second.run_results == [result]
+
+
+def test_a_signal_ends_a_bindings_episode_and_leaves_it_open() -> None:
+    hooks = _Signals(
+        on_step=(0, 0, rlmesh.EndEpisode("unsafe")),
+        transform_action=(1, 1, rlmesh.StopRun("enough")),
+    )
+    with _model().bind(CountEnv(episode_len=3), hooks=hooks) as binding:
+        binding.reset(seed=1)
+        assert binding.step()[2:4] == (False, True)
+        assert binding.done
+        binding.reset(seed=2)
+        binding.step()
+        assert binding.step()[1:4] == (0.0, False, True)
+        assert binding.done
+        _by_hand(binding, [3])
+    result = hooks.run_results[-1]
+    assert _outcomes(result) == [
+        (1, True, "unsafe"),
+        (1, True, "enough"),
+        (3, False, None),
+    ]
+    assert result.stop_reason == "enough"

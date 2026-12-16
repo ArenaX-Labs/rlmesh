@@ -14,7 +14,7 @@ pub mod runtime;
 mod targets;
 
 pub use bind::Binding;
-pub use hooks::{RunContext, RunFrame, RunHooks};
+pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
 pub use options::{BindOptions, RunOptions, resolve_execution_horizon};
 pub use results::{EpisodeResult, RunResult, RunResultSaveOptions, StepEvent, TelemetryRow};

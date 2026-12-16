@@ -14,6 +14,7 @@ from ._adapter_mode import NO_ADAPTER
 from ._binding import Binding
 from ._eval import (
     RANDOM_SAMPLE,
+    EndEpisode,
     EpisodeResult,
     EvalReport,
     Interrupted,
@@ -21,6 +22,7 @@ from ._eval import (
     RunHooks,
     RunResult,
     StepEvent,
+    StopRun,
     TelemetryRow,
 )
 from ._read import Reader
@@ -32,6 +34,7 @@ __all__ = [
     "RANDOM_SAMPLE",
     "BatchOptions",
     "Binding",
+    "EndEpisode",
     "EpisodeResult",
     "EvalReport",
     "FrameSources",
@@ -41,6 +44,7 @@ __all__ = [
     "RunHooks",
     "RunResult",
     "StepEvent",
+    "StopRun",
     "TelemetryRow",
     "View",
     "run",
