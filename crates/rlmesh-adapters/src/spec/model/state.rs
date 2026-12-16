@@ -387,6 +387,7 @@ fn serialize_concat_part<S: Serializer>(
         && part.provenance.is_none()
         && part.part.is_none()
         && part.labels.is_none()
+        && part.polarity.is_none()
         && part.unknown.is_empty();
     if let (true, Some(role)) = (role_only, &part.role) {
         serializer.serialize_str(role)
@@ -514,6 +515,18 @@ impl TryFrom<StateWire> for State {
 mod tests {
     use super::{ConcatPart, PartSource, State};
     use crate::spec::Provenance;
+
+    #[test]
+    fn a_part_with_only_a_role_and_a_polarity_keeps_its_polarity() {
+        let json = r#"{"components": [{"role": "proprio/gripper", "polarity": "open"}]}"#;
+        let state: State = serde_json::from_str(json).expect("parse");
+        let written = serde_json::to_string(&state).expect("serialize");
+        assert!(written.contains(r#""polarity":"open""#), "{written}");
+        assert_eq!(
+            serde_json::from_str::<State>(&written).expect("reparse"),
+            state
+        );
+    }
 
     #[test]
     fn rejects_empty_components() {
