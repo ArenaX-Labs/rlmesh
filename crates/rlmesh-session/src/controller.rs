@@ -37,7 +37,10 @@
 //!   appears, the controller binds the controller again against the current parts and reopens the
 //!   inputs. A gone publisher reports [`RunEvent::InputLost`] once and its skipped starts count
 //!   as `publisher_gone`; its return reports [`RunEvent::Rebound`]. If a part comes back as
-//!   something the controller cannot bind to, the run stops with [`RunError::Rebind`].
+//!   something the controller cannot bind to, the run stops with [`RunError::Rebind`]. It also
+//!   stops with that error when the host keeps refusing to let it bind again, or binding again
+//!   keeps failing for a reason a retry could get past, for longer than
+//!   [`ControllerConfig::bind_timeout`].
 //!
 //! [`Controller::run`] and [`Controller::send`] block: call them from a plain thread, not from
 //! inside the async runtime.
