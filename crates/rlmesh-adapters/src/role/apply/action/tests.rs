@@ -467,6 +467,69 @@ fn a_polarity_flip_closes_a_binary_gripper_on_an_asymmetric_range() {
 }
 
 #[test]
+fn a_gripper_correction_on_an_asymmetric_range_sends_the_expected_values() {
+    let side = |range: (f64, f64), invert: bool, binary: bool, threshold: Option<f64>| {
+        let mut actuator = gripper(Some(range));
+        actuator.invert = invert;
+        actuator.binary = binary;
+        actuator.threshold = threshold;
+        actuator
+    };
+    for (case, env, model, sent) in [
+        (
+            "a model invert reflects within the env range (0, 2)",
+            side((0.0, 2.0), false, false, None),
+            side((0.0, 1.0), true, false, None),
+            &[(0.0, 2.0), (0.3, 1.4), (1.0, 0.0)][..],
+        ),
+        (
+            "an env invert and a model invert cancel",
+            side((0.0, 1.0), true, false, None),
+            side((0.0, 1.0), true, false, None),
+            &[(0.0, 0.0), (0.3, 0.3), (1.0, 1.0)],
+        ),
+        (
+            "an inverted env threshold keeps its split and sends the range ends",
+            side((0.0, 1.0), true, true, Some(-0.5)),
+            side((0.0, 1.0), false, false, None),
+            &[(0.2, 1.0), (0.4, 1.0), (0.6, 0.0), (0.8, 0.0)],
+        ),
+        (
+            "an inverted binary model snaps to the env range at its middle",
+            side((0.0, 1.0), false, false, None),
+            side((0.0, 1.0), true, true, None),
+            &[(0.0, 1.0), (0.3, 1.0), (0.6, 0.0), (1.0, 0.0)],
+        ),
+    ] {
+        let plan = resolve(model, env, &mut Vec::new());
+        for &(value, expected) in sent {
+            let got = apply_one(&plan, value);
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "{case}: {value} sent {got}, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_model_action_of_the_wrong_length_is_refused() {
+    let mut plan = one_segment(None, false, None, false);
+    plan.in_dim = 7;
+    plan.segments[0].stop = 7;
+    for len in [5, 9] {
+        let error = ActionPlan::apply(&plan, &vec![0.0; len]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("expected 7-dim model action, got shape ({len},)")),
+            "{error}"
+        );
+    }
+    assert_eq!(ActionPlan::apply(&plan, &[0.0; 7]).unwrap().len(), 7);
+}
+
+#[test]
 fn a_split_outside_the_working_range_is_advised_and_one_inside_is_not() {
     let mut model = gripper(Some((0.0, 1.0)));
     model.invert = true;
@@ -484,7 +547,8 @@ fn a_split_outside_the_working_range_is_advised_and_one_inside_is_not() {
         advisories
             .iter()
             .any(|a| a.message.contains("binary split is at -0.5")
-                && a.message.contains("always closed")),
+                && a.message.contains("always closed")
+                && a.severity == crate::advisory::AdvisorySeverity::Caution),
         "{advisories:?}"
     );
     env.threshold = Some(-0.5);

@@ -1584,3 +1584,190 @@ mod lowering {
         }
     }
 }
+
+mod describe {
+    use std::collections::BTreeMap;
+
+    use crate::advisory::AdvisorySeverity;
+    use crate::apply::{NoCustoms, Value};
+    use crate::resolve::resolve;
+    use crate::space_view::SpaceView;
+    use crate::spec::{EnvTags, ModelSpec};
+    use rlmesh_spaces::{DType, Tensor};
+
+    fn do_resolve(env: &str, obs: &str, action: &str, model: &str) -> crate::plans::Binding {
+        let tags: EnvTags = serde_json::from_str(env).expect("tags");
+        let spec: ModelSpec = serde_json::from_str(model).expect("spec");
+        let obs: SpaceView = serde_json::from_str(obs).expect("obs");
+        let action: SpaceView = serde_json::from_str(action).expect("action");
+        resolve(&tags, &obs, &action, &spec, false).expect("resolves")
+    }
+
+    fn gripper(env: &str, model: &str, allow: &str) -> crate::plans::Binding {
+        do_resolve(
+            &format!(
+                r#"{{"observation": {{"instruction": {{"type": "text", "role": "text/instruction"}}}},
+                    "action": {{"components": [{{"role": "action/gripper", "dim": 1{env}}}]}}}}"#
+            ),
+            r#"{"kind": "dict", "dtype": "unspecified", "keys": ["instruction"],
+                "children": [{"kind": "text", "dtype": "unspecified"}]}"#,
+            r#"{"kind": "box", "shape": [1], "dtype": "float32"}"#,
+            &format!(
+                r#"{{"input": {{"instruction": {{"type": "text", "role": "text/instruction"}}}},
+                    "output": {{"components": [{{"role": "action/gripper", "dim": 1{model}}}]}}{allow}}}"#
+            ),
+        )
+    }
+
+    #[test]
+    fn a_gripper_segment_shows_what_invert_and_the_snap_apply() {
+        let inverted = r#", "range": [0.0, 1.0], "invert": true"#;
+        let open = r#", "range": [0.0, 1.0], "polarity": "open""#;
+        let flip = r#", "allow": ["flip_gripper"]"#;
+        for (case, env, model, allow, shown) in [
+            (
+                "a model invert onto an asymmetric range reflects within it",
+                r#", "range": [0.0, 2.0]"#,
+                inverted,
+                "",
+                &["(model invert within (0.0, 2.0))"][..],
+            ),
+            (
+                "a binary env on an asymmetric range snaps at its middle",
+                r#", "range": [0.0, 1.0], "binary": true"#,
+                inverted,
+                "",
+                &["(model invert)", "(snap to 0.0 or 1.0, split at 0.5)"],
+            ),
+            (
+                "a binary env on a symmetric range takes the sign",
+                r#", "range": [-1.0, 1.0], "binary": true"#,
+                inverted,
+                "",
+                &["(model invert)", "(sign)"],
+            ),
+            (
+                "a polarity flip onto (0, 1) splits at its middle",
+                r#", "range": [0.0, 1.0], "binary": true, "polarity": "close""#,
+                open,
+                flip,
+                &["split at 0.5"],
+            ),
+            (
+                "a polarity flip onto (0, 2) splits at its middle",
+                r#", "range": [0.0, 2.0], "binary": true, "polarity": "close""#,
+                open,
+                flip,
+                &["split at 1.0"],
+            ),
+            (
+                "a split outside the range is always closed",
+                r#", "range": [0.0, 1.0], "binary": true, "threshold": 0.5"#,
+                inverted,
+                "",
+                &["(always closed: split at -0.5 is outside (0.0, 1.0))"],
+            ),
+        ] {
+            let described = gripper(env, model, allow).describe();
+            for text in shown {
+                assert!(described.contains(text), "{case}: {text}\n{described}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_absent_optional_camera_is_a_blank_frame_with_a_caution() {
+        let adapter = do_resolve(
+            r#"{"observation": {"cam0": {"type": "image", "role": "image/primary"},
+                                "cam1": {"type": "image", "role": "image/wrist"}},
+                "action": {"components": [{"role": "action/gripper", "dim": 1}]}}"#,
+            r#"{"kind": "dict", "dtype": "unspecified", "keys": ["cam0", "cam1"], "children": [
+                {"kind": "box", "shape": [8, 8, 3], "dtype": "uint8"},
+                {"kind": "box", "shape": [8, 8, 3], "dtype": "uint8"}]}"#,
+            r#"{"kind": "box", "shape": [1], "dtype": "float32"}"#,
+            r#"{"input": {"primary": {"type": "image", "role": "image/primary"},
+                          "overhead": {"type": "image", "role": "image/overhead", "height": 8,
+                                       "width": 8, "channels": 3, "optional": true}},
+                "output": {"components": [{"role": "action/gripper", "dim": 1}]}}"#,
+        );
+        let cautions: Vec<String> = adapter
+            .advisories()
+            .into_iter()
+            .filter(|note| note.severity == AdvisorySeverity::Caution)
+            .map(|note| note.message)
+            .collect();
+        assert_eq!(
+            cautions,
+            [r#"image "overhead": the env provides no source camera; using a blank (zero) frame"#],
+            "{:?}",
+            adapter.advisories()
+        );
+        assert!(
+            adapter.describe().contains(r#""overhead" <- zeros(8x8x3)"#),
+            "{}",
+            adapter.describe()
+        );
+        let frame = |value: u8| {
+            Value::Tensor(Tensor::from_vec(vec![value; 192], vec![8, 8, 3], DType::Uint8).unwrap())
+        };
+        let obs = BTreeMap::from([("cam0".to_owned(), frame(7)), ("cam1".to_owned(), frame(9))]);
+        let Value::Map(payload) = crate::apply::transform_obs(&adapter, &obs, &NoCustoms).unwrap()
+        else {
+            panic!("a keyed payload is a map");
+        };
+        let Some(Value::Tensor(blank)) = payload.get("overhead") else {
+            panic!("{payload:?}");
+        };
+        assert_eq!(blank.shape(), &[8, 8, 3]);
+        assert!(blank.to_contiguous_bytes().iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn only_an_absent_optional_part_is_reported_as_zero_filled() {
+        let resolve_with = |part: &str| {
+            do_resolve(
+                r#"{"observation": {"pos": {"type": "state", "role": "proprio/eef_pos"}},
+                    "action": {"components": [{"role": "action/gripper", "dim": 1}]}}"#,
+                r#"{"kind": "dict", "dtype": "unspecified", "keys": ["pos"],
+                    "children": [{"kind": "box", "shape": [3], "dtype": "float32"}]}"#,
+                r#"{"kind": "box", "shape": [1], "dtype": "float32"}"#,
+                &format!(
+                    r#"{{"input": {{"state": {{"type": "state", "components": ["proprio/eef_pos", {part}]}}}},
+                        "output": {{"components": [{{"role": "action/gripper", "dim": 1}}]}}}}"#
+                ),
+            )
+        };
+        let zero_filled = |adapter: &crate::plans::Binding| -> Vec<(AdvisorySeverity, String)> {
+            adapter
+                .advisories()
+                .iter()
+                .filter(|note| note.message.contains("zero-filled"))
+                .map(|note| (note.severity, note.message.clone()))
+                .collect()
+        };
+        let constant = resolve_with(r#"{"dim": 2}"#);
+        assert!(
+            constant.describe().contains("const(2)=0.0")
+                && !constant.describe().contains("zeros(2)"),
+            "{}",
+            constant.describe()
+        );
+        assert_eq!(zero_filled(&constant), []);
+        let absent = resolve_with(
+            r#"{"role": "proprio/eef_pos", "part": "right_arm", "dim": 2, "optional": true}"#,
+        );
+        assert!(
+            absent.describe().contains("zeros(2)#right_arm"),
+            "{}",
+            absent.describe()
+        );
+        assert_eq!(
+            zero_filled(&absent),
+            [(
+                AdvisorySeverity::Caution,
+                r#"state "state": 1 component(s) zero-filled because the env offers no match for "proprio/eef_pos" (part "right_arm")"#
+                    .to_owned()
+            )]
+        );
+    }
+}
