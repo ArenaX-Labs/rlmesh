@@ -40,7 +40,7 @@ async fn a_history_route_sees_every_env_step_exactly_once_in_order() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_inference_delay(delay)
+        .with_inference_delay(delay, 4)
         .run()
         .await
         .unwrap();
@@ -90,7 +90,7 @@ async fn a_delayed_chunk_across_a_reset_delivers_the_reset_observation_once() {
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2)
+    .with_inference_delay(2, 3)
     .run()
     .await
     .unwrap();
@@ -121,7 +121,7 @@ async fn a_delayed_chunk_across_a_next_step_roll_delivers_the_terminal_step_once
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2)
+    .with_inference_delay(2, 3)
     .run()
     .await
     .unwrap();
@@ -416,7 +416,7 @@ async fn an_inference_delay_overlaps_predict_with_replay_and_keeps_the_ledger() 
     let spec = one_episode_spec();
 
     let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_inference_delay(2)
+        .with_inference_delay(2, 3)
         .run()
         .await
         .unwrap();
@@ -457,7 +457,7 @@ async fn an_inference_delay_discards_the_chunk_in_flight_across_episode_boundari
     spec.max_episodes = Some(2);
 
     let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_inference_delay(2)
+        .with_inference_delay(2, 3)
         .run()
         .await
         .unwrap();
@@ -589,7 +589,7 @@ async fn a_delay_equal_to_the_horizon_predicts_twice_from_the_reset_observation(
             contract,
             Arc::new(RecordingHooks::default()),
         )
-        .with_inference_delay(3)
+        .with_inference_delay(3, 3)
         .run()
         .await
         .unwrap();
@@ -611,36 +611,71 @@ async fn a_delay_equal_to_the_horizon_predicts_twice_from_the_reset_observation(
     }
 }
 
-#[tokio::test]
-async fn a_history_route_driven_directly_at_a_delay_equal_to_the_horizon_reads_the_reset_twice() {
-    let env = TestEnv {
-        terminal_after: 9,
-        ..Default::default()
-    };
+async fn drive_at_horizon_4(
+    wants_history: bool,
+    delay: u32,
+) -> (
+    Result<rlmesh::binding::runtime::RuntimeReport, rlmesh::binding::runtime::RuntimeError>,
+    TestModel,
+) {
     let model = TestModel {
         replay_frames: 3,
-        wants_history: true,
+        wants_history,
         ..Default::default()
     };
-    let report = new_driver(
+    let result = new_driver(
         one_episode_spec(),
-        env.clone(),
+        TestEnv {
+            terminal_after: 9,
+            ..Default::default()
+        },
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(4)
+    .with_inference_delay(delay, 4)
     .run()
-    .await
-    .unwrap();
-    assert_eq!((report.total_episodes, report.total_steps), (1, 9));
+    .await;
+    (result, model)
+}
+
+#[tokio::test]
+async fn a_history_route_driven_directly_refuses_a_delay_equal_to_the_horizon() {
+    let (refused, model) = drive_at_horizon_4(true, 4).await;
+    let refused = refused.expect_err("a history route at a delay equal to the horizon");
+    assert!(
+        matches!(
+            refused,
+            rlmesh::binding::runtime::RuntimeError::InvalidSpec(_)
+        ),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().ends_with(
+            "inference_delay=4 equals execution_horizon=4 and the model reads observation \
+             history: an episode's second chunk would be computed from the reset observation \
+             its first chunk read, which a model that reads history cannot take twice; use an \
+             inference_delay below 4"
+        ),
+        "{refused}"
+    );
+    assert_eq!(model.predicts.load(Ordering::SeqCst), 0);
+
+    let (below, model) = drive_at_horizon_4(true, 3).await;
+    let below = below.expect("a history route one step below the horizon");
+    assert_eq!((below.total_episodes, below.total_steps), (1, 9));
     assert_eq!(
         *model.ledger.lock().unwrap(),
         [
             (vec![], (0, 1)),
-            (vec![], (0, 1)),
-            (vec![(1, 1), (2, 2), (3, 3)], (4, 4)),
-            (vec![(5, 5), (6, 6), (7, 7)], (8, 8)),
-        ],
-        "the driver does not refuse: the reset observation reaches the history route twice"
+            (vec![], (1, 1)),
+            (vec![(2, 2), (3, 3), (4, 4)], (5, 5)),
+        ]
     );
+
+    let (bare, model) = drive_at_horizon_4(false, 4).await;
+    let bare = bare.expect("a route without history at a delay equal to the horizon");
+    assert_eq!((bare.total_episodes, bare.total_steps), (1, 9));
+    assert_eq!(model.predicts.load(Ordering::SeqCst), 4);
+    let seen = model.seen_observations.lock().unwrap();
+    assert_eq!(seen[0], seen[1]);
 }

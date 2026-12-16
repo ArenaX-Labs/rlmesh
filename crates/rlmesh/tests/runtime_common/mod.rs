@@ -1094,6 +1094,7 @@ pub async fn echo_run_delayed(
     delay: u32,
 ) -> rlmesh::binding::runtime::RuntimeReport {
     let history = model.wants_history;
+    let horizon = model.chunk as u32;
     let spec = RuntimeSessionSpec {
         subset_step,
         ..vector_spec(env.terminal_after.len(), max_episodes)
@@ -1107,7 +1108,7 @@ pub async fn echo_run_delayed(
         Arc::new(RecordingHooks::default()),
     )
     .with_history(history)
-    .with_inference_delay(delay)
+    .with_inference_delay(delay, horizon)
     .run()
     .await
     .expect("the echo route completes")

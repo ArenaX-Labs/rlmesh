@@ -122,20 +122,15 @@ where
             .await?;
         wants_history = needs.history.is_some();
         advisories = needs.advisories;
-        if wants_history
-            && options.inference_delay > 0
-            && options.inference_delay >= options.execution_horizon
-        {
+        if let Err(refused) = crate::run::check_route_delay(
+            options.inference_delay,
+            options.execution_horizon,
+            wants_history,
+        ) {
             if let Err(err) = route_setup.release_adapter(&env_id).await {
                 tracing::debug!("{err}");
             }
-            return Err(Error::invalid_argument(format!(
-                "inference_delay={} equals execution_horizon={} and the model reads observation \
-                 history: an episode's second chunk would be computed from the reset observation \
-                 its first chunk read, which a model that reads history cannot take twice; use an \
-                 inference_delay below {}",
-                options.inference_delay, options.execution_horizon, options.execution_horizon,
-            )));
+            return Err(refused);
         }
     }
 
@@ -165,7 +160,7 @@ where
     let mut closing = env.clone();
     let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)
         .with_history(wants_history)
-        .with_inference_delay(options.inference_delay)
+        .with_inference_delay(options.inference_delay, options.execution_horizon)
         .run_with_cancellation_reason(cancellation, "interrupted by the host (signal)")
         .await
         .map_err(run_error)?;

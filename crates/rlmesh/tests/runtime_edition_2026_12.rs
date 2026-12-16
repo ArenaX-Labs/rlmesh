@@ -484,7 +484,7 @@ async fn scenario_06_chunk_replay() {
         stale_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2)
+    .with_inference_delay(2, 3)
     .run()
     .await
     .expect("the delayed route completes");
@@ -541,7 +541,7 @@ async fn scenario_07_observation_history() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_inference_delay(if lead == 0 { 0 } else { lead + 1 })
+        .with_inference_delay(if lead == 0 { 0 } else { lead + 1 }, 4)
         .run()
         .await
         .expect("the history route completes");
@@ -574,7 +574,7 @@ async fn scenario_07_observation_history() {
         across_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2)
+    .with_inference_delay(2, 3)
     .run()
     .await
     .expect("the delayed route across a reset completes");

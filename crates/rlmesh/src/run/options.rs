@@ -186,6 +186,23 @@ pub(crate) fn check_inference_delay(inference_delay: u64, execution_horizon: u32
         .map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
+pub(crate) fn check_route_delay(
+    inference_delay: u32,
+    execution_horizon: u32,
+    reads_history: bool,
+) -> Result<()> {
+    check_inference_delay(inference_delay.into(), execution_horizon)?;
+    if reads_history && inference_delay > 0 && inference_delay >= execution_horizon {
+        return Err(Error::invalid_argument(format!(
+            "inference_delay={inference_delay} equals execution_horizon={execution_horizon} and \
+             the model reads observation history: an episode's second chunk would be computed \
+             from the reset observation its first chunk read, which a model that reads history \
+             cannot take twice; use an inference_delay below {execution_horizon}"
+        )));
+    }
+    Ok(())
+}
+
 impl RunOptions<'_> {
     /// Set the text override.
     pub fn instruction(mut self, value: impl Into<String>) -> Self {

@@ -153,6 +153,7 @@ pub struct RuntimeDriver<E, M> {
     model: Arc<tokio::sync::Mutex<M>>,
     contract: Arc<rlmesh_spaces::EnvContract>,
     inference_delay: u32,
+    execution_horizon: u32,
     deliver_history: bool,
     scheduler: Box<dyn PredictScheduler>,
     hooks: Arc<dyn RuntimeHooks>,
@@ -275,6 +276,7 @@ where
             model: Arc::new(tokio::sync::Mutex::new(model)),
             contract: Arc::new(contract),
             inference_delay: 0,
+            execution_horizon: 1,
             deliver_history: false,
             scheduler: Box::new(EagerScheduler),
             hooks,
@@ -316,14 +318,19 @@ where
         options
     }
 
-    /// Simulate an inference delay of `steps`: each chunk after an episode's first is computed
-    /// from the observation `steps` steps before it starts, predicted while the chunk before it
-    /// still plays.
+    /// Simulate an inference delay of `steps` under the model's `execution_horizon`: each chunk
+    /// after an episode's first is computed from the observation `steps` steps before it starts,
+    /// predicted while the chunk before it still plays.
     ///
-    /// The delay must not exceed the execution horizon (checked where a run binds). Results are
-    /// not comparable to the synchronous loop, `steps == 0`.
-    pub fn with_inference_delay(mut self, steps: u32) -> Self {
+    /// Results are not comparable to the synchronous loop, `steps == 0`.
+    ///
+    /// # Errors
+    ///
+    /// The run fails with [`RuntimeError::InvalidSpec`] when `steps` exceeds `execution_horizon`,
+    /// or equals it for a route that reads observation history ([`with_history`](Self::with_history)).
+    pub fn with_inference_delay(mut self, steps: u32, execution_horizon: u32) -> Self {
         self.inference_delay = steps;
+        self.execution_horizon = execution_horizon;
         self
     }
 
