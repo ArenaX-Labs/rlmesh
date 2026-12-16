@@ -533,3 +533,80 @@ async fn a_leftover_chunk_frame_never_crosses_a_next_step_autoreset() {
          past; none acts on a frame planned in the episode before: {lifecycle:?}"
     );
 }
+
+/// Answers call `n` (from 1) with the chunk `10n, 10n + 1, ...` on every row, and records the
+/// observation bytes each call read.
+#[derive(Clone, Default)]
+struct CallModel {
+    chunk: usize,
+    calls: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+#[async_trait]
+impl rlmesh::binding::model::ModelHandler for CallModel {
+    async fn predict(
+        &mut self,
+        observation: rlmesh::binding::model::ModelObservation,
+    ) -> rlmesh::Result<Vec<SpaceValue>> {
+        Ok(self.predict_chunked(observation).await?.actions)
+    }
+
+    async fn predict_chunked(
+        &mut self,
+        observation: rlmesh::binding::model::ModelObservation,
+    ) -> rlmesh::Result<rlmesh::binding::model::PredictFrames> {
+        let read = observation
+            .observation
+            .as_ref()
+            .and_then(|leaves| leaves.first())
+            .expect("an observation leaf")
+            .to_vec();
+        let mut calls = self.calls.lock().expect("call recorder poisoned");
+        calls.push(read);
+        let base = 10 * calls.len() as u8;
+        let frame = |offset: usize| vec![action(base + offset as u8); observation.num_envs];
+        Ok(rlmesh::binding::model::PredictFrames {
+            actions: frame(0),
+            replay: (1..self.chunk).map(frame).collect(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_delay_equal_to_the_horizon_predicts_twice_from_the_reset_observation() {
+    for lanes in [1, 2] {
+        let env = EchoVectorEnv::new(0, vec![7; lanes]);
+        let model = CallModel {
+            chunk: 3,
+            ..Default::default()
+        };
+        let spec = vector_spec(lanes, lanes as u64);
+        let contract = contract(&spec);
+        rlmesh::binding::runtime::RuntimeDriver::new(
+            spec,
+            env.clone(),
+            model.clone(),
+            contract,
+            Arc::new(RecordingHooks::default()),
+        )
+        .with_inference_delay(3)
+        .run()
+        .await
+        .unwrap();
+        let reset: Vec<u8> = (0..lanes as u8).map(|lane| lane * 50).collect();
+        let at_step_3: Vec<u8> = (0..lanes as u8).map(|lane| lane * 50 + 21 + 12).collect();
+        let calls = model.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls[..3],
+            [reset.clone(), reset, at_step_3],
+            "{lanes} lane(s): the chunks starting at 0 and 3 both read the reset observation"
+        );
+        for lane in 0..lanes {
+            assert_eq!(
+                env.lane_played(lane)[0],
+                vec![10, 11, 12, 20, 21, 22, 30],
+                "{lanes} lane(s), lane {lane}: the second call's chunk plays from step 3"
+            );
+        }
+    }
+}
