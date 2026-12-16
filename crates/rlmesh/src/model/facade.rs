@@ -40,7 +40,9 @@ pub struct ModelOptions {
     pub on_episode_end: Option<Box<dyn FnMut(&str) -> Result<()> + Send>>,
     /// Replaces [`Policy::close`].
     pub on_close: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
-    /// Allow `module:callable` custom-input entrypoints in the spec.
+    /// Allow custom-input entrypoints in the spec that this process has not registered. A name
+    /// registered with [`register_entrypoint`](crate::ext::register_entrypoint) runs either
+    /// way.
     pub trust_entrypoints: bool,
 }
 

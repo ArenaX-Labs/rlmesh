@@ -355,8 +355,9 @@ impl Drop for CancelSubscription {
 }
 
 /// Register the callback a spec names, for subsequent adapter resolves: a custom input's
-/// `transform`, or a custom encoding's `from_base` or `to_base`. Re-registering replaces it;
-/// existing routes retain their transform.
+/// `transform`, or a custom encoding's `from_base` or `to_base`. A registered name runs
+/// without `trust_entrypoints`, since this process supplied its code. Re-registering replaces
+/// it; existing routes retain their transform.
 pub fn register_entrypoint(name: &str, transform: crate::adapters::ObsTransform) -> Result<()> {
     crate::adapters::register(name, transform)
 }

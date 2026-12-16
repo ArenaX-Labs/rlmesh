@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A `SandboxEnv` or `SandboxModel` given an explicit `docker://` or `image://` source prints no `rlmesh: resolved` line, since nothing was resolved. A bare source still prints one.
 - JavaScript: Node's realtime `Policy` is `Controller`, as in Python and Rust, and `PolicyStats` is `ControllerStats`. The map its constructor and `drive` take is its spec, a controller given no `name` is named `controller` where it was `policy`, and its error messages name it a controller. See [the Node binding](docs/node.md).
 - Rust: `rlmesh::adapters` declares env tags and model specs with the `rlmesh-adapters` v1 types (`ModelSpec`, `EnvTags`, `Image`, `State { components }`, `ConcatPart`, `Actuator`), built as plain values. Before: its own Python-shaped types (`State::new(role)`, `Concat`, `Constant`, `Previous`, `Split`, `AxisValue`, `Tolerant<E>`, `Image::with_size`), which are gone. `to_dict`, `to_json`, `to_metadata` and their `from_*` are methods of `adapters::SpecMetadata`.
+- Rust: a custom input whose name this process registered with `ext::register_entrypoint` resolves and runs without `trust_entrypoints`. A name that is not registered is refused as before.
 - Rust: the managed platform client is the `rlmesh-managed` crate (`rlmesh_managed::Client`). Before: `rlmesh::managed`, behind the `managed` feature of `rlmesh`, which is gone. Migration: depend on `rlmesh-managed` and change the import path.
 
 ### Removed

@@ -223,7 +223,9 @@ impl EncodingTransform for Encodings {
 /// an options field is a minor change by project policy.
 #[derive(Clone, Debug)]
 pub struct ResolveOptions {
-    /// Allow registered custom-input entrypoints; defaults to false.
+    /// Allow custom-input entrypoints this process has not registered; defaults to false. A
+    /// name registered with [`register_entrypoint`](crate::ext::register_entrypoint) runs
+    /// either way.
     pub trust_entrypoints: bool,
     /// Check that distinct two-arm custom encodings are inverses; defaults
     /// to true.
@@ -238,7 +240,7 @@ impl Default for ResolveOptions {
     }
 }
 impl ResolveOptions {
-    /// Set whether registered custom-input entrypoints may be used.
+    /// Set whether custom-input entrypoints this process has not registered may be used.
     pub fn trust_entrypoints(mut self, v: bool) -> Self {
         self.trust_entrypoints = v;
         self
@@ -407,17 +409,14 @@ pub(crate) fn resolve_parts(
         for (_, leaf) in &leaves {
             match leaf {
                 ModelLeaf::Custom(custom) => {
-                    if !options.trust_entrypoints {
-                        return Err(Error::adapter_resolution(
-                            "custom input entrypoint requires trust_entrypoints=True",
-                        ));
-                    }
                     let name = &custom.transform;
-                    let transform = registered(name).ok_or_else(|| {
-                        Error::adapter_resolution(format!(
-                            "unregistered custom input entrypoint {name:?}"
-                        ))
-                    })?;
+                    let Some(transform) = registered(name) else {
+                        return Err(Error::adapter_resolution(if options.trust_entrypoints {
+                            format!("unregistered custom input entrypoint {name:?}")
+                        } else {
+                            "custom input entrypoint requires trust_entrypoints=True".to_owned()
+                        }));
+                    };
                     customs.0.insert(name.clone(), transform);
                 }
                 ModelLeaf::State(state) => {

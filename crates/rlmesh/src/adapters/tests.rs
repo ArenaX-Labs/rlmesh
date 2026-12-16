@@ -236,19 +236,6 @@ fn custom_input_gets_full_envelope_and_preserves_authored_errors() {
 fn registry_resolves_once_and_replacement_affects_only_later_adapters() {
     register("parity:test:input", |_: &Value| Ok(Value::Int(1)));
     let spec = ModelSpec::new(Custom::new("parity:test:input"), action());
-    assert_eq!(
-        resolve(
-            &flat_tags(),
-            &box_spec(1),
-            &box_spec(1),
-            &spec,
-            Default::default()
-        )
-        .err()
-        .unwrap()
-        .class(),
-        ErrorClass::AdapterResolutionError
-    );
     let mut a = resolve(&flat_tags(), &box_spec(1), &box_spec(1), &spec, trusted()).unwrap();
     register("parity:test:input", |_: &Value| Ok(Value::Int(2)));
     assert_eq!(a.transform_obs(floats(&[1.])).unwrap(), Value::Int(1));
@@ -446,6 +433,37 @@ fn custom_encoding_numeric_tensors_do_not_pass_through_json() {
     let output = adapter.transform_obs(floats(&[0., 0., 0., 1.])).unwrap();
     let tensor = output.as_tensor().unwrap();
     assert!(f64::from_le_bytes(tensor.tobytes()[0..8].try_into().unwrap()).is_nan());
+}
+
+#[test]
+fn a_registered_custom_input_runs_untrusted_and_an_unregistered_one_is_refused() {
+    register("parity:test:own-process", |_: &Value| Ok(Value::Int(7)));
+    let spec = ModelSpec::new(Custom::new("parity:test:own-process"), action());
+    let mut adapter = resolve(
+        &flat_tags(),
+        &box_spec(1),
+        &box_spec(1),
+        &spec,
+        ResolveOptions::default().trust_entrypoints(false),
+    )
+    .unwrap();
+    assert_eq!(adapter.transform_obs(floats(&[1.])).unwrap(), Value::Int(7));
+
+    let spec = ModelSpec::new(Custom::new("parity:test:not-registered"), action());
+    let err = resolve(
+        &flat_tags(),
+        &box_spec(1),
+        &box_spec(1),
+        &spec,
+        ResolveOptions::default().trust_entrypoints(false),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.class(), ErrorClass::AdapterResolutionError);
+    assert_eq!(
+        err.to_string(),
+        "custom input entrypoint requires trust_entrypoints=True"
+    );
 }
 
 #[test]
