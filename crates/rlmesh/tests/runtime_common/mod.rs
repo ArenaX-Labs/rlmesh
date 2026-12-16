@@ -32,6 +32,7 @@ pub struct TestEnv {
     pub final_info: Option<MetaMap>,
     pub endpoint_total_ns: Option<u64>,
     pub phases: EndpointPhases,
+    pub step_delay: Option<Duration>,
 }
 
 impl Default for TestEnv {
@@ -45,6 +46,7 @@ impl Default for TestEnv {
             final_info: None,
             endpoint_total_ns: None,
             phases: EndpointPhases::default(),
+            step_delay: None,
         }
     }
 }
@@ -70,6 +72,9 @@ impl RuntimeEnv for TestEnv {
     }
 
     async fn step(&mut self, _request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        if let Some(delay) = self.step_delay {
+            tokio::time::sleep(delay).await;
+        }
         let step = self.step_count.fetch_add(1, Ordering::SeqCst) + 1;
         let terminal = step >= self.terminal_after;
         let mut infos = info_map("phase", "step");
