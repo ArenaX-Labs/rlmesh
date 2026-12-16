@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Removed
 
+- C and C++: the typed adapter authoring API: `RLMeshImage`, `RLMeshState` and the other leaf structs with their enums, `rlmesh_model_spec_new`, `rlmesh_env_tags_new`, the tree builders, `RLMeshRotationTransform`, the typed read items, and the `rlmesh::adapters` leaf classes in `rlmesh.hpp`. Build `RLMeshModelSpec` and `RLMeshEnvTags` with `rlmesh_model_spec_from_json` and `rlmesh_env_tags_from_json` (`ModelSpec::from_json`, `EnvTags::from_json`).
 - Rust: closures held in `adapters::Custom` and `adapters::CustomEncoding`, and `adapters::RotationTransform`. Register an `ObsTransform` with `ext::register_entrypoint` and name it in the spec.
 - Rust: `rlmesh_protocol::spec::role`. The Gym binder is part of `rlmesh-adapters`, reached through `rlmesh_adapters::v1`.
 - Rust: `rlmesh_adapters::v1::advisories`. Call `advisories()` on the resolved adapter.

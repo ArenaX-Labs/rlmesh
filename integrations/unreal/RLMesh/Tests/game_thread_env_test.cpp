@@ -40,15 +40,10 @@ rlmesh::spaces::Space observation_space()
 
 rlmesh::adapters::EnvTags counter_tags()
 {
-	using namespace rlmesh::adapters;
-	StateTag position{};
-	position.role = EEF_POS;
-	Actuator actuator{};
-	actuator.role = ACTION_DELTA_POS;
-	actuator.dim = 3;
-	Action action{};
-	action.components = {actuator};
-	return EnvTags(ObsNode::dict({{"position", position}}), action);
+	return rlmesh::adapters::EnvTags::from_json(R"({
+		"observation": {"position": {"type": "state", "role": "proprio/eef_pos"}},
+		"action": {"components": [{"role": "action/delta_eef_pos", "dim": 3}]}
+	})");
 }
 } // namespace
 

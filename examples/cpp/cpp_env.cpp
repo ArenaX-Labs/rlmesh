@@ -72,18 +72,16 @@ class PointReach {
 int main(int argc, char** argv) try {
   const std::string address = argc > 1 ? argv[1] : ":7447/env";
   const bool describe = address == "--describe";
-  using namespace rlmesh::adapters;
-  ImageTag camera_tag{};
-  camera_tag.role = IMAGE_PRIMARY;
-  StateTag position_tag{};
-  position_tag.role = EEF_POS;
-  Actuator actuator{};
-  actuator.role = ACTION_DELTA_POS;
-  actuator.dim = 3;
-  Action action{};
-  action.components = {actuator};
-  action.clip = std::pair<double, double>{-1, 1};
-  EnvTags tags(ObsNode::dict({{"camera", camera_tag}, {"eef_pos", position_tag}}), action);
+  const auto tags = rlmesh::adapters::EnvTags::from_json(R"({
+    "observation": {
+      "camera": {"type": "image", "role": "image/primary"},
+      "eef_pos": {"type": "state", "role": "proprio/eef_pos"}
+    },
+    "action": {
+      "components": [{"role": "action/delta_eef_pos", "dim": 3}],
+      "clip": [-1, 1]
+    }
+  })");
   rlmesh::EnvServer server(
       PointReach(!describe),
       rlmesh::EnvServerOptions{}.with_address(describe ? ":0/env" : address).with_tags(tags));
