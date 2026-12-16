@@ -131,7 +131,7 @@ fn exe() -> PathBuf {
 fn child_args(test: &str) -> [String; 3] {
     [
         "--exact".into(),
-        format!("lockstep::model::reach_tests::{test}"),
+        format!("lockstep::model::tests::{test}"),
         "--nocapture".into(),
     ]
 }
