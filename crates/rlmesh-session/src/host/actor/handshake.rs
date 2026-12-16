@@ -10,8 +10,8 @@ use tracing::{debug, info, warn};
 use zenoh::query::Query;
 
 use crate::authority::Identity;
+use crate::host::HostActor;
 use crate::host::peer::{Peer, Peers};
-use crate::host::{HostActor, OsRng};
 
 const CANDIDATE_TTL: Duration = Duration::from_secs(10);
 
@@ -27,7 +27,7 @@ impl HostActor {
             })
             .and_then(|request| {
                 self.auth.handshake(
-                    &mut OsRng,
+                    &mut *self.rng,
                     &self.config.identity,
                     &request,
                     &self.authority.config().access,
@@ -85,11 +85,12 @@ impl HostActor {
             device,
             robot,
         };
-        match self
-            .auth
-            .issuer()
-            .attach(&mut OsRng, joining, &self.authority.config().access, now)
-        {
+        match self.auth.issuer().attach(
+            &mut *self.rng,
+            joining,
+            &self.authority.config().access,
+            now,
+        ) {
             Ok(failed) => self.failed.extend(failed),
             Err(err) => warn!(participant = %peer.participant, %err, "keys"),
         }

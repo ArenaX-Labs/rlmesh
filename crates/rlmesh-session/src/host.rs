@@ -111,6 +111,14 @@ impl SessionHost {
     /// starts its task. The authority snapshot is queryable once this
     /// returns.
     pub async fn start(transport: Transport, config: HostConfig) -> Result<Self, SessionError> {
+        Self::start_with_rng(transport, config, Box::new(OsRng)).await
+    }
+
+    pub(crate) async fn start_with_rng(
+        transport: Transport,
+        config: HostConfig,
+        mut rng: Box<dyn Rng + Send + Sync>,
+    ) -> Result<Self, SessionError> {
         config.validate()?;
         let keys = SessionKeys::new(&config.tenant, config.session);
         let mut access = Access::default();
@@ -132,8 +140,7 @@ impl SessionHost {
         let epoch = Arc::new(AtomicU64::new(authority.epoch().0));
         let control = transport.control().clone();
         let mut instance = [0u8; 8];
-        OsRng
-            .fill_bytes(&mut instance)
+        rng.fill_bytes(&mut instance)
             .map_err(|err| SessionError::Config(err.to_string()))?;
         let host_instance = u64::from_le_bytes(instance);
         let mut auth = HostAuth::new(
@@ -266,6 +273,7 @@ impl SessionHost {
             quiet: crate::quiet::Quiet::default(),
             leased: std::collections::HashSet::new(),
             datagram: datagram.map(actor::DatagramSession::new),
+            rng,
         };
         actor.publish().await;
         info!(session = %actor.config.session, key = actor.keys.prefix(), "session host up");
@@ -457,6 +465,8 @@ struct HostActor {
     leased: std::collections::HashSet<ParticipantId>,
     /// Its robots on the host's datagram path, when it offers one.
     datagram: Option<actor::DatagramSession>,
+    /// Every key, nonce and id the host draws.
+    rng: Box<dyn Rng + Send + Sync>,
 }
 
 pub(crate) async fn token_declared(
@@ -471,4 +481,81 @@ pub(crate) async fn token_declared(
         present |= reply.result().is_ok();
     }
     present
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::TransportConfig;
+    use crate::wire::{SessionId, TenantId, codec};
+    use rlmesh_protocol::crypto::signed;
+
+    struct Counter(u64);
+
+    impl Rng for Counter {
+        fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RngError> {
+            for byte in dest {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                *byte = (self.0 >> 56) as u8;
+            }
+            Ok(())
+        }
+    }
+
+    async fn ask(control: &zenoh::Session, key: String, payload: Option<Vec<u8>>) -> Vec<u8> {
+        let mut get = control.get(key).timeout(Duration::from_secs(5));
+        if let Some(payload) = payload {
+            get = get.payload(payload);
+        }
+        let replies = get.await.expect("get");
+        let reply = replies.recv_async().await.expect("a reply");
+        reply
+            .result()
+            .expect("ok")
+            .payload()
+            .to_bytes()
+            .into_owned()
+    }
+
+    async fn first_draws(config: HostConfig) -> (u64, Vec<u8>) {
+        let transport = Transport::open(&TransportConfig::shared(&[], &[]))
+            .await
+            .expect("transport");
+        let host =
+            SessionHost::start_with_rng(transport.clone(), config.clone(), Box::new(Counter(7)))
+                .await
+                .expect("host");
+        let control = transport.control();
+        let state = ask(control, host.keys().host_state(), None).await;
+        let instance = signed::peek(&state).expect("signed").header.host_instance;
+        let participant = ParticipantId::new("arm").expect("id");
+        let (_, hello) = host
+            .credential()
+            .start(
+                &mut Counter(11),
+                config.tenant.as_str(),
+                &config.session.to_string(),
+                instance,
+                &participant,
+            )
+            .expect("msg 1");
+        let request = codec::encode_handshake_request(&hello);
+        let msg2 = ask(control, host.keys().handshake(), Some(request)).await;
+        host.shutdown().await;
+        transport.close().await.expect("close");
+        (instance, msg2)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hosts_drawing_from_one_seed_draw_the_same_instance_and_keys() {
+        let config = HostConfig::new(TenantId::new("seeded").expect("tenant"), SessionId::new());
+        let (instance, msg2) = first_draws(config.clone()).await;
+        let again = first_draws(config).await;
+        assert_eq!((instance, &msg2), (again.0, &again.1));
+        let reply = codec::decode_handshake_reply(&msg2).expect("decodes");
+        assert!(reply.is_ok(), "{reply:?}");
+    }
 }

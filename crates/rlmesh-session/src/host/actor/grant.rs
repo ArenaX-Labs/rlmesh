@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use crate::host::actor::{Outcome, Waiting};
 use crate::host::peer::Peer;
-use crate::host::{HostActor, OsRng, lock};
+use crate::host::{HostActor, lock};
 
 impl HostActor {
     pub(super) async fn mint(
@@ -81,7 +81,7 @@ impl HostActor {
             parts,
             reads_all,
         };
-        match self.auth.issuer().prepare_grant(&mut OsRng, grant, now) {
+        match self.auth.issuer().prepare_grant(&mut *self.rng, grant, now) {
             Ok(Prepared { id, evicted }) => {
                 for victim in evicted {
                     let preempted = CtlError::new(

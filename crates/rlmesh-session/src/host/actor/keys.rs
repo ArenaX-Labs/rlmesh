@@ -6,7 +6,7 @@ use rlmesh_protocol::auth::issuer::StreamSlot;
 use rlmesh_protocol::crypto::Kind;
 use tracing::warn;
 
-use crate::host::{HostActor, OsRng, lock};
+use crate::host::{HostActor, lock};
 use crate::transport::{CONTROL_PRIORITY, RESENT_CONGESTION};
 
 impl HostActor {
@@ -29,7 +29,7 @@ impl HostActor {
         if let Err(err) = self
             .auth
             .issuer()
-            .sync_streams(&mut OsRng, &streams, access, now)
+            .sync_streams(&mut *self.rng, &streams, access, now)
         {
             warn!(%err, "stream keys");
         }

@@ -6,9 +6,9 @@ use tracing::{info, warn};
 
 use crate::authority::{AuthorityEvent, DeviceAccess};
 use crate::error::SessionError;
+use crate::host::HostActor;
 #[cfg(doc)]
 use crate::host::SessionHost;
-use crate::host::{HostActor, OsRng};
 
 impl HostActor {
     pub(super) async fn set_access(
@@ -63,7 +63,7 @@ impl HostActor {
         }
         self.record(events).await;
         let now = self.now();
-        if let Err(err) = self.auth.issuer().reauthorize(&mut OsRng, &access, now) {
+        if let Err(err) = self.auth.issuer().reauthorize(&mut *self.rng, &access, now) {
             warn!(%err, "stream keys");
         }
     }
