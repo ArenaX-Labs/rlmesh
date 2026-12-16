@@ -33,9 +33,9 @@ impl ModelSpec {
     /// let spec = ModelSpec::builder()
     ///     .input("image", Image::new(IMAGE_PRIMARY).size(224))
     ///     .input("proprio", State::new([
-    ///         part(EEF_POS),
-    ///         part(EEF_ROT).encoding(Rot6d),
-    ///         part(GRIPPER_POS),
+    ///         role(EEF_POS),
+    ///         role(EEF_ROT).encoding(Rot6d),
+    ///         role(GRIPPER_POS),
     ///     ]))
     ///     .input("task", Text::new(INSTRUCTION))
     ///     .output(Action::new([

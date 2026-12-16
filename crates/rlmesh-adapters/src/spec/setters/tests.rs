@@ -1,4 +1,4 @@
-use super::part;
+use super::role;
 use crate::spec::{
     AcceptSet, Action, ActionEncoding, Actuator, CustomEncoding, Field, FitMode, FrameRef, Image,
     ImageLayout, ImageTag, Normalize, PartSource, Polarity, Provenance, RotationEncoding,
@@ -240,14 +240,14 @@ fn each_image_setter_sets_the_field_it_names() {
 #[test]
 fn each_state_part_setter_sets_the_field_it_names() {
     use crate::spec::ConcatPart;
-    let base = || part(ROLE);
+    let base = || role(ROLE);
     let rot6d = || StateEncoding::Native(AcceptSet::single(RotationEncoding::Rot6d));
     let literal = RotationLiteral {
         encoding: RotationEncoding::Rot6d,
         value: vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
     };
     check(vec![
-        ("part()", base(), ConcatPart::new(ROLE)),
+        ("role()", base(), ConcatPart::new(ROLE)),
         (
             "source",
             base().source(PartSource::Action),
@@ -414,7 +414,7 @@ fn each_state_part_setter_sets_the_field_it_names() {
 
 #[test]
 fn each_state_setter_sets_the_field_it_names() {
-    let base = || State::new([part(ROLE)]);
+    let base = || State::new([role(ROLE)]);
     check(vec![
         (
             "pad_to",

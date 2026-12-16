@@ -7416,7 +7416,7 @@ also = [
   "rlmesh::adapters::Timing::Serialize",
   "rlmesh::adapters::Timing::check",
   "rlmesh::adapters::Timing::is_unset",
-  "rlmesh::adapters::part",
+  "rlmesh::adapters::role",
   "rlmesh::adapters::tag_vector",
   "rlmesh::prelude::EnvTags",
 ]
@@ -7615,7 +7615,7 @@ also_rules = { "rlmesh::adapters::tag_vector" = [
   "R-3",
 ], "rlmesh::adapters::StateTag::encodings" = [
   "R-3",
-], "rlmesh::adapters::part" = [
+], "rlmesh::adapters::role" = [
   "R-3",
 ] }
 

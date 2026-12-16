@@ -14,7 +14,7 @@ use super::rotations::RotationEncoding;
 use super::{AcceptSet, FrameRef, Provenance, RotationLiteral};
 
 /// A state part reading `role`, every other field at its default: [`ConcatPart::new`].
-pub fn part(role: impl Into<String>) -> ConcatPart {
+pub fn role(role: impl Into<String>) -> ConcatPart {
     ConcatPart::new(role)
 }
 

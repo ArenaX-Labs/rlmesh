@@ -7,7 +7,7 @@ use crate::roles::manipulation::{
 use crate::spec::{
     AcceptSet, Action, ActionEncoding, Actuator, ConcatPart, EnvTags, Image, ImageTag, InputNode,
     ModelSpec, ObsNode, RotationEncoding, State, StateEncoding, StateTag, Text, TextTag, Timing,
-    part,
+    role,
 };
 
 use RotationEncoding::Rot6d;
@@ -28,9 +28,9 @@ fn the_model_spec_builder_equals_the_struct_literal_and_round_trips() {
         .input(
             "proprio",
             State::new([
-                part(EEF_POS),
-                part(EEF_ROT).encoding(Rot6d),
-                part(GRIPPER_POS),
+                role(EEF_POS),
+                role(EEF_ROT).encoding(Rot6d),
+                role(GRIPPER_POS),
             ]),
         )
         .input("task", Text::new(INSTRUCTION))

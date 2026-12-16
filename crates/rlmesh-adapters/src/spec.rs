@@ -50,7 +50,7 @@ pub use model::{
 pub use rotation_literal::RotationLiteral;
 pub(crate) use rotation_literal::rotation_fault;
 pub use rotations::RotationEncoding;
-pub use setters::part;
+pub use setters::role;
 pub use strict::{
     FramePolicy, RolePolicy, reject_bare_fields_env, reject_bare_fields_model,
     reject_unframed_roles_env, reject_unframed_roles_model, reject_unknowns_env,
