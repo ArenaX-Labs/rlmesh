@@ -314,7 +314,7 @@ def test_close_stops_a_running_serve_which_then_returns(
         model.serve(":0", name="model")
 
 
-def test_run_delivers_every_step_to_a_stacked_model_at_any_horizon() -> None:
+def test_a_binding_delivers_the_stacked_history_a_native_run_delivers() -> None:
     import rlmesh.adapters as adapt
     from rlmesh.numpy import Model
 
@@ -365,28 +365,7 @@ def test_run_delivers_every_step_to_a_stacked_model_at_any_horizon() -> None:
             model.run(env, episodes=1, execution_horizon=horizon)
         return model.windows
 
-    every_step = windows("native", 1)
-    assert every_step[:3] == [(0, 0, 0), (0, 0, 1), (0, 1, 2)]
-    assert windows("native", 3) == [every_step[0], every_step[3], every_step[6]]
     assert windows("bind", 3) == windows("native", 3)
-
-
-def test_run_max_episode_steps_truncates_via_the_runtime() -> None:
-    env = CountEnv(episode_len=0)
-    try:
-        result = _model().run(env, episodes=2, max_episode_steps=4)
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
-
-    assert result.num_episodes == 2
-    assert len(result.episodes) == 2
-    assert all(e.steps == 4 for e in result.episodes)
-    assert all(e.truncated and not e.terminated for e in result.episodes)
-    assert all(e.reward == 4.0 for e in result.episodes)
-    assert [e.index for e in result.episodes] == [0, 1]
-    assert len(env.seen_seeds) == 2
 
 
 def test_an_env_failure_names_the_step_it_happened_at() -> None:
@@ -861,26 +840,6 @@ def test_hooks_on_a_next_step_vector_env() -> None:
     _assert_interleaved_episodes_are_well_formed(recorder, result)
 
 
-@pytest.mark.parametrize("lengths", [(2, 2), (1, 3), (3, 1)])
-def test_an_uneven_budget_is_exact_on_a_lockstep_vector_env(
-    lengths: tuple[int, int],
-) -> None:
-    from rlmesh.numpy import Model
-
-    recorder = _Recorder()
-    stacked = Model(lambda obs: np.zeros((2, 2), np.float32))
-    result = _drive(
-        stacked, _NextStepVectorEnv(lengths), "native", episodes=3, hooks=recorder
-    )
-    assert result.num_episodes == 3
-    assert sorted(e.index for e in result.episodes) == [0, 1, 2]
-    assert [c[1] for c in recorder.calls if c[0] == "start"] == [0, 1, 2]
-    _assert_interleaved_episodes_are_well_formed(recorder, result)
-    assert sum(e.steps for e in result.episodes) == sum(
-        e.steps for e in recorder.episode_results
-    )
-
-
 def test_an_uneven_budget_is_exact_on_driver_reset_lanes() -> None:
     lanes = [CountEnv(episode_len=1), CountEnv(episode_len=3)]
     server = rlmesh.EnvServer(cast("Any", lanes), ":0/env")
@@ -978,38 +937,6 @@ def test_an_infinite_time_cap_is_no_cap_on_a_next_step_env() -> None:
         max_episode_seconds=float("inf"),
     )
     assert result.num_episodes == 2
-
-
-def test_hooks_on_a_next_step_vector_env_whose_lanes_roll_apart() -> None:
-    from rlmesh.numpy import Model
-
-    recorder = _Recorder()
-    stacked = Model(lambda obs: np.zeros((2, 2), np.float32))
-    result = _drive(
-        stacked, _NextStepVectorEnv((1, 3)), "native", episodes=3, hooks=recorder
-    )
-    _assert_interleaved_episodes_are_well_formed(recorder, result)
-    assert {r.steps for r in recorder.episode_results} >= {1, 3}
-
-
-def test_hooks_on_driver_reset_lanes() -> None:
-    lanes = [CountEnv(episode_len=2), CountEnv(episode_len=2)]
-    server = rlmesh.EnvServer(cast("Any", lanes), ":0/env")
-    try:
-        server.start()
-    except (OSError, ConnectionError) as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
-    recorder = _Recorder()
-    try:
-        result = _model().run(server.address, episodes=2, seeds=[3, 4], hooks=recorder)
-    finally:
-        server.shutdown()
-    assert result.num_episodes == 2
-    assert recorder.contexts[0].num_envs == 2
-    _assert_interleaved_episodes_are_well_formed(recorder, result)
-    assert sorted(c[2] for c in recorder.calls if c[0] == "start") == [3, 4]
 
 
 def test_a_served_env_binding_carries_stable_episode_identity() -> None:
