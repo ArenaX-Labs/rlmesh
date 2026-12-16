@@ -3,10 +3,11 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use super::lifecycle::{CompletedEpisode, episode_ids_with_roll, mint_episode_ids};
 use super::model_calls::{merge_options, model_reset_options};
@@ -192,7 +193,11 @@ where
                 .await
                 .map_err(|err| transform_failed("transform_action", err))?;
             if let Some(action) = transformed {
-                record_transform(&mut lock_agg(telemetry), SRC_TRANSFORM_ACTION, started);
+                record_transform(
+                    &mut lock_agg(telemetry),
+                    SRC_TRANSFORM_ACTION,
+                    started.elapsed(),
+                );
                 action_event.raw_action = action_event.action.replace(action);
             }
             let action = action_event.action.clone().unwrap_or_default();

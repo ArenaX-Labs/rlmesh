@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rlmesh_spaces::{MetaMap, MetaValue};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::model_calls::evict;
@@ -128,8 +129,8 @@ where
                     return None;
                 }
                 let steps_capped = step_cap.is_some_and(|cap| slot.step >= cap);
-                let elapsed_seconds = (now_ns - slot.started_at_ns).max(0) as f64 / 1e9;
-                let time_capped = time_cap.is_some_and(|cap| elapsed_seconds >= cap);
+                let time_capped =
+                    time_cap.is_some_and(|cap| slot.started_at.elapsed().as_secs_f64() >= cap);
                 (ended || steps_capped || time_capped).then(|| CompletedEpisode {
                     episode_id: episode.episode_id.clone(),
                     env_index,

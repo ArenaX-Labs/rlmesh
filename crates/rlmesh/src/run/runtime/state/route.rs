@@ -66,6 +66,7 @@ impl RouteState {
                 reset: true,
                 cumulative_reward: 0.0,
                 started_at_ns: now_unix_ns(),
+                started_at: tokio::time::Instant::now(),
                 predict_ns: 0,
                 step_ns: 0,
             })
@@ -479,6 +480,7 @@ impl RouteState {
                 slot.reset = true;
                 slot.cumulative_reward = 0.0;
                 slot.started_at_ns = now_unix_ns();
+                slot.started_at = tokio::time::Instant::now();
                 slot.predict_ns = 0;
                 slot.step_ns = 0;
             }

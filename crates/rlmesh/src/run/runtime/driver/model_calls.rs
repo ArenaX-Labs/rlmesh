@@ -2,7 +2,8 @@
 //! predict, reset options, route release and eviction.
 
 use std::sync::Arc;
-use std::time::Instant;
+
+use tokio::time::Instant;
 
 use crate::timing::EndpointPhases;
 
@@ -57,6 +58,10 @@ fn model_error(error: crate::Error) -> RuntimeError {
     RuntimeError::model_rpc_with_recoverability("model", error.is_transient(), error)
 }
 
+fn elapsed_ns(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
 pub(super) async fn predict_grouped<M: ModelHandler>(
     model: &tokio::sync::Mutex<M>,
     contract: &rlmesh_spaces::EnvContract,
@@ -77,7 +82,7 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
     let mut handler = model.lock().await;
     let call_started = Instant::now();
     let results = handler.predict_grouped(observations).await;
-    let user_ns = crate::timing::elapsed_ns(call_started);
+    let user_ns = elapsed_ns(call_started);
     let adapter_ns = handler.take_adapter_ns();
     let held = handler.held_state();
     let (endpoint_total_ns, endpoint) = match handler.take_endpoint_timing() {
@@ -115,7 +120,7 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
                 .collect::<Result<Vec<_>, _>>()?;
             let phases = endpoint.unwrap_or(EndpointPhases {
                 user_ns,
-                encode_ns: crate::timing::elapsed_ns(encode_started),
+                encode_ns: elapsed_ns(encode_started),
                 ..EndpointPhases::default()
             });
             Ok(Prediction {
@@ -123,7 +128,7 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
                 endpoint_total_ns: if endpoint.is_some() {
                     endpoint_total_ns
                 } else {
-                    Some(crate::timing::elapsed_ns(started))
+                    Some(elapsed_ns(started))
                 },
                 phases: EndpointPhases {
                     adapter_ns,

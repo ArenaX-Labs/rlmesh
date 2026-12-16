@@ -3,9 +3,9 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use futures::stream::FuturesUnordered;
+use tokio::time::Instant;
 
 use super::model_calls::predict_grouped;
 use super::telemetry::{SRC_PREDICT, leaf_bytes, observation_bytes, record_op};

@@ -14,12 +14,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::timing::EndpointPhases;
 use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh_spaces::{AutoresetMode, MetaMap};
+use tokio::time::Instant;
 
 use crate::model::handler::{ModelHandler, ModelResetOptions};
 use crate::model::types::{HistoryFrame, ModelObservation};

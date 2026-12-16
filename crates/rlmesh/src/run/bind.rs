@@ -75,7 +75,7 @@ impl Track<'_> {
         let started = Instant::now();
         let replaced = call(&mut *self.hooks, self.index, self.steps, value)?;
         if replaced.is_some() {
-            record_transform(&mut self.telemetry, source, started);
+            record_transform(&mut self.telemetry, source, started.elapsed());
         }
         Ok(replaced)
     }

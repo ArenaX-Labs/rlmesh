@@ -2,9 +2,9 @@
 //! instruction transforms, and observation-history rows.
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use bytes::Bytes;
+use tokio::time::Instant;
 
 use super::telemetry::{SRC_TRANSFORM_OBS, lock_agg, record_history_rows, record_transform};
 use super::{
@@ -59,7 +59,11 @@ where
                 .get_or_insert_with(|| raw.unwrap_or_default());
         }
         if event.raw_observation.is_some() {
-            record_transform(&mut lock_agg(telemetry), SRC_TRANSFORM_OBS, started);
+            record_transform(
+                &mut lock_agg(telemetry),
+                SRC_TRANSFORM_OBS,
+                started.elapsed(),
+            );
         }
         let mut msg =
             state.predict_request_at(&positions, event.observation.clone(), phase, &self.contract);

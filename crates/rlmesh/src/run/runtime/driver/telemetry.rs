@@ -2,7 +2,7 @@
 //! timings into the aggregator, and the live window ticker.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -40,8 +40,8 @@ pub(super) const SRC_ROUND: Source = Source {
     component: "runner",
 };
 
-pub(crate) fn record_transform(telemetry: &mut Aggregator, source: Source, started: Instant) {
-    telemetry.record(Sample::dur(source, metrics::RPC_TOTAL, started.elapsed()));
+pub(crate) fn record_transform(telemetry: &mut Aggregator, source: Source, took: Duration) {
+    telemetry.record(Sample::dur(source, metrics::RPC_TOTAL, took));
 }
 
 pub(super) fn leaf_bytes(leaves: &[Bytes]) -> u64 {
