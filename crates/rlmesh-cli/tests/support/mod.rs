@@ -25,7 +25,6 @@ pub const USER_ID: &str = "user_1";
 #[derive(Clone, Copy, Debug)]
 pub enum TokenReply {
     Pending,
-    SlowDown,
     AccessDenied,
     ExpiredToken,
     Grant,
@@ -283,7 +282,6 @@ async fn token(State(state): State<Shared>, Form(form): Form<HashMap<String, Str
                 .unwrap_or(TokenReply::Grant)
             {
                 TokenReply::Pending => oauth_error("authorization_pending"),
-                TokenReply::SlowDown => oauth_error("slow_down"),
                 TokenReply::AccessDenied => oauth_error("access_denied"),
                 TokenReply::ExpiredToken => oauth_error("expired_token"),
                 TokenReply::Grant => grant(&mut script),
