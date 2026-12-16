@@ -168,6 +168,38 @@ fn rebinding_reissues_the_holders_leases_under_a_fresh_token() {
 }
 
 #[test]
+fn a_new_fingerprint_replaces_the_table_in_the_snapshot_and_the_same_one_keeps_it() {
+    let mut f = Fixture::new();
+    let mut declare = |fp: u64, table: &str| {
+        let command = Command::DeclareBinding {
+            fingerprint: Fingerprint::from(fp),
+            revision: 1,
+            table_json: table.into(),
+            channels: vec![f.ch("cmd1")],
+            replan_hz: 0.0,
+            contracts: Vec::new(),
+            grids: Vec::new(),
+        };
+        f.run("controller", command, 0).expect("declare");
+        let snapshot = f.auth.snapshot(Vec::new(), 0);
+        let binding = snapshot.binding(&pid("controller")).expect("bound");
+        (binding.fingerprint, binding.table_json.clone())
+    };
+    assert_eq!(
+        declare(21, r#"{"rev": 1}"#),
+        (Fingerprint::from(21), r#"{"rev": 1}"#.into())
+    );
+    assert_eq!(
+        declare(22, r#"{"rev": 2}"#),
+        (Fingerprint::from(22), r#"{"rev": 2}"#.into())
+    );
+    assert_eq!(
+        declare(22, r#"{"rev": 3}"#),
+        (Fingerprint::from(22), r#"{"rev": 2}"#.into())
+    );
+}
+
+#[test]
 fn command_groups_hold_one_member_and_switch_atomically() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");

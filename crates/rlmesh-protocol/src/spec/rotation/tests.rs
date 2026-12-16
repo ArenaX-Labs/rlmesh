@@ -64,6 +64,42 @@ fn a_rotation_vector_past_pi_keeps_its_quaternion_and_comes_back() {
 }
 
 #[test]
+fn euler_xyz_is_extrinsic_roll_then_pitch_then_yaw() {
+    use Rotation::{EulerXyz, Matrix};
+    for (row, euler, matrix) in [
+        (
+            "roll then yaw",
+            [FRAC_PI_2, 0.0, FRAC_PI_2],
+            [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        ),
+        (
+            "roll then pitch",
+            [FRAC_PI_2, FRAC_PI_2, 0.0],
+            [0.0, 1.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0],
+        ),
+        (
+            "pitch then yaw",
+            [0.0, FRAC_PI_2, FRAC_PI_2],
+            [0.0, -1.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0],
+        ),
+        (
+            "all three",
+            [FRAC_PI_2, PI, FRAC_PI_2],
+            [0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0],
+        ),
+    ] {
+        let got = one(&euler, EulerXyz, Matrix);
+        assert!(close(&got, &matrix), "{row}: {got:?}");
+    }
+    let back = one(
+        &[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        Matrix,
+        EulerXyz,
+    );
+    assert!(close(&back, &[FRAC_PI_2, 0.0, FRAC_PI_2]), "{back:?}");
+}
+
+#[test]
 fn euler_to_matrix_is_pinned_to_the_bit() {
     let m = to_matrix(&[2.5, 0.0, 0.0], Rotation::EulerXyz);
     assert_eq!(m[2][1].to_bits(), 0x3fe3_26af_0dcf_cab0);

@@ -123,28 +123,55 @@ fn a_lost_holder_stops_only_its_parts_of_one_robot() {
 }
 
 #[test]
-fn a_lost_holder_on_one_robot_leaves_another_robot_driving() {
-    let mut f = Fixture::new();
-    f.run(
-        "other",
-        attach("other", vec![Role::Embodiment], PriorityClass::Scripted),
-        0,
-    )
-    .expect("attach");
-    let map = r#"{"wheel": {"kind": "joints", "hz": 500, "count": 6, "fields": ["pos"],
-                  "command": "position", "safe": "stop"}}"#;
-    f.run("other", declare(map), 0).expect("declare");
-    f.bind("controller", 11, &["cmd1"]).expect("bind");
-    f.bind("script", 12, &["wheel"]).expect("bind");
-    f.run("operator", Command::Arm, 0).expect("arm");
-    f.grant("controller", "cmd1", 0).expect("lease");
-    f.grant("script", "wheel", 0).expect("lease");
-    let epoch = f.auth.epoch();
-    f.auth.participant_lost(&pid("controller"), 1);
-    assert_eq!((f.auth.mode(), f.auth.epoch()), (Mode::Active, epoch));
-    assert!(f.auth.lease(f.ch("wheel")).is_some());
-    assert!(f.auth.held(&pid("robot")).is_none());
-    assert!(f.auth.held(&pid("other")).is_none());
+fn a_lost_or_lapsed_holder_on_one_robot_leaves_another_robot_driving() {
+    type End = fn(&mut Fixture, Epoch);
+    let rows: [(&str, End); 2] = [
+        ("lost", |f, _| {
+            f.auth.participant_lost(&pid("controller"), 1);
+        }),
+        ("lapsed", |f, epoch| {
+            for now in [50, 100, 150] {
+                f.auth.heartbeat(&pid("controller"), epoch, now);
+                f.auth.heartbeat(&pid("script"), epoch, now);
+                assert!(f.auth.expire(now).is_empty());
+            }
+            f.auth.heartbeat(&pid("script"), epoch, 200);
+            let ended = f.auth.expire(251);
+            assert!(ended.iter().any(|e| matches!(
+                e,
+                AuthorityEvent::LeaseEnded { reason, .. }
+                    if reason.code == ReasonCode::HeartbeatLapse
+            )));
+        }),
+    ];
+    for (row, end) in rows {
+        let mut f = Fixture::new();
+        f.run(
+            "other",
+            attach("other", vec![Role::Embodiment], PriorityClass::Scripted),
+            0,
+        )
+        .expect("attach");
+        let map = r#"{"wheel": {"kind": "joints", "hz": 500, "count": 6, "fields": ["pos"],
+                      "command": "position", "safe": "stop"}}"#;
+        f.run("other", declare(map), 0).expect("declare");
+        f.bind("controller", 11, &["cmd1"]).expect("bind");
+        f.bind("script", 12, &["wheel"]).expect("bind");
+        f.run("operator", Command::Arm, 0).expect("arm");
+        f.grant("controller", "cmd1", 0).expect("lease");
+        f.grant("script", "wheel", 0).expect("lease");
+        let epoch = f.auth.epoch();
+        end(&mut f, epoch);
+        assert_eq!(
+            (f.auth.mode(), f.auth.epoch()),
+            (Mode::Active, epoch),
+            "{row}"
+        );
+        assert!(f.auth.lease(f.ch("cmd1")).is_none(), "{row}");
+        assert!(f.auth.lease(f.ch("wheel")).is_some(), "{row}");
+        assert!(f.auth.held(&pid("robot")).is_none(), "{row}");
+        assert!(f.auth.held(&pid("other")).is_none(), "{row}");
+    }
 }
 
 #[test]
