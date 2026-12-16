@@ -144,7 +144,10 @@ fn a_failed_route_leaves_its_siblings_running_against_a_shared_served_model() {
     let verdicts: Vec<bool> = results.iter().map(Result::is_ok).collect();
     assert_eq!(verdicts, [true, true, false, true]);
     let failure = results[2].as_ref().unwrap_err().to_string();
-    assert!(failure.contains("env gone"), "{failure}");
+    assert!(
+        failure.contains("env.step failed at runtime step 2: ") && failure.contains("env gone"),
+        "{failure}"
+    );
     let merged = merge_results(results.iter().flatten());
     let trials: Vec<Option<i64>> = merged.episodes.iter().map(|e| e.trial).collect();
     assert_eq!(trials, [0, 1, 2, 3, 4, 5, 9, 10, 11].map(Some));

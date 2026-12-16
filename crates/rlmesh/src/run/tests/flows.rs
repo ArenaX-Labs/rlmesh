@@ -138,8 +138,10 @@ fn a_hook_flow_ends_its_episode_truncated_or_stops_the_run_cleanly() {
 #[test]
 fn a_step_event_carries_the_steps_own_end_flags() {
     let model = ones();
-    for (cap, expected) in [
+    for (row, length, cap, expected) in [
         (
+            "the env ends",
+            3,
             None,
             vec![
                 (0, 0, false, false),
@@ -147,11 +149,26 @@ fn a_step_event_carries_the_steps_own_end_flags() {
                 (0, 2, true, false),
             ],
         ),
-        (Some(2), vec![(0, 0, false, false), (0, 1, false, true)]),
+        (
+            "a cap ends an endless env",
+            100,
+            Some(3),
+            vec![
+                (0, 0, false, false),
+                (0, 1, false, false),
+                (0, 2, false, true),
+            ],
+        ),
+        (
+            "a cap ends it before the env would",
+            3,
+            Some(2),
+            vec![(0, 0, false, false), (0, 1, false, true)],
+        ),
     ] {
         let mut asks = Asks::default();
-        let mut env = Steps::new();
-        model
+        let mut env = Counter::new(length, &Arc::default());
+        let result = model
             .run(
                 &mut env,
                 RunOptions {
@@ -161,7 +178,8 @@ fn a_step_event_carries_the_steps_own_end_flags() {
                 },
             )
             .unwrap();
-        assert_eq!(asks.flags, expected, "max_episode_steps={cap:?}");
+        assert_eq!(asks.flags, expected, "{row}");
+        assert_eq!(result.episodes[0].truncated, cap.is_some(), "{row}");
     }
 }
 

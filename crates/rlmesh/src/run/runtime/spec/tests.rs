@@ -39,17 +39,29 @@ fn valid_spec() -> RuntimeSessionSpec {
 }
 
 #[test]
-fn validate_rejects_a_trial_base_the_env_owns_the_resets_for() {
-    let mut spec = valid_spec();
-    spec.trial_index_base = Some(5);
-    assert!(spec.validate().is_ok());
+fn validate_rejects_what_needs_a_reset_the_env_owns() {
+    type Ask = fn(&mut RuntimeSessionSpec);
+    let rows: [(&str, Ask, &str); 2] = [
+        (
+            "a trial base",
+            |spec| spec.trial_index_base = Some(5),
+            "trial_index_base requires an env with autoreset disabled",
+        ),
+        (
+            "episode seeds",
+            |spec| spec.episode_seeds = vec![1, 2],
+            "episode_seeds requires an env with autoreset disabled",
+        ),
+    ];
+    for (row, ask, refusal) in rows {
+        let mut spec = valid_spec();
+        ask(&mut spec);
+        assert!(spec.validate().is_ok(), "{row}");
 
-    spec.env_contract.autoreset_mode = AutoresetMode::NextStep;
-    let error = spec.validate().unwrap_err();
-    assert!(
-        error.contains("trial_index_base requires an env with autoreset disabled"),
-        "expected the driver-owned-reset rule, got: {error}"
-    );
+        spec.env_contract.autoreset_mode = AutoresetMode::NextStep;
+        let error = spec.validate().unwrap_err();
+        assert!(error.contains(refusal), "{row}: {error}");
+    }
 }
 
 #[test]

@@ -146,6 +146,31 @@ fn a_lockstep_vector_env_runs_chunks_under_an_inference_delay() {
     assert!(result.episodes.iter().all(|episode| episode.steps == 3));
 }
 
+#[test]
+fn seeds_on_a_vector_env_that_resets_its_own_lanes_are_refused_before_execution() {
+    let model = Model::new(BatchChunks, ModelOptions::default()).unwrap();
+    let mut env = Lanes::new(2);
+    let mut log = Log::default();
+    let error = model
+        .run(
+            EnvTarget::vector(&mut env),
+            RunOptions {
+                seeds: Some(vec![1, 2]),
+                hooks: Some(&mut log),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.class(), ErrorClass::ValueError, "{error}");
+    assert!(error.to_string().contains("autoreset"), "{error}");
+    let kinds: Vec<&str> = log
+        .calls
+        .iter()
+        .filter_map(|call| call.split(' ').next())
+        .collect();
+    assert_eq!(kinds, ["run_start", "run_end"]);
+}
+
 #[tokio::test]
 async fn a_base_seed_derives_the_same_reset_seeds_in_every_process() {
     use crate::model::random::RandomSampleHandler;

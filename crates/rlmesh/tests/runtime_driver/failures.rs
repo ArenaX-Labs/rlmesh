@@ -96,7 +96,7 @@ async fn a_step_failing_mid_episode_evicts_the_episode_and_fails_the_session_at_
     let failed = fail_with(
         TestEnv {
             terminal_after: 5,
-            fail_step_at: Some(3),
+            fail_step_at: Some(4),
             ..Default::default()
         },
         CancellationToken::new(),
@@ -109,8 +109,13 @@ async fn a_step_failing_mid_episode_evicts_the_episode_and_fails_the_session_at_
     else {
         panic!("expected EnvRpc, got {:?}", failed.error);
     };
-    assert_eq!((*operation, *step), ("env.step", 3));
-    assert_eq!(failed.hooks.step_flags.lock().unwrap().len(), 2);
+    assert_eq!((*operation, *step), ("env.step", 4));
+    let shown = failed.error.to_string();
+    assert!(
+        shown.starts_with("environment env.step failed at runtime step 4: "),
+        "{shown}"
+    );
+    assert_eq!(failed.hooks.step_flags.lock().unwrap().len(), 3);
     failed.assert_shut_down(vec![failed.started_ids()]);
 }
 
