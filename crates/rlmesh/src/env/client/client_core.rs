@@ -48,7 +48,8 @@ fn join_bound(connect_timeout: Duration) -> Duration {
 }
 
 /// The any-arity remote env client both [`RemoteEnv`] and
-/// [`RemoteVectorEnv`] wrap, and the Python extension drives directly
+/// [`RemoteVectorEnv`] wrap, and the Python extension drives directly. It is
+/// binding plumbing, exempt from semver.
 pub struct EnvClientCore {
     inner: Link,
     env_contract: spaces::EnvContract,

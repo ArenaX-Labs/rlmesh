@@ -273,7 +273,8 @@ impl SamplePublisher {
         self.outlet.seq.load(Ordering::Relaxed)
     }
 
-    /// The installed publication plan and its demand revision (`None`, 0:
+    /// The installed publication plan and its demand revision. With no demand
+    /// it is `(None, 0)`, and every sample goes out within the `send` ceiling.
     pub fn plan(&self) -> (Option<Plan>, u64) {
         self.outlet
             .state

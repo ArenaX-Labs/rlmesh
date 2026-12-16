@@ -21,6 +21,7 @@
 use tracing::{Level, Metadata};
 
 /// The targets (with their submodules) that may log a secret below `INFO`:
+/// Zenoh's session open (its config) and scouting (the same config).
 pub const CAPPED_TARGETS: &[&str] = &["zenoh::api::session", "zenoh::api::scouting"];
 
 /// Whether a subscriber may record `metadata`'s event or span: anything at

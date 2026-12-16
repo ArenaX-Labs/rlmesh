@@ -1,4 +1,9 @@
 //! What every language binding shares (Python's extension, the Node addon):
+//! the embedded host, joining as a robot, binding a controller, recording,
+//! closing them, a robot's published fields, a due command's fields, a
+//! controller's run-time options, the loop timer, link health and the names
+//! errors and statuses carry. A binding only converts values to and from its
+//! language.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

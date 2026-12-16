@@ -1,5 +1,6 @@
 //! For tests: a session host whose participants open links of their own
 //! (the lockstep session included), and a check that dropping what holds
+//! them takes no wakeup of another future on the dropping thread.
 
 use std::future::Future;
 use std::net::SocketAddr;

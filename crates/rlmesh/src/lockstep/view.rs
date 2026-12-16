@@ -589,6 +589,7 @@ impl GymView {
     }
 
     /// [`Self::step`] with every bound action as a controller returns it:
+    /// `[chunk, ...]`, a chunk of 1 included.
     pub async fn step_chunks(&self, actions: &[(String, Value)]) -> Result<ViewStep, GymError> {
         self.play(actions, true).await
     }
