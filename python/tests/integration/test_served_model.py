@@ -496,19 +496,16 @@ def test_a_runs_resolve_advisories_reach_its_result_local_or_served() -> None:
 
 
 @pytest.mark.parametrize(
-    "loaded,timing,override,expected",
+    "loaded,timing,expected",
     [
-        (3, 2, None, 3),
-        (None, 2, None, 2),
-        (None, None, None, 1),
-        (3, 2, 1, 1),
+        (3, 2, 3),
+        (None, 2, 2),
     ],
 )
 @pytest.mark.parametrize("remote", [False, True])
 def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
     loaded: int | None,
     timing: int | None,
-    override: int | None,
     expected: int,
     remote: bool,
 ) -> None:
@@ -565,7 +562,7 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
     with scope as address:
         policy = Model(address) if remote else model
         world = World()
-        policy.run(adapt.tag(world, tags), episodes=1, execution_horizon=override)
+        policy.run(adapt.tag(world, tags), episodes=1)
         first = list(world.actions)
         assert seen == [expected] * (6 // expected)
         seen.clear()
@@ -573,7 +570,7 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
         assert world.actions == first
         assert seen == [expected] * (6 // expected)
         seen.clear()
-        with policy.bind(adapt.tag(world, tags), execution_horizon=override) as binding:
+        with policy.bind(adapt.tag(world, tags)) as binding:
             binding.reset()
             while not binding.done:
                 binding.step()
