@@ -198,7 +198,6 @@ pub(super) struct Waiting {
     request: crate::wire::Request,
     token: LeaseToken,
     epoch: Epoch,
-    robots: Vec<(ParticipantId, u32)>,
     queries: Vec<QueryId>,
 }
 

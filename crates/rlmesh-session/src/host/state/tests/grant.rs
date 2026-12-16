@@ -185,6 +185,65 @@ fn a_pending_grant_whose_parts_another_grant_took_meanwhile_is_refused() {
     assert_eq!(held, [wrist]);
 }
 
+struct Failing;
+
+impl Rng for Failing {
+    fn fill_bytes(&mut self, _: &mut [u8]) -> Result<(), RngError> {
+        Err(RngError)
+    }
+}
+
+#[test]
+fn a_pending_grant_whose_holder_the_key_issuer_never_took_is_refused_when_the_holder_restarts() {
+    let (mut host, _) = Host::new();
+    let mut robot = host.robot(T0, "robot", &[], ARM);
+    let (mut controller, _) = host.handshake(T0, "controller");
+    let rng = std::mem::replace(&mut host.state.rng, Box::new(Failing));
+    let attached = host.call(
+        T0,
+        &mut controller,
+        1,
+        attach("controller", Role::Controller),
+    );
+    host.state.rng = rng;
+    attached.result.expect("attached");
+    assert!(attached.keys.is_empty(), "no estop key drawn");
+    let arm = host.state.snapshot().parts[0].channel;
+    let binding = Fingerprint::from(7);
+    host.call(T0, &mut controller, 2, bind(binding, vec![arm]))
+        .result
+        .expect("bound");
+    host.call(T0, &mut controller, 3, Command::Arm)
+        .result
+        .expect("armed");
+    let sealed = controller.seal(4, &grant(arm, binding));
+    let (query, pending) = host.send(T0 + MS, sealed);
+    assert!(reply_to(&pending, query).is_none(), "pending");
+
+    let (mut restarted, _) = host.handshake(T0 + 2 * MS, "controller");
+    let sealed = restarted.seal(1, &attach("controller", Role::Controller));
+    let (_, outputs) = host.send(T0 + 2 * MS, sealed);
+    assert!(reply_to(&outputs, query).is_none(), "still pending");
+    let mut next = 3;
+    let acked: Vec<Output> = host
+        .ack(T0 + 3 * MS, &mut robot, &pending, &mut next)
+        .into_iter()
+        .flatten()
+        .collect();
+    let refused = answer(&mut controller, &acked, query, 4)
+        .expect("answered")
+        .result
+        .expect_err("refused");
+    assert_eq!(
+        (refused.status, refused.message.as_str()),
+        (
+            CtlStatus::StaleEpoch,
+            "the holder restarted while the lease's keys were delivered"
+        )
+    );
+    assert_eq!(host.leases(), 0);
+}
+
 fn attach_at(name: &str, priority: PriorityClass) -> Command {
     match attach(name, Role::Controller) {
         Command::Attach {

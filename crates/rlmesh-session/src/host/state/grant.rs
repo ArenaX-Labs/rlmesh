@@ -51,20 +51,15 @@ impl HostState {
                 })
             })
             .collect();
-        let mut robots: Vec<(ParticipantId, u32)> = Vec::new();
+        let mut robots: Vec<&ParticipantId> = Vec::new();
         for part in &parts {
-            if robots.iter().all(|(r, _)| r != &part.robot) {
-                let generation = self
-                    .authority
-                    .participant(&part.robot)
-                    .map_or(0, |p| p.generation);
-                robots.push((part.robot.clone(), generation));
+            if !robots.contains(&&part.robot) {
+                robots.push(&part.robot);
             }
         }
         let access = &self.authority.config().access;
         let reads_all = robots
-            .iter()
-            .map(|(robot, _)| robot)
+            .into_iter()
             .filter(|robot| {
                 self.authority
                     .parts()
@@ -98,7 +93,6 @@ impl HostState {
                         request,
                         token,
                         epoch: self.authority.epoch(),
-                        robots,
                         queries: Vec::new(),
                     },
                 );
@@ -123,22 +117,19 @@ impl HostState {
             )
         };
         let Some(waiting) = self.waiting.get(&id) else {
+            self.auth.issuer().refuse_grant(id);
             return Err(changed("the grant ended"));
         };
+        // A restart fails the grant in the issuer first, unless the holder's attach failed there.
         let holder_current = self
             .peers
             .read()
             .ok()
             .and_then(|p| p.current.get(&waiting.peer.participant).cloned())
             .is_some_and(|current| Arc::ptr_eq(&current, &waiting.peer));
-        let robots_current = waiting.robots.iter().all(|(robot, generation)| {
-            self.authority
-                .participant(robot)
-                .is_some_and(|p| p.generation == *generation)
-        });
-        if !holder_current || !robots_current {
+        if !holder_current {
             self.auth.issuer().refuse_grant(id);
-            return Err(changed("a holder or robot restarted"));
+            return Err(changed("the holder restarted"));
         }
         if waiting.epoch != self.authority.epoch() {
             self.auth.issuer().refuse_grant(id);
