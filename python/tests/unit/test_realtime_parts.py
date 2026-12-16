@@ -12,6 +12,7 @@ pytest.importorskip("numpy")
 
 from rlmesh import realtime
 from rlmesh.realtime import Command, Safe, parts
+from rlmesh.realtime._convert import _json  # pyright: ignore[reportPrivateUsage]
 
 FIXTURES = (
     Path(__file__).resolve().parents[3]
@@ -36,7 +37,7 @@ def fixture(name: str) -> dict[str, Any]:
 
 
 def declared(robot: realtime.Robot) -> dict[str, Any]:
-    return json.loads(realtime._convert._json(robot._map))  # pyright: ignore[reportPrivateUsage]
+    return json.loads(_json(robot._map))  # pyright: ignore[reportPrivateUsage]
 
 
 def eye() -> dict[str, Any]:
