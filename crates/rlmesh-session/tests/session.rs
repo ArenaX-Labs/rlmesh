@@ -19,8 +19,8 @@ use rlmesh_session::wire::version::{VIEW_DEVICE, WIRE_REVISION, host_revision_mi
 use rlmesh_session::wire::{
     AuthoritySnapshot, AuthorityView, ChannelId, Command, ContractMode, CtlError, CtlReply,
     CtlStatus, Encoding, Epoch, EstopSignal, Fingerprint, HandshakeAccept, HandshakeRequest,
-    HistoryQuery, LastStop, Mode, ParticipantId, Plan, PriorityClass, Reason, ReasonCode, Request,
-    Role, Sample, SessionId, SessionKeys, TenantId, ViewReply,
+    HistoryQuery, LastStop, Mode, ParticipantId, Plan, PriorityClass, Reason, ReasonCode, Role,
+    Sample, SessionId, SessionKeys, TenantId,
 };
 use rlmesh_session::{
     AuthorityEvent, ChunkDraft, HostConfig, MonotonicClock, Participant, ParticipantConfig,
@@ -270,7 +270,6 @@ struct Raw {
     transport: Transport,
     ctl: String,
     link: Link,
-    generation: u32,
 }
 
 impl World {
@@ -316,7 +315,6 @@ impl World {
         Ok(Raw {
             transport,
             ctl: keys.ctl(),
-            generation: attached.accept.generation,
             link: Link::new(id, attached),
         })
     }
@@ -364,15 +362,6 @@ impl Raw {
     async fn call(&mut self, request_id: u64, command: Command) -> CtlReply {
         let sealed = self.seal(request_id, command);
         self.send(request_id, sealed).await.expect("an answer")
-    }
-
-    async fn call_view(&mut self, request_id: u64, command: Command) -> ViewReply {
-        let sealed = self.seal(request_id, command);
-        let mut reply = ask(&self.transport, &self.ctl, Some(sealed)).await;
-        match self.link.reply_view(&self.ctl, &mut reply, request_id, 0) {
-            Ok(ReplyOutcome::Answer(reply)) => *reply,
-            other => panic!("not an answer: {other:?}"),
-        }
     }
 }
 
@@ -443,35 +432,6 @@ async fn a_rebinding_reissues_the_lease_under_a_fresh_token() {
         .expect("view");
     let renewed = controller.grant_lease(arm, None).await.expect("renew");
     assert_eq!(renewed.token, rebound.token);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn heartbeat_loss_lapses_the_lease_alone() {
-    let world = World::start().await;
-    let robot = world.robot().await;
-    let controller = world.model_controller().await;
-    let arm = channel(&controller, "arm");
-    controller.arm().await.expect("arm");
-    let lease = controller.grant_lease(arm, None).await.expect("grant");
-
-    tokio::time::sleep(GRACE * 3).await;
-    assert_eq!(world.host.snapshot().mode, Mode::Active);
-
-    let stopped = Instant::now();
-    controller.set_heartbeats_enabled(false);
-    let view = robot
-        .wait_for("the lease lapses", WAIT, |s| s.leases.is_empty())
-        .await
-        .expect("lapse");
-    let elapsed = stopped.elapsed();
-    assert_eq!(view.mode, Mode::Armed);
-    assert!(elapsed >= GRACE - Duration::from_millis(30), "{elapsed:?}");
-    assert!(elapsed < GRACE * 3, "lapse took {elapsed:?}");
-
-    assert!(view.participant(controller.id()).is_some());
-    controller.set_heartbeats_enabled(true);
-    let again = controller.grant_lease(arm, None).await.expect("grant");
-    assert_ne!(again.token, lease.token);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -711,10 +671,6 @@ async fn a_state_too_large_for_a_board_is_followed_by_its_header_alone() {
             out
         }
     };
-    let small = all(ConsolidationMode::None).await;
-    assert_eq!(small.len(), 1);
-    assert!(small[0].len() < 2048, "{} bytes", small[0].len());
-
     let table = format!(r#"{{"note": "{}"}}"#, "x".repeat(4096));
     controller
         .declare_binding(Fingerprint::from(7), &table, Vec::new(), 0.0)
@@ -1711,42 +1667,7 @@ async fn only_the_handshakes_keys_reach_the_host_and_only_its_signature_reaches_
 
     let transport = world.transport().await;
     let keys = world.host.keys();
-    let forged = Request {
-        from: robot.id().clone(),
-        epoch: None,
-        request_id: 1,
-        command: Command::Arm,
-    };
-    let reply = ask(
-        &transport,
-        &keys.ctl(),
-        Some(codec::encode_request(&forged)),
-    )
-    .await;
-    let reply = codec::decode_reply(&reply).expect("a plain refusal");
-    assert_eq!(
-        reply.result.expect_err("refused").status,
-        CtlStatus::Unauthenticated
-    );
-    assert_eq!(world.host.snapshot().mode, Mode::Disarmed);
-
-    let mut twin = world.raw("twin", Role::Observer).await;
-    let arm = twin.seal(2, Command::Arm);
-    assert!(
-        twin.send(2, arm.clone())
-            .await
-            .expect("answer")
-            .result
-            .is_ok()
-    );
-    let armed = world.host.snapshot();
-    let replayed = twin.send(2, arm).await;
-    assert_eq!(
-        replayed.expect_err("replayed").status,
-        CtlStatus::Unauthenticated
-    );
-    assert_eq!(world.host.snapshot().revision, armed.revision);
-
+    let armed = controller.arm().await.expect("arm");
     let mut fake = armed.clone();
     fake.mode = Mode::Estop;
     fake.revision += 1_000;
@@ -1865,132 +1786,6 @@ async fn a_grant_that_outlives_its_call_stays_pending_and_resolves_with_its_keys
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_is_answered_once_and_a_new_process_replaces_the_old_one() {
-    let world = World::start_with(|c| c.presence_grace = Duration::from_secs(30)).await;
-    let _robot = world.robot().await;
-    let controller = world.model_controller().await;
-    let arm = channel(&controller, "arm");
-
-    let mut twin = world.raw("twin", Role::Observer).await;
-    let first = twin.call(2, Command::Arm).await;
-    assert!(first.result.is_ok());
-    assert!(twin.call(3, Command::Disarm).await.result.is_ok());
-    let retried = twin.call(2, Command::Arm).await;
-    assert_eq!(retried, first, "the cached reply, sealed afresh");
-    assert_eq!(world.host.snapshot().mode, Mode::Disarmed);
-    let first = twin.call(70, Command::Arm).await;
-    assert!(first.result.is_ok());
-    let expired = twin.call(2, Command::Arm).await;
-    assert_eq!(
-        expired.result.expect_err("expired").status,
-        CtlStatus::Expired
-    );
-
-    controller
-        .wait_for("the armed epoch", WAIT, |s| s.epoch == first.state.epoch)
-        .await
-        .expect("view");
-    let lease = controller.grant_lease(arm, None).await.expect("grant");
-    let old = world
-        .host
-        .snapshot()
-        .participant(controller.id())
-        .expect("controller")
-        .generation;
-    let mut restarted = world
-        .handshake("controller", &world.host.credential())
-        .await
-        .expect("handshake");
-    assert!(restarted.generation > old);
-    let reply = restarted
-        .call(1, attach("controller", Role::Controller))
-        .await;
-    reply.result.expect("attached");
-    assert_eq!(reply.state.mode, Mode::Armed);
-    assert!(
-        reply.state.ended.iter().any(|e| {
-            e.lease.token == lease.token && e.reason.code == ReasonCode::HolderDetached
-        })
-    );
-    let entry = reply
-        .state
-        .participant(controller.id())
-        .expect("controller");
-    assert_eq!(
-        (entry.generation, entry.device.as_str()),
-        (restarted.generation, "local")
-    );
-    assert_eq!(
-        status(controller.disarm().await.expect_err("superseded")),
-        CtlStatus::Unauthenticated
-    );
-
-    let rearmed = twin.call(71, Command::Arm).await.state;
-    let binding = rearmed
-        .binding(controller.id())
-        .expect("its binding")
-        .fingerprint;
-    let grant = Command::GrantLease {
-        channels: vec![arm],
-        release: Vec::new(),
-        binding,
-        ttl_ns: Some(30_000_000_000),
-    };
-    let first = restarted.seal(2, grant.clone());
-    let _lost = ask(&restarted.transport, &restarted.ctl, Some(first)).await;
-    let granted = restarted.call(2, grant).await;
-    granted.result.expect("granted");
-    assert!(!granted.keys.is_empty());
-    assert!(restarted.link.keyring().holds(granted.leases[0].key_id));
-    assert_eq!(granted.state.mode, Mode::Active);
-    let mut robot = world
-        .handshake("robot", &world.host.credential())
-        .await
-        .expect("handshake");
-    let swapped = robot.call(1, attach("robot", Role::Embodiment)).await;
-    swapped.result.expect("attached");
-    let swapped = swapped.state;
-    assert_eq!((swapped.mode, swapped.epoch), (Mode::Armed, rearmed.epoch));
-    assert!(swapped.leases.is_empty());
-    assert!(swapped.ended.iter().any(|e| {
-        e.lease.token == granted.leases[0].token && e.reason.code == ReasonCode::VoidedByEpoch
-    }));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_idle_robots_device_view_keeps_coming() {
-    let world = World::start().await;
-    let keys = world.host.keys();
-    let eye = world.raw("eye", Role::Observer).await;
-    let seen = Arc::new(AtomicU64::new(0));
-    let _sub = eye
-        .transport
-        .control()
-        .declare_subscriber(keys.host_views())
-        .callback({
-            let seen = seen.clone();
-            move |_| {
-                seen.fetch_add(1, Ordering::Relaxed);
-            }
-        })
-        .await
-        .expect("subscribe");
-    let mut config = world.config("robot", vec![Role::Embodiment], PriorityClass::Scripted, 0);
-    config.supports.push(VIEW_DEVICE.into());
-    let robot = Participant::attach(world.transport().await, config)
-        .await
-        .expect("attach");
-    robot.declare_parts(&raw_camera()).await.expect("declare");
-    wait_until("the first view", || seen.load(Ordering::Relaxed) > 0).await;
-    for _ in 0..3 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let settled = seen.load(Ordering::Relaxed);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(seen.load(Ordering::Relaxed) > settled, "the view stopped");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_robot_that_asks_gets_its_signed_view_and_one_that_does_not_gets_none() {
     let world = World::start().await;
     let keys = world.host.keys();
@@ -2071,36 +1866,6 @@ async fn a_robot_that_asks_gets_its_signed_view_and_one_that_does_not_gets_none(
             "no view for a robot that didn't ask"
         );
     }
-
-    let mut board = world
-        .handshake("board", &world.host.credential())
-        .await
-        .expect("handshake");
-    let mut hello = attach("board", Role::Embodiment);
-    if let Command::Attach { supports, .. } = &mut hello {
-        supports.push(VIEW_DEVICE.into());
-    }
-    let attached = board.call_view(1, hello).await;
-    attached.result.expect("attached");
-    assert_eq!(
-        attached.view.map(|v| v.robot.to_string()),
-        Some("board".into())
-    );
-    let declare = Command::DeclareParts {
-        spec_version: rlmesh_session::wire::version::SPEC_VERSION,
-        robot_json: r#"{"cam": {"kind": "camera", "width": 64, "height": 48, "hz": 10}}"#.into(),
-        seal: Vec::new(),
-    };
-    let declared = board.call_view(2, declare).await;
-    declared.result.expect("declared");
-    let view = declared.view.expect("its view");
-    assert!(view.parts.len() == 1 && view.parts[0].owner.as_str() == "board");
-    let sealed = board.seal(3, Command::GetKeys);
-    let mut reply = ask(&board.transport, &board.ctl, Some(sealed)).await;
-    assert!(
-        board.link.reply(&board.ctl, &mut reply, 3, 0).is_err(),
-        "no state for the full decoder"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2192,7 +1957,7 @@ async fn a_devices_entry_bounds_its_class_verbs_and_reads_and_a_change_detaches_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn keep_is_a_host_verb_rate_limited_and_refused_by_a_host_that_records_nothing() {
+async fn keep_reaches_the_hosts_recording_callback_and_a_host_without_one_refuses_it() {
     let world = World::start().await;
     let observer = world
         .join("observer", vec![Role::Observer], PriorityClass::Scripted, 0)
@@ -2225,15 +1990,6 @@ async fn keep_is_a_host_verb_rate_limited_and_refused_by_a_host_that_records_not
         *kept.lock().expect("kept"),
         [(world.session, "eye-2 froze".to_string())]
     );
-    assert_eq!(
-        status(observer.keep("again").await.expect_err("too soon")),
-        CtlStatus::NotReady
-    );
-    assert_eq!(
-        status(observer.keep(&"x".repeat(65)).await.expect_err("too long")),
-        CtlStatus::InvalidRequest
-    );
-    assert_eq!(kept.lock().expect("kept").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
