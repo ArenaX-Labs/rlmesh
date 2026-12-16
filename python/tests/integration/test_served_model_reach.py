@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from live_support import wait_until
 
 _MODEL_SERVER = textwrap.dedent(
     """
@@ -126,34 +127,32 @@ _PUBLISH = textwrap.dedent(
             threading.Thread(target=pipe, args=(peer, inside), daemon=True).start()
             threading.Thread(target=pipe, args=(inside, peer), daemon=True).start()
 
-    port, relay = int(sys.argv[1]), sys.argv[2]
+    relay = sys.argv[1]
     listener = socket.socket()
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", port))
+    listener.bind(("127.0.0.1", 0))
     listener.listen()
     threading.Thread(
         target=accept, args=(listener, f"{relay}/session"), daemon=True
     ).start()
-    print("ready", flush=True)
+    print(listener.getsockname()[1], flush=True)
     sys.stdin.read()
     """
 )
 
 
 @contextmanager
-def _published(port: int, relay: Path) -> Iterator[None]:
+def _published(relay: Path) -> Iterator[int]:
     script = relay / "publish.py"
     script.write_text(_PUBLISH)
     process = subprocess.Popen(
-        [sys.executable, str(script), str(port), str(relay)],
+        [sys.executable, str(script), str(relay)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
     try:
         assert process.stdout is not None
-        assert process.stdout.readline().strip() == "ready"
-        yield
+        yield int(process.stdout.readline())
     finally:
         assert process.stdin is not None
         process.stdin.close()
@@ -176,21 +175,27 @@ def _namespaces() -> bool:
 
 
 def test_a_model_in_another_process_drives_a_local_env_by_its_address_alone(
-    tmp_path: Path, session_port: int
+    tmp_path: Path,
 ) -> None:
+    import json
+
     import rlmesh
 
     script = tmp_path / "serve_model.py"
     script.write_text(_MODEL_SERVER)
-    session = f"127.0.0.1:{session_port}"
-    with _model_process([sys.executable, str(script), session]):
-        result = rlmesh.Model(f"{session}/model").run(ThreeStepEnv(), episodes=2)
+    ready = tmp_path / "ready.json"
+    with _model_process(
+        [sys.executable, str(script), ":0"], RLMESH_READY_FILE=str(ready)
+    ):
+        wait_until("the model to serve", ready.exists)
+        port = json.loads(ready.read_text(encoding="utf-8"))["port"]
+        result = rlmesh.Model(f"127.0.0.1:{port}/model").run(ThreeStepEnv(), episodes=2)
     assert result.total_steps == 6
 
 
 @pytest.mark.skipif(not _namespaces(), reason="no unprivileged network namespaces")
 def test_a_model_that_cannot_reach_its_driver_drives_a_local_env(
-    tmp_path: Path, session_port: int
+    tmp_path: Path,
 ) -> None:
     import rlmesh
 
@@ -213,8 +218,8 @@ def test_a_model_that_cannot_reach_its_driver_drives_a_local_env(
         ],
         RLMESH_HOST_IDENTITY=identity,
     )
-    with model, _published(session_port, tmp_path):
-        address = f"127.0.0.1:{session_port}#{key}/model"
+    with model, _published(tmp_path) as port:
+        address = f"127.0.0.1:{port}#{key}/model"
         result = rlmesh.Model(address).run(ThreeStepEnv(), episodes=2)
         assert result.total_steps == 6
         server = rlmesh.EnvServer(ThreeStepEnv(), "127.0.0.1:0/elsewhere/env")

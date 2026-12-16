@@ -7,21 +7,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
-
-
-@contextmanager
-def _served(model: Any, port: int, **options: Any) -> Iterator[str]:
-    session = f"127.0.0.1:{port}"
-    thread = threading.Thread(
-        target=model.serve, args=(session,), kwargs={"name": "policy", **options}
-    )
-    thread.start()
-    try:
-        yield f"{session}/policy"
-    finally:
-        model.close()
-        thread.join(10)
-        assert not thread.is_alive()
+from live_support import served_model
 
 
 class ThreeStepEnv:
@@ -47,7 +33,7 @@ class ThreeStepEnv:
         return None
 
 
-def test_a_served_model_drives_a_local_env_with_numpy_values(session_port: int) -> None:
+def test_a_served_model_drives_a_local_env_with_numpy_values() -> None:
     import gymnasium as gym
     import numpy as np
     import rlmesh
@@ -81,16 +67,14 @@ def test_a_served_model_drives_a_local_env_with_numpy_values(session_port: int) 
             return np.asarray([observation[0], -observation[0]], np.float32)
 
     env = BoxEnv()
-    with _served(Policy(), session_port) as address:
+    with served_model(Policy()) as address:
         result = rlmesh.numpy.Model(address).run(env, episodes=1)
     assert result.episodes[0].steps == 3
     assert [float(obs[0]) for obs in seen] == [0.0, 1.0, 2.0]
     assert np.asarray(env.actions[1]).tolist() == [1.0, -1.0]
 
 
-def test_a_served_model_ends_each_episode_once_and_seeds_as_a_local_one(
-    session_port: int,
-) -> None:
+def test_a_served_model_ends_each_episode_once_and_seeds_as_a_local_one() -> None:
     import rlmesh
 
     def policy(seeds: list[int | None], ended: list[str]) -> Any:
@@ -110,7 +94,7 @@ def test_a_served_model_ends_each_episode_once_and_seeds_as_a_local_one(
 
     served_seeds: list[int | None] = []
     ended: list[str] = []
-    with _served(policy(served_seeds, ended), session_port) as address:
+    with served_model(policy(served_seeds, ended)) as address:
         rlmesh.Model(address).run(ThreeStepEnv(), seeds=[11, 12])
 
     assert local_seeds == [rlmesh.predict_seed(11, index) for index in range(3)]
@@ -118,9 +102,7 @@ def test_a_served_model_ends_each_episode_once_and_seeds_as_a_local_one(
     assert len(ended) == 2 and len(set(ended)) == 2 and all(ended), ended
 
 
-def test_a_served_model_reads_its_previous_action_through_replayed_history(
-    session_port: int,
-) -> None:
+def test_a_served_model_reads_its_previous_action_through_replayed_history() -> None:
     import gymnasium as gym
     import numpy as np
     import rlmesh.adapters as adapt
@@ -173,7 +155,7 @@ def test_a_served_model_reads_its_previous_action_through_replayed_history(
             self.calls += 1
             return chunk
 
-    with _served(Walk(), session_port) as address:
+    with served_model(Walk()) as address:
         Model(address).run(adapt.tag(JointEnv(), tags), episodes=1, execution_horizon=4)
     assert seen == [0.0, 4.0, 104.0]
 
@@ -228,7 +210,7 @@ def _perturbed_run(inner: Any) -> list[Any]:
     return env.actions
 
 
-def test_a_wrapper_predicts_through_a_served_inner_model(session_port: int) -> None:
+def test_a_wrapper_predicts_through_a_served_inner_model() -> None:
     import numpy as np
     import rlmesh
 
@@ -239,7 +221,7 @@ def test_a_wrapper_predicts_through_a_served_inner_model(session_port: int) -> N
             seen.append(observation.tolist())
             return np.asarray(observation * 2, np.float32)
 
-    with _served(Policy(), session_port) as address:
+    with served_model(Policy()) as address:
         inner = rlmesh.numpy.Model(address)
         actions = _perturbed_run(inner)
         with pytest.raises(TypeError, match="served elsewhere"):
@@ -259,7 +241,7 @@ def test_a_wrapper_predicts_through_a_local_inner_model() -> None:
 
 @pytest.mark.parametrize("served", [False, True])
 def test_a_wrapper_on_a_tagged_env_leaves_the_spec_to_its_inner_model(
-    served: bool, session_port: int
+    served: bool,
 ) -> None:
     import gymnasium as gym
     import numpy as np
@@ -309,7 +291,7 @@ def test_a_wrapper_on_a_tagged_env_leaves_the_spec_to_its_inner_model(
         address = None
         if served:
             policy = rlmesh.numpy.Model(answer, spec=model_spec)
-            address = stack.enter_context(_served(policy, session_port))
+            address = stack.enter_context(served_model(policy))
 
         def inner() -> Any:
             if address is not None:
@@ -324,9 +306,7 @@ def test_a_wrapper_on_a_tagged_env_leaves_the_spec_to_its_inner_model(
 
 
 @pytest.mark.parametrize("served", [False, True])
-def test_reset_options_reach_each_episode_reset(
-    served: bool, session_port: int
-) -> None:
+def test_reset_options_reach_each_episode_reset(served: bool) -> None:
     import rlmesh
 
     received: list[Any] = []
@@ -349,7 +329,7 @@ def test_reset_options_reach_each_episode_reset(
             return {"friction": 0.1 * len(asked)}
 
     if served:
-        with _served(Perturb(), session_port) as address:
+        with served_model(Perturb()) as address:
             result = rlmesh.Model(address).run(OptionsEnv(), seeds=[3, 4])
     else:
         result = Perturb().run(OptionsEnv(), seeds=[3, 4])
@@ -412,13 +392,13 @@ def test_a_run_or_binding_borrows_a_sandbox_env_and_hands_it_back(
 
 
 def test_a_sandboxed_model_joins_a_sandbox_env_where_its_container_reaches_it(
-    monkeypatch: pytest.MonkeyPatch, session_port: int
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import rlmesh
     from rlmesh._sandbox import session as sandbox
 
     with (
-        _served(rlmesh.Model(lambda obs: 0), session_port) as address,
+        served_model(rlmesh.Model(lambda obs: 0)) as address,
         _sandbox_env(monkeypatch) as env,
     ):
         model = rlmesh.Model(address)
@@ -440,7 +420,7 @@ def test_a_sandboxed_model_joins_a_sandbox_env_where_its_container_reaches_it(
         model.close()
 
 
-def test_a_served_models_resolve_failure_arrives_typed(session_port: int) -> None:
+def test_a_served_models_resolve_failure_arrives_typed() -> None:
     import gymnasium as gym
     import numpy as np
     import rlmesh
@@ -465,14 +445,12 @@ def test_a_served_models_resolve_failure_arrives_typed(session_port: int) -> Non
         output=adapt.Action(adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3)),
     )
     model = rlmesh.numpy.Model(lambda obs: np.zeros(3, np.float32), spec=spec)
-    with _served(model, session_port) as address:
+    with served_model(model) as address:
         with pytest.raises(adapt.AdapterResolutionError, match="no adapter tags"):
             rlmesh.numpy.Model(address).run(UntaggedEnv(), episodes=1)
 
 
-def test_a_runs_resolve_advisories_reach_its_result_local_or_served(
-    session_port: int,
-) -> None:
+def test_a_runs_resolve_advisories_reach_its_result_local_or_served() -> None:
     import gymnasium as gym
     import numpy as np
     import rlmesh
@@ -508,7 +486,7 @@ def test_a_runs_resolve_advisories_reach_its_result_local_or_served(
         return rlmesh.numpy.Model(lambda obs: np.zeros(3, np.float32), spec=spec)
 
     local = policy().run(adapt.tag(OneCameraEnv(), tags), episodes=1)
-    with _served(policy(), session_port) as address:
+    with served_model(policy()) as address:
         served = rlmesh.numpy.Model(address).run(
             adapt.tag(OneCameraEnv(), tags), episodes=1
         )
@@ -528,7 +506,6 @@ def test_a_runs_resolve_advisories_reach_its_result_local_or_served(
 )
 @pytest.mark.parametrize("remote", [False, True])
 def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
-    session_port: int,
     loaded: int | None,
     timing: int | None,
     override: int | None,
@@ -584,7 +561,7 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
     model.execution_horizon = 1
     if loaded is not None:
         assert rlmesh.describe(model)["execution_horizon"] == loaded
-    scope = _served(model, session_port) if remote else contextlib.nullcontext(None)
+    scope = served_model(model) if remote else contextlib.nullcontext(None)
     with scope as address:
         policy = Model(address) if remote else model
         world = World()
@@ -646,15 +623,12 @@ for _ in range(4):
 """
 
 
-def test_many_routes_of_one_process_drive_a_model_another_process_hosts(
-    session_port: int,
-) -> None:
+def test_many_routes_of_one_process_drive_a_model_another_process_hosts() -> None:
     import subprocess
     import sys
 
-    session = f"127.0.0.1:{session_port}"
     host = subprocess.Popen(
-        [sys.executable, "-c", SERVE_IN_ITS_OWN_PROCESS, session],
+        [sys.executable, "-c", SERVE_IN_ITS_OWN_PROCESS, ":0"],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -673,9 +647,7 @@ def test_many_routes_of_one_process_drive_a_model_another_process_hosts(
         host.wait(10)
 
 
-def test_a_served_models_failure_names_its_exception_and_where_it_raised(
-    session_port: int,
-) -> None:
+def test_a_served_models_failure_names_its_exception_and_where_it_raised() -> None:
     import rlmesh
 
     class Asserting(rlmesh.Model):
@@ -688,7 +660,7 @@ def test_a_served_models_failure_names_its_exception_and_where_it_raised(
             _ = observation, context
             raise KeyError("camera")
 
-    with _served(Asserting(), session_port) as address:
+    with served_model(Asserting()) as address:
         with pytest.raises(rlmesh.ModelException) as failed:
             rlmesh.Model(address).run(ThreeStepEnv(), episodes=1)
     text = str(failed.value)
@@ -698,7 +670,7 @@ def test_a_served_models_failure_names_its_exception_and_where_it_raised(
     assert __file__ in traceback and "raise AssertionError" in traceback, text
     assert "_models" not in traceback, text
 
-    with _served(Raising(), session_port) as address:
+    with served_model(Raising()) as address:
         with pytest.raises(rlmesh.ModelException) as failed:
             rlmesh.Model(address).run(ThreeStepEnv(), episodes=1)
     assert str(failed.value).startswith("[INTERNAL] KeyError: 'camera'\n"), failed.value
@@ -733,9 +705,7 @@ class EchoTextEnv:
         return None
 
 
-def test_a_spec_less_batched_model_answers_concurrent_sessions_in_one_call(
-    session_port: int,
-) -> None:
+def test_a_spec_less_batched_model_answers_concurrent_sessions_in_one_call() -> None:
     import time
 
     import rlmesh
@@ -756,7 +726,7 @@ def test_a_spec_less_batched_model_answers_concurrent_sessions_in_one_call(
             return [f"re:{obs}" for obs in observations]
 
     envs = [EchoTextEnv() for _ in range(3)]
-    with _served(Harness(), session_port) as address:
+    with served_model(Harness()) as address:
         clients = [
             threading.Thread(
                 target=lambda env=env, seed=seed: rlmesh.Model(address).run(
@@ -779,9 +749,7 @@ def test_a_spec_less_batched_model_answers_concurrent_sessions_in_one_call(
         assert len(set(episodes)) == len(episodes), call
 
 
-def test_a_fused_spec_less_batch_gives_each_row_its_own_route_context(
-    session_port: int,
-) -> None:
+def test_a_fused_spec_less_batch_gives_each_row_its_own_route_context() -> None:
     import rlmesh
 
     ready = threading.Barrier(2)
@@ -832,7 +800,7 @@ def test_a_fused_spec_less_batch_gives_each_row_its_own_route_context(
 
     left, right = TextEnv("left", 16), TextEnv("right", 32)
     batching = rlmesh.BatchOptions(max_batch_size=2, batch_window_ms=1000)
-    with _served(Policy(), session_port, batching=batching) as address:
+    with served_model(Policy(), batching=batching) as address:
         results = rlmesh.Model(address).run_routes([left, right], seeds=[11, 22])
 
     assert all(isinstance(result, rlmesh.RunResult) for result in results), results
@@ -845,9 +813,7 @@ def test_a_fused_spec_less_batch_gives_each_row_its_own_route_context(
     assert sorted(ended) == sorted(episode for _, episode, _, _ in batch)
 
 
-def test_a_batched_wrapper_reaches_its_inner_model_on_every_route(
-    session_port: int,
-) -> None:
+def test_a_batched_wrapper_reaches_its_inner_model_on_every_route() -> None:
     import rlmesh
 
     ready = threading.Barrier(2)
@@ -883,16 +849,14 @@ def test_a_batched_wrapper_reaches_its_inner_model_on_every_route(
 
     left, right = TextEnv("left"), TextEnv("right")
     batching = rlmesh.BatchOptions(max_batch_size=2, batch_window_ms=1000)
-    with _served(Wrapper(), session_port, batching=batching) as address:
+    with served_model(Wrapper(), batching=batching) as address:
         results = rlmesh.Model(address).run_routes([left, right])
 
     assert all(isinstance(result, rlmesh.RunResult) for result in results), results
     assert (left.actions, right.actions) == (["inner left"], ["inner right"])
 
 
-def test_a_framework_model_batches_only_observations_of_one_shape(
-    session_port: int,
-) -> None:
+def test_a_framework_model_batches_only_observations_of_one_shape() -> None:
     import numpy as np
     import rlmesh
     import rlmesh.numpy
@@ -930,7 +894,7 @@ def test_a_framework_model_batches_only_observations_of_one_shape(
 
     envs = [BoxEnv(4), BoxEnv(6), BoxEnv(4)]
     batching = rlmesh.BatchOptions(max_batch_size=3, batch_window_ms=1000)
-    with _served(Width(), session_port, batching=batching) as address:
+    with served_model(Width(), batching=batching) as address:
         results = rlmesh.Model(address).run_routes(envs)
 
     assert all(isinstance(result, rlmesh.RunResult) for result in results), results
@@ -981,7 +945,7 @@ def _run_sessions(
     return envs, failures
 
 
-def test_an_async_predict_overlaps_across_sessions(session_port: int) -> None:
+def test_an_async_predict_overlaps_across_sessions() -> None:
     import asyncio
 
     import rlmesh
@@ -998,7 +962,7 @@ def test_an_async_predict_overlaps_across_sessions(session_port: int) -> None:
                 await asyncio.sleep(0.2)
             return f"re:{observation}"
 
-    with _served(Agent(), session_port) as address:
+    with served_model(Agent()) as address:
         envs, failures = _run_sessions(address, [0, 1, 2, 3])
 
     assert failures == {}
@@ -1008,7 +972,7 @@ def test_an_async_predict_overlaps_across_sessions(session_port: int) -> None:
     assert all(seen == [0, 1, 2] for seen in indices.values()), indices
 
 
-def test_a_sync_predict_overlaps_on_threads_when_it_opts_in(session_port: int) -> None:
+def test_a_sync_predict_overlaps_on_threads_when_it_opts_in() -> None:
     import time
 
     import rlmesh
@@ -1020,7 +984,7 @@ def test_a_sync_predict_overlaps_on_threads_when_it_opts_in(session_port: int) -
             time.sleep(0.2)
         return f"re:{observation}"
 
-    with _served(rlmesh.Model(predict, concurrency=4), session_port) as address:
+    with served_model(rlmesh.Model(predict, concurrency=4)) as address:
         envs, failures = _run_sessions(address, [0, 1, 2])
 
     assert failures == {}
@@ -1029,9 +993,7 @@ def test_a_sync_predict_overlaps_on_threads_when_it_opts_in(session_port: int) -
     assert overlap.most > 1
 
 
-def test_a_failing_concurrent_predict_fails_only_its_own_session(
-    session_port: int,
-) -> None:
+def test_a_failing_concurrent_predict_fails_only_its_own_session() -> None:
     import asyncio
 
     import rlmesh
@@ -1043,7 +1005,7 @@ def test_a_failing_concurrent_predict_fails_only_its_own_session(
                 raise KeyError("the provider refused")
             return f"re:{observation}"
 
-    with _served(Agent(), session_port) as address:
+    with served_model(Agent()) as address:
         envs, failures = _run_sessions(address, [0, 1, 2])
 
     assert sorted(failures) == [1]
@@ -1053,9 +1015,7 @@ def test_a_failing_concurrent_predict_fails_only_its_own_session(
     assert envs[2].actions == [f"re:2:{step}" for step in range(3)]
 
 
-def test_predicts_overlap_across_sessions_whose_observation_spaces_differ(
-    session_port: int,
-) -> None:
+def test_predicts_overlap_across_sessions_whose_observation_spaces_differ() -> None:
     import asyncio
 
     import rlmesh
@@ -1068,7 +1028,7 @@ def test_predicts_overlap_across_sessions_whose_observation_spaces_differ(
                 await asyncio.sleep(0.2)
             return f"re:{observation}"
 
-    with _served(Agent(), session_port) as address:
+    with served_model(Agent()) as address:
         envs, failures = _run_sessions(address, [0, 1, 2, 3], [256, 300, 400, 512])
 
     assert failures == {}

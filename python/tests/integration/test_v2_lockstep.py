@@ -15,6 +15,7 @@ gym = pytest.importorskip("gymnasium")
 import rlmesh  # noqa: E402
 import rlmesh.numpy  # noqa: E402
 import rlmesh.realtime as v2  # noqa: E402
+from live_support import served_model  # noqa: E402
 from robots import connect  # noqa: E402
 
 
@@ -199,38 +200,24 @@ def test_a_next_step_vector_env_runs_unchanged_on_lockstep() -> None:
     _golden("vector_next_step", traces)
 
 
-def test_a_served_model_runs_a_lockstep_env_as_v1_ran_a_grpc_one(
-    session_port: int,
-) -> None:
-    import threading
-
-    session = f"127.0.0.1:{session_port}"
-    model = rlmesh.numpy.Model(Recorder())
-    serving = threading.Thread(
-        target=model.serve, args=(session,), kwargs={"name": "m"}
-    )
-    serving.start()
-
-    def trace(address: str) -> tuple[Any, ...]:
+def test_a_served_model_runs_a_lockstep_env_as_v1_ran_a_grpc_one() -> None:
+    def trace(model_address: str, address: str) -> tuple[Any, ...]:
         log: list[str] = []
         server = rlmesh.EnvServer(CatalogEnv(log), address)
         server.start()
         hooks = Hooks()
         try:
-            rlmesh.numpy.Model(f"{session}/m").run(
+            rlmesh.numpy.Model(model_address).run(
                 server.address, seeds=[5, 6], hooks=hooks
             )
         finally:
             server.shutdown()
         return log, len(hooks.steps), hooks.episodes
 
-    try:
-        traces = trace(":0/served")
-        assert len(traces[2]) == 2
-        _golden("served_model", traces)
-    finally:
-        model.close()
-        serving.join(10)
+    with served_model(rlmesh.numpy.Model(Recorder()), name="m") as model_address:
+        traces = trace(model_address, ":0/served")
+    assert len(traces[2]) == 2
+    _golden("served_model", traces)
 
 
 ARM = {

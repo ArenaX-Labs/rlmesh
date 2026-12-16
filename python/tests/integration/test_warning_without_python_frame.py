@@ -6,12 +6,12 @@ SCRIPT = textwrap.dedent(
     """
     import sys
     import threading
-    import time
 
     import numpy as np
     from rlmesh import adapters as adapt
     from rlmesh import spaces
     from rlmesh.numpy import Model
+    from rlmesh.realtime import Host
 
     # Any audit hook: `filelock`, which `transformers` imports, installs one.
     sys.addaudithook(lambda *args: None)
@@ -47,12 +47,12 @@ SCRIPT = textwrap.dedent(
             return np.zeros((2, 2), np.float32)
 
 
-    session = "127.0.0.1:%d"
+    host = Host()
     served = ShortChunk()
     threading.Thread(
-        target=served.serve, args=(session,), kwargs={"name": "policy"}, daemon=True
+        target=served.serve, args=(host.address,), kwargs={"name": "policy"}, daemon=True
     ).start()
-    time.sleep(1.0)
+    session = host.address.partition("#")[0]
     result = Model(f"{session}/policy").run(
         adapt.tag(Env(), tags), episodes=1, execution_horizon=3
     )
@@ -61,9 +61,9 @@ SCRIPT = textwrap.dedent(
 )
 
 
-def test_short_chunk_warning_from_a_served_model_survives_an_audit_hook(session_port):
+def test_short_chunk_warning_from_a_served_model_survives_an_audit_hook():
     done = subprocess.run(
-        [sys.executable, "-X", "faulthandler", "-c", SCRIPT % session_port],
+        [sys.executable, "-X", "faulthandler", "-c", SCRIPT],
         capture_output=True,
         text=True,
         timeout=120,

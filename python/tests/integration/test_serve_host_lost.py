@@ -6,11 +6,11 @@ import subprocess
 import sys
 import textwrap
 import threading
-import time
 from pathlib import Path
 from typing import final
 
 import pytest
+from live_support import wait_until
 
 pytest.importorskip("gymnasium")
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -65,12 +65,21 @@ class _Served:
         )
         self.log: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
-        deadline = time.monotonic() + 60
-        while not any("RLMesh serving" in line for line in self.log):
-            if self.process.poll() is not None or time.monotonic() > deadline:
+        try:
+            wait_until(
+                "the server",
+                lambda: self.serving() or self.process.poll() is not None,
+                interval=0.05,
+            )
+        finally:
+            if not self.serving():
                 self.stop()
                 pytest.fail("".join(self.log))
-            time.sleep(0.05)
+
+    def serving(self) -> str | None:
+        """The ``host:port`` this server's serving line names, once printed."""
+        line = next((line for line in self.log if "RLMesh serving" in line), None)
+        return line and line.split(" on ", 1)[1].split("#", 1)[0]
 
     def _read(self) -> None:
         assert self.process.stdout is not None
@@ -83,30 +92,28 @@ class _Served:
             _ = self.process.wait(timeout=20)
 
 
-def _host_and_joined(tmp: Path, host_kind: str) -> tuple[_Served, _Served, int]:
+def _host_and_joined(tmp: Path, host_kind: str) -> tuple[_Served, _Served, str]:
     from rlmesh import launch
-    from rlmesh._rlmesh import sandbox_session_port
 
     _ = (tmp / "served.py").write_text(SERVED, encoding="utf-8")
     identity, _ = launch.launch_identity()
-    port = sandbox_session_port()
-    host = _Served(tmp, host_kind, f"127.0.0.1:{port}", identity)
+    host = _Served(tmp, host_kind, "127.0.0.1:0", identity)
+    at = host.serving()
+    assert at is not None
     joined_kind = "model" if host_kind == "env" else "env"
     try:
-        joined = _Served(
-            tmp, joined_kind, launch.launched_address(identity, f"127.0.0.1:{port}")
-        )
+        joined = _Served(tmp, joined_kind, launch.launched_address(identity, at))
     except BaseException:
         host.stop()
         raise
-    return host, joined, port
+    return host, joined, at
 
 
 @pytest.mark.parametrize("host_kind", ["env", "model"])
 def test_a_joined_server_exits_with_a_connection_error_when_its_host_is_lost(
     tmp_path: Path, host_kind: str
 ) -> None:
-    host, joined, port = _host_and_joined(tmp_path, host_kind)
+    host, joined, at = _host_and_joined(tmp_path, host_kind)
     try:
         host.stop()
         status = joined.process.wait(timeout=30)
@@ -116,10 +123,9 @@ def test_a_joined_server_exits_with_a_connection_error_when_its_host_is_lost(
     log = "".join(joined.log)
     assert status == 1, log
     assert "ConnectionError" in log, log
-    assert (
-        f"lost the session host at 127.0.0.1:{port}; this server stopped because of it"
-        in log
-    ), log
+    assert f"lost the session host at {at}; this server stopped because of it" in log, (
+        log
+    )
 
 
 @pytest.mark.parametrize("host_kind", ["env", "model"])

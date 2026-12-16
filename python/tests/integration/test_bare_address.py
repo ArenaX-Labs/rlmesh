@@ -25,18 +25,12 @@ class Env:
         pass
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def test_a_bare_host_and_port_serves_and_reaches_the_env_there() -> None:
-    bare = f"127.0.0.1:{free_port()}"
-    server = rlmesh.EnvServer(Env(), bare)
+    server = rlmesh.EnvServer(Env(), "127.0.0.1:0")
     server.start()
     try:
         assert server.address.endswith("/env")
+        bare = server.address.partition("#")[0]
         for address in (bare, f"{bare}/env"):
             with rlmesh.RemoteEnv(address) as remote:
                 assert remote.address == f"{bare}/env"

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import threading
 from typing import Any
 
 import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
+from live_support import served_model
 
 ACTION_MISFIT = (
     'model "OneFloat" returned an action that doesn\'t fit the action space '
@@ -69,38 +69,18 @@ def test_a_models_misfit_action_names_the_model_and_space_in_process() -> None:
     assert not isinstance(failed.value, rlmesh.RLMeshException)
 
 
-def test_a_served_models_misfit_action_is_its_contract_not_internal(
-    session_port: int,
-) -> None:
-    model = OneFloat()
-    session = f"127.0.0.1:{session_port}"
-    thread = threading.Thread(
-        target=model.serve, args=(session,), kwargs={"name": "policy"}
-    )
-    thread.start()
-    try:
+def test_a_served_models_misfit_action_is_its_contract_not_internal() -> None:
+    with served_model(OneFloat()) as address:
         with pytest.raises(ValueError) as failed:
-            rlmesh.numpy.Model(f"{session}/policy").run(BoxEnv(), episodes=1)
-    finally:
-        model.close()
-        thread.join(10)
+            rlmesh.numpy.Model(address).run(BoxEnv(), episodes=1)
     assert str(failed.value) == ACTION_MISFIT
     assert "[INTERNAL]" not in str(failed.value)
 
 
-def test_a_chunk_from_predict_names_predict_chunk(session_port: int) -> None:
-    model = Chunks()
-    session = f"127.0.0.1:{session_port}"
-    thread = threading.Thread(
-        target=model.serve, args=(session,), kwargs={"name": "policy"}
-    )
-    thread.start()
-    try:
+def test_a_chunk_from_predict_names_predict_chunk() -> None:
+    with served_model(Chunks()) as address:
         with pytest.raises(ValueError) as failed:
-            rlmesh.numpy.Model(f"{session}/policy").run(BoxEnv(), episodes=1)
-    finally:
-        model.close()
-        thread.join(10)
+            rlmesh.numpy.Model(address).run(BoxEnv(), episodes=1)
     assert str(failed.value) == (
         'model "Chunks" returned 8 actions from predict for the action space '
         "Box(-10.0, 10.0, (4,), float32): predict returns one action per call; "

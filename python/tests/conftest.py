@@ -28,6 +28,10 @@ def _restore_environ() -> Iterator[None]:
 
 @pytest.fixture
 def session_port() -> int:
+    """A port free when returned, not held: only for a number a process needs before it hosts.
+
+    Everywhere else host on ``":0"`` and read the bound address back.
+    """
     for _ in range(64):
         with (
             socket.socket() as tcp,

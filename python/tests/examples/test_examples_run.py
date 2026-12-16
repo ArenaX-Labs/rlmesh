@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import selectors
-import socket
 import subprocess
 import sys
 import time
@@ -14,22 +13,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 EXAMPLES = REPO_ROOT / "examples" / "python"
 RUN_TIMEOUT = 120.0
 SERVER_STARTUP_TIMEOUT = 30.0
-
-
-def _free_port() -> int:
-    for _ in range(64):
-        with (
-            socket.socket() as tcp,
-            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
-        ):
-            tcp.bind(("127.0.0.1", 0))
-            port = int(tcp.getsockname()[1])
-            try:
-                udp.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
-    raise RuntimeError("no free local port")
 
 
 def _run_example(relative: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -55,7 +38,7 @@ def _serve_example(relative: str, address: str | None = None) -> Iterator[str]:
             "-u",
             str(EXAMPLES / relative),
             "--address",
-            address or f"127.0.0.1:{_free_port()}/env",
+            address or "127.0.0.1:0/env",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -104,10 +87,10 @@ def cartpole_address() -> Iterator[str]:
 
 @pytest.fixture(scope="module")
 def bare_cartpole_address() -> Iterator[str]:
-    address = f"127.0.0.1:{_free_port()}/env"
-    for announced in _serve_example("quickstart/serve_gymnasium.py", address):
-        assert announced.split("#", 1)[0] == address.split("/", 1)[0], announced
-        yield address
+    for announced in _serve_example("quickstart/serve_gymnasium.py"):
+        host, _, participant = announced.partition("#")
+        assert participant.endswith("/env"), announced
+        yield f"{host}/env"
 
 
 def test_eval_against_gymnasium_server_by_bare_address(

@@ -7,12 +7,12 @@ import subprocess
 import sys
 import textwrap
 import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import final
 
 import pytest
+from live_support import wait_until
 
 pytest.importorskip("gymnasium")
 pytest.importorskip("numpy")
@@ -96,19 +96,13 @@ DRIVER = textwrap.dedent(
 )
 
 
-def _free_base() -> int:
-    from rlmesh._rlmesh import sandbox_session_port
-
-    return sandbox_session_port()
-
-
 @final
 class _Relay:
     def __init__(self, target: int) -> None:
-        self.base = _free_base()
         self.sockets: list[socket.socket] = []
         self.lock = threading.Lock()
-        listener = socket.create_server(("127.0.0.1", self.base))
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.base: int = listener.getsockname()[1]
         self.sockets.append(listener)
         threading.Thread(
             target=self._accept, args=(listener, target), daemon=True
@@ -155,9 +149,7 @@ class _Served:
         self.marks = tmp / "marks"
         self.marks.touch()
         identity, _ = launch.launch_identity()
-        self.port = _free_base()
         name = "env" if kind == "env" else "model"
-        self.address = launch.launched_address(identity, f"127.0.0.1:{self.port}", name)
         self.env = {
             **os.environ,
             "PYTHONPATH": str(tmp),
@@ -172,7 +164,7 @@ class _Served:
                 "-m",
                 "rlmesh.serve",
                 "--address",
-                f"127.0.0.1:{self.port}",
+                "127.0.0.1:0",
                 *target,
             ],
             cwd=tmp,
@@ -184,6 +176,10 @@ class _Served:
         self.log: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
         self.wait(lambda: any("RLMesh serving" in line for line in self.log))
+        serving = next(line for line in self.log if "RLMesh serving" in line)
+        at = serving.split(" on ", 1)[1].split("#", 1)[0]
+        self.port = int(at.rsplit(":", 1)[1])
+        self.address = launch.launched_address(identity, at, name)
 
     def _read(self) -> None:
         assert self.server.stdout is not None
@@ -191,11 +187,15 @@ class _Served:
             self.log.append(line)
 
     def wait(self, ready: Callable[[], bool], timeout: float = 60) -> None:
-        deadline = time.monotonic() + timeout
-        while not ready():
-            if self.server.poll() is not None or time.monotonic() > deadline:
-                pytest.fail("".join(self.log))
-            time.sleep(0.05)
+        wait_until(
+            "the server",
+            lambda: ready() or self.server.poll() is not None,
+            lambda: "".join(self.log),
+            timeout=timeout,
+            interval=0.05,
+        )
+        if not ready():
+            pytest.fail("".join(self.log))
 
     def marks_text(self) -> str:
         return self.marks.read_text(encoding="utf-8")

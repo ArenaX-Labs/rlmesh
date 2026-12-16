@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import importlib
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import rlmesh
 import rlmesh.adapters as adapt
+from live_support import served_model
 from rlmesh.numpy import Model, RemoteEnv
 
 if TYPE_CHECKING:
@@ -309,23 +307,7 @@ def test_resolve_from_contract_describes_the_pairing() -> None:
         server.shutdown()
 
 
-@contextmanager
-def _served(model: Any, port: int) -> Iterator[str]:
-    session = f"127.0.0.1:{port}"
-    thread = threading.Thread(
-        target=model.serve, args=(session,), kwargs={"name": "model"}
-    )
-    thread.start()
-    try:
-        yield f"{session}/model"
-    finally:
-        model.close()
-        thread.join(10)
-
-
-def test_served_spec_model_resolves_adapter_at_configure_route(
-    session_port: int,
-) -> None:
+def test_served_spec_model_resolves_adapter_at_configure_route() -> None:
     pytest.importorskip("numpy")
 
     tags = _tags()
@@ -339,7 +321,7 @@ def test_served_spec_model_resolves_adapter_at_configure_route(
         seen["payload_keys"] = sorted(payload)
         return np.zeros(spec.output.dim, dtype=np.float32)
 
-    with _served(Model(predict, spec=spec), session_port) as address:
+    with served_model(Model(predict, spec=spec), name="model") as address:
         Model(address).run(adapt.tag(env_obj, tags), episodes=1)
 
     assert seen["payload_keys"] == ["image", "instruction", "state"]
@@ -375,7 +357,7 @@ def test_local_stacked_run_reports_held_state_telemetry() -> None:
     assert rows["held.bytes"].unit == "bytes"
 
 
-def test_served_frame_stacking_adapter_stacks_per_episode(session_port: int) -> None:
+def test_served_frame_stacking_adapter_stacks_per_episode() -> None:
     pytest.importorskip("numpy")
 
     tags = _tags()
@@ -398,7 +380,7 @@ def test_served_frame_stacking_adapter_stacks_per_episode(session_port: int) -> 
         images.append(np.asarray(payload["image"]))
         return np.zeros(spec.output.dim, dtype=np.float32)
 
-    with _served(Model(predict, spec=spec), session_port) as address:
+    with served_model(Model(predict, spec=spec), name="model") as address:
         Model(address).run(adapt.tag(env_obj, tags), episodes=1)
 
     import numpy as np
@@ -478,7 +460,7 @@ def test_run_env_without_predict_chunk_warns_and_runs_unchunked() -> None:
     ]
 
 
-def test_served_model_chunks_through_a_run(session_port: int) -> None:
+def test_served_model_chunks_through_a_run() -> None:
     pytest.importorskip("numpy")
     pytest.importorskip("gymnasium")
     import numpy as np
@@ -500,7 +482,7 @@ def test_served_model_chunks_through_a_run(session_port: int) -> None:
             return chunk
 
     env_obj = TinyArmEnv()
-    with _served(ChunkModel(), session_port) as address:
+    with served_model(ChunkModel(), name="model") as address:
         Model(address).run(adapt.tag(env_obj, _tags()), episodes=1, execution_horizon=2)
 
     assert calls["predict_chunk"] == 2, calls
