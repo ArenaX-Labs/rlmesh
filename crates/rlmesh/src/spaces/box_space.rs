@@ -158,7 +158,7 @@ impl Box {
         shape: impl Into<Vec<i64>>,
         options: BoxOptions,
     ) -> Result<Box> {
-        let spec = box_spec(low.into(), high.into(), shape.into(), options.dtype)?;
+        let spec = box_spec(Ok(low.into()), Ok(high.into()), shape.into(), options.dtype)?;
         Ok(Box(Space::new(spec)))
     }
 
@@ -237,13 +237,29 @@ fn typed_bound(scalar: Scalar, dtype: CoreDType) -> Bound {
     }
 }
 
+/// A uniform bound as a host gives it: `Err` is an integer wider than 64 bits,
+/// as its nearest float, and never exact.
+pub(crate) type HostBound = std::result::Result<Bound, f64>;
+
+fn host_f64(bound: HostBound) -> f64 {
+    bound.map_or_else(|wide| wide, Bound::as_f64)
+}
+
+fn host_exact_int(bound: HostBound) -> Option<i128> {
+    bound.ok().and_then(Bound::as_exact_int)
+}
+
+fn host_display(bound: HostBound) -> String {
+    bound.map_or_else(|wide| wide.to_string(), |bound| bound.to_string())
+}
+
 pub(crate) fn box_spec(
-    low: Bound,
-    high: Bound,
+    low: HostBound,
+    high: HostBound,
     shape: Vec<i64>,
     dtype: DType,
 ) -> Result<SpaceSpec> {
-    let (low_f, high_f) = (low.as_f64(), high.as_f64());
+    let (low_f, high_f) = (host_f64(low), host_f64(high));
     if low_f.is_nan() || high_f.is_nan() {
         return Err(Error::invalid_argument(
             "Box bounds must be real numbers, not NaN",
@@ -252,7 +268,7 @@ pub(crate) fn box_spec(
     let integral = dtype.is_integral();
     if integral {
         for (name, bound) in [("low", low), ("high", high)] {
-            if let Bound::Float(value) = bound
+            if let Ok(Bound::Float(value)) = bound
                 && value.is_finite()
                 && value.fract() != 0.0
             {
@@ -265,9 +281,11 @@ pub(crate) fn box_spec(
     let builder = if low_f == f64::NEG_INFINITY && high_f == f64::INFINITY {
         BoxSpaceBuilder::unbounded(shape)
     } else if integral && low_f.is_finite() && high_f.is_finite() {
-        let (Some(low), Some(high)) = (low.as_exact_int(), high.as_exact_int()) else {
+        let (Some(low), Some(high)) = (host_exact_int(low), host_exact_int(high)) else {
             return Err(Error::invalid_argument(format!(
-                "Box bounds [{low}, {high}] do not fit a 64-bit integer range"
+                "Box bounds [{}, {}] do not fit a 64-bit integer range",
+                host_display(low),
+                host_display(high)
             )));
         };
         if let (Ok(low), Ok(high)) = (i64::try_from(low), i64::try_from(high)) {

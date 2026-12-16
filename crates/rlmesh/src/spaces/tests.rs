@@ -65,6 +65,66 @@ fn box_refuses_fractional_integer_bounds_and_nan() {
     }
     let err = Box::new(f64::NAN, 1.0, [1], BoxOptions::default()).unwrap_err();
     assert_eq!(err.class(), ErrorClass::ValueError);
+    let err = Box::new(0.0, f64::NAN, [1], BoxOptions::default()).unwrap_err();
+    assert!(err.to_string().contains("NaN"), "{err}");
+    for dtype in [DType::Uint8, DType::Bool] {
+        for (low, high) in [(0.5, 1.0), (0.0, 3.7), (0.5, f64::INFINITY)] {
+            let err = Box::new(low, high, [2], BoxOptions { dtype }).unwrap_err();
+            assert!(err.to_string().contains("not an integer"), "{err}");
+        }
+        assert!(Box::new(0.0, 1.0, [2], BoxOptions { dtype }).is_ok());
+    }
+}
+
+#[test]
+fn integer_bounds_cover_the_full_64_bit_range_and_no_more() {
+    let opts = |dtype| BoxOptions { dtype };
+    let i = Box::new(i64::MIN, i64::MAX, [1], opts(DType::Int64)).unwrap();
+    assert_eq!(i.low(), Some(BoxBound::Uniform(Bound::Int(i64::MIN))));
+    assert_eq!(i.high(), Some(BoxBound::Uniform(Bound::Int(i64::MAX))));
+    let beyond_f64 = (1i64 << 53) + 1;
+    let exact = Box::new(0, beyond_f64, [1], opts(DType::Int64)).unwrap();
+    assert_eq!(
+        exact.high(),
+        Some(BoxBound::Uniform(Bound::Int(beyond_f64)))
+    );
+    let refusals: [(Bound, Bound, DType); 3] = [
+        (Bound::Int(-1), Bound::Uint(1 << 63), DType::Int64),
+        (Bound::Int(0), Bound::Float(2f64.powi(64)), DType::Uint64),
+        (Bound::Float(-1e19), Bound::Int(0), DType::Int64),
+    ];
+    for (low, high, dtype) in refusals {
+        let err = Box::new(low, high, [1], opts(dtype)).unwrap_err();
+        assert!(err.to_string().contains("64-bit integer range"), "{err}");
+    }
+}
+
+#[test]
+fn an_integer_wider_than_64_bits_is_never_exact() {
+    let min = -(2f64.powi(63));
+    let int64 = DType::Int64;
+    assert!(box_space::box_spec(Ok(Bound::Float(min)), Ok(Bound::Int(0)), vec![1], int64).is_ok());
+    let err = box_space::box_spec(Err(min), Ok(Bound::Int(0)), vec![1], int64).unwrap_err();
+    assert!(err.to_string().contains("64-bit integer range"), "{err}");
+    let floats = box_space::box_spec(Err(min), Ok(Bound::Int(0)), vec![1], DType::Float64);
+    let floats = Box::from_spec(floats.unwrap()).unwrap();
+    assert_eq!(floats.low(), Some(BoxBound::Uniform(Bound::Float(min))));
+}
+
+#[test]
+fn bounds_kind_follows_the_dtype() {
+    let floats = Box::new(-1.5, 1.5, [2], BoxOptions::default()).unwrap();
+    assert_eq!(floats.bounds_kind(), Some(BoundsKind::Uniform));
+    assert_eq!(floats.high(), Some(BoxBound::Uniform(Bound::Float(1.5))));
+    let opts = |dtype| BoxOptions { dtype };
+    let bytes = Box::new(0, 255, [2, 2], opts(DType::Uint8)).unwrap();
+    assert_eq!(bytes.bounds_kind(), Some(BoundsKind::TypedUniform));
+    assert_eq!(bytes.low(), Some(BoxBound::Uniform(Bound::Uint(0))));
+    assert_eq!(bytes.high(), Some(BoxBound::Uniform(Bound::Uint(255))));
+    let whole = Box::new(0.0, 10.0, [1], opts(DType::Int64)).unwrap();
+    assert_eq!(whole.high(), Some(BoxBound::Uniform(Bound::Int(10))));
+    let open = Box::new(f64::NEG_INFINITY, f64::INFINITY, [1], BoxOptions::default()).unwrap();
+    assert_eq!(open.bounds_kind(), Some(BoundsKind::Unbounded));
 }
 
 #[test]

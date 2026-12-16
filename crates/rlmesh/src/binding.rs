@@ -72,6 +72,19 @@ pub fn box_elementwise(
     crate::spaces::Box::from_spec(spec)
 }
 
+/// A uniform Box from a host whose integers can be wider than 64 bits (the
+/// Python binding): `Err(value)` is an integer that fits neither `i64` nor
+/// `u64`, given as its nearest float, and is never an exact integer bound.
+pub fn box_uniform(
+    low: std::result::Result<crate::spaces::Bound, f64>,
+    high: std::result::Result<crate::spaces::Bound, f64>,
+    shape: Vec<i64>,
+    options: crate::spaces::BoxOptions,
+) -> Result<crate::spaces::Box> {
+    let spec = crate::spaces::box_space::box_spec(low, high, shape, options.dtype)?;
+    crate::spaces::Box::from_spec(spec)
+}
+
 /// Draw a wire value for binding plumbing. Shared C values instead use
 /// [`crate::spaces::Space::sample`], which restores Dict declaration order.
 pub fn space_sample_wire(space: &crate::spaces::Space) -> Result<rlmesh_spaces::SpaceValue> {

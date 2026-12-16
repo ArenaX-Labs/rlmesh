@@ -8,8 +8,8 @@ use rand::SeedableRng;
 use rlmesh_adapters::v1::space_spec_to_json;
 use rlmesh_spaces::ChaCha12Rng;
 use rlmesh_spaces::spaces::{
-    BoxSpaceBuilder, DictSpaceBuilder, DiscreteBuilder, MultiBinaryBuilder, MultiDiscreteBuilder,
-    SpaceKind, SpaceSpec, TextBuilder, TupleSpaceBuilder,
+    DictSpaceBuilder, DiscreteBuilder, MultiBinaryBuilder, MultiDiscreteBuilder, SpaceKind,
+    SpaceSpec, TextBuilder, TupleSpaceBuilder,
 };
 use rlmesh_spaces::{DType, EnvContract};
 
@@ -438,88 +438,29 @@ fn box_space_spec(
     dtype: Option<&str>,
 ) -> PyResult<Py<PyAny>> {
     let dtype = parse_dtype(dtype, DType::Float32)?;
-    let (low_f, high_f) = (low.extract::<f64>()?, high.extract::<f64>()?);
-    if low_f.is_nan() || high_f.is_nan() {
-        return Err(pyo3::exceptions::PyValueError::new_err(
-            "Box bounds must be real numbers, not NaN",
-        ));
-    }
-    let integral = is_integral_dtype(dtype);
-    if integral {
-        for (name, value) in [("low", low_f), ("high", high_f)] {
-            if value.is_finite() && value.fract() != 0.0 {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "Box {name} bound {value} is not an integer, but dtype {} is integral",
-                    dtype_name(dtype)
-                )));
-            }
-        }
-    }
-    let builder = if low_f == f64::NEG_INFINITY && high_f == f64::INFINITY {
-        BoxSpaceBuilder::unbounded(shape)
-    } else if integral && low_f.is_finite() && high_f.is_finite() {
-        match exact_int_bounds(low, low_f, high, high_f) {
-            Some(IntBounds::Signed(low, high)) => BoxSpaceBuilder::int_scalar(low, high, shape),
-            Some(IntBounds::Unsigned(low, high)) => BoxSpaceBuilder::uint_scalar(low, high, shape),
-            None => {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "Box bounds [{low_f}, {high_f}] do not fit a 64-bit integer range"
-                )));
-            }
-        }
-    } else {
-        BoxSpaceBuilder::scalar(low_f, high_f, shape)
-    };
-    space_spec_to_pyobject(py, builder.dtype(dtype).build())
+    let dtype = rlmesh::DType::parse(dtype.name()).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!("unsupported dtype {:?}", dtype.name()))
+    })?;
+    let (low, high) = (box_bound(low)?, box_bound(high)?);
+    let space =
+        rlmesh::binding::box_uniform(low, high, shape, rlmesh::spaces::BoxOptions { dtype })
+            .map_err(crate::types::to_py_err)?;
+    let inner = rlmesh::binding::space_spec_wire(space.spec()).clone();
+    Py::new(py, PySpaceSpec { inner }).map(|value| value.into_any())
 }
 
-enum IntBounds {
-    Signed(i64, i64),
-    Unsigned(u64, u64),
-}
-
-fn exact_int_bounds(
-    low: &Bound<'_, PyAny>,
-    low_f: f64,
-    high: &Bound<'_, PyAny>,
-    high_f: f64,
-) -> Option<IntBounds> {
-    fn exact(value: &Bound<'_, PyAny>, as_float: f64) -> Option<i128> {
-        if let Ok(value) = value.extract::<i64>() {
-            return Some(i128::from(value));
-        }
-        if let Ok(value) = value.extract::<u64>() {
-            return Some(i128::from(value));
-        }
-        let in_range = as_float >= -(2f64.powi(63)) && as_float < 2f64.powi(64);
-        (value.extract::<f64>().is_ok()
-            && !value.is_instance_of::<pyo3::types::PyInt>()
-            && in_range)
-            .then_some(as_float as i128)
+fn box_bound(value: &Bound<'_, PyAny>) -> PyResult<Result<rlmesh::spaces::Bound, f64>> {
+    let as_float = value.extract::<f64>()?;
+    if let Ok(int) = value.extract::<i64>() {
+        return Ok(Ok(rlmesh::spaces::Bound::Int(int)));
     }
-    let (low, high) = (exact(low, low_f)?, exact(high, high_f)?);
-    if let (Ok(low), Ok(high)) = (i64::try_from(low), i64::try_from(high)) {
-        return Some(IntBounds::Signed(low, high));
+    if let Ok(int) = value.extract::<u64>() {
+        return Ok(Ok(rlmesh::spaces::Bound::Uint(int)));
     }
-    match (u64::try_from(low), u64::try_from(high)) {
-        (Ok(low), Ok(high)) => Some(IntBounds::Unsigned(low, high)),
-        _ => None,
+    if value.is_instance_of::<pyo3::types::PyInt>() {
+        return Ok(Err(as_float));
     }
-}
-
-fn is_integral_dtype(dtype: DType) -> bool {
-    matches!(
-        dtype,
-        DType::Bool
-            | DType::Uint8
-            | DType::Int8
-            | DType::Int16
-            | DType::Uint16
-            | DType::Int32
-            | DType::Uint32
-            | DType::Int64
-            | DType::Uint64
-    )
+    Ok(Ok(rlmesh::spaces::Bound::Float(as_float)))
 }
 
 #[cfg_attr(
@@ -867,6 +808,38 @@ mod tests {
             assert!(space.sample(py).is_err());
             assert_eq!(space.seed(Some(7)), 7);
             assert!(space.sample(py).is_err());
+        });
+    }
+
+    #[test]
+    fn box_space_spec_takes_python_ints_exactly_and_refuses_what_the_core_refuses() {
+        Python::attach(|py| {
+            let bounds = pyo3::types::PyModule::from_code(
+                py,
+                c"MIN, TOP, BEYOND, FRACTION, NAN = -(2**63), 2**63 - 1, -(2**63) - 1, 0.5, float('nan')",
+                c"bounds.py",
+                c"bounds",
+            )
+            .unwrap();
+            let get = |name: &str| bounds.getattr(name).unwrap();
+            let spec = |low: &str, high: &str, dtype: &str| {
+                super::box_space_spec(py, &get(low), &get(high), vec![1], Some(dtype))
+            };
+            let error = |low: &str, high: &str, dtype: &str| {
+                spec(low, high, dtype).unwrap_err().value(py).to_string()
+            };
+
+            let details = spec("MIN", "TOP", "int64")
+                .unwrap()
+                .bind(py)
+                .call_method0("_details")
+                .unwrap();
+            let edge = |key: &str| details.get_item(key).unwrap().extract::<i64>().unwrap();
+            assert_eq!((edge("low"), edge("high")), (i64::MIN, i64::MAX));
+            assert!(spec("FRACTION", "TOP", "float64").is_ok());
+            assert!(error("BEYOND", "MIN", "int64").contains("64-bit integer range"));
+            assert!(error("FRACTION", "TOP", "uint64").contains("not an integer"));
+            assert!(error("NAN", "TOP", "float32").contains("NaN"));
         });
     }
 
