@@ -610,3 +610,37 @@ async fn a_delay_equal_to_the_horizon_predicts_twice_from_the_reset_observation(
         }
     }
 }
+
+#[tokio::test]
+async fn a_history_route_driven_directly_at_a_delay_equal_to_the_horizon_reads_the_reset_twice() {
+    let env = TestEnv {
+        terminal_after: 9,
+        ..Default::default()
+    };
+    let model = TestModel {
+        replay_frames: 3,
+        wants_history: true,
+        ..Default::default()
+    };
+    let report = new_driver(
+        one_episode_spec(),
+        env.clone(),
+        model.clone(),
+        Arc::new(RecordingHooks::default()),
+    )
+    .with_inference_delay(4)
+    .run()
+    .await
+    .unwrap();
+    assert_eq!((report.total_episodes, report.total_steps), (1, 9));
+    assert_eq!(
+        *model.ledger.lock().unwrap(),
+        [
+            (vec![], (0, 1)),
+            (vec![], (0, 1)),
+            (vec![(1, 1), (2, 2), (3, 3)], (4, 4)),
+            (vec![(5, 5), (6, 6), (7, 7)], (8, 8)),
+        ],
+        "the driver does not refuse: the reset observation reaches the history route twice"
+    );
+}
