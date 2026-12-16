@@ -296,7 +296,6 @@ impl TryFrom<ConcatPartWire> for ConcatPart {
                     );
                 }
                 if wire.encoding.is_some()
-                    || wire.index.is_some()
                     || wire.range.is_some()
                     || wire.optional
                     || wire.post_rotate.is_some()

@@ -36,16 +36,6 @@ impl From<ImageLayout> for Layout {
     }
 }
 
-impl crate::spec::accept_set::WireVocab for ImageLayout {
-    fn from_wire(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|layout| layout.as_str() == name)
-    }
-
-    fn as_wire(self) -> &'static str {
-        self.as_str()
-    }
-}
-
 /// How a resize reconciles a target whose aspect ratio differs from the source.
 ///
 /// A model may declare a preference list ([`AcceptSet`](crate::spec::AcceptSet)); per env, the
