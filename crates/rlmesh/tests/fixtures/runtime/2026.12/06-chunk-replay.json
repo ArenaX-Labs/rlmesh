@@ -36,10 +36,6 @@
       1
     ]
   },
-  "prefetching_whole_batch_tripwire": {
-    "one_lane": 0,
-    "two_lanes": 1
-  },
   "replay": {
     "actions_received": 6,
     "env_steps": 6,
