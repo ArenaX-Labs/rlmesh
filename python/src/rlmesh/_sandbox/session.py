@@ -5,8 +5,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
-import socket
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -16,10 +14,7 @@ from typing import TYPE_CHECKING, TypedDict, cast
 
 from .._client._endpoint import redact_address
 from .._rlmesh import redact_secrets as _redact_secrets
-from .._rlmesh import sandbox_host_identity as _sandbox_host_identity
-from .._rlmesh import sandbox_session_port as _sandbox_session_port
-from .._rlmesh import sandbox_start_env as _sandbox_start_env
-from .._rlmesh import sandbox_stop_env as _sandbox_stop_env
+from . import _docker
 from ._sources import (
     docker_image_exists,
     docker_pull,
@@ -36,10 +31,6 @@ HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 _READY_ATTEMPT_SECONDS = 1.0
 #: Held from picking free ports until ``docker run`` binds them.
 _PORTS_LOCK = threading.Lock()
-
-#: HTTP/2 preface plus an empty SETTINGS frame; a v1 (gRPC) server answers with SETTINGS.
-_H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes([0, 0, 0, 4, 0, 0, 0, 0, 0])
-_H2_SETTINGS = 0x04
 
 
 def normalize_gpus(gpus: str | int | None) -> str | None:
@@ -162,11 +153,7 @@ def _accepts(address: str) -> bool:
     Until then, joining would host the session here instead of reaching the
     container's.
     """
-    try:
-        with socket.create_connection(_base(address), timeout=0.5):
-            return True
-    except OSError:
-        return False
+    return _docker.DOCKER.accepts(_base(address))
 
 
 def _answers_v1(address: str) -> bool:
@@ -175,13 +162,7 @@ def _answers_v1(address: str) -> bool:
     An image built with rlmesh 0.1 serves gRPC (HTTP/2) where a 0.2 one hosts
     its session: it answers an HTTP/2 preface with a SETTINGS frame.
     """
-    try:
-        with socket.create_connection(_base(address), timeout=0.5) as conn:
-            conn.sendall(_H2_PREFACE)
-            head = conn.recv(9)
-    except OSError:
-        return False
-    return len(head) == 9 and head[3] == _H2_SETTINGS
+    return _docker.DOCKER.answers_v1(_base(address))
 
 
 def wait_serving(
@@ -432,7 +413,7 @@ class SandboxLifecycle:
             )
         except BaseException:
             try:
-                _sandbox_stop_env(container_id=sandbox.container_id, kill=True)
+                _docker.DOCKER.stop(container_id=sandbox.container_id, kill=True)
             except BaseException:
                 pass
             else:
@@ -459,7 +440,7 @@ class SandboxLifecycle:
             remote_error = exc
         # Mark closed only after the stop succeeds, so a failed stop can be retried.
         if sandbox is not None:
-            _sandbox_stop_env(container_id=sandbox.container_id)
+            _docker.DOCKER.stop(container_id=sandbox.container_id)
         self._closed = True
         if remote_error is not None:
             raise remote_error
@@ -593,7 +574,8 @@ def start_prebuilt_container(
     ``None`` the matching env vars are not injected. A missing image is pulled
     here, announced on stderr.
     """
-    if shutil.which("docker") is None:
+    docker = _docker.DOCKER
+    if not docker.available():
         raise RuntimeError(
             "Docker CLI not found on PATH; install Docker to run a prebuilt "
             "sandbox image, or use gym://... to build from source"
@@ -605,9 +587,9 @@ def start_prebuilt_container(
             detail = f":\n{pull_stderr}" if pull_stderr else ""
             raise RuntimeError(f"could not pull prebuilt image {image!r}{detail}")
     # The secret reaches docker through its environment, never argv.
-    identity, key = _sandbox_host_identity()
+    identity, key = docker.host_identity()
     with _PORTS_LOCK:
-        host_port = _sandbox_session_port()
+        host_port = docker.session_port()
         env_vars = {
             "RLMESH_ADDRESS": f"0.0.0.0:{host_port}",
             "RLMESH_NAME": name,
@@ -707,10 +689,8 @@ def reap_orphans() -> None:
     Delegates to the native ``sandbox_reap_orphans`` reaper; failures are
     swallowed -- reaping is hygiene, never a reason to fail a start.
     """
-    from .._rlmesh import sandbox_reap_orphans
-
     try:
-        sandbox_reap_orphans()
+        _docker.DOCKER.reap_orphans()
     except Exception:
         pass
 
@@ -795,7 +775,7 @@ def _start_build(
     kwargs_json = binding_json(binding) if binding else None
     started = cast(
         _SandboxStartInfo,
-        _sandbox_start_env(
+        _docker.DOCKER.start_build(
             source,
             base_image=build.base_image,
             rlmesh_package=rlmesh_package,

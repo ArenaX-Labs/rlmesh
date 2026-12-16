@@ -12,6 +12,7 @@ import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._upgrade import removed
+from . import _docker
 from ._sources import looks_like_gym_id
 from .session import (
     SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS,
@@ -137,7 +138,7 @@ class SandboxModel:
     def _serve(self) -> SandboxModel:
         if self._address is not None:
             return self
-        from .._rlmesh import model_answers, sandbox_stop_env
+        from .._rlmesh import model_answers
 
         info = start_prebuilt_container(
             self._image,
@@ -157,7 +158,7 @@ class SandboxModel:
                 role="model",
             )
         except BaseException:
-            sandbox_stop_env(container_id=info.container_id, kill=True)
+            _docker.DOCKER.stop(container_id=info.container_id, kill=True)
             raise
         self._container_id = info.container_id
         self._address = info.address
@@ -261,10 +262,8 @@ class SandboxModel:
             self._model = None
         if self._closed or self._container_id is None:
             return
-        from .._rlmesh import sandbox_stop_env
-
         # Mark closed only after the stop succeeds, so a failed stop can be retried.
-        sandbox_stop_env(container_id=self._container_id)
+        _docker.DOCKER.stop(container_id=self._container_id)
         self._closed = True
         self._address = None
         self._container_id = None

@@ -363,23 +363,27 @@ def test_reset_options_reach_each_episode_reset(
 @contextmanager
 def _sandbox_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     import rlmesh
-    from rlmesh._sandbox import session as sandbox
+    from rlmesh._sandbox import _docker
 
     server = rlmesh.EnvServer(ThreeStepEnv(), ":0/env")
     server.start()
-    monkeypatch.setattr(
-        sandbox,
-        "_sandbox_start_env",
-        lambda *_a, **_kw: {
-            "requested_source": "CartPole-v1",
-            "resolved_source": "gym://CartPole-v1",
-            "address": server.address,
-            "container_id": "container-1",
-        },
-    )
-    monkeypatch.setattr(
-        sandbox, "_sandbox_stop_env", lambda *, container_id, kill=False: None
-    )
+
+    class Started(_docker.Docker):
+        def start_build(self, *_a: object, **_kw: object) -> dict[str, str]:
+            return {
+                "requested_source": "CartPole-v1",
+                "resolved_source": "gym://CartPole-v1",
+                "address": server.address,
+                "container_id": "container-1",
+            }
+
+        def stop(self, *, container_id: str, kill: bool = False) -> None:
+            pass
+
+        def reap_orphans(self) -> None:
+            pass
+
+    monkeypatch.setattr(_docker, "DOCKER", Started())
     try:
         with rlmesh.SandboxEnv("CartPole-v1") as env:
             yield env

@@ -6,14 +6,14 @@ Lifecycle-free helpers used by :mod:`rlmesh._sandbox.session` and
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import subprocess
 import sys
 import warnings
 from collections.abc import Mapping
 from typing import Literal
+
+from . import _docker
 
 SourceKind = Literal["build", "prebuilt"]
 
@@ -38,14 +38,7 @@ def run_docker(
     A timeout becomes a ``RuntimeError`` naming the stalled command.
     """
     try:
-        return subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-            env=None if env is None else {**os.environ, **env},
-        )
+        return _docker.DOCKER.run(cmd, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f"Docker daemon not responding: '{' '.join(cmd[:2])}' did not "
@@ -99,7 +92,7 @@ def resolve_source_kind(
         return _resolve_gym_shaped(source, value, prefer_build=prefer_build)
     if not _is_image_shaped(value):
         return _resolve_tagless(source, value)
-    if shutil.which("docker") is None:
+    if not _docker.DOCKER.available():
         raise RuntimeError(
             f"{source!r} looks like a Docker image but the Docker CLI is not on "
             "PATH; install Docker, or use gym://... to build from source / "
@@ -126,7 +119,7 @@ def _resolve_tagless(source: str, value: str) -> tuple[SourceKind, str]:
     A local ``docker image inspect`` hit resolves it to prebuilt; anything else
     is an error naming both explicit spellings. Never auto-pulls.
     """
-    if shutil.which("docker") is None:
+    if not _docker.DOCKER.available():
         raise ValueError(
             f"cannot classify sandbox source {source!r} (Docker CLI not on PATH "
             "to probe local images); use docker://"
@@ -155,7 +148,7 @@ def _resolve_gym_shaped(
     """
     if (
         _DOCKER_NAME_RE.match(value) is None
-        or shutil.which("docker") is None
+        or not _docker.DOCKER.available()
         or not docker_image_exists(value)
     ):
         _log_resolution(source, "build", "gym id")

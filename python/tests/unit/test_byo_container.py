@@ -1,57 +1,29 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 import pytest
 import rlmesh
 import rlmesh._sandbox._model as model_mod
-import rlmesh._sandbox._sources as _sources
-import rlmesh._sandbox.session as session_mod
+
+if TYPE_CHECKING:
+    from conftest import FakeDocker
 
 
 @pytest.fixture(autouse=True)
-def _session_port(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(session_mod, "_sandbox_session_port", lambda: 40000)
-    monkeypatch.setattr(session_mod, "_sandbox_host_identity", lambda: ("secret", "k"))
+def _serves(monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker) -> None:
     monkeypatch.setattr(model_mod, "wait_serving", lambda *_args, **_kwargs: None)
-
-
-class _StartProc:
-    returncode = 0
-    stdout = "container-abc\n"
-    stderr = ""
-
-
-class _ImageProc:
-    returncode = 0
-    stdout = "[]\n"
-    stderr = ""
-
-
-def _serve_dispatch(
-    captured: dict[str, list[str]],
-) -> Any:
-    def fake_run(cmd: list[str], **_kwargs: Any) -> Any:
-        if cmd[:3] == ["docker", "image", "inspect"]:
-            return _ImageProc()
-        if cmd[:3] == ["docker", "run", "-d"]:
-            captured["run"] = cmd
-            return _StartProc()
-        raise AssertionError(f"unexpected docker call: {cmd}")
-
-    return fake_run
+    fake_docker.reply("docker", "image", "inspect", stdout="[]\n")
+    fake_docker.reply("docker", "run", "-d", stdout="container-abc\n")
 
 
 def test_image_source_serve_starts_a_published_container(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    captured: dict[str, list[str]] = {}
-    monkeypatch.setattr(_sources.subprocess, "run", _serve_dispatch(captured))
-
     model = rlmesh.SandboxModel("image://my-model:latest")
     assert model.serve() is model
 
-    cmd = captured["run"]
+    cmd = fake_docker.runs[-1]
     assert cmd[:3] == ["docker", "run", "-d"]
     assert cmd[-1] == "my-model:latest"
     assert "127.0.0.1:40000:40000" in cmd
@@ -61,24 +33,17 @@ def test_image_source_serve_starts_a_published_container(
     assert model.address == "127.0.0.1:40000#k/model"
 
 
-def test_gpus_requests_the_device_on_serve(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, list[str]] = {}
-    monkeypatch.setattr(_sources.subprocess, "run", _serve_dispatch(captured))
-
+def test_gpus_requests_the_device_on_serve(fake_docker: FakeDocker) -> None:
     model_mod.SandboxModel(
         "image://m:latest", runtime=rlmesh.SandboxRuntime(gpus=2)
     ).serve()
-    serve_cmd = captured["run"]
+    serve_cmd = fake_docker.runs[-1]
     assert serve_cmd[serve_cmd.index("--gpus") + 1] == "2"
 
 
-def test_no_gpus_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, list[str]] = {}
-    monkeypatch.setattr(_sources.subprocess, "run", _serve_dispatch(captured))
+def test_no_gpus_by_default(fake_docker: FakeDocker) -> None:
     model_mod.SandboxModel("image://m:latest").serve()
-    assert "--gpus" not in captured["run"]
+    assert "--gpus" not in fake_docker.runs[-1]
 
 
 def test_gpus_rejects_empty() -> None:

@@ -1,70 +1,64 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+import subprocess
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import rlmesh
 from rlmesh._sandbox import _model, _sources
 from rlmesh._sandbox import session as sandbox
 
+if TYPE_CHECKING:
+    from conftest import FakeDocker
+
 
 @pytest.fixture(autouse=True)
-def _session_port(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sandbox, "_sandbox_session_port", lambda: 40000)
-    monkeypatch.setattr(sandbox, "_sandbox_host_identity", lambda: ("secret", "k"))
+def _serves(monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker) -> None:
     monkeypatch.setattr(_model, "wait_serving", lambda *_args, **_kwargs: None)
 
 
-def test_gym_and_explicit_schemes_skip_docker_probe(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        _sources,
-        "docker_image_exists",
-        lambda *_a: pytest.fail("must not probe Docker"),
-    )
+def _local_image(fake: FakeDocker) -> None:
+    fake.reply("docker", "image", "inspect", stdout="[]\n")
+    fake.reply("docker", "run", "-d", stdout="container-9\n")
 
+
+def _run_cmd(fake: FakeDocker) -> list[str]:
+    return next(cmd for cmd in fake.runs if cmd[:3] == ["docker", "run", "-d"])
+
+
+def test_gym_and_explicit_schemes_skip_docker_probe(fake_docker: FakeDocker) -> None:
     assert _sources.resolve_source_kind("CartPole-v1") == ("build", "CartPole-v1")
     assert _sources.resolve_source_kind("gym://Foo-v0") == ("build", "gym://Foo-v0")
     assert _sources.resolve_source_kind("ALE/Pong-v5") == ("build", "ALE/Pong-v5")
     assert _sources.resolve_source_kind("docker://lib:1") == ("prebuilt", "lib:1")
     assert _sources.resolve_source_kind("image://lib:1") == ("prebuilt", "lib:1")
+    assert fake_docker.runs == []
 
 
-def test_bare_image_tag_resolves_to_local_prebuilt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(_sources, "docker_image_exists", lambda image: True)
-    monkeypatch.setattr(
-        _sources, "docker_pull", lambda *_a: pytest.fail("local hit, no pull")
-    )
+def test_bare_image_tag_resolves_to_local_prebuilt(fake_docker: FakeDocker) -> None:
+    fake_docker.reply("docker", "image", "inspect")
     assert _sources.resolve_source_kind("libero:latest") == (
         "prebuilt",
         "libero:latest",
     )
 
 
-def test_bare_image_tag_pulls_when_not_local(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(_sources, "docker_image_exists", lambda image: False)
-    pulled: list[str] = []
-    monkeypatch.setattr(
-        _sources, "docker_pull", lambda image: pulled.append(image) or (True, "")
-    )
+def test_bare_image_tag_pulls_when_not_local(fake_docker: FakeDocker) -> None:
+    fake_docker.reply("docker", "image", "inspect", returncode=1)
+    fake_docker.reply("docker", "pull")
     assert _sources.resolve_source_kind("repo/img:tag") == ("prebuilt", "repo/img:tag")
-    assert pulled == ["repo/img:tag"]
+    assert [cmd for cmd in fake_docker.runs if cmd[1] == "pull"] == [
+        ["docker", "pull", "repo/img:tag"]
+    ]
 
 
 def test_bare_image_tag_not_found_raises_with_pull_stderr(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    monkeypatch.setattr(_sources, "docker_image_exists", lambda image: False)
-    monkeypatch.setattr(
-        _sources,
-        "docker_pull",
-        lambda image: (False, "unauthorized: authentication required"),
+    fake_docker.reply("docker", "image", "inspect", returncode=1)
+    fake_docker.reply(
+        "docker", "pull", returncode=1, stderr="unauthorized: authentication required"
     )
     with pytest.raises(ValueError, match="not found locally or pullable") as excinfo:
         _sources.resolve_source_kind("nope:latest")
@@ -72,20 +66,9 @@ def test_bare_image_tag_not_found_raises_with_pull_stderr(
 
 
 def test_a_gym_shaped_name_that_is_also_a_local_image_says_which_it_runs(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
 ) -> None:
-    monkeypatch.setattr(_sources.shutil, "which", lambda _name: "/usr/bin/docker")
-    monkeypatch.setattr(
-        _sources, "docker_pull", lambda *_a: pytest.fail("never pulls a gym id")
-    )
-    local: set[str] = set()
-    probed: list[str] = []
-
-    def exists(image: str) -> bool:
-        probed.append(image)
-        return image in local
-
-    monkeypatch.setattr(_sources, "docker_image_exists", exists)
+    fake_docker.reply("docker", "image", "inspect", returncode=1)
     registered: set[str] = set()
     monkeypatch.setattr(_sources, "gym_id_registered", lambda v: v in registered)
 
@@ -93,9 +76,9 @@ def test_a_gym_shaped_name_that_is_also_a_local_image_says_which_it_runs(
         "build",
         "rlmesh-libero-v1",
     )
-    assert probed == ["rlmesh-libero-v1"]
+    assert fake_docker.runs == [["docker", "image", "inspect", "rlmesh-libero-v1"]]
 
-    local.add("rlmesh-libero-v1")
+    fake_docker.reply("docker", "image", "inspect", "rlmesh-libero-v1")
     assert _sources.resolve_source_kind("rlmesh-libero-v1") == (
         "prebuilt",
         "rlmesh-libero-v1",
@@ -115,12 +98,13 @@ def test_a_gym_shaped_name_that_is_also_a_local_image_says_which_it_runs(
             "rlmesh-libero-v1",
         )
 
-    probed.clear()
-    local.update({"Rlmesh-Libero-v1", "pkg:env-v1"})
+    fake_docker.runs.clear()
+    fake_docker.reply("docker", "image", "inspect", "Rlmesh-Libero-v1")
+    fake_docker.reply("docker", "image", "inspect", "pkg:env-v1")
     assert _sources.resolve_source_kind("Rlmesh-Libero-v1")[0] == "build"
     assert _sources.resolve_source_kind("pkg:env-v1")[0] == "build"
     assert _sources.resolve_source_kind("gym://rlmesh-libero-v1")[0] == "build"
-    assert probed == []
+    assert fake_docker.runs == []
 
 
 def test_gym_id_registered_reads_the_registry_without_importing() -> None:
@@ -160,36 +144,10 @@ def test_prebuilt_run_cmd_is_hardened_with_image_last() -> None:
     assert cmd[-1] == "img:1"
 
 
-def _docker_dispatch(captured: dict[str, list[str]]) -> Any:
-    def fake_run(cmd: list[str], **_kwargs: Any) -> Any:
-        if cmd[:3] == ["docker", "image", "inspect"]:
-
-            class _I:
-                returncode = 0
-                stdout = "[]\n"
-                stderr = ""
-
-            return _I()
-        if cmd[:3] == ["docker", "run", "-d"]:
-            captured["run"] = cmd
-
-            class _P:
-                returncode = 0
-                stdout = "container-9\n"
-                stderr = ""
-
-            return _P()
-        raise AssertionError(f"unexpected docker call: {cmd}")
-
-    return fake_run
-
-
 def test_start_prebuilt_container_injects_binding_and_serves_in_a_session(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    captured: dict[str, list[str]] = {}
-    monkeypatch.setattr(sandbox, "reap_orphans", lambda: None)
-    monkeypatch.setattr(_sources.subprocess, "run", _docker_dispatch(captured))
+    _local_image(fake_docker)
 
     info = sandbox.start_prebuilt_container(
         "libero:latest",
@@ -200,7 +158,7 @@ def test_start_prebuilt_container_injects_binding_and_serves_in_a_session(
         vectorization_mode="sync",
     )
 
-    run_cmd = captured["run"]
+    run_cmd = _run_cmd(fake_docker)
     assert run_cmd[-1] == "libero:latest"
     payload = next(
         a[len("RLMESH_MAKE_KWARGS=") :]
@@ -219,19 +177,15 @@ def test_start_prebuilt_container_injects_binding_and_serves_in_a_session(
     assert info.resolved_source == "docker://libero:latest"
 
 
-def test_sandbox_model_params_inject_make_kwargs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, list[str]] = {}
-    monkeypatch.setattr(sandbox, "reap_orphans", lambda: None)
-    monkeypatch.setattr(_sources.subprocess, "run", _docker_dispatch(captured))
+def test_sandbox_model_params_inject_make_kwargs(fake_docker: FakeDocker) -> None:
+    _local_image(fake_docker)
 
     model = rlmesh.SandboxModel(
         "smolvla:latest", checkpoint="lerobot/smolvla_base", dtype="bfloat16"
     )
     model.serve()
 
-    run_cmd = captured["run"]
+    run_cmd = _run_cmd(fake_docker)
     assert run_cmd[-1] == "smolvla:latest"
     payload = next(
         a[len("RLMESH_MAKE_KWARGS=") :]
@@ -282,12 +236,8 @@ def test_normalize_user_accepts_uid_forms_and_rejects_blank() -> None:
         sandbox.normalize_user(-1)
 
 
-def test_start_prebuilt_container_forwards_user(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, list[str]] = {}
-    monkeypatch.setattr(sandbox, "reap_orphans", lambda: None)
-    monkeypatch.setattr(_sources.subprocess, "run", _docker_dispatch(captured))
+def test_start_prebuilt_container_forwards_user(fake_docker: FakeDocker) -> None:
+    _local_image(fake_docker)
 
     sandbox.start_prebuilt_container(
         "libero:latest",
@@ -297,16 +247,11 @@ def test_start_prebuilt_container_forwards_user(
         user="1000:1000",
     )
 
-    run_cmd = captured["run"]
+    run_cmd = _run_cmd(fake_docker)
     assert run_cmd[run_cmd.index("--user") + 1] == "1000:1000"
 
 
-def test_source_build_rejects_runtime_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sandbox,
-        "_sandbox_start_env",
-        lambda *_args, **_kwargs: pytest.fail("sandbox should not start"),
-    )
+def test_source_build_rejects_runtime_user(fake_docker: FakeDocker) -> None:
     with pytest.raises(ValueError, match="prebuilt"):
         sandbox.start_sandbox_container(
             "CartPole-v1",
@@ -316,12 +261,11 @@ def test_source_build_rejects_runtime_user(monkeypatch: pytest.MonkeyPatch) -> N
             vectorization_mode=None,
             binding={},
         )
+    assert fake_docker.started == []
 
 
-def test_sandbox_model_forwards_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, list[str]] = {}
-    monkeypatch.setattr(sandbox, "reap_orphans", lambda: None)
-    monkeypatch.setattr(_sources.subprocess, "run", _docker_dispatch(captured))
+def test_sandbox_model_forwards_user(fake_docker: FakeDocker) -> None:
+    _local_image(fake_docker)
 
     model = rlmesh.SandboxModel(
         "smolvla:latest", runtime=rlmesh.SandboxRuntime(user=1000)
@@ -329,7 +273,7 @@ def test_sandbox_model_forwards_user(monkeypatch: pytest.MonkeyPatch) -> None:
     assert model._user == "1000"
     model.serve()
 
-    run_cmd = captured["run"]
+    run_cmd = _run_cmd(fake_docker)
     assert run_cmd[run_cmd.index("--user") + 1] == "1000"
 
 
@@ -346,72 +290,49 @@ def test_sandbox_model_runtime_and_rejects_build_runtime_params() -> None:
 
 
 def test_run_docker_converts_timeout_into_daemon_error(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    import subprocess
-
-    def hang(*_a: Any, **_k: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd=["docker", "inspect"], timeout=60.0)
-
-    monkeypatch.setattr(_sources.subprocess, "run", hang)
+    fake_docker.reply(
+        "docker",
+        "inspect",
+        raises=subprocess.TimeoutExpired(cmd=["docker", "inspect"], timeout=60.0),
+    )
     with pytest.raises(RuntimeError, match="Docker daemon not responding"):
         _sources.run_docker(["docker", "inspect", "x"])
 
 
 def test_start_prebuilt_container_pre_pulls_missing_image(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    pulls: list[list[str]] = []
-
-    def fake_run(cmd: list[str], **_kwargs: Any) -> Any:
-        if cmd[:3] == ["docker", "image", "inspect"]:
-
-            class _Missing:
-                returncode = 1
-                stdout = ""
-                stderr = "No such image\n"
-
-            return _Missing()
-        if cmd[:2] == ["docker", "pull"]:
-            pulls.append(cmd)
-
-            class _Pulled:
-                returncode = 0
-                stdout = ""
-                stderr = ""
-
-            return _Pulled()
-        return _docker_dispatch({})(cmd)
-
-    monkeypatch.setattr(sandbox, "reap_orphans", lambda: None)
-    monkeypatch.setattr(_sources.subprocess, "run", fake_run)
+    fake_docker.reply(
+        "docker", "image", "inspect", returncode=1, stderr="No such image\n"
+    )
+    fake_docker.reply("docker", "pull")
+    fake_docker.reply("docker", "run", "-d", stdout="container-9\n")
 
     info = sandbox.start_prebuilt_container(
         "img:9", requested_source="img:9", name="env", binding={}
     )
 
-    assert pulls == [["docker", "pull", "img:9"]]
+    assert [cmd for cmd in fake_docker.runs if cmd[1] == "pull"] == [
+        ["docker", "pull", "img:9"]
+    ]
     assert info.container_id == "container-9"
     assert "pulling image 'img:9'" in capsys.readouterr().err
 
 
 def test_a_model_failure_carries_the_containers_log_lines_without_secrets(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    import subprocess
-
     key = "a" * 26 + "b2c3d4e5f6g7" + "z" * 14
-    logs: list[list[str]] = []
-
-    def docker(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        if cmd[1] == "inspect":
-            return subprocess.CompletedProcess(cmd, 0, "true\n", "")
-        logs.append(cmd)
-        out = f"serving at 0.0.0.0:7447#{key}/model\nloading weights\n"
-        return subprocess.CompletedProcess(cmd, 0, out, "Traceback: boom\n")
-
-    monkeypatch.setattr(sandbox, "run_docker", docker)
+    fake_docker.reply("docker", "inspect", stdout="true\n")
+    fake_docker.reply(
+        "docker",
+        "logs",
+        stdout=f"serving at 0.0.0.0:7447#{key}/model\nloading weights\n",
+        stderr="Traceback: boom\n",
+    )
 
     class Failing:
         def run(self, env: object, **options: object) -> object:
@@ -434,7 +355,7 @@ def test_a_model_failure_carries_the_containers_log_lines_without_secrets(
     )
     assert "loading weights" in text and "Traceback: boom" in text
     assert key not in text and "0.0.0.0:7447#…/model" in text
-    assert logs[-1] == ["docker", "logs", "--tail", "40", "c1"]
+    assert fake_docker.runs[-1] == ["docker", "logs", "--tail", "40", "c1"]
 
     first, other = model.run_routes(cast(Any, [object(), object()]))
     assert "the model container's last log lines" in str(first)

@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import json
 import threading
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, cast
 
 import pytest
 import rlmesh
 import rlmesh._rlmesh as native
-from rlmesh._sandbox import _sources
+from rlmesh._sandbox import _docker, _sources
 from rlmesh._sandbox import session as sandbox
+
+if TYPE_CHECKING:
+    from conftest import FakeDocker
 
 
 def _start_result(*_args: object, **_kwargs: object) -> dict[str, str]:
@@ -19,12 +21,6 @@ def _start_result(*_args: object, **_kwargs: object) -> dict[str, str]:
         "address": "127.0.0.1:40000/env",
         "container_id": "container-1",
     }
-
-
-@pytest.fixture(autouse=True)
-def _container_port_answers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sandbox, "_accepts", lambda _address: True)
-    monkeypatch.setattr(sandbox, "_answers_v1", lambda _address: False)
 
 
 class _Contract:
@@ -57,26 +53,13 @@ class _OkClient:
         pass
 
 
-def _patch_start(
-    monkeypatch: pytest.MonkeyPatch, capture: dict[str, object] | None = None
-) -> None:
-    def start(*_args: object, **kwargs: object) -> dict[str, str]:
-        if capture is not None:
-            capture.update(kwargs)
-        return _start_result()
-
-    monkeypatch.setattr(sandbox, "_sandbox_start_env", start)
-
-
-def _patch_stop(monkeypatch: pytest.MonkeyPatch, stop: Any) -> None:
-    monkeypatch.setattr(sandbox, "_sandbox_stop_env", stop)
+def _stopped(fake: FakeDocker) -> list[str]:
+    return [container_id for container_id, _kill in fake.stops]
 
 
 def test_sandbox_cleanup_runs_on_keyboard_interrupt(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
 ) -> None:
-    stopped: list[str] = []
-    killed: list[bool] = []
     captured: dict[str, object] = {}
 
     class InterruptingClient:
@@ -91,27 +74,18 @@ def test_sandbox_cleanup_runs_on_keyboard_interrupt(
             captured["connect_timeout_seconds"] = connect_timeout_seconds
             raise KeyboardInterrupt
 
-    def stop(*, container_id: str, kill: bool = False) -> None:
-        stopped.append(container_id)
-        killed.append(kill)
-
-    _patch_start(monkeypatch)
-    _patch_stop(monkeypatch, stop)
     monkeypatch.setattr(native, "PyEnvClient", InterruptingClient)
 
     with pytest.raises(KeyboardInterrupt):
         rlmesh.SandboxEnv("CartPole-v1")
 
-    assert stopped == ["container-1"]
-    assert killed == [True]
+    assert fake_docker.stops == [("container-1", True)]
     assert captured["address"] == "127.0.0.1:40000/env"
 
 
 def test_sandbox_cleanup_runs_on_remote_attach_exception(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
 ) -> None:
-    stopped: list[str] = []
-
     class FailingClient:
         def __init__(
             self,
@@ -123,28 +97,18 @@ def test_sandbox_cleanup_runs_on_remote_attach_exception(
             _ = address, connect_timeout_seconds, request_timeout_seconds
             raise RuntimeError("attach failed")
 
-    _patch_start(monkeypatch)
-    _patch_stop(
-        monkeypatch, lambda *, container_id, kill=False: stopped.append(container_id)
-    )
+    fake_docker.reply("docker", "inspect", returncode=1)
     monkeypatch.setattr(native, "PyEnvClient", FailingClient)
 
     with pytest.raises(RuntimeError, match="attach failed"):
         rlmesh.SandboxEnv("CartPole-v1")
 
-    assert stopped == ["container-1"]
+    assert _stopped(fake_docker) == ["container-1"]
 
 
 def test_sandbox_options_set_rlmesh_package_and_params_are_the_binding(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
 ) -> None:
-    captured: dict[str, object] = {}
-    stopped: list[str] = []
-
-    _patch_start(monkeypatch, captured)
-    _patch_stop(
-        monkeypatch, lambda *, container_id, kill=False: stopped.append(container_id)
-    )
     monkeypatch.setattr(native, "PyEnvClient", _OkClient)
 
     with rlmesh.SandboxEnv(
@@ -154,25 +118,18 @@ def test_sandbox_options_set_rlmesh_package_and_params_are_the_binding(
     ):
         pass
 
+    captured = fake_docker.started[-1]
     assert captured["rlmesh_package"] == "local"
     assert json.loads(cast(str, captured["kwargs_json"])) == {
         "render_mode": "rgb_array"
     }
-    assert stopped == ["container-1"]
+    assert _stopped(fake_docker) == ["container-1"]
 
 
 def test_sandbox_retries_close_after_transient_stop_failure(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
 ) -> None:
-    stop_calls: list[str] = []
-
-    def flaky_stop(*, container_id: str, kill: bool = False) -> None:
-        stop_calls.append(container_id)
-        if len(stop_calls) == 1:
-            raise RuntimeError("docker daemon unavailable")
-
-    _patch_start(monkeypatch)
-    _patch_stop(monkeypatch, flaky_stop)
+    fake_docker.stop_failures.append(RuntimeError("docker daemon unavailable"))
     monkeypatch.setattr(native, "PyEnvClient", _OkClient)
 
     session = rlmesh.SandboxEnv("CartPole-v1")
@@ -183,20 +140,11 @@ def test_sandbox_retries_close_after_transient_stop_failure(
 
     session.close()
     assert session._closed is True
-    assert stop_calls == ["container-1", "container-1"]
+    assert _stopped(fake_docker) == ["container-1", "container-1"]
 
 
 @pytest.mark.parametrize("field", ["packages", "imports"])
-def test_sandbox_options_reject_bare_str_packages_imports(
-    field: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sandbox,
-        "_sandbox_start_env",
-        lambda *_args, **_kwargs: pytest.fail("sandbox should not start"),
-    )
-
+def test_sandbox_options_reject_bare_str_packages_imports(field: str) -> None:
     with pytest.raises(TypeError, match=rf"{field}= expects a sequence of strings"):
         build = rlmesh.SandboxBuild(**{field: "ale-py"})  # type: ignore[arg-type]
         rlmesh.SandboxEnv("CartPole-v1", build=build)
@@ -206,34 +154,18 @@ def test_sandbox_options_reject_bare_str_packages_imports(
 def test_sandbox_options_accept_string_sequence(
     field: str,
     monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    captured: dict[str, object] = {}
-    stopped: list[str] = []
-
-    _patch_start(monkeypatch, captured)
-    _patch_stop(
-        monkeypatch, lambda *, container_id, kill=False: stopped.append(container_id)
-    )
     monkeypatch.setattr(native, "PyEnvClient", _OkClient)
 
     build = rlmesh.SandboxBuild(**{field: ["ale-py"]})  # type: ignore[arg-type]
     with rlmesh.SandboxEnv("CartPole-v1", build=build):
         pass
 
-    assert captured[field] == ["ale-py"]
+    assert fake_docker.started[-1][field] == ["ale-py"]
 
 
-def test_start_sandbox_gym_path_forwards_imports(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, object] = {}
-
-    def start_result(*_args: object, **kwargs: object) -> dict[str, str]:
-        captured.update(kwargs)
-        return _start_result()
-
-    monkeypatch.setattr(sandbox, "_sandbox_start_env", start_result)
-
+def test_start_sandbox_gym_path_forwards_imports(fake_docker: FakeDocker) -> None:
     sandbox.start_sandbox_container(
         "CartPole-v1",
         build=rlmesh.SandboxBuild(imports=["ale_py"]),
@@ -243,21 +175,13 @@ def test_start_sandbox_gym_path_forwards_imports(
         binding={},
     )
 
+    captured = fake_docker.started[-1]
     assert captured["imports"] == ["ale_py"]
     assert "recipe_json" not in captured
 
 
-def test_sandbox_model_shutdown_is_idempotent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_sandbox_model_shutdown_is_idempotent(fake_docker: FakeDocker) -> None:
     from rlmesh._sandbox._model import SandboxModel
-
-    stops: list[str] = []
-    monkeypatch.setattr(
-        native,
-        "sandbox_stop_env",
-        lambda *, container_id, kill=False: stops.append(container_id),
-    )
 
     model = object.__new__(SandboxModel)
     model._address = "127.0.0.1:40000/model"
@@ -269,7 +193,7 @@ def test_sandbox_model_shutdown_is_idempotent(
     with model:
         model.shutdown()
     model.shutdown()
-    assert stops == ["container-x"]
+    assert _stopped(fake_docker) == ["container-x"]
 
 
 def test_sandbox_model_source_resolution() -> None:
@@ -297,11 +221,8 @@ def test_gym_module_id_with_colon_routes_to_build_not_docker() -> None:
 
 
 def test_an_explicit_image_source_is_used_without_a_resolution_line(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(
-        _sources, "docker_image_exists", lambda *_a: pytest.fail("never probed")
-    )
     assert _sources.resolve_source_kind("docker://sha256:abcd") == (
         "prebuilt",
         "sha256:abcd",
@@ -311,24 +232,16 @@ def test_an_explicit_image_source_is_used_without_a_resolution_line(
 
 
 def test_tagless_name_with_local_image_resolves_to_prebuilt(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    monkeypatch.setattr(_sources.shutil, "which", lambda _name: "/usr/bin/docker")
-    monkeypatch.setattr(_sources, "docker_image_exists", lambda image: True)
-    monkeypatch.setattr(
-        _sources, "docker_pull", lambda *_a: pytest.fail("tagless names never pull")
-    )
+    fake_docker.reply("docker", "image", "inspect")
     assert _sources.resolve_source_kind("myenv") == ("prebuilt", "myenv")
 
 
 def test_tagless_name_without_local_image_names_both_spellings(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    monkeypatch.setattr(_sources.shutil, "which", lambda _name: "/usr/bin/docker")
-    monkeypatch.setattr(_sources, "docker_image_exists", lambda image: False)
-    monkeypatch.setattr(
-        _sources, "docker_pull", lambda *_a: pytest.fail("tagless names never pull")
-    )
+    fake_docker.reply("docker", "image", "inspect", returncode=1)
     with pytest.raises(ValueError) as excinfo:
         _sources.resolve_source_kind("myenv")
     assert "docker://myenv" in str(excinfo.value)
@@ -336,51 +249,36 @@ def test_tagless_name_without_local_image_names_both_spellings(
 
 
 def test_tagless_name_without_docker_cli_mentions_the_cli(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    monkeypatch.setattr(_sources.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(
-        _sources,
-        "docker_image_exists",
-        lambda *_a: pytest.fail("no CLI means no probe"),
-    )
+    fake_docker.on_path = False
     with pytest.raises(ValueError) as excinfo:
         _sources.resolve_source_kind("myenv")
     assert "Docker CLI not on PATH" in str(excinfo.value)
     assert "docker://myenv" in str(excinfo.value)
     assert "gym://myenv" in str(excinfo.value)
+    assert fake_docker.runs == []
 
 
-def test_gym_ids_docker_cannot_spell_never_probe_docker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        _sources,
-        "docker_image_exists",
-        lambda *_a: pytest.fail("gym-versioned names must not probe"),
-    )
-    monkeypatch.setattr(
-        _sources.shutil, "which", lambda _name: pytest.fail("no CLI check either")
-    )
+def test_gym_ids_docker_cannot_spell_never_probe_docker() -> None:
     assert _sources.resolve_source_kind("CartPole-v1") == ("build", "CartPole-v1")
     assert _sources.resolve_source_kind("pkg:Env-v0") == ("build", "pkg:Env-v0")
 
 
 def test_tagged_and_digest_sources_still_probe_and_pull(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    monkeypatch.setattr(_sources.shutil, "which", lambda _name: "/usr/bin/docker")
-    monkeypatch.setattr(_sources, "docker_image_exists", lambda image: False)
-    pulled: list[str] = []
-    monkeypatch.setattr(
-        _sources, "docker_pull", lambda image: pulled.append(image) or (True, "")
-    )
+    fake_docker.reply("docker", "image", "inspect", returncode=1)
+    fake_docker.reply("docker", "pull")
     assert _sources.resolve_source_kind("repo/img:tag") == ("prebuilt", "repo/img:tag")
     assert _sources.resolve_source_kind("img@sha256:abcd") == (
         "prebuilt",
         "img@sha256:abcd",
     )
-    assert pulled == ["repo/img:tag", "img@sha256:abcd"]
+    assert [cmd[2] for cmd in fake_docker.runs if cmd[1] == "pull"] == [
+        "repo/img:tag",
+        "img@sha256:abcd",
+    ]
 
 
 class _ManualSession(sandbox.SandboxLifecycle):
@@ -402,50 +300,35 @@ class _ManualSession(sandbox.SandboxLifecycle):
 
 
 def test_attach_failure_with_failing_stop_leaves_session_retryable(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
-    stop_calls: list[str] = []
-
-    def flaky_stop(*, container_id: str, kill: bool = False) -> None:
-        stop_calls.append(container_id)
-        if len(stop_calls) == 1:
-            raise RuntimeError("docker daemon unavailable")
-
-    _patch_stop(monkeypatch, flaky_stop)
-    monkeypatch.setattr(
-        sandbox, "_container_state", lambda _cid: sandbox.ContainerState(False, 3)
-    )
-    monkeypatch.setattr(sandbox, "_container_logs", lambda _cid: "boom")
+    fake_docker.stop_failures.append(RuntimeError("docker daemon unavailable"))
+    fake_docker.reply("docker", "inspect", stdout="false 3\n")
+    fake_docker.reply("docker", "logs", stdout="boom")
 
     session = _ManualSession()
     with pytest.raises(RuntimeError, match="exited with code 3 during startup"):
         session._attach(connect_timeout_seconds=1.0)
 
     assert session._closed is False
-    assert stop_calls == ["container-1"]
+    assert _stopped(fake_docker) == ["container-1"]
 
     session.close()
     assert session._closed is True
-    assert stop_calls == ["container-1", "container-1"]
+    assert _stopped(fake_docker) == ["container-1", "container-1"]
 
 
 def test_a_container_that_exits_during_startup_is_the_error_not_the_dial(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
     key = "k" * 52
-    docker_calls: list[list[str]] = []
-
-    def docker(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
-        docker_calls.append(cmd)
-        if cmd[1] == "inspect":
-            return SimpleNamespace(returncode=0, stdout="false 1\n", stderr="")
-        out = f"listening on 0.0.0.0:40000#{key}/env\n"
-        err = "ImportError: libvulkan.so.1: cannot open shared object file\n"
-        return SimpleNamespace(returncode=0, stdout=out, stderr=err)
-
-    monkeypatch.setattr(sandbox, "run_docker", docker)
-    monkeypatch.setattr(sandbox, "_accepts", lambda _address: True)
-    monkeypatch.setattr(sandbox, "_answers_v1", lambda _address: False)
+    fake_docker.reply("docker", "inspect", stdout="false 1\n")
+    fake_docker.reply(
+        "docker",
+        "logs",
+        stdout=f"listening on 0.0.0.0:40000#{key}/env\n",
+        stderr="ImportError: libvulkan.so.1: cannot open shared object file\n",
+    )
     info = sandbox.SandboxInfo(**_start_result())
 
     for raised in (
@@ -468,14 +351,11 @@ def test_a_container_that_exits_during_startup_is_the_error_not_the_dial(
         ), text
         assert key not in text and "timed out" not in text, text
         assert failed.value.__cause__ is None and failed.value.__suppress_context__
-        assert ["docker", "logs", "--tail", "40"] == docker_calls[-1][:4]
+        assert ["docker", "logs", "--tail", "40"] == fake_docker.runs[-1][:4]
 
 
-def test_attach_reports_inspect_failure_distinctly(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _patch_stop(monkeypatch, lambda *, container_id, kill=False: None)
-    monkeypatch.setattr(sandbox, "_container_state", lambda _cid: None)
+def test_attach_reports_inspect_failure_distinctly(fake_docker: FakeDocker) -> None:
+    fake_docker.reply("docker", "inspect", returncode=1)
 
     session = _ManualSession()
     with pytest.raises(RuntimeError, match="could not inspect sandbox container"):
@@ -483,7 +363,7 @@ def test_attach_reports_inspect_failure_distinctly(
 
 
 def test_attach_retries_in_short_attempts(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
 ) -> None:
     timeouts: list[float] = []
 
@@ -520,11 +400,7 @@ def test_attach_retries_in_short_attempts(
             pass
 
     FlakyClient.calls = 0
-    _patch_start(monkeypatch)
-    _patch_stop(monkeypatch, lambda *, container_id, kill=False: None)
-    monkeypatch.setattr(
-        sandbox, "_container_state", lambda _cid: sandbox.ContainerState(True, None)
-    )
+    fake_docker.reply("docker", "inspect", stdout="true 0\n")
     monkeypatch.setattr(native, "PyEnvClient", FlakyClient)
 
     with rlmesh.SandboxEnv("CartPole-v1"):
@@ -546,25 +422,14 @@ def test_binding_json_names_unserializable_param() -> None:
         sandbox.binding_json({"camera": object()})
 
 
-def test_sandbox_vector_env_rejects_unknown_vectorization_mode(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sandbox,
-        "_sandbox_start_env",
-        lambda *_args, **_kwargs: pytest.fail("sandbox should not start"),
-    )
+def test_sandbox_vector_env_rejects_unknown_vectorization_mode() -> None:
     with pytest.raises(ValueError, match="vectorization_mode"):
         rlmesh.SandboxVectorEnv("CartPole-v1", 2, vectorization_mode="Async")
 
 
 def test_sandbox_vector_env_default_mode_is_auto(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
 ) -> None:
-    captured: dict[str, object] = {}
-    _patch_start(monkeypatch, captured)
-    _patch_stop(monkeypatch, lambda *, container_id, kill=False: None)
-
     class _VecContract:
         num_envs = 2
 
@@ -601,7 +466,7 @@ def test_sandbox_vector_env_default_mode_is_auto(
     with rlmesh.SandboxVectorEnv("CartPole-v1", 2):
         pass
 
-    assert captured["vectorization_mode"] is None
+    assert fake_docker.started[-1]["vectorization_mode"] is None
 
 
 def test_top_level_sandbox_option_is_rejected_not_swallowed() -> None:
@@ -617,7 +482,7 @@ def test_top_level_sandbox_option_is_rejected_not_swallowed() -> None:
 
 
 def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
     import socket
     import threading
@@ -635,7 +500,9 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
 
     thread = threading.Thread(target=v1_server, daemon=True)
     thread.start()
-    monkeypatch.undo()
+    real = _docker.Docker()
+    fake_docker.accepts = real.accepts
+    fake_docker.answers_v1 = real.answers_v1
     info = sandbox.SandboxInfo(
         requested_source="old-model:0.1",
         resolved_source="docker://old-model:0.1",
@@ -653,21 +520,11 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
 
 
 def test_another_container_joins_a_sandbox_at_its_network_address(
-    monkeypatch: pytest.MonkeyPatch,
+    fake_docker: FakeDocker,
 ) -> None:
     info = sandbox.SandboxInfo(**_start_result())
-    monkeypatch.setattr(
-        sandbox,
-        "run_docker",
-        lambda argv: SimpleNamespace(returncode=0, stdout="172.17.0.3 \n", stderr=""),
-    )
+    fake_docker.reply("docker", "inspect", stdout="172.17.0.3 \n")
     assert sandbox.peer_session(info) == "172.17.0.3:40000"
-    monkeypatch.setattr(
-        sandbox,
-        "run_docker",
-        lambda argv: SimpleNamespace(
-            returncode=1, stdout="", stderr="no such container"
-        ),
-    )
+    fake_docker.reply("docker", "inspect", returncode=1, stderr="no such container")
     with pytest.raises(RuntimeError, match="no such container"):
         sandbox.peer_session(info)
