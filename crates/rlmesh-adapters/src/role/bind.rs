@@ -717,7 +717,7 @@ pub fn bind(model: &Declared<'_>, env: &EnvFeatures, trust_entrypoints: bool) ->
 }
 
 #[cfg(test)]
-mod geometry_rule_tests {
+mod tests {
     use super::check_geometry;
     use crate::advisory::{Advisory, AdvisorySeverity};
     use crate::role::frames::{Attr, FrameRef};

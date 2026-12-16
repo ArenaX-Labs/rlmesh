@@ -1,4 +1,4 @@
-mod unknown_kind_tests {
+mod unknown_kind {
     use crate::error::ErrorCode;
     use crate::resolve::resolve;
     use crate::space_view::SpaceView;
@@ -268,7 +268,7 @@ mod unknown_kind_tests {
     }
 }
 
-mod part_tests {
+mod part {
     use crate::advisory::AdvisorySeverity;
     use crate::error::ErrorCode;
     use crate::resolve::resolve;
@@ -545,7 +545,7 @@ mod part_tests {
     }
 }
 
-mod labels_tests {
+mod labels {
     use std::collections::BTreeMap;
 
     use crate::apply::{NoCustoms, Value};
@@ -1189,7 +1189,7 @@ mod labels_tests {
     }
 }
 
-mod provenance_tests {
+mod provenance {
     use crate::advisory::AdvisorySeverity;
     use crate::error::ErrorCode;
     use crate::resolve::resolve;
@@ -1311,7 +1311,7 @@ mod provenance_tests {
     }
 }
 
-mod projection_tests {
+mod projection {
     use crate::error::ErrorCode;
     use crate::resolve::resolve;
     use crate::space_view::SpaceView;
@@ -1372,7 +1372,7 @@ mod projection_tests {
     }
 }
 
-mod convention_tests {
+mod convention {
     use crate::apply::value::{Value, tensor_from_f32, to_f32_vec};
     use crate::error::ErrorCode;
     use crate::resolve::resolve;
@@ -1562,7 +1562,7 @@ mod convention_tests {
     }
 }
 
-mod lowering_tests {
+mod lowering {
     use crate::error::ErrorCode;
     use crate::resolve::resolve;
     use crate::space_view::SpaceView;
