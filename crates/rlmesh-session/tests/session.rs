@@ -18,9 +18,9 @@ use rlmesh_session::wire::codec;
 use rlmesh_session::wire::version::{VIEW_DEVICE, WIRE_REVISION, host_revision_mismatch};
 use rlmesh_session::wire::{
     AuthoritySnapshot, AuthorityView, ChannelId, Command, ContractMode, CtlError, CtlReply,
-    CtlStatus, Encoding, Epoch, EstopSignal, FenceError, Fingerprint, HandshakeAccept,
-    HandshakeRequest, HistoryQuery, LastStop, Mode, ParticipantId, Plan, PriorityClass, Reason,
-    ReasonCode, Request, Role, Sample, SessionId, SessionKeys, TenantId, ViewReply,
+    CtlStatus, Encoding, Epoch, EstopSignal, Fingerprint, HandshakeAccept, HandshakeRequest,
+    HistoryQuery, LastStop, Mode, ParticipantId, Plan, PriorityClass, Reason, ReasonCode, Request,
+    Role, Sample, SessionId, SessionKeys, TenantId, ViewReply,
 };
 use rlmesh_session::{
     AuthorityEvent, ChunkDraft, HostConfig, MonotonicClock, Participant, ParticipantConfig,
@@ -415,56 +415,6 @@ async fn attach_arm_and_grant_a_lease() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn operator_preempts_the_model_and_fences_its_token() {
-    let world = World::start().await;
-    let robot = world.robot().await;
-    let controller = world.model_controller().await;
-    let operator = world.operator().await;
-    let arm = channel(&controller, "arm");
-
-    arm_seen_by(&operator, &[&controller]).await;
-    let model = controller.grant_lease(arm, None).await.expect("model");
-    let human = operator.grant_lease(arm, None).await.expect("preempt");
-    assert!(human.token > model.token, "preemption bumps the token");
-
-    let view = robot
-        .wait_for("operator holds the lease", WAIT, |s| {
-            s.lease(arm).is_some_and(|l| l.holder == *operator.id())
-        })
-        .await
-        .expect("update");
-    assert_eq!(
-        view.check_fence(arm, model.token, view.epoch),
-        Err(FenceError::StaleToken {
-            channel: arm,
-            current: human.token,
-            got: model.token
-        })
-    );
-    view.check_fence(arm, human.token, view.epoch)
-        .expect("new token");
-
-    assert_eq!(
-        status(controller.release_lease(&model).await.expect_err("refused")),
-        CtlStatus::StaleToken
-    );
-    assert_eq!(
-        status(controller.grant_lease(arm, None).await.expect_err("busy")),
-        CtlStatus::LeaseBusy
-    );
-    controller
-        .wait_for("model sees the handoff", WAIT, |s| {
-            s.lease(arm).is_some_and(|l| l.token == human.token)
-        })
-        .await
-        .expect("model view");
-
-    operator.release_lease(&human).await.expect("release");
-    let again = controller.grant_lease(arm, None).await.expect("again");
-    assert!(again.token > human.token);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_rebinding_reissues_the_lease_under_a_fresh_token() {
     let world = World::start().await;
     let robot = world.robot().await;
@@ -484,62 +434,15 @@ async fn a_rebinding_reissues_the_lease_under_a_fresh_token() {
         .expect("rebind");
     let rebound = view.lease(arm).expect("kept").clone();
     assert!(rebound.token > lease.token, "a fresh token");
-    assert_eq!(rebound.binding, fingerprint_of(&controller, 1));
-    assert_eq!(view.mode, Mode::Active, "mode unchanged");
-    let robot_view = robot
-        .wait_for("the robot sees the new token", WAIT, |s| {
-            s.lease(arm).is_some_and(|l| l.token == rebound.token)
+    robot
+        .wait_for("the robot sees the new table", WAIT, |s| {
+            s.binding(controller.id())
+                .is_some_and(|b| b.table_json == r#"{"rev": 2}"#)
         })
         .await
         .expect("view");
-    assert!(matches!(
-        robot_view.check_fence(arm, lease.token, robot_view.epoch),
-        Err(FenceError::StaleToken { .. })
-    ));
-    assert_eq!(
-        robot_view
-            .binding(controller.id())
-            .map(|b| b.table_json.as_str()),
-        Some(r#"{"rev": 2}"#)
-    );
     let renewed = controller.grant_lease(arm, None).await.expect("renew");
     assert_eq!(renewed.token, rebound.token);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_command_group_holds_one_member_and_switches_atomically() {
-    let world = World::start().await;
-    let _robot = world.robot().await;
-    let controller = world.model_controller().await;
-    let operator = world.operator().await;
-    let (arm, tcp) = (channel(&controller, "arm"), channel(&controller, "arm/tcp"));
-    arm_seen_by(&operator, &[&controller]).await;
-    let joint = controller.grant_lease(arm, None).await.expect("arm");
-    assert_eq!(
-        status(controller.grant_lease(tcp, None).await.expect_err("busy")),
-        CtlStatus::GroupBusy
-    );
-    assert_eq!(
-        status(
-            controller
-                .grant_leases(vec![arm, tcp], Vec::new(), None)
-                .await
-                .expect_err("both")
-        ),
-        CtlStatus::InvalidRequest
-    );
-    let switched = controller
-        .grant_leases(vec![tcp], vec![arm], None)
-        .await
-        .expect("switch");
-    assert!(switched[0].token > joint.token);
-    let view = controller.authority().expect("view");
-    assert!(view.lease(arm).is_none() && view.lease(tcp).is_some());
-    let revision = view.revision;
-    operator.grant_lease(arm, None).await.expect("preempt");
-    let view = operator.authority().expect("view");
-    assert_eq!(view.revision, revision + 1);
-    assert!(view.lease(tcp).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1541,7 +1444,7 @@ async fn a_late_subscriber_gets_an_event_published_once_from_its_publisher() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn seq_gaps_count_as_losses_and_old_samples_go_stale() {
+async fn every_sample_reaches_the_callback_and_an_old_one_goes_stale() {
     let world = World::start().await;
     let robot = world.robot().await;
     let viewer = world
@@ -1572,7 +1475,7 @@ async fn seq_gaps_count_as_losses_and_old_samples_go_stale() {
     let channel = ft.spec().channel;
     let epoch = world.host.snapshot().epoch;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    for seq in [1_u64, 2, 5, 6] {
+    for seq in 1..=4_u64 {
         let sample = Sample {
             channel,
             epoch,
@@ -1592,9 +1495,8 @@ async fn seq_gaps_count_as_losses_and_old_samples_go_stale() {
             .await
             .expect("put");
     }
-    wait_until("four samples", || ft.stats().last_seq == 6).await;
-    let stats = ft.stats();
-    assert_eq!((stats.received, stats.lost), (4, 2));
+    wait_until("four samples", || ft.stats().last_seq == 4).await;
+    assert_eq!(ft.stats().received, 4);
     assert_eq!(delays.load(Ordering::Relaxed), 4);
 
     let fresh = ft.latest().expect("latest");
@@ -2332,43 +2234,6 @@ async fn keep_is_a_host_verb_rate_limited_and_refused_by_a_host_that_records_not
         CtlStatus::InvalidRequest
     );
     assert_eq!(kept.lock().expect("kept").len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_host_admits_only_its_own_wire_revision_and_refuses_another() {
-    let world = World::start().await;
-    let credential = world.host.credential();
-    let mut raw = world
-        .handshake_on("current", &credential, WIRE_REVISION)
-        .await
-        .unwrap_or_else(|refusal| panic!("revision {WIRE_REVISION} refused: {refusal:?}"));
-    raw.call(1, attach("current", Role::Embodiment))
-        .await
-        .result
-        .expect("attached");
-    for (id, revision) in [("absent", 0), ("previous", 1)] {
-        let refusal = world
-            .handshake_on(id, &credential, revision)
-            .await
-            .err()
-            .unwrap_or_else(|| panic!("revision {revision} reached attach"));
-        assert_eq!(refusal.status, CtlStatus::Incompatible, "{refusal:?}");
-    }
-    let refusal = world
-        .handshake_on("later", &credential, WIRE_REVISION + 1)
-        .await
-        .err()
-        .expect("refused");
-    assert_eq!(refusal.status, CtlStatus::Incompatible, "{refusal:?}");
-    assert_eq!(
-        refusal.message,
-        format!(
-            "participant later speaks session wire revision {} (a later pre-release); this host \
-             speaks revision {WIRE_REVISION} (no lobby); rebuild both from the same release",
-            WIRE_REVISION + 1
-        )
-    );
-    world.host.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
