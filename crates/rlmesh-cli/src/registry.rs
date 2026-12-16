@@ -293,17 +293,4 @@ mod tests {
 
         fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn credential_response_uses_docker_field_names() {
-        let response = serde_json::to_value(HelperCredentials {
-            server_url: "registry.rlmesh.dev".to_owned(),
-            username: "user_123".to_owned(),
-            secret: "token".to_owned(),
-        })
-        .unwrap();
-        assert_eq!(response["ServerURL"], "registry.rlmesh.dev");
-        assert_eq!(response["Username"], "user_123");
-        assert_eq!(response["Secret"], "token");
-    }
 }

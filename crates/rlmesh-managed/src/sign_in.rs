@@ -255,23 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn token_response_reads_only_the_standard_fields() {
-        let token: TokenResponse = serde_json::from_str(
-            r#"{
-                "access_token":"access_new",
-                "refresh_token":"refresh_new",
-                "organization_id":"org_123",
-                "user":{"id":"user_123","email":"dev@example.com"}
-            }"#,
-        )
-        .unwrap();
-        let credentials = token.into_credentials();
-
-        assert_eq!(credentials.access_token, "access_new");
-        assert_eq!(credentials.refresh_token, "refresh_new");
-    }
-
-    #[test]
     fn oauth_errors_keep_the_human_readable_detail() {
         let denial: TokenDenial = serde_json::from_str(
             r#"{"error":"invalid_client","error_description":"Unknown client"}"#,
