@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::wire::{AuthoritySnapshot, ParticipantId, SessionId, SessionKeys};
+use crate::wire::{AuthoritySnapshot, ParticipantId, ParticipantReport, SessionId, SessionKeys};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -99,6 +99,7 @@ impl HostActor {
         &mut self,
         cancel: CancellationToken,
         mut heartbeats: mpsc::Receiver<(ParticipantId, crate::wire::Heartbeat, i64)>,
+        mut reports: mpsc::Receiver<(ParticipantId, u32, ParticipantReport)>,
         mut access: mpsc::UnboundedReceiver<AccessChange>,
         (handshakes, ctl, state, views): (Queries, Queries, Queries, Queries),
         presence: zenoh::pubsub::Subscriber<Fifo<zenoh::sample::Sample>>,
@@ -147,6 +148,9 @@ impl HostActor {
                 },
                 Some((from, heartbeat, t2_ns)) = heartbeats.recv() => {
                     Input::Heartbeat { from, heartbeat, t2_ns }
+                }
+                Some((from, generation, report)) = reports.recv() => {
+                    Input::Report { from, generation, report }
                 }
                 Some((change, applied)) = access.recv() => {
                     done = Some(applied);

@@ -15,7 +15,6 @@ use zenoh::Wait;
 
 use crate::authority::Identity;
 use crate::clock::Clock;
-use crate::host::lock;
 use crate::host::state::PeerSeal;
 
 pub(super) struct Peer {
@@ -39,9 +38,12 @@ pub(super) type SharedPeers = Arc<RwLock<Peers>>;
 pub(super) type Echoes =
     Arc<RwLock<HashMap<ParticipantId, (u32, Arc<zenoh::pubsub::Publisher<'static>>)>>>;
 
+pub(super) type ReportTx = mpsc::Sender<(ParticipantId, u32, ParticipantReport)>;
+
 pub(super) fn on_report_sample(
     keys: &SessionKeys,
     peers: &SharedPeers,
+    queue: &ReportTx,
     sample: &zenoh::sample::Sample,
 ) {
     let key = sample.key_expr().as_str();
@@ -63,7 +65,14 @@ pub(super) fn on_report_sample(
         }
     };
     match report {
-        Ok(report) if report.participant == id => *lock(&peer.report) = Some(report),
+        Ok(report) if report.participant == id => {
+            if queue
+                .try_send((id, peer.seal.generation(), report))
+                .is_err()
+            {
+                warn!("host overloaded: report dropped");
+            }
+        }
         Ok(_) => warn!(%id, "report key and body disagree"),
         Err(err) => debug!(%id, %err, "undecodable report"),
     }

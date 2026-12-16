@@ -1,7 +1,7 @@
 //! Heartbeats, presence and link health, and which echo publishers to declare.
 
 use crate::wire::codec;
-use crate::wire::{HostHealth, LinkHealth, ParticipantId};
+use crate::wire::{HostHealth, LinkHealth, ParticipantId, ParticipantReport};
 use rlmesh_protocol::crypto::SignedKind;
 use tracing::debug;
 
@@ -39,6 +39,25 @@ impl HostState {
                 .on_round_trip(sample.rtt_ns().max(0).unsigned_abs());
         }
         self.authority.heartbeat(&id, heartbeat.epoch, t2);
+    }
+
+    pub(super) fn on_report(
+        &mut self,
+        id: &ParticipantId,
+        generation: u32,
+        report: ParticipantReport,
+    ) {
+        let Some(peer) = self
+            .peers
+            .read()
+            .ok()
+            .and_then(|p| p.current.get(id).cloned())
+        else {
+            return;
+        };
+        if peer.identity.generation == generation {
+            *lock(&peer.report) = Some(report);
+        }
     }
 
     pub(super) fn on_presence(&mut self, key: &str, deleted: bool) {

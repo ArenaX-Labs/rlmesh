@@ -57,6 +57,7 @@ use crate::metrics::ParticipantHealth;
 use crate::transport::{CONTROL_PRIORITY, RESENT_CONGESTION, TrafficClass, Transport};
 
 const HEARTBEAT_QUEUE: usize = 4096;
+const REPORT_QUEUE: usize = 4096;
 const PRESENCE_QUERY: Duration = Duration::from_millis(500);
 
 /// The operating system's RNG: host keys, handshake ephemerals and
@@ -144,12 +145,13 @@ impl SessionHost {
                 }
             })
             .await?;
+        let (report_tx, report_rx) = mpsc::channel(REPORT_QUEUE);
         let reports = transport
             .session(TrafficClass::Data)
             .declare_subscriber(keys.reports())
             .callback({
                 let (keys, peers) = (keys.clone(), peers.clone());
-                move |sample| on_report_sample(&keys, &peers, &sample)
+                move |sample| on_report_sample(&keys, &peers, &report_tx, &sample)
             })
             .await?;
         let handshakes = control.declare_queryable(keys.handshake()).await?;
@@ -255,6 +257,7 @@ impl SessionHost {
                     .run(
                         cancel,
                         hb_rx,
+                        report_rx,
                         access_rx,
                         (handshakes, ctl, state_queries, views),
                         presence,

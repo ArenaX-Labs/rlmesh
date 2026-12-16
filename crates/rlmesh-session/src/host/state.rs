@@ -37,8 +37,8 @@ use crate::metrics::{LinkStats, ParticipantHealth};
 use crate::quiet::Quiet;
 use crate::wire::{
     AuthoritySnapshot, ChunkTiming, ClockRefusal, CtlError, DatagramOffer, DatagramStats,
-    DeviceView, Epoch, Heartbeat, IssuedKey, Lease, LeaseToken, ParticipantId, SessionId,
-    SessionKeys, StreamSpec, TenantId,
+    DeviceView, Epoch, Heartbeat, IssuedKey, Lease, LeaseToken, ParticipantId, ParticipantReport,
+    SessionId, SessionKeys, StreamSpec, TenantId,
 };
 
 /// What the decision half runs on: the plain values of a [`crate::HostConfig`].
@@ -94,6 +94,12 @@ pub(in crate::host) enum Input {
         from: ParticipantId,
         heartbeat: Heartbeat,
         t2_ns: i64,
+    },
+    /// A report the callback opened under `from`'s generation `generation`.
+    Report {
+        from: ParticipantId,
+        generation: u32,
+        report: ParticipantReport,
     },
     /// A participant's liveliness token on `key` was declared or withdrawn.
     Presence { key: String, deleted: bool },
@@ -421,6 +427,11 @@ impl HostState {
                 heartbeat,
                 t2_ns,
             } => self.on_heartbeat(from, heartbeat, t2_ns),
+            Input::Report {
+                from,
+                generation,
+                report,
+            } => self.on_report(&from, generation, report),
             Input::Presence { key, deleted } => self.on_presence(&key, deleted),
             Input::Access(change) => {
                 let applied = match change {

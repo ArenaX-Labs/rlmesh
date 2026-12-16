@@ -1,5 +1,5 @@
 use super::*;
-use crate::wire::{DataPath, TimingSample};
+use crate::wire::{DataPath, Epoch, ParticipantReport, TimingSample};
 
 fn rows(outputs: Vec<Output>) -> Vec<ParticipantHealth> {
     match <[Output; 1]>::try_from(outputs) {
@@ -93,6 +93,78 @@ fn a_heartbeat_fills_its_links_health_row_and_one_from_a_stranger_is_ignored() {
     assert_eq!(
         (robot.heartbeats, robot.queue_depth, robot.rejected.clone()),
         (1, 3, vec![(Rejection::NoLease, 2)])
+    );
+}
+
+fn report_from(client: &Client, sent_ns: i64) -> Input {
+    Input::Report {
+        from: client.id.clone(),
+        generation: client.link.accept().generation,
+        report: ParticipantReport {
+            participant: client.id.clone(),
+            epoch: Epoch(0),
+            sent_ns,
+            streams: Vec::new(),
+            run: None,
+        },
+    }
+}
+
+fn reports_in_health(host: &mut Host, now: i64, observer: &Client) -> Vec<(String, Option<i64>)> {
+    let outputs = host.step(now, Input::HealthOut);
+    let sent = published(&outputs, &Topic::HostHealth);
+    let health = auth::open_health(
+        &mut observer.link.host_verifier(),
+        &host.state.keys.host_health(),
+        sent[0],
+    )
+    .expect("signed health");
+    health
+        .links
+        .into_iter()
+        .map(|l| {
+            let id = l.participant.expect("a participant").to_string();
+            (id, l.report.map(|r| r.sent_ns))
+        })
+        .collect()
+}
+
+#[test]
+fn a_report_reaches_signed_health_only_from_a_participants_generation_in_effect() {
+    let (mut host, _) = Host::new();
+    let observer = host.attach(T0, "observer", Role::Observer);
+    let old = host.attach(T0, "twin", Role::Observer);
+    let (mut restarted, _) = host.handshake(T0 + MS, "twin");
+    host.call(T0 + MS, &mut restarted, 1, attach("twin", Role::Observer))
+        .result
+        .expect("attached");
+    let (mut late, _) = host.handshake(T0 + MS, "late");
+    let mut stranger = report_from(&late, 4);
+    if let Input::Report { from, report, .. } = &mut stranger {
+        *from = pid("stranger");
+        report.participant = pid("stranger");
+    }
+
+    for input in [
+        report_from(&restarted, 1),
+        report_from(&old, 2),
+        report_from(&late, 3),
+        stranger,
+    ] {
+        let outputs = host.step(T0 + 2 * MS, input);
+        assert!(outputs.is_empty(), "{:?}", labels(&outputs));
+    }
+    host.call(T0 + 3 * MS, &mut late, 1, attach("late", Role::Observer))
+        .result
+        .expect("attached");
+
+    assert_eq!(
+        reports_in_health(&mut host, T0 + 4 * MS, &observer),
+        [
+            ("late".into(), None),
+            ("observer".into(), None),
+            ("twin".into(), Some(1)),
+        ]
     );
 }
 
