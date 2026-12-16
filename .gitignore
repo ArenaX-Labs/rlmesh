@@ -21,6 +21,7 @@ python/src/rlmesh/_bin/
 # Python
 .venv*/
 .pytest_cache/
+MUJOCO_LOG.TXT
 .ruff_cache/
 build/
 dist/

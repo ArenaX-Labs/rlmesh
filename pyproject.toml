@@ -21,7 +21,7 @@ dev = [
   "rlmesh-system-fixtures",
   "scipy",
 ]
-mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "mcap==1.6.0"]
+mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "mcap==1.6.0", "imageio>=2.38.0"]
 
 [tool.basedpyright]
 include = [
