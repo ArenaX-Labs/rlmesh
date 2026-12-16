@@ -543,35 +543,39 @@ fn cam_advisories(shape: Vec<i64>, layout: ImageLayout) -> Vec<String> {
 }
 
 #[test]
-fn mislabeled_hwc_layout_advises_chw() {
-    let advisories = cam_advisories(vec![3, 224, 224], ImageLayout::Hwc);
-    assert!(
-        advisories
-            .iter()
-            .any(|a| a.contains("layout=hwc") && a.contains("looks like chw")),
-        "expected a chw layout hint, got: {advisories:?}"
-    );
-}
-
-#[test]
-fn mislabeled_chw_layout_advises_hwc() {
-    let advisories = cam_advisories(vec![224, 224, 3], ImageLayout::Chw);
-    assert!(
-        advisories
-            .iter()
-            .any(|a| a.contains("layout=chw") && a.contains("looks like hwc")),
-        "expected an hwc layout hint, got: {advisories:?}"
-    );
-}
-
-#[test]
-fn correctly_labeled_image_has_no_layout_advisory() {
-    assert!(cam_advisories(vec![224, 224, 3], ImageLayout::Hwc).is_empty());
-}
-
-#[test]
-fn legit_many_channel_image_stays_silent() {
-    assert!(cam_advisories(vec![224, 224, 6], ImageLayout::Hwc).is_empty());
+fn a_mislabeled_image_layout_draws_a_hint() {
+    for (case, shape, layout, hint) in [
+        (
+            "hwc label on a chw shape",
+            vec![3, 224, 224],
+            ImageLayout::Hwc,
+            Some(("layout=hwc", "looks like chw")),
+        ),
+        (
+            "chw label on an hwc shape",
+            vec![224, 224, 3],
+            ImageLayout::Chw,
+            Some(("layout=chw", "looks like hwc")),
+        ),
+        (
+            "correct hwc label",
+            vec![224, 224, 3],
+            ImageLayout::Hwc,
+            None,
+        ),
+        ("six-channel hwc", vec![224, 224, 6], ImageLayout::Hwc, None),
+    ] {
+        let advisories = cam_advisories(shape, layout);
+        match hint {
+            Some((label, guess)) => assert!(
+                advisories
+                    .iter()
+                    .any(|a| a.contains(label) && a.contains(guess)),
+                "{case}: {advisories:?}"
+            ),
+            None => assert!(advisories.is_empty(), "{case}: {advisories:?}"),
+        }
+    }
 }
 
 #[test]

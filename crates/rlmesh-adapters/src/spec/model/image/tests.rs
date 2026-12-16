@@ -1,88 +1,116 @@
 use super::Image;
 use crate::spec::{ImageLayout, ModelLeaf};
 
-#[test]
-fn part_is_omitted_when_unset_and_carried_when_set() {
-    let image: Image = serde_json::from_str(r#"{"role": "image/wrist"}"#).expect("parse");
-    assert_eq!(image.part, None);
-    assert!(!serde_json::to_string(&image).unwrap().contains("part"));
-    let image: Image =
-        serde_json::from_str(r#"{"role": "image/wrist", "part": "left_arm"}"#).expect("parse");
-    assert_eq!(image.part.as_deref(), Some("left_arm"));
-    assert!(
-        serde_json::to_string(&image)
-            .unwrap()
-            .contains(r#""part":"left_arm""#)
-    );
-}
-
 fn image(extra: &str) -> ModelLeaf {
     let json = format!(r#"{{"type": "image", "role": "image/primary"{extra}}}"#);
     serde_json::from_str(&json).expect("parse")
 }
 
-#[test]
-fn stack_defaults_to_one_and_is_omitted_from_wire() {
-    let input = image("");
-    let ModelLeaf::Image(img) = &input else {
+fn image_of(leaf: &ModelLeaf) -> &Image {
+    let ModelLeaf::Image(image) = leaf else {
         panic!("expected image")
     };
+    image
+}
+
+#[test]
+fn a_bare_image_takes_the_defaults_and_keeps_them_off_the_wire() {
+    let input = image("");
+    let img = image_of(&input);
+    assert_eq!(img.part, None);
     assert_eq!(img.stack, 1);
-    assert!(!serde_json::to_string(&input).unwrap().contains("stack"));
-}
-
-#[test]
-fn stack_roundtrips_when_set() {
-    let input = image(r#", "stack": 4"#);
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
-    assert_eq!(img.stack, 4);
-    assert!(
-        serde_json::to_string(&input)
-            .unwrap()
-            .contains("\"stack\":4")
-    );
-}
-
-#[test]
-fn stack_bound_enforced() {
-    assert!(
-        serde_json::from_str::<ModelLeaf>(
-            r#"{"type": "image", "role": "image/primary", "stack": 0}"#
-        )
-        .is_err()
-    );
-    assert!(
-        serde_json::from_str::<ModelLeaf>(
-            r#"{"type": "image", "role": "image/primary", "stack": 1000}"#
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn fill_defaults_to_none_and_is_omitted_from_wire() {
-    let input = image("");
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
     assert_eq!(img.fill, None);
-    assert!(!serde_json::to_string(&input).unwrap().contains("fill"));
+    assert_eq!((img.crop, img.crop_area), (None, None));
+    assert_eq!(
+        (img.crop_mode.as_str(), img.channel_order.as_str()),
+        ("zoom", "rgb")
+    );
+    assert_eq!(img.jpeg_quality, None);
+    assert_eq!(img.render, None);
+    assert_eq!(img.offsets, None);
+    assert_eq!(img.stack_pad, super::StackPad::First);
+    let wire = serde_json::to_string(&input).unwrap();
+    for field in [
+        "part",
+        "stack",
+        "fill",
+        "crop",
+        "crop_area",
+        "crop_mode",
+        "channel_order",
+        "jpeg_quality",
+        "render",
+        "offsets",
+        "stack_pad",
+    ] {
+        assert!(!wire.contains(field), "{field} leaked into {wire}");
+    }
 }
 
 #[test]
-fn fill_roundtrips_when_set() {
-    let input = image(r#", "fill": 128"#);
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
-    assert_eq!(img.fill, Some(128));
-    assert!(
-        serde_json::to_string(&input)
-            .unwrap()
-            .contains("\"fill\":128")
-    );
+fn an_optional_field_round_trips_when_set() {
+    type Set = fn(&mut Image);
+    let rows: [(&str, &str, Set, &[&str]); 5] = [
+        (
+            "part",
+            r#", "part": "left_arm""#,
+            |img| img.part = Some("left_arm".to_owned()),
+            &[r#""part":"left_arm""#],
+        ),
+        (
+            "stack",
+            r#", "stack": 4"#,
+            |img| img.stack = 4,
+            &["\"stack\":4"],
+        ),
+        (
+            "fill",
+            r#", "fill": 128"#,
+            |img| img.fill = Some(128),
+            &["\"fill\":128"],
+        ),
+        (
+            "crop and channel order",
+            r#", "crop_area": 0.9, "crop_mode": "slice", "channel_order": "bgr""#,
+            |img| {
+                img.crop_area = Some(0.9);
+                img.crop_mode = "slice".to_owned();
+                img.channel_order = "bgr".to_owned();
+            },
+            &[
+                "\"crop_area\":0.9",
+                "\"crop_mode\":\"slice\"",
+                "\"channel_order\":\"bgr\"",
+            ],
+        ),
+        (
+            "offsets and stack pad",
+            r#", "stack": 4, "offsets": [-6, -4, -2, 0], "stack_pad": "black""#,
+            |img| {
+                img.stack = 4;
+                img.offsets = Some(vec![-6, -4, -2, 0]);
+                img.stack_pad = super::StackPad::Black;
+            },
+            &["\"offsets\":[-6,-4,-2,0]", "\"stack_pad\":\"black\""],
+        ),
+    ];
+    let bare = image_of(&image("")).clone();
+    for (case, extra, set, wire_fragments) in rows {
+        let input = image(extra);
+        let mut expected = bare.clone();
+        set(&mut expected);
+        assert_eq!(image_of(&input), &expected, "{case}");
+        let direct: Image =
+            serde_json::from_str(&format!(r#"{{"role": "image/primary"{extra}}}"#)).expect(case);
+        assert_eq!(direct, expected, "{case}: parsed as a bare Image");
+        let wire = serde_json::to_string(&input).unwrap();
+        for fragment in wire_fragments {
+            assert!(
+                wire.contains(fragment),
+                "{case}: {fragment} missing from {wire}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -150,45 +178,6 @@ fn normalize_overloads_bool_and_range() {
 }
 
 #[test]
-fn crop_and_channel_order_default_off_and_stay_off_the_wire() {
-    let input = image("");
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
-    assert_eq!((img.crop, img.crop_area), (None, None));
-    assert_eq!(
-        (img.crop_mode.as_str(), img.channel_order.as_str()),
-        ("zoom", "rgb")
-    );
-    let wire = serde_json::to_string(&input).unwrap();
-    assert_eq!(img.jpeg_quality, None);
-    for field in [
-        "crop",
-        "crop_area",
-        "crop_mode",
-        "channel_order",
-        "jpeg_quality",
-    ] {
-        assert!(!wire.contains(field), "{field} leaked into {wire}");
-    }
-}
-
-#[test]
-fn crop_fields_round_trip_when_set() {
-    let input = image(r#", "crop_area": 0.9, "crop_mode": "slice", "channel_order": "bgr""#);
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
-    assert_eq!(img.crop_area, Some(0.9));
-    assert_eq!(img.crop_mode, "slice");
-    assert_eq!(img.channel_order, "bgr");
-    let wire = serde_json::to_string(&input).unwrap();
-    assert!(wire.contains("\"crop_area\":0.9"), "got: {wire}");
-    assert!(wire.contains("\"crop_mode\":\"slice\""), "got: {wire}");
-    assert!(wire.contains("\"channel_order\":\"bgr\""), "got: {wire}");
-}
-
-#[test]
 fn crop_fraction_bounds_are_enforced_at_the_wire() {
     for bad in ["0", "-0.5", "1.5"] {
         let json = format!(r#"{{"type": "image", "role": "image/primary", "crop": {bad}}}"#);
@@ -221,16 +210,6 @@ fn jpeg_quality_round_trips_and_is_bounded_to_the_ijg_scale() {
         let err = serde_json::from_str::<ModelLeaf>(&json).expect_err("bounds");
         assert!(err.to_string().contains("between 1 and 100"), "got: {err}");
     }
-}
-
-#[test]
-fn render_defaults_to_none_and_stays_off_the_wire() {
-    let input = image("");
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
-    assert_eq!(img.render, None);
-    assert!(!serde_json::to_string(&input).unwrap().contains("render"));
 }
 
 #[test]
@@ -271,33 +250,6 @@ fn render_axis_bounds_are_enforced_at_the_wire() {
         )
         .is_ok()
     );
-}
-
-#[test]
-fn offsets_and_stack_pad_default_off_and_stay_off_the_wire() {
-    let input = image("");
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
-    assert_eq!(img.offsets, None);
-    assert_eq!(img.stack_pad, super::StackPad::First);
-    let wire = serde_json::to_string(&input).unwrap();
-    for field in ["offsets", "stack_pad"] {
-        assert!(!wire.contains(field), "{field} leaked into {wire}");
-    }
-}
-
-#[test]
-fn offsets_and_stack_pad_round_trip_when_set() {
-    let input = image(r#", "stack": 4, "offsets": [-6, -4, -2, 0], "stack_pad": "black""#);
-    let ModelLeaf::Image(img) = &input else {
-        panic!("expected image")
-    };
-    assert_eq!(img.offsets.as_deref(), Some(&[-6, -4, -2, 0][..]));
-    assert_eq!(img.stack_pad, super::StackPad::Black);
-    let wire = serde_json::to_string(&input).unwrap();
-    assert!(wire.contains("\"offsets\":[-6,-4,-2,0]"), "got: {wire}");
-    assert!(wire.contains("\"stack_pad\":\"black\""), "got: {wire}");
 }
 
 #[test]

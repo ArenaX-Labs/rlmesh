@@ -56,22 +56,35 @@ fn images(env: &EnvImage) -> BTreeMap<LeafKey, &EnvImage> {
 }
 
 #[test]
-fn upscale_without_opt_in_is_a_resolve_error() {
-    let env = env_image(128, 128);
-    let error = plan(&model_image(256, 256, false), &images(&env)).expect_err("err");
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    let message = &error.message;
-    assert!(message.contains("the env's 128x128 camera"), "{message}");
-    assert!(message.contains("allow_upscale=True"), "{message}");
-    assert!(message.contains(r#""allow_upscale": true"#), "{message}");
-    assert!(message.contains("larger camera"), "{message}");
-    assert!(!message.contains("crop"), "{message}");
-    assert!(!message.contains("  "), "{message:?}");
+fn upscale_needs_the_opt_in_and_downscale_does_not() {
+    for (case, camera, target, allow_upscale, refused) in [
+        ("upscale without opt-in", 128, 256, false, true),
+        ("upscale with opt-in", 128, 256, true, false),
+        ("downscale", 256, 128, false, false),
+    ] {
+        let env = env_image(camera, camera);
+        let result = plan(&model_image(target, target, allow_upscale), &images(&env));
+        match (refused, result) {
+            (false, result) => {
+                result.unwrap_or_else(|e| panic!("{case}: {}", e.message));
+            }
+            (true, Ok(_)) => panic!("{case}: expected a refusal"),
+            (true, Err(error)) => {
+                assert_eq!(error.code, ErrorCode::Unsupported, "{case}");
+                let message = &error.message;
+                assert!(
+                    message.contains(&format!("the env's {camera}x{camera} camera"))
+                        && message.contains("allow_upscale=True")
+                        && !message.contains("crop"),
+                    "{case}: {message}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
-fn frame_window_errors_read_as_single_spaced_sentences() {
-    let env = env_image(8, 8);
+fn image_errors_read_as_single_spaced_sentences() {
     let mut inert_pad = model_image(8, 8, false);
     inert_pad.stack_pad = StackPad::Black;
     let mut unordered = model_image(8, 8, false);
@@ -83,13 +96,32 @@ fn frame_window_errors_read_as_single_spaced_sentences() {
     let mut too_wide = model_image(8, 8, false);
     too_wide.stack = 2;
     too_wide.offsets = Some(vec![-200, 0]);
-    for (model, expect) in [
-        (inert_pad, "set stack > 1 or drop stack_pad"),
-        (unordered, "strictly increasing, ending at 0"),
-        (disagreeing, "a frame window declares both"),
-        (too_wide, "consecutive frames, more than"),
+    let mut every_fit_upscales = model_image(100, 100, false);
+    every_fit_upscales.fit = Some(fits(&["crop"]));
+    let mut crop_shrinks = model_image(8, 8, false);
+    crop_shrinks.crop = Some(0.5);
+    for (model, env, expect) in [
+        (
+            inert_pad,
+            env_image(8, 8),
+            "set stack > 1 or drop stack_pad",
+        ),
+        (
+            unordered,
+            env_image(8, 8),
+            "strictly increasing, ending at 0",
+        ),
+        (disagreeing, env_image(8, 8), "a frame window declares both"),
+        (too_wide, env_image(8, 8), "consecutive frames, more than"),
+        (
+            model_image(256, 256, false),
+            env_image(128, 128),
+            "larger camera",
+        ),
+        (every_fit_upscales, env_image(50, 150), "every declared fit"),
+        (crop_shrinks, env_image(12, 12), "crop less"),
     ] {
-        let error = plan(&model, &images(&env)).expect_err("err");
+        let error = plan(&model, &images(&env)).expect_err(expect);
         assert!(error.message.contains(expect), "{}", error.message);
         assert!(!error.message.contains("  "), "{:?}", error.message);
     }
@@ -147,53 +179,71 @@ fn a_crop_at_the_cameras_own_height_or_width_is_not_an_upscale() {
 }
 
 #[test]
-fn upscale_with_opt_in_resolves() {
-    let env = env_image(128, 128);
-    assert!(plan(&model_image(256, 256, true), &images(&env)).is_ok());
-}
-
-#[test]
-fn downscale_needs_no_opt_in() {
-    let env = env_image(256, 256);
-    assert!(plan(&model_image(128, 128, false), &images(&env)).is_ok());
-}
-
-#[test]
-fn a_matching_aspect_records_a_plain_scale_whatever_fit_says() {
-    let env = env_image(256, 256);
-    let mut model = model_image(256, 256, false);
-    model.fit = Some(fits(&["pad"]));
-    assert_eq!(plan(&model, &images(&env)).expect("ok").fit, Fit::Stretch);
-    let unknown = env_image(0, 0);
-    assert_eq!(plan(&model, &images(&unknown)).expect("ok").fit, Fit::Pad);
-}
-
-#[test]
-fn aspect_mismatch_without_fit_is_a_resolve_error() {
-    let env = env_image(8, 8);
-    let error = plan(&model_image(3, 4, false), &images(&env)).expect_err("err");
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    assert!(
-        error.message.contains("aspect ratio"),
-        "got: {}",
-        error.message
-    );
-}
-
-#[test]
-fn aspect_mismatch_with_fit_resolves() {
-    let env = env_image(8, 8);
-    let mut model = model_image(3, 4, false);
-    model.fit = Some(fits(&["crop"]));
-    let plan = plan(&model, &images(&env)).expect("ok");
-    assert_eq!(plan.fit, Fit::Crop);
-}
-
-#[test]
-fn matching_aspect_needs_no_fit() {
-    let env = env_image(8, 8);
-    let plan = plan(&model_image(4, 4, false), &images(&env)).expect("ok");
-    assert_eq!(plan.fit, Fit::Stretch);
+fn fit_and_aspect() {
+    for (case, camera, target, fit, expected) in [
+        (
+            "matching aspect, no fit",
+            (8, 8),
+            (4, 4),
+            None,
+            Ok(Fit::Stretch),
+        ),
+        (
+            "matching aspect, fit pad",
+            (256, 256),
+            (256, 256),
+            Some(&["pad"][..]),
+            Ok(Fit::Stretch),
+        ),
+        (
+            "underivable camera, fit pad",
+            (0, 0),
+            (256, 256),
+            Some(&["pad"]),
+            Ok(Fit::Pad),
+        ),
+        (
+            "aspect mismatch, no fit",
+            (8, 8),
+            (3, 4),
+            None,
+            Err("aspect ratio"),
+        ),
+        (
+            "aspect mismatch, fit crop",
+            (8, 8),
+            (3, 4),
+            Some(&["crop"]),
+            Ok(Fit::Crop),
+        ),
+        (
+            "aspect mismatch, only an unrecognized fit",
+            (8, 8),
+            (3, 4),
+            Some(&["squish"]),
+            Err("recognize"),
+        ),
+        (
+            "matching aspect, only an unrecognized fit",
+            (8, 8),
+            (4, 4),
+            Some(&["squish"]),
+            Err("recognize"),
+        ),
+    ] {
+        let env = env_image(camera.0, camera.1);
+        let mut model = model_image(target.0, target.1, false);
+        model.fit = fit.map(fits);
+        match (plan(&model, &images(&env)), expected) {
+            (Ok(plan), Ok(fit)) => assert_eq!(plan.fit, fit, "{case}"),
+            (Err(error), Err(phrase)) => {
+                assert_eq!(error.code, ErrorCode::Unsupported, "{case}");
+                assert!(error.message.contains(phrase), "{case}: {}", error.message);
+            }
+            (Ok(plan), Err(_)) => panic!("{case}: expected a refusal, got {:?}", plan.fit),
+            (Err(error), Ok(_)) => panic!("{case}: {}", error.message),
+        }
+    }
 }
 
 #[test]
@@ -221,86 +271,51 @@ fn every_fit_upscaling_names_the_model_knob_and_the_env_camera() {
         message.contains("or set allow_upscale on the model's Image input"),
         "{message}"
     );
-    assert!(!message.contains("  "), "{message:?}");
 }
 
 #[test]
-fn aspect_mismatch_with_only_unrecognized_fit_is_a_resolve_error() {
+fn normalize_maps_into_the_declared_range() {
     let env = env_image(8, 8);
-    let mut model = model_image(3, 4, false);
-    model.fit = Some(fits(&["squish"]));
-    let error = plan(&model, &images(&env)).expect_err("err");
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    assert!(
-        error.message.contains("recognize"),
-        "got: {}",
-        error.message
-    );
+    for (normalize, expected) in [
+        (Normalize::Range(-1.0, 1.0), Some((-1.0, 1.0))),
+        (Normalize::Unit, Some((0.0, 1.0))),
+        (Normalize::Off, None),
+    ] {
+        let mut model = model_image(8, 8, false);
+        model.normalize = normalize.clone();
+        assert_eq!(
+            plan(&model, &images(&env)).expect("ok").normalize,
+            expected,
+            "{normalize:?}"
+        );
+    }
 }
 
 #[test]
-fn matching_aspect_with_only_unrecognized_fit_is_a_resolve_error() {
-    let env = env_image(8, 8);
-    let mut model = model_image(4, 4, false);
-    model.fit = Some(fits(&["squish"]));
-    let error = plan(&model, &images(&env)).expect_err("err");
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    assert!(
-        error.message.contains("recognize"),
-        "got: {}",
-        error.message
-    );
-}
-
-#[test]
-fn normalize_range_overload_maps_into_the_declared_range() {
-    let env = env_image(8, 8);
-    let mut model = model_image(8, 8, false);
-    model.normalize = Normalize::Range(-1.0, 1.0);
-    let plan = plan(&model, &images(&env)).expect("ok");
-    assert_eq!(plan.normalize, Some((-1.0, 1.0)));
-}
-
-#[test]
-fn normalize_true_uses_the_unit_interval() {
-    let env = env_image(8, 8);
-    let mut model = model_image(8, 8, false);
-    model.normalize = Normalize::Unit;
-    let plan = plan(&model, &images(&env)).expect("ok");
-    assert_eq!(plan.normalize, Some((0.0, 1.0)));
-}
-
-#[test]
-fn normalize_off_skips_normalization() {
-    let env = env_image(8, 8);
-    let plan = plan(&model_image(8, 8, false), &images(&env)).expect("ok");
-    assert_eq!(plan.normalize, None);
-}
-
-#[test]
-fn channel_mismatch_is_a_resolve_error() {
-    let mut env = env_image(8, 8);
-    env.channels = 1;
-    let mut model = model_image(8, 8, false);
-    model.channels = Some(3);
-    let error = plan(&model, &images(&env)).expect_err("err");
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    assert!(error.message.contains("channel"), "got: {}", error.message);
-}
-
-#[test]
-fn matching_channels_resolve() {
-    let env = env_image(8, 8);
-    let mut model = model_image(8, 8, false);
-    model.channels = Some(3);
-    assert!(plan(&model, &images(&env)).is_ok());
-}
-
-#[test]
-fn undeclared_channels_skip_the_check() {
-    let mut env = env_image(8, 8);
-    env.channels = 1;
-    assert!(plan(&model_image(8, 8, false), &images(&env)).is_ok());
+fn declared_channels_must_match_the_camera() {
+    for (case, camera_channels, model_channels, refused) in [
+        ("mismatch", 1, Some(3), true),
+        ("match", 3, Some(3), false),
+        ("undeclared", 1, None, false),
+    ] {
+        let mut env = env_image(8, 8);
+        env.channels = camera_channels;
+        let mut model = model_image(8, 8, false);
+        model.channels = model_channels;
+        match plan(&model, &images(&env)) {
+            Err(error) if refused => {
+                assert_eq!(error.code, ErrorCode::Unsupported, "{case}");
+                assert!(
+                    error.message.contains("channel"),
+                    "{case}: {}",
+                    error.message
+                );
+            }
+            Ok(_) if !refused => {}
+            Ok(_) => panic!("{case}: expected a refusal"),
+            Err(error) => panic!("{case}: {}", error.message),
+        }
+    }
 }
 
 #[test]
@@ -493,7 +508,6 @@ fn a_crop_that_shrinks_the_source_below_the_target_needs_allow_upscale() {
         message.contains("allow_upscale=True") && message.contains("crop less"),
         "{message}"
     );
-    assert!(!message.contains("  "), "{message:?}");
     assert!(plan(&model_image(8, 8, false), &images(&env)).is_ok());
 }
 

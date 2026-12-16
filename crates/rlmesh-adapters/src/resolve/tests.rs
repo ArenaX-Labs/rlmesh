@@ -52,100 +52,61 @@ mod unknown_kind {
     }
 
     #[test]
-    fn referenced_unknown_obs_kind_is_unsupported_kind() {
-        let env_tags = format!(
-            r#"{{"observation":{{"sensor":{{"type":"lidar","role":"weird"}}}},"action":{ACTION_TAGS}}}"#
-        );
-        let obs_space = r#"{"kind":"dict","dtype":"unspecified","keys":["sensor"],"children":[
+    fn a_referenced_unknown_kind_is_unsupported_kind() {
+        let one_sensor = r#"{"kind":"dict","dtype":"unspecified","keys":["sensor"],"children":[
             {"kind":"box","shape":[4],"dtype":"float32"}]}"#;
-        let model = format!(
-            r#"{{"input":{{"s":{{"type":"state","components":["weird"]}}}},"output":{ACTION_OUT}}}"#
-        );
-        let err = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model).expect_err("unsupported");
-        assert_eq!(err.code, ErrorCode::UnsupportedKind);
-        assert!(
-            err.message.contains("upgrade the runtime"),
-            "got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn optional_state_referencing_unknown_kind_is_unsupported_kind() {
-        let env_tags = format!(
-            r#"{{"observation":{{"sensor":{{"type":"lidar","role":"weird"}}}},"action":{ACTION_TAGS}}}"#
-        );
-        let obs_space = r#"{"kind":"dict","dtype":"unspecified","keys":["sensor"],"children":[
+        let one_note = r#"{"kind":"dict","dtype":"unspecified","keys":["note"],"children":[
             {"kind":"box","shape":[4],"dtype":"float32"}]}"#;
-        let model = format!(
-            r#"{{"input":{{"s":{{"type":"state","components":[{{"role":"weird","dim":4,"optional":true}}]}}}},"output":{ACTION_OUT}}}"#
-        );
-        let err = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model).expect_err("unsupported");
-        assert_eq!(err.code, ErrorCode::UnsupportedKind);
-        assert!(
-            err.message.contains("upgrade the runtime"),
-            "got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn filled_text_referencing_unknown_kind_is_unsupported_kind() {
-        let env_tags = format!(
-            r#"{{"observation":{{"note":{{"type":"richtext","role":"instruction"}}}},"action":{ACTION_TAGS}}}"#
-        );
-        let obs_space = r#"{"kind":"dict","dtype":"unspecified","keys":["note"],"children":[
-            {"kind":"box","shape":[4],"dtype":"float32"}]}"#;
-        let model = format!(
-            r#"{{"input":{{"t":{{"type":"text","role":"instruction","fill":"hi"}}}},"output":{ACTION_OUT}}}"#
-        );
-        let err = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model).expect_err("unsupported");
-        assert_eq!(err.code, ErrorCode::UnsupportedKind);
-        assert!(
-            err.message.contains("upgrade the runtime"),
-            "got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn lone_camera_fallback_does_not_bind_an_unknown_kind_role() {
-        let env_tags = format!(
-            r#"{{"observation":{{"cam":{{"type":"image","role":"image/primary"}},
-                "extra":{{"type":"lidar","role":"image/overhead"}}}},"action":{ACTION_TAGS}}}"#
-        );
-        let obs_space = r#"{"kind":"dict","dtype":"unspecified","keys":["cam","extra"],"children":[
+        let cam_and_extra = r#"{"kind":"dict","dtype":"unspecified","keys":["cam","extra"],"children":[
             {"kind":"box","shape":[4,4,3],"dtype":"uint8"},
             {"kind":"box","shape":[4],"dtype":"float32"}]}"#;
-        let model = format!(
-            r#"{{"input":{{"pixels":{{"type":"image","role":"image/overhead"}}}},"output":{ACTION_OUT}}}"#
-        );
-        let err = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model).expect_err("unsupported");
-        assert_eq!(err.code, ErrorCode::UnsupportedKind);
-        assert!(
-            err.message.contains("upgrade the runtime"),
-            "got: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn model_input_of_unknown_kind_is_unsupported_kind() {
-        let env_tags = format!(
-            r#"{{"observation":{{"cam":{{"type":"image","role":"image/primary"}}}},"action":{ACTION_TAGS}}}"#
-        );
-        let obs_space = r#"{"kind":"dict","dtype":"unspecified","keys":["cam"],"children":[
+        let one_cam = r#"{"kind":"dict","dtype":"unspecified","keys":["cam"],"children":[
             {"kind":"box","shape":[4,4,3],"dtype":"uint8"}]}"#;
-        let model = format!(
-            r#"{{"input":{{"x":{{"type":"audio","role":"image/primary"}}}},"output":{ACTION_OUT}}}"#
-        );
-        let err = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model).expect_err("unsupported");
-        assert_eq!(err.code, ErrorCode::UnsupportedKind);
-        assert!(
-            err.message.contains("unrecognized kind"),
-            "got: {}",
-            err.message
-        );
+        for (case, env_obs, obs_space, model_input, expected) in [
+            (
+                "required state component",
+                r#"{"sensor":{"type":"lidar","role":"weird"}}"#,
+                one_sensor,
+                r#"{"s":{"type":"state","components":["weird"]}}"#,
+                "upgrade the runtime",
+            ),
+            (
+                "optional state component",
+                r#"{"sensor":{"type":"lidar","role":"weird"}}"#,
+                one_sensor,
+                r#"{"s":{"type":"state","components":[{"role":"weird","dim":4,"optional":true}]}}"#,
+                "upgrade the runtime",
+            ),
+            (
+                "filled text",
+                r#"{"note":{"type":"richtext","role":"instruction"}}"#,
+                one_note,
+                r#"{"t":{"type":"text","role":"instruction","fill":"hi"}}"#,
+                "upgrade the runtime",
+            ),
+            (
+                "image beside a lone camera",
+                r#"{"cam":{"type":"image","role":"image/primary"},
+                    "extra":{"type":"lidar","role":"image/overhead"}}"#,
+                cam_and_extra,
+                r#"{"pixels":{"type":"image","role":"image/overhead"}}"#,
+                "upgrade the runtime",
+            ),
+            (
+                "model input of unknown kind",
+                r#"{"cam":{"type":"image","role":"image/primary"}}"#,
+                one_cam,
+                r#"{"x":{"type":"audio","role":"image/primary"}}"#,
+                "unrecognized kind",
+            ),
+        ] {
+            let env_tags = format!(r#"{{"observation":{env_obs},"action":{ACTION_TAGS}}}"#);
+            let model = format!(r#"{{"input":{model_input},"output":{ACTION_OUT}}}"#);
+            let err = do_resolve(&env_tags, obs_space, ACTION_SPACE, &model)
+                .expect_err(&format!("{case}: unsupported"));
+            assert_eq!(err.code, ErrorCode::UnsupportedKind, "{case}");
+            assert!(err.message.contains(expected), "{case}: {}", err.message);
+        }
     }
 
     #[test]
@@ -323,7 +284,7 @@ mod part {
     }
 
     #[test]
-    fn a_named_part_binds_only_its_leaf_and_prints_it() {
+    fn a_named_part_binds_only_its_leaf() {
         let adapter = do_resolve(
             &env_two_arms(),
             TWO_POS,
@@ -331,11 +292,15 @@ mod part {
             &model_part(Some("right_arm")),
         )
         .expect("resolves");
-        let described = adapter.describe();
-        assert!(
-            described.contains(r##""s" <- concat(r[:3]#right_arm)"##),
-            "got:\n{described}"
-        );
+        let [crate::plans::ObsPlan::State(plan)] = adapter.obs_plans.as_slice() else {
+            panic!("expected one state plan, got {:?}", adapter.obs_plans);
+        };
+        let [piece] = plan.pieces.as_slice() else {
+            panic!("expected one piece, got {:?}", plan.pieces);
+        };
+        assert_eq!(piece.source.to_string(), "r");
+        assert_eq!(piece.part.as_deref(), Some("right_arm"));
+        assert_eq!(piece.dim, Some(3));
         assert!(
             adapter.advisories().is_empty(),
             "{:?}",
@@ -689,13 +654,18 @@ mod labels {
     #[test]
     fn an_sdk_order_model_is_the_identity() {
         let adapter = do_resolve(&go2_env(""), &go2_model(Some(&sdk()))).expect("resolves");
-        let described = adapter.describe();
-        assert!(
-            described.contains("joint_pos[:12] (+[FR_hip_joint:0.0,FR_thigh_joint:-0.8,")
-                && !described.contains("perm")
-                && !described.contains("select"),
-            "got:\n{described}"
-        );
+        let [crate::plans::ObsPlan::State(plan)] = adapter.obs_plans.as_slice() else {
+            panic!("expected one state plan, got {:?}", adapter.obs_plans);
+        };
+        let sdk_labels: Vec<String> = GO2_JOINTS.iter().map(|&name| name.to_owned()).collect();
+        assert_eq!(plan.pieces.len(), 2);
+        for piece in &plan.pieces {
+            assert_eq!(piece.gather, None, "{piece:?}");
+            assert_eq!(piece.labels.as_ref(), Some(&sdk_labels), "{piece:?}");
+        }
+        for segment in &adapter.action_plan.segments {
+            assert_eq!(segment.scatter, None, "{segment:?}");
+        }
         assert!(
             adapter.advisories().is_empty(),
             "{:?}",
@@ -1225,8 +1195,21 @@ mod provenance {
         resolve(&tags, &obs, &act, &spec, false)
     }
 
+    fn provenance_of(adapter: &crate::plans::Binding) -> Option<String> {
+        let [crate::plans::ObsPlan::State(plan)] = adapter.obs_plans.as_slice() else {
+            panic!("expected one state plan, got {:?}", adapter.obs_plans);
+        };
+        let [piece] = plan.pieces.as_slice() else {
+            panic!("expected one piece, got {:?}", plan.pieces);
+        };
+        piece
+            .provenance
+            .as_ref()
+            .map(|value| value.as_str().to_owned())
+    }
+
     #[test]
-    fn agreement_and_env_only_are_silent_and_print_the_value() {
+    fn agreement_and_env_only_are_silent_and_record_the_value() {
         for model_side in [
             "",
             r#","provenance":"sensed""#,
@@ -1234,10 +1217,10 @@ mod provenance {
         ] {
             let adapter = do_resolve(&env(r#","provenance":"sensed""#), &model(model_side))
                 .expect("resolves");
-            assert!(
-                adapter.describe().contains("concat(rot#sensed)"),
-                "{model_side}: {}",
-                adapter.describe()
+            assert_eq!(
+                provenance_of(&adapter).as_deref(),
+                Some("sensed"),
+                "{model_side}"
             );
             assert!(
                 adapter.advisories().is_empty(),
@@ -1246,11 +1229,7 @@ mod provenance {
             );
         }
         let adapter = do_resolve(&env(""), &model("")).expect("resolves");
-        assert!(
-            adapter.describe().contains("concat(rot)"),
-            "{}",
-            adapter.describe()
-        );
+        assert_eq!(provenance_of(&adapter), None);
     }
 
     #[test]

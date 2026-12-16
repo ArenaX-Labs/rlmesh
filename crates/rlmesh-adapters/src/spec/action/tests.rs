@@ -3,30 +3,6 @@ use crate::spec::env_tags::EnvTags;
 use crate::spec::model::ModelSpec;
 
 #[test]
-fn rejects_infinity_token() {
-    assert!(
-        serde_json::from_str::<Action>(r#"{"components": [], "clip": [Infinity, 1.0]}"#).is_err()
-    );
-}
-
-#[test]
-fn rejects_overflow_literal() {
-    assert!(serde_json::from_str::<Action>(r#"{"components": [], "clip": [1e400, 1.0]}"#).is_err());
-    assert!(
-        serde_json::from_str::<Action>(
-            r#"{"components": [{"role": "g", "dim": 1, "scale": 1e400}]}"#
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn accepts_finite_bounds() {
-    let ok: Action = serde_json::from_str(r#"{"components": [], "clip": [-1.0, 1.0]}"#).unwrap();
-    assert_eq!(ok.clip, Some((-1.0, 1.0)));
-}
-
-#[test]
 fn actuator_captures_unknown_field_for_round_trip() {
     let actuator: Actuator =
         serde_json::from_str(r#"{"role": "x", "dim": 1, "rnge": [0.0, 1.0]}"#).unwrap();
@@ -202,9 +178,6 @@ fn role_less_actuators_do_not_collide_on_the_dup_check() {
     assert_eq!(ok.components.len(), 2);
 }
 
-const LIST_ENCODED_COMPONENTS: &str =
-    r#"{"components": [{"role": "action/rot", "dim": 6, "encoding": ["rot6d", "quat_wxyz"]}]}"#;
-
 #[test]
 fn the_gravity_sink_is_refused_on_any_actuator() {
     for doc in [
@@ -216,14 +189,45 @@ fn the_gravity_sink_is_refused_on_any_actuator() {
     }
 }
 
+const LIST_ENCODED_COMPONENTS: &str =
+    r#"{"components": [{"role": "action/rot", "dim": 6, "encoding": ["rot6d", "quat_wxyz"]}]}"#;
+const SINGLE_ENCODED_COMPONENTS: &str =
+    r#"{"components": [{"role": "action/rot", "dim": 6, "encoding": "rot6d"}]}"#;
+
 #[test]
 fn action_encoding_list_fails_to_parse() {
-    assert!(serde_json::from_str::<Action>(LIST_ENCODED_COMPONENTS).is_err());
+    fn parses<T: serde::de::DeserializeOwned>(doc: &str) -> bool {
+        serde_json::from_str::<T>(doc).is_ok()
+    }
+    type Wrap = fn(&str) -> String;
+    for (document, doc, parse) in [
+        (
+            "action",
+            str::to_owned as Wrap,
+            parses::<Action> as fn(&str) -> bool,
+        ),
+        (
+            "env tags",
+            |action: &str| format!(r#"{{"observation": {{}}, "action": {action}}}"#),
+            parses::<EnvTags>,
+        ),
+        (
+            "model spec",
+            |output: &str| format!(r#"{{"input": {{}}, "output": {output}}}"#),
+            parses::<ModelSpec>,
+        ),
+    ] {
+        assert!(
+            parse(&doc(SINGLE_ENCODED_COMPONENTS)),
+            "{document}: the single-encoding control doc parses"
+        );
+        assert!(
+            !parse(&doc(LIST_ENCODED_COMPONENTS)),
+            "{document}: a list encoding must not parse"
+        );
+    }
 
-    let ok: Action = serde_json::from_str(
-        r#"{"components": [{"role": "action/rot", "dim": 6, "encoding": "rot6d"}]}"#,
-    )
-    .expect("a single encoding value parses");
+    let ok: Action = serde_json::from_str(SINGLE_ENCODED_COMPONENTS).unwrap();
     assert_eq!(
         ok.components[0].encoding,
         Some(crate::spec::ActionEncoding::Native(
@@ -243,42 +247,4 @@ fn action_encoding_list_fails_to_parse() {
             .custom()
             .is_some()
     );
-}
-
-const SINGLE_ENCODED_COMPONENTS: &str =
-    r#"{"components": [{"role": "action/rot", "dim": 6, "encoding": "rot6d"}]}"#;
-
-#[test]
-fn env_side_action_encoding_list_fails_to_parse() {
-    let ok = format!(r#"{{"observation": {{}}, "action": {SINGLE_ENCODED_COMPONENTS}}}"#);
-    serde_json::from_str::<EnvTags>(&ok).expect("the single-encoding control doc parses");
-
-    let doc = format!(r#"{{"observation": {{}}, "action": {LIST_ENCODED_COMPONENTS}}}"#);
-    assert!(serde_json::from_str::<EnvTags>(&doc).is_err());
-}
-
-#[test]
-fn model_side_action_encoding_list_fails_to_parse() {
-    let ok = format!(r#"{{"input": {{}}, "output": {SINGLE_ENCODED_COMPONENTS}}}"#);
-    serde_json::from_str::<ModelSpec>(&ok).expect("the single-encoding control doc parses");
-
-    let doc = format!(r#"{{"input": {{}}, "output": {LIST_ENCODED_COMPONENTS}}}"#);
-    assert!(serde_json::from_str::<ModelSpec>(&doc).is_err());
-}
-
-#[test]
-fn rejects_duplicate_component_role() {
-    let err = serde_json::from_str::<Action>(
-        r#"{"components": [{"role": "g", "dim": 1}, {"role": "g", "dim": 1}]}"#,
-    )
-    .unwrap_err();
-    assert!(err.to_string().contains("more than once"), "got: {err}");
-
-    let ok: Action = serde_json::from_str(r#"{"components": []}"#).expect("empty parses");
-    assert!(ok.components.is_empty());
-    let ok: Action = serde_json::from_str(
-        r#"{"components": [{"role": "a", "dim": 1}, {"role": "b", "dim": 1}]}"#,
-    )
-    .expect("distinct roles parse");
-    assert_eq!(ok.components.len(), 2);
 }

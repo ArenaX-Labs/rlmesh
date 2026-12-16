@@ -209,25 +209,55 @@ mod tests {
     }
 
     #[test]
-    fn fixed_variable_and_unknown_roles_are_distinguished() {
-        assert_eq!(
-            role_def("proprio/eef_pos").map(|r| r.dim),
-            Some(DimLaw::Fixed(3))
-        );
-        assert_eq!(
-            role_def("proprio/gripper").map(|r| r.dim),
-            Some(DimLaw::Variable)
-        );
-        assert_eq!(
-            role_def("proprio/eef_rot").map(|r| r.dim),
-            Some(DimLaw::ByEncoding)
-        );
-        assert!(is_known_role("action/joint_pos"));
-        assert!(!is_known_role("action/joint_pos_2"));
-        assert!(!is_known_role("image/wrist_2"));
-        assert!(!is_known_role("image/front"));
-        assert!(!is_known_role("action/base_motion"));
-        assert!(!is_known_role("action/something_ad_hoc"));
+    fn the_registry_holds_exactly_these_roles() {
+        use super::{FrameLaw, ReferenceLaw};
+        use DimLaw::{ByEncoding, Fixed, Variable};
+        use FrameLaw::{Framed, Frameless};
+        use ReferenceLaw::{Referenced, Unreferenced};
+        let expected = [
+            ("image/primary", Variable, Frameless, Unreferenced),
+            ("image/secondary", Variable, Frameless, Unreferenced),
+            ("text/instruction", Variable, Frameless, Unreferenced),
+            ("proprio/joint_pos", Variable, Frameless, Unreferenced),
+            ("proprio/joint_vel", Variable, Frameless, Unreferenced),
+            ("action/joint_pos", Variable, Frameless, Unreferenced),
+            ("action/joint_vel", Variable, Frameless, Unreferenced),
+            ("image/wrist", Variable, Frameless, Unreferenced),
+            ("proprio/eef_pos", Fixed(3), Framed, Unreferenced),
+            ("proprio/eef_rot", ByEncoding, Framed, Unreferenced),
+            ("proprio/gripper", Variable, Frameless, Unreferenced),
+            ("proprio/eef_wrench", Fixed(6), Framed, Unreferenced),
+            ("action/delta_eef_pos", Fixed(3), Frameless, Referenced),
+            ("action/delta_eef_rot", ByEncoding, Frameless, Referenced),
+            ("action/gripper", Variable, Frameless, Unreferenced),
+            ("action/eef_pos", Fixed(3), Framed, Unreferenced),
+            ("action/eef_rot", ByEncoding, Framed, Unreferenced),
+            ("proprio/base_ang_vel", Fixed(3), Framed, Unreferenced),
+            ("proprio/base_rot", ByEncoding, Framed, Unreferenced),
+            ("command/base_vel", Fixed(3), Framed, Unreferenced),
+        ];
+        let registered: Vec<_> = super::DOMAINS
+            .iter()
+            .copied()
+            .flatten()
+            .map(|role| (role.name, role.dim, role.frame, role.reference))
+            .collect();
+        assert_eq!(registered, expected);
+        for (name, ..) in expected {
+            assert_eq!(role_def(name).map(|role| role.name), Some(name));
+        }
+        for name in [
+            "action/joint_pos_2",
+            "image/wrist_2",
+            "image/front",
+            "action/base_motion",
+            "action/something_ad_hoc",
+            "action/eef_wrench",
+            "proprio/projected_gravity",
+            "proprio/base_lin_vel",
+        ] {
+            assert!(!is_known_role(name), "{name}");
+        }
     }
 
     #[test]
@@ -240,64 +270,6 @@ mod tests {
                 role.name
             );
         }
-    }
-
-    #[test]
-    fn the_end_effector_roles_are_framed_and_the_deltas_referenced() {
-        use super::{FrameLaw, ReferenceLaw, role_def};
-        for name in [
-            "proprio/eef_pos",
-            "proprio/eef_rot",
-            "action/eef_pos",
-            "action/eef_rot",
-        ] {
-            assert_eq!(
-                role_def(name).map(|role| role.frame),
-                Some(FrameLaw::Framed),
-                "{name} should be framed"
-            );
-        }
-        for name in ["action/delta_eef_pos", "action/delta_eef_rot"] {
-            let role = role_def(name).expect("registered");
-            assert_eq!(
-                role.frame,
-                FrameLaw::Frameless,
-                "{name} should be frameless"
-            );
-            assert_eq!(
-                role.reference,
-                ReferenceLaw::Referenced,
-                "{name} should be referenced"
-            );
-        }
-        let gripper = role_def("proprio/gripper").expect("registered");
-        assert_eq!(gripper.frame, FrameLaw::Frameless);
-        assert_eq!(gripper.reference, ReferenceLaw::Unreferenced);
-    }
-
-    #[test]
-    fn the_wrench_is_six_wide_and_framed() {
-        use super::FrameLaw;
-        let def = role_def("proprio/eef_wrench").expect("registered");
-        assert_eq!(def.dim, DimLaw::Fixed(6));
-        assert_eq!(def.frame, FrameLaw::Framed);
-        assert!(!is_known_role("action/eef_wrench"));
-    }
-
-    #[test]
-    fn the_body_roles_are_three_framed_raw_quantities() {
-        use super::FrameLaw;
-        for (name, dim) in [
-            ("proprio/base_ang_vel", DimLaw::Fixed(3)),
-            ("proprio/base_rot", DimLaw::ByEncoding),
-            ("command/base_vel", DimLaw::Fixed(3)),
-        ] {
-            let def = role_def(name).expect("registered");
-            assert_eq!(def.dim, dim, "{name}");
-            assert_eq!(def.frame, FrameLaw::Framed, "{name}");
-        }
-        assert!(!is_known_role("proprio/projected_gravity"));
-        assert!(!is_known_role("proprio/base_lin_vel"));
     }
 
     #[test]
