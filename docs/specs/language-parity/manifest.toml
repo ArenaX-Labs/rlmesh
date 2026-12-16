@@ -9584,6 +9584,7 @@ status = "present"
 path = "rlmesh::adapters::CustomEncoding"
 params = { "base" = "rlmesh::adapters::CustomEncoding#base", "from_base" = "rlmesh::adapters::CustomEncoding#from_base", "to_base" = "rlmesh::adapters::CustomEncoding#to_base", "name" = "rlmesh::adapters::CustomEncoding#name" }
 also = [
+  "rlmesh::adapters::CustomEncoding::new",
   "rlmesh::adapters::CustomEncoding::Clone",
   "rlmesh::adapters::CustomEncoding::Debug",
   "rlmesh::adapters::CustomEncoding::Deserialize<'de>",
@@ -9593,6 +9594,7 @@ also = [
   "rlmesh::adapters::CustomEncoding::StructuralPartialEq",
 ]
 rule = ["R-3"]
+also_rules = { "rlmesh::adapters::CustomEncoding::new" = ["R-11"] }
 default_constructor = "rlmesh::adapters::CustomEncoding::new(rlmesh::adapters::RotationEncoding::QuatXyzw)"
 
 ["rlmesh.adapters:CustomEncoding".c]
