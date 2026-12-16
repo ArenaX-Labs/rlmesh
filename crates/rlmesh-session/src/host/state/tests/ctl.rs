@@ -183,7 +183,11 @@ fn a_request_id_below_the_reply_window_is_refused_expired_and_one_inside_it_runs
 }
 
 #[test]
-fn an_undecodable_request_is_taken_as_request_0_and_refused_expired() {
+fn an_undecodable_request_is_refused_invalid_request_and_the_next_request_still_runs() {
+    let garbage = [0xff; 12];
+    let decode_error = codec::decode_request(&garbage)
+        .expect_err("undecodable")
+        .to_string();
     let cases = [("a candidate", false), ("an attached participant", true)];
     for (case, attached) in cases {
         let (mut host, _) = Host::new();
@@ -193,17 +197,13 @@ fn an_undecodable_request_is_taken_as_request_0_and_refused_expired() {
             let (query, outputs) = host.send(T0, sealed);
             twin.open(&outputs, query).result.expect("attached");
         }
-        let sealed = twin.seal(&[0xff; 12]);
+        let sealed = twin.seal(&garbage);
         let (query, outputs) = host.send(T0 + MS, sealed);
         let reply = twin.open(&outputs, query);
         let refused = reply.result.expect_err("refused");
         assert_eq!(
             (refused.status, refused.message.as_str(), reply.request_id),
-            (
-                CtlStatus::Expired,
-                "request 0 is below the reply window: re-read the state",
-                0
-            ),
+            (CtlStatus::InvalidRequest, decode_error.as_str(), 0),
             "{case}"
         );
         assert_eq!(
@@ -211,6 +211,17 @@ fn an_undecodable_request_is_taken_as_request_0_and_refused_expired() {
             attached,
             "{case}"
         );
+
+        let next = if attached {
+            Command::GetKeys
+        } else {
+            attach("twin", Role::Observer)
+        };
+        let sealed = twin.request("twin", 2, next);
+        let (query, outputs) = host.send(T0 + 2 * MS, sealed);
+        let reply = twin.open(&outputs, query);
+        assert_eq!(reply.request_id, 2, "{case}");
+        reply.result.expect(case);
     }
 }
 

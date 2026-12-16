@@ -60,11 +60,22 @@ impl HostState {
                 return;
             }
         };
-        let request = codec::decode_request(&body);
-        let request_id = request.as_ref().map_or(0, |r| r.request_id);
-        let declares = request
-            .as_ref()
-            .is_ok_and(|r| matches!(r.command, Command::DeclareParts { .. }));
+        let request = match codec::decode_request(&body) {
+            Ok(request) => request,
+            Err(err) => {
+                let invalid = CtlError::new(CtlStatus::InvalidRequest, err);
+                info!(status = ?invalid.status, "ctl refused: {}", invalid.message);
+                let encoded = if self.in_effect(&peer) {
+                    self.answer(&peer.participant, Err(invalid), Vec::new(), Vec::new(), 0)
+                } else {
+                    self.refusal(invalid, 0)
+                };
+                self.seal_reply(query, &peer, &encoded);
+                return;
+            }
+        };
+        let request_id = request.request_id;
+        let declares = matches!(request.command, Command::DeclareParts { .. });
         let admitted = match lock(&peer.requests).admit(request_id) {
             Admit::Done(reply) => Some(reply.clone()),
             Admit::Expired => Some(Vec::new()),
@@ -100,11 +111,7 @@ impl HostState {
                 }
             }
             None => {
-                let outcome = match request {
-                    Ok(request) => self.execute(&peer, request, io),
-                    Err(err) => Outcome::refused(CtlError::new(CtlStatus::InvalidRequest, err)),
-                };
-                let (result, leases, keys) = match outcome {
+                let (result, leases, keys) = match self.execute(&peer, request, io) {
                     Outcome::Drop => {
                         self.discard(query);
                         return;
@@ -133,7 +140,11 @@ impl HostState {
                 encoded
             }
         };
-        let sealed = lock(&peer.down).seal(Kind::CtlReply, &self.keys.ctl(), &encoded);
+        self.seal_reply(query, &peer, &encoded);
+    }
+
+    fn seal_reply(&mut self, query: QueryId, peer: &Arc<Peer>, encoded: &[u8]) {
+        let sealed = lock(&peer.down).seal(Kind::CtlReply, &self.keys.ctl(), encoded);
         match sealed {
             Ok(sealed) => self.reply(query, sealed),
             Err(err) => {
