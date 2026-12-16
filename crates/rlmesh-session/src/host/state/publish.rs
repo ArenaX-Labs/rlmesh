@@ -116,11 +116,7 @@ impl HostState {
     }
 
     fn seal_view(&self, view: &DeviceView) -> Option<Vec<u8>> {
-        let peer = self
-            .peers
-            .read()
-            .ok()
-            .and_then(|p| p.current.get(&view.robot).cloned())?;
+        let peer = self.roster.current(&view.robot)?;
         peer.seal
             .seal(
                 Kind::DeviceView,

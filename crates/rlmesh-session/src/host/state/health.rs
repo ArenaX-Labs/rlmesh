@@ -5,7 +5,6 @@ use crate::wire::{HostHealth, LinkHealth, ParticipantId, ParticipantReport};
 use rlmesh_protocol::crypto::SignedKind;
 use tracing::debug;
 
-use crate::host::lock;
 use crate::host::state::{HostState, Io, Output, Topic};
 use crate::metrics::{ParticipantHealth, Report};
 
@@ -47,16 +46,10 @@ impl HostState {
         generation: u32,
         report: ParticipantReport,
     ) {
-        let Some(peer) = self
-            .peers
-            .read()
-            .ok()
-            .and_then(|p| p.current.get(id).cloned())
-        else {
-            return;
-        };
-        if peer.identity.generation == generation {
-            *lock(&peer.report) = Some(report);
+        if let Some(peer) = self.roster.current_mut(id)
+            && peer.identity.generation == generation
+        {
+            peer.report = Some(report);
         }
     }
 
@@ -71,7 +64,6 @@ impl HostState {
     }
 
     fn health(&self, now: i64, io: &mut dyn Io) -> HostHealth {
-        let peers = self.peers.read().ok();
         let paths = io.paths();
         let paths = paths.as_deref();
         let links = self
@@ -79,10 +71,7 @@ impl HostState {
             .iter()
             .map(|(id, link)| {
                 let row = link.stats.health(id, link.estimator.estimate(now), now);
-                let report = peers
-                    .as_ref()
-                    .and_then(|p| p.current.get(id))
-                    .and_then(|peer| lock(&peer.report).clone());
+                let report = self.roster.current(id).and_then(|peer| peer.report.clone());
                 let (data_path, datagram_host, _) = self.data_path_time(id, paths);
                 LinkHealth {
                     participant: Some(id.clone()),
@@ -156,15 +145,9 @@ impl HostState {
     }
 
     pub(super) fn declare_echo(&mut self, id: &ParticipantId) -> u32 {
-        let Some(peer) = self
-            .peers
-            .read()
-            .ok()
-            .and_then(|p| p.current.get(id).cloned())
-        else {
+        let Some(generation) = self.roster.current(id).map(|peer| peer.identity.generation) else {
             return 0;
         };
-        let generation = peer.identity.generation;
         self.out.push(Output::DeclareEcho {
             participant: id.clone(),
             generation,

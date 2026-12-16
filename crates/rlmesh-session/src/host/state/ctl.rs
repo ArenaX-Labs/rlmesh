@@ -2,7 +2,6 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use crate::wire::codec;
 use crate::wire::{
@@ -15,9 +14,8 @@ use rlmesh_protocol::crypto::sealed::Header;
 use tracing::{debug, info, warn};
 
 use crate::authority::{Applied as Accepted, Identity};
-use crate::host::lock;
-use crate::host::peer::Peer;
 use crate::host::state::publish::asks_for_view;
+use crate::host::state::roster::Speaker;
 use crate::host::state::{HostState, Io, Outcome, QueryId};
 
 const UNSEALED: &str = "this session requires authenticated participants (feature auth.sealed): \
@@ -28,31 +26,26 @@ const KEEP_EVERY: Duration = Duration::from_secs(5);
 const KEEP_LABEL_MAX: usize = 64;
 
 impl HostState {
-    fn open_ctl(&self, mut raw: Vec<u8>) -> Result<(Arc<Peer>, Vec<u8>), CtlError> {
+    fn open_ctl(&self, mut raw: Vec<u8>) -> Result<(Speaker, Vec<u8>), CtlError> {
         let unauthenticated = |why: String| CtlError::new(CtlStatus::Unauthenticated, why);
         let header = Header::parse(&raw).map_err(|_| unauthenticated(UNSEALED.into()))?;
-        let peer = self
-            .peers
-            .read()
-            .ok()
-            .and_then(|p| p.by_key.get(&header.key_id).cloned())
-            .ok_or_else(|| {
-                unauthenticated(format!(
-                    "key {} is unknown or superseded: attach again",
-                    header.key_id
-                ))
-            })?;
-        let body = peer
+        let speaker = self.roster.speaker(header.key_id).ok_or_else(|| {
+            unauthenticated(format!(
+                "key {} is unknown or superseded: attach again",
+                header.key_id
+            ))
+        })?;
+        let body = speaker
             .seal
             .open(&self.keys.ctl(), &mut raw)
             .map_err(|err| unauthenticated(format!("the request failed to open: {err}")))?
             .body
             .to_vec();
-        Ok((peer, body))
+        Ok((speaker, body))
     }
 
     pub(super) fn on_ctl(&mut self, query: QueryId, raw: Vec<u8>, io: &mut dyn Io) {
-        let (peer, body) = match self.open_ctl(raw) {
+        let (speaker, body) = match self.open_ctl(raw) {
             Ok(opened) => opened,
             Err(err) => {
                 info!(status = ?err.status, "ctl refused: {}", err.message);
@@ -66,28 +59,33 @@ impl HostState {
             Err(err) => {
                 let invalid = CtlError::new(CtlStatus::InvalidRequest, err);
                 info!(status = ?invalid.status, "ctl refused: {}", invalid.message);
-                let encoded = if self.in_effect(&peer) {
-                    self.answer(&peer.participant, Err(invalid), Vec::new(), Vec::new(), 0)
+                let encoded = if self.roster.in_effect(&speaker) {
+                    self.answer(
+                        speaker.participant(),
+                        Err(invalid),
+                        Vec::new(),
+                        Vec::new(),
+                        0,
+                    )
                 } else {
                     self.refusal(invalid, 0)
                 };
-                self.seal_reply(query, &peer, &encoded);
+                self.seal_reply(query, &speaker, &encoded);
                 return;
             }
         };
         let request_id = request.request_id;
         let declares = matches!(request.command, Command::DeclareParts { .. });
-        let admitted = match lock(&peer.requests).admit(request_id) {
-            Admit::Done(reply) => Some(reply.clone()),
-            Admit::Expired => Some(Vec::new()),
-            Admit::Pending => None,
-            Admit::Execute => None,
+        let admitted = match self.roster.requests(&speaker).map(|w| w.admit(request_id)) {
+            Some(Admit::Done(reply)) => Some(reply.clone()),
+            Some(Admit::Expired) => Some(Vec::new()),
+            Some(Admit::Pending | Admit::Execute) | None => None,
         };
         if admitted.is_none()
             && let Some(waiting) = self
                 .waiting
                 .values_mut()
-                .find(|w| Arc::ptr_eq(&w.peer, &peer) && w.request.request_id == request_id)
+                .find(|w| w.speaker.key == speaker.key && w.request.request_id == request_id)
         {
             waiting.queries.push(query);
             return;
@@ -99,9 +97,9 @@ impl HostState {
                     CtlStatus::Expired,
                     format!("request {request_id} is below the reply window: re-read the state"),
                 );
-                if self.in_effect(&peer) {
+                if self.roster.in_effect(&speaker) {
                     self.answer(
-                        &peer.participant,
+                        speaker.participant(),
                         Err(expired),
                         Vec::new(),
                         Vec::new(),
@@ -112,13 +110,15 @@ impl HostState {
                 }
             }
             None => {
-                let (result, leases, keys) = match self.execute(&peer, request, io) {
+                let (result, leases, keys) = match self.execute(&speaker, request, io) {
                     Outcome::Drop => {
                         self.discard(query);
                         return;
                     }
                     Outcome::Deferred(id) => {
-                        lock(&peer.requests).begin(request_id);
+                        if let Some(requests) = self.roster.requests(&speaker) {
+                            requests.begin(request_id);
+                        }
                         match self.waiting.get_mut(&id) {
                             Some(waiting) => waiting.queries.push(query),
                             None => self.discard(query),
@@ -128,28 +128,30 @@ impl HostState {
                     Outcome::Reply(result, leases, keys) => (result, leases, keys),
                 };
                 let encoded = match result {
-                    Err(err) if !self.in_effect(&peer) => self.refusal(err, request_id),
+                    Err(err) if !self.roster.in_effect(&speaker) => self.refusal(err, request_id),
                     result => self.answer_with(
-                        &peer.participant,
+                        speaker.participant(),
                         result,
                         (leases, keys),
                         request_id,
                         declares,
                     ),
                 };
-                lock(&peer.requests).complete(request_id, encoded.clone());
+                if let Some(requests) = self.roster.requests(&speaker) {
+                    requests.complete(request_id, encoded.clone());
+                }
                 encoded
             }
         };
-        self.seal_reply(query, &peer, &encoded);
+        self.seal_reply(query, &speaker, &encoded);
     }
 
-    fn seal_reply(&mut self, query: QueryId, peer: &Arc<Peer>, encoded: &[u8]) {
-        let sealed = peer.seal.seal(Kind::CtlReply, &self.keys.ctl(), encoded);
+    fn seal_reply(&mut self, query: QueryId, speaker: &Speaker, encoded: &[u8]) {
+        let sealed = speaker.seal.seal(Kind::CtlReply, &self.keys.ctl(), encoded);
         match sealed {
             Ok(sealed) => self.reply(query, sealed),
             Err(err) => {
-                warn!(participant = %peer.participant, %err, "reply not sealed");
+                warn!(participant = %speaker.participant(), %err, "reply not sealed");
                 self.discard(query);
             }
         }
@@ -157,65 +159,69 @@ impl HostState {
 
     fn execute(
         &mut self,
-        peer: &Arc<Peer>,
+        speaker: &Speaker,
         request: crate::wire::Request,
         io: &mut dyn Io,
     ) -> Outcome {
         let now = self.now();
-        if request.from != peer.participant {
+        if request.from != *speaker.participant() {
             return Outcome::refused(CtlError::new(
                 CtlStatus::Unauthenticated,
                 format!(
                     "sealed under {}'s keys but sent as {}",
-                    peer.participant, request.from
+                    speaker.participant(),
+                    request.from
                 ),
             ));
         }
-        let in_effect = self.in_effect(peer);
+        let in_effect = self.roster.in_effect(speaker);
         if !in_effect {
             if !matches!(request.command, Command::Attach { .. }) {
                 return Outcome::Drop;
             }
-            let Identity { device, generation } = &peer.identity;
+            let Identity { device, generation } = &speaker.identity;
             if let Err(err) = self
                 .auth
-                .may_take_effect(&peer.participant, device, *generation)
+                .may_take_effect(speaker.participant(), device, *generation)
             {
                 return Outcome::refused(err);
             }
         }
         debug!(from = %request.from, command = ?request.command, "ctl");
-        let generation = peer.identity.generation;
+        let generation = speaker.identity.generation;
         match &request.command {
             Command::KeysAck(ack) => {
                 self.auth
                     .issuer()
-                    .ack(&peer.participant, generation, ack, now);
+                    .ack(speaker.participant(), generation, ack, now);
             }
             Command::GetKeys => {
                 let keys = self.auth.issuer().get_keys(
-                    &peer.participant,
+                    speaker.participant(),
                     generation,
                     &self.authority.config().access,
                 );
                 return Outcome::Reply(Ok(()), Vec::new(), keys);
             }
             Command::GrantLease { .. } | Command::DeclareBinding { .. } => {
-                return self.mint(peer, request, io);
+                return self.mint(speaker, request, io);
             }
-            Command::Keep { .. } => return self.keep(peer, request, now, io),
+            Command::Keep { .. } => return self.keep(speaker, request, now, io),
             _ => {}
         }
         let attaching = matches!(request.command, Command::Attach { .. });
-        let result = self.authority.apply_from(request, &peer.identity, now);
+        let result = self.authority.apply_from(request, &speaker.identity, now);
         match result {
             Ok(Accepted { leases, events }) => {
                 if !in_effect {
-                    self.take_effect(peer);
+                    self.take_effect(speaker);
                 }
                 self.record(events, io);
                 let keys = if attaching {
-                    let estop = self.auth.issuer().estop_key(&peer.participant, generation);
+                    let estop = self
+                        .auth
+                        .issuer()
+                        .estop_key(speaker.participant(), generation);
                     estop.into_iter().collect()
                 } else {
                     Vec::new()
@@ -231,7 +237,7 @@ impl HostState {
 
     fn keep(
         &mut self,
-        peer: &Arc<Peer>,
+        speaker: &Speaker,
         request: crate::wire::Request,
         now: i64,
         io: &mut dyn Io,
@@ -262,29 +268,21 @@ impl HostState {
             ));
         }
         let label = label.clone();
-        if let Err(err) = self.authority.apply_from(request, &peer.identity, now) {
+        if let Err(err) = self.authority.apply_from(request, &speaker.identity, now) {
             info!(status = ?err.status, "ctl refused: {}", err.message);
             return Outcome::refused(err);
         }
         self.last_keep = Some(now);
         match io.keep(&label) {
             Ok(dir) => {
-                info!(by = %peer.participant, %dir, "recording kept");
+                info!(by = %speaker.participant(), %dir, "recording kept");
                 Outcome::Reply(Ok(()), Vec::new(), Vec::new())
             }
             Err(why) => {
-                warn!(by = %peer.participant, %why, "recording not kept");
+                warn!(by = %speaker.participant(), %why, "recording not kept");
                 Outcome::refused(CtlError::new(CtlStatus::NotReady, why))
             }
         }
-    }
-
-    fn in_effect(&self, peer: &Arc<Peer>) -> bool {
-        self.peers
-            .read()
-            .ok()
-            .and_then(|p| p.current.get(&peer.participant).cloned())
-            .is_some_and(|current| Arc::ptr_eq(&current, peer))
     }
 
     fn refusal(&self, err: CtlError, request_id: u64) -> Vec<u8> {

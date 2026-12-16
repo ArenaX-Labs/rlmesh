@@ -11,10 +11,13 @@ mod handshake;
 mod health;
 mod keys;
 mod publish;
+mod roster;
 mod seal;
 
 pub(super) use datagram::{PathSeen, Paths};
 pub(super) use seal::PeerSeal;
+
+use roster::{Roster, Speaker};
 
 use core::time::Duration;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -32,7 +35,6 @@ use crate::clock::{OffsetEstimator, OffsetEstimatorConfig, elapsed, nanos};
 use crate::edge::core::Rejection;
 use crate::error::SessionError;
 use crate::host::Change;
-use crate::host::peer::{Peer, SharedPeers};
 use crate::metrics::{LinkStats, ParticipantHealth};
 use crate::quiet::Quiet;
 use crate::wire::{
@@ -209,7 +211,7 @@ pub(super) struct Link {
 }
 
 pub(super) struct Waiting {
-    peer: Arc<Peer>,
+    speaker: Speaker,
     request: crate::wire::Request,
     token: LeaseToken,
     epoch: Epoch,
@@ -289,7 +291,7 @@ pub(in crate::host) struct HostState {
     links: BTreeMap<ParticipantId, Link>,
     /// Candidates and the generations in effect: the hot paths see the latter through
     /// [`Output::Peer`] and [`Output::PeerGone`].
-    peers: SharedPeers,
+    roster: Roster,
     /// The host's own receivers of every stream key: what the history
     /// store and the datagram relay open samples with.
     host_keys: Arc<Mutex<Keyring>>,
@@ -369,7 +371,7 @@ impl HostState {
             last_publish_ns: 0,
             authority,
             links: BTreeMap::new(),
-            peers: Arc::default(),
+            roster: Roster::default(),
             host_keys: Arc::new(Mutex::new(Keyring::new(None, 0))),
             waiting: HashMap::new(),
             failed: Vec::new(),
@@ -560,14 +562,7 @@ impl HostState {
                     self.links.remove(participant);
                     let failed = self.auth.issuer().detach(participant);
                     self.failed.extend(failed);
-                    let mut removed = None;
-                    if let Ok(mut peers) = self.peers.write()
-                        && let Some(peer) = peers.current.remove(participant)
-                    {
-                        peers.by_key.retain(|_, p| !Arc::ptr_eq(p, &peer));
-                        removed = Some(peer.identity.generation);
-                    }
-                    if let Some(generation) = removed {
+                    if let Some(generation) = self.roster.remove_current(participant) {
                         self.out.push(Output::PeerGone {
                             participant: participant.clone(),
                             generation,

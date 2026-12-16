@@ -42,12 +42,7 @@ impl HostState {
             self.auth.issuer().host_ack(&ack, now);
         }
         for (who, delivery) in self.auth.issuer().deliveries(now) {
-            let Some(peer) = self
-                .peers
-                .read()
-                .ok()
-                .and_then(|p| p.current.get(&who).cloned())
-            else {
+            let Some(peer) = self.roster.current(&who) else {
                 continue;
             };
             let key = self.keys.participant_keys(&who);

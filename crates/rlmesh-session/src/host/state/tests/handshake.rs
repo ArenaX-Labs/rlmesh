@@ -80,8 +80,7 @@ fn a_handshake_the_host_cannot_read_or_admit_is_refused_and_leaves_no_candidate(
             "{case}: {}",
             refusal.message
         );
-        let peers = host.state.peers.read().expect("peers");
-        assert!(peers.by_key.is_empty(), "{case}");
+        assert!(host.state.roster.by_key.is_empty(), "{case}");
     }
 }
 

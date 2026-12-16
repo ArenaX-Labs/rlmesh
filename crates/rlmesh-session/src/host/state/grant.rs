@@ -1,28 +1,26 @@
 //! Grants that mint a token: prepared, held until the robots acknowledge their keys, then committed.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use crate::wire::{ChannelId, CtlError, CtlStatus, IssuedKey, Lease, ParticipantId};
 use rlmesh_protocol::auth::issuer::{GrantId, GrantPart, GrantRequest, Prepared};
 use rlmesh_protocol::crypto::Kind;
 use tracing::{info, warn};
 
-use crate::host::lock;
-use crate::host::peer::Peer;
+use crate::host::state::roster::Speaker;
 use crate::host::state::{HostState, Io, Outcome, Waiting};
 
 impl HostState {
     pub(super) fn mint(
         &mut self,
-        peer: &Arc<Peer>,
+        speaker: &Speaker,
         request: crate::wire::Request,
         io: &mut dyn Io,
     ) -> Outcome {
         let now = self.now();
         let token = self.authority.reserve_token();
         let mut trial = self.authority.clone();
-        let applied = match trial.apply_minting(request.clone(), &peer.identity, now, token) {
+        let applied = match trial.apply_minting(request.clone(), &speaker.identity, now, token) {
             Ok(applied) => applied,
             Err(err) => {
                 info!(status = ?err.status, "ctl refused: {}", err.message);
@@ -64,14 +62,14 @@ impl HostState {
                 self.authority
                     .parts()
                     .filter(|p| &p.owner == *robot)
-                    .all(|p| access.may_read(&peer.identity.device, robot, p.path.as_str()))
+                    .all(|p| access.may_read(&speaker.identity.device, robot, p.path.as_str()))
             })
             .cloned()
             .collect();
         let grant = GrantRequest {
-            holder: peer.participant.clone(),
-            holder_generation: peer.identity.generation,
-            device: peer.identity.device.clone(),
+            holder: speaker.participant().clone(),
+            holder_generation: speaker.identity.generation,
+            device: speaker.identity.device.clone(),
             class: minted[0].priority,
             token,
             parts,
@@ -89,7 +87,7 @@ impl HostState {
                 self.waiting.insert(
                     id,
                     Waiting {
-                        peer: peer.clone(),
+                        speaker: speaker.clone(),
                         request,
                         token,
                         epoch: self.authority.epoch(),
@@ -121,13 +119,7 @@ impl HostState {
             return Err(changed("the grant ended"));
         };
         // A restart fails the grant in the issuer first, unless the holder's attach failed there.
-        let holder_current = self
-            .peers
-            .read()
-            .ok()
-            .and_then(|p| p.current.get(&waiting.peer.participant).cloned())
-            .is_some_and(|current| Arc::ptr_eq(&current, &waiting.peer));
-        if !holder_current {
+        if !self.roster.in_effect(&waiting.speaker) {
             self.auth.issuer().refuse_grant(id);
             return Err(changed("the holder restarted"));
         }
@@ -137,7 +129,7 @@ impl HostState {
         }
         let (request, identity, token) = (
             waiting.request.clone(),
-            waiting.peer.identity.clone(),
+            waiting.speaker.identity.clone(),
             waiting.token,
         );
         let mut trial = self.authority.clone();
@@ -188,7 +180,7 @@ impl HostState {
             return;
         };
         let request_id = waiting.request.request_id;
-        let to = &waiting.peer.participant;
+        let to = waiting.speaker.participant();
         let encoded = match outcome {
             Ok((leases, keys)) => self.answer(to, Ok(()), leases, keys, request_id),
             Err(err) => {
@@ -196,10 +188,12 @@ impl HostState {
                 self.answer(to, Err(err), Vec::new(), Vec::new(), request_id)
             }
         };
-        lock(&waiting.peer.requests).complete(request_id, encoded.clone());
+        if let Some(requests) = self.roster.requests(&waiting.speaker) {
+            requests.complete(request_id, encoded.clone());
+        }
         let key = self.keys.ctl();
         for query in waiting.queries {
-            let sealed = waiting.peer.seal.seal(Kind::CtlReply, &key, &encoded);
+            let sealed = waiting.speaker.seal.seal(Kind::CtlReply, &key, &encoded);
             match sealed {
                 Ok(sealed) => self.reply(query, sealed),
                 Err(err) => {

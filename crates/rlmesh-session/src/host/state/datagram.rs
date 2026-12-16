@@ -160,16 +160,15 @@ impl HostState {
         }
         for (robot, generation) in eligible {
             if !self.paths.contains_key(&robot) {
-                let peer = self
-                    .peers
-                    .read()
-                    .ok()
-                    .and_then(|p| p.current.get(&robot).cloned())
-                    .filter(|p| p.identity.generation == generation);
-                let Some(peer) = peer else {
+                let seal = self
+                    .roster
+                    .current(&robot)
+                    .filter(|p| p.identity.generation == generation)
+                    .map(|p| p.seal.clone());
+                let Some(seal) = seal else {
                     continue;
                 };
-                let Some(probe) = paths.add_robot(&robot, peer.seal.clone()) else {
+                let Some(probe) = paths.add_robot(&robot, seal) else {
                     warn!(%robot, "no free datagram route: its realtime parts ride TCP");
                     continue;
                 };

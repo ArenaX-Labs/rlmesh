@@ -1,15 +1,15 @@
 //! Handshakes: a candidate's keys, and the generation taking effect on its `Attach`.
 
 use core::time::Duration;
-use std::sync::{Arc, Mutex};
 
 use crate::wire::codec;
 use crate::wire::{CtlError, CtlStatus, Role};
+use rlmesh_protocol::auth::RequestWindow;
 use rlmesh_protocol::auth::issuer::Joining;
 use tracing::{debug, info, warn};
 
 use crate::authority::Identity;
-use crate::host::peer::{Peer, Peers};
+use crate::host::state::roster::{Peer, Speaker};
 use crate::host::state::{HostState, Output, PeerSeal, QueryId};
 
 const CANDIDATE_TTL: Duration = Duration::from_secs(10);
@@ -36,28 +36,21 @@ impl HostState {
                 debug!(participant = %candidate.participant, generation = candidate.generation, "handshake");
                 let ttl = i64::try_from(CANDIDATE_TTL.as_nanos()).unwrap_or(i64::MAX);
                 let seal = PeerSeal::new(candidate);
-                let key_id = seal.key_id();
-                let peer = Arc::new(Peer {
-                    participant: seal.participant().clone(),
-                    identity: Identity {
-                        device: seal.device().to_owned(),
-                        generation: seal.generation(),
+                let identity = Identity {
+                    device: seal.device().to_owned(),
+                    generation: seal.generation(),
+                };
+                self.roster.candidate(
+                    Peer {
+                        seal,
+                        identity,
+                        created_ns: now,
+                        requests: RequestWindow::default(),
+                        report: None,
                     },
-                    created_ns: now,
-                    seal,
-                    requests: Mutex::default(),
-                    report: Mutex::default(),
-                });
-                if let Ok(mut peers) = self.peers.write() {
-                    let Peers { by_key, current } = &mut *peers;
-                    by_key.retain(|_, p| {
-                        current
-                            .get(&p.participant)
-                            .is_some_and(|c| Arc::ptr_eq(c, p))
-                            || now.saturating_sub(p.created_ns) < ttl
-                    });
-                    by_key.insert(key_id, peer);
-                }
+                    now,
+                    ttl,
+                );
                 Ok(msg2)
             }
             Err(err) => {
@@ -68,17 +61,17 @@ impl HostState {
         self.reply(query, codec::encode_handshake_reply(&reply));
     }
 
-    pub(super) fn take_effect(&mut self, peer: &Arc<Peer>) {
-        let Identity { device, generation } = &peer.identity;
-        self.auth
-            .take_effect(&peer.participant, device, *generation);
+    pub(super) fn take_effect(&mut self, speaker: &Speaker) {
+        let participant = speaker.participant();
+        let Identity { device, generation } = &speaker.identity;
+        self.auth.take_effect(participant, device, *generation);
         let now = self.now();
         let robot = self
             .authority
-            .participant(&peer.participant)
+            .participant(participant)
             .is_some_and(|p| p.has_role(Role::Embodiment));
         let joining = Joining {
-            participant: &peer.participant,
+            participant,
             generation: *generation,
             device,
             robot,
@@ -92,16 +85,11 @@ impl HostState {
             Ok(failed) => self.failed.extend(failed),
             Err((failed, err)) => {
                 self.failed.extend(failed);
-                warn!(participant = %peer.participant, %err, "keys");
+                warn!(%participant, %err, "keys");
             }
         }
-        if let Ok(mut peers) = self.peers.write() {
-            peers.by_key.retain(|_, p| {
-                p.participant != peer.participant || p.identity.generation >= *generation
-            });
-            peers.current.insert(peer.participant.clone(), peer.clone());
-        }
+        self.roster.take_effect(speaker);
         // Ahead of the Attach's reply: the hot paths know this generation before its participant does.
-        self.out.push(Output::Peer(peer.seal.clone()));
+        self.out.push(Output::Peer(speaker.seal.clone()));
     }
 }

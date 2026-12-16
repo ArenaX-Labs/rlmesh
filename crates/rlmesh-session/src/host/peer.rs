@@ -3,36 +3,17 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use crate::wire::codec;
 use crate::wire::{Epoch, HeartbeatEcho, ParticipantId, ParticipantReport, SessionKeys};
-use rlmesh_protocol::auth::RequestWindow;
 use rlmesh_protocol::crypto::Kind;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use zenoh::Wait;
 
-use crate::authority::Identity;
 use crate::clock::Clock;
 use crate::host::state::PeerSeal;
-
-pub(super) struct Peer {
-    pub(super) participant: ParticipantId,
-    pub(super) identity: Identity,
-    pub(super) created_ns: i64,
-    pub(super) seal: PeerSeal,
-    pub(super) requests: Mutex<RequestWindow<Vec<u8>>>,
-    pub(super) report: Mutex<Option<ParticipantReport>>,
-}
-
-#[derive(Default)]
-pub(super) struct Peers {
-    pub(super) by_key: HashMap<u32, Arc<Peer>>,
-    pub(super) current: HashMap<ParticipantId, Arc<Peer>>,
-}
-
-pub(super) type SharedPeers = Arc<RwLock<Peers>>;
 
 /// The participant generations in effect, as the host core last published them.
 #[derive(Clone, Default)]
