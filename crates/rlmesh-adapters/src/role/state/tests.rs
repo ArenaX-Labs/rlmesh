@@ -110,7 +110,7 @@ mod plan_state {
     use crate::role::bind::{bind, declare};
     use crate::role::error::ErrorCode;
     use crate::role::path::NodePath;
-    use crate::role::plan::{ObsPlan, StatePiece};
+    use crate::role::plan::{ObsPlan, StatePiece, StatePlan};
     use crate::spec::{
         AcceptSet, Action, ConcatPart, CustomEncoding, EnvFeature, EnvFeatures, EnvState,
         InputNode, ModelLeaf, ModelSpec, RotationEncoding, RotationLiteral, State, StateEncoding,
@@ -147,9 +147,17 @@ mod plan_state {
         env: Option<EnvState>,
         allow: &[Projection],
     ) -> Result<StatePiece, ErrorCode> {
+        plan_concat(vec![model], env, allow).map(|mut state| state.pieces.remove(0))
+    }
+
+    fn plan_concat(
+        models: Vec<ConcatPart>,
+        env: Option<EnvState>,
+        allow: &[Projection],
+    ) -> Result<StatePlan, ErrorCode> {
         let mut state: State =
             serde_json::from_value(serde_json::json!({"components": [ROLE]})).expect("state");
-        state.components = vec![model];
+        state.components = models;
         let spec = ModelSpec {
             input: InputNode::Dict(BTreeMap::from([(
                 "state".to_owned(),
@@ -174,9 +182,30 @@ mod plan_state {
         let declared = declare(&spec).map_err(|e| e.code)?;
         let bound = bind(&declared, &env, false).map_err(|e| e.code)?;
         match bound.obs_plans.into_iter().next() {
-            Some(ObsPlan::State(mut state)) => Ok(state.pieces.remove(0)),
+            Some(ObsPlan::State(state)) => Ok(state),
             other => panic!("not a state plan: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_concat_reports_each_parts_width_and_their_sum() {
+        let native: ConcatPart = serde_json::from_value(serde_json::json!(
+            {"role": ROLE, "dim": 6, "encoding": "rot6d"}
+        ))
+        .expect("native part");
+        let custom: ConcatPart = serde_json::from_value(serde_json::json!(
+            {"role": ROLE, "encoding": {"base": "rot6d", "from_base": "m:f"}}
+        ))
+        .expect("custom part");
+        let state = plan_concat(
+            vec![native, custom],
+            Some(feature(Some(4), Some(RotationEncoding::QuatXyzw))),
+            &[],
+        )
+        .expect("resolves");
+        let widths: Vec<Option<u32>> = state.pieces.iter().map(|piece| piece.width).collect();
+        assert_eq!(widths, [Some(6), Some(6)]);
+        assert_eq!(state.native_width, Some(12));
     }
 
     #[test]

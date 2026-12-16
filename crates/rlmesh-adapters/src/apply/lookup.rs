@@ -201,3 +201,29 @@ pub fn numeric_vector(value: &Value) -> Result<Vec<f32>, ApplyError> {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::numeric_vector;
+    use crate::apply::Value;
+
+    #[test]
+    fn a_numeric_input_reads_a_data_mapping_and_refuses_bytes() {
+        let numbers = Value::List(vec![
+            Value::Number(4.0),
+            Value::Number(5.0),
+            Value::Number(6.0),
+        ]);
+        let payload = Value::Map(BTreeMap::from([("data".to_owned(), numbers)]));
+        assert_eq!(numeric_vector(&payload).unwrap(), vec![4.0, 5.0, 6.0]);
+        let error = numeric_vector(&Value::Bytes(b"not an image".to_vec())).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("bytes values are only valid for image adapter inputs"),
+            "{error}"
+        );
+    }
+}

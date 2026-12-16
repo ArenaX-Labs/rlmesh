@@ -512,19 +512,31 @@ fn a_crop_that_shrinks_the_source_below_the_target_needs_allow_upscale() {
 }
 
 #[test]
-fn bgr_needs_three_channels() {
-    let mut env = env_image(8, 8);
-    env.channels = 1;
+fn an_rgb_only_option_needs_three_channels() {
+    let bgr = |model: &mut Image| model.channel_order = "bgr".to_owned();
+    let jpeg = |model: &mut Image| model.jpeg_quality = Some(95);
+    for (case, declare, message) in [
+        (
+            "bgr",
+            &bgr as &dyn Fn(&mut Image),
+            "channel_order \"bgr\" needs a 3-channel image, got 1 channel(s)",
+        ),
+        (
+            "jpeg",
+            &jpeg,
+            "jpeg_quality needs a 3-channel image, got 1 channel(s)",
+        ),
+    ] {
+        let mut env = env_image(8, 8);
+        env.channels = 1;
+        let mut model = model_image(8, 8, false);
+        declare(&mut model);
+        let error = plan(&model, &images(&env)).expect_err(case);
+        assert_eq!(error.code, ErrorCode::Unsupported, "{case}");
+        assert!(error.message.contains(message), "{case}: {}", error.message);
+        assert!(plan(&model, &images(&env_image(8, 8))).is_ok(), "{case}");
+    }
     let mut model = model_image(8, 8, false);
-    model.channel_order = "bgr".to_owned();
-    let error = plan(&model, &images(&env)).expect_err("err");
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    assert!(
-        error.message.contains("3-channel"),
-        "got: {}",
-        error.message
-    );
-
-    let rgb = env_image(8, 8);
-    assert!(plan(&model, &images(&rgb)).expect("ok").swap_rb);
+    bgr(&mut model);
+    assert!(plan(&model, &images(&env_image(8, 8))).expect("ok").swap_rb);
 }
