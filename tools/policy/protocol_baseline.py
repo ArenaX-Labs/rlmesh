@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import argparse
 import filecmp
+import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import tomllib
 
@@ -27,6 +30,9 @@ RESERVED_RE = re.compile(r"(?:^|[{};])\s*reserved\b")
 WIRE_REVISION_RE = re.compile(r"pub const WIRE_REVISION: u32 = (\d+);")
 WIRE_VERSION = "crates/rlmesh-protocol/src/wire/version.rs"
 WIRE_VECTORS = "crates/rlmesh-protocol/tests/vectors/wire"
+CRYPTO_VECTORS = "crates/rlmesh-protocol/tests/vectors/crypto.json"
+
+Git = Callable[..., str]
 
 
 def _repo_root() -> Path:
@@ -91,7 +97,9 @@ def regen_protocol(root: Path, name: str) -> int:
     return 0
 
 
-def verify_protocols(root: Path) -> list[str]:
+def verify_protocols(
+    root: Path, git: Git | None = None, against: str | None = None
+) -> list[str]:
     errors: list[str] = []
     for name, entry in _protocols(root).items():
         live, base = _protocol_paths(root, entry)
@@ -100,7 +108,9 @@ def verify_protocols(root: Path) -> list[str]:
             continue
         errors.extend(f"{name}: {e}" for e in _reserved(root, live))
         if "frozen_in" not in entry:
-            errors.extend(f"{name}: {e}" for e in _unbumped_wire_change(root, entry))
+            errors.extend(
+                f"{name}: {e}" for e in _unbumped_wire_change(root, entry, git, against)
+            )
             if base.exists():
                 errors.append(
                     f"{name}: a provisional protocol has no baseline yet "
@@ -122,14 +132,29 @@ def _git(root: Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=root, text=True)
 
 
-def _last_release_tag(root: Path) -> str:
+def _reader(root: Path) -> Git:
+    return lambda *args: _git(root, *args)
+
+
+def _last_release_tag(git: Git) -> str:
     try:
-        return _git(root, "describe", "--tags", "--abbrev=0", "--match", "v*").strip()
+        return git("describe", "--tags", "--abbrev=0", "--match", "v*").strip()
     except subprocess.CalledProcessError as error:
         raise SystemExit(
             "the protocol baseline check needs the last release tag to tell a wire change "
             "from none, and none is reachable (a shallow clone?): run "
             "`git fetch --tags --unshallow`"
+        ) from error
+
+
+def _default_base(git: Git) -> str:
+    try:
+        return git("merge-base", "HEAD", "origin/main").strip()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(
+            "the protocol baseline check compares the wire against the commit this branch "
+            "forked from (its merge base with origin/main) and cannot find it: run "
+            "`git fetch origin main`, or pass --base REF"
         ) from error
 
 
@@ -160,25 +185,86 @@ def _removed_lines(diff: str) -> dict[str, int]:
     return removed
 
 
-def _unbumped_wire_change(root: Path, entry: dict) -> list[str]:
-    """A provisional wire that changed since the last release must bump WIRE_REVISION."""
-    tag = _last_release_tag(root)
-    proto_changes = _git(root, "diff", "--name-only", tag, "--", entry["proto"]).split()
-    vector_diff = _git(root, "diff", "-U0", tag, "--", WIRE_VECTORS)
-    changed = _wire_break(proto_changes, vector_diff)
-    if not changed:
+def _json_break(old: Any, new: Any, at: str = "") -> list[str]:
+    """Where `new` changes or drops what `old` pinned; added keys and elements are free."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return [
+            gone
+            for key, value in old.items()
+            for gone in (
+                _json_break(value, new[key], f"{at}/{key}")
+                if key in new
+                else [f"{at}/{key} removed"]
+            )
+        ]
+    if isinstance(old, list) and isinstance(new, list):
+        return [
+            gone
+            for i, value in enumerate(old)
+            for gone in (
+                _json_break(value, new[i], f"{at}/{i}")
+                if i < len(new)
+                else [f"{at}/{i} removed"]
+            )
+        ]
+    if type(old) is type(new) and old == new:
         return []
+    return [f"{at or '/'} changed"]
+
+
+def _crypto_break(root: Path, git: Git, ref: str) -> list[str]:
     try:
-        released = _wire_revision(_git(root, "show", f"{tag}:{WIRE_VERSION}"))
+        old = json.loads(git("show", f"{ref}:{CRYPTO_VECTORS}"))
     except subprocess.CalledProcessError:
-        released = None
-    current = _wire_revision((root / WIRE_VERSION).read_text(encoding="utf-8"))
-    if released is None or current != released:
         return []
-    return [
-        f"the wire changed since {tag} ({', '.join(changed)}) but WIRE_REVISION is still "
-        f"{current}; bump it in {WIRE_VERSION}, with a REVISIONS line naming the change"
-    ]
+    path = root / CRYPTO_VECTORS
+    new = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    for vectors in (old, new):
+        if isinstance(vectors, dict):
+            vectors.pop("about", None)
+    where = _json_break(old, new)
+    return [f"{CRYPTO_VECTORS} ({', '.join(where[:3])})"] if where else []
+
+
+def _wire_changes(root: Path, entry: dict, git: Git, ref: str) -> list[str]:
+    proto_changes = git("diff", "--name-only", ref, "--", entry["proto"]).split()
+    vector_diff = git("diff", "-U0", ref, "--", WIRE_VECTORS)
+    return [*_wire_break(proto_changes, vector_diff), *_crypto_break(root, git, ref)]
+
+
+def _revision_at(git: Git, ref: str) -> int | None:
+    try:
+        return _wire_revision(git("show", f"{ref}:{WIRE_VERSION}"))
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _unbumped_wire_change(
+    root: Path, entry: dict, git: Git | None = None, against: str | None = None
+) -> list[str]:
+    """A provisional wire that changed since the last release, or since the branch's base,
+    must bump WIRE_REVISION past that commit's."""
+    git = git or _reader(root)
+    current = _wire_revision((root / WIRE_VERSION).read_text(encoding="utf-8"))
+    tag = _last_release_tag(git)
+    errors = []
+    changed = _wire_changes(root, entry, git, tag)
+    released = _revision_at(git, tag)
+    if changed and released is not None and current == released:
+        errors.append(
+            f"the wire changed since {tag} ({', '.join(changed)}) but WIRE_REVISION is still "
+            f"{current}; bump it in {WIRE_VERSION}, with a REVISIONS line naming the change"
+        )
+    base = against or _default_base(git)
+    changed = _wire_changes(root, entry, git, base)
+    forked = _revision_at(git, base)
+    if changed and forked is not None and current == forked:
+        errors.append(
+            f"the wire changed since the base {base} ({', '.join(changed)}) but WIRE_REVISION "
+            f"is {current} there too; every wire change needs its own bump in {WIRE_VERSION}, "
+            "with a REVISIONS line naming it"
+        )
+    return errors
 
 
 def breaking_protocols(root: Path) -> int:
@@ -204,8 +290,8 @@ def _collect_diffs(cmp: filecmp.dircmp, prefix: str, errors: list[str]) -> None:
         _collect_diffs(sub, f"{prefix}{name}/", errors)
 
 
-def verify(root: Path) -> int:
-    errors = verify_protocols(root)
+def verify(root: Path, against: str | None = None) -> int:
+    errors = verify_protocols(root, against=against)
 
     if errors:
         print("protocol baseline check FAILED:", file=sys.stderr)
@@ -222,7 +308,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     regen_parser = sub.add_parser("regen", help="re-snapshot the baseline (idempotent)")
     regen_parser.add_argument("protocol", help="a [protocols.NAME] entry")
-    sub.add_parser("verify", help="verify baseline == live and no `reserved`")
+    verify_parser = sub.add_parser(
+        "verify", help="verify baseline == live, no `reserved`, and wire revision bumps"
+    )
+    verify_parser.add_argument(
+        "--base",
+        help="also require a WIRE_REVISION bump for a wire change since REF "
+        "(default: the merge base with origin/main)",
+    )
     sub.add_parser("breaking", help="check wire compatibility against the release tag")
     args = parser.parse_args(argv)
 
@@ -230,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "regen":
         return regen_protocol(root, args.protocol)
     if args.command == "verify":
-        return verify(root)
+        return verify(root, args.base)
     if args.command == "breaking":
         return breaking_protocols(root)
     parser.error(f"unknown command {args.command!r}")
