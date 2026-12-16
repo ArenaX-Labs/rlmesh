@@ -1,6 +1,7 @@
 //! Plumbing for the in-repo bindings (the Python extension and the C ABI).
 
-/// Legacy DLPack capsules are Python protocol plumbing, not a native API.
+/// DLPack's legacy (pre-1.0, unversioned) capsule. Python's `__dlpack__` protocol still requires it
+/// for a consumer that passes no `max_version`; the native tensor API is the versioned form.
 pub mod dlpack {
     pub use crate::dlpack::{DLManagedTensor, export_legacy, import_legacy};
 }
