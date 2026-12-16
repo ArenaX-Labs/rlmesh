@@ -31,6 +31,11 @@ async fn login_stores_rotated_credentials_and_identity() {
     assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
     assert!(stdout.contains("ABCD-1234"), "{stdout}");
     assert!(stdout.contains("Signed in as profile"), "{stdout}");
+    let saved = format!(
+        "Credentials saved to {}",
+        harness.credentials_path().display()
+    );
+    assert!(stdout.contains(&saved), "{stdout}");
     let (access, refresh) = harness.stored_credentials("default").unwrap();
     let script = harness.mock.script();
     assert_eq!(access, script.access_token);

@@ -100,7 +100,7 @@ The publish job uploads the wheels to PyPI first. When the `RLMESH_PUBLISH_CRATE
 
 ## Signed macOS CLI in the wheels
 
-On a tag, `wheels-macos` builds a universal `rlmesh` (`mise run release:cli:macos`) and signs it as `dev.rlmesh.cli` with the Developer ID identity and hardened runtime (`tools/release/release-macos-sign.sh`). The macOS wheels then carry its thinned slice as `rlmesh/_bin/rlmesh`, and `rlmesh`, `rlmeshd`, `docker-credential-rlmesh` and `python -m rlmesh` exec it. The process that touches the Keychain is then the signed binary rather than the Python interpreter. Keychain approvals attach to that signature's designated requirement (identifier plus team), so they survive upgrades.
+On a tag, `wheels-macos` builds a universal `rlmesh` (`mise run release:cli:macos`) and signs it as `dev.rlmesh.cli` with the Developer ID identity and hardened runtime (`tools/release/release-macos-sign.sh`). The macOS wheels then carry its thinned slice as `rlmesh/_bin/rlmesh`, and `rlmesh`, `rlmeshd`, `docker-credential-rlmesh` and `python -m rlmesh` exec it. The CLI then runs as the signed binary rather than as the Python interpreter. Its code identity is that signature's designated requirement (identifier plus team), which stays the same across upgrades.
 
 `docker-credential-rlmesh` and `rlmeshd` are the same binary under another name: `rlmesh` dispatches on `argv[0]`.
 

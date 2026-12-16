@@ -30,11 +30,5 @@ toml = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework = { workspace = true }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-keyring = { workspace = true }
-
 [lints]
 workspace = true

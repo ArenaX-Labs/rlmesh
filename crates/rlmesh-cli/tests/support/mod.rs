@@ -436,7 +436,7 @@ async fn registry_info(State(state): State<Shared>, headers: HeaderMap) -> Respo
     axum::Json(json!({"host": script.registry_host, "namespaces": ["acme"]})).into_response()
 }
 
-/// The CLI confined to a temp directory (no keychain, no real config) and
+/// The CLI confined to a temp directory (no real config or credentials) and
 /// pointed at a mock platform.
 pub struct Harness {
     pub dir: TempDir,
@@ -487,7 +487,6 @@ impl Harness {
         command
             .env("RLMESH_CONFIG_DIR", self.dir.path().join("config"))
             .env("RLMESH_DATA_DIR", self.dir.path().join("data"))
-            .env("RLMESH_KEYCHAIN", "off")
             .env("DOCKER_CONFIG", self.dir.path().join("docker"))
             .env_remove("RLMESH_PROFILE")
             .env_remove("RLMESH_API_KEY")

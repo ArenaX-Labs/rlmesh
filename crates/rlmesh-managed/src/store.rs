@@ -1,20 +1,19 @@
 //! The CLI's profile store: `config.toml` (profiles, the default, each
-//! profile's platform and cached identity) and the credentials, kept in the
-//! OS keychain or, without one, in an owner-only `credentials.json`.
+//! profile's platform and cached identity) and the credentials, kept in an
+//! owner-only `credentials.json`.
 
 #![allow(missing_docs)]
 
 use super::http::normalize_base_url;
 use super::settings::Settings;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fmt, fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 const APP_NAME: &str = "rlmesh";
@@ -114,12 +113,6 @@ impl fmt::Debug for Credentials {
             .field("refresh_token", &"[REDACTED]")
             .finish()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CredentialStorage {
-    Keychain,
-    File(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,6 +273,11 @@ impl ProfileStore {
         self.credentials.reload(profile)
     }
 
+    /// The owner-only file holding every profile's tokens.
+    pub fn credentials_path(&self) -> &Path {
+        &self.credentials.file
+    }
+
     /// The per-profile lock file that serializes session refreshes across
     /// processes; lives next to the credential file.
     pub fn lock_path(&self, profile: &str) -> PathBuf {
@@ -301,7 +299,7 @@ impl ProfileStore {
         profile: &ResolvedProfile,
         identity: Option<Identity>,
         credentials: &Credentials,
-    ) -> Result<CredentialStorage> {
+    ) -> Result<()> {
         let platform_url = profile
             .platform_url
             .clone()
@@ -326,7 +324,7 @@ impl ProfileStore {
     }
 
     pub fn replace_credentials(&mut self, profile: &str, credentials: &Credentials) -> Result<()> {
-        self.credentials.save(profile, credentials).map(|_| ())
+        self.credentials.save(profile, credentials)
     }
 
     pub fn set_registry_host(&mut self, profile: &str, host: &str) -> Result<()> {
@@ -389,76 +387,9 @@ impl ProfileStore {
     }
 }
 
-/// One generic-password item per profile under the service `rlmesh`. Each
-/// method is a single keychain call: on macOS every call that reads the
-/// secret can raise an access prompt.
-trait Keychain: Send + Sync {
-    /// The stored payload; `None` when there is none or it cannot be read.
-    fn read(&self, profile: &str) -> Option<String>;
-    /// Creates or replaces the item; `false` when the keychain refused.
-    fn write(&self, profile: &str, payload: &str) -> bool;
-    /// Whether an item was removed.
-    fn delete(&self, profile: &str) -> Result<bool>;
-}
-
-struct SystemKeychain;
-
-#[cfg(target_os = "macos")]
-impl Keychain for SystemKeychain {
-    fn read(&self, profile: &str) -> Option<String> {
-        use security_framework::passwords::{PasswordOptions, generic_password};
-        let bytes =
-            generic_password(PasswordOptions::new_generic_password(APP_NAME, profile)).ok()?;
-        String::from_utf8(bytes).ok()
-    }
-
-    // SecItemAdd then SecItemUpdate never decrypts the existing item, unlike
-    // SecKeychainFindGenericPassword followed by a modify.
-    fn write(&self, profile: &str, payload: &str) -> bool {
-        security_framework::passwords::set_generic_password(APP_NAME, profile, payload.as_bytes())
-            .is_ok()
-    }
-
-    fn delete(&self, profile: &str) -> Result<bool> {
-        const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-        match security_framework::passwords::delete_generic_password(APP_NAME, profile) {
-            Ok(()) => Ok(true),
-            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(false),
-            Err(err) => Err(anyhow!(err)),
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-impl Keychain for SystemKeychain {
-    fn read(&self, profile: &str) -> Option<String> {
-        keyring::Entry::new(APP_NAME, profile)
-            .ok()?
-            .get_password()
-            .ok()
-    }
-
-    fn write(&self, profile: &str, payload: &str) -> bool {
-        keyring::Entry::new(APP_NAME, profile)
-            .is_ok_and(|entry| entry.set_password(payload).is_ok())
-    }
-
-    fn delete(&self, profile: &str) -> Result<bool> {
-        let Ok(entry) = keyring::Entry::new(APP_NAME, profile) else {
-            return Ok(false);
-        };
-        match entry.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(err) => Err(anyhow!(err)),
-        }
-    }
-}
-
 #[derive(Clone)]
 struct CredentialsStore {
     file: PathBuf,
-    keychain: Option<Arc<dyn Keychain>>,
     cached_credentials: BTreeMap<String, Credentials>,
 }
 
@@ -466,31 +397,17 @@ impl CredentialsStore {
     fn load(settings: &Settings) -> Result<Self> {
         Ok(Self {
             file: credentials_path(settings)?,
-            keychain: settings
-                .keychain
-                .then(|| Arc::new(SystemKeychain) as Arc<dyn Keychain>),
             cached_credentials: BTreeMap::new(),
         })
     }
 
-    fn save(&mut self, profile: &str, credentials: &Credentials) -> Result<CredentialStorage> {
-        if let Some(keychain) = &self.keychain {
-            let payload = serde_json::to_string(credentials).context("serializing credentials")?;
-            if keychain.write(profile, &payload) {
-                self.remove_file_credentials(profile)?;
-                self.cached_credentials
-                    .insert(profile.to_owned(), credentials.clone());
-                return Ok(CredentialStorage::Keychain);
-            }
-
-            // A stale item left behind would win over the file on the next read.
-            let _ = keychain.delete(profile);
-        }
-
-        self.save_file_credentials(profile, credentials)?;
+    fn save(&mut self, profile: &str, credentials: &Credentials) -> Result<()> {
+        let mut credentials_by_profile = self.read_credentials_file()?;
+        credentials_by_profile.insert(profile.to_owned(), credentials.clone());
+        self.write_credentials_file(credentials_by_profile)?;
         self.cached_credentials
             .insert(profile.to_owned(), credentials.clone());
-        Ok(CredentialStorage::File(self.file.clone()))
+        Ok(())
     }
 
     fn reload(&mut self, profile: &str) -> Result<Option<Credentials>> {
@@ -503,58 +420,17 @@ impl CredentialsStore {
             return Ok(Some(credentials.clone()));
         }
 
-        // The keychain wins over the file fallback; an unparsable payload reads as signed out.
-        if let Some(payload) = self
-            .keychain
-            .as_ref()
-            .and_then(|keychain| keychain.read(profile))
-        {
-            let credentials = serde_json::from_str::<Credentials>(&payload).ok();
-            if let Some(credentials) = &credentials {
-                self.cached_credentials
-                    .insert(profile.to_owned(), credentials.clone());
-            }
-            return Ok(credentials);
-        }
-
-        let credentials_by_profile = self.read_credentials_file()?;
-        if let Some(credentials) = credentials_by_profile.get(profile) {
+        let credentials = self.read_credentials_file()?.remove(profile);
+        if let Some(credentials) = &credentials {
             self.cached_credentials
                 .insert(profile.to_owned(), credentials.clone());
-            return Ok(Some(credentials.clone()));
         }
-
-        Ok(None)
+        Ok(credentials)
     }
 
     fn delete(&mut self, profile: &str) -> Result<bool> {
         self.cached_credentials.remove(profile);
 
-        let (keychain_removed, keychain_error) = match &self.keychain {
-            Some(keychain) => match keychain.delete(profile) {
-                Ok(removed) => (removed, None),
-                Err(err) => (false, Some(err)),
-            },
-            None => (false, None),
-        };
-
-        let file_removed = self.remove_file_credentials(profile)?;
-
-        if let Some(err) = keychain_error {
-            return Err(err)
-                .with_context(|| format!("deleting keychain credentials for profile {profile:?}"));
-        }
-
-        Ok(keychain_removed || file_removed)
-    }
-
-    fn save_file_credentials(&self, profile: &str, credentials: &Credentials) -> Result<()> {
-        let mut credentials_by_profile = self.read_credentials_file()?;
-        credentials_by_profile.insert(profile.to_owned(), credentials.clone());
-        self.write_credentials_file(credentials_by_profile)
-    }
-
-    fn remove_file_credentials(&self, profile: &str) -> Result<bool> {
         let mut credentials_by_profile = self.read_credentials_file()?;
         let removed = credentials_by_profile.remove(profile).is_some();
         if removed {
@@ -587,13 +463,12 @@ impl CredentialsStore {
     }
 
     fn read_credentials_file(&self) -> Result<BTreeMap<String, Credentials>> {
-        match fs::read(&self.file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
+        let bytes = read_private(&self.file)
+            .with_context(|| format!("reading credential file {}", self.file.display()))?;
+        match bytes {
+            Some(bytes) => serde_json::from_slice(&bytes)
                 .with_context(|| format!("parsing credential file {}", self.file.display())),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(err) => {
-                Err(err).with_context(|| format!("reading credential file {}", self.file.display()))
-            }
+            None => Ok(BTreeMap::new()),
         }
     }
 }
@@ -629,6 +504,44 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
             .with_context(|| format!("securing config directory {}", dir.display()))?;
     }
     Ok(())
+}
+
+/// The file's bytes, or `None` when there is no file. Never reads through a
+/// symbolic link, and a file open to other users is made owner-only first.
+#[allow(clippy::print_stderr)]
+fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
+        bail!("it is a symbolic link; remove the link and sign in again");
+    }
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = file.metadata()?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .with_context(|| {
+                    format!(
+                        "it is open to other users (mode {mode:o}) and cannot be made owner-only"
+                    )
+                })?;
+            eprintln!(
+                "warning: {} was open to other users (mode {mode:o}) and is now owner-only; \
+                 if anyone else uses this machine, run `rlmesh logout` and sign in again",
+                path.display()
+            );
+        }
+    }
+
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {

@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     os.environ.setdefault(_PYTHON_ENV, sys.executable)
 
-    # macOS ties keychain approval to the signed binary's identity, never to this interpreter's.
+    # macOS grants permissions to a code identity: the signed binary's, never this interpreter's.
     bundled = _bundled_cli() if repo_root is None else None
     if bundled is not None:
         sys.stdout.flush()

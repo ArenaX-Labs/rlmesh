@@ -3,10 +3,9 @@ use crate::render::{Style, write_heading, write_key_value};
 
 use anyhow::{Context, Result, bail};
 use rlmesh_managed::cli::{
-    self as store, CredentialStatus, CredentialStorage, Credentials, Identity, ProfileStore,
-    Refresh, ResolvedProfile, SignInEndpoints, TokenDenial, TokenResponse, ensure_fresh_session,
-    expect_json, fetch_auth_config, get_json, http_client, require_trusted_endpoint,
-    switch_organization,
+    self as store, CredentialStatus, Credentials, Identity, ProfileStore, Refresh, ResolvedProfile,
+    SignInEndpoints, TokenDenial, TokenResponse, ensure_fresh_session, expect_json,
+    fetch_auth_config, get_json, http_client, require_trusted_endpoint, switch_organization,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -243,7 +242,7 @@ pub async fn login(
             None
         }
     };
-    let storage = profiles.record_login(&profile, identity, &credentials)?;
+    profiles.record_login(&profile, identity, &credentials)?;
 
     writeln!(stdout)?;
     writeln!(
@@ -251,16 +250,14 @@ pub async fn login(
         "{}",
         style.success(&format!("Signed in as profile {:?}", profile.name))
     )?;
-    if let CredentialStorage::File(path) = storage {
-        writeln!(
-            stdout,
-            "  {}",
-            style.muted(&format!(
-                "No usable OS keychain; credentials stored in {} (mode 0600)",
-                path.display()
-            ))
-        )?;
-    }
+    writeln!(
+        stdout,
+        "  {}",
+        style.muted(&format!(
+            "Credentials saved to {}; anyone who can read that file can act as you",
+            profiles.credentials_path().display()
+        ))
+    )?;
     writeln!(stdout, "  {}", style.muted("Next: rlmesh registry login"))?;
     Ok(())
 }

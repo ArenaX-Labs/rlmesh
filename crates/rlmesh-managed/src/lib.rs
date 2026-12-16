@@ -44,8 +44,7 @@ pub mod cli {
     pub use crate::settings::Settings;
     pub use crate::sign_in::{SignInEndpoints, TokenDenial, TokenResponse, fetch_auth_config};
     pub use crate::store::{
-        Config, CredentialStatus, CredentialStorage, Credentials, Identity, Profile, ProfileStore,
-        ResolvedProfile,
+        Config, CredentialStatus, Credentials, Identity, Profile, ProfileStore, ResolvedProfile,
     };
 
     use crate::{Client, Result};

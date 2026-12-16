@@ -1,14 +1,24 @@
 use super::*;
 
+fn credentials_in(directory: &Path) -> CredentialsStore {
+    CredentialsStore {
+        file: directory.join("credentials.json"),
+        cached_credentials: BTreeMap::new(),
+    }
+}
+
+fn tokens(access: &str, refresh: &str) -> Credentials {
+    Credentials {
+        access_token: access.to_owned(),
+        refresh_token: refresh.to_owned(),
+    }
+}
+
 fn store_with(config: Config) -> ProfileStore {
     ProfileStore {
         config,
         config_path: PathBuf::new(),
-        credentials: CredentialsStore {
-            file: PathBuf::new(),
-            keychain: None,
-            cached_credentials: BTreeMap::new(),
-        },
+        credentials: credentials_in(Path::new("")),
         api_key: None,
     }
 }
@@ -89,159 +99,97 @@ fn every_profile_defaults_to_the_hosted_platform() {
 }
 
 #[test]
-fn file_credentials_replace_rotated_tokens() {
-    let directory =
-        std::env::temp_dir().join(format!("rlmesh-cli-credential-test-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&directory);
-    let store = CredentialsStore {
-        file: directory.join("credentials.json"),
-        keychain: None,
-        cached_credentials: BTreeMap::new(),
-    };
-
-    store
-        .save_file_credentials(
-            "default",
-            &Credentials {
-                access_token: "access_old".to_owned(),
-                refresh_token: "refresh_old".to_owned(),
-            },
-        )
-        .unwrap();
-    store
-        .save_file_credentials(
-            "default",
-            &Credentials {
-                access_token: "access_new".to_owned(),
-                refresh_token: "refresh_new".to_owned(),
-            },
-        )
-        .unwrap();
-
-    let credentials = store
-        .read_credentials_file()
-        .unwrap()
-        .remove("default")
-        .unwrap();
-    assert_eq!(credentials.access_token, "access_new");
-    assert_eq!(credentials.refresh_token, "refresh_new");
-
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[derive(Default)]
-struct RecordingKeychain {
-    items: std::sync::Mutex<BTreeMap<String, String>>,
-    calls: std::sync::Mutex<Vec<&'static str>>,
-    refuse_writes: bool,
-}
-
-impl RecordingKeychain {
-    fn take_calls(&self) -> Vec<&'static str> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
-    }
-}
-
-impl Keychain for RecordingKeychain {
-    fn read(&self, profile: &str) -> Option<String> {
-        self.calls.lock().unwrap().push("read");
-        self.items.lock().unwrap().get(profile).cloned()
-    }
-
-    fn write(&self, profile: &str, payload: &str) -> bool {
-        self.calls.lock().unwrap().push("write");
-        if !self.refuse_writes {
-            self.items
-                .lock()
-                .unwrap()
-                .insert(profile.to_owned(), payload.to_owned());
-        }
-        !self.refuse_writes
-    }
-
-    fn delete(&self, profile: &str) -> Result<bool> {
-        self.calls.lock().unwrap().push("delete");
-        Ok(self.items.lock().unwrap().remove(profile).is_some())
-    }
-}
-
-fn keychain_store(directory: &Path, keychain: &Arc<RecordingKeychain>) -> CredentialsStore {
-    CredentialsStore {
-        file: directory.join("credentials.json"),
-        keychain: Some(keychain.clone()),
-        cached_credentials: BTreeMap::new(),
-    }
-}
-
-fn tokens(access: &str, refresh: &str) -> Credentials {
-    Credentials {
-        access_token: access.to_owned(),
-        refresh_token: refresh.to_owned(),
-    }
-}
-
-#[test]
-fn a_session_refresh_is_two_keychain_reads_and_one_write() {
+fn credentials_round_trip_through_the_file_per_profile() {
     let directory = tempfile::tempdir().unwrap();
-    let keychain = Arc::new(RecordingKeychain::default());
-    let mut store = keychain_store(directory.path(), &keychain);
+    let mut store = credentials_in(directory.path());
+    assert!(store.get("default").unwrap().is_none());
+
     store
         .save("default", &tokens("access_old", "refresh_old"))
         .unwrap();
-    assert_eq!(keychain.take_calls(), ["write"]);
+    store
+        .save("bench", &tokens("access_b", "refresh_b"))
+        .unwrap();
+    store
+        .save("default", &tokens("access_new", "refresh_new"))
+        .unwrap();
 
-    let mut store = keychain_store(directory.path(), &keychain);
+    let mut fresh = credentials_in(directory.path());
+    let default = fresh.get("default").unwrap().unwrap();
+    assert_eq!(default.access_token, "access_new");
+    assert_eq!(default.refresh_token, "refresh_new");
+    assert_eq!(
+        fresh.get("bench").unwrap().unwrap().refresh_token,
+        "refresh_b"
+    );
+
+    assert!(fresh.delete("default").unwrap());
+    assert!(!fresh.delete("default").unwrap());
+    assert!(fresh.get("default").unwrap().is_none());
+    assert!(fresh.file.exists());
+    assert!(fresh.delete("bench").unwrap());
+    assert!(!fresh.file.exists());
+}
+
+#[test]
+fn a_reload_sees_another_process_rotate_the_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = credentials_in(directory.path());
+    store
+        .save("default", &tokens("access_old", "refresh_old"))
+        .unwrap();
+    credentials_in(directory.path())
+        .save("default", &tokens("access_new", "refresh_new"))
+        .unwrap();
+
     assert_eq!(
         store.get("default").unwrap().unwrap().refresh_token,
         "refresh_old"
     );
-    store.get("default").unwrap();
     assert_eq!(
         store.reload("default").unwrap().unwrap().refresh_token,
-        "refresh_old"
+        "refresh_new"
     );
-    assert_eq!(
-        store
-            .save("default", &tokens("access_new", "refresh_new"))
-            .unwrap(),
-        CredentialStorage::Keychain
-    );
-    assert_eq!(
-        store.get("default").unwrap().unwrap().access_token,
-        "access_new"
-    );
-    assert_eq!(keychain.take_calls(), ["read", "read", "write"]);
-
-    assert!(store.delete("default").unwrap());
-    assert!(!store.delete("default").unwrap());
-    assert_eq!(keychain.take_calls(), ["delete", "delete"]);
-    assert!(!store.file.exists());
 }
 
+#[cfg(unix)]
 #[test]
-fn a_refused_keychain_write_falls_back_to_the_file() {
-    let directory = tempfile::tempdir().unwrap();
-    let keychain = Arc::new(RecordingKeychain {
-        refuse_writes: true,
-        ..RecordingKeychain::default()
-    });
-    keychain
-        .items
-        .lock()
-        .unwrap()
-        .insert("default".to_owned(), "stale".to_owned());
-    let mut store = keychain_store(directory.path(), &keychain);
+fn a_credential_file_others_can_read_is_made_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
 
-    assert_eq!(
-        store.save("default", &tokens("access", "refresh")).unwrap(),
-        CredentialStorage::File(store.file.clone())
-    );
-    assert_eq!(keychain.take_calls(), ["write", "delete"]);
-    let mut fresh = keychain_store(directory.path(), &keychain);
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = credentials_in(directory.path());
+    store.save("default", &tokens("access", "refresh")).unwrap();
+    fs::set_permissions(&store.file, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let mut fresh = credentials_in(directory.path());
     assert_eq!(
         fresh.get("default").unwrap().unwrap().refresh_token,
         "refresh"
     );
+    let mode = fs::metadata(&store.file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_credential_file_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    credentials_in(elsewhere.path())
+        .save("default", &tokens("access", "refresh"))
+        .unwrap();
+    let mut store = credentials_in(directory.path());
+    std::os::unix::fs::symlink(elsewhere.path().join("credentials.json"), &store.file).unwrap();
+
+    let error = format!("{:#}", store.get("default").unwrap_err());
+    assert!(error.contains("symbolic link"), "{error}");
+    let error = format!(
+        "{:#}",
+        store.save("default", &tokens("a", "r")).unwrap_err()
+    );
+    assert!(error.contains("symbolic link"), "{error}");
+    assert!(store.file.is_symlink());
 }
 
 #[test]
