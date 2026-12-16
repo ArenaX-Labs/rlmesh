@@ -40,6 +40,12 @@ def declared(robot: realtime.Robot) -> dict[str, Any]:
     return json.loads(_json(robot._map))  # pyright: ignore[reportPrivateUsage]
 
 
+def declared_part(part: object) -> dict[str, Any]:
+    robot = realtime.Robot("r")
+    robot.add("part", part)
+    return declared(robot)["part"]
+
+
 def eye() -> dict[str, Any]:
     return {
         "gaze": parts.Joints(
@@ -210,20 +216,25 @@ def test_typed_parts_are_the_robots_fixture(name: str) -> None:
     assert declared(robot) == fixture(name)
 
 
-def test_joint_limits_are_by_name_in_the_commands_quantity() -> None:
-    for command, field in (
-        (Command.POSITION, "pos"),
-        (Command.VELOCITY, "vel"),
-        (Command.TORQUE, "effort"),
-    ):
-        servos = parts.Joints(
-            names=["pan", "tilt"],
-            hz=50,
-            command=command,
-            safe=Safe.HOLD,
-            limits={"tilt": (-0.4, 0.4), "pan": (-0.6, 0.6)},
-        )
-        assert servos._map()["limits"] == {field: [[-0.6, 0.6], [-0.4, 0.4]]}  # pyright: ignore[reportPrivateUsage]
+@pytest.mark.parametrize(
+    ("command", "field"),
+    [
+        pytest.param(Command.POSITION, "pos", id="position"),
+        pytest.param(Command.VELOCITY, "vel", id="velocity"),
+        pytest.param(Command.TORQUE, "effort", id="torque"),
+    ],
+)
+def test_joint_limits_are_by_name_in_the_commands_quantity(
+    command: Command, field: str
+) -> None:
+    servos = parts.Joints(
+        names=["pan", "tilt"],
+        hz=50,
+        command=command,
+        safe=Safe.HOLD,
+        limits={"tilt": (-0.4, 0.4), "pan": (-0.6, 0.6)},
+    )
+    assert declared_part(servos)["limits"] == {field: [[-0.6, 0.6], [-0.4, 0.4]]}
 
 
 @pytest.mark.parametrize(
@@ -285,9 +296,9 @@ def test_joint_limits_name_the_joint_they_refuse(
 
 
 def test_a_joint_set_publishes_position_unless_told_otherwise() -> None:
-    assert parts.Joints(names=["pan"], hz=50)._map()["fields"] == ["pos"]  # pyright: ignore[reportPrivateUsage]
+    assert declared_part(parts.Joints(names=["pan"], hz=50))["fields"] == ["pos"]
     hand = parts.Hand(names=["f"], hz=50, fields=["pos", "vel"])
-    assert hand._map()["fields"] == ["pos", "vel"]  # pyright: ignore[reportPrivateUsage]
+    assert declared_part(hand)["fields"] == ["pos", "vel"]
 
 
 @pytest.mark.parametrize(
@@ -326,9 +337,9 @@ def test_a_part_takes_only_its_own_command_modes(
 
 def test_point_is_an_identifier_and_depth_range_is_by_field() -> None:
     ft = parts.Wrench(hz=500, frame="tool0", point="flange")
-    assert ft._map()["point"] == "flange"  # pyright: ignore[reportPrivateUsage]
+    assert declared_part(ft)["point"] == "flange"
     depth = parts.Depth(hz=30, width=64, height=48, range={"depth": (0.1, 4.0)})
-    assert depth._map()["range"] == {"depth": [0.1, 4.0]}  # pyright: ignore[reportPrivateUsage]
+    assert declared_part(depth)["range"] == {"depth": [0.1, 4.0]}
 
 
 def test_a_part_shows_only_what_it_was_given() -> None:
