@@ -46,6 +46,7 @@ A Rust crate under a language directory is a member of the root Cargo workspace,
 | `[api.*]`          | The Rust, C and C++ API surfaces and their stability labels    |
 | `[bindings.*]`     | A language: its path, crates, inputs, test task, version files |
 | `[integrations.*]` | A host: the same fields                                        |
+| `[suites.*]`       | A test suite for paths no crate or binding owns                |
 | `[checks.*]`       | A CI check that runs only when its crates or inputs change     |
 | `[fenced.*]`       | Features that are linted and tested apart from the default set |
 | `[affected]`       | Paths whose change affects everything                          |

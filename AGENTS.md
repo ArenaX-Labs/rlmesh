@@ -21,10 +21,16 @@ registry tables and the steps to add a language.
 `mise run setup | check | test | build`; `mise tasks` lists the rest. Prefer
 repo tasks over ad hoc commands.
 
-1. Iterate with `mise run test:affected`: Rust tests (nextest) for crates
-   changed since `origin/main` and their dependents, plus Python tests when
-   they can be affected. It names every other affected binding and the task
-   that tests it. `-- --dry-run` shows the selection.
+1. Iterate with `mise run test:affected`. It diffs against your own work
+   (`--base`, else `RLMESH_AFFECTED_BASE`, else the branch's upstream, else
+   `origin/main`, plus uncommitted files) and runs nextest for changed crates
+   and their dependents (a change only to a crate's tests runs that crate
+   alone), the changed Python test files or the whole Python suite, and the
+   `[suites.*]` a path belongs to. It names every other affected binding and
+   suite and its task. `-- --dry-run` shows the base, why each crate was
+   chosen and the Python selection. For one test, run
+   `cargo nextest run -p <crate> -E 'test(<name>)'` or
+   `uv run pytest <file>::<test>`.
 2. Before handing off, run `mise run check` and `mise run test`. `mise run ci`
    is the whole pull request gate (it adds a wheel build and the
    installed-wheel system tests); CI runs it on the pull request, so run it or

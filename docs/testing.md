@@ -24,15 +24,15 @@ game-thread env, `test:csharp` for C# and the Unity host, each naming its gate
 program in `RLMESH_NATIVE_GATE`; a row the language cannot express is skipped
 with the reason it prints.
 
-Run only what a change can affect (changed crates since `origin/main`, their dependents, and Python when reachable):
+Run only what a change can affect: crates changed since the base (`--base`, `RLMESH_AFFECTED_BASE`, the branch's upstream, else `origin/main`) and the dependents of source changes, the changed Python test files or the whole Python suite, and the `[suites.*]` the changed paths belong to:
 
 ```bash
 mise run test:affected
 ```
 
-`test:affected` runs the Python tests itself. For every other binding or
-integration the change reaches, it prints the task that tests it, taken from
-`registry.toml`. CI does not build or test the C#, Unity, Node or browser
+`test:affected` runs the Python tests and the `[suites.*]` marked `affected`
+itself. For every other binding, integration or suite the change reaches, it
+prints the task that tests it, taken from `registry.toml`. CI does not build or test the C#, Unity, Node or browser
 bindings; run their tasks directly.
 
 The Windows wheel is cross-built only at release, so the same planner selects
@@ -48,7 +48,11 @@ first exercised by the release build.
 
 Rust tests run under [cargo-nextest](https://nexte.st) (configured in `.config/nextest.toml`); doctests still run through `cargo test --doc`.
 
-A loopback host leaves its key and link-gate files in the runtime directory. On Unix, nextest (every repo task, and a bare `cargo nextest run`) points `RLMESH_RUNTIME_DIR` at `target/rlmesh-test-runtime` unless it is already set; the Python suites use a temporary one. A bare `cargo test` does not: its hosts write to your real runtime directory and remove their files when they close.
+A hung test fails rather than stalling the run. nextest marks a test SLOW each period and kills it after `terminate-after` periods: the realtime tests at 30 s and 90 s (each of their three tries), the `slow_peer` tests at 60 s and 180 s, unit tests at 10 s and 60 s, everything else at 60 s and 600 s. The `ci` profile also writes `target/nextest/ci/junit.xml`; the `mutants` profile stops at the first failure and never retries.
+
+pytest prints the reason for every skip (`-rs`), refuses a marker not listed in `pyproject.toml` (`--strict-markers`), and fails an `xfail` test that passes (`xfail_strict`).
+
+A loopback host leaves its key and link-gate files in the runtime directory. On Unix, nextest (every repo task, and a bare `cargo nextest run`) points `RLMESH_RUNTIME_DIR` at a directory of its own for each run, `target/rlmesh-test-runtime/<run id>`, unless it is already set; the Python suites use a temporary one. Each run then removes the directories of earlier runs whose nextest has exited and whose key files no live host still locks (`tools/dev/nextest_runtime_dir.py`). A bare `cargo test` sets none: its hosts write to your real runtime directory and remove their files when they close.
 
 ## CI Parity
 
