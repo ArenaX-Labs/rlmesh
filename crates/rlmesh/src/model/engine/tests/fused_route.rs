@@ -601,50 +601,88 @@ fn grouped_image_obs(env_id: &str, seed: u32, value: f32) -> ModelObservation {
     }
 }
 
+#[derive(Default)]
+struct CameraEcho {
+    cams: std::sync::Mutex<Vec<(Vec<i64>, DType)>>,
+}
+
+impl CameraEcho {
+    fn answer(&self, input: &Value) -> Value {
+        let Value::Map(fields) = input else {
+            panic!("a camera route's model input is a map: {input:?}");
+        };
+        let Some(Value::Tensor(cam)) = fields.get("cam") else {
+            panic!("the model input carries the camera as a tensor: {input:?}");
+        };
+        self.cams
+            .lock()
+            .expect("cams poisoned")
+            .push((cam.shape().to_vec(), cam.dtype()));
+        action_value(state_number(&fields["state"]))
+    }
+}
+
+impl PredictFn for CameraEcho {
+    fn predict(&self, model_input: Value, _episode: Option<&EpisodeInfo>) -> Result<Value> {
+        Ok(self.answer(&model_input))
+    }
+
+    fn predict_spec_less(&self, _observation: ModelObservation) -> Result<Vec<SpaceValue>> {
+        Err(Error::model("CameraEcho serves spec'd routes only"))
+    }
+
+    fn has_batch(&self) -> bool {
+        true
+    }
+
+    fn predict_batch(&self, inputs: Vec<Value>, _episodes: &[EpisodeInfo]) -> Result<Vec<Value>> {
+        Ok(inputs.iter().map(|input| self.answer(input)).collect())
+    }
+
+    fn allow_fusion(&self) -> bool {
+        true
+    }
+}
+
 #[tokio::test]
-#[ignore = "timing, not correctness: run with --release --nocapture"]
-#[allow(clippy::print_stdout, reason = "the point of the test is the report")]
-async fn camera_grouped_predict_timing() {
-    let echo = EchoModel::new(true, false);
-    let handler_predict = Arc::clone(&echo) as Arc<dyn PredictFn>;
-    let mut handler = AdaptedModelHandler::new(handler_predict, Some(Arc::new(IMAGE_RESOLVER)));
+async fn grouped_camera_routes_deliver_the_shaped_image_and_echo_each_state() {
+    let model = Arc::new(CameraEcho::default());
+    let mut handler = AdaptedModelHandler::new(
+        Arc::clone(&model) as Arc<dyn PredictFn>,
+        Some(Arc::new(IMAGE_RESOLVER)),
+    );
     let setup = handler.route_setup().expect("resolver-backed route setup");
-    let names: Vec<String> = (0..32).map(|i| format!("cam-{i}")).collect();
+    let names: Vec<String> = (0..4).map(|i| format!("cam-{i}")).collect();
     for name in &names {
         setup
             .resolve_adapter(
                 name,
                 &image_contract(name),
                 ResolveOptions {
-                    execution_horizon: 10,
+                    execution_horizon: 1,
                     delivers_history: false,
                 },
             )
             .await
             .expect("camera route resolves");
     }
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(0);
-    let pool = rayon::current_num_threads();
-    for round in 0..6 {
-        let observations: Vec<ModelObservation> = (0..32)
-            .map(|i| grouped_image_obs(&names[i], 1000 * round + i as u32 + 1, i as f32))
-            .collect();
-        let started = std::time::Instant::now();
-        let results = handler.predict_grouped(observations).await;
-        let wall = started.elapsed();
-        let adapter = handler.take_adapter_ns();
-        assert!(
-            results.iter().all(Result::is_ok),
-            "every camera group serves"
-        );
-        println!(
-            "round {round}: 32 camera groups in {:.1} ms wall, adapter span {:.1} ms (available_parallelism {threads}, rayon pool {pool})",
-            wall.as_secs_f64() * 1e3,
-            adapter as f64 / 1e6
-        );
+    let observations = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| grouped_image_obs(name, i as u32 + 1, i as f32 + 0.5))
+        .collect();
+    let results = handler.predict_grouped(observations).await;
+
+    assert_eq!(results.len(), names.len());
+    for (i, result) in results.iter().enumerate() {
+        let frames = result.as_ref().expect("every camera group serves");
+        assert_eq!(frames.actions, vec![box_f32(i as f32 + 0.5)], "group {i}");
+        assert!(frames.replay.is_empty(), "group {i}");
     }
+    assert_eq!(
+        *model.cams.lock().expect("cams poisoned"),
+        vec![(vec![3, 256, 256], DType::Float32); names.len()]
+    );
 }
 
 #[tokio::test]
