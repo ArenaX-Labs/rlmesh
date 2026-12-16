@@ -133,7 +133,7 @@ struct Shape {
     episodes: u64,
     seeds: Option<Vec<i64>>,
     horizon: u32,
-    prefetch: u64,
+    inference_delay: u64,
     unordered: bool,
 }
 
@@ -160,7 +160,7 @@ fn run_once(shape: &Shape) -> Traces {
                 episodes: Some(shape.episodes),
                 seeds: shape.seeds.clone(),
                 execution_horizon: Some(shape.horizon),
-                prefetch_lead: shape.prefetch,
+                inference_delay: shape.inference_delay,
                 hooks: Some(&mut hooks),
                 ..Default::default()
             },
@@ -228,7 +228,7 @@ fn assert_equivalent(name: &str, shape: &Shape) {
 }
 
 #[test]
-fn a_scalar_env_with_chunking_and_prefetch_runs_unchanged_on_lockstep() {
+fn a_scalar_env_with_chunking_and_an_inference_delay_runs_unchanged_on_lockstep() {
     assert_equivalent(
         "scalar_chunked",
         &Shape {
@@ -238,7 +238,7 @@ fn a_scalar_env_with_chunking_and_prefetch_runs_unchanged_on_lockstep() {
             episodes: 3,
             seeds: Some(vec![11, -12, 13]),
             horizon: 3,
-            prefetch: 1,
+            inference_delay: 2,
             unordered: false,
         },
     );
@@ -255,7 +255,7 @@ fn a_next_step_vector_env_with_batched_predict_runs_unchanged_on_lockstep() {
             episodes: 10,
             seeds: None,
             horizon: 1,
-            prefetch: 0,
+            inference_delay: 0,
             unordered: false,
         },
     );
@@ -272,7 +272,7 @@ fn a_lane_endpoint_with_partial_resets_and_per_lane_seeds_runs_unchanged_on_lock
             episodes: 7,
             seeds: Some(vec![21, 22, 23, 24, 25, 26, 27]),
             horizon: 2,
-            prefetch: 0,
+            inference_delay: 0,
             unordered: true,
         },
     );

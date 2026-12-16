@@ -4142,6 +4142,7 @@ dependencies = [
  "rayon",
  "re_mp4",
  "rlmesh-adapters 0.2.0-alpha.6",
+ "rlmesh-protocol",
  "rlmesh-session",
  "rlmesh-spaces 0.2.0-alpha.6",
  "scoped-tls-hkt",

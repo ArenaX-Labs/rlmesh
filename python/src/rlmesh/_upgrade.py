@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from typing import NoReturn
+import functools
+from collections.abc import Callable
+from typing import NoReturn, ParamSpec, TypeVar
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 def refuse_v1_address(where: str, address: str) -> None:
@@ -33,6 +38,29 @@ def refuse_v1_address(where: str, address: str) -> None:
 def removed(old: str, new: str) -> NoReturn:
     """Refuse the 0.1 call ``old``, naming ``new``."""
     raise TypeError(f"{old} is gone in rlmesh 0.2: {new}")
+
+
+def removed_keyword(
+    old: str, new: str
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Refuse the 0.1 keyword ``old`` on the decorated call, naming ``new``."""
+
+    def decorate(call: Callable[_P, _R]) -> Callable[_P, _R]:
+        @functools.wraps(call)
+        def refusing(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            if old in kwargs:
+                removed(f"{call.__name__}({old}=...)", new)
+            return call(*args, **kwargs)
+
+        return refusing
+
+    return decorate
+
+
+PREFETCH_LEAD = (
+    "inference_delay=, the simulated inference delay in steps: prefetch_lead=n is "
+    "inference_delay=n + 1"
+)
 
 
 def Session(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
@@ -76,10 +104,12 @@ def RemoteModel(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
 
 
 __all__ = [
+    "PREFETCH_LEAD",
     "RemoteModel",
     "Session",
     "model_session",
     "refuse_v1_address",
     "removed",
+    "removed_keyword",
     "session",
 ]

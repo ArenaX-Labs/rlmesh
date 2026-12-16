@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
-use super::options::{check_caps, check_horizon, check_prefetch, episode_budget};
+use super::options::{check_caps, check_horizon, check_inference_delay, episode_budget};
 use super::results::{self, EpisodeResult, RunResult, StepEvent};
 use super::routes::RouteSpec;
 use super::targets::{EnvKind, EnvTarget};
@@ -110,7 +110,7 @@ pub(crate) async fn run_route(
         instruction,
         view,
         execution_horizon,
-        prefetch_lead,
+        inference_delay,
         trial_index_base,
         cancel,
     } = options;
@@ -136,7 +136,6 @@ pub(crate) async fn run_route(
         check_horizon(horizon, native_chunk)?;
     }
     let caps = check_caps(max_episode_steps, max_episode)?;
-    let prefetch_lead = check_prefetch(prefetch_lead)?;
     let execution_horizon = match (execution_horizon, &model) {
         (Some(horizon), _) => horizon,
         (None, Driven::Local(model)) => model.shared().decl.resolve_horizon(None)?,
@@ -160,6 +159,7 @@ pub(crate) async fn run_route(
         )?,
     };
     check_horizon(execution_horizon, native_chunk)?;
+    let inference_delay = check_inference_delay(inference_delay, execution_horizon)?;
     let beside = match &model {
         Driven::Served(model) => Some(model.address().to_string()),
         _ => None,
@@ -221,7 +221,7 @@ pub(crate) async fn run_route(
             caps,
             close_env,
             execution_horizon,
-            prefetch_lead,
+            inference_delay,
             trial_index_base,
             route,
         };
@@ -322,7 +322,7 @@ struct Plan {
     caps: super::options::Caps,
     close_env: bool,
     execution_horizon: u32,
-    prefetch_lead: u32,
+    inference_delay: u32,
     trial_index_base: u64,
     route: RouteSpec,
 }
@@ -455,7 +455,7 @@ async fn run_body(
         max_episode_seconds: plan.caps.max_episode_seconds,
         close_env: plan.close_env && over_wire,
         execution_horizon: plan.execution_horizon,
-        prefetch_lead: plan.prefetch_lead,
+        inference_delay: plan.inference_delay,
         invite_at,
     };
     let runtime_hooks: Arc<dyn RuntimeHooks> = match &relay {

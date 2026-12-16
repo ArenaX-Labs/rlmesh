@@ -27,7 +27,7 @@ pub(crate) struct LocalRun {
     pub(crate) max_episode_seconds: Option<f64>,
     pub(crate) close_env: bool,
     pub(crate) execution_horizon: u32,
-    pub(crate) prefetch_lead: u32,
+    pub(crate) inference_delay: u32,
     pub(crate) invite_at: Option<String>,
 }
 
@@ -41,6 +41,10 @@ where
     H: ModelHandler + 'static,
 {
     let episodes = options.episode_budget()?;
+    let inference_delay = crate::run::check_inference_delay(
+        options.inference_delay.into(),
+        options.execution_horizon,
+    )?;
     if episodes == 0 {
         return Ok(empty_report());
     }
@@ -56,7 +60,7 @@ where
         max_episode_seconds: options.max_episode_seconds,
         close_env: options.close_env,
         execution_horizon: options.execution_horizon,
-        prefetch_lead: options.prefetch_lead,
+        inference_delay,
         invite_at: options.invite_at,
     };
     drive_local(handler, run, cancellation, hooks, &|_| {}).await
@@ -98,15 +102,6 @@ where
     connected(&env_contract);
     let env_id = crate::mint_id();
     let session_id = format!("local-{}", std::process::id());
-
-    if num_envs > 1 && !subset_step && options.execution_horizon > 1 && options.prefetch_lead > 0 {
-        return Err(Error::invalid_argument(format!(
-            "prefetch_lead={} cannot be combined with execution_horizon={} on a lockstep vector \
-             env (num_envs={num_envs}): a prefetching vector replays chunks whole-batch. Use a \
-             lane endpoint, or turn prefetch off.",
-            options.prefetch_lead, options.execution_horizon,
-        )));
-    }
 
     if let Some(session) = options.invite_at.as_ref().or(session.as_ref()) {
         handler.join(session).await?;
@@ -155,7 +150,7 @@ where
     let mut closing = env.clone();
     let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)
         .with_history(wants_history)
-        .with_prefetch(options.prefetch_lead)
+        .with_inference_delay(options.inference_delay)
         .run_with_cancellation_reason(cancellation, "interrupted by the host (signal)")
         .await
         .map_err(run_error)?;

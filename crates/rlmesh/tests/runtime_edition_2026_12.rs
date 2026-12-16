@@ -484,10 +484,10 @@ async fn scenario_06_chunk_replay() {
         stale_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_prefetch(1)
+    .with_inference_delay(2)
     .run()
     .await
-    .expect("the prefetching route completes");
+    .expect("the delayed route completes");
     let first_plans: Vec<u8> = ledger_per_episode(&stale_model)
         .iter()
         .filter_map(|(_, entries)| entries.first().map(|(_, own)| own.1))
@@ -514,10 +514,6 @@ async fn scenario_06_chunk_replay() {
             "episodes_in_ledger": first_plans.len(),
             "first_plan_observation_per_episode": first_plans,
         },
-        "prefetching_whole_batch_tripwire": {
-            "two_lanes": chunked_run_logs(vec![2, 3]).await.matches("chunk replay is whole-batch").count(),
-            "one_lane": chunked_run_logs(vec![2]).await.matches("chunk replay is whole-batch").count(),
-        },
         "lockstep_per_lane_replay": {
             "predict_rows": lanes_model.rows.lock().expect("row recorder poisoned").clone(),
             "played_per_lane": (0..2).map(|lane| lanes_env.lane_played(lane)).collect::<Vec<_>>(),
@@ -529,6 +525,7 @@ async fn scenario_06_chunk_replay() {
 #[tokio::test]
 async fn scenario_07_observation_history() {
     let mut leads = Vec::new();
+    // The frozen record keys each run by `prefetch_lead`: a lead of n is an inference delay of n + 1.
     for lead in 0u32..3 {
         let model = TestModel {
             replay_frames: 3,
@@ -544,7 +541,7 @@ async fn scenario_07_observation_history() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_prefetch(lead)
+        .with_inference_delay(if lead == 0 { 0 } else { lead + 1 })
         .run()
         .await
         .expect("the history route completes");
@@ -577,10 +574,10 @@ async fn scenario_07_observation_history() {
         across_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_prefetch(1)
+    .with_inference_delay(2)
     .run()
     .await
-    .expect("the route prefetching across a reset completes");
+    .expect("the delayed route across a reset completes");
     let per_episode = ledger_per_episode(&across_model);
     let contiguous_once = per_episode.iter().all(|(_, entries)| {
         let steps = delivered_steps(entries);

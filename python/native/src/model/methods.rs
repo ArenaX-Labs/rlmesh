@@ -377,13 +377,13 @@ impl PyModel {
         }
     }
 
-    #[pyo3(signature = (env_address, execution_horizon=1, prefetch_lead=0))]
+    #[pyo3(signature = (env_address, execution_horizon=1, inference_delay=0))]
     fn run_local(
         &self,
         py: Python<'_>,
         env_address: &str,
         execution_horizon: u32,
-        prefetch_lead: u32,
+        inference_delay: u32,
     ) -> PyResult<Py<PyAny>> {
         self.run_local_for_episodes(
             py,
@@ -395,7 +395,7 @@ impl PyModel {
             None,
             false,
             None,
-            prefetch_lead,
+            inference_delay,
             None,
             None,
         )
@@ -410,7 +410,7 @@ impl PyModel {
     /// raises aborts the run and is re-raised as-is. `invite_at` is the env's
     /// session as a model served elsewhere reaches it, when that differs from
     /// `env_address`'s.
-    #[pyo3(signature = (env_address, episodes, execution_horizon=1, seeds=None, max_episode_steps=None, max_episode_seconds=None, close_env=false, trial_index_base=None, prefetch_lead=0, hooks=None, invite_at=None))]
+    #[pyo3(signature = (env_address, episodes, execution_horizon=1, seeds=None, max_episode_steps=None, max_episode_seconds=None, close_env=false, trial_index_base=None, inference_delay=0, hooks=None, invite_at=None))]
     #[allow(clippy::too_many_arguments)]
     fn run_local_for_episodes(
         &self,
@@ -423,7 +423,7 @@ impl PyModel {
         max_episode_seconds: Option<f64>,
         close_env: bool,
         trial_index_base: Option<u64>,
-        prefetch_lead: u32,
+        inference_delay: u32,
         hooks: Option<Py<PyAny>>,
         invite_at: Option<String>,
     ) -> PyResult<Py<PyAny>> {
@@ -457,7 +457,7 @@ impl PyModel {
             max_episode_steps,
             max_episode,
             execution_horizon: Some(execution_horizon),
-            prefetch_lead: prefetch_lead.into(),
+            inference_delay: inference_delay.into(),
             trial_index_base: trial_index_base.unwrap_or(0),
             close_env,
             hooks: Some(&mut hooks),
@@ -575,8 +575,8 @@ class PyModel:
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
     def bind_facade(self, target: object, execution_horizon: int = 1, close_env: bool = False) -> PyBinding: ...
     def stop_serving(self) -> None: ...
-    def run_local(self, env_address: str, execution_horizon: int = 1, prefetch_lead: int = 0) -> dict[str, typing.Any]: ...
-    def run_local_for_episodes(self, env_address: str, episodes: int, execution_horizon: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, prefetch_lead: int = 0, hooks: object | None = None, invite_at: str | None = None) -> dict[str, typing.Any]: ...
+    def run_local(self, env_address: str, execution_horizon: int = 1, inference_delay: int = 0) -> dict[str, typing.Any]: ...
+    def run_local_for_episodes(self, env_address: str, episodes: int, execution_horizon: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, inference_delay: int = 0, hooks: object | None = None, invite_at: str | None = None) -> dict[str, typing.Any]: ...
     def serve(self, address: str, name: str, options: ServeOptions | None = None, envelope: str | None = None, max_batch_size: int | None = None, batch_window_ms: int | None = None, batch_byte_budget: int | None = None, max_in_flight_batches: int | None = None, batch_records: str | os.PathLike[str] | None = None, workflow_edition: str | None = None) -> None: ...
 "#
     }

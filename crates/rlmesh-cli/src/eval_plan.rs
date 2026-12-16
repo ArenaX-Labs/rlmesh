@@ -35,10 +35,15 @@ const REQUEST_FIELDS: &[&str] = &[
     "models",
     "tasks",
     "maxActionChunk",
-    "asyncPrefetchLead",
+    "inferenceDelay",
     "metadata",
     "tags",
 ];
+const RENAMED: &[(&str, &str)] = &[(
+    "asyncPrefetchLead",
+    "it is inferenceDelay in rlmesh 0.2, the simulated inference delay in steps (a lead of n \
+     is an inferenceDelay of n + 1)",
+)];
 const MODEL_FIELDS: &[&str] = &["model", "checkpoint", "envVars"];
 const TASK_FIELDS: &[&str] = &[
     "taskId", "env", "episodes", "models", "seed", "seeds", "envVars", "metadata", "workers",
@@ -147,9 +152,9 @@ pub struct EvalRequest {
     /// Actions executed per model inference.
     #[serde(default)]
     pub max_action_chunk: Option<u32>,
-    /// Async-inference lead (needs `maxActionChunk` > 1).
+    /// Simulated inference delay, in steps (at most `maxActionChunk`).
     #[serde(default)]
-    pub async_prefetch_lead: Option<u32>,
+    pub inference_delay: Option<u32>,
 }
 
 impl EvalRequest {
@@ -276,6 +281,10 @@ fn refuse_fields(
 ) {
     for key in object.as_object().into_iter().flat_map(Map::keys) {
         if accepted.contains(&key.as_str()) {
+            continue;
+        }
+        if let Some((_, why)) = RENAMED.iter().find(|(name, _)| name == key) {
+            refused.push(format!("{at}{key}: {why}"));
             continue;
         }
         match platform_only.iter().find(|(name, _)| name == key) {
@@ -417,8 +426,8 @@ pub struct Plan {
     pub workloads: Vec<Workload>,
     /// The request's `maxActionChunk`.
     pub execution_horizon: Option<u32>,
-    /// The request's `asyncPrefetchLead`.
-    pub prefetch_lead: Option<u32>,
+    /// The request's `inferenceDelay`.
+    pub inference_delay: Option<u32>,
     /// What the plan could not carry over, for the caller to print.
     pub warnings: Vec<String>,
 }
@@ -440,7 +449,7 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
         models: Vec::new(),
         workloads: Vec::new(),
         execution_horizon: request.max_action_chunk,
-        prefetch_lead: request.async_prefetch_lead,
+        inference_delay: request.inference_delay,
         warnings: Vec::new(),
     };
     let mut matched = BTreeSet::new();

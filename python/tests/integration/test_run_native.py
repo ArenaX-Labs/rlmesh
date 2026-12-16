@@ -205,7 +205,7 @@ def test_run_truncates_an_over_produced_dict_chunk_to_the_horizon() -> None:
     )
 
 
-def test_run_prefetch_lead_predicts_the_next_chunk_from_a_stale_observation() -> None:
+def test_run_inference_delay_computes_each_chunk_from_an_older_observation() -> None:
     import gymnasium as gym
     from rlmesh.numpy import Model
 
@@ -222,7 +222,7 @@ def test_run_prefetch_lead_predicts_the_next_chunk_from_a_stale_observation() ->
             _, reward, done, truncated, info = super().step(action)
             return np.array([self._t, 0.0], np.float32), reward, done, truncated, info
 
-    def run(lead: int) -> tuple[Any, list[int]]:
+    def run(delay: int) -> tuple[Any, list[int]]:
         seen: list[int] = []
 
         class ChunkPolicy(Model):
@@ -234,7 +234,7 @@ def test_run_prefetch_lead_predicts_the_next_chunk_from_a_stale_observation() ->
 
         try:
             result = ChunkPolicy().run(
-                StepEnv(), episodes=2, execution_horizon=3, prefetch_lead=lead
+                StepEnv(), episodes=2, execution_horizon=3, inference_delay=delay
             )
         except ConnectionError as exc:
             if "Operation not permitted" in str(exc):
@@ -242,14 +242,31 @@ def test_run_prefetch_lead_predicts_the_next_chunk_from_a_stale_observation() ->
             raise
         return result, seen
 
-    result, seen = run(1)
-    assert [e.steps for e in result.episodes] == [6, 6]
-    assert all(e.success is True for e in result.episodes)
-    assert result.success_rate == 1.0
-    assert [obs for obs in seen if obs != 4] == [0, 1, 0, 1]
+    for delay in (0, 1, 2):
+        result, seen = run(delay)
+        assert [e.steps for e in result.episodes] == [6, 6]
+        assert result.success_rate == 1.0
+        in_flight_at_the_end = 6 - delay
+        assert [obs for obs in seen if obs != in_flight_at_the_end] == [
+            0,
+            3 - delay,
+            0,
+            3 - delay,
+        ], delay
 
-    _, synchronous = run(0)
-    assert synchronous == [0, 3, 0, 3]
+
+def test_run_refuses_prefetch_lead_naming_inference_delay() -> None:
+    model = _model()
+    for call in (
+        lambda: model.run("tcp://127.0.0.1:1", prefetch_lead=1),
+        lambda: model.run_routes(["tcp://127.0.0.1:1"], prefetch_lead=1),
+        lambda: rlmesh.run(model, "tcp://127.0.0.1:1", prefetch_lead=1),
+    ):
+        with pytest.raises(
+            TypeError,
+            match=r"prefetch_lead=\.\.\.\) is gone in rlmesh 0\.2: inference_delay=",
+        ):
+            call()
 
 
 def test_run_holds_a_declared_native_chunk_to_its_length() -> None:
@@ -896,7 +913,6 @@ def test_seeds_on_an_autoresetting_vector_env_are_refused_before_execution() -> 
             {"max_episode_seconds": float("nan")},
             "max_episode_seconds must be > 0, got nan",
         ),
-        ({"prefetch_lead": 2**32}, f"prefetch_lead must be <= {2**32 - 1}"),
     ],
 )
 def test_run_options_fail_before_anything_dials(
@@ -906,9 +922,8 @@ def test_run_options_fail_before_anything_dials(
 
     with pytest.raises(ValueError, match=re.escape(text)):
         _model().run("tcp://127.0.0.1:1", episodes=0, **options)
-    if "prefetch_lead" not in options:
-        with pytest.raises(ValueError, match=re.escape(text)):
-            rlmesh.run(rlmesh.RANDOM_SAMPLE, "tcp://127.0.0.1:1", **options)
+    with pytest.raises(ValueError, match=re.escape(text)):
+        rlmesh.run(rlmesh.RANDOM_SAMPLE, "tcp://127.0.0.1:1", **options)
 
 
 def test_a_native_chunk_bounds_the_horizon_before_dialing() -> None:

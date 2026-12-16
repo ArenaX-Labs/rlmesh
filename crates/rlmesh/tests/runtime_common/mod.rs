@@ -740,84 +740,6 @@ pub fn ledger_per_episode(model: &TestModel) -> Vec<(String, Vec<LedgerEntry>)> 
     episodes
 }
 
-#[derive(Clone)]
-pub struct LogCapture(pub Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogCapture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .expect("log buffer poisoned")
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
-    type Writer = LogCapture;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-fn captured_logs() -> &'static Arc<Mutex<Vec<u8>>> {
-    static LOGS: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
-    LOGS.get_or_init(|| {
-        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(LogCapture(Arc::clone(&buffer)))
-            .with_ansi(false)
-            .with_thread_ids(true)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber)
-            .expect("this binary installs no other global subscriber");
-        buffer
-    })
-}
-
-pub async fn chunked_run_logs(lanes: Vec<usize>) -> String {
-    static ONE_CAPTURE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _serial = ONE_CAPTURE_AT_A_TIME.lock().await;
-    let logs = captured_logs();
-    tracing::callsite::rebuild_interest_cache();
-    let start = logs.lock().expect("log buffer poisoned").len();
-    new_driver(
-        vector_spec(lanes.len(), 4),
-        VectorTestEnv::new(lanes.clone()),
-        TestModel {
-            replay_frames: 4,
-            ..Default::default()
-        },
-        Arc::new(RecordingHooks::default()),
-    )
-    .with_prefetch(1)
-    .run()
-    .await
-    .expect("the chunked run completes");
-    let captured = logs.lock().expect("log buffer poisoned")[start..].to_vec();
-    let this_thread = thread_number(&format!("{:?}", std::thread::current().id()));
-    String::from_utf8(captured)
-        .expect("captured logs are utf-8")
-        .lines()
-        .filter(|line| line.split("ThreadId(").nth(1).map(thread_number) == Some(this_thread))
-        .map(|line| format!("{line}\n"))
-        .collect()
-}
-
-fn thread_number(stamp: &str) -> u64 {
-    stamp
-        .trim_start_matches("ThreadId(")
-        .split(')')
-        .next()
-        .and_then(|digits| digits.parse().ok())
-        .expect("a ThreadId(N) stamp")
-}
-
 pub fn trial_spec(episodes: u64, declared: &[&str]) -> RuntimeSessionSpec {
     let mut spec = one_episode_spec();
     spec.max_episodes = Some(episodes);
@@ -1160,6 +1082,17 @@ pub async fn echo_run_with(
     max_episodes: u64,
     subset_step: bool,
 ) {
+    echo_run_delayed(env, model, max_episodes, subset_step, 0).await;
+}
+
+/// [`echo_run_with`] under an inference delay of `delay` steps.
+pub async fn echo_run_delayed(
+    env: EchoVectorEnv,
+    model: EchoModel,
+    max_episodes: u64,
+    subset_step: bool,
+    delay: u32,
+) -> rlmesh::binding::runtime::RuntimeReport {
     let history = model.wants_history;
     let spec = RuntimeSessionSpec {
         subset_step,
@@ -1174,7 +1107,8 @@ pub async fn echo_run_with(
         Arc::new(RecordingHooks::default()),
     )
     .with_history(history)
+    .with_inference_delay(delay)
     .run()
     .await
-    .expect("the echo route completes");
+    .expect("the echo route completes")
 }

@@ -109,6 +109,43 @@ fn a_borrowed_vector_env_runs_its_lanes_on_the_native_loop() {
     );
 }
 
+struct BatchChunks;
+
+impl crate::Policy for BatchChunks {
+    const CORNERS: crate::Corners =
+        crate::Corners::PREDICT_BATCH.union(crate::Corners::PREDICT_CHUNK_BATCH);
+    fn predict_batch(&mut self, observations: Vec<Value>) -> Result<Vec<Value>> {
+        Ok(vec![Value::Int(1); observations.len()])
+    }
+    fn predict_chunk_batch(
+        &mut self,
+        observations: Vec<Value>,
+        execution_horizon: u32,
+    ) -> Result<Vec<Value>> {
+        let chunk = Value::List(vec![Value::Int(1); execution_horizon as usize]);
+        Ok(vec![chunk; observations.len()])
+    }
+}
+
+#[test]
+fn a_lockstep_vector_env_runs_chunks_under_an_inference_delay() {
+    let model = Model::new(BatchChunks, ModelOptions::default()).unwrap();
+    let mut env = Lanes::new(2);
+    let result = model
+        .run(
+            EnvTarget::vector(&mut env),
+            RunOptions {
+                episodes: Some(4),
+                execution_horizon: Some(2),
+                inference_delay: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.num_episodes(), 4);
+    assert!(result.episodes.iter().all(|episode| episode.steps == 3));
+}
+
 #[tokio::test]
 async fn a_base_seed_derives_the_same_reset_seeds_in_every_process() {
     use crate::model::random::RandomSampleHandler;

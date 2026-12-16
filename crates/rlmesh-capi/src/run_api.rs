@@ -128,7 +128,7 @@ pub(crate) unsafe fn options(
         r.trust_entrypoints = o.has_trust_entrypoints.then_some(o.trust_entrypoints);
         r.execution_horizon =
             (o.has_execution_horizon || o.execution_horizon != 0).then_some(o.execution_horizon);
-        r.prefetch_lead = o.prefetch_lead;
+        r.inference_delay = o.prefetch_lead;
         r.instruction = unsafe { ffi::text(o.instruction) }?;
         r.view = unsafe { crate::view::read(o.view) }?;
         r.trial_index_base = o.trial_index_base;

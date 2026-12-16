@@ -446,7 +446,7 @@ class StepEvent:
     step -- the session loop's synchronous ``predict``; on the native loop the
     runtime's own measurement, which is zero for a step served from chunk
     replay (``execution_horizon > 1``: the chunk's predict lands on the step
-    that first consumed it) and, with ``prefetch_lead > 0``, the next chunk's
+    that first consumed it) and, with ``inference_delay > 0``, the next chunk's
     predict on the step it landed on. On a vectorized env every lane of a
     group shares both numbers. The per-episode means of these values are
     :attr:`EpisodeResult.predict_ms` / :attr:`EpisodeResult.step_ms`. A

@@ -73,6 +73,13 @@ pub(super) fn record_history_rows(telemetry: &Arc<Mutex<Aggregator>>, msg: &Mode
     }
 }
 
+pub(super) fn record_chunk_delays(telemetry: &Mutex<Aggregator>, delays: &[u64]) {
+    let mut agg = lock_agg(telemetry);
+    for &delay in delays {
+        agg.record(Sample::count(SRC_PREDICT, metrics::CHUNK_DELAY, delay));
+    }
+}
+
 pub(super) fn record_op(
     telemetry: &Mutex<Aggregator>,
     src: Source,

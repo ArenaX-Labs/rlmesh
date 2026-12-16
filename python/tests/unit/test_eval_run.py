@@ -270,7 +270,7 @@ def _job(tmp_path: Path, pending: list[str], max_envs: int = 2) -> dict[str, Any
             }
         ],
         "workloads": workloads,
-        "prefetchLead": None,
+        "inferenceDelay": None,
         "executionHorizon": None,
     }
     return {

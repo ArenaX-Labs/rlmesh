@@ -3,8 +3,9 @@
 //! One driver drives one route. The route's lanes form groups: one per lane for a lane endpoint
 //! (the env advertised `subset_step`), one for the whole vector otherwise. Every group runs its own
 //! `reset -> predict -> step` loop, so a slow step or reset in one group never stalls another.
-//! A lockstep vector group replays chunks per lane: a lane predicts only when its own queue
-//! drains, and each step assembles one action from every lane's queue.
+//! A lockstep vector group replays chunks per lane: each step assembles one action from every
+//! lane's queue. Every lane follows its own [`LaneChunks`] schedule, which says when its next
+//! chunk is predicted and from which observation under the run's inference delay.
 //! Groups waiting for a prediction are planned by the [`PredictScheduler`] into one grouped
 //! predict (the handler serves one call at a time); env steps and resets stay concurrent across
 //! groups. Every state change fans out to the session's [`RuntimeHooks`].
@@ -19,6 +20,7 @@ use std::time::Duration;
 use crate::timing::EndpointPhases;
 use async_trait::async_trait;
 use bytes::Bytes;
+use rlmesh_protocol::chunk_schedule::LaneChunks;
 use rlmesh_spaces::{AutoresetMode, MetaMap};
 use tokio::time::Instant;
 
@@ -150,7 +152,7 @@ pub struct RuntimeDriver<E, M> {
     env: E,
     model: Arc<tokio::sync::Mutex<M>>,
     contract: Arc<rlmesh_spaces::EnvContract>,
-    prefetch_lead: u32,
+    inference_delay: u32,
     deliver_history: bool,
     scheduler: Box<dyn PredictScheduler>,
     hooks: Arc<dyn RuntimeHooks>,
@@ -160,7 +162,6 @@ pub struct RuntimeDriver<E, M> {
     pending_evictions: Vec<String>,
     held_evictions: Vec<(usize, String)>,
     trial_options_warned: AtomicBool,
-    vector_replay_warned: bool,
     reset_options: Option<Arc<dyn ModelResetOptions>>,
     instruction_leaf: Option<(usize, rlmesh_spaces::SpaceSpec)>,
 }
@@ -182,17 +183,16 @@ struct LaneAction {
     row: usize,
 }
 
-#[derive(Default)]
 struct Lane {
     replay: VecDeque<LaneAction>,
     history: Vec<Arc<HistoryFrame>>,
+    chunks: LaneChunks,
 }
 
 enum PredictState {
     None,
     Wanted(ModelObservation),
-    InFlight { stale: bool },
-    Ready(VecDeque<Vec<Bytes>>),
+    InFlight,
 }
 
 struct Group<E> {
@@ -216,6 +216,7 @@ struct Group<E> {
     instructions: Vec<Option<(String, String)>>,
     per_lane: Vec<Lane>,
     predict_lanes: Vec<usize>,
+    chunks: LaneChunks,
 }
 
 impl<E> Group<E> {
@@ -273,7 +274,7 @@ where
             reset_options: model.reset_options(),
             model: Arc::new(tokio::sync::Mutex::new(model)),
             contract: Arc::new(contract),
-            prefetch_lead: 0,
+            inference_delay: 0,
             deliver_history: false,
             scheduler: Box::new(EagerScheduler),
             hooks,
@@ -283,7 +284,6 @@ where
             pending_evictions: Vec::new(),
             held_evictions: Vec::new(),
             trial_options_warned: AtomicBool::new(false),
-            vector_replay_warned: false,
             instruction_leaf: None,
         }
     }
@@ -316,12 +316,14 @@ where
         options
     }
 
-    /// Enable async inference: a group asks for its next action chunk while `lead` (or fewer) replay frames of the current one remain.
+    /// Simulate an inference delay of `steps`: each chunk after an episode's first is computed
+    /// from the observation `steps` steps before it starts, predicted while the chunk before it
+    /// still plays.
     ///
-    /// The chunk sees an observation up to `lead` steps stale, so results are not comparable to the
-    /// synchronous loop and runs must be labelled accordingly. `lead == 0` leaves it off.
-    pub fn with_prefetch(mut self, lead: u32) -> Self {
-        self.prefetch_lead = lead;
+    /// The delay must not exceed the execution horizon (checked where a run binds). Results are
+    /// not comparable to the synchronous loop, `steps == 0`.
+    pub fn with_inference_delay(mut self, steps: u32) -> Self {
+        self.inference_delay = steps;
         self
     }
 
@@ -356,15 +358,24 @@ where
             vec![(0..num_envs as u32).collect()]
         };
         let lane_group = self.spec.subset_step && num_envs > 1;
-        let per_lane = !lane_group && num_envs > 1 && self.prefetch_lead == 0;
+        let per_lane = !lane_group && num_envs > 1;
+        let chunks = LaneChunks::new(self.inference_delay);
         partitions
             .into_iter()
             .map(|lanes| Group {
                 per_lane: if per_lane {
-                    lanes.iter().map(|_| Lane::default()).collect()
+                    lanes
+                        .iter()
+                        .map(|_| Lane {
+                            replay: VecDeque::new(),
+                            history: Vec::new(),
+                            chunks: chunks.clone(),
+                        })
+                        .collect()
                 } else {
                     Vec::new()
                 },
+                chunks: chunks.clone(),
                 predict_lanes: Vec::new(),
                 positions: lanes.iter().map(|&lane| lane as usize).collect(),
                 instructions: vec![None; lanes.len()],

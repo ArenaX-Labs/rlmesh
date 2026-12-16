@@ -199,23 +199,3 @@ def test_chunk_only_model_collapses_to_batched_corner_at_horizon_1() -> None:
     assert len(env.seen_actions) == EPISODE_STEPS
     for action in env.seen_actions:
         np.testing.assert_allclose(action, 0.25)
-
-
-def test_a_prefetching_chunked_vector_route_is_refused_before_resolve() -> None:
-    calls = {
-        k: 0
-        for k in ("predict", "predict_batch", "predict_chunk", "predict_chunk_batch")
-    }
-    env = VecEnv()
-    server = _serve_env(env)
-    try:
-        with pytest.raises(ValueError, match="num_envs=2"):
-            _policy_cls(calls, [])()._run_local_for_episodes(
-                server.address, episodes=1, execution_horizon=2, prefetch_lead=1
-            )
-    finally:
-        server.shutdown()
-
-    assert calls["predict_chunk_batch"] == 0
-    assert calls["predict_batch"] == 0
-    assert env.seen_actions == []

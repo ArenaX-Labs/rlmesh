@@ -24,7 +24,7 @@ impl<H> ModelWorker<H> {
 ///
 /// Build with [`RunLocalOptions::new`] (or [`RunLocalOptions::parse`] from a string address) and
 /// the chaining setters: episode count, seeding, episode caps, and `execution_horizon` (action
-/// chunking) with `prefetch_lead` (async inference over the chunk replay).
+/// chunking) with `inference_delay` (a simulated inference delay over the chunk replay).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunLocalOptions {
     /// Address of the environment server to connect to.
@@ -61,12 +61,11 @@ pub struct RunLocalOptions {
     /// How many actions of each predicted chunk the runtime executes before re-planning (1
     /// = no chunking).
     pub execution_horizon: u32,
-    /// Async inference: with this many (or fewer) replay frames of the current chunk left,
-    /// the driver predicts the next chunk while they execute (see
-    /// `RuntimeDriver::with_prefetch`). The prefetched chunk is conditioned on an observation up
-    /// to `prefetch_lead` steps stale, and one prefetched across an episode boundary is discarded.
-    /// 0 is synchronous.
-    pub prefetch_lead: u32,
+    /// A simulated inference delay, in steps: each chunk after an episode's first is computed
+    /// from the observation this many steps before it starts, while the chunk before it plays
+    /// (see `RuntimeDriver::with_inference_delay`). At most `execution_horizon`; 0 is
+    /// synchronous.
+    pub inference_delay: u32,
     /// The env's session as a model served elsewhere reaches it, when that differs from the
     /// address this driver dials (a model container joins an env container's session over
     /// their shared network).
@@ -87,7 +86,7 @@ impl RunLocalOptions {
             close_env: false,
             close_model: false,
             execution_horizon: 1,
-            prefetch_lead: 0,
+            inference_delay: 0,
             invite_at: None,
         }
     }
@@ -138,11 +137,11 @@ impl RunLocalOptions {
         self
     }
 
-    /// Predict the next chunk while `prefetch_lead` (or fewer) replay frames of the current
-    /// one remain (0 = synchronous). The chunk sees an observation up to `prefetch_lead` steps
-    /// stale, so the run is not comparable to the synchronous loop.
-    pub fn prefetch_lead(mut self, prefetch_lead: u32) -> Self {
-        self.prefetch_lead = prefetch_lead;
+    /// Simulate an inference delay of `inference_delay` steps (0 = synchronous, at most the
+    /// execution horizon): each chunk after an episode's first is computed from the observation
+    /// that many steps before it starts, so the run is not comparable to the synchronous loop.
+    pub fn inference_delay(mut self, inference_delay: u32) -> Self {
+        self.inference_delay = inference_delay;
         self
     }
 

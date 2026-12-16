@@ -471,11 +471,11 @@ def test_an_invalid_execution_horizon_is_rejected_at_entry(
         call()
 
 
-def test_negative_prefetch_lead_is_rejected_at_entry() -> None:
-    with pytest.raises(ValueError, match="prefetch_lead must be >= 0"):
-        rlmesh.run(rlmesh.Model(lambda obs: 0), _TinyEnv(), prefetch_lead=-1)
-    with pytest.raises(ValueError, match="prefetch_lead must be >= 0"):
-        rlmesh.Model(lambda obs: 0).run(_TinyEnv(), prefetch_lead=-1)
+def test_negative_inference_delay_is_rejected_at_entry() -> None:
+    with pytest.raises(ValueError, match="inference_delay must be >= 0"):
+        rlmesh.run(rlmesh.Model(lambda obs: 0), _TinyEnv(), inference_delay=-1)
+    with pytest.raises(ValueError, match="inference_delay must be >= 0"):
+        rlmesh.Model(lambda obs: 0).run(_TinyEnv(), inference_delay=-1)
 
 
 def test_unchunked_warning_points_at_the_caller() -> None:

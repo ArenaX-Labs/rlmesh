@@ -70,72 +70,80 @@ where
         fan_out_event!(self, observation_emitted, event);
 
         let group = &mut groups[gid];
-        if !group.per_lane.is_empty() {
-            return self.observe_lanes(group, msg, state, telemetry);
-        }
-        let replans = group.replay.is_empty() && matches!(group.predict, PredictState::None);
         if self.deliver_history {
             msg.step = Some(group.steps);
-            if replans {
-                msg.history = std::mem::take(&mut group.history);
-                record_history_rows(telemetry, &msg);
-            } else {
-                if group.history.len() >= HISTORY_BACKLOG_CAP {
-                    return Err(backlog_error(state, group.history.len()));
-                }
-                group.history.push(HistoryFrame {
-                    observation: msg.observation.clone(),
-                    episodes: msg.route.episodes.clone(),
-                    step: group.steps,
-                });
-            }
-        }
-        group.obs_msg = Some(msg.clone());
-        group.phase = EnvPhase::Ready;
-        if replans {
-            group.predict = PredictState::Wanted(msg);
-        }
-        Ok(())
-    }
-
-    fn observe_lanes(
-        &self,
-        group: &mut Group<E>,
-        mut msg: ModelObservation,
-        state: &RouteState,
-        telemetry: &Arc<Mutex<Aggregator>>,
-    ) -> Result<(), RuntimeError> {
-        let waiting: Vec<usize> = (0..group.width())
-            .filter(|&lane| group.per_lane[lane].replay.is_empty())
-            .collect();
-        if self.deliver_history {
-            msg.step = Some(group.steps);
-        }
-        if self.deliver_history && waiting.len() < group.width() {
-            let frame = Arc::new(HistoryFrame {
+            let frame = HistoryFrame {
                 observation: msg.observation.clone(),
                 episodes: msg.route.episodes.clone(),
                 step: group.steps,
-            });
-            for (index, lane) in group.per_lane.iter_mut().enumerate() {
-                if waiting.contains(&index) {
-                    continue;
+            };
+            if group.per_lane.is_empty() {
+                if group.history.len() >= HISTORY_BACKLOG_CAP {
+                    return Err(backlog_error(state, group.history.len()));
                 }
-                if lane.history.len() >= HISTORY_BACKLOG_CAP {
-                    return Err(backlog_error(state, lane.history.len()));
+                group.history.push(frame);
+            } else {
+                let frame = Arc::new(frame);
+                for lane in &mut group.per_lane {
+                    if lane.history.len() >= HISTORY_BACKLOG_CAP {
+                        return Err(backlog_error(state, lane.history.len()));
+                    }
+                    lane.history.push(Arc::clone(&frame));
                 }
-                lane.history.push(Arc::clone(&frame));
             }
         }
+        group.obs_msg = Some(msg);
         group.phase = EnvPhase::Ready;
-        if waiting.is_empty() {
-            return Ok(());
-        }
-        let request = self.lane_request(group, msg, &waiting)?;
-        record_history_rows(telemetry, &request);
-        group.predict = PredictState::Wanted(request);
-        group.predict_lanes = waiting;
         Ok(())
+    }
+
+    /// Asks for the group's next chunk when its schedule says the predict is due, computed from
+    /// the newest observation.
+    pub(super) fn plan_group(&self, group: &mut Group<E>, telemetry: &Arc<Mutex<Aggregator>>) {
+        if !matches!(group.predict, PredictState::None) || !group.chunks.due() {
+            return;
+        }
+        if let Some(msg) = self.latest_request(group, telemetry) {
+            group.chunks.issue();
+            group.predict = PredictState::Wanted(msg);
+        }
+    }
+
+    /// Asks for the next chunk of every lane whose schedule says its predict is due, computed from
+    /// the newest observation. True when a lane is due while the group's predict is busy: the
+    /// group holds its step until that predict lands, so the lane's chunk is still computed from
+    /// this observation.
+    pub(super) fn plan_lanes(
+        &self,
+        group: &mut Group<E>,
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<bool, RuntimeError> {
+        let due: Vec<usize> = (0..group.width())
+            .filter(|&lane| group.per_lane[lane].chunks.due())
+            .collect();
+        if due.is_empty() {
+            return Ok(false);
+        }
+        if !matches!(group.predict, PredictState::None) {
+            return Ok(true);
+        }
+        let Some(msg) = group.obs_msg.clone() else {
+            return Ok(false);
+        };
+        for &lane in &due {
+            let lane = &mut group.per_lane[lane];
+            if lane.history.last().map(|row| row.step) == msg.step {
+                lane.history.pop();
+            }
+        }
+        let request = self.lane_request(group, msg, &due)?;
+        record_history_rows(telemetry, &request);
+        for &lane in &due {
+            group.per_lane[lane].chunks.issue();
+        }
+        group.predict = PredictState::Wanted(request);
+        group.predict_lanes = due;
+        Ok(false)
     }
 
     fn lane_request(
@@ -216,17 +224,16 @@ where
             .map_err(|err| RuntimeError::Protocol(format!("lane observation rows: {err}")))
     }
 
-    pub(super) fn latest_request(
+    fn latest_request(
         &self,
         group: &mut Group<E>,
         telemetry: &Arc<Mutex<Aggregator>>,
     ) -> Option<ModelObservation> {
         let mut msg = group.obs_msg.clone()?;
         if self.deliver_history {
-            if group.history.last().map(|row| row.step) != msg.step {
-                return None;
+            if group.history.last().map(|row| row.step) == msg.step {
+                group.history.pop();
             }
-            group.history.pop();
             msg.history = std::mem::take(&mut group.history);
             record_history_rows(telemetry, &msg);
         }

@@ -76,9 +76,11 @@ where
         group.history.clear();
         group.pending_roll.clear();
         group.predict_lanes.clear();
+        group.chunks.restart();
         for lane in &mut group.per_lane {
             lane.replay.clear();
             lane.history.clear();
+            lane.chunks.restart();
         }
         let reset_options = self.reset_options.clone();
         let mut request = EnvResetRequest {
@@ -145,27 +147,15 @@ where
                 continue;
             }
             let model_action = if groups[gid].per_lane.is_empty() {
-                if groups[gid].replay.is_empty() {
-                    match std::mem::replace(&mut groups[gid].predict, PredictState::None) {
-                        PredictState::Ready(frames) => groups[gid].replay = frames,
-                        other => {
-                            groups[gid].predict = other;
-                            continue;
-                        }
-                    }
-                }
+                self.plan_group(&mut groups[gid], telemetry);
                 let Some(model_action) = groups[gid].replay.pop_front() else {
                     continue;
                 };
-                if self.prefetch_lead > 0
-                    && groups[gid].replay.len() <= self.prefetch_lead as usize
-                    && matches!(groups[gid].predict, PredictState::None)
-                    && let Some(msg) = self.latest_request(&mut groups[gid], telemetry)
-                {
-                    groups[gid].predict = PredictState::Wanted(msg);
-                }
                 model_action
             } else {
+                if self.plan_lanes(&mut groups[gid], telemetry)? {
+                    continue;
+                }
                 let Some(model_action) = self.lane_action(&mut groups[gid])? else {
                     continue;
                 };
@@ -429,6 +419,10 @@ where
         groups[gid].round_started = Instant::now();
         groups[gid].phase = EnvPhase::Ready;
         groups[gid].steps += 1;
+        groups[gid].chunks.advance();
+        for lane in &mut groups[gid].per_lane {
+            lane.chunks.advance();
+        }
 
         let predict = std::mem::take(&mut groups[gid].pending_predict);
         state.record_step_at(&positions, &response.rewards, rpc, predict);
@@ -502,13 +496,9 @@ where
         }
         if rolled && !stop && !self.stop_asked() {
             let pending_roll = std::mem::take(&mut groups[gid].pending_roll);
-            if groups[gid].per_lane.is_empty() {
-                // The env ignored the action this step and started a new episode, so the rest of a
-                // chunk planned on the old episode's final observation must not reach it.
-                drop_group_replay(&mut groups[gid]);
-            } else {
-                drop_lane_replays(&mut groups[gid], pending_roll.iter().copied());
-            }
+            // The env ignored the action this step and started a new episode, so the rest of a
+            // chunk planned on the old episode's final observation must not reach it.
+            drop_lane_replays(&mut groups[gid], pending_roll.iter().copied());
             self.queue_evictions(gid, &groups[gid], state, pending_roll.iter().copied());
             let roll_ids = episode_ids_with_roll(
                 state.episode_ids_at(&positions),
@@ -551,24 +541,10 @@ where
 
         if !completed_episodes.is_empty() {
             let group = &mut groups[gid];
-            if group.per_lane.is_empty() {
-                if !group.replay.is_empty() && group.width() > 1 && !self.vector_replay_warned {
-                    self.vector_replay_warned = true;
-                    tracing::warn!(
-                        num_envs = group.width(),
-                        discarded_frames = group.replay.len(),
-                        "a lane's episode ended mid-chunk on a prefetching lockstep vector group: \
-                         its chunk replay is whole-batch, so every lane's buffered frames were \
-                         discarded and the group re-plans. Turn prefetch off to replay per lane.",
-                    );
-                }
-                drop_group_replay(group);
-            } else {
-                drop_lane_replays(
-                    group,
-                    completed_episodes.iter().map(|ended| ended.env_index),
-                );
-            }
+            drop_lane_replays(
+                group,
+                completed_episodes.iter().map(|ended| ended.env_index),
+            );
             if !self.driver_owns_resets() {
                 group
                     .pending_roll
@@ -646,20 +622,22 @@ where
     }
 }
 
-fn drop_group_replay<E>(group: &mut Group<E>) {
-    group.replay.clear();
-    group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
-        PredictState::InFlight { .. } => PredictState::InFlight { stale: true },
-        _ => PredictState::None,
-    };
-}
-
-fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Iterator<Item = u32>) {
+/// Drops the buffered actions and the chunk in inference of each lane in `env_indices`, and
+/// only theirs; a chunk still in inference is discarded when it lands.
+pub(super) fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Iterator<Item = u32>) {
     for env_index in env_indices {
-        if let Some(index) = group.lanes.iter().position(|&lane| lane == env_index)
-            && let Some(lane) = group.per_lane.get_mut(index)
-        {
+        let Some(index) = group.lanes.iter().position(|&lane| lane == env_index) else {
+            continue;
+        };
+        if group.per_lane.is_empty() {
+            group.replay.clear();
+            group.chunks.restart();
+            if matches!(group.predict, PredictState::Wanted(_)) {
+                group.predict = PredictState::None;
+            }
+        } else if let Some(lane) = group.per_lane.get_mut(index) {
             lane.replay.clear();
+            lane.chunks.restart();
         }
     }
 }

@@ -68,7 +68,7 @@ fn defaults_match_python_literals() {
         value.execution_horizon.is_none(),
         "rlmesh:Model.run.execution_horizon"
     );
-    assert_eq!(value.prefetch_lead, 0, "rlmesh:Model.run.prefetch_lead");
+    assert_eq!(value.inference_delay, 0, "rlmesh:Model.run.inference_delay");
     assert_eq!(
         value.trial_index_base, 0,
         "rlmesh:Model.run.trial_index_base"

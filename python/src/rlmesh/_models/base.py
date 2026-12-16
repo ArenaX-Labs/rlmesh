@@ -19,7 +19,7 @@ from typing import (
 )
 
 from .._load_native import load_native
-from .._upgrade import model_session, removed
+from .._upgrade import PREFETCH_LEAD, model_session, removed, removed_keyword
 from .._value_conversion import ValueBridge
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
 from ._calls import ModelCalls
@@ -1080,6 +1080,7 @@ class ModelBase(Generic[ObsT, ActT]):
         self._worker = worker
         return worker
 
+    @removed_keyword("prefetch_lead", PREFETCH_LEAD)
     def run(
         self,
         env_or_address: LocalEnvTarget,
@@ -1093,7 +1094,7 @@ class ModelBase(Generic[ObsT, ActT]):
         close_env: bool = False,
         trust_entrypoints: bool | None = None,
         execution_horizon: int | None = None,
-        prefetch_lead: int = 0,
+        inference_delay: int = 0,
         trial_index_base: int = 0,
         view: ViewArg = None,
     ) -> RunResult:
@@ -1106,12 +1107,13 @@ class ModelBase(Generic[ObsT, ActT]):
         (:meth:`predict_batch` / :meth:`predict_chunk_batch` for a vectorized
         route), and ``execution_horizon`` (> 1) executes that many actions of
         each predicted chunk before re-planning (needs :meth:`predict_chunk`).
-        ``prefetch_lead`` (> 0) turns on async inference over that replay:
-        with that many (or fewer) frames of the current chunk left, the
-        runtime predicts the next chunk while they execute, so the chunk is
-        conditioned on an observation up to ``prefetch_lead`` steps stale and
-        the result is not comparable to a synchronous run; a chunk prefetched
-        across an episode boundary is discarded.
+        ``inference_delay`` (> 0, at most the execution horizon) simulates the
+        world moving on while the model thinks: each chunk after an episode's
+        first is computed from the observation that many steps before it
+        starts, predicted while the chunk before it still plays, so the result
+        is not comparable to a synchronous run. A lane whose episode ends
+        mid-chunk drops its own buffered actions and the chunk in inference,
+        and no other lane's.
 
         ``env_or_address`` is a bare address string the loop dials, an object
         with an ``address`` (:class:`~rlmesh.EnvServer`; an open ``RemoteEnv``
@@ -1169,7 +1171,7 @@ class ModelBase(Generic[ObsT, ActT]):
         result, each episode's ``predict_ms`` / ``step_ms`` are that episode's
         own per-step means (the runtime times every predict and env step it
         issues; see :class:`~rlmesh.StepEvent` for how chunk replay and
-        prefetch are charged), and ``RunResult.telemetry`` carries the run-wide
+        an inference delay are charged), and ``RunResult.telemetry`` carries the run-wide
         aggregate -- every measured op/metric series with count and avg/p50/p95/p99
         (``print(result.format_telemetry())`` for a table) -- so a slow run can
         be attributed to the model forward, the env step, serialization, or
@@ -1229,7 +1231,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     max_episode_steps=max_episode_steps,
                     max_episode_seconds=max_episode_seconds,
                     execution_horizon=self._execution_horizon(execution_horizon),
-                    prefetch_lead=prefetch_lead,
+                    inference_delay=inference_delay,
                     trial_index_base=trial_index_base,
                     close_env=close_env,
                 ),
@@ -1244,6 +1246,7 @@ class ModelBase(Generic[ObsT, ActT]):
             if viewer is not None:
                 viewer.close(hold=not failed)
 
+    @removed_keyword("prefetch_lead", PREFETCH_LEAD)
     def run_routes(
         self,
         envs: Sequence[LocalEnvTarget],
@@ -1255,7 +1258,7 @@ class ModelBase(Generic[ObsT, ActT]):
         max_episode_steps: int | None = None,
         max_episode_seconds: float | None = None,
         execution_horizon: int | None = None,
-        prefetch_lead: int = 0,
+        inference_delay: int = 0,
         trial_index_base: int = 0,
         close_env: bool = False,
     ) -> list[RunResult | Exception]:
@@ -1321,7 +1324,7 @@ class ModelBase(Generic[ObsT, ActT]):
                         seed_key=seed_key,
                         max_episode_steps=max_episode_steps,
                         max_episode_seconds=max_episode_seconds,
-                        prefetch_lead=prefetch_lead,
+                        inference_delay=inference_delay,
                         trial_index_base=trial_index_base + first,
                         close_env=close_env,
                     ),
@@ -1346,7 +1349,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
         Each option dict holds ``episodes``, ``seeds``, ``base_seed``,
         ``seed_key``, ``max_episode_steps``, ``max_episode_seconds``,
-        ``prefetch_lead``, ``trial_index_base`` and ``close_env`` for its env;
+        ``inference_delay``, ``trial_index_base`` and ``close_env`` for its env;
         ``rlmesh eval run`` drives a plan's workloads through it. On Ctrl-C a
         route cut short holds the ``KeyboardInterrupt`` in its place, and the
         interrupt comes back beside the results rather than raised, so the
@@ -1547,7 +1550,7 @@ class ModelBase(Generic[ObsT, ActT]):
         env_address: str,
         *,
         execution_horizon: int | None = None,
-        prefetch_lead: int = 0,
+        inference_delay: int = 0,
     ) -> dict[str, Any]:
         """Native worker loop against a remote env, for one episode.
 
@@ -1560,11 +1563,11 @@ class ModelBase(Generic[ObsT, ActT]):
         native engine: the route resolves at connect (adapter + batched
         predict corners), ``execution_horizon`` (> 1) enables action
         chunking exactly as the served path's ``ResolveAdapter`` pin does, and
-        ``prefetch_lead`` (> 0) predicts the next chunk while that many replay
-        frames of the current one remain (see :meth:`run`).
+        ``inference_delay`` (> 0) simulates an inference delay of that many
+        steps (see :meth:`run`).
         """
         return self._install_worker().run_local(
-            env_address, self._execution_horizon(execution_horizon), prefetch_lead
+            env_address, self._execution_horizon(execution_horizon), inference_delay
         )
 
     def _run_local_for_episodes(
@@ -1578,14 +1581,14 @@ class ModelBase(Generic[ObsT, ActT]):
         max_episode_seconds: float | None = None,
         close_env: bool = False,
         trial_index_base: int = 0,
-        prefetch_lead: int = 0,
+        inference_delay: int = 0,
         hooks: object | None = None,
         invite_at: str | None = None,
     ) -> dict[str, Any]:
         """Native worker loop against a remote env for a fixed episode count.
 
         Returns the report; see :meth:`_run_local` for the shape and what
-        ``execution_horizon`` / ``prefetch_lead`` do. ``seeds`` / the episode caps /
+        ``execution_horizon`` / ``inference_delay`` do. ``seeds`` / the episode caps /
         ``trial_index_base`` mirror :meth:`run` (explicit seeds, caps, and a
         non-zero base need runtime-owned resets, i.e. autoreset disabled).
         """
@@ -1598,7 +1601,7 @@ class ModelBase(Generic[ObsT, ActT]):
             max_episode_seconds,
             close_env,
             trial_index_base,
-            prefetch_lead,
+            inference_delay,
             hooks,
             invite_at,
         )
@@ -1690,6 +1693,7 @@ def as_model(model: object) -> ModelBase[Any, Any]:
     )
 
 
+@removed_keyword("prefetch_lead", PREFETCH_LEAD)
 def run(
     model: object,
     env: EnvTarget,
@@ -1703,7 +1707,7 @@ def run(
     close_env: bool = False,
     trust_entrypoints: bool | None = None,
     execution_horizon: int | None = None,
-    prefetch_lead: int = 0,
+    inference_delay: int = 0,
     view: ViewArg = None,
     trial_index_base: int = 0,
 ) -> RunResult:
@@ -1741,7 +1745,7 @@ def run(
             close_env=close_env,
             trust_entrypoints=trust_entrypoints,
             execution_horizon=execution_horizon,
-            prefetch_lead=prefetch_lead,
+            inference_delay=inference_delay,
             trial_index_base=trial_index_base,
             view=view,
         )

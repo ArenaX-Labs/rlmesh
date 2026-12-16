@@ -35,9 +35,11 @@ pub struct RunOptions<'h> {
     /// (1..=1024). `None`: the model's own, the one its `load()` chose, else
     /// its spec's `timing.execution`, else 1.
     pub execution_horizon: Option<u32>,
-    /// Native-loop async inference: predict the next chunk while this many
-    /// replay frames remain (0 = off; at most `u32::MAX`).
-    pub prefetch_lead: u64,
+    /// A simulated inference delay, in steps: each chunk after an
+    /// episode's first is computed from the observation this many steps
+    /// before it starts, while the chunk before it plays (0 = synchronous; at
+    /// most the execution horizon).
+    pub inference_delay: u64,
     /// The first trial ordinal; episode `i` walks `trial_index_base + i`.
     pub trial_index_base: u64,
     /// Cancels the run.
@@ -56,7 +58,7 @@ impl fmt::Debug for RunOptions<'_> {
             .field("close_env", &self.close_env)
             .field("trust_entrypoints", &self.trust_entrypoints)
             .field("execution_horizon", &self.execution_horizon)
-            .field("prefetch_lead", &self.prefetch_lead)
+            .field("inference_delay", &self.inference_delay)
             .field("trial_index_base", &self.trial_index_base)
             .field("cancel", &self.cancel)
             .finish()
@@ -178,13 +180,9 @@ pub(crate) fn check_caps(
     })
 }
 
-pub(crate) fn check_prefetch(prefetch_lead: u64) -> Result<u32> {
-    u32::try_from(prefetch_lead).map_err(|_| {
-        Error::invalid_argument(format!(
-            "prefetch_lead must be <= {}, got {prefetch_lead}",
-            u32::MAX
-        ))
-    })
+pub(crate) fn check_inference_delay(inference_delay: u64, execution_horizon: u32) -> Result<u32> {
+    rlmesh_protocol::chunk_schedule::check_inference_delay(inference_delay, execution_horizon)
+        .map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
 impl RunOptions<'_> {

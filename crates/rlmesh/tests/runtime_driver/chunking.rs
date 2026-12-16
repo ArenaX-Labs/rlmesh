@@ -2,11 +2,16 @@ use super::*;
 
 #[tokio::test]
 async fn a_history_route_sees_every_env_step_exactly_once_in_order() {
-    let expected: [Vec<LedgerEntry>; 3] = [
+    let expected: [Vec<LedgerEntry>; 4] = [
         vec![
             (vec![], (0, 1)),
             (vec![(1, 1), (2, 2), (3, 3)], (4, 4)),
             (vec![(5, 5), (6, 6), (7, 7)], (8, 8)),
+        ],
+        vec![
+            (vec![], (0, 1)),
+            (vec![(1, 1), (2, 2)], (3, 3)),
+            (vec![(4, 4), (5, 5), (6, 6)], (7, 7)),
         ],
         vec![
             (vec![], (0, 1)),
@@ -19,7 +24,7 @@ async fn a_history_route_sees_every_env_step_exactly_once_in_order() {
             (vec![(2, 2), (3, 3), (4, 4)], (5, 5)),
         ],
     ];
-    for (lead, expected) in (0u32..).zip(expected) {
+    for (delay, expected) in (0u32..).zip(expected) {
         let env = TestEnv {
             terminal_after: 9,
             ..Default::default()
@@ -35,7 +40,7 @@ async fn a_history_route_sees_every_env_step_exactly_once_in_order() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_prefetch(lead)
+        .with_inference_delay(delay)
         .run()
         .await
         .unwrap();
@@ -43,17 +48,30 @@ async fn a_history_route_sees_every_env_step_exactly_once_in_order() {
         assert_eq!(report.total_steps, 9);
 
         let ledger = model.ledger.lock().unwrap().clone();
-        assert_eq!(ledger, expected, "lead {lead}");
+        assert_eq!(ledger, expected, "delay {delay}");
         let union = delivered_steps(&ledger);
         let last = *union.last().unwrap();
-        assert_eq!(union, (0..=last).collect::<Vec<_>>(), "lead {lead}");
-        assert_eq!(last, [8, 6, 5][lead as usize], "lead {lead}");
-        assert_eq!(model.predicts.load(Ordering::SeqCst), 3, "lead {lead}");
+        assert_eq!(union, (0..=last).collect::<Vec<_>>(), "delay {delay}");
+        assert_eq!(last, [8, 7, 6, 5][delay as usize], "delay {delay}");
+        assert_eq!(model.predicts.load(Ordering::SeqCst), 3, "delay {delay}");
+        let delays = report
+            .telemetry
+            .rows
+            .iter()
+            .find(|row| row.metric.name == "chunk.delay");
+        match delays {
+            None => assert_eq!(delay, 0, "a delayed run records each chunk's delay"),
+            Some(row) => {
+                assert_eq!(row.count, 3, "delay {delay}");
+                let expected = f64::from(delay) * 2.0 / 3.0;
+                assert!((row.avg - expected).abs() < 1e-9, "delay {delay}: {row:?}");
+            }
+        }
     }
 }
 
 #[tokio::test]
-async fn a_prefetch_across_a_reset_delivers_the_reset_observation_once() {
+async fn a_delayed_chunk_across_a_reset_delivers_the_reset_observation_once() {
     let env = TestEnv {
         terminal_after: 3,
         ..Default::default()
@@ -72,7 +90,7 @@ async fn a_prefetch_across_a_reset_delivers_the_reset_observation_once() {
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_prefetch(1)
+    .with_inference_delay(2)
     .run()
     .await
     .unwrap();
@@ -89,7 +107,7 @@ async fn a_prefetch_across_a_reset_delivers_the_reset_observation_once() {
 }
 
 #[tokio::test]
-async fn a_prefetch_across_a_next_step_roll_delivers_the_terminal_step_once() {
+async fn a_delayed_chunk_across_a_next_step_roll_delivers_the_terminal_step_once() {
     let env = VectorTestEnv::new(vec![3]);
     let model = TestModel {
         replay_frames: 2,
@@ -103,7 +121,7 @@ async fn a_prefetch_across_a_next_step_roll_delivers_the_terminal_step_once() {
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_prefetch(1)
+    .with_inference_delay(2)
     .run()
     .await
     .unwrap();
@@ -120,7 +138,7 @@ async fn a_prefetch_across_a_next_step_roll_delivers_the_terminal_step_once() {
     assert_eq!(
         episodes[1].1,
         vec![(vec![], (4, 0)), (vec![], (5, 0))],
-        "the new episode plans on its reset observation at step 4, then prefetches at 5"
+        "the new episode plans on its reset observation at step 4, then its next chunk at 5"
     );
 }
 
@@ -151,17 +169,23 @@ async fn a_route_without_history_carries_no_rows_and_no_step() {
 }
 
 fn played_alone(lane: u8, length: usize, chunk: usize) -> Vec<u8> {
-    let (mut played, mut step, mut last) = (Vec::new(), 0usize, 0u8);
-    while step < length {
+    played_delayed_alone(lane, length, chunk, 0)
+}
+
+fn played_delayed_alone(lane: u8, length: usize, chunk: usize, delay: usize) -> Vec<u8> {
+    let mut played: Vec<u8> = Vec::new();
+    let mut start = 0;
+    while start < length {
+        let step = if start == 0 { 0 } else { start - delay };
+        let last = step.checked_sub(1).map_or(0, |previous| played[previous]);
         let observed = lane
             .wrapping_mul(50)
             .wrapping_add((step as u8).wrapping_mul(7))
             .wrapping_add(last);
-        for offset in 0..chunk.min(length - step) {
-            last = observed.wrapping_add(offset as u8);
-            played.push(last);
-            step += 1;
+        for offset in 0..chunk.min(length - start) {
+            played.push(observed.wrapping_add(offset as u8));
         }
+        start += chunk;
     }
     played
 }
@@ -286,26 +310,99 @@ async fn a_lockstep_vector_shows_each_episode_every_step_once_in_order() {
 }
 
 #[tokio::test]
-async fn a_vector_route_losing_a_chunk_mid_episode_trips_the_wire_once() {
-    let logs = chunked_run_logs(vec![2, 3]).await;
-    assert_eq!(
-        logs.matches("chunk replay is whole-batch").count(),
-        1,
-        "the tripwire fires once per session, not once per episode: {logs}"
-    );
+async fn a_delayed_lockstep_vector_lane_plays_what_it_would_play_alone() {
+    let lengths = [4, 7, 5];
+    let chunk = 3;
+    for delay in 1..=3 {
+        let env = EchoVectorEnv::new(0, lengths.to_vec());
+        let model = EchoModel {
+            chunk,
+            ..Default::default()
+        };
+        echo_run_delayed(env.clone(), model.clone(), 12, false, delay as u32).await;
+        for (lane, &length) in lengths.iter().enumerate() {
+            let complete: Vec<Vec<u8>> = env
+                .lane_played(lane)
+                .into_iter()
+                .filter(|episode| episode.len() == length)
+                .collect();
+            assert!(complete.len() >= 2, "lane {lane} rolled at least once");
+            let alone = played_delayed_alone(lane as u8, length, chunk, delay);
+            for episode in complete {
+                assert_eq!(
+                    episode, alone,
+                    "lane {lane}, delay {delay}: one lane's episode ending leaves the other \
+                     lanes' chunks in place"
+                );
+            }
+        }
+        let rows = model.rows.lock().unwrap().clone();
+        assert!(
+            rows.iter().any(|&rows| rows < lengths.len()),
+            "delay {delay}: lanes that drift apart predict on their own: {rows:?}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn a_single_lane_chunked_route_never_trips_the_wire() {
-    let logs = chunked_run_logs(vec![2]).await;
-    assert!(
-        !logs.contains("chunk replay is whole-batch"),
-        "a single-lane chunked route is the supported shape: {logs}"
-    );
+async fn a_delayed_lane_endpoint_plays_what_each_lane_would_play_alone() {
+    let (lengths, chunk, delay) = ([4, 5], 3, 2);
+    let env = EchoVectorEnv::new(0, lengths.to_vec());
+    let model = EchoModel {
+        chunk,
+        ..Default::default()
+    };
+    echo_run_delayed(env.clone(), model, 8, true, delay as u32).await;
+    for (lane, &length) in lengths.iter().enumerate() {
+        let complete: Vec<Vec<u8>> = env
+            .lane_played(lane)
+            .into_iter()
+            .filter(|episode| episode.len() == length)
+            .collect();
+        assert!(complete.len() >= 2, "lane {lane} rolled at least once");
+        for episode in complete {
+            assert_eq!(
+                episode,
+                played_delayed_alone(lane as u8, length, chunk, delay),
+                "lane {lane}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
-async fn prefetch_overlaps_predict_with_replay_and_keeps_the_ledger() {
+async fn a_delayed_lockstep_vector_shows_each_episode_every_step_once_in_order() {
+    let model = EchoModel {
+        chunk: 3,
+        wants_history: true,
+        ..Default::default()
+    };
+    echo_run_delayed(
+        EchoVectorEnv::new(0, vec![4, 7, 5]),
+        model.clone(),
+        12,
+        false,
+        2,
+    )
+    .await;
+    let shown = model.shown.lock().unwrap().clone();
+    let mut episodes: Vec<(String, Vec<i64>)> = Vec::new();
+    for (episode, step, _) in shown {
+        match episodes.iter_mut().find(|(id, _)| *id == episode) {
+            Some((_, steps)) => steps.push(step),
+            None => episodes.push((episode, vec![step])),
+        }
+    }
+    assert!(episodes.len() >= 6);
+    for (episode, steps) in episodes {
+        let first = steps[0];
+        let consecutive: Vec<i64> = (first..first + steps.len() as i64).collect();
+        assert_eq!(steps, consecutive, "episode {episode}");
+    }
+}
+
+#[tokio::test]
+async fn an_inference_delay_overlaps_predict_with_replay_and_keeps_the_ledger() {
     let env = TestEnv {
         terminal_after: 6,
         ..Default::default()
@@ -319,7 +416,7 @@ async fn prefetch_overlaps_predict_with_replay_and_keeps_the_ledger() {
     let spec = one_episode_spec();
 
     let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_prefetch(1)
+        .with_inference_delay(2)
         .run()
         .await
         .unwrap();
@@ -345,7 +442,7 @@ async fn prefetch_overlaps_predict_with_replay_and_keeps_the_ledger() {
 }
 
 #[tokio::test]
-async fn prefetch_discards_the_stale_chunk_across_episode_boundaries() {
+async fn an_inference_delay_discards_the_chunk_in_flight_across_episode_boundaries() {
     let env = TestEnv {
         terminal_after: 3,
         ..Default::default()
@@ -360,7 +457,7 @@ async fn prefetch_discards_the_stale_chunk_across_episode_boundaries() {
     spec.max_episodes = Some(2);
 
     let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_prefetch(1)
+        .with_inference_delay(2)
         .run()
         .await
         .unwrap();

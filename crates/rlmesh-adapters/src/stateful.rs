@@ -137,8 +137,8 @@ impl FrameBuffers {
 
     /// The step at which the next chunk this episode returns starts executing:
     /// one past its last recorded action, or the last observed step when none
-    /// is recorded yet. The two differ under an async prefetch lead, where the request's
-    /// observation is `lead` steps before the chunk it asks for begins.
+    /// is recorded yet. The two differ under an inference delay, where the request's
+    /// observation is that many steps before the chunk it asks for begins.
     #[must_use]
     pub fn chunk_start(&self, episode_id: &str) -> i64 {
         let Some(episode) = self.inner.get(episode_id) else {

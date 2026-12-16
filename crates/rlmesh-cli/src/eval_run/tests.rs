@@ -31,7 +31,7 @@ fn resume_continues_only_the_same_request_plan_and_images() {
         models: Vec::new(),
         workloads: vec![workload(3)],
         execution_horizon: None,
-        prefetch_lead: None,
+        inference_delay: None,
         warnings: Vec::new(),
     };
     let ids: BTreeMap<String, String> = [("m:latest".to_string(), "sha256:a".to_string())].into();
@@ -311,7 +311,7 @@ fn a_shard_runs_its_plan_seeds_when_its_trial_base_does_not_carry_its_slot() {
         models: Vec::new(),
         workloads: Vec::new(),
         execution_horizon: None,
-        prefetch_lead: None,
+        inference_delay: None,
         warnings: Vec::new(),
     };
     for (id, offset, trial) in [
@@ -381,4 +381,25 @@ fn resume_skips_only_bundles_that_hold_the_planned_episodes() {
         assert_eq!(recorded(&bundle, &planned), want, "{name}");
     }
     assert!(!recorded(&dir.path().join("missing"), &planned));
+}
+
+#[test]
+fn a_request_sets_the_inference_delay_and_its_old_field_names_it() {
+    let request = |field: &str| {
+        json!({
+            "models": [{"model": "m"}],
+            "tasks": [{"taskId": "t", "env": "e", "episodes": 1}],
+            "maxActionChunk": 4,
+            field: 2,
+        })
+    };
+    let parsed = EvalRequest::parse(&request("inferenceDelay")).unwrap();
+    assert_eq!(parsed.inference_delay, Some(2));
+    let refused = EvalRequest::parse(&request("asyncPrefetchLead"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("asyncPrefetchLead: it is inferenceDelay in rlmesh 0.2"),
+        "{refused}"
+    );
 }

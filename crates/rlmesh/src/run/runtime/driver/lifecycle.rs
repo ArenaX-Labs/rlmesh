@@ -233,7 +233,7 @@ where
         env_indices: impl Iterator<Item = u32>,
     ) {
         let ids = env_indices.filter_map(|env_index| state.end_episode_at(env_index));
-        if matches!(group.predict, PredictState::InFlight { .. }) {
+        if matches!(group.predict, PredictState::InFlight) {
             self.held_evictions.extend(ids.map(|id| (gid, id)));
         } else {
             self.pending_evictions.extend(ids);

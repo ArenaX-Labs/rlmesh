@@ -3,6 +3,7 @@
 use rlmesh_spaces::MetaMap;
 use tokio::task::JoinSet;
 
+use super::env_ops::drop_lane_replays;
 use super::lifecycle::CompletedEpisode;
 use super::{EnvOutcome, EnvPhase, Group, PredictState, RuntimeDriver, RuntimeEnv};
 use crate::model::handler::ModelHandler;
@@ -92,14 +93,11 @@ where
             .chain(rolled)
             .collect();
         let group = &mut groups[gid];
-        group.replay.clear();
-        for lane in &mut group.per_lane {
-            lane.replay.clear();
+        let every_lane = group.lanes.clone();
+        drop_lane_replays(group, every_lane.into_iter());
+        if matches!(group.predict, PredictState::Wanted(_)) {
+            group.predict = PredictState::None;
         }
-        group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
-            PredictState::InFlight { .. } => PredictState::InFlight { stale: true },
-            _ => PredictState::None,
-        };
         self.queue_evictions(gid, &groups[gid], state, lanes.into_iter());
         if ended.stop || self.stop_asked() {
             groups[gid].phase = EnvPhase::Idle;

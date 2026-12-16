@@ -1,17 +1,18 @@
 //! The model side of the loop: planning which waiting groups predict next,
 //! the predict in flight, and applying the frames it returns.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use futures::stream::FuturesUnordered;
 use tokio::time::Instant;
 
 use super::model_calls::predict_grouped;
-use super::telemetry::{SRC_PREDICT, leaf_bytes, observation_bytes, record_op};
+use super::telemetry::{
+    SRC_PREDICT, leaf_bytes, observation_bytes, record_chunk_delays, record_op,
+};
 use super::{
-    EnvPhase, Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState,
-    RuntimeDriver, RuntimeEnv, RuntimeError,
+    Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState, RuntimeDriver,
+    RuntimeEnv, RuntimeError,
 };
 use crate::model::handler::ModelHandler;
 use crate::run::runtime::state::RouteState;
@@ -68,10 +69,9 @@ where
         let mut metas = Vec::with_capacity(chosen.len());
         let mut step = 0;
         for gid in chosen {
-            let PredictState::Wanted(msg) = std::mem::replace(
-                &mut groups[gid].predict,
-                PredictState::InFlight { stale: false },
-            ) else {
+            let PredictState::Wanted(msg) =
+                std::mem::replace(&mut groups[gid].predict, PredictState::InFlight)
+            else {
                 unreachable!("only waiting groups are planned")
             };
             step = step.max(state.snapshot_at(&groups[gid].positions).step);
@@ -161,14 +161,38 @@ where
                     state.model_component_id()
                 )));
             }
+            self.pending_evictions.extend(
+                self.held_evictions
+                    .extract_if(.., |(held, _)| *held == gid)
+                    .map(|(_, id)| id),
+            );
             let group = &mut groups[gid];
             group.pending_predict += rpc;
-            if !group.per_lane.is_empty() {
-                group.predict = PredictState::None;
+            if !matches!(group.predict, PredictState::InFlight) {
+                continue;
+            }
+            group.predict = PredictState::None;
+            let executed = prediction.frames.len() as u64;
+            let mut delays = Vec::new();
+            if group.per_lane.is_empty() {
+                if let Some(plan) = group.chunks.receive(executed) {
+                    delays.push(plan.delay());
+                    group.replay.extend(prediction.frames);
+                }
+            } else {
                 let lanes = std::mem::take(&mut group.predict_lanes);
+                let live: Vec<(usize, usize)> = lanes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, &lane)| {
+                        let plan = group.per_lane[lane].chunks.receive(executed)?;
+                        delays.push(plan.delay());
+                        Some((row, lane))
+                    })
+                    .collect();
                 for frame in prediction.frames {
                     let frame = Arc::new(frame);
-                    for (row, &lane) in lanes.iter().enumerate() {
+                    for &(row, lane) in &live {
                         group.per_lane[lane].replay.push_back(LaneAction {
                             frame: Arc::clone(&frame),
                             rows: lanes.len(),
@@ -176,33 +200,10 @@ where
                         });
                     }
                 }
-            } else {
-                let frames = VecDeque::from(prediction.frames);
-                group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
-                    PredictState::InFlight { stale: true } => {
-                        if group.phase == EnvPhase::Ready && group.replay.is_empty() {
-                            self.latest_request(group, telemetry)
-                                .map_or(PredictState::None, PredictState::Wanted)
-                        } else {
-                            PredictState::None
-                        }
-                    }
-                    PredictState::InFlight { stale: false } => {
-                        if group.replay.is_empty() {
-                            group.replay = frames;
-                            PredictState::None
-                        } else {
-                            PredictState::Ready(frames)
-                        }
-                    }
-                    other => other,
-                };
             }
-            self.pending_evictions.extend(
-                self.held_evictions
-                    .extract_if(.., |(held, _)| *held == gid)
-                    .map(|(_, id)| id),
-            );
+            if self.inference_delay > 0 {
+                record_chunk_delays(telemetry, &delays);
+            }
         }
         Ok(())
     }

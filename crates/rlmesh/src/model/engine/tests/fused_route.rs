@@ -1739,7 +1739,7 @@ async fn a_previous_action_part_reads_the_last_replayed_frame_at_the_replan() {
 }
 
 #[tokio::test]
-async fn a_previous_action_part_under_a_prefetch_lead_reads_the_frame_that_executed() {
+async fn a_previous_action_part_under_an_inference_delay_reads_the_frame_that_executed() {
     let (mut handler, recorder, _) = previous_handler("env-lead", PREVIOUS_MODEL_SPEC, true, 4)
         .await
         .unwrap();
@@ -1756,7 +1756,7 @@ async fn a_previous_action_part_under_a_prefetch_lead_reads_the_frame_that_execu
             &[(1, 2.0), (2, 3.0)],
         ))
         .await
-        .expect("prefetched re-plan");
+        .expect("delayed re-plan");
     handler
         .predict_chunked(g_predict(
             "env-lead",
@@ -1766,7 +1766,7 @@ async fn a_previous_action_part_under_a_prefetch_lead_reads_the_frame_that_execu
             &[(4, 5.0), (5, 6.0), (6, 7.0)],
         ))
         .await
-        .expect("second prefetched re-plan");
+        .expect("second delayed re-plan");
     assert_eq!(
         recorder.inputs.lock().unwrap().clone(),
         vec![

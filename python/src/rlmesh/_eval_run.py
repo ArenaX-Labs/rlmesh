@@ -139,7 +139,7 @@ def _run_wave(
                         seed_key=w["seedKey"],
                         max_episode_steps=w["maxEpisodeSteps"],
                         max_episode_seconds=None,
-                        prefetch_lead=plan["prefetchLead"] or 0,
+                        inference_delay=plan["inferenceDelay"] or 0,
                         trial_index_base=w["trialIndexBase"] or 0,
                         close_env=False,
                     ),

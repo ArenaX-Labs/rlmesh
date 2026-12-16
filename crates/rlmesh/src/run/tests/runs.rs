@@ -281,10 +281,18 @@ fn options_are_checked_before_anything_dials() {
     );
     assert!(
         refused(RunOptions {
-            prefetch_lead: u64::from(u32::MAX) + 1,
+            inference_delay: u64::from(u32::MAX) + 1,
             ..Default::default()
         })
-        .starts_with("prefetch_lead must be <= 4294967295")
+        .starts_with("inference_delay=4294967296 exceeds execution_horizon=1")
+    );
+    assert!(
+        refused(RunOptions {
+            execution_horizon: Some(3),
+            inference_delay: 4,
+            ..Default::default()
+        })
+        .starts_with("inference_delay=4 exceeds execution_horizon=3")
     );
 }
 

@@ -271,3 +271,142 @@ fn merging_results_keeps_end_reasons_and_the_first_stop_reason() {
     assert_eq!(reasons, vec![(0, None), (1, Some("unsafe"))]);
     assert_eq!(merged.stop_reason.as_deref(), Some("first"));
 }
+
+struct Counter {
+    length: i64,
+    step: i64,
+    played: Arc<Mutex<Vec<Vec<i64>>>>,
+}
+
+impl Counter {
+    fn new(length: i64, played: &Arc<Mutex<Vec<Vec<i64>>>>) -> Counter {
+        Counter {
+            length,
+            step: 0,
+            played: Arc::clone(played),
+        }
+    }
+}
+
+impl Env for Counter {
+    fn observation_space(&self) -> Space {
+        Discrete::new(100, DiscreteOptions::default())
+            .unwrap()
+            .into()
+    }
+    fn action_space(&self) -> Space {
+        Discrete::new(1000, DiscreteOptions::default())
+            .unwrap()
+            .into()
+    }
+    fn reset(&mut self, _: Option<i64>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        self.step = 0;
+        self.played.lock().unwrap().push(Vec::new());
+        Ok((Value::Int(0), InfoDict::new()))
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        let Some(Value::Int(action)) = action else {
+            return Err(Error::invalid_argument("not an int action"));
+        };
+        self.played.lock().unwrap().last_mut().unwrap().push(action);
+        self.step += 1;
+        let ended = self.step >= self.length;
+        Ok((Value::Int(self.step), 0.0, ended, false, InfoDict::new()))
+    }
+}
+
+/// Answers the observation of step `k` with the chunk `10k, 10k + 1, ...`.
+struct Tens(Arc<Mutex<Vec<i64>>>);
+
+impl crate::Policy for Tens {
+    const CORNERS: crate::Corners = crate::Corners::PREDICT.union(crate::Corners::PREDICT_CHUNK);
+    fn predict(&mut self, _: Value) -> Result<Value> {
+        Err(Error::Internal("a chunked run predicts chunks".into()))
+    }
+    fn predict_chunk(&mut self, observation: Value, horizon: u32) -> Result<Value> {
+        let Value::Int(observation) = observation else {
+            return Err(Error::invalid_argument("not an int"));
+        };
+        self.0.lock().unwrap().push(observation);
+        Ok(Value::List(
+            (0..i64::from(horizon))
+                .map(|offset| Value::Int(observation * 10 + offset))
+                .collect(),
+        ))
+    }
+}
+
+#[test]
+fn a_hook_ending_an_episode_drops_the_delayed_chunk_in_flight() {
+    let seen = Arc::default();
+    let played = Arc::default();
+    let model = Model::new(Tens(Arc::clone(&seen)), ModelOptions::default()).unwrap();
+    let mut env = Counter::new(10, &played);
+    let mut asks = Asks {
+        on_step: vec![((0, 4), Flow::end_episode("unsafe"))],
+        ..Default::default()
+    };
+    let result = model
+        .run(
+            &mut env,
+            RunOptions {
+                episodes: Some(2),
+                execution_horizon: Some(3),
+                inference_delay: 2,
+                hooks: Some(&mut asks),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        outcomes(&result),
+        vec![(5, false, true, Some("unsafe")), (10, true, false, None)]
+    );
+    assert_eq!(
+        *played.lock().unwrap(),
+        vec![
+            vec![0, 1, 2, 10, 11],
+            vec![0, 1, 2, 10, 11, 12, 40, 41, 42, 70],
+        ],
+        "the chunk computed from step 4 never plays: the next episode plans on its own reset"
+    );
+    assert_eq!(*seen.lock().unwrap(), vec![0, 1, 4, 0, 1, 4, 7]);
+}
+
+#[test]
+fn a_hook_ending_one_lanes_episode_leaves_the_other_lanes_chunks_in_place() {
+    let model = Model::new(Tens(Arc::default()), ModelOptions::default()).unwrap();
+    let (short, long) = (Arc::default(), Arc::default());
+    let server = EnvServer::lanes(
+        vec![Counter::new(10, &short), Counter::new(7, &long)],
+        quick(),
+    )
+    .unwrap();
+    server.start().unwrap();
+    let mut asks = Asks {
+        on_step: vec![((0, 4), Flow::end_episode("unsafe"))],
+        ..Default::default()
+    };
+    let result = model
+        .run(
+            server.address(),
+            RunOptions {
+                episodes: Some(2),
+                execution_horizon: Some(3),
+                inference_delay: 2,
+                hooks: Some(&mut asks),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    server.shutdown().unwrap();
+    let mut by_index = result.episodes.clone();
+    by_index.sort_by_key(|e| e.index);
+    let ends: Vec<_> = by_index
+        .iter()
+        .map(|e| (e.steps, e.end_reason.as_deref()))
+        .collect();
+    assert_eq!(ends, vec![(5, Some("unsafe")), (7, None)]);
+    assert_eq!(short.lock().unwrap()[0], vec![0, 1, 2, 10, 11]);
+    assert_eq!(long.lock().unwrap()[0], vec![0, 1, 2, 10, 11, 12, 40]);
+}

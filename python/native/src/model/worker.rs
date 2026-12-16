@@ -117,8 +117,10 @@ impl PyModel {
                     .map_err(to_py_err)
             })
             .transpose()?;
-        let prefetch_lead =
-            nonnegative("prefetch_lead", option!("prefetch_lead", i128).unwrap_or(0))?;
+        let inference_delay = nonnegative(
+            "inference_delay",
+            option!("inference_delay", i128).unwrap_or(0),
+        )?;
         let trial_index_base = nonnegative(
             "trial_index_base",
             option!("trial_index_base", i128).unwrap_or(0),
@@ -130,7 +132,7 @@ impl PyModel {
                 max_episode_steps,
                 max_episode,
                 execution_horizon,
-                prefetch_lead,
+                inference_delay,
                 trial_index_base,
                 close_env: option!("close_env", bool).unwrap_or(false),
                 ..Default::default()
