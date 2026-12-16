@@ -330,3 +330,60 @@ def test_write_baseline_only_lowers(tmp_path: Path) -> None:
     (tmp_path / "baseline.toml").write_text("rust-sleeps = 2\n")
     assert policy._write_baseline(registry, hits) == 0
     assert tomllib.loads((tmp_path / "baseline.toml").read_text())["rust-sleeps"] == 0
+
+
+FENCE = {"features": ["cli/gw"], "crates": ["a"], "filter": "test(/gw/) | binary(only)"}
+
+
+def fenced_files(
+    *files: tuple[str, str],
+) -> dict[str, list[tuple[PurePosixPath, str, str]]]:
+    return {
+        "a": [(PurePosixPath(path), f"crates/a/{path}", text) for path, text in files]
+    }
+
+
+def test_a_test_gated_on_a_fenced_feature_must_be_selected() -> None:
+    files = fenced_files(
+        ("src/x.rs", '#[test]\nfn reads() { if cfg!(feature = "gw") {} }\n'),
+        ("src/y.rs", '#[test]\nfn reads_gw() { if cfg!(feature = "gw") {} }\n'),
+        ("src/z.rs", "#[test]\nfn plain() {}\n"),
+        ("tests/only.rs", '#![cfg(feature = "gw")]\n#[test]\nfn t() {}\n'),
+    )
+    assert policy.check_fenced_filter("gw", FENCE, files) == [
+        "crates/a/src/x.rs:2: `x::reads` changes with the gw feature but "
+        "[fenced.gw].filter does not select it; put gw in its name or widen the filter"
+    ]
+
+
+def test_a_module_gated_in_its_parent_gates_the_tests_in_its_file() -> None:
+    files = fenced_files(
+        ("src/lib.rs", '#[cfg(feature = "gw")]\nmod relay;\n'),
+        ("src/relay/tests.rs", "#[test]\nfn t() {}\n"),
+    )
+    fence = {**FENCE, "filter": "test(t)"}
+    assert policy.check_fenced_filter("gw", fence, files) == []
+    (error, _) = policy.check_fenced_filter(
+        "gw", {**fence, "filter": "test(=t)"}, files
+    )
+    assert error.startswith("crates/a/src/relay/tests.rs:2: `relay::tests::t`")
+
+
+def test_a_fence_without_a_filter_runs_everything_and_a_bad_one_fails() -> None:
+    files = fenced_files(("src/x.rs", '#[test]\n#[cfg(feature = "gw")]\nfn t() {}\n'))
+    assert policy.check_fenced_filter("gw", {"features": ["gw"]}, files) == []
+    (error,) = policy.check_fenced_filter("gw", {**FENCE, "filter": "kind(lib)"}, files)
+    assert error.startswith("[fenced.gw].filter: 'kind(lib)' is not")
+
+
+def test_the_registry_fenced_filters_select_every_gated_test() -> None:
+    registry = policy.registry_module.load(ROOT)
+    assert any("filter" in fence for fence in registry.manifest["fenced"].values())
+    assert policy._validate_fenced_filters(registry) == []
+
+
+def test_a_fenced_filter_term_that_selects_no_test_fails() -> None:
+    files = fenced_files(("src/x.rs", "#[test]\nfn t_gw() {}\n"))
+    assert policy.check_fenced_filter("gw", FENCE, files) == [
+        "[fenced.gw].filter: 'binary(only)' selects no test"
+    ]

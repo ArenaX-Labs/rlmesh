@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -638,6 +638,230 @@ def python_port_helpers(path: str, text: str) -> list[Hit]:
                 Hit(path, fn.lineno, f"`{fn.name}` returns a port it no longer holds")
             )
     return sorted(hits)
+
+
+ITEM_ATTRIBUTES = r"(?P<attrs>(?:#\[[^\]]*\]\s*)*)"
+VISIBILITY = r"(?:pub(?:\([^)]*\))?\s+)?"
+RUST_FN = re.compile(
+    ITEM_ATTRIBUTES
+    + VISIBILITY
+    + r"(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?\bfn\s+(?P<name>\w+)"
+)
+RUST_MOD = re.compile(
+    ITEM_ATTRIBUTES + VISIBILITY + r"\bmod\s+(?P<name>\w+)\s*(?P<end>[;{])"
+)
+TEST_ATTR = re.compile(r"#\[\s*(?:\w+::)*test\b")
+CFG_CALL = re.compile(r"\bcfg(?:_attr)?\s*!?\s*\(")
+INNER_CFG = re.compile(r"#!\[\s*cfg\s*\(")
+NOT_CALL = re.compile(r"\bnot\s*\(")
+FILTER_TERM = re.compile(
+    r"(?P<predicate>test|binary_id|binary|package)"
+    r"\((?P<arg>/(?:[^/\\]|\\.)*/|[^()|&/]*)\)"
+)
+
+
+@dataclass(frozen=True)
+class RustTest:
+    """A test function: its target, its nextest name, its line, and whether a feature gates it."""
+
+    kind: str
+    binary: str
+    name: str
+    line: int
+    gated: bool
+
+    def binary_id(self, package: str) -> str:
+        if self.kind == "lib":
+            return package
+        prefix = "bin/" if self.kind == "bin" else ""
+        return f"{package}::{prefix}{self.binary}"
+
+
+def rust_target(package: str, in_crate: PurePosixPath) -> tuple[str, str, str] | None:
+    """(kind, binary, module path) of a crate's file: kind `lib`, `bin` or `test`.
+
+    None for a file under a `tests/` subdirectory other than its `main.rs`, which
+    any test binary may include.
+    """
+    parts = list(in_crate.with_suffix("").parts)
+    if parts[0] == "tests":
+        if (len(parts) == 2 and parts[1] != "mod") or parts[2:] == ["main"]:
+            return ("test", parts[1], "")
+        return None
+    if parts[-1] == "mod":
+        parts.pop()
+    if parts[0] != "src":
+        return None
+    if parts[1:] == ["main"]:
+        return ("bin", package, "")
+    if parts[1] == "bin" and len(parts) > 2:
+        rest = parts[3:] if parts[3:] != ["main"] else []
+        return ("bin", parts[2], "::".join(rest))
+    if parts[1:] == ["lib"]:
+        return ("lib", package.replace("-", "_"), "")
+    return ("lib", package.replace("-", "_"), "::".join(parts[1:]))
+
+
+def _without_not(predicate: str) -> str:
+    while match := NOT_CALL.search(predicate):
+        end = closing(predicate, match.end() - 1)
+        predicate = (
+            predicate[: match.start()] + predicate[(end or len(predicate)) + 1 :]
+        )
+    return predicate
+
+
+def _cfgs(masked: str, text: str, start: int, end: int) -> list[str]:
+    """The predicates of every `cfg(…)`, `cfg!(…)` and `cfg_attr(…)` between start and end."""
+    predicates = []
+    for match in CFG_CALL.finditer(masked, start, end):
+        close = closing(masked, match.end() - 1)
+        predicates.append(text[match.end() : end if close is None else close])
+    return predicates
+
+
+def _names(feature: str) -> re.Pattern[str]:
+    return re.compile(rf'\bfeature\s*=\s*"{re.escape(feature)}"')
+
+
+def _gates(predicates: Iterable[str], feature: re.Pattern[str]) -> bool:
+    """Some predicate needs the feature on: it names it outside a `not(…)`."""
+    return any(feature.search(_without_not(p)) for p in predicates)
+
+
+def _inline_modules(masked: str) -> list[tuple[int, int, re.Match[str]]]:
+    spans = []
+    for match in RUST_MOD.finditer(masked):
+        if match.group("end") == "{":
+            end = closing(masked, match.start("end"))
+            spans.append((match.start(), len(masked) if end is None else end, match))
+    return spans
+
+
+def _module_path(*parts: str) -> str:
+    return "::".join(part for part in parts if part)
+
+
+def rust_gated_modules(
+    package: str, in_crate: PurePosixPath, text: str, feature: str
+) -> set[tuple[str, str, str]]:
+    """(kind, binary, module path) of each module a file declares under a cfg on feature."""
+    target = rust_target(package, in_crate)
+    if target is None or feature not in text:
+        return set()
+    kind, binary, path = target
+    masked = rust_mask(text)
+    names = _names(feature)
+    modules = _inline_modules(masked)
+    gated = set()
+    for match in RUST_MOD.finditer(masked):
+        if not _gates(_cfgs(masked, text, *match.span("attrs")), names):
+            continue
+        chain = [
+            m.group("name") for start, end, m in modules if start < match.start() < end
+        ]
+        gated.add((kind, binary, _module_path(path, *chain, match.group("name"))))
+    return gated
+
+
+def rust_tests(
+    package: str, in_crate: PurePosixPath, text: str, feature: str
+) -> list[RustTest]:
+    """Each test function in a crate's file, gated when its file, an enclosing module or
+    the function needs the feature on, or its body reads the feature in a cfg."""
+    target = rust_target(package, in_crate)
+    if target is None or "test" not in text:
+        return []
+    kind, binary, path = target
+    masked = rust_mask(text)
+    names = _names(feature)
+    file_gated = any(
+        _gates(_cfgs(masked, text, m.start(), len(masked))[:1], names)
+        for m in INNER_CFG.finditer(masked)
+    )
+    modules = _inline_modules(masked)
+    tests = []
+    for match in RUST_FN.finditer(masked):
+        attrs = match.span("attrs")
+        if not TEST_ATTR.search(masked, *attrs):
+            continue
+        enclosing = [
+            (start, m) for start, end, m in modules if start < match.start() < end
+        ]
+        body = masked.find("{", match.end())
+        end = closing(masked, body) if body >= 0 else None
+        gated = (
+            file_gated
+            or _gates(_cfgs(masked, text, *attrs), names)
+            or any(
+                _gates(_cfgs(masked, text, *m.span("attrs")), names)
+                for _, m in enclosing
+            )
+            or any(
+                names.search(p)
+                for p in _cfgs(masked, text, body, len(masked) if end is None else end)
+            )
+        )
+        chain = [m.group("name") for _, m in sorted(enclosing, key=lambda e: e[0])]
+        tests.append(
+            RustTest(
+                kind,
+                binary,
+                _module_path(path, *chain, match.group("name")),
+                line_of(masked, match.start("name")),
+                gated,
+            )
+        )
+    return tests
+
+
+def nextest_filter(expression: str) -> Callable[[str, RustTest], bool]:
+    """A predicate over (package, test) for a nextest filter of `|`-joined terms.
+
+    Each term is `test(…)`, `binary(…)`, `binary_id(…)` or `package(…)` with a
+    `/regex/`, `=exact` or `~contains` argument, or a bare one (contains for
+    `test`, else exact). Anything else raises ValueError.
+    """
+    terms = []
+    for raw in expression.split("|"):
+        term = FILTER_TERM.fullmatch(raw.strip())
+        if term is None:
+            raise ValueError(
+                f"{raw.strip()!r} is not a test(), binary(), binary_id() or package() "
+                "term; the policy reads only those, joined by |"
+            )
+        predicate, arg = term.group("predicate"), term.group("arg")
+        if len(arg) > 1 and arg[0] == arg[-1] == "/":
+            try:
+                re.compile(arg[1:-1])
+            except re.error as err:
+                raise ValueError(f"{raw.strip()!r}: {err}") from err
+            terms.append((predicate, "regex", arg[1:-1]))
+        elif arg.startswith("="):
+            terms.append((predicate, "equal", arg[1:]))
+        elif arg.startswith("~") or predicate == "test":
+            terms.append((predicate, "contains", arg.removeprefix("~")))
+        else:
+            terms.append((predicate, "equal", arg))
+
+    def selects(package: str, test: RustTest) -> bool:
+        values = {
+            "test": test.name,
+            "binary": test.binary,
+            "binary_id": test.binary_id(package),
+            "package": package,
+        }
+        for predicate, how, arg in terms:
+            value = values[predicate]
+            if (
+                (how == "regex" and re.search(arg, value))
+                or (how == "equal" and value == arg)
+                or (how == "contains" and arg in value)
+            ):
+                return True
+        return False
+
+    return selects
 
 
 HARD = ("rust-layout", "rust-ignore-reason", "python-skip-reason")

@@ -857,7 +857,7 @@ async fn a_machine_pairs_by_the_code_typed_on_the_robot_and_attaches_at_its_cap(
 
 #[cfg(all(unix, feature = "gateway"))]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_browser_token_pairs_as_a_device_of_its_own_at_model() {
+async fn a_gateway_browser_token_pairs_as_a_device_of_its_own_at_model() {
     use std::os::unix::fs::PermissionsExt;
     let state = tempfile::tempdir().expect("tempdir");
     let daemon = Daemon::spawn(state.path(), None);

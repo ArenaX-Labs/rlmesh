@@ -171,7 +171,7 @@ fn the_handshake_limit_holds_for_a_full_minute_and_then_slides() {
 }
 
 #[test]
-fn only_a_known_kind_with_a_name_of_1_to_64_bytes_may_pair() {
+fn only_a_machine_or_a_gateway_browser_with_a_name_of_1_to_64_bytes_may_pair() {
     let long = "a".repeat(MAX_NAME);
     let over = "a".repeat(MAX_NAME + 1);
     for (i, (name, kind, accepted)) in [

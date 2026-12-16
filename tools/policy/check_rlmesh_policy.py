@@ -10,7 +10,7 @@ import json
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tomllib
@@ -138,6 +138,7 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     errors.extend(_validate_version_files(registry, workspace_version))
     errors.extend(_validate_ci_coverage(registry))
     errors.extend(_validate_test_code(registry))
+    errors.extend(_validate_fenced_filters(registry))
 
     return errors
 
@@ -466,6 +467,81 @@ def _validate_test_code(registry: Registry) -> list[str]:
             for hit in hits[rule]
             if hit.path in changed
         ]
+    return errors
+
+
+def check_fenced_filter(
+    name: str,
+    fence: dict[str, Any],
+    crate_files: dict[str, list[tuple[PurePosixPath, str, str]]],
+) -> list[str]:
+    """Every test gated on a fenced feature is one its `filter` selects, and every
+    term of the filter selects a test.
+
+    crate_files maps each of the fence's crates to its Rust files: (path in the
+    crate, repo path, text).
+    """
+    expression = fence.get("filter")
+    if expression is None:
+        return []
+    try:
+        selects = hygiene.nextest_filter(expression)
+        terms = {
+            term.strip(): hygiene.nextest_filter(term) for term in expression.split("|")
+        }
+    except ValueError as err:
+        return [f"[fenced.{name}].filter: {err}"]
+    features = sorted({f.rsplit("/", 1)[-1] for f in fence.get("features", ())})
+    errors = []
+    tests = []
+    for package, files in crate_files.items():
+        modules = {
+            (feature, *module)
+            for feature in features
+            for in_crate, _, text in files
+            for module in hygiene.rust_gated_modules(package, in_crate, text, feature)
+        }
+        for in_crate, path, text in files:
+            for feature in features:
+                for test in hygiene.rust_tests(package, in_crate, text, feature):
+                    tests.append((package, test))
+                    gated = test.gated or any(
+                        (gate, kind, binary) == (feature, test.kind, test.binary)
+                        and (test.name + "::").startswith(module + "::")
+                        for gate, kind, binary, module in modules
+                    )
+                    if gated and not selects(package, test):
+                        errors.append(
+                            f"{path}:{test.line}: `{test.name}` changes with the "
+                            f"{feature} feature but [fenced.{name}].filter does not "
+                            f"select it; put {name} in its name or widen the filter"
+                        )
+    errors += [
+        f"[fenced.{name}].filter: {term!r} selects no test"
+        for term, term_selects in terms.items()
+        if not any(term_selects(package, test) for package, test in tests)
+    ]
+    return errors
+
+
+def _validate_fenced_filters(registry: Registry) -> list[str]:
+    errors = []
+    files = _test_code_files(registry.root)
+    if files is None:
+        return [GIT_LS_FILES_FAILED]
+    for name, fence in registry.manifest.get("fenced", {}).items():
+        crate_files = {}
+        for package in fence.get("crates", ()):
+            crate = registry.crates.get(package)
+            if crate is None:
+                continue
+            prefix = crate.dir.as_posix() + "/"
+            crate_files[package] = [
+                (PurePosixPath(path.removeprefix(prefix)), path, text)
+                for path, text in files
+                if path.startswith(prefix) and path.endswith(".rs")
+            ]
+        errors += check_fenced_filter(name, fence, crate_files)
     return errors
 
 

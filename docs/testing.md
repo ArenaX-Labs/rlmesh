@@ -49,6 +49,8 @@ first exercised by the release build.
 
 Rust tests run under [cargo-nextest](https://nexte.st) (configured in `.config/nextest.toml`); doctests still run through `cargo test --doc`.
 
+`test:rust` runs nextest over the workspace with default features, then over the crates of `[fenced.gateway]` in `registry.toml` with that feature on. The second run builds every target but runs only the tests its `filter` selects, the ones the feature can change: those with `gateway` in their path, the test binaries that exist only with it, and the heartbeat test, which runs the participant's gated arms with no relay set. `check:policy` fails on a test that the feature gates (its file, module or attributes, or a `cfg` in its body) and the filter does not select (put `gateway` in its name), and on a filter term that selects no test.
+
 A hung test fails rather than stalling the run. nextest marks a test SLOW each period and kills it after `terminate-after` periods: the realtime tests at 30 s and 90 s (each of their three tries), the `slow_peer` tests at 60 s and 180 s, unit tests at 10 s and 60 s, everything else at 60 s and 600 s. The `ci` profile also writes `target/nextest/ci/junit.xml`; the `mutants` profile stops at the first failure and never retries.
 
 pytest prints the reason for every skip (`-rs`), refuses a marker not listed in `pyproject.toml` (`--strict-markers`), and fails an `xfail` test that passes (`xfail_strict`).

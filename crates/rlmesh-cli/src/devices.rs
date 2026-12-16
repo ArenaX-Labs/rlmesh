@@ -458,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_kind_this_build_pairs_has_default_roles() {
+    fn only_a_machine_or_a_gateway_browser_has_default_roles() {
         let access = |kind: &str| {
             Entry {
                 public_key: String::new(),

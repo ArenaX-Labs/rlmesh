@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
+import pytest
+
 from tools.policy import check_rlmesh_policy as policy
 
 hygiene = policy.hygiene
@@ -300,3 +302,108 @@ def test_scan_sorts_files_into_rust_crates_and_python_tests() -> None:
         "crates/a/tests/flow.rs:1",
     ]
     assert lines(hits["python-sleeps"]) == ["python/tests/test_x.py:2"]
+
+
+def test_rust_target_names_the_binary_and_module_of_a_file() -> None:
+    def target(path: str) -> tuple[str, str, str] | None:
+        return hygiene.rust_target("a-b", PurePosixPath(path))
+
+    assert target("src/lib.rs") == ("lib", "a_b", "")
+    assert target("src/x/y.rs") == ("lib", "a_b", "x::y")
+    assert target("src/x/mod.rs") == ("lib", "a_b", "x")
+    assert target("src/main.rs") == ("bin", "a-b", "")
+    assert target("src/bin/d.rs") == ("bin", "d", "")
+    assert target("src/bin/d/main.rs") == ("bin", "d", "")
+    assert target("tests/flow.rs") == ("test", "flow", "")
+    assert target("tests/flow/main.rs") == ("test", "flow", "")
+    assert target("tests/support/mod.rs") is None
+    assert target("benches/b.rs") is None
+
+
+GATED = """\
+#[cfg(feature = "gw")]
+mod relay;
+#[cfg(not(feature = "gw"))]
+mod plain;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plain() { let s = "feature = \\"gw\\""; }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reads_it() {
+        if cfg!(feature = "gw") {}
+    }
+
+    #[test]
+    #[cfg(all(unix, feature = "gw"))]
+    fn only_with_it() {}
+
+    #[test]
+    #[cfg(not(feature = "gw"))]
+    fn only_without_it() {}
+
+    #[cfg(feature = "gw")]
+    mod inner {
+        #[test]
+        fn nested() {}
+    }
+
+    fn helper() {}
+}
+"""
+
+
+def test_rust_tests_reads_each_tests_name_and_gate() -> None:
+    tests = hygiene.rust_tests("a", PurePosixPath("src/x.rs"), GATED, "gw")
+    assert [(t.name, t.line, t.gated) for t in tests] == [
+        ("x::tests::plain", 9, False),
+        ("x::tests::reads_it", 12, True),
+        ("x::tests::only_with_it", 18, True),
+        ("x::tests::only_without_it", 22, False),
+        ("x::tests::inner::nested", 27, True),
+    ]
+    assert {t.kind for t in tests} == {"lib"}
+    assert [t.gated for t in hygiene.rust_tests("a", SRC, GATED, "other")] == [
+        False
+    ] * 5
+
+
+def test_a_file_gated_whole_gates_every_test() -> None:
+    text = '#![cfg(feature = "gw")]\n\n#[test]\nfn a() {}\n'
+    (test,) = hygiene.rust_tests("a", TESTS, text, "gw")
+    assert (test.binary, test.name, test.gated) == ("flow", "a", True)
+    assert test.binary_id("a") == "a::flow"
+
+
+def test_rust_gated_modules_are_the_ones_a_cfg_on_the_feature_declares() -> None:
+    assert hygiene.rust_gated_modules("a", PurePosixPath("src/x.rs"), GATED, "gw") == {
+        ("lib", "a", "x::relay"),
+        ("lib", "a", "x::tests::inner"),
+    }
+
+
+def test_a_nextest_filter_selects_by_test_binary_and_package() -> None:
+    selects = hygiene.nextest_filter(
+        "test(/gw/) | binary_id(a::flow) | binary(=d) | package(~other)"
+    )
+
+    def test(kind: str, binary: str, name: str) -> hygiene.RustTest:
+        return hygiene.RustTest(kind, binary, name, 1, True)
+
+    assert selects("a", test("lib", "a", "gw::tests::t"))
+    assert selects("a", test("test", "flow", "t"))
+    assert selects("a", test("bin", "d", "t"))
+    assert selects("another", test("lib", "another", "t"))
+    assert not selects("a", test("lib", "a", "tests::t"))
+    assert not selects("a", test("test", "flower", "t"))
+    assert hygiene.nextest_filter("test(gw)")("a", test("lib", "a", "x_gw"))
+
+
+@pytest.mark.parametrize(
+    "expression", ["test(/gw/) & binary(x)", "not test(gw)", "kind(lib)", "test(/(/)"]
+)
+def test_a_nextest_filter_the_policy_cannot_read_is_refused(expression: str) -> None:
+    with pytest.raises(ValueError):
+        hygiene.nextest_filter(expression)
