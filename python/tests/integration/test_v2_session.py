@@ -1201,8 +1201,6 @@ def test_a_driven_robot_is_driven_again_after_its_process_stalls() -> None:
         assert child.stdout is not None
         if "DRIVING" not in child.stdout.readline():
             _out, err = child.communicate(timeout=30)
-            if "Operation not permitted" in err:
-                pytest.skip("local tcp bind is not permitted in this environment")
             raise AssertionError(f"the robot was never driven: {err}")
         os.kill(child.pid, signal.SIGSTOP)
         time.sleep(0.5)

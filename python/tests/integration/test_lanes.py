@@ -4,7 +4,6 @@ import time
 from typing import Any, cast
 
 import numpy as np
-import pytest
 
 
 class LaneEnv:
@@ -43,12 +42,7 @@ def test_env_server_hosts_a_list_of_envs_as_independently_reset_lanes() -> None:
     import rlmesh.numpy as rlmesh_numpy
 
     lanes = [LaneEnv(1), LaneEnv(3, step_seconds=0.1)]
-    try:
-        server = rlmesh.EnvServer(cast("Any", lanes), ":0/env")
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    server = rlmesh.EnvServer(cast("Any", lanes), ":0/env")
     server.start()
     assert server.env_contract.num_envs == 2
 

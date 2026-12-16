@@ -394,16 +394,11 @@ def test_native_capture_records_render_of_a_local_env(tmp_path: Path) -> None:
             pass
 
     rec = Recorder(fps=10)
-    try:
-        Model(lambda obs: np.zeros(1, np.float32)).run(
-            _RenderEnv(),
-            episodes=1,
-            hooks=rec.capture(model="m", env="e", task="t"),
-        )
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    Model(lambda obs: np.zeros(1, np.float32)).run(
+        _RenderEnv(),
+        episodes=1,
+        hooks=rec.capture(model="m", env="e", task="t"),
+    )
     media = rec.workloads[0].episodes[0].media
     assert [m.camera for m in media] == ["render"]
     assert media[0].frame_count == 2 and (media[0].width, media[0].height) == (64, 48)
@@ -511,18 +506,13 @@ def test_capture_refuses_frames_from_a_vector_env() -> None:
 
     model = Model(lambda obs: np.zeros((2, 2), np.float32))
     rec = Recorder()
-    try:
-        with pytest.raises(ValueError, match="single env"):
-            model.run(_VectorEnv(), episodes=2, hooks=rec.capture(model="m", env="e"))
-        result = model.run(
-            _VectorEnv(),
-            episodes=2,
-            hooks=rec.capture(model="m", env="e", cameras=[]),
-        )
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    with pytest.raises(ValueError, match="single env"):
+        model.run(_VectorEnv(), episodes=2, hooks=rec.capture(model="m", env="e"))
+    result = model.run(
+        _VectorEnv(),
+        episodes=2,
+        hooks=rec.capture(model="m", env="e", cameras=[]),
+    )
     assert len(rec.workloads[-1].episodes) == result.num_episodes
     rec.close()
 

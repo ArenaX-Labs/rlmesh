@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, cast
 
 import numpy as np
-import pytest
 
 
 class BoxVectorEnv:
@@ -42,12 +41,7 @@ def _serve_env(env: object) -> Any:
     import rlmesh
     from rlmesh._server import VectorServerEnvLike as ServedEnv
 
-    try:
-        server = rlmesh.EnvServer(cast("ServedEnv", env), ":0/env")
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    server = rlmesh.EnvServer(cast("ServedEnv", env), ":0/env")
     server.start()
     return server
 

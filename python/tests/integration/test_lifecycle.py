@@ -279,12 +279,7 @@ class TinyLegacyGymVectorEnv:
 def env_server(env: object, options: ServeOptions | None = None) -> EnvServer:
     import rlmesh
 
-    try:
-        return rlmesh.EnvServer(cast("ServedEnv", env), ":0/env", options=options)
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    return rlmesh.EnvServer(cast("ServedEnv", env), ":0/env", options=options)
 
 
 def test_env_server_auto_detects_vector_env_shape() -> None:
@@ -1048,8 +1043,6 @@ def test_server_client_lifecycle_process_exits_promptly() -> None:
             "server/client lifecycle process hung and did not exit within 30s"
         ) from exc
 
-    if "Operation not permitted" in result.stderr:
-        pytest.skip("local tcp bind is not permitted in this environment")
     assert result.returncode == 0, result.stderr
     assert "CLEAN-EXIT" in result.stdout
 
@@ -1127,8 +1120,6 @@ def test_a_driver_keeps_its_env_through_a_process_stall(
         connected = child.stdout.readline()
         if "CONNECTED" not in connected:
             _out, err = child.communicate(timeout=30)
-            if "Operation not permitted" in err:
-                pytest.skip("local tcp bind is not permitted in this environment")
             raise AssertionError(f"the driver did not connect: {err}")
         os.kill(child.pid, signal.SIGSTOP)
         time.sleep(stall_seconds)

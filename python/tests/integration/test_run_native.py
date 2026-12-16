@@ -96,12 +96,7 @@ def test_back_to_back_bindings_release_the_join_slot() -> None:
 
 def test_run_seeds_set_episode_count_and_echo_on_result() -> None:
     env = CountEnv(episode_len=3)
-    try:
-        result = _model().run(env, seeds=[7, 8])
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    result = _model().run(env, seeds=[7, 8])
 
     assert result.num_episodes == 2
     assert [e.seed for e in result.episodes] == [7, 8]
@@ -113,12 +108,7 @@ def test_run_seeds_set_episode_count_and_echo_on_result() -> None:
 
 def test_run_surfaces_the_session_telemetry_aggregate() -> None:
     env = CountEnv(episode_len=3)
-    try:
-        result = _model().run(env, seeds=[7])
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    result = _model().run(env, seeds=[7])
 
     series = {(row.op, row.metric) for row in result.telemetry}
     assert ("model.predict", "rpc.total") in series
@@ -143,13 +133,8 @@ def test_run_empty_seeds_returns_an_empty_result() -> None:
 def test_run_reports_the_envs_success_signal() -> None:
     failed = CountEnv(episode_len=2, final_info={"is_success": False})
     succeeded = CountEnv(episode_len=2, final_info={"success": 1})
-    try:
-        failed_result = _model().run(failed, episodes=1)
-        succeeded_result = _model().run(succeeded, episodes=1)
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    failed_result = _model().run(failed, episodes=1)
+    succeeded_result = _model().run(succeeded, episodes=1)
 
     assert failed_result.episodes[0].success is False
     assert failed_result.success_rate == 0.0
@@ -159,12 +144,7 @@ def test_run_reports_the_envs_success_signal() -> None:
 
 def test_run_trust_entrypoints_is_scoped_to_the_call() -> None:
     model = _model()
-    try:
-        model.run(CountEnv(), episodes=1, trust_entrypoints=True)
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    model.run(CountEnv(), episodes=1, trust_entrypoints=True)
     assert model._trust_entrypoints is False
 
 
@@ -191,12 +171,7 @@ def test_run_truncates_an_over_produced_dict_chunk_to_the_horizon() -> None:
             return {"arm": chunk}
 
     env = DictActionEnv()
-    try:
-        result = ChunkPolicy().run(env, episodes=1, execution_horizon=3)
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    result = ChunkPolicy().run(env, episodes=1, execution_horizon=3)
 
     assert result.episodes[0].steps == 3
     assert len(env.seen) == 3
@@ -232,14 +207,9 @@ def test_run_inference_delay_computes_each_chunk_from_an_older_observation() -> 
                 seen.append(int(obs[0]))
                 return np.zeros((3, 2), np.float32)
 
-        try:
-            result = ChunkPolicy().run(
-                StepEnv(), episodes=2, execution_horizon=3, inference_delay=delay
-            )
-        except ConnectionError as exc:
-            if "Operation not permitted" in str(exc):
-                pytest.skip("local tcp bind is not permitted in this environment")
-            raise
+        result = ChunkPolicy().run(
+            StepEnv(), episodes=2, execution_horizon=3, inference_delay=delay
+        )
         return result, seen
 
     for delay in (0, 1, 2):
@@ -278,15 +248,10 @@ def test_run_holds_a_declared_native_chunk_to_its_length() -> None:
         def predict_chunk(self, obs: Any) -> Any:
             return np.zeros((2, 2), np.float32)
 
-    try:
-        with pytest.raises(
-            ValueError, match="native_chunk=8 but its chunk corner returned 2"
-        ):
-            ShortChunk().run(CountEnv(), episodes=1, execution_horizon=4)
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    with pytest.raises(
+        ValueError, match="native_chunk=8 but its chunk corner returned 2"
+    ):
+        ShortChunk().run(CountEnv(), episodes=1, execution_horizon=4)
 
 
 def test_run_warns_once_per_episode_for_an_undeclared_short_chunk() -> None:
@@ -470,12 +435,7 @@ def test_a_viewer_quit_ends_every_lane_of_a_driver_reset_lane_env(
     _watch(monkeypatch, viewer)
     lanes = [CountEnv(episode_len=0), CountEnv(episode_len=0)]
     server = rlmesh.EnvServer(cast("Any", lanes), ":0/env")
-    try:
-        server.start()
-    except (OSError, ConnectionError) as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    server.start()
     try:
         result = _model().run(server.address, episodes=6, view="terminal")
     finally:
@@ -860,12 +820,7 @@ def test_hooks_on_a_next_step_vector_env() -> None:
 def test_an_uneven_budget_is_exact_on_driver_reset_lanes() -> None:
     lanes = [CountEnv(episode_len=1), CountEnv(episode_len=3)]
     server = rlmesh.EnvServer(cast("Any", lanes), ":0/env")
-    try:
-        server.start()
-    except (OSError, ConnectionError) as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    server.start()
     recorder = _Recorder()
     try:
         result = _model().run(server.address, seeds=[3, 4, 5], hooks=recorder)
@@ -963,12 +918,7 @@ def test_a_served_env_binding_carries_stable_episode_identity() -> None:
         seen.append(dict(context))
         return np.zeros(2, np.float32)
 
-    try:
-        server = rlmesh.EnvServer(CountEnv(episode_len=3), ":0/env")
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    server = rlmesh.EnvServer(CountEnv(episode_len=3), ":0/env")
     server.start()
     try:
         with Model(predict).bind(server.address) as binding:

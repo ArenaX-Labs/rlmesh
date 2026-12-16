@@ -128,12 +128,7 @@ class _NoOptionsEnv:
 def test_served_env_without_an_options_parameter_still_resets() -> None:
     from rlmesh.numpy import RemoteEnv
 
-    try:
-        server = rlmesh.EnvServer(cast("Any", _NoOptionsEnv()), ":0/env")
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    server = rlmesh.EnvServer(cast("Any", _NoOptionsEnv()), ":0/env")
     server.start()
     try:
         handle = RemoteEnv(server.address)
@@ -147,12 +142,7 @@ def test_served_env_without_an_options_parameter_still_resets() -> None:
 def _run_native(env: _TinyEnv, **kwargs: Any) -> rlmesh.RunResult:
     from rlmesh.numpy import Model
 
-    try:
-        return Model(lambda obs: 0).run(env, **kwargs)
-    except ConnectionError as exc:
-        if "Operation not permitted" in str(exc):
-            pytest.skip("local tcp bind is not permitted in this environment")
-        raise
+    return Model(lambda obs: 0).run(env, **kwargs)
 
 
 def test_native_run_delivers_the_ordinal_by_default() -> None:
