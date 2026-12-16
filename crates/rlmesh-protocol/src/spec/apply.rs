@@ -833,48 +833,4 @@ pub fn unpack_actions(fields: &[FieldSpec], packed: &[u8]) -> Result<Value, Appl
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unpacked_actions_are_one_array_per_command_field() {
-        let fields = [
-            FieldSpec::new("pos", DType::F32, &[2]),
-            FieldSpec::new("open", DType::Bool, &[]),
-        ];
-        let layout = Layout::of(&fields).expect("layout");
-        let stride = layout.stride().expect("packed");
-        let mut packed = vec![0_u8; 3 * stride];
-        for (i, action) in packed.chunks_exact_mut(stride).enumerate() {
-            let pos = encode(DType::F32, &[i as f64, -(i as f64)]);
-            action[layout.field(0).expect("pos")].copy_from_slice(&pos);
-            action[layout.field(1).expect("open")][0] = u8::from(i == 1);
-        }
-        let Value::Dict(unpacked) = unpack_actions(&fields, &packed).expect("unpack") else {
-            panic!("a dict");
-        };
-        let (name, pos) = &unpacked[0];
-        assert_eq!((name.as_str(), pos.shape.as_slice()), ("pos", &[3, 2][..]));
-        assert_eq!(pos.to_f64(), [0.0, -0.0, 1.0, -1.0, 2.0, -2.0]);
-        let (name, open) = &unpacked[1];
-        assert_eq!((name.as_str(), open.shape.as_slice()), ("open", &[3][..]));
-        assert_eq!(open.data, [0, 1, 0]);
-        assert!(unpack_actions(&fields, &packed[1..]).is_err());
-    }
-
-    #[test]
-    fn casts_round_half_away_from_zero_and_saturate() {
-        assert_eq!(
-            encode(DType::I8, &[2.5, -2.5, 300.0, -300.0, f64::NAN]),
-            [3, 253, 127, 128, 0]
-        );
-        assert_eq!(encode(DType::U8, &[254.5, -1.0]), [255, 0]);
-        for x in [0.0, 1.0, -2.5, 65504.0, 0.000_061_035_156_25] {
-            assert_eq!(f16_to_f64(f64_to_f16(x)), x, "{x}");
-        }
-        assert!(f16_to_f64(f64_to_f16(1e6)).is_infinite());
-        let above = 1.0 + 2f64.powi(-11) + 2f64.powi(-25);
-        assert_eq!(f64_to_f16(above), 0x3C01);
-        assert_eq!(decode(DType::I16, &(-7_i16).to_le_bytes()), [-7.0]);
-    }
-}
+mod tests;

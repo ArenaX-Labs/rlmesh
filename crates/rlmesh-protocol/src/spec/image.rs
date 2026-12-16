@@ -547,7 +547,67 @@ mod tests {
             channels: 1,
             data: vec![0, 10, 20, 30],
         };
-        assert_eq!(block.resize(1, 1, Resample::Area).data, [15]);
+        for kernel in [
+            Resample::Bilinear,
+            Resample::BilinearAa,
+            Resample::BicubicAa,
+            Resample::Lanczos3Aa,
+            Resample::Area,
+        ] {
+            assert_eq!(block.resize(1, 1, kernel).data, [15], "{kernel:?}");
+        }
+    }
+
+    #[test]
+    fn nearest_samples_half_pixel_centres() {
+        let row = Image {
+            height: 1,
+            width: 4,
+            channels: 1,
+            data: vec![10_u8, 20, 30, 40],
+        };
+        assert_eq!(row.resize(1, 2, Resample::Nearest).data, [20, 40]);
+        assert_eq!(
+            row.resize(1, 8, Resample::Nearest).data,
+            [10, 10, 20, 20, 30, 30, 40, 40]
+        );
+        assert_eq!(row.resize(1, 3, Resample::Nearest).data, [10, 30, 40]);
+    }
+
+    #[test]
+    fn bicubic_aa_is_catmull_rom_between_pixel_centres() {
+        let row = Image {
+            height: 1,
+            width: 4,
+            channels: 1,
+            data: vec![0_u8, 128, 0, 0],
+        };
+        let at = |start: f64| {
+            let cols = Roi {
+                src: 4,
+                start,
+                end: start + 1.0,
+                dst: 1,
+            };
+            row.resize_roi(Roi::full(1, 1), cols, Resample::BicubicAa)
+                .data[0]
+        };
+        assert_eq!(at(1.5), 72, "(-1, 9, 9, -1) / 16");
+        assert_eq!(at(1.25), 111, "(-9, 111, 29, -3) / 128");
+    }
+
+    #[test]
+    fn padding_centres_every_row_and_channel() {
+        let tall = Image {
+            height: 2,
+            width: 1,
+            channels: 3,
+            data: vec![1_u8, 2, 3, 4, 5, 6],
+        };
+        assert_eq!(
+            tall.pad_center(2, 3, 0).data,
+            [0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 4, 5, 6, 0, 0, 0]
+        );
     }
 
     #[test]

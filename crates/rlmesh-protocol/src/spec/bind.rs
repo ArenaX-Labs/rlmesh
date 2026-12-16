@@ -398,5 +398,68 @@ mod tests {
         assert_eq!(cast(DType::U16, DType::I32), Some(true));
         assert_eq!(cast(DType::Bool, DType::F32), None);
         assert_eq!(cast(DType::Bool, DType::U8), Some(true));
+        assert_eq!(cast(DType::U8, DType::U8), Some(true));
+        assert_eq!(cast(DType::F16, DType::F32), Some(true));
+        assert_eq!(cast(DType::U32, DType::F64), Some(true));
+        assert_eq!(cast(DType::U64, DType::F64), Some(false));
+        assert_eq!(cast(DType::F32, DType::U64), Some(false));
+        assert_eq!(cast(DType::F64, DType::I64), Some(false));
+        assert_eq!(cast(DType::F16, DType::I8), Some(false));
+        assert_eq!(cast(DType::I8, DType::I16), Some(true));
+        assert_eq!(cast(DType::I8, DType::U64), Some(false));
+        assert_eq!(cast(DType::U8, DType::Bool), Some(false));
+        assert_eq!(cast(DType::F32, DType::Bool), None);
+        assert_eq!(cast(DType::U8, DType::Utf8), None);
+        assert_eq!(cast(DType::U32, DType::U64), Some(true));
+        assert_eq!(cast(DType::I32, DType::I64), Some(true));
+        assert_eq!(cast(DType::U8, DType::F16), Some(true));
+        assert_eq!(cast(DType::I16, DType::F16), Some(false));
+    }
+
+    #[test]
+    fn a_named_robot_without_parts_is_an_options_error() {
+        let parts = crate::spec::normalise(
+            &ParticipantId::new("bot").expect("id"),
+            crate::wire::version::SPEC_VERSION,
+            r#"{"task": {"kind": "text"}}"#,
+        )
+        .expect("robot");
+        let spec = ControllerSpec::parse(r#"{"hz": 10, "inputs": {"t": {"kind": "text"}}}"#)
+            .expect("controller");
+        let options = RunOptions::named("t").robot("ghost").expect("robot");
+        assert_eq!(
+            bind(&spec, &parts, &options).err(),
+            Some(BindError::Options("ghost has declared no parts".into()))
+        );
+        let options = RunOptions::named("t").robot("bot").expect("robot");
+        assert!(bind(&spec, &parts, &options).is_ok());
+    }
+
+    #[test]
+    fn with_no_capture_binding_everything_the_refusal_is_under_the_one_binding_most() {
+        let robot = r#"{"l/a": {"kind": "text"}, "r/a": {"kind": "text"},
+            "l/b/x": {"kind": "text"}, "l/b/y": {"kind": "text"}, "r/b/x": {"kind": "text"},
+            "l/c/x": {"kind": "text"}, "l/c/y": {"kind": "text"},
+            "r/c/x": {"kind": "text"}, "r/c/y": {"kind": "text"}}"#;
+        let parts = crate::spec::normalise(
+            &ParticipantId::new("bot").expect("id"),
+            crate::wire::version::SPEC_VERSION,
+            robot,
+        )
+        .expect("robot");
+        let spec = ControllerSpec::parse(
+            r#"{"hz": 10, "inputs": {"a": {"kind": "text", "at": "{s}/a"},
+                "b": {"kind": "text", "at": "{s}/b/*"}, "c": {"kind": "text", "at": "{s}/c/*"}}}"#,
+        )
+        .expect("controller");
+        let Err(BindError::Refused(refusal)) = bind(&spec, &parts, &RunOptions::named("t")) else {
+            panic!("bound");
+        };
+        let problems: Vec<(Code, &str)> = refusal
+            .problems
+            .iter()
+            .map(|p| (p.code, p.entry.as_str()))
+            .collect();
+        assert_eq!(problems, [(Code::Ambiguous, "c")]);
     }
 }

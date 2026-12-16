@@ -324,3 +324,19 @@ fn rot6d_layouts_are_the_column_block_and_its_row_major_flatten() {
         &[0.0, -1.0, 1.0, 0.0, 0.0, 0.0]
     ));
 }
+
+#[test]
+fn a_quaternion_reads_the_same_at_any_norm_above_the_degenerate_one() {
+    use Rotation::{AxisAngle, QuatWxyz, QuatXyzw};
+    let quarter_z = [0.0, 0.0, math::sin(FRAC_PI_4), math::cos(FRAC_PI_4)];
+    for scale in [1e-6, 3.0] {
+        let scaled = quarter_z.map(|c| c * scale);
+        let rotvec = one(&scaled, QuatXyzw, AxisAngle);
+        assert!(
+            close(&rotvec, &[0.0, 0.0, FRAC_PI_2]),
+            "{scale}: {rotvec:?}"
+        );
+        let wxyz = [scaled[3], scaled[0], scaled[1], scaled[2]];
+        assert!(close(&one(&wxyz, QuatWxyz, AxisAngle), &rotvec), "{scale}");
+    }
+}
