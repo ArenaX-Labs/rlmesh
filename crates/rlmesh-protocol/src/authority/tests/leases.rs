@@ -168,35 +168,95 @@ fn rebinding_reissues_the_holders_leases_under_a_fresh_token() {
 }
 
 #[test]
-fn a_new_fingerprint_replaces_the_table_in_the_snapshot_and_the_same_one_keeps_it() {
+fn a_new_fingerprint_replaces_the_table_and_the_same_one_must_name_the_same_binding() {
+    use crate::wire::{ActionGrid, ContractMode, StreamContract};
     let mut f = Fixture::new();
-    let mut declare = |fp: u64, table: &str| {
-        let command = Command::DeclareBinding {
-            fingerprint: Fingerprint::from(fp),
-            revision: 1,
-            table_json: table.into(),
-            channels: vec![f.ch("cmd1")],
-            replan_hz: 0.0,
-            contracts: Vec::new(),
-            grids: Vec::new(),
-        };
-        f.run("controller", command, 0).expect("declare");
-        let snapshot = f.auth.snapshot(Vec::new(), 0);
-        let binding = snapshot.binding(&pid("controller")).expect("bound");
-        (binding.fingerprint, binding.table_json.clone())
+    let (cmd1, ft) = (f.ch("cmd1"), f.ch("ft"));
+    let latest = StreamContract {
+        channel: ft,
+        mode: ContractMode::Latest,
+        delivery_hz: 20.0,
+        history: 1,
+        max_age: Some(core::time::Duration::from_millis(150)),
+        max_age_explicit: false,
     };
+    let declare = |fp: u64, revision: u32, table: &str, replan_hz, delivery_hz, dt_ms| {
+        Command::DeclareBinding {
+            fingerprint: Fingerprint::from(fp),
+            revision,
+            table_json: table.into(),
+            channels: vec![cmd1],
+            replan_hz,
+            contracts: vec![StreamContract {
+                delivery_hz,
+                ..latest.clone()
+            }],
+            grids: vec![ActionGrid {
+                channel: cmd1,
+                dt: core::time::Duration::from_millis(dt_ms),
+                chunk: 0,
+            }],
+        }
+    };
+    let bound = |f: &Fixture| {
+        f.auth
+            .snapshot(Vec::new(), 0)
+            .binding(&pid("controller"))
+            .cloned()
+            .expect("bound")
+    };
+    f.run(
+        "controller",
+        declare(21, 1, r#"{"rev": 1}"#, 20.0, 20.0, 10),
+        0,
+    )
+    .expect("declare");
+    f.run(
+        "controller",
+        declare(22, 2, r#"{"rev": 2}"#, 20.0, 20.0, 10),
+        0,
+    )
+    .expect("a new fingerprint");
+    let declared = bound(&f);
     assert_eq!(
-        declare(21, r#"{"rev": 1}"#),
-        (Fingerprint::from(21), r#"{"rev": 1}"#.into())
+        (declared.fingerprint, declared.table_json.as_str()),
+        (Fingerprint::from(22), r#"{"rev": 2}"#)
     );
-    assert_eq!(
-        declare(22, r#"{"rev": 2}"#),
-        (Fingerprint::from(22), r#"{"rev": 2}"#.into())
-    );
-    assert_eq!(
-        declare(22, r#"{"rev": 3}"#),
-        (Fingerprint::from(22), r#"{"rev": 2}"#.into())
-    );
+    let applied = f
+        .run(
+            "controller",
+            declare(22, 3, r#"{"rev": 2}"#, 20.0, 20.0, 10),
+            0,
+        )
+        .expect("the same binding");
+    assert!(applied.events.is_empty());
+    assert_eq!(bound(&f), declared);
+    for (command, what) in [
+        (declare(22, 4, r#"{"rev": 3}"#, 20.0, 20.0, 10), "table"),
+        (
+            declare(22, 4, r#"{"rev": 2}"#, 30.0, 20.0, 10),
+            "replan rate",
+        ),
+        (
+            declare(22, 4, r#"{"rev": 2}"#, 20.0, 30.0, 10),
+            "set of delivery contracts",
+        ),
+        (
+            declare(22, 4, r#"{"rev": 2}"#, 20.0, 20.0, 20),
+            "set of action grids",
+        ),
+    ] {
+        let err = f.run("controller", command, 0).expect_err(what);
+        assert_eq!(err.status, CtlStatus::InvalidRequest, "{err}");
+        assert_eq!(
+            err.message,
+            format!(
+                "fingerprint {} already names a binding with another {what}",
+                Fingerprint::from(22)
+            )
+        );
+        assert_eq!(bound(&f), declared);
+    }
 }
 
 #[test]

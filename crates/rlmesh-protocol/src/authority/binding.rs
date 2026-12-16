@@ -15,6 +15,26 @@ const MAX_REPLAN_HZ: f64 = 10_000.0;
 
 const MAX_ACTION_DT: core::time::Duration = core::time::Duration::from_secs(60);
 
+/// What a re-declare under the same fingerprint changes; the revision counter may move.
+fn differs(current: &BindingRecord, next: &BindingRecord) -> Option<&'static str> {
+    fn by_channel<T>(items: &[T], channel: fn(&T) -> ChannelId) -> BTreeMap<ChannelId, &T> {
+        items.iter().map(|i| (channel(i), i)).collect()
+    }
+    if current.table_json != next.table_json {
+        Some("table")
+    } else if current.replan_hz != next.replan_hz {
+        Some("replan rate")
+    } else if by_channel(&current.contracts, |c| c.channel)
+        != by_channel(&next.contracts, |c| c.channel)
+    {
+        Some("set of delivery contracts")
+    } else if by_channel(&current.grids, |g| g.channel) != by_channel(&next.grids, |g| g.channel) {
+        Some("set of action grids")
+    } else {
+        None
+    }
+}
+
 impl Authority {
     pub(super) fn declare_binding(
         &mut self,
@@ -56,6 +76,15 @@ impl Authority {
                     CtlStatus::InvalidRequest,
                     format!(
                         "fingerprint {} already names a binding over other parts",
+                        record.fingerprint
+                    ),
+                ));
+            }
+            if let Some(what) = differs(current, &record) {
+                return Err(CtlError::new(
+                    CtlStatus::InvalidRequest,
+                    format!(
+                        "fingerprint {} already names a binding with another {what}",
                         record.fingerprint
                     ),
                 ));
