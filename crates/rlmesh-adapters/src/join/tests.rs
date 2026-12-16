@@ -605,6 +605,24 @@ fn a_mislabeled_image_layout_draws_a_hint() {
             None,
         ),
         ("six-channel hwc", vec![224, 224, 6], ImageLayout::Hwc, None),
+        (
+            "rgba hwc four rows tall",
+            vec![4, 64, 4],
+            ImageLayout::Hwc,
+            None,
+        ),
+        (
+            "hwc label on a four-channel chw shape",
+            vec![4, 64, 64],
+            ImageLayout::Hwc,
+            Some(("layout=hwc", "looks like chw")),
+        ),
+        (
+            "hwc five rows tall",
+            vec![5, 64, 64],
+            ImageLayout::Hwc,
+            None,
+        ),
     ] {
         let advisories = cam_advisories(shape, layout);
         match hint {
@@ -713,28 +731,30 @@ fn rejects_finite_range_disagreement_but_allows_unbounded_override() {
 
 #[test]
 fn finite_bounds_agree_with_tag_up_to_float32_rounding() {
-    let f32_high = f64::from(0.08_f32);
-    assert_ne!(f32_high, 0.08);
-    let features = join_obs(
-        "g",
-        box_view(vec![1], Some(vec![0.0]), Some(vec![f32_high])),
-        ObsLeaf::State(StateTag {
-            role: "proprio/gripper".to_owned(),
-            encoding: None,
-            range: Some((0.0, 0.08)),
-            unknown: Default::default(),
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-        }),
-    )
-    .expect("join");
-    let EnvFeature::State(state) = &features.observation[0] else {
-        panic!("expected state");
-    };
-    assert_eq!(state.range, Some((0.0, 0.08)));
+    for high in [0.08, 1000.1] {
+        let f32_high = f64::from(high as f32);
+        assert_ne!(f32_high, high);
+        let features = join_obs(
+            "g",
+            box_view(vec![1], Some(vec![0.0]), Some(vec![f32_high])),
+            ObsLeaf::State(StateTag {
+                role: "proprio/gripper".to_owned(),
+                encoding: None,
+                range: Some((0.0, high)),
+                unknown: Default::default(),
+                frame: None,
+                provenance: None,
+                part: None,
+                labels: None,
+                polarity: None,
+            }),
+        )
+        .expect("join");
+        let EnvFeature::State(state) = &features.observation[0] else {
+            panic!("expected state");
+        };
+        assert_eq!(state.range, Some((0.0, high)));
+    }
 }
 
 fn field(role: Option<&str>, dim: u32, encoding: Option<RotationEncoding>) -> Field {
@@ -997,6 +1017,41 @@ fn leaves_action_ranges_untouched_for_unbounded_space() {
     };
     let features = join(&tags, &obs, &action).expect("join");
     assert_eq!(features.action.components[0].range, Some((-1.0, 1.0)));
+}
+
+#[test]
+fn each_action_component_reads_the_bounds_at_its_own_offset() {
+    let action = box_view(
+        vec![5],
+        Some(vec![-5.0, -1.0, -1.0, -1.0, 0.0]),
+        Some(vec![5.0, 1.0, 1.0, 1.0, 1.0]),
+    );
+    let mut opaque = component("action/unused", 1, None);
+    opaque.role = None;
+    let tags = EnvTags {
+        observation: empty_obs(),
+        action: action_layout(vec![
+            opaque,
+            component("action/delta_eef_pos", 3, None),
+            component("action/gripper", 1, None),
+        ]),
+    };
+    let features = join(&tags, &dict_view(vec![]), &action).expect("join");
+    let ranges: Vec<_> = features.action.components.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [None, Some((-1.0, 1.0)), Some((0.0, 1.0))]);
+}
+
+#[test]
+fn a_half_bounded_action_space_derives_no_range() {
+    for (low, high) in [(0.0, f64::INFINITY), (f64::NEG_INFINITY, 1.0)] {
+        let action = box_view(vec![1], Some(vec![low]), Some(vec![high]));
+        let tags = EnvTags {
+            observation: empty_obs(),
+            action: action_layout(vec![component("action/gripper", 1, None)]),
+        };
+        let features = join(&tags, &dict_view(vec![]), &action).expect("join");
+        assert_eq!(features.action.components[0].range, None, "({low}, {high})");
+    }
 }
 
 #[test]

@@ -98,10 +98,25 @@ fn rejects_a_constant_part_without_dim_or_with_source_fields() {
     let err = serde_json::from_str::<State>(r#"{"components": ["r", {"dim": 1, "scale": 2.0}]}"#)
         .unwrap_err();
     assert!(err.to_string().contains("only dim and"), "got: {err}");
-    let err =
-        serde_json::from_str::<State>(r#"{"components": ["r", {"dim": 1, "frame": "world"}]}"#)
-            .unwrap_err();
-    assert!(err.to_string().contains("only dim and"), "got: {err}");
+    for field in [
+        r#""encoding": "quat_xyzw""#,
+        r#""range": [-1.0, 1.0]"#,
+        r#""optional": true"#,
+        r#""post_rotate": {"encoding": "quat_xyzw", "value": [0.0, 0.0, 0.0, 1.0]}"#,
+        r#""scale": 2.0"#,
+        r#""offset": 1.0"#,
+        r#""axis_scale": [2.0]"#,
+        r#""axis_offset": [1.0]"#,
+        r#""frame": "world""#,
+        r#""provenance": "sensed""#,
+        r#""part": "left_arm""#,
+        r#""labels": ["a"]"#,
+        r#""polarity": "open""#,
+    ] {
+        let doc = format!(r#"{{"components": ["r", {{"dim": 1, {field}}}]}}"#);
+        let err = serde_json::from_str::<State>(&doc).unwrap_err();
+        assert!(err.to_string().contains("only dim and"), "{field}: {err}");
+    }
 }
 
 #[test]
@@ -124,6 +139,31 @@ fn rejects_post_rotate_without_an_encoding() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("needs a rotation"), "got: {err}");
+    let err = serde_json::from_str::<State>(
+        r#"{"components": [{"role": "r", "encoding": {"base": "quat_xyzw", "to_base": "m:f"},
+               "post_rotate": {"encoding": "quat_xyzw", "value": [0.0, 0.0, 0.0, 1.0]}}]}"#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("custom encoding"), "got: {err}");
+}
+
+#[test]
+fn container_is_written_only_when_not_the_default_array() {
+    for (doc, written) in [
+        (r#"{"components": ["r"]}"#, None),
+        (
+            r#"{"components": ["r"], "container": "list"}"#,
+            Some(r#""container":"list""#),
+        ),
+    ] {
+        let state: State = serde_json::from_str(doc).unwrap();
+        let json = serde_json::to_string(&state).unwrap();
+        match written {
+            Some(field) => assert!(json.contains(field), "got: {json}"),
+            None => assert!(!json.contains("container"), "got: {json}"),
+        }
+        assert_eq!(serde_json::from_str::<State>(&json).unwrap(), state);
+    }
 }
 
 #[test]
@@ -303,24 +343,33 @@ fn an_action_source_part_carries_only_its_identity_labels_and_fill() {
             "needs the role",
         ),
         (
-            r#"{"components": [{"role": "r", "source": "action", "scale": 2.0}]}"#,
-            "carries only part/labels/dim/fill",
-        ),
-        (
-            r#"{"components": [{"role": "r", "source": "action", "optional": true}]}"#,
-            "carries only part/labels/dim/fill",
-        ),
-        (
-            r#"{"components": [{"role": "r", "source": "action", "provenance": "sensed"}]}"#,
-            "carries only part/labels/dim/fill",
-        ),
-        (
             r#"{"components": [{"role": "r", "source": "sideways"}]}"#,
             "unknown variant",
         ),
     ] {
         let err = serde_json::from_str::<State>(doc).unwrap_err();
         assert!(err.to_string().contains(expect), "{doc}: {err}");
+    }
+    for field in [
+        r#""encoding": "quat_xyzw""#,
+        r#""index": 0"#,
+        r#""range": [-1.0, 1.0]"#,
+        r#""optional": true"#,
+        r#""post_rotate": {"encoding": "quat_xyzw", "value": [0.0, 0.0, 0.0, 1.0]}"#,
+        r#""scale": 2.0"#,
+        r#""offset": 1.0"#,
+        r#""axis_scale": [2.0]"#,
+        r#""axis_offset": [1.0]"#,
+        r#""frame": "world""#,
+        r#""provenance": "sensed""#,
+    ] {
+        let doc = format!(r#"{{"components": [{{"role": "r", "source": "action", {field}}}]}}"#);
+        let err = serde_json::from_str::<State>(&doc).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("carries only part/labels/dim/fill"),
+            "{field}: {err}"
+        );
     }
 }
 

@@ -235,6 +235,14 @@ fn render_axis_bounds_are_enforced_at_the_wire() {
         let err = serde_json::from_str::<ModelLeaf>(&json).expect_err("bounds");
         assert!(err.to_string().contains("between 1 and 4096"), "got: {err}");
     }
+    for bad in ["-448", "448.5", "[-1, 448]"] {
+        let json = format!(r#"{{"type": "image", "role": "image/primary", "render": {bad}}}"#);
+        let err = serde_json::from_str::<ModelLeaf>(&json).expect_err("sign and type");
+        assert!(
+            err.to_string().contains("non-negative integer"),
+            "got: {err}"
+        );
+    }
     let err = serde_json::from_str::<ModelLeaf>(
         r#"{"type": "image", "role": "image/primary", "render": [448]}"#,
     )

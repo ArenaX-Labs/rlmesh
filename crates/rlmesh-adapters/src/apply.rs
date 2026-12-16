@@ -111,3 +111,27 @@ pub(crate) fn from_array(array: Array) -> Result<Tensor, ApplyError> {
     let shape = array.shape.iter().map(|&d| i64::from(d)).collect();
     Tensor::from_vec(array.data, shape, dtype).map_err(|err| ApplyError::new(err.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{NoCustoms, SkipCustoms, Value, obs};
+    use crate::path::NodePath;
+    use crate::plans::{CustomPlan, ObsPlan};
+
+    #[test]
+    fn no_customs_refuses_a_custom_input_and_skip_customs_leaves_it_out() {
+        let placement = NodePath::root().push_key("extra");
+        let plans = [ObsPlan::Custom(CustomPlan {
+            placement_key: placement.to_string(),
+            placement,
+            transform: "host:extra".to_owned(),
+        })];
+        let raw = BTreeMap::new();
+        let err = obs::transform_obs(&plans, &raw, &NoCustoms, None).unwrap_err();
+        assert!(err.message.contains("custom input 'extra'"), "{err:?}");
+        let payload = obs::transform_obs(&plans, &raw, &SkipCustoms, None).expect("skips");
+        assert_eq!(payload, Value::Map(BTreeMap::new()));
+    }
+}

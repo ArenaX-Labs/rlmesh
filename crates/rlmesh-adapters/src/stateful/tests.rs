@@ -43,8 +43,10 @@ fn frame_buffers_report_held_episodes_and_bytes() {
         .insert(NodePath::root().push_key("image"), Window::from([frame(3)]));
     assert_eq!(buffers.episodes(), 2);
     assert_eq!(buffers.state_bytes(), 6);
+    assert!(buffers.holds("ep-1") && !buffers.holds("ep-3"));
 
     buffers.evict("ep-1");
+    assert!(!buffers.holds("ep-1"));
     assert_eq!((buffers.episodes(), buffers.state_bytes()), (1, 2));
     buffers.clear();
     assert_eq!((buffers.episodes(), buffers.state_bytes()), (0, 0));
@@ -198,6 +200,145 @@ fn value_max_abs_diff_measures_numeric_drift() {
     );
     assert!(value_max_abs_diff(&tensor(&[1.0]), &tensor(&[1.0, 2.0])).is_none());
     assert!(value_max_abs_diff(&Value::Number(1.0), &tensor(&[1.0])).is_none());
+}
+
+#[test]
+fn value_max_abs_diff_recurses_through_every_host_value_kind() {
+    let map = |entries: &[(&str, Value)]| {
+        Value::Map(
+            entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+        )
+    };
+    for (left, right, want) in [
+        (Value::Int(3), Value::Int(-2), Some(5.0)),
+        (
+            Value::Int(i64::MAX),
+            Value::Int(i64::MIN),
+            Some(u64::MAX as f64),
+        ),
+        (Value::Bool(true), Value::Bool(true), Some(0.0)),
+        (Value::Bool(true), Value::Bool(false), Some(1.0)),
+        (Value::None, Value::None, Some(0.0)),
+        (
+            Value::List(vec![Value::Int(1), Value::Number(2.0)]),
+            Value::List(vec![Value::Int(4), Value::Number(2.5)]),
+            Some(3.0),
+        ),
+        (
+            Value::Tuple(vec![Value::Number(1.0)]),
+            Value::Tuple(vec![Value::Number(1.0), Value::Number(2.0)]),
+            None,
+        ),
+        (
+            Value::List(vec![Value::Number(1.0)]),
+            Value::Tuple(vec![Value::Number(1.0)]),
+            None,
+        ),
+        (
+            map(&[("a", Value::Number(1.0)), ("b", Value::Int(2))]),
+            map(&[("a", Value::Number(1.5)), ("b", Value::Int(0))]),
+            Some(2.0),
+        ),
+        (
+            map(&[("a", Value::Number(1.0))]),
+            map(&[("b", Value::Number(1.0))]),
+            None,
+        ),
+        (
+            map(&[("a", Value::Number(1.0))]),
+            map(&[("a", Value::Number(1.0)), ("b", Value::Number(1.0))]),
+            None,
+        ),
+        (Value::Int(1), Value::Number(1.0), None),
+    ] {
+        assert_eq!(
+            value_max_abs_diff(&left, &right),
+            want,
+            "{left:?} vs {right:?}"
+        );
+    }
+}
+
+#[test]
+fn an_env_action_tensor_converts_to_its_space_kind() {
+    let action =
+        |values: &[f32]| crate::apply::value::tensor_from_f32(vec![values.len() as i64], values);
+    let space = |shape: Vec<i64>, kind: SpaceKind| SpaceSpec {
+        shape,
+        dtype: DType::Int64,
+        spec: Some(kind),
+    };
+    let discrete = space(
+        vec![],
+        SpaceKind::Discrete(rlmesh_spaces::DiscreteSpec { n: 4, start: 0 }),
+    );
+    let multi_binary = space(
+        vec![3],
+        SpaceKind::MultiBinary(rlmesh_spaces::MultiBinarySpec),
+    );
+    let multi_discrete = space(
+        vec![2],
+        SpaceKind::MultiDiscrete(rlmesh_spaces::MultiDiscreteSpec {
+            nvec: vec![5, 5],
+            start: vec![],
+        }),
+    );
+    for (values, space, want) in [
+        (&[2.0][..], &discrete, SpaceValue::Discrete(2)),
+        (
+            &[0.0, -0.5, 1.0],
+            &multi_binary,
+            SpaceValue::MultiBinary(vec![false, true, true]),
+        ),
+        (
+            &[3.0, -1.0],
+            &multi_discrete,
+            SpaceValue::MultiDiscrete(vec![3, -1]),
+        ),
+    ] {
+        assert_eq!(
+            tensor_to_space_value(action(values), space).expect("converts"),
+            want
+        );
+    }
+    for (values, space) in [
+        (&[2.5][..], &discrete),
+        (&[][..], &discrete),
+        (&[1.0, f32::NAN], &multi_discrete),
+    ] {
+        assert!(
+            tensor_to_space_value(action(values), space).is_err(),
+            "{values:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chunk_starts_past_the_last_recorded_action_or_at_the_last_observed_step() {
+    let adapter = previous_adapter();
+    let mut buffers = FrameBuffers::new();
+    assert_eq!(buffers.chunk_start("ep"), 0);
+    buffers.advance_step("ep", 5).unwrap();
+    assert_eq!(buffers.chunk_start("ep"), 5);
+    for step in 5..8 {
+        record_action(
+            &adapter,
+            &vector(&[0.0, 1.0, 2.0]),
+            &mut buffers,
+            "ep",
+            step,
+        )
+        .unwrap();
+    }
+    assert_eq!(buffers.chunk_start("ep"), 8);
+    for step in 6..=9 {
+        buffers.advance_step("ep", step).unwrap();
+    }
+    assert_eq!(buffers.chunk_start("ep"), 9);
+    assert_eq!(buffers.chunk_start("other"), 0);
 }
 
 fn stacked_adapter(stack: u32) -> ResolvedAdapter {
