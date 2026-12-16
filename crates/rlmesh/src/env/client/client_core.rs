@@ -337,6 +337,7 @@ impl EnvClientCore {
 
     /// Reset lanes (`env_indices` empty: all of them) and return the wire
     /// result; `info` carries `episode_ids`. A nonzero `timeout_ms` bounds
+    /// this call instead of the client's request timeout.
     pub async fn reset(&mut self, req: VectorResetRequest) -> Result<VectorResetResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
@@ -469,6 +470,7 @@ impl EnvClientCore {
 
     /// Close this client's session (idempotent). Bounded by the request
     /// timeout, else a 5 s grace; on expiry or a lost connection it detaches
+    /// locally. It always returns `Ok`.
     pub async fn close(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());

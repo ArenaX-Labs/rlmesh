@@ -115,7 +115,9 @@ impl Viewer {
         http::lock(&self.last_render).is_none_or(|t| t.elapsed() >= self.frame_interval)
     }
 
-    /// Feed one HWC uint8 frame for the selected source. Throttled to `fps`:
+    /// Feed one HWC uint8 frame for the selected source. Throttled to `fps`.
+    /// A frame that arrives ahead of the cadence is dropped, and any other is
+    /// converted and drawn here.
     pub fn feed_frame(&self, buf: &[u8], width: u32, height: u32, channels: u32) {
         {
             let mut last = http::lock(&self.last_render);

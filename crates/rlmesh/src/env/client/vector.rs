@@ -7,7 +7,9 @@ use crate::drive::{block_on_library, in_library, refuse_in_async_context};
 use crate::spaces::{Space, SpaceSpec};
 use crate::{EnvContract, Error, InfoDict, Metadata, Result, Value, VectorSeed};
 
-/// A client for a remote vector env (two or more lanes stepped in lockstep):
+/// A client for a remote vector env (two or more lanes stepped in lockstep).
+/// Observations and actions are one batched [`Value`], and rewards and flags
+/// are per-lane vectors.
 pub struct RemoteVectorEnv {
     core: Option<Box<EnvClientCore>>,
     shared: Shared,
@@ -90,6 +92,7 @@ impl RemoteVectorEnv {
 
     /// Reset every lane: the batched observation and the info (with one
     /// `episode_ids` entry per lane). An int seed is sent as a one-element
+    /// list.
     pub fn reset(
         &mut self,
         seed: Option<VectorSeed>,
@@ -139,6 +142,7 @@ impl RemoteVectorEnv {
 
     /// Apply one batched action: the batched observation, per-lane rewards,
     /// terminated and truncated flags, and the info (`completed_episodes` is
+    /// the count of lanes whose episode ended).
     #[allow(clippy::type_complexity)]
     pub fn step(
         &mut self,

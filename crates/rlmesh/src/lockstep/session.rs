@@ -153,6 +153,8 @@ fn local_handler(key: &str) -> Option<Weak<dyn LockstepHandler>> {
 
 /// A fresh session on this process's shared in-process host, for a run's
 /// local env. The host starts once, on OS-assigned local ports, and lives
+/// for the process. Each run's session stops when its last participant
+/// leaves, so many runs share one host.
 pub fn local_run_session() -> Result<String, GymError> {
     static HOST: OnceLock<std::result::Result<SocketAddr, String>> = OnceLock::new();
     let base = HOST
@@ -221,6 +223,7 @@ fn take_beside(address: &Address) -> Result<Option<SessionAddress>, GymError> {
 
 /// Where a run serves its local env, in a session of its own: beside the
 /// served model at `model` ([`run_session_beside`]), else on this process's
+/// shared host ([`local_run_session`]).
 pub fn run_session(model: Option<&str>) -> Result<String, GymError> {
     match model {
         Some(model) => run_session_beside(model),
@@ -344,6 +347,8 @@ pub struct ServeOptions {
 
 /// Checks that an env with `contract` maps to a robot before
 /// anything is served, so a refusal (a Text action, a space with no part
+/// layout) reaches the caller at once instead of surfacing later from the
+/// serve task.
 pub fn check(contract: rlmesh_spaces::EnvContract) -> Result<(), GymError> {
     let info = GymEnvInfo {
         contract,
@@ -386,6 +391,7 @@ fn env_info(
 
 /// A lockstep address bound for serving: the session joined or hosted,
 /// and the robot attached to it under its name, which no other live
+/// participant holds.
 pub struct LockstepBinding {
     address: LockstepAddress,
     placed: Placed,
@@ -403,6 +409,7 @@ impl std::fmt::Debug for LockstepBinding {
 
 /// Binds a robot's participant address for serving: places its session by
 /// the hosting rule and attaches the robot, so a name another participant
+/// holds is refused here.
 pub async fn bind(address: &str) -> Result<LockstepBinding, GymError> {
     let (address, mut placed) = LockstepAddress::place(address, false).await?;
     let attached = address
@@ -450,6 +457,9 @@ impl LockstepBinding {
 
     /// Attaches as the robot, declares the env's robot map, arms
     /// and serves the env over the lockstep exchange until `shutdown`
+    /// fires. With `options.announce` set in a session another process
+    /// hosts, it also stops when that host is lost, with
+    /// [`GymError::Unreachable`].
     pub async fn serve(
         self,
         env: Arc<dyn Served>,
@@ -737,7 +747,8 @@ impl Keep for Held {
 pub struct ConnectOptions {
     /// The driver's participant id (default: a fresh `driver-*` id).
     pub id: Option<String>,
-    /// How long to wait for the host and the robot.
+    /// How long the whole connect may take: reaching the host, the robot
+    /// declaring its parts, and taking the lease.
     pub timeout: Duration,
     /// Call an env served in this process directly (no serialisation);
     /// `false` takes the lockstep session even then.
@@ -977,7 +988,8 @@ fn is_gym_env(parts: &[PartSpec]) -> bool {
 }
 
 /// Connects a driver to the robot at the participant address `address`: a
-/// Gym env, rebuilt from its declaration,
+/// Gym env, rebuilt from its declaration, as a `LockstepClient`, and any other
+/// robot as a [`GymView`] keyed by part path.
 pub async fn connect_driver(address: &str, options: ConnectOptions) -> Result<Driven, GymError> {
     let address = address.to_string();
     off_caller(async move {
@@ -1058,6 +1070,8 @@ pub async fn connect_model(
 
 /// Connects a driver to the lockstep Gym env at `address`: attaches as a
 /// controller, rebuilds the env's map from its declaration, takes one
+/// lease on its commandable parts and opens the link. The link is direct
+/// when the env is in this process and `options.direct` is set.
 pub async fn connect(address: &str, options: ConnectOptions) -> Result<LockstepClient, GymError> {
     let address = address.to_string();
     off_caller(async move {
@@ -1103,7 +1117,8 @@ async fn gym_client(
 }
 
 /// Connects a Gym view to the v2-native lockstep robot at
-/// `address`, through `spec` (a v2 controller spec, JSON; `None`: every part
+/// `address`, through `spec` (a v2 controller spec and its run's name). With
+/// `None` the view covers every part by path.
 pub async fn connect_view(
     address: &str,
     spec: Option<(&rlmesh_session::spec::ControllerSpec, &str)>,
@@ -1123,7 +1138,8 @@ pub struct ControllerView {
     /// else the robot's name, as a run of the env takes it.
     pub seed_key: String,
     /// The reset option an episode's ordinal travels under, when the
-    /// robot is a Gym env that declared it (`trial_index`, under its
+    /// robot is a Gym env that declared it (`trial_index`, under the key its
+    /// driver defaults name). `None` sends none.
     pub trial_option: Option<String>,
 }
 

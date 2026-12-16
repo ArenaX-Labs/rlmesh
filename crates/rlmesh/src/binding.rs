@@ -184,7 +184,9 @@ pub use crate::drive::{block_on_library, runtime as library_runtime};
 #[doc(hidden)]
 pub use crate::run::runtime;
 
-/// The env envelope a served env publishes (ENV-13), for the C ABI:
+/// The env envelope a served env publishes, for the C ABI. `qualname`
+/// overrides `native:<id>`. `component` and `language` name the describing
+/// host, and `host_runtime` adds its runtime fields.
 pub fn env_describe_envelope(
     contract: &crate::EnvContract,
     qualname: Option<&str>,

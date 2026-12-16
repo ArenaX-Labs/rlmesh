@@ -22,7 +22,9 @@ impl fmt::Display for RandomSample {
     }
 }
 
-/// The model argument of [`run`](crate::run) and `bind`:
+/// The model argument of [`run`](crate::run) and `bind`: a borrowed
+/// [`Model`], a borrowed [`RemoteModel`](crate::RemoteModel) or
+/// [`RANDOM_SAMPLE`].
 pub struct ModelTarget<'a>(pub(crate) ModelKind<'a>);
 
 pub(crate) enum ModelKind<'a> {

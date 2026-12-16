@@ -37,7 +37,7 @@ pub(crate) mod testing;
 pub mod view;
 
 /// The v1 adapter engine the compatibility path resolves `ModelSpec`s
-/// with: the `rlmesh-adapters` resolver and its `join` lowering,
+/// with: the `rlmesh-adapters` resolver and its `join` lowering.
 pub mod adapters {
     pub use rlmesh_adapters::v1::{
         AdapterResolutionError, ENV_METADATA_KEY, EnvTags, JoinError, ModelSpec, ResolvedAdapter,

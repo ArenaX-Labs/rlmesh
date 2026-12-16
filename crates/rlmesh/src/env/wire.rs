@@ -205,6 +205,7 @@ impl Call {
 
 /// Bridges a lockstep [`VectorEnv`] (a natively batched env such as a gym
 /// vector env) to the transport trait. Ops serialize on the env; a step that
+/// names lanes is refused with the `Unsupported` code.
 #[doc(hidden)]
 pub struct WireEnvAdapter<E> {
     inner: tokio::sync::Mutex<E>,
@@ -376,6 +377,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
 
 /// Bridges a [`LaneEnv`] (N scalar envs, one actor each) to the transport
 /// trait: a request naming lanes fans out to those actors and gathers, a
+/// whole-vector request covers every lane. Lane ops run concurrently.
 #[doc(hidden)]
 pub struct WireLaneAdapter {
     lanes: LaneEnv,

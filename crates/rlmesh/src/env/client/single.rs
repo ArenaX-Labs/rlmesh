@@ -44,6 +44,8 @@ impl RemoteEnv {
 
     /// Dial and handshake. Invalid options are the ValueError class, a dial
     /// failure the ConnectionError class, a refused handshake the
+    /// ProtocolException class, and a connect that runs out of time the
+    /// TimeoutError class. An endpoint with more than one env is refused.
     pub fn new(options: RemoteEnvOptions) -> Result<RemoteEnv> {
         refuse_in_async_context("RemoteEnv::new")?;
         block_on_library(Self::new_in(options))

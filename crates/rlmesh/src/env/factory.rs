@@ -111,6 +111,7 @@ pub trait EnvFactory: Sized {
 
     /// Construct an env. `kwargs` holds every discriminant, its default
     /// applied. The returned env is unstamped; library paths call
+    /// [`EnvFactoryExt::make_env`].
     fn make(&mut self, kwargs: &Kwargs) -> Result<MadeEnv>;
 
     /// Release resources (default nothing). The library never closes a
@@ -151,6 +152,9 @@ impl Default for EnvFactoryServeOptions {
 pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
     /// `make` with the kwargs bound (each discriminant's default applied;
     /// a value outside its choices is the ValueError class before `make`
+    /// runs), then stamped: its tags, the branch under
+    /// `ENV_BRANCH_METADATA_KEY`, and `reset_options` under
+    /// `ENV_RESET_OPTIONS_KEY`.
     fn make_env(&mut self, kwargs: &Kwargs) -> Result<MadeEnv> {
         check_branch_table::<Self>()?;
         let (bound, branch) = bind_discriminants::<Self>(kwargs)?;
@@ -175,6 +179,7 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
 
     /// This factory type's describe envelope. Best-effort: each build
     /// default-constructs a factory, and a failed build or space read is an
+    /// `env_spec` badge.
     fn describe() -> Result<Metadata>
     where
         Self: Default,
@@ -190,12 +195,16 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
 
     /// Host this factory's env on `address`, blocking. Runs the branch check
     /// and `prepare()`, makes one env (or `num_envs` lanes), resolves the
+    /// edition, publishes the describe envelope on the handshake, and serves
+    /// in the foreground. The factory is not closed.
     fn serve(&mut self, address: &str, options: EnvFactoryServeOptions) -> Result<()> {
         serve_host(self, address, options, &crate::describe::Host::rust())
     }
 
     /// The async twin of [`serve`](Self::serve): the pre-serve hooks run on
     /// the polling thread inside the first poll, then every lane serves from
+    /// library threads. Dropping the future stops the server and closes the
+    /// envs it made.
     fn serve_async(
         &mut self,
         address: &str,

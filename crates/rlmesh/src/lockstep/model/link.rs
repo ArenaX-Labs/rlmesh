@@ -137,6 +137,8 @@ impl ModelBinding {
 
     /// Joins the session as the model and answers `service` until
     /// `shutdown` fires, then closes it, waiting up to `timeout` (also the
+    /// join's) for its accepted requests. The session's host stops either
+    /// way.
     pub async fn serve<H: ModelHandler + 'static>(
         self,
         service: Arc<ModelService<H>>,
@@ -186,6 +188,7 @@ impl ModelBinding {
 
 /// A driver's connection to a served model: its participant in the
 /// model's session (or the session it invited the model into), and the
+/// link.
 pub struct ModelConnection {
     /// The link to the model.
     pub link: ModelLink,
@@ -211,6 +214,8 @@ impl ModelConnection {
 
     /// Invites the model this connects to into `session` (a session
     /// address, which this driver runs in) and connects to it there,
+    /// leaving the model's own session, so predicts stay in `session`. It is
+    /// refused when the model can't reach `session`.
     pub async fn invite(
         self,
         session: &str,

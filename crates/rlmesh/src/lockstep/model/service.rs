@@ -84,6 +84,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
 
     /// Answers one request, with what answering it measured. An accepted
     /// request runs to its end, holding its flight, even when this is
+    /// dropped, since its forward may run where a cancel can't reach it.
     pub async fn answer(self: &Arc<Self>, request: ModelRequest) -> (ModelReply, EndpointTiming) {
         // Taken before the check, so a close either sees it or refuses it.
         let (flight, in_flight) = self.flights.take();

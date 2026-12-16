@@ -120,6 +120,7 @@ macro_rules! client_common {
 
             /// Close this client's session (idempotent); the server keeps
             /// running. Errors other than a lost connection or an expired
+            /// bound are returned.
             pub fn close(&mut self) -> Result<()> {
                 refuse_in_async_context(concat!($name, "::close"))?;
                 block_on_library(self.close_in())

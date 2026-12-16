@@ -19,7 +19,8 @@ use crate::model::handler::{
 use crate::model::types::{EpisodeInfo, ModelObservation};
 
 /// A served model as a [`ModelHandler`]: drives the model at a participant
-/// address through `m/{model}`, connecting on first use. What a run, a
+/// address through `m/{model}`, connecting on first use. Runs and bindings
+/// drive a `Model(address)` through it.
 pub struct ServedModel {
     remote: Arc<Remote>,
 }
@@ -105,6 +106,9 @@ impl Remote {
 impl ServedModel {
     /// The model at the participant address `address`; connecting (joining
     /// its session and waiting for it to answer) waits up to `timeout` for
+    /// it. Each request after that waits up to
+    /// [`DEFAULT_TIMEOUT`](super::DEFAULT_TIMEOUT) for its answer, unless
+    /// [`with_request_timeout`](Self::with_request_timeout) sets another bound.
     pub fn new(address: impl Into<String>, timeout: Duration) -> Self {
         Self {
             remote: Arc::new(Remote {
@@ -145,6 +149,8 @@ impl ServedModel {
 
     /// The execution horizon the model at `address` runs at when a run names
     /// none, read once from its describe envelope over a connection of its
+    /// own: the horizon its `load()` chose, else its spec's
+    /// `timing.execution`, or `None` when it declares neither.
     pub async fn default_execution_horizon(
         address: &str,
         timeout: Duration,

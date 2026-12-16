@@ -1,5 +1,6 @@
 //! The driver side of the Gym path: `LockstepClient` resets,
 //! steps and renders a lockstep Gym env on native values, rebuilding its
+//! exact spaces from the robot's `gym_env`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

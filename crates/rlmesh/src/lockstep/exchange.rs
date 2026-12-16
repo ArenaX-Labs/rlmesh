@@ -334,6 +334,7 @@ async fn within<T>(
 
 /// The same-process link: a function call, no serialisation. It holds
 /// the handler weakly, so a client outliving the env's server fails as a
+/// remote one would instead of stepping an env that stopped serving.
 pub struct DirectLink(pub Weak<dyn LockstepHandler>);
 
 impl DirectLink {
@@ -572,6 +573,7 @@ async fn timed(
 
 /// Serves `handler` on `key` until `cancel` fires, opening requests and
 /// sealing replies under the lease keys `sealer` holds. `ready` runs once
+/// requests can arrive, and what it returns lives as long as the serve.
 pub async fn serve_zenoh<R>(
     session: zenoh::Session,
     key: String,

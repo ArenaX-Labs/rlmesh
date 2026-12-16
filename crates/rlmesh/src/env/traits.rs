@@ -1,5 +1,7 @@
 //! The wire-level env traits: the async request/result shape the transport
 //! adapters serve. The Python binding implements it; authors implement the
+//! sync Gymnasium [`crate::Env`] instead, which the server adapts onto this
+//! shape. Reached through [`crate::binding::env`].
 
 use async_trait::async_trait;
 
@@ -84,6 +86,7 @@ pub trait VectorEnv: Send + Sync {
 
     /// Reset only the sub-environments named in `req.env_indices` (a partial /
     /// per-lane reset), leaving the others running. An empty `env_indices`
+    /// delegates to `reset`.
     async fn reset_subset(
         &mut self,
         req: VectorResetRequest,

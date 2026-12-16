@@ -56,6 +56,7 @@ pub trait Env {
 
     /// The current frame as an image value (cast to uint8; `[H, W, 3]`,
     /// `[H, W, 4]`, `[3, H, W]`, `[4, H, W]` or `[H, W]` are encoded, any other
+    /// shape gives no frame). `None` (the default) is no frame.
     fn render(&mut self) -> Result<Option<Value>> {
         Ok(None)
     }

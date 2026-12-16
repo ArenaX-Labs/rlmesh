@@ -268,6 +268,8 @@ impl EnvServer {
 
     /// Serve in the foreground until the server stops: lane 0 (or the vector
     /// env) runs on this thread, every other lane on its own. SIGINT stops the
+    /// server, and this returns the cancellation class after the drain and
+    /// close. SIGTERM stops it and this returns `Ok`.
     pub fn serve(&self) -> Result<()> {
         refuse_in_async_context("serve")?;
         let resources = self.take_resources("serve", State::Foreground)?;
@@ -348,6 +350,7 @@ impl EnvServer {
 
     /// Wait for a started server to stop: `Ok(false)` when `timeout` passes
     /// first, `Ok(true)` once it has stopped. The call that observes the stop
+    /// returns the serve error, once. `timeout` may be zero.
     pub fn wait(&self, timeout: Option<Duration>) -> Result<bool> {
         self.wait_outcome(timeout)?
             .transpose()
@@ -464,6 +467,8 @@ impl EnvServer {
 
     /// The async twin of [`serve`](Self::serve): every lane, lane 0 included,
     /// runs on library threads and no signal handler is installed; resolves
+    /// when the server stops, with its serve error if any. Dropping it
+    /// stops the server, and the drain and close finish detached.
     pub async fn serve_async(&self) -> Result<()> {
         let drain = {
             let _transition = self.shared.drain.lock().await;

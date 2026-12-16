@@ -244,6 +244,7 @@ pub struct ViewStep {
     /// Lockstep steps taken.
     pub steps: u32,
     /// Age of each input's newest sample, in ns of session time (`None`:
+    /// never published).
     pub ages_ns: Vec<(String, Option<u64>)>,
     /// Inputs older than their freshness bound, or never published.
     pub stale: Vec<String>,

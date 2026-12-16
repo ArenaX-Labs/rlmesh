@@ -73,7 +73,8 @@ impl GymError {
     }
 
     /// Whether the env stays usable after this failure: its own
-    /// recoverable flag, or a reply that did not come in time. What the
+    /// recoverable flag, or a reply that did not come in time. See
+    /// [`is_transient`](Self::is_transient) for whether to retry a call.
     pub fn is_recoverable(&self) -> bool {
         match self {
             Self::Env(error) => error.is_recoverable,
