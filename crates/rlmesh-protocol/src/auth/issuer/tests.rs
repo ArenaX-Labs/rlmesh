@@ -409,6 +409,52 @@ fn a_detach_fails_the_pending_grants_that_needed_it_and_no_others() {
     assert!(issuer.grant(on_gripper).is_some());
 }
 
+struct Failing;
+
+impl Rng for Failing {
+    fn fill_bytes(&mut self, _: &mut [u8]) -> Result<(), RngError> {
+        Err(RngError)
+    }
+}
+
+#[test]
+fn a_reattach_that_cannot_draw_its_keys_still_returns_the_grants_it_failed() {
+    let mut rng = TestRng::new(15);
+    let mut issuer = KeyIssuer::default();
+    join(&mut issuer, &mut rng, "arm", 1, true);
+    join(&mut issuer, &mut rng, "controller", 1, false);
+    let request = GrantRequest {
+        holder: pid("controller"),
+        holder_generation: 1,
+        device: "local".into(),
+        class: PriorityClass::Model,
+        token: LeaseToken(1),
+        parts: vec![GrantPart {
+            robot: pid("arm"),
+            channel: ChannelId(1),
+            priority: ChannelPriority::Realtime,
+            security: Security::Mac,
+        }],
+        reads_all: Vec::new(),
+    };
+    let id = issuer
+        .prepare_grant(&mut rng, request, 0)
+        .expect("prepared")
+        .id;
+    let joining = Joining {
+        participant: &pid("controller"),
+        generation: 2,
+        device: "local",
+        robot: false,
+    };
+    let (failed, err) = issuer
+        .attach(&mut Failing, joining, &Access::default(), 0)
+        .expect_err("no key drawn");
+    assert_eq!(failed, [id]);
+    assert_eq!(err.status, CtlStatus::Unsupported);
+    assert!(issuer.grant(id).is_none());
+}
+
 fn lease_keys(keys: &[IssuedKey], token: u64) -> Vec<(u32, bool)> {
     let mut out: Vec<(u32, bool)> = keys
         .iter()

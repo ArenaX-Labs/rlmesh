@@ -244,6 +244,36 @@ fn a_pending_grant_whose_holder_the_key_issuer_never_took_is_refused_when_the_ho
     assert_eq!(host.leases(), 0);
 }
 
+#[test]
+fn a_pending_grant_is_refused_when_its_holder_restarts_and_the_key_issuer_cannot_draw_its_keys() {
+    let (mut host, mut robot, mut controller, arm, binding) = armed();
+    let sealed = controller.seal(4, &grant(arm, binding));
+    let (query, pending) = host.send(T0 + MS, sealed);
+    assert!(reply_to(&pending, query).is_none(), "pending");
+
+    let (mut restarted, _) = host.handshake(T0 + 2 * MS, "controller");
+    let sealed = restarted.seal(1, &attach("controller", Role::Controller));
+    let rng = std::mem::replace(&mut host.state.rng, Box::new(Failing));
+    let (attached, mut outputs) = host.send(T0 + 2 * MS, sealed);
+    host.state.rng = rng;
+    assert!(restarted.open(&outputs, attached, 1).is_some(), "attached");
+    let mut next = 3;
+    outputs.extend(
+        host.ack(T0 + 3 * MS, &mut robot, &pending, &mut next)
+            .into_iter()
+            .flatten(),
+    );
+    let refused = answer(&mut controller, &outputs, query, 4)
+        .expect("answered")
+        .result
+        .expect_err("refused");
+    assert_eq!(
+        (refused.status, refused.message.as_str()),
+        (CtlStatus::NotAttached, "the holder or a robot left")
+    );
+    assert_eq!(host.leases(), 0);
+}
+
 fn attach_at(name: &str, priority: PriorityClass) -> Command {
     match attach(name, Role::Controller) {
         Command::Attach {

@@ -325,28 +325,42 @@ impl KeyIssuer {
 
     /// A participant generation took effect ([`Joining`]): it gets every stream key its device
     /// may read and a `k_estop` of its own, a robot also every member's `k_estop`, and a
-    /// robot's streams rotate to it.
+    /// robot's streams rotate to it. Returns the pending grants its previous generation failed
+    /// ([`KeyIssuer::detach`]).
     ///
     /// # Errors
-    /// [`CtlError`] when no key could be drawn.
+    /// [`CtlError`] when no key could be drawn, with the pending grants failed all the same.
     pub fn attach(
         &mut self,
         rng: &mut dyn Rng,
         joining: Joining<'_>,
         access: &Access,
         now_ns: i64,
-    ) -> Result<Vec<GrantId>, CtlError> {
+    ) -> Result<Vec<GrantId>, (Vec<GrantId>, CtlError)> {
+        let failed = match self.members.get(joining.participant) {
+            Some(m) if m.generation == joining.generation => return Ok(Vec::new()),
+            Some(_) => self.detach(joining.participant),
+            None => Vec::new(),
+        };
+        match self.admit(rng, joining, access, now_ns) {
+            Ok(()) => Ok(failed),
+            Err(err) => Err((failed, err)),
+        }
+    }
+
+    fn admit(
+        &mut self,
+        rng: &mut dyn Rng,
+        joining: Joining<'_>,
+        access: &Access,
+        now_ns: i64,
+    ) -> Result<(), CtlError> {
         let Joining {
             participant,
             generation,
             device,
             robot,
         } = joining;
-        let failed = match self.members.get(participant) {
-            Some(m) if m.generation == generation => return Ok(Vec::new()),
-            Some(_) => self.detach(participant),
-            None => Vec::new(),
-        };
         let mut estop = self.draw(rng, KeyPurpose::Estop, Security::Mac)?;
         estop.sender = Some(participant.clone());
         estop.generation = generation;
@@ -389,7 +403,7 @@ impl KeyIssuer {
                 }
             }
         }
-        Ok(failed)
+        Ok(())
     }
 
     /// `participant`'s generation ended (detached, superseded or lost): it leaves every pending

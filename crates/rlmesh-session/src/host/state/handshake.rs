@@ -89,7 +89,10 @@ impl HostState {
             now,
         ) {
             Ok(failed) => self.failed.extend(failed),
-            Err(err) => warn!(participant = %peer.participant, %err, "keys"),
+            Err((failed, err)) => {
+                self.failed.extend(failed);
+                warn!(participant = %peer.participant, %err, "keys");
+            }
         }
         if let Ok(mut peers) = self.peers.write() {
             peers.by_key.retain(|_, p| {
