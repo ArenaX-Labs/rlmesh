@@ -10,15 +10,15 @@ pytest.importorskip("numpy")
 
 from rlmesh.realtime import results
 
-SESSION_RS = Path(__file__).resolve().parents[2] / "native" / "src" / "session.rs"
+SESSION = Path(__file__).resolve().parents[2] / "native" / "src" / "session"
 KEY = re.compile(r'\.set_item\(\s*"([a-z0-9_]+)"|\(\s*"([a-z0-9_]+)",\s*row\.\w+\s*\)')
 KIND = re.compile(r'\.set_item\("kind", "([a-z_]+)"\)')
 
 
 def body(signature: str) -> str:
-    source = SESSION_RS.read_text()
+    source = "".join(path.read_text() for path in sorted(SESSION.glob("*.rs")))
     assert source.count(signature) == 1, (
-        f"{signature!r} is not one function in session.rs"
+        f"{signature!r} is not one function in the session binding"
     )
     start = source.index("{", source.index(signature))
     depth = 0
