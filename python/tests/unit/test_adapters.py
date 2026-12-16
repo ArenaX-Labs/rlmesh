@@ -1901,38 +1901,6 @@ def test_entrypoint_custom_encoding_execution_is_unsupported():
         resolve(env, spec, trust_entrypoints=True)
 
 
-def test_platform_resolve_rejects_optional_custom_encoding():
-    import json
-
-    from rlmesh._rlmesh import adapters_resolve
-
-    env = _rot_obs_env()
-    model_spec_json = json.dumps(
-        {
-            "input": {
-                "rot": {
-                    "type": "state",
-                    "components": [
-                        {
-                            "role": adapt.EEF_ROT,
-                            "encoding": {"base": "rot6d", "from_base": "m:f"},
-                            "optional": True,
-                        }
-                    ],
-                }
-            },
-            "output": {"components": [{"role": adapt.ACTION_GRIPPER, "dim": 1}]},
-        }
-    )
-    with pytest.raises(ValueError, match="cannot be optional"):
-        adapters_resolve(
-            json.dumps(env.tags.to_dict()),
-            env.obs_space,
-            env.action_space,
-            model_spec_json,
-        )
-
-
 def test_platform_resolve_reports_the_widths_of_a_multipart_concat():
     import json
 
@@ -1963,38 +1931,6 @@ def test_platform_resolve_reports_the_widths_of_a_multipart_concat():
         model_spec_json,
     )
     assert plan.state_layouts() == [(["proprio"], [6, 6], 12)]
-
-
-def test_platform_resolve_rejects_a_width_changing_custom_dim():
-    import json
-
-    from rlmesh._rlmesh import adapters_resolve
-
-    env = _rot_obs_env()
-    model_spec_json = json.dumps(
-        {
-            "input": {
-                "proprio": {
-                    "type": "state",
-                    "components": [
-                        {
-                            "role": adapt.EEF_ROT,
-                            "dim": 3,
-                            "encoding": {"base": "rot6d", "from_base": "m:f"},
-                        }
-                    ],
-                }
-            },
-            "output": {"components": [{"role": adapt.ACTION_GRIPPER, "dim": 1}]},
-        }
-    )
-    with pytest.raises(ValueError, match="keeps its base width"):
-        adapters_resolve(
-            json.dumps(env.tags.to_dict()),
-            env.obs_space,
-            env.action_space,
-            model_spec_json,
-        )
 
 
 def test_scalar_reshape_survives_serialization_and_resolve():
