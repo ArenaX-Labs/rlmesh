@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::spec::selector::Selector;
 use crate::spec::{Binding, ControllerSpec, RunOptions};
-use crate::wire::{AuthoritySnapshot, ChannelId, PartSpec, ParticipantId};
+use crate::wire::{AuthoritySnapshot, ChannelId, CtlStatus, PartSpec, ParticipantId};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -278,13 +278,7 @@ impl Rebinder {
             let state = participant
                 .declare_bound(&next)
                 .await
-                .map_err(|err| match err {
-                    SessionError::Rejected(refusal) => Failed::Stands(format!(
-                        "the session refused controller {}'s binding again: {}",
-                        self.options.name, refusal.message
-                    )),
-                    other => Failed::Transient(other),
-                })?;
+                .map_err(|err| declare_failed(&self.options.name, err))?;
             leases.rebind(participant, &next, &state).await;
         }
         let inputs = Inputs::open(participant, &next)
@@ -307,6 +301,23 @@ impl Rebinder {
 enum Failed {
     Transient(SessionError),
     Stands(String),
+}
+
+fn declare_failed(controller: &str, err: SessionError) -> Failed {
+    match err {
+        SessionError::Rejected(refusal) if !refusal_passes(refusal.status) => {
+            Failed::Stands(format!(
+                "the session refused controller {controller}'s binding again: {}",
+                refusal.message
+            ))
+        }
+        other => Failed::Transient(other),
+    }
+}
+
+// STALE_EPOCH: the grant raced a restart, an epoch or a parts change; EXPIRED: never applied.
+fn refusal_passes(status: CtlStatus) -> bool {
+    matches!(status, CtlStatus::StaleEpoch | CtlStatus::Expired)
 }
 
 fn rows(binding: &Binding) -> impl Iterator<Item = (&str, &PartSpec)> {
@@ -497,5 +508,72 @@ pub(super) async fn watch_sources(
             () = cancel.cancelled() => return,
             changed = view.changed() => if changed.is_err() { return },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::CtlError;
+
+    const ALL: [CtlStatus; 18] = [
+        CtlStatus::InvalidRequest,
+        CtlStatus::NotAttached,
+        CtlStatus::Forbidden,
+        CtlStatus::InvalidTransition,
+        CtlStatus::EstopLatched,
+        CtlStatus::StaleEpoch,
+        CtlStatus::StaleToken,
+        CtlStatus::LeaseBusy,
+        CtlStatus::UnknownPath,
+        CtlStatus::Unsupported,
+        CtlStatus::Incompatible,
+        CtlStatus::GroupBusy,
+        CtlStatus::NotBound,
+        CtlStatus::NotReady,
+        CtlStatus::Unauthenticated,
+        CtlStatus::NotAuthorized,
+        CtlStatus::Expired,
+        CtlStatus::NotPresent,
+    ];
+
+    fn refused(status: CtlStatus, message: &str) -> Failed {
+        declare_failed(
+            "driver",
+            SessionError::Rejected(CtlError::new(status, message)),
+        )
+    }
+
+    #[test]
+    fn a_rebind_refused_for_a_grant_that_raced_a_change_is_retried() {
+        let raced = refused(
+            CtlStatus::StaleEpoch,
+            "the parts it covers changed while the lease's keys were delivered",
+        );
+        assert!(
+            matches!(raced, Failed::Transient(SessionError::Rejected(e)) if e.status == CtlStatus::StaleEpoch)
+        );
+        let late = refused(CtlStatus::Expired, "request 3 is below the reply window");
+        assert!(matches!(late, Failed::Transient(_)));
+    }
+
+    #[test]
+    fn every_other_refusal_of_a_rebind_stands() {
+        for status in ALL
+            .into_iter()
+            .filter(|s| !matches!(s, CtlStatus::StaleEpoch | CtlStatus::Expired))
+        {
+            match refused(status, "no") {
+                Failed::Stands(why) => assert_eq!(
+                    why,
+                    "the session refused controller driver's binding again: no"
+                ),
+                Failed::Transient(err) => panic!("{status:?} retried: {err}"),
+            }
+        }
+        assert!(matches!(
+            declare_failed("driver", SessionError::Closed),
+            Failed::Transient(_)
+        ));
     }
 }
