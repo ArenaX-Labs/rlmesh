@@ -252,22 +252,15 @@ fn report_round_trips_through_json_with_contract_field_names() {
     assert_eq!(decoded, report);
 
     let without_preview = ProbeReport {
+        subject: ProbeSubject::Environment,
         preview: None,
         ..report
     };
     let json = serde_json::to_value(&without_preview).expect("serialize");
+    assert_eq!(json["subject"], "environment");
     assert!(json.get("preview").is_none());
     let decoded: ProbeReport = serde_json::from_value(json).expect("deserialize");
     assert_eq!(decoded, without_preview);
-}
-
-#[test]
-fn subject_serializes_lowercase() {
-    assert_eq!(
-        serde_json::to_value(ProbeSubject::Environment).unwrap(),
-        "environment"
-    );
-    assert_eq!(serde_json::to_value(ProbeSubject::Model).unwrap(), "model");
 }
 
 #[test]
