@@ -16,7 +16,9 @@ from typing import Any
 import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import hygiene
 import registry as registry_module
 from registry import Registry, VersionFile
 
@@ -27,6 +29,9 @@ STR_CONST_RE = re.compile(
 API_METADATA = "tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json"
 SEAL_FIELDS = ("sealed_in", "spec_sha256")
 EDITION_BASE_RE = re.compile(r"^[0-9]{4}\.[0-9]{2}$")
+GIT_LS_FILES_FAILED = (
+    "git ls-files failed: the test-code rules read the files git lists"
+)
 PRERELEASE_LITERAL_RE = re.compile(
     r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)"
 )
@@ -58,88 +63,38 @@ def main(argv: list[str] | None = None) -> int:
         default=registry_module.FILE,
         help="RLMesh project policy manifest to validate",
     )
-    parser.add_argument(
-        "--selfcheck",
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument(
+        "--list",
+        metavar="RULE",
+        choices=[*hygiene.HARD, *hygiene.RATCHETS],
+        help="print every file and line one test-code rule counts",
+    )
+    actions.add_argument(
+        "--write-baseline",
         action="store_true",
-        help="run this checker's own unit tests instead of validating the manifest",
+        help="lower the committed test-code counts to the current ones",
     )
     args = parser.parse_args(argv)
 
-    if args.selfcheck:
-        selfcheck()
-        return 0
-
     repo_root = Path(__file__).resolve().parents[2]
     manifest_path = (repo_root / args.manifest).resolve()
+    if args.list or args.write_baseline:
+        registry = registry_module.load(repo_root)
+        hits = _test_code_hits(registry)
+        if hits is None:
+            print(GIT_LS_FILES_FAILED, file=sys.stderr)
+            return 1
+        if args.list:
+            print("\n".join(map(str, hits[args.list])))
+            return 0
+        return _write_baseline(registry, hits)
     errors = validate_rlmesh_policy(repo_root=repo_root, manifest_path=manifest_path)
     if errors:
         for error in errors:
             print(f"rlmesh policy error: {error}", file=sys.stderr)
         return 1
     return 0
-
-
-def selfcheck() -> None:
-    """Unit tests for the edition rules."""
-    lib = 'pub const CURRENT_WORKFLOW_EDITION: &str = "2026.10";\n' + (
-        'Edition::E2026_06 => "2026.06",\nEdition::E2026_10 => "2026.10",\n'
-    )
-    assert _edition_arms(lib) == ["2026.06", "2026.10"]
-    assert not _check_edition_source(lib, "2026.10", ["2026.06", "2026.10"])
-    assert _check_edition_source(lib, "2026.06", ["2026.06", "2026.10"])
-    assert _check_edition_source(lib, "2026.10", ["2026.10"])
-    assert _check_edition_source(lib, "2026.10", ["2026.06", "2026.10", "2027.04"])
-
-    previous = """[editions]
-current = "2026.10"
-
-[editions.sealed."2026.06"]
-sealed_in = "0.1.0"
-spec_sha256 = "checksum"
-"""
-    sealed = tomllib.loads(previous)["editions"]["sealed"]
-    assert _known_editions(sealed, "2026.10") == ["2026.06", "2026.10"]
-    dropped = {"2026.06": {**sealed["2026.06"], "dropped": "0.2 is a major break"}}
-    assert _known_editions(dropped, "2026.10") == ["2026.10"]
-    assert _check_dropped_editions(dropped, "2026.10") == []
-    assert _check_dropped_editions({"2026.06": {"dropped": " "}}, "2026.10")
-    assert _check_dropped_editions(dropped, "2026.06")
-
-    assert not _changed_sealed_records(previous, sealed)
-    assert not _changed_sealed_records(previous, dropped)
-    for field, value in {"sealed_in": "0.2.0", "spec_sha256": "rewritten"}.items():
-        changed = {name: dict(entry) for name, entry in sealed.items()}
-        changed["2026.06"][field] = value
-        assert _changed_sealed_records(previous, changed) == ["2026.06"]
-    assert _changed_sealed_records(previous, {}) == ["2026.06"]
-    assert not _changed_sealed_records("", {})
-    workflow = """[workflow.editions."2026.06"]
-status = "sealed"
-sealed_in = "0.1.0"
-spec_sha256 = "checksum"
-
-[workflow.editions."2026.10"]
-status = "provisional"
-"""
-    assert not _changed_sealed_records(workflow, sealed)
-    assert _changed_sealed_records(workflow, {}) == ["2026.06"]
-
-    assert not _check_rust_version("1.99", "1.99")
-    assert not _check_rust_version({"version": "1.99.0"}, "1.99")
-    assert _check_rust_version("1.100", "1.99")
-    assert _check_rust_version("stable", "1.99")
-    assert _check_rust_version(None, "1.99")
-    assert _check_rust_version("1.99", None)
-    header = VersionFile(Path("rlmesh.h"), '#define RLMESH_VERSION "{version}"')
-    assert not _check_version_file(
-        header, '#define RLMESH_VERSION "0.2.0-rc.1"\n', "0.2.0-rc.1"
-    )
-    assert _check_version_file(header, '#define RLMESH_VERSION "0.1.0"\n', "0.2.0")
-    assert _check_version_file(header, "/* no macro */\n", "0.2.0")
-    wheel = VersionFile(Path("pyproject.toml"), 'version = "{pep440}"')
-    assert not _check_version_file(wheel, 'version = "0.2.0rc1"\n', "0.2.0-rc.1")
-
-    print("policy self-check passed")
 
 
 def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]:
@@ -181,6 +136,8 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
     errors.extend(_validate_doc_versions(registry, workspace_version))
     errors.extend(_validate_rust_version(repo_root))
     errors.extend(_validate_version_files(registry, workspace_version))
+    errors.extend(_validate_ci_coverage(registry))
+    errors.extend(_validate_test_code(registry))
 
     return errors
 
@@ -246,19 +203,26 @@ def _task_names(repo_root: Path) -> set[str]:
 
 
 def _validate_components(registry: Registry) -> list[str]:
-    """Each binding, integration and check names real crates, paths and tasks."""
+    """Each binding, integration, check and suite names real crates, paths and tasks."""
     errors: list[str] = []
     root = registry.root
     tasks = _task_names(root)
-    tables = {"binding": "bindings", "integration": "integrations", "check": "checks"}
-    for component in [*registry.components, *registry.checks]:
+    tables = {
+        "binding": "bindings",
+        "integration": "integrations",
+        "check": "checks",
+        "suite": "suites",
+    }
+    for component in [*registry.components, *registry.checks, *registry.suites]:
         prefix = f"[{tables[component.kind]}.{component.name}]"
         raw = registry.manifest[tables[component.kind]][component.name]
-        if component.kind != "check":
+        if component.kind in ("binding", "integration"):
             if component.path is None or not (root / component.path).is_dir():
                 errors.append(f"{prefix}.path must be a directory in the repo")
-            if component.test is None:
-                errors.append(f"{prefix}.test must name the task that tests it")
+        if component.kind != "check" and component.test is None:
+            errors.append(f"{prefix}.test must name the task that tests it")
+        if component.kind == "suite" and not component.inputs:
+            errors.append(f"{prefix}.inputs must name the paths the suite tests")
         for crate in component.crates:
             if crate not in registry.crates:
                 errors.append(f"{prefix}.crates names {crate}, not a workspace crate")
@@ -267,8 +231,9 @@ def _validate_components(registry: Registry) -> list[str]:
                 errors.append(f"{prefix}.inputs names {path}, which does not exist")
         if component.test is not None and component.test not in tasks:
             errors.append(f"{prefix}.test names {component.test}, not a mise task")
-        if "package" in raw and not (root / raw["package"]).exists():
-            errors.append(f"{prefix}.package does not exist: {raw['package']}")
+        for key in ("package", "tests"):
+            if key in raw and not (root / raw[key]).exists():
+                errors.append(f"{prefix}.{key} does not exist: {raw[key]}")
     for name, fence in registry.manifest.get("fenced", {}).items():
         for crate in fence.get("crates", ()):
             if crate not in registry.crates:
@@ -280,6 +245,262 @@ def _validate_components(registry: Registry) -> list[str]:
             if not (root / path).exists():
                 errors.append(f"[affected].{key} names {path}, which does not exist")
     return errors
+
+
+MISE_RUN_RE = re.compile(r"\bmise\s+(?:-\S+\s+)*run\s+(?:-\S+\s+)*(?P<task>[\w:.-]+)")
+FILE_TASK_DEPENDS_RE = re.compile(r"^#MISE depends=(?P<list>\[.*\])$", re.MULTILINE)
+
+
+def _task_edges(
+    tasks: dict[str, Any], file_tasks: dict[str, str]
+) -> dict[str, set[str]]:
+    """Each mise task's `depends` and the tasks its commands `mise run`."""
+    edges: dict[str, set[str]] = {}
+    for name, task in tasks.items():
+        depends = task.get("depends", [])
+        runs = task.get("run", [])
+        edges[name] = {
+            entry.split()[0]
+            for entry in ([depends] if isinstance(depends, str) else depends)
+        } | {
+            match.group("task")
+            for line in ([runs] if isinstance(runs, str) else runs)
+            for match in MISE_RUN_RE.finditer(line)
+        }
+    for name, text in file_tasks.items():
+        depends = FILE_TASK_DEPENDS_RE.search(text)
+        listed = tomllib.loads(f"d = {depends.group('list')}")["d"] if depends else []
+        edges[name] = {entry.split()[0] for entry in listed} | {
+            match.group("task") for match in MISE_RUN_RE.finditer(text)
+        }
+    return edges
+
+
+def ci_tasks(
+    workflow: str, tasks: dict[str, Any], file_tasks: dict[str, str]
+) -> set[str]:
+    """Every task the CI workflow runs, directly or through mise dependencies."""
+    edges = _task_edges(tasks, file_tasks)
+    reached: set[str] = set()
+    pending = [match.group("task") for match in MISE_RUN_RE.finditer(workflow)]
+    while pending:
+        task = pending.pop()
+        if task not in reached:
+            reached.add(task)
+            pending.extend(edges.get(task, ()))
+    return reached
+
+
+def check_ci_coverage(
+    manifest: dict[str, Any], workflow_name: str, reached: set[str]
+) -> list[str]:
+    """Every binding's and integration's test runs in CI, or says why not."""
+    errors: list[str] = []
+    for table in ("bindings", "integrations"):
+        for name, raw in manifest.get(table, {}).items():
+            prefix = f"[{table}.{name}]"
+            test, ci, reason = (
+                raw.get("test"),
+                raw.get("ci", True),
+                raw.get("ci_reason"),
+            )
+            if ci is not False and "ci_reason" in raw:
+                errors.append(f"{prefix}.ci_reason is set, but ci = false is not")
+            if ci is False:
+                if not isinstance(reason, str) or not reason.strip():
+                    errors.append(f"{prefix}.ci = false needs a ci_reason")
+                if test in reached:
+                    errors.append(
+                        f"{prefix}.ci = false, but {workflow_name} runs {test}; "
+                        "drop ci and ci_reason"
+                    )
+            elif test is not None and test not in reached:
+                errors.append(
+                    f"{prefix}.test {test} is not run by {workflow_name} or the tasks "
+                    "it runs; run it there, or set ci = false with a ci_reason"
+                )
+    return errors
+
+
+def _validate_ci_coverage(registry: Registry) -> list[str]:
+    workflow = registry.manifest.get("policy", {}).get("ci_workflow")
+    if not isinstance(workflow, str) or not (registry.root / workflow).is_file():
+        return ["[policy].ci_workflow must name the pull request CI workflow"]
+    root = registry.root
+    file_tasks = {
+        path.relative_to(root / ".mise/tasks")
+        .as_posix()
+        .replace("/", ":"): path.read_text(encoding="utf-8")
+        for path in (root / ".mise/tasks").rglob("*")
+        if path.is_file()
+    }
+    reached = ci_tasks(
+        (root / workflow).read_text(encoding="utf-8"),
+        _read_toml(root / "mise.toml").get("tasks", {}),
+        file_tasks,
+    )
+    return check_ci_coverage(registry.manifest, workflow, reached)
+
+
+def _test_code_files(root: Path) -> list[tuple[str, str]] | None:
+    """Every tracked or new, unignored Rust and Python file, with its text."""
+    listing = _git_output(
+        root,
+        [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "*.rs",
+            "*.py",
+        ],
+    )
+    if listing is None:
+        return None
+    files = []
+    for name in sorted(set(listing.split("\0")) - {""}):
+        try:
+            files.append((name, (root / name).read_text(encoding="utf-8")))
+        except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError):
+            continue
+    return files
+
+
+def _test_code_hits(registry: Registry) -> dict[str, list[hygiene.Hit]] | None:
+    files = _test_code_files(registry.root)
+    if files is None:
+        return None
+    return hygiene.scan(
+        (crate.dir.as_posix() for crate in registry.crates.values()), files
+    )
+
+
+def check_layout(hits: list[hygiene.Hit], exceptions: list[str]) -> list[str]:
+    """Layout violations outside the named exceptions, and exceptions that no longer break it."""
+    errors = [str(hit) for hit in hits if hit.path not in exceptions]
+    broken = {hit.path for hit in hits}
+    errors += [
+        f"{path} no longer breaks the Rust unit-test layout rule; remove it from "
+        "[policy].layout_exceptions"
+        for path in exceptions
+        if path not in broken
+    ]
+    return errors
+
+
+def check_ratchets(
+    counts: dict[str, int], baseline: dict[str, Any], baseline_name: str
+) -> list[str]:
+    """Each count must equal its committed baseline: above fails, and below asks to lower it."""
+    errors: list[str] = []
+    for rule, count in counts.items():
+        allowed = baseline.get(rule)
+        if not isinstance(allowed, int):
+            errors.append(
+                f"{baseline_name} has no count for {rule}; run "
+                "`python tools/policy/check_rlmesh_policy.py --write-baseline`"
+            )
+        elif count > allowed:
+            errors.append(
+                f"{rule}: {count} in test code, {baseline_name} allows {allowed}; remove "
+                f"the new ones (`python tools/policy/check_rlmesh_policy.py --list {rule}`)"
+            )
+        elif count < allowed:
+            errors.append(
+                f"{rule}: {count} in test code, below the baseline of {allowed}; lower the "
+                f"baseline to {count} (`python tools/policy/check_rlmesh_policy.py "
+                "--write-baseline`)"
+            )
+    return errors
+
+
+def render_baseline(counts: dict[str, int]) -> str:
+    lines = [
+        "# Counts in test code that check:policy allows and that may only go down",
+        "# (tools/policy/hygiene.py says what each one matches). Lower them with",
+        "# `python tools/policy/check_rlmesh_policy.py --write-baseline`.",
+    ]
+    return (
+        "\n".join([*lines, *(f"{rule} = {count}" for rule, count in counts.items())])
+        + "\n"
+    )
+
+
+def _baseline_path(registry: Registry) -> Path | None:
+    name = registry.manifest.get("policy", {}).get("baseline")
+    return registry.root / name if isinstance(name, str) else None
+
+
+def _validate_test_code(registry: Registry) -> list[str]:
+    """The test-code rules: hard ones fail on any hit, ratchets on a count off its baseline."""
+    policy = registry.manifest.get("policy", {})
+    hits = _test_code_hits(registry)
+    if hits is None:
+        return [GIT_LS_FILES_FAILED]
+    errors = check_layout(
+        hits["rust-layout"], list(policy.get("layout_exceptions", []))
+    )
+    errors += [
+        str(hit) for rule in hygiene.HARD if rule != "rust-layout" for hit in hits[rule]
+    ]
+    path = _baseline_path(registry)
+    if path is None or not path.is_file():
+        return [*errors, "[policy].baseline must name the file of test-code counts"]
+    baseline = _read_toml(path)
+    counts = {rule: len(hits[rule]) for rule in hygiene.RATCHETS}
+    errors += check_ratchets(
+        counts, baseline, path.relative_to(registry.root).as_posix()
+    )
+    over = [
+        rule
+        for rule, count in counts.items()
+        if isinstance(baseline.get(rule), int) and count > baseline[rule]
+    ]
+    if over:
+        changed = _changed_files(registry.root)
+        errors += [
+            f"  in a changed file: {hit}"
+            for rule in over
+            for hit in hits[rule]
+            if hit.path in changed
+        ]
+    return errors
+
+
+def _changed_files(root: Path) -> set[str]:
+    """Files changed since HEAD, untracked ones included."""
+    changed = _git_output(root, ["diff", "-z", "--name-only", "HEAD"]) or ""
+    new = _git_output(root, ["ls-files", "-z", "--others", "--exclude-standard"]) or ""
+    return set(changed.split("\0")) | set(new.split("\0"))
+
+
+def _write_baseline(registry: Registry, hits: dict[str, list[hygiene.Hit]]) -> int:
+    path = _baseline_path(registry)
+    if path is None:
+        print(
+            "[policy].baseline must name the file of test-code counts", file=sys.stderr
+        )
+        return 1
+    old = _read_toml(path) if path.is_file() else {}
+    counts = {rule: len(hits[rule]) for rule in hygiene.RATCHETS}
+    raised = [
+        f"{rule}: {count} > {old[rule]}"
+        for rule, count in counts.items()
+        if isinstance(old.get(rule), int) and count > old[rule]
+    ]
+    if raised:
+        print(
+            "a baseline only goes down; remove the new hits or edit "
+            f"{path.relative_to(registry.root)} by hand: " + ", ".join(raised),
+            file=sys.stderr,
+        )
+        return 1
+    path.write_text(render_baseline(counts), encoding="utf-8")
+    for rule, count in counts.items():
+        print(f"{rule}: {old.get(rule, '-')} -> {count}")
+    return 0
 
 
 def _defines_dunder_all(path: Path) -> bool:

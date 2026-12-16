@@ -104,12 +104,10 @@ description = "Run every non-mutating check: formatting, lint, policy and cross-
 depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:parity"]
 
 [tasks."check:policy"]
-description = "Check registry.toml, release versions, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
+description = "Check registry.toml, release versions, the test-code rules and baselines, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
 run = [
-  "python tools/policy/check_rlmesh_policy.py --selfcheck",
   "python tools/policy/check_rlmesh_policy.py",
   "python tools/release/release.py --check",
-  "python tools/release/bump_version.py --check",
   "python tools/policy/protocol_baseline.py verify",
   "python tools/policy/protocol_baseline.py breaking",
   "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen -- --check",

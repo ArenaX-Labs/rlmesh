@@ -32,8 +32,9 @@ mise run test:affected
 
 `test:affected` runs the Python tests and the `[suites.*]` marked `affected`
 itself. For every other binding, integration or suite the change reaches, it
-prints the task that tests it, taken from `registry.toml`. CI does not build or test the C#, Unity, Node or browser
-bindings; run their tasks directly.
+prints the task that tests it, taken from `registry.toml`. CI does not build or test the C# binding, the Unity
+integration or the JavaScript (Node and browser) binding, the entries marked
+`ci = false` there; run `test:csharp` and `test:javascript` directly.
 
 The Windows wheel is cross-built only at release, so the same planner selects
 `check:windows` for any change reaching the extension crate (and for workspace
