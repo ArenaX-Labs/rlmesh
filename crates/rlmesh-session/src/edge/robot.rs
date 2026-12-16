@@ -325,6 +325,14 @@ impl Robot {
         Ok(self.due_of(tick))
     }
 
+    /// [`Self::due`] at an explicit edge time ([`Edge::tick_at`]): the caller
+    /// owns the clock, so a gap between two times is never taken for a stall
+    /// of the control loop.
+    pub fn due_at(&self, path: &str, now_ns: i64) -> Result<Option<Due>, SessionError> {
+        let tick = self.edges[self.edge_index(path)?].tick_at(now_ns);
+        Ok(self.due_of(tick))
+    }
+
     fn due_of(&self, tick: EdgeTick) -> Option<Due> {
         if tick.action.is_none() && tick.safe_behavior.is_none() && tick.handover.is_none() {
             return None;
