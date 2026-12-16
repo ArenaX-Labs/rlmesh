@@ -5,7 +5,11 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import rlmesh
-from rlmesh._models._episodes import EPISODE_STATE_CAPACITY, EpisodeStore
+from rlmesh._models._episodes import (
+    EPISODE_STATE_CAPACITY,
+    EpisodeStore,
+    episode_capacity,
+)
 from rlmesh._models.base import accepts_episode_id
 from rlmesh.numpy import Model
 
@@ -14,17 +18,27 @@ def raw(episode_id: str = "ep", seed: int | None = 7) -> dict[str, Any]:
     return {"episode_id": episode_id, "episode_seed": seed}
 
 
-def test_store_counts_predicts_and_derives_a_seed_per_predict() -> None:
+@pytest.mark.parametrize(
+    ("seed", "predict_seeds"),
+    [
+        pytest.param(
+            7, [rlmesh.predict_seed(7, 0), rlmesh.predict_seed(7, 1)], id="seeded"
+        ),
+        pytest.param(None, [None, None], id="unseeded-leaves-predict-seed-none"),
+    ],
+)
+def test_store_counts_predicts_and_derives_a_seed_per_predict(
+    seed: int | None, predict_seeds: list[int | None]
+) -> None:
     store = EpisodeStore()
 
-    first = store.context(raw())
-    second = store.context(raw())
+    first = store.context(raw(seed=seed))
+    second = store.context(raw(seed=seed))
 
     assert first["predict_index"] == 0
     assert second["predict_index"] == 1
-    assert first["predict_seed"] == rlmesh.predict_seed(7, 0)
-    assert second["predict_seed"] == rlmesh.predict_seed(7, 1)
-    assert first["predict_seed"] != second["predict_seed"]
+    assert [first["predict_seed"], second["predict_seed"]] == predict_seeds
+    assert rlmesh.predict_seed(7, 0) != rlmesh.predict_seed(7, 1)
 
 
 def test_store_keys_state_by_episode_and_hands_the_same_dict_back() -> None:
@@ -36,10 +50,6 @@ def test_store_keys_state_by_episode_and_hands_the_same_dict_back() -> None:
     assert store.context(raw("a"))["state"] == {"plan": [1, 2]}
     assert other == {}
     assert len(store) == 2
-
-
-def test_store_without_a_seed_leaves_predict_seed_none() -> None:
-    assert EpisodeStore().context(raw(seed=None))["predict_seed"] is None
 
 
 def test_store_gives_an_anonymous_row_a_throwaway_context() -> None:
@@ -110,9 +120,13 @@ def test_store_capacity_reads_the_env_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("RLMESH_EPISODE_CAPACITY", "3")
-    assert EpisodeStore()._capacity == 3
+    store = EpisodeStore()
+    for episode_id in "abc":
+        store.context(raw(episode_id))
+    with pytest.raises(RuntimeError, match="already tracks 3 live episodes"):
+        store.context(raw("d"))
     monkeypatch.setenv("RLMESH_EPISODE_CAPACITY", "not a number")
-    assert EpisodeStore()._capacity == EPISODE_STATE_CAPACITY
+    assert episode_capacity() == EPISODE_STATE_CAPACITY
 
 
 def test_accepts_episode_id_reads_the_hook_signature() -> None:

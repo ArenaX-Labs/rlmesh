@@ -129,53 +129,33 @@ def test_load_env_from_spec_dispatches_gym(monkeypatch: pytest.MonkeyPatch) -> N
     assert env == ("CartPole-v1", {"render_mode": "rgb_array"})
 
 
-def test_normalize_hf_env_returns_direct_env() -> None:
+_SELECTED = SimpleNamespace(reset=lambda: None, step=lambda action: None)
+
+
+@pytest.mark.parametrize(
+    ("bundle", "suite", "task"),
+    [
+        pytest.param(_SELECTED, None, None, id="direct-env"),
+        pytest.param(
+            {"suite-a": object(), "suite-b": _SELECTED}, "suite-b", None, id="suite"
+        ),
+        pytest.param(
+            {"cartpole_suite": {0: _SELECTED}}, None, None, id="only-nested-task"
+        ),
+        pytest.param(
+            {"cartpole_suite": {0: _SELECTED, 1: object()}},
+            "cartpole_suite",
+            "0",
+            id="nested-task-by-string-key",
+        ),
+    ],
+)
+def test_normalize_hf_env_selects_the_env(
+    bundle: object, suite: str | None, task: str | None
+) -> None:
     from rlmesh._bootstrap.loaders import normalize_hf_env
 
-    selected = SimpleNamespace(reset=lambda: None, step=lambda action: None)
-
-    assert normalize_hf_env(selected, suite=None, task=None) is selected
-
-
-def test_normalize_hf_env_selects_suite() -> None:
-    from rlmesh._bootstrap.loaders import normalize_hf_env
-
-    selected = SimpleNamespace(reset=lambda: None, step=lambda action: None)
-
-    assert (
-        normalize_hf_env(
-            {"suite-a": object(), "suite-b": selected},
-            suite="suite-b",
-            task=None,
-        )
-        is selected
-    )
-
-
-def test_normalize_hf_env_auto_selects_only_nested_task() -> None:
-    from rlmesh._bootstrap.loaders import normalize_hf_env
-
-    selected = SimpleNamespace(reset=lambda: None, step=lambda action: None)
-
-    assert (
-        normalize_hf_env({"cartpole_suite": {0: selected}}, suite=None, task=None)
-        is selected
-    )
-
-
-def test_normalize_hf_env_selects_nested_task_by_string_key() -> None:
-    from rlmesh._bootstrap.loaders import normalize_hf_env
-
-    selected = SimpleNamespace(reset=lambda: None, step=lambda action: None)
-
-    assert (
-        normalize_hf_env(
-            {"cartpole_suite": {0: selected, 1: object()}},
-            suite="cartpole_suite",
-            task="0",
-        )
-        is selected
-    )
+    assert normalize_hf_env(bundle, suite=suite, task=task) is _SELECTED
 
 
 @pytest.mark.parametrize(
@@ -224,8 +204,7 @@ def make_env(**kwargs):
         }
     )
 
-    assert hasattr(env, "reset")
-    assert hasattr(env, "step")
+    assert type(env).__name__ == "TinyEnv"
 
 
 def test_load_predict_resolves_nested_callable(monkeypatch: pytest.MonkeyPatch) -> None:

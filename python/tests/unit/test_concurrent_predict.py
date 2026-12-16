@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import threading
 from typing import Any
 
 import pytest
@@ -70,10 +71,12 @@ def test_only_predict_can_be_async() -> None:
 
 def test_an_async_predict_runs_on_the_local_loop_and_close_stops_it() -> None:
     loops: set[int] = set()
+    threads: set[threading.Thread] = set()
 
     class Agent(rlmesh.Model):
         async def predict(self, observation: Any) -> Any:
             loops.add(id(asyncio.get_running_loop()))
+            threads.add(threading.current_thread())
             await asyncio.sleep(0)
             return (int(observation) + 1) % 4
 
@@ -81,8 +84,9 @@ def test_an_async_predict_runs_on_the_local_loop_and_close_stops_it() -> None:
     result = agent.run(Counter(), seeds=[0])
     assert result.episodes[0].steps == 3
     assert len(loops) == 1
-    loop_thread = agent._concurrency._thread  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
-    assert loop_thread is not None and loop_thread.is_alive()
+    [loop_thread] = threads
+    assert loop_thread is not threading.main_thread()
+    assert loop_thread.is_alive()
     agent.close()
     assert not loop_thread.is_alive()
 
