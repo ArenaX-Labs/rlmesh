@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[3]
 VERSION_RS = "crates/rlmesh-protocol/src/wire/version.rs"
 REVISION = re.compile(r"pub const WIRE_REVISION: u32 = (\d+);")
 
+pytestmark = pytest.mark.timeout(300)
+
 SERVE = """
 import sys
 import gymnasium as gym

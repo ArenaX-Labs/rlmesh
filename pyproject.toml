@@ -8,11 +8,12 @@ maintainers = [{ name = "Josh Blayone", email = "josh@arenaxlabs.com" }]
 dependencies = ["rlmesh"]
 
 [dependency-groups]
-csharp = ["rlmesh[gymnasium,numpy]", "pytest==8.4.2", "pyyaml==6.0.3"]
+csharp = ["rlmesh[gymnasium,numpy]", "pytest==8.4.2", "pytest-timeout==2.4.0", "pyyaml==6.0.3"]
 dev = [
   "basedpyright==1.36.1",
   "ruff==0.14.9",
   "pytest==8.4.2",
+  "pytest-timeout==2.4.0",
   "pillow",
   "opencv-python-headless==5.0.0.93",
   "rlmesh[gymnasium,numpy,torch,jax]",
@@ -52,6 +53,8 @@ executionEnvironments = [{ root = "tools", pythonVersion = "3.11" }, { root = ".
 [tool.pytest.ini_options]
 addopts = "-m 'not perf and not docker' -rs --strict-markers"
 xfail_strict = true
+timeout = 120
+timeout_method = "signal"
 markers = [
   "perf: a wall-clock budget (mise run test:python:perf)",
   "docker: runs real containers on this Docker host (mise run test:sandbox:docker)",

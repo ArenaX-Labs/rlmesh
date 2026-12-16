@@ -6,7 +6,7 @@ import pytest
 from rlmesh._sandbox import _sources
 from sandbox_gate import LABEL, docker, docker_missing, remove_labelled, run_id
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.timeout(900)]
 
 
 def test_a_local_image_named_like_a_gym_id_runs_as_the_image(

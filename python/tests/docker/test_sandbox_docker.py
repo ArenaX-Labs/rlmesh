@@ -21,7 +21,7 @@ from sandbox_gate import LABEL, TIMINGS, GateImages, docker
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-pytestmark = pytest.mark.docker
+pytestmark = [pytest.mark.docker, pytest.mark.timeout(900)]
 
 STARTS = int(os.environ.get("RLMESH_DOCKER_GATE_STARTS", "10"))
 RUNS = int(os.environ.get("RLMESH_DOCKER_GATE_RUNS", "3"))
