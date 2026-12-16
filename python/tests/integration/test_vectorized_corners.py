@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
-np = pytest.importorskip("numpy")
-pytest.importorskip("gymnasium")
+import gymnasium  # noqa: F401
+import numpy as np
 
 EPISODE_STEPS = 4
 NUM_ENVS = 2

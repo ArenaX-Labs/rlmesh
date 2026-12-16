@@ -6,10 +6,9 @@ import subprocess
 import sys
 import time
 
+import numpy  # noqa: F401
 import pytest
 from live_support import wait_until
-
-pytest.importorskip("numpy")
 
 MODEL_SOURCE = """
 import rlmesh.numpy

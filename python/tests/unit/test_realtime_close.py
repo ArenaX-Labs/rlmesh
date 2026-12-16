@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import logging
 
+import numpy  # noqa: F401
 import pytest
-
-pytest.importorskip("numpy")
-
 from rlmesh.realtime import Controller
 
 

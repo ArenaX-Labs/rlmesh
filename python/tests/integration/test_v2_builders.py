@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
+import gymnasium as gym
 import numpy as np
 import pytest
 from live_support import wait_until
@@ -707,7 +708,6 @@ def test_a_wait_without_a_timeout_stops_on_ctrl_c() -> None:
 
 
 def test_a_lockstep_robot_reads_each_steps_command_from_its_part() -> None:
-    gym = pytest.importorskip("gymnasium")
     import rlmesh.numpy
 
     with realtime.Host() as host:
@@ -745,7 +745,6 @@ def test_a_lockstep_robot_reads_each_steps_command_from_its_part() -> None:
 
 
 def test_a_lockstep_robot_declares_steps_and_delivers_event_parts() -> None:
-    pytest.importorskip("gymnasium")
     import rlmesh.numpy
 
     with realtime.Host() as host:

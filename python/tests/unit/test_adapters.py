@@ -7,10 +7,13 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, NamedTuple, cast
 
+import cv2
 import gymnasium as gym
 import numpy as np
+import PIL.Image
 import pytest
 import rlmesh.adapters as adapt
+from scipy.spatial.transform import Rotation as ScipyRotation
 
 
 def ref_quat2axisangle(quat):
@@ -628,22 +631,20 @@ def _anchor_images(height: int, width: int) -> dict[str, np.ndarray]:
 def test_aa_resize_matches_pillow_within_one_step(
     resample: adapt.Resample, pil_filter: str
 ):
-    pil = pytest.importorskip("PIL.Image")
-    theirs_filter = getattr(pil.Resampling, pil_filter)
+    theirs_filter = getattr(PIL.Image.Resampling, pil_filter)
     for src_height, src_width in ((6, 8), (32, 32)):
         env = image_env(src_height, src_width)
         for image in _anchor_images(src_height, src_width).values():
             for height, width in ((3, 4), (12, 16), (src_height * 2, src_width * 2)):
                 ours = _resized(env, image, height, width, resample)
                 theirs = np.asarray(
-                    pil.fromarray(image).resize((width, height), theirs_filter),
+                    PIL.Image.fromarray(image).resize((width, height), theirs_filter),
                     dtype=np.int16,
                 )
                 assert int(np.abs(ours - theirs).max()) <= 1
 
 
 def test_area_resize_matches_opencv_within_one_step():
-    cv2 = pytest.importorskip("cv2")
     for src_height, src_width in ((6, 8), (32, 32)):
         env = image_env(src_height, src_width)
         for image in _anchor_images(src_height, src_width).values():
@@ -691,8 +692,7 @@ def _cropped(
 def test_zoom_crop_matches_pillow_box_resize_within_one_step(
     resample: adapt.Resample, pil_filter: str
 ):
-    pil = pytest.importorskip("PIL.Image")
-    theirs_filter = getattr(pil.Resampling, pil_filter)
+    theirs_filter = getattr(PIL.Image.Resampling, pil_filter)
     for src in (16, 32):
         env = image_env(src, src)
         for image in _anchor_images(src, src).values():
@@ -703,7 +703,7 @@ def test_zoom_crop_matches_pillow_box_resize_within_one_step(
                 for size in (8, src, src * 2):
                     ours = _cropped(env, image, size, size, resample, crop=fraction)
                     theirs = np.asarray(
-                        pil.fromarray(image).resize(
+                        PIL.Image.fromarray(image).resize(
                             (size, size), theirs_filter, box=box
                         ),
                         dtype=np.int16,
@@ -730,16 +730,15 @@ def _jpeg_roundtripped(env: Env, image: np.ndarray, quality: int):
 
 
 def test_jpeg_roundtrip_is_near_pillows_q95_jpeg():
-    pil = pytest.importorskip("PIL.Image")
     for src in (32, 64):
         env = image_env(src, src)
         images = dict(_anchor_images(src, src), photo=_photo_frame(src, src))
         for image in images.values():
             ours = _jpeg_roundtripped(env, image, 95)
             buffer = io.BytesIO()
-            pil.fromarray(image).save(buffer, "JPEG", quality=95)
+            PIL.Image.fromarray(image).save(buffer, "JPEG", quality=95)
             buffer.seek(0)
-            theirs = np.asarray(pil.open(buffer).convert("RGB"), dtype=np.int16)
+            theirs = np.asarray(PIL.Image.open(buffer).convert("RGB"), dtype=np.int16)
             delta = np.abs(ours - theirs)
             assert float((delta <= 2).mean()) >= 0.99
             assert int(delta.max()) <= 4
@@ -2795,8 +2794,6 @@ BRIDGE_OBS: dict[str, Any] = {
 
 
 def test_gr00t_bridge_state_is_expressible_declaratively():
-    scipy_rotation = pytest.importorskip("scipy.spatial.transform").Rotation
-
     spec = adapt.ModelSpec(
         input={
             "state": adapt.Concat(
@@ -2819,8 +2816,8 @@ def test_gr00t_bridge_state_is_expressible_declaratively():
 
     wxyz = np.asarray(BRIDGE_OBS["eef_quat"], dtype=np.float64)
     quat_xyzw = np.array([wxyz[1], wxyz[2], wxyz[3], wxyz[0]])
-    matrix = scipy_rotation.from_quat(quat_xyzw).as_matrix()
-    euler = scipy_rotation.from_matrix(matrix @ GR00T_DEFAULT_ROT.T).as_euler("xyz")
+    matrix = ScipyRotation.from_quat(quat_xyzw).as_matrix()
+    euler = ScipyRotation.from_matrix(matrix @ GR00T_DEFAULT_ROT.T).as_euler("xyz")
     expected = np.concatenate(
         [
             np.asarray(BRIDGE_OBS["eef_pos"], dtype=np.float64),
@@ -2836,8 +2833,6 @@ def test_gr00t_bridge_state_is_expressible_declaratively():
 
 
 def test_xvla_libero_hand_to_grip_is_a_post_rotation():
-    scipy_rotation = pytest.importorskip("scipy.spatial.transform").Rotation
-
     spec = adapt.ModelSpec(
         input={
             "state": adapt.Concat(
@@ -2855,7 +2850,7 @@ def test_xvla_libero_hand_to_grip_is_a_post_rotation():
     )
 
     obs = make_obs()
-    matrix = scipy_rotation.from_quat(
+    matrix = ScipyRotation.from_quat(
         np.asarray(obs["robot0_eef_quat"], dtype=np.float64)
     ).as_matrix()
     grip = matrix @ XVLA_HAND_TO_GRIP

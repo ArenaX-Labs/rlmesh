@@ -3,6 +3,7 @@ from __future__ import annotations
 import enum
 from typing import Any, cast
 
+import gymnasium as gym
 import pytest
 import rlmesh
 from rlmesh import serve
@@ -151,7 +152,6 @@ def test_main_rejects_non_integer_num_envs(capsys: pytest.CaptureFixture[str]) -
 def test_serve_env_serves_factory_lanes_and_keeps_tags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    g = pytest.importorskip("gymnasium")
     captured: dict[str, Any] = {}
 
     class FakeServer:
@@ -174,9 +174,9 @@ def test_serve_env_serves_factory_lanes_and_keeps_tags(
 
     monkeypatch.setattr(rlmesh, "EnvServer", FakeServer)
 
-    class _GymEnv(g.Env):
-        observation_space = g.spaces.Box(low=0.0, high=1.0, shape=(2,))
-        action_space = g.spaces.Discrete(2)
+    class _GymEnv(gym.Env):
+        observation_space = gym.spaces.Box(low=0.0, high=1.0, shape=(2,))
+        action_space = gym.spaces.Discrete(2)
 
         def reset(self, *, seed: object = None, options: object = None) -> object:
             return self.observation_space.sample(), {}

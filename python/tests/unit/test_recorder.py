@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import gymnasium as gym
+import numpy as np
 import pytest
 import rlmesh
 import rlmesh.adapters as adapt
@@ -194,7 +196,6 @@ def test_export_zip_by_suffix(tmp_path: Path) -> None:
 
 
 def test_export_folder_clears_stale_media(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     dest = tmp_path / "bundle"
     img = np.full((32, 32, 3), 100, dtype=np.uint8)
 
@@ -215,7 +216,6 @@ def test_export_folder_clears_stale_media(tmp_path: Path) -> None:
 
 
 def test_capture_records_av1_mp4(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     rec = Recorder(fps=10)
     img = np.full((32, 32, 3), 128, dtype=np.uint8)
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
@@ -237,7 +237,6 @@ def test_capture_records_av1_mp4(tmp_path: Path) -> None:
 
 
 def test_quality_controls_file_size(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     frames = []
     for t in range(12):
         col = ((np.arange(128) + t) % 256).astype(np.uint8)
@@ -259,7 +258,6 @@ def test_quality_controls_file_size(tmp_path: Path) -> None:
 
 
 def test_capture_multi_camera_records_each(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     rec = Recorder()
     img = np.full((32, 32, 3), 64, dtype=np.uint8)
     hooks = rec.capture(model="m", env="e", task="t", cameras=["front", "wrist"])
@@ -275,7 +273,6 @@ def test_capture_multi_camera_records_each(tmp_path: Path) -> None:
 
 
 def test_capture_records_render_source(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     img = np.full((48, 64, 3), 120, dtype=np.uint8)
 
     class _Client:
@@ -303,9 +300,6 @@ def test_capture_records_render_source(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("path", ["bind", "native"])
 def test_capture_smoke_with_a_real_run(tmp_path: Path, path: str) -> None:
-    np = pytest.importorskip("numpy")
-    gym = pytest.importorskip("gymnasium")
-
     class _ImageEnv:
         def __init__(self) -> None:
             self.metadata: dict[str, object] = {}
@@ -364,8 +358,6 @@ def test_capture_smoke_with_a_real_run(tmp_path: Path, path: str) -> None:
 
 
 def test_native_capture_records_render_of_a_local_env(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
-    gym = pytest.importorskip("gymnasium")
     from rlmesh.numpy import Model
 
     class _RenderEnv:
@@ -405,8 +397,6 @@ def test_native_capture_records_render_of_a_local_env(tmp_path: Path) -> None:
 
 
 def test_record_writes_the_episode_artifact_tree_of_a_run(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
-    gym = pytest.importorskip("gymnasium")
     from rlmesh.numpy import Model
 
     class _ImageEnv:
@@ -476,7 +466,6 @@ def test_record_writes_the_episode_artifact_tree_of_a_run(tmp_path: Path) -> Non
 
 
 def test_capture_refuses_frames_from_a_vector_env() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh import spaces
     from rlmesh.numpy import Model
 
@@ -518,7 +507,6 @@ def test_capture_refuses_frames_from_a_vector_env() -> None:
 
 
 def test_auto_discovery_records_image_role_named_render() -> None:
-    np = pytest.importorskip("numpy")
     render_img = np.full((32, 32, 3), 200, dtype=np.uint8)
     role_img = np.full((32, 32, 3), 50, dtype=np.uint8)
     reads: list[str] = []
@@ -555,7 +543,6 @@ def test_auto_discovery_records_image_role_named_render() -> None:
 
 
 def test_auto_discovery_reads_render_role_without_render_source() -> None:
-    np = pytest.importorskip("numpy")
     role_img = np.full((32, 32, 3), 75, dtype=np.uint8)
     reads: list[str] = []
     tags = adapt.EnvTags(
@@ -585,7 +572,6 @@ def test_auto_discovery_reads_render_role_without_render_source() -> None:
 
 
 def test_media_paths_unique_across_workloads(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     rec = Recorder()
     img = np.full((32, 32, 3), 200, dtype=np.uint8)
     paths = []
@@ -603,7 +589,6 @@ def test_media_paths_unique_across_workloads(tmp_path: Path) -> None:
 
 
 def test_colliding_camera_names_get_distinct_paths(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     rec = Recorder()
     img = np.full((32, 32, 3), 90, dtype=np.uint8)
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam/left", "cam left"])
@@ -702,7 +687,6 @@ def test_explicit_empty_cameras_skips_discovery() -> None:
 
 
 def test_transient_read_error_skips_frame_keeps_camera() -> None:
-    np = pytest.importorskip("numpy")
     rec = Recorder()
     img = np.full((32, 32, 3), 7, dtype=np.uint8)
     calls = {"n": 0}
@@ -725,7 +709,6 @@ def test_transient_read_error_skips_frame_keeps_camera() -> None:
 
 
 def test_capture_hook_guards_encode_errors() -> None:
-    np = pytest.importorskip("numpy")
     rec = Recorder()
     img = np.full((32, 32, 3), 10, dtype=np.uint8)
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
@@ -768,7 +751,6 @@ def test_multiple_episodes_into_one_capture_are_uniquely_indexed() -> None:
 
 
 def test_context_manager_cleans_staging(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     img = np.full((32, 32, 3), 50, dtype=np.uint8)
     with Recorder() as rec:
         hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
@@ -827,7 +809,6 @@ def test_export_folder_over_zip_file_errors(tmp_path: Path) -> None:
 
 
 def test_export_after_close_with_media_errors(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     img = np.full((32, 32, 3), 50, dtype=np.uint8)
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
@@ -848,7 +829,6 @@ def test_export_after_close_without_media_is_fine(tmp_path: Path) -> None:
 
 
 def test_zip_export_stores_media_uncompressed(tmp_path: Path) -> None:
-    np = pytest.importorskip("numpy")
     img = np.full((32, 32, 3), 90, dtype=np.uint8)
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
@@ -865,7 +845,6 @@ def test_zip_export_stores_media_uncompressed(tmp_path: Path) -> None:
 
 
 def test_explicit_render_camera_prefers_declared_role() -> None:
-    np = pytest.importorskip("numpy")
     role_img = np.full((16, 16, 3), 30, dtype=np.uint8)
     reads: list[str] = []
 
@@ -886,7 +865,6 @@ def test_explicit_render_camera_prefers_declared_role() -> None:
 
 
 def test_explicit_render_camera_falls_back_to_render_source() -> None:
-    np = pytest.importorskip("numpy")
     img = np.full((16, 16, 3), 60, dtype=np.uint8)
 
     class _Client:
@@ -970,7 +948,6 @@ def test_on_run_start_prefers_an_explicit_binding() -> None:
 def test_capture_warnings_never_raise_under_warnings_as_errors() -> None:
     import warnings as _warnings
 
-    np = pytest.importorskip("numpy")
     img = np.full((32, 32, 3), 10, dtype=np.uint8)
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
@@ -991,7 +968,6 @@ def test_capture_warnings_never_raise_under_warnings_as_errors() -> None:
 
 @pytest.mark.parametrize("path", ["bind", "native"])
 def test_live_capture_and_add_record_the_same_episode_metrics(path: str) -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh.numpy import Model
 
     class _Env:

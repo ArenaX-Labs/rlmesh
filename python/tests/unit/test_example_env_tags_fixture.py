@@ -4,10 +4,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import gymnasium  # noqa: F401
+import numpy  # noqa: F401
 import pytest
-
-pytest.importorskip("gymnasium")
-pytest.importorskip("numpy")
 
 SCRIPT = (
     Path(__file__).resolve().parents[3]

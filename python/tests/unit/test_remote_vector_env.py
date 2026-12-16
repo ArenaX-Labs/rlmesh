@@ -3,7 +3,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
+from gymnasium.vector import AutoresetMode
 
 
 def _make_numpy_vector_env(*, action_kind: str, num_envs: int) -> Any:
@@ -18,7 +20,6 @@ def _make_numpy_vector_env(*, action_kind: str, num_envs: int) -> Any:
 
 
 def test_encode_actions_encodes_numpy_batch_once() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh._rlmesh import Tensor
 
     env = _make_numpy_vector_env(action_kind="box", num_envs=3)
@@ -31,15 +32,12 @@ def test_encode_actions_encodes_numpy_batch_once() -> None:
 
 
 def test_encode_actions_turns_scalar_lanes_into_python_scalars() -> None:
-    np = pytest.importorskip("numpy")
-
     env = _make_numpy_vector_env(action_kind="discrete", num_envs=3)
 
     assert env._encode_actions(np.array([2, 0, 1])) == [2, 0, 1]
 
 
 def test_encode_actions_encodes_object_array_lanes_one_by_one() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh._rlmesh import Tensor
 
     env = _make_numpy_vector_env(action_kind="box", num_envs=3)
@@ -54,8 +52,6 @@ def test_encode_actions_encodes_object_array_lanes_one_by_one() -> None:
 
 
 def test_encode_actions_passes_through_dict_action_space() -> None:
-    np = pytest.importorskip("numpy")
-
     env = _make_numpy_vector_env(action_kind="dict", num_envs=2)
     actions = {"move": np.zeros((2, 4), dtype=np.float32)}
 
@@ -70,8 +66,6 @@ def test_encode_actions_passes_through_list_batch() -> None:
 
 
 def test_encode_actions_passes_through_on_count_mismatch() -> None:
-    np = pytest.importorskip("numpy")
-
     env = _make_numpy_vector_env(action_kind="box", num_envs=3)
     actions = np.zeros((2, 4), dtype=np.float32)
 
@@ -88,13 +82,12 @@ def test_encode_actions_passes_through_on_count_mismatch() -> None:
 def test_normalize_autoreset_mode_restores_enum(
     given: str, as_enum: bool, expected: str
 ) -> None:
-    autoreset = pytest.importorskip("gymnasium.vector").AutoresetMode
     from rlmesh._client._remote_vector_env import _normalize_autoreset_mode
 
-    mode = autoreset[given] if as_enum else given
+    mode = AutoresetMode[given] if as_enum else given
     normalized = _normalize_autoreset_mode({"autoreset_mode": mode})
 
-    assert normalized["autoreset_mode"] is autoreset[expected]
+    assert normalized["autoreset_mode"] is AutoresetMode[expected]
 
 
 @pytest.mark.parametrize(

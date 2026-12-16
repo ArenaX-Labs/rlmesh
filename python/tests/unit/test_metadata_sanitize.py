@@ -6,6 +6,7 @@ from collections.abc import Callable
 from enum import Enum, IntEnum
 from typing import Any, TypeVar, cast
 
+import numpy as np
 import pytest
 import rlmesh
 
@@ -65,7 +66,6 @@ def test_each_shape_sanitizes_like_the_codec(
 
 
 def test_numpy_wrappers_unwrap_via_tolist_and_item() -> None:
-    np = pytest.importorskip("numpy")
     out = rlmesh.sanitize_metadata(
         {
             "scalar": np.float32(1.5),
@@ -180,7 +180,6 @@ class _TensorInfoEnv(_RichInfoEnv):
 
 
 def test_the_metadata_codec_carries_a_tensor_as_an_array() -> None:
-    np = pytest.importorskip("numpy")
     server = rlmesh.EnvServer(_TensorInfoEnv(), ":0/env")
     server.start()
     try:

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
+import gymnasium
 import pytest
 
 
@@ -42,7 +43,6 @@ def test_make_gym_environment_prefers_make_vec() -> None:
 
 
 def test_make_vec_lanes_get_gym_seed_wrapper() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh._bootstrap.gym_support import make_gym_environment
 
     env = make_gym_environment(
@@ -59,7 +59,6 @@ def test_make_vec_lanes_get_gym_seed_wrapper() -> None:
 
 
 def test_make_vec_auto_mode_keeps_native_vector_entry_point() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh._bootstrap.gym_support import make_gym_environment
 
     env = make_gym_environment(

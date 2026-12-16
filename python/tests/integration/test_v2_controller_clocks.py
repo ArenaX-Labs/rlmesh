@@ -4,6 +4,7 @@ import threading
 import time
 from typing import Any, ClassVar
 
+import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
@@ -153,8 +154,6 @@ def test_a_seed_runs_the_same_episodes_again() -> None:
 
 
 def test_a_seed_draws_the_episodes_a_model_run_draws() -> None:
-    gym = pytest.importorskip("gymnasium")
-
     class Seeded(gym.Env):  # type: ignore[misc]
         observation_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
         action_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
@@ -409,7 +408,6 @@ def test_a_lockstep_robot_is_known_by_its_declaration_before_it_serves() -> None
 
 
 def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind() -> None:
-    gym = pytest.importorskip("gymnasium")
     server = rlmesh.EnvServer(gym.make("CartPole-v1"), ":0/cartpole")
     server.start()
     base = session_of(server.address)
@@ -455,8 +453,6 @@ def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind() -> None:
 
 
 def test_a_controller_binding_an_env_object_runs_what_a_served_env_runs() -> None:
-    gym = pytest.importorskip("gymnasium")
-
     def lean(obs: v2.Observation) -> dict[str, Any]:
         return {"push": np.array([int(obs["x"][2] > 0)], np.int64)}
 
@@ -523,7 +519,6 @@ class _Leaves:
 
 
 def _gym_box() -> Any:
-    gym = pytest.importorskip("gymnasium")
     return gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
 
 

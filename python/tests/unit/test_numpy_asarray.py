@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import pytest
+import numpy as np
 
 
 def test_asarray_returns_writable_array() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh._rlmesh import Tensor
     from rlmesh.numpy import asarray, from_array
 
@@ -18,7 +17,6 @@ def test_asarray_returns_writable_array() -> None:
 
 
 def test_asarray_copy_is_independent_of_tensor() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh._rlmesh import Tensor
     from rlmesh.numpy import asarray, from_array
 
@@ -33,7 +31,6 @@ def test_asarray_copy_is_independent_of_tensor() -> None:
 
 
 def test_asarray_accepts_scalar_primitives() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh.numpy import asarray
 
     assert asarray(1.5).item() == 1.5

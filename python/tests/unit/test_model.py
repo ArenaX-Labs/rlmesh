@@ -4,6 +4,7 @@ from typing import Any, cast
 
 import pytest
 import rlmesh
+import torch
 
 
 def test_success_rate_counts_only_the_env_reported_outcome() -> None:
@@ -244,7 +245,6 @@ def test_invalid_model_spec_mentions_no_adapter_sentinel() -> None:
 
 
 def test_to_device_places_torch_obs_leaves_and_passes_non_tensors() -> None:
-    torch = pytest.importorskip("torch")
     import rlmesh.torch
 
     class M(rlmesh.torch.Model):
@@ -261,7 +261,6 @@ def test_to_device_places_torch_obs_leaves_and_passes_non_tensors() -> None:
 
 
 def test_to_device_reads_device_dynamically(monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("torch")
     import rlmesh.torch
 
     class M(rlmesh.torch.Model):
@@ -313,7 +312,6 @@ def test_device_is_noop_and_guard_rejects_for_numpy_model() -> None:
 
 
 def test_device_guard_allows_a_torch_model() -> None:
-    pytest.importorskip("torch")
     import rlmesh.torch
 
     class M(rlmesh.torch.Model):

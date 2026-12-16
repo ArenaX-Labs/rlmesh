@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib
 import math
 import statistics
 import time
@@ -10,13 +11,11 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, ClassVar
 
+import gymnasium as gym
 import numpy as np
 import pytest
-
-gym = pytest.importorskip("gymnasium")
-
-import rlmesh  # noqa: E402
-import rlmesh.numpy  # noqa: E402
+import rlmesh
+import rlmesh.numpy
 
 spaces = gym.spaces
 
@@ -556,8 +555,8 @@ def test_the_env_s_spec_is_forwarded_and_close_detaches() -> None:
 
 @pytest.mark.parametrize("backend", ["torch", "jax"])
 def test_every_backend_s_remote_env_is_a_gymnasium_env(backend: str) -> None:
-    module = pytest.importorskip(f"rlmesh.{backend}")
-    pytest.importorskip(backend)
+    module = importlib.import_module(f"rlmesh.{backend}")
+    importlib.import_module(backend)
     reference = make("CartPole-v1", render_mode="rgb_array")
     server = rlmesh.EnvServer(make("CartPole-v1", render_mode="rgb_array"), ADDRESS)
     server.start()

@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import gymnasium  # noqa: F401
+import numpy as np
 import pytest
 import rlmesh
 from rlmesh._editions import current_workflow_edition
-
-np = pytest.importorskip("numpy")
-pytest.importorskip("gymnasium")
 
 UNKNOWN_EDITION = "2099.01"
 

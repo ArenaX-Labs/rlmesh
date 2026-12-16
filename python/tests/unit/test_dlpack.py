@@ -4,7 +4,10 @@ import ctypes
 import struct
 from typing import ClassVar
 
+import numpy as np
 import pytest
+import torch
+import torch.utils.dlpack
 
 _PyCapsule_IsValid = ctypes.pythonapi.PyCapsule_IsValid
 _PyCapsule_IsValid.restype = ctypes.c_int
@@ -95,7 +98,6 @@ def test_dlpack_copy_exports_fresh_buffer() -> None:
 
 
 def test_numpy_from_dlpack_roundtrip() -> None:
-    np = pytest.importorskip("numpy")
     import rlmesh
 
     if _version(np) < (1, 23):
@@ -104,7 +106,7 @@ def test_numpy_from_dlpack_roundtrip() -> None:
     data = struct.pack("<6f", 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
     tensor = rlmesh.Tensor(data, [2, 3], "float32")
 
-    array = np.from_dlpack(tensor)
+    array = np.from_dlpack(tensor)  # pyright: ignore[reportArgumentType]
     assert array.shape == (2, 3)
     assert array.dtype == np.float32
     assert array.tolist() == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
@@ -112,12 +114,11 @@ def test_numpy_from_dlpack_roundtrip() -> None:
     if _version(np) >= (2, 1):
         assert array.flags.writeable is False
 
-    base = np.from_dlpack(tensor)
+    base = np.from_dlpack(tensor)  # pyright: ignore[reportArgumentType]
     assert base.__array_interface__["data"][0] == array.__array_interface__["data"][0]
 
 
 def test_numpy_from_dlpack_copy_is_writable() -> None:
-    np = pytest.importorskip("numpy")
     import rlmesh
 
     if _version(np) < (2, 1):
@@ -125,7 +126,7 @@ def test_numpy_from_dlpack_copy_is_writable() -> None:
 
     tensor = rlmesh.Tensor(struct.pack("<2q", 7, 8), [2], "int64")
 
-    array = np.from_dlpack(tensor, copy=True)
+    array = np.from_dlpack(tensor, copy=True)  # pyright: ignore[reportArgumentType]
     assert array.flags.writeable is True
     array[0] = 42
     assert array.tolist() == [42, 8]
@@ -133,20 +134,19 @@ def test_numpy_from_dlpack_copy_is_writable() -> None:
 
 
 def test_numpy_sees_int64_and_bool_dtypes() -> None:
-    np = pytest.importorskip("numpy")
     import rlmesh
 
     if _version(np) < (1, 23):
         pytest.skip("public np.from_dlpack requires numpy >= 1.23")
 
     int_tensor = rlmesh.Tensor(struct.pack("<2q", -1, 2**60), [2], "int64")
-    assert np.from_dlpack(int_tensor).dtype == np.int64
-    assert np.from_dlpack(int_tensor).tolist() == [-1, 2**60]
+    assert np.from_dlpack(int_tensor).dtype == np.int64  # pyright: ignore[reportArgumentType]
+    assert np.from_dlpack(int_tensor).tolist() == [-1, 2**60]  # pyright: ignore[reportArgumentType]
 
     if _version(np) >= (1, 25):
         bool_tensor = rlmesh.Tensor(b"\x01\x00", [2], "bool")
-        assert np.from_dlpack(bool_tensor).dtype == np.bool_
-        assert np.from_dlpack(bool_tensor).tolist() == [True, False]
+        assert np.from_dlpack(bool_tensor).dtype == np.bool_  # pyright: ignore[reportArgumentType]
+        assert np.from_dlpack(bool_tensor).tolist() == [True, False]  # pyright: ignore[reportArgumentType]
 
 
 def test_from_dlpack_roundtrip_legacy_and_versioned() -> None:
@@ -185,7 +185,6 @@ def test_from_dlpack_consumes_capsule_once() -> None:
 
 
 def test_from_dlpack_imports_numpy_arrays() -> None:
-    np = pytest.importorskip("numpy")
     import rlmesh
 
     array = np.arange(12, dtype=np.int32).reshape(3, 4)
@@ -208,7 +207,6 @@ def test_from_dlpack_imports_numpy_arrays() -> None:
 
 
 def test_from_dlpack_copies_out_of_the_source() -> None:
-    np = pytest.importorskip("numpy")
     import sys
 
     import rlmesh
@@ -425,7 +423,6 @@ def test_dlpack_capsule_data_pointer_and_strides() -> None:
     ["bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"],
 )
 def test_numpy_dlpack_dtype_and_source_lifetimes(dtype: str) -> None:
-    np = pytest.importorskip("numpy")
     import gc
 
     import rlmesh
@@ -440,7 +437,7 @@ def test_numpy_dlpack_dtype_and_source_lifetimes(dtype: str) -> None:
     assert tensor.dtype == dtype
     assert tensor.tobytes() == expected
 
-    array = np.from_dlpack(tensor)
+    array = np.from_dlpack(tensor)  # pyright: ignore[reportArgumentType]
     del tensor
     gc.collect()
     assert array.dtype == np.dtype(dtype)
@@ -451,7 +448,6 @@ def test_numpy_dlpack_dtype_and_source_lifetimes(dtype: str) -> None:
     "layout", ["transpose", "reverse", "broadcast", "empty", "scalar"]
 )
 def test_numpy_dlpack_strides(layout: str) -> None:
-    np = pytest.importorskip("numpy")
     import rlmesh
 
     source = np.arange(12, dtype=np.int32).reshape(3, 4)
@@ -478,7 +474,6 @@ def test_numpy_dlpack_strides(layout: str) -> None:
 
 @pytest.mark.parametrize("dtype", ["bool", "int8", "int16", "int32", "int64", "uint8"])
 def test_torch_dlpack_roundtrip_and_lifetimes(dtype: str) -> None:
-    torch = pytest.importorskip("torch")
     import gc
 
     import rlmesh

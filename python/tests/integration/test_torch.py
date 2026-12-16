@@ -4,15 +4,13 @@ import warnings
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import torch
 
 if TYPE_CHECKING:
-    import torch
-
     TorchTensor = torch.Tensor
 
 
 def test_torch_tensor_roundtrip_and_rejects_unknown_dtype() -> None:
-    torch = pytest.importorskip("torch")
     from rlmesh import Tensor
     from rlmesh import torch as rlmesh_torch
 
@@ -45,7 +43,6 @@ def test_torch_tensor_roundtrip_and_rejects_unknown_dtype() -> None:
 
 
 def test_torch_space_from_spec_samples_and_contains_torch_values() -> None:
-    torch = pytest.importorskip("torch")
     from rlmesh import spaces
     from rlmesh import torch as rlmesh_torch
 
@@ -93,7 +90,6 @@ def _torch_as_tensor_without_readonly_warning(rlmesh_torch: Any, tensor: object)
 def test_torch_tensor_roundtrip_all_dtypes(
     dtype_name: str, values: list[object]
 ) -> None:
-    torch = pytest.importorskip("torch")
     from rlmesh import Tensor
     from rlmesh import torch as rlmesh_torch
 
@@ -114,7 +110,6 @@ def test_torch_tensor_roundtrip_all_dtypes(
 
 
 def test_torch_as_tensor_shares_memory_via_dlpack() -> None:
-    pytest.importorskip("torch")
     from rlmesh import Tensor
     from rlmesh import torch as rlmesh_torch
 
@@ -127,7 +122,6 @@ def test_torch_as_tensor_shares_memory_via_dlpack() -> None:
 
 
 def test_torch_bridge_decode_is_owned_writable_copy() -> None:
-    pytest.importorskip("torch")
     import torch
     from rlmesh import Tensor
     from rlmesh.torch import _torch_bridge
@@ -140,7 +134,6 @@ def test_torch_bridge_decode_is_owned_writable_copy() -> None:
 
 
 def test_torch_decode_handles_empty_tensor_leaf() -> None:
-    pytest.importorskip("torch")
     import torch
     from rlmesh import Tensor
     from rlmesh.torch import _torch_bridge, as_tensor
@@ -161,8 +154,6 @@ def test_torch_export_works_without_numpy() -> None:
     import subprocess
     import sys
     import textwrap
-
-    pytest.importorskip("torch")
 
     script = textwrap.dedent(
         """

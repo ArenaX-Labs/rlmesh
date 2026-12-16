@@ -4,6 +4,7 @@ import json
 import subprocess
 from typing import TYPE_CHECKING, Any, cast
 
+import gymnasium  # noqa: F401
 import pytest
 import rlmesh
 from rlmesh._sandbox import _model, _sources
@@ -108,7 +109,6 @@ def test_a_gym_shaped_name_that_is_also_a_local_image_says_which_it_runs(
 
 
 def test_gym_id_registered_reads_the_registry_without_importing() -> None:
-    pytest.importorskip("gymnasium")
     assert _sources.gym_id_registered("CartPole-v1")
     assert not _sources.gym_id_registered("rlmesh-libero-v1")
 

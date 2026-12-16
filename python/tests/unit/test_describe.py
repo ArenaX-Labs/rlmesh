@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, cast
 
+import numpy  # noqa: F401
 import pytest
 import rlmesh
 from rlmesh._describe import _catalog, _gather, _variations
@@ -594,7 +595,6 @@ def test_runtime_carries_the_resolved_edition() -> None:
 
     with pytest.raises(ValueError, match=r"1999\.01"):
         _ = rlmesh.describe(Impossible)
-    pytest.importorskip("numpy")
     from rlmesh.numpy import Model
 
     def act(observation: object) -> object:

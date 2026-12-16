@@ -6,10 +6,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+import numpy  # noqa: F401
 import pytest
-
-pytest.importorskip("numpy")
-
 from rlmesh import realtime
 from rlmesh.realtime import Command, Safe, parts
 from rlmesh.realtime._convert import _json  # pyright: ignore[reportPrivateUsage]

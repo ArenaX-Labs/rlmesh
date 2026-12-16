@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, cast
 
+import numpy as np
 import pytest
 import rlmesh
 
@@ -86,8 +87,6 @@ def test_trial_index_helper_reads_the_reserved_key(
 
 
 def test_trial_index_helper_accepts_any_integral_number() -> None:
-    np = pytest.importorskip("numpy")
-
     value = rlmesh.trial_index({"trial_index": np.int64(7)})
     assert value == 7
     assert type(value) is int

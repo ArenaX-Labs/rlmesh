@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
+import gymnasium  # noqa: F401
+import numpy as np
 import pytest
 import rlmesh
 import rlmesh.numpy
@@ -354,8 +356,6 @@ def test_max_episode_steps_caps_and_truncates_each_episode() -> None:
 
 
 def test_step_event_read_resolves_roles_against_a_tagged_env() -> None:
-    pytest.importorskip("numpy")
-    pytest.importorskip("gymnasium")
     import gymnasium as gym
     import numpy as np
     import rlmesh.adapters as adapt
@@ -620,7 +620,6 @@ _UR5E_JOINTS = (
 def test_adapted_bind_and_run_hand_the_env_its_box_action(
     shape: tuple[int, ...], dtype: str
 ) -> None:
-    np = pytest.importorskip("numpy")
     import rlmesh.adapters as adapt
     from rlmesh import spaces
 
@@ -706,7 +705,6 @@ def test_an_authored_close_fires_once_and_drops_the_worker() -> None:
 def test_adapted_bind_and_run_refuse_an_action_the_env_int_box_cannot_hold(
     value: float,
 ) -> None:
-    np = pytest.importorskip("numpy")
     import rlmesh.adapters as adapt
     from rlmesh import spaces
 

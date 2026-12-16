@@ -7,18 +7,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
-
-np = pytest.importorskip("numpy")
-
-from rlmesh import realtime  # noqa: E402
-from rlmesh.realtime import (  # noqa: E402
+from rlmesh import realtime
+from rlmesh.realtime import (
     Command,
     actions,
     inputs,
     parts,
 )
-from rlmesh.realtime._controller import (  # noqa: E402
+from rlmesh.realtime._controller import (
     _arity,  # pyright: ignore[reportPrivateUsage]
 )
 
@@ -361,7 +359,9 @@ def test_an_action_is_its_dict(
 
 def test_numpy_scalars_become_plain_numbers() -> None:
     built = actions.joints(
-        hz=np.float32(50), chunk=np.int64(4), scale=[np.float64(0.5)]
+        hz=np.float32(50),  # pyright: ignore[reportArgumentType]
+        chunk=np.int64(4),  # pyright: ignore[reportArgumentType]
+        scale=[np.float64(0.5)],
     )
     assert (
         json.dumps(built)

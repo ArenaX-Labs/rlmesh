@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
+import PIL.Image
 import pytest
 import rlmesh.realtime as rlmesh
 from live_support import wait_until
@@ -726,11 +727,9 @@ def test_a_controller_publishes_annotations_under_its_name_and_never_binds_them(
 def test_a_camera_publishes_frames_it_already_encoded(
     host: rlmesh.Host, tmp_path: Path
 ) -> None:
-    pil = pytest.importorskip("PIL.Image")
-
     def jpeg(width: int, height: int) -> bytes:
         out = io.BytesIO()
-        pil.new("RGB", (width, height), (200, 30, 30)).save(out, "JPEG")
+        PIL.Image.new("RGB", (width, height), (200, 30, 30)).save(out, "JPEG")
         return out.getvalue()
 
     path = tmp_path / "jpeg.mcap"

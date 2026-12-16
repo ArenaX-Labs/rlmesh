@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
+import jax
+import jax.numpy as jnp
+import numpy as np
 import pytest
-
-jax = pytest.importorskip("jax")
-
-import jax.numpy as jnp  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 
@@ -71,7 +70,6 @@ def test_jax_scalar_from_array_returns_primitive() -> None:
 
 
 def test_jax_from_array_rejects_non_jax_values() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh import jax as rlmesh_jax
 
     with pytest.raises(TypeError, match=r"jax\.Array"):

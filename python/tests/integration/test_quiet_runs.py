@@ -9,11 +9,11 @@ import sys
 import textwrap
 from pathlib import Path
 
+import gymnasium  # noqa: F401
+import numpy  # noqa: F401
 import pytest
 from live_support import wait_until
 
-pytest.importorskip("gymnasium")
-pytest.importorskip("numpy")
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
 SERVED = textwrap.dedent(

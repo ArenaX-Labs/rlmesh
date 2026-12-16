@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import gymnasium  # noqa: F401
+import numpy  # noqa: F401
 import pytest
 import rlmesh
 import rlmesh.adapters as adapt
@@ -59,8 +61,6 @@ class _ArmEnv:
 
 @pytest.fixture
 def bind() -> Iterator[Callable[..., Any]]:
-    pytest.importorskip("numpy")
-    pytest.importorskip("gymnasium")
     bindings: list[Any] = []
 
     def bind(tagged_env: Any = None) -> Any:

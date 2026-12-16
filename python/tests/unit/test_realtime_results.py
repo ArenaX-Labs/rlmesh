@@ -4,10 +4,8 @@ import re
 from pathlib import Path
 from typing import Any, get_args, get_type_hints
 
+import numpy  # noqa: F401
 import pytest
-
-pytest.importorskip("numpy")
-
 from rlmesh.realtime import results
 
 SESSION = Path(__file__).resolve().parents[2] / "native" / "src" / "session"

@@ -9,10 +9,10 @@ import threading
 from pathlib import Path
 from typing import final
 
+import gymnasium  # noqa: F401
 import pytest
 from live_support import wait_until
 
-pytest.importorskip("gymnasium")
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
 SERVED = textwrap.dedent(

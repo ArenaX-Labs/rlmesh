@@ -4,11 +4,10 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
+import torch
 from rlmesh._rlmesh import Tensor
 from rlmesh._value_conversion import resolve_bridge
 from rlmesh.numpy import from_array
-
-torch = pytest.importorskip("torch")
 
 
 def _native_action(values: list[float]) -> Tensor:

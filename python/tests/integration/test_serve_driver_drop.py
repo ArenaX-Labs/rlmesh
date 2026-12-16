@@ -11,11 +11,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import final
 
+import gymnasium  # noqa: F401
+import numpy  # noqa: F401
 import pytest
 from live_support import wait_until
 
-pytest.importorskip("gymnasium")
-pytest.importorskip("numpy")
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
 EPISODE = 8

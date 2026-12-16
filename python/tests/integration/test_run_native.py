@@ -4,14 +4,13 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
+import gymnasium as gym
+import numpy as np
 import pytest
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
 from live_support import wait_until
-
-np = pytest.importorskip("numpy")
-pytest.importorskip("gymnasium")
 
 
 class CountEnv:
@@ -581,8 +580,6 @@ def test_hooks_carry_the_truncation_on_the_capped_step() -> None:
 
 @pytest.mark.parametrize("path", PATHS)
 def test_hooks_read_a_role_off_the_observation(path: str) -> None:
-    gym = pytest.importorskip("gymnasium")
-
     class _ArmEnv:
         def __init__(self) -> None:
             self.metadata: dict[str, Any] = {}

@@ -6,11 +6,11 @@ import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
 import pytest
 from live_support import wait_until
 
 if TYPE_CHECKING:
-    import numpy as np
     from rlmesh import EnvServer, ServeOptions
     from rlmesh._server import EnvLike as ServedEnv
 
@@ -816,7 +816,6 @@ def test_remote_vector_space_properties_load_from_contract() -> None:
 
 
 def test_numpy_remote_vector_step_accepts_ndarray_action_batch() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh import numpy as rlmesh_numpy
 
     env = TinyBoxVectorEnv()

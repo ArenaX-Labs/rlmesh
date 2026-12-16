@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
 import pytest
 
 if TYPE_CHECKING:
-    import numpy as np
-
     NumpyArray = np.ndarray[Any, Any]
 
 
@@ -92,7 +91,6 @@ def test_native_tensor_like_samples_use_canonical_tensor_values() -> None:
 
 
 def test_native_tensor_supports_numpy_array_protocol_zero_copy() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh import spaces
 
     sample = spaces.Box(-1.0, 1.0, shape=[2, 3], dtype="float32").sample()
@@ -107,7 +105,6 @@ def test_native_tensor_supports_numpy_array_protocol_zero_copy() -> None:
 
 
 def test_numpy_space_from_spec_samples_and_contains_numpy_values() -> None:
-    np = pytest.importorskip("numpy")
     from rlmesh import numpy as rlmesh_numpy
     from rlmesh import spaces
 

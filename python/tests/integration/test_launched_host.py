@@ -7,9 +7,8 @@ import sys
 import time
 from pathlib import Path
 
+import gymnasium  # noqa: F401
 import pytest
-
-pytest.importorskip("gymnasium")
 
 ENV_SOURCE = """
 import gymnasium as gym

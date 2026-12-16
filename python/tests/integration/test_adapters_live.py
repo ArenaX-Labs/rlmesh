@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any, cast
 
+import gymnasium  # noqa: F401
+import numpy  # noqa: F401
 import pytest
 import rlmesh
 import rlmesh.adapters as adapt
@@ -109,8 +111,6 @@ class TinyArmEnv:
 
 
 def test_adapted_model_runs_against_tagged_server() -> None:
-    pytest.importorskip("numpy")
-
     tags = _tags()
     spec = _model_spec()
     env_obj = TinyArmEnv()
@@ -164,13 +164,11 @@ def _arm_predict(spec: adapt.ModelSpec, captured: dict[str, Any]) -> Any:
 
 
 def test_envfactory_make_stamps_its_tags_on_the_env() -> None:
-    pytest.importorskip("numpy")
     env = TinyArmFactory().make()
     assert adapt.EnvTags.from_metadata(getattr(env, "metadata", {}) or {}) == _tags()
 
 
 def test_adapted_model_runs_against_local_tagged_env() -> None:
-    pytest.importorskip("numpy")
     spec = _model_spec()
     env_obj = TinyArmEnv()
     captured: dict[str, Any] = {}
@@ -193,8 +191,6 @@ def test_adapted_model_runs_against_local_tagged_env() -> None:
 def test_instruction_override_reaches_predict_in_declared_shape(
     container: str, expected: object
 ) -> None:
-    pytest.importorskip("numpy")
-
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(role=adapt.IMAGE_PRIMARY, height=8, width=8),
@@ -247,9 +243,8 @@ def _fw_zeros(framework: str, dim: int) -> Any:
 
 @pytest.mark.parametrize("framework", list(_FRAMEWORK_LEAF))
 def test_spec_model_drives_local_numpy_env_for_any_framework(framework: str) -> None:
-    pytest.importorskip("numpy")
     mod_name, type_name = _FRAMEWORK_LEAF[framework]
-    leaf_type = getattr(pytest.importorskip(mod_name), type_name)
+    leaf_type = getattr(importlib.import_module(mod_name), type_name)
     model_cls = importlib.import_module(f"rlmesh.{framework}").Model
 
     spec = _model_spec()
@@ -270,7 +265,6 @@ def test_spec_model_drives_local_numpy_env_for_any_framework(framework: str) -> 
 
 
 def test_adapted_model_runs_against_env_factory() -> None:
-    pytest.importorskip("numpy")
     spec = _model_spec()
     captured: dict[str, Any] = {}
 
@@ -283,7 +277,6 @@ def test_adapted_model_runs_against_env_factory() -> None:
 
 
 def test_adapted_model_against_untagged_local_env_errors_clearly() -> None:
-    pytest.importorskip("numpy")
     model = Model(lambda payload: None, spec=_model_spec())
     with pytest.raises(adapt.AdapterResolutionError, match="no adapter tags"):
         model.run(TinyArmEnv(), episodes=1)
@@ -308,8 +301,6 @@ def test_resolve_from_contract_describes_the_pairing() -> None:
 
 
 def test_served_spec_model_resolves_adapter_at_configure_route() -> None:
-    pytest.importorskip("numpy")
-
     tags = _tags()
     spec = _model_spec()
     env_obj = TinyArmEnv()
@@ -330,8 +321,6 @@ def test_served_spec_model_resolves_adapter_at_configure_route() -> None:
 
 
 def test_local_stacked_run_reports_held_state_telemetry() -> None:
-    pytest.importorskip("numpy")
-
     spec = adapt.ModelSpec(
         input={
             "image": adapt.Image(role=adapt.IMAGE_PRIMARY, height=8, width=8, stack=2),
@@ -358,8 +347,6 @@ def test_local_stacked_run_reports_held_state_telemetry() -> None:
 
 
 def test_served_frame_stacking_adapter_stacks_per_episode() -> None:
-    pytest.importorskip("numpy")
-
     tags = _tags()
     spec = adapt.ModelSpec(
         input={
@@ -393,8 +380,6 @@ def test_served_frame_stacking_adapter_stacks_per_episode() -> None:
 
 
 def test_run_env_chunks_a_predict_chunk_model_in_process() -> None:
-    pytest.importorskip("numpy")
-    pytest.importorskip("gymnasium")
     import numpy as np
 
     calls = {"predict": 0, "predict_chunk": 0, "horizon": 0}
@@ -428,8 +413,6 @@ def test_run_env_chunks_a_predict_chunk_model_in_process() -> None:
 
 
 def test_run_env_without_predict_chunk_warns_and_runs_unchunked() -> None:
-    pytest.importorskip("numpy")
-    pytest.importorskip("gymnasium")
     import warnings
 
     import numpy as np
@@ -461,8 +444,6 @@ def test_run_env_without_predict_chunk_warns_and_runs_unchunked() -> None:
 
 
 def test_served_model_chunks_through_a_run() -> None:
-    pytest.importorskip("numpy")
-    pytest.importorskip("gymnasium")
     import numpy as np
 
     calls = {"predict": 0, "predict_chunk": 0, "horizon": 0}

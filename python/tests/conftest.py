@@ -15,6 +15,35 @@ if "RLMESH_RUNTIME_DIR" not in os.environ:
     os.environ["RLMESH_RUNTIME_DIR"] = _runtime_dir
 
 
+EXPECTED_SKIPS = (
+    "test:python:mujoco",
+    "POSIX",
+    "SIGINT",
+    "SIGTERM",
+    "network namespaces",
+    "repository checkout",
+    "numpy >=",
+    "torch >=",
+    " lacks ",
+)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    if os.environ.get("RLMESH_STRICT_SKIPS") != "1":
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    skipped = reporter.stats.get("skipped", []) if reporter else []
+    unexpected = [
+        r for r in skipped if not any(s in str(r.longrepr) for s in EXPECTED_SKIPS)
+    ]
+    if unexpected:
+        reporter.write_line("")
+        reporter.write_sep("=", "skips not in EXPECTED_SKIPS (RLMESH_STRICT_SKIPS=1)")
+        for report in unexpected:
+            reporter.write_line(f"{report.nodeid}: {report.longrepr[-1]}")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 @pytest.fixture(autouse=True)
 def _restore_environ() -> Iterator[None]:
     saved = dict(os.environ)

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import gymnasium
 import numpy as np
 import pytest
 
 
 def test_unrestricted_text_converts_to_gymnasium_printable_charset() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     text = spaces.Text(32)
@@ -17,7 +17,6 @@ def test_unrestricted_text_converts_to_gymnasium_printable_charset() -> None:
 
 
 def test_default_gymnasium_text_imports_as_unrestricted_rlmesh_text() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Text(max_length=32)
@@ -30,7 +29,6 @@ def test_default_gymnasium_text_imports_as_unrestricted_rlmesh_text() -> None:
 
 
 def test_gymnasium_text_with_zero_min_length_roundtrips() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Text(max_length=8, min_length=0)
@@ -54,7 +52,6 @@ def test_text_rejects_negative_min_length() -> None:
 
 
 def test_gymnasium_box_roundtrip_preserves_stable_shape_dtype_and_bounds() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Box(
@@ -81,7 +78,6 @@ def test_gymnasium_box_roundtrip_preserves_stable_shape_dtype_and_bounds() -> No
 
 
 def test_gymnasium_discrete_roundtrip_preserves_start() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Discrete(5, start=2)
@@ -100,7 +96,6 @@ def test_gymnasium_discrete_roundtrip_preserves_start() -> None:
 
 
 def test_gymnasium_text_roundtrip_preserves_finite_charset() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Text(max_length=12, charset="ab ")
@@ -119,7 +114,6 @@ def test_gymnasium_text_roundtrip_preserves_finite_charset() -> None:
 
 
 def test_gymnasium_nested_structure_roundtrip() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Dict(
@@ -162,7 +156,6 @@ def test_gymnasium_nested_structure_roundtrip() -> None:
 
 
 def test_gymnasium_int64_box_roundtrips_2_pow_63_minus_1_exactly() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     top = np.int64(2**63 - 1)
@@ -186,7 +179,6 @@ def test_gymnasium_int64_box_roundtrips_2_pow_63_minus_1_exactly() -> None:
 
 
 def test_gymnasium_int64_elementwise_box_roundtrips_exactly() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Box(
@@ -203,7 +195,6 @@ def test_gymnasium_int64_elementwise_box_roundtrips_exactly() -> None:
 
 
 def test_gymnasium_uint64_box_roundtrips_full_range_exactly() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Box(
@@ -222,7 +213,6 @@ def test_gymnasium_uint64_box_roundtrips_full_range_exactly() -> None:
 
 
 def test_gymnasium_shape_2_1_box_is_not_misclassified() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Box(
@@ -242,7 +232,6 @@ def test_gymnasium_shape_2_1_box_is_not_misclassified() -> None:
 
 
 def test_gymnasium_rank2_scalar_low_broadcast_matches_gymnasium() -> None:
-    gymnasium = pytest.importorskip("gymnasium")
     from rlmesh import spaces
 
     source = gymnasium.spaces.Box(

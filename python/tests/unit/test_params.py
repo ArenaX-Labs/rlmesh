@@ -4,6 +4,7 @@ import warnings
 from collections.abc import Callable
 from typing import cast
 
+import gymnasium as gym
 import pytest
 import rlmesh
 from rlmesh import Param, ParamSpec, Vector
@@ -271,11 +272,9 @@ def test_to_metadata_preserves_structured_binding() -> None:
 
 
 def test_construct_authored_env_makes_lanes_or_a_gym_vector_env() -> None:
-    g = pytest.importorskip("gymnasium")
-
-    class _GymEnv(g.Env):
-        observation_space = g.spaces.Box(low=0.0, high=1.0, shape=(2,))
-        action_space = g.spaces.Discrete(2)
+    class _GymEnv(gym.Env):
+        observation_space = gym.spaces.Box(low=0.0, high=1.0, shape=(2,))
+        action_space = gym.spaces.Discrete(2)
 
         def reset(self, *, seed: object = None, options: object = None) -> object:
             return self.observation_space.sample(), {}

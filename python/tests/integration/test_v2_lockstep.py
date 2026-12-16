@@ -7,16 +7,14 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
+import gymnasium as gym
 import numpy as np
 import pytest
-
-gym = pytest.importorskip("gymnasium")
-
-import rlmesh  # noqa: E402
-import rlmesh.numpy  # noqa: E402
-import rlmesh.realtime as v2  # noqa: E402
-from live_support import served_model  # noqa: E402
-from robots import connect  # noqa: E402
+import rlmesh
+import rlmesh.numpy
+import rlmesh.realtime as v2
+from live_support import served_model
+from robots import connect
 
 
 def _digest(value: Any) -> str:
