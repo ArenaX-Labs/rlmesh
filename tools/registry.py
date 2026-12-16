@@ -3,7 +3,8 @@
 
 `registry.toml` names each language binding and host integration
 (`[bindings.*]`, `[integrations.*]`), the CI checks tied to crates
-(`[checks.*]`) and the files that carry the release version. `Cargo.toml`'s
+(`[checks.*]`), the test suites tied to paths outside them (`[suites.*]`) and
+the files that carry the release version. `Cargo.toml`'s
 `[workspace]` names the crates, where they live, which ones publish and the
 release version. Every script and task takes crate names and paths from here.
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -69,7 +71,7 @@ class VersionFile:
 
 @dataclass(frozen=True)
 class Component:
-    """A language binding, a host integration or a CI check."""
+    """A language binding, a host integration, a CI check or a test suite."""
 
     name: str
     kind: str
@@ -119,12 +121,17 @@ class Registry:
         return self._components("checks", "check")
 
     @property
+    def suites(self) -> list[Component]:
+        """Test suites tied to paths no crate or binding owns."""
+        return self._components("suites", "suite")
+
+    @property
     def components(self) -> list[Component]:
         """Bindings and integrations: what has a directory, tests and a version."""
         return [*self.bindings, *self.integrations]
 
     def component(self, name: str) -> Component:
-        for component in [*self.components, *self.checks]:
+        for component in [*self.components, *self.checks, *self.suites]:
             if component.name == name:
                 return component
         raise KeyError(name)
@@ -161,19 +168,38 @@ class Registry:
                 best = crate
         return None if best is None else best.name
 
+    def is_test_path(self, path: str) -> bool:
+        """A Rust file compiled only into its crate's own tests, so no dependent sees it.
+
+        That is a `.rs` file in the crate's `tests/`, in a `tests/` directory
+        under `src/`, or named `tests.rs`. Other files under `tests/` are
+        fixtures that other crates and bindings may read, so they count as source.
+        """
+        owner = self.owner(path)
+        if owner is None or not path.endswith(".rs"):
+            return False
+        parts = PurePosixPath(path).relative_to(self.crates[owner].dir).parts
+        if parts[0] == "tests":
+            return True
+        return parts[0] == "src" and ("tests" in parts[1:-1] or parts[-1] == "tests.rs")
+
     def dependents(self, names: set[str]) -> set[str]:
         """names plus every workspace crate that depends on one, dev-dependencies included."""
-        selected = set(names)
-        queue = list(names)
+        return set(self.dependents_by(names))
+
+    def dependents_by(self, names: set[str]) -> dict[str, str | None]:
+        """`dependents(names)`, each mapped to the selected crate it depends on (None for names)."""
+        reached: dict[str, str | None] = dict.fromkeys(sorted(names))
+        queue = deque(sorted(names))
         while queue:
-            current = queue.pop()
-            for crate in self.crates.values():
-                if crate.name not in selected and current in (
+            current = queue.popleft()
+            for crate in sorted(self.crates.values(), key=lambda crate: crate.name):
+                if crate.name not in reached and current in (
                     crate.deps | crate.dev_deps
                 ):
-                    selected.add(crate.name)
+                    reached[crate.name] = current
                     queue.append(crate.name)
-        return selected
+        return reached
 
     def published_crates(self) -> list[str]:
         """The crates Cargo may publish, in dependency order."""

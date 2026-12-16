@@ -42,6 +42,7 @@ path = "python"
 crates = ["rlmesh-python"]
 inputs = ["pyproject.toml", "uv.lock"]
 package = "python/src/rlmesh"
+tests = "python/tests"
 test = "test:python"
 affected = true
 version_files = [
@@ -115,6 +116,57 @@ inputs = [".mise/tasks/check/sans-io"]
 [checks.windows]
 crates = ["rlmesh-python"]
 inputs = [".mise/tasks/check/windows", "tools/dev/xwin-env.sh", "python/pyproject.toml"]
+
+# Test suites for paths no crate or binding owns. test:affected runs an `affected` suite whose
+# inputs change and names the task of any other; Python tests under a suite's inputs run only there.
+[suites.tools]
+inputs = ["tools/dev", "tools/policy", "tools/release", "tools/tests", "tools/registry.py"]
+test = "test:tools"
+affected = true
+
+[suites.parity]
+inputs = ["tools/rlmesh_api_surface", "docs/specs/language-parity"]
+test = "check:parity"
+affected = true
+
+[suites.system-harness]
+inputs = ["tests/system/harness", "tests/system/fixtures"]
+test = "test:system:harness"
+affected = true
+
+[suites.python-api-surface]
+inputs = ["python/tests/api_surface"]
+test = "test:python:api-surface"
+affected = true
+
+[suites.python-examples]
+inputs = ["examples/python", "python/tests/examples"]
+test = "test:python:examples"
+affected = true
+
+[suites.system]
+inputs = ["tests/system/profiles", "tests/system/traces"]
+test = "test:system"
+
+[suites.python-wire-previous]
+inputs = ["python/tests/release"]
+test = "test:python:wire-previous"
+
+[suites.python-floors]
+inputs = [".mise/tasks/test/python/floors"]
+test = "test:python:floors"
+
+[suites.sandbox-docker]
+inputs = [".mise/tasks/test/sandbox/docker", "python/tests/docker"]
+test = "test:sandbox:docker"
+
+[suites.proto]
+inputs = ["buf.yaml", "crates/rlmesh-protocol/proto"]
+test = "lint:proto"
+
+[suites.deps]
+inputs = ["deny.toml"]
+test = "lint:deps"
 
 # Features built and tested apart from the default set until they ship.
 [fenced.gateway]

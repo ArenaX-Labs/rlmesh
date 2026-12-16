@@ -154,7 +154,7 @@ description = "Run Rust tests, Python unit/integration tests, and the C/C++ bind
 depends = ["test:rust", "test:python", "test:cpp"]
 
 [tasks."test:affected"]
-description = "Run tests for crates changed since origin/main (and their dependents); pass --base REF or --dry-run"
+description = "Run the tests a change can affect since its base (--base, RLMESH_AFFECTED_BASE, the upstream, else origin/main); pass --dry-run to see the selection"
 run = "python tools/dev/affected.py"
 
 [tasks."test:ci"]
