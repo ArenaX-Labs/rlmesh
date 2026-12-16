@@ -261,44 +261,41 @@ def test_serve_env_normalizes_framework_for_guards(
     assert captured["device"] is None
 
 
-def test_envserver_vector_tags_skip_space_validation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from types import SimpleNamespace
-
+def test_envserver_vector_tags_skip_space_validation() -> None:
     import rlmesh
+    import rlmesh.adapters as adapt
+    from rlmesh import spaces
 
-    captured: dict[str, Any] = {}
+    class _VectorEnv:
+        num_envs = 2
+        single_observation_space = spaces.Box(-1.0, 1.0, shape=(3,))
+        single_action_space = spaces.Box(-1.0, 1.0, shape=(1,))
+        observation_space = spaces.Box(-1.0, 1.0, shape=(2, 3))
+        action_space = spaces.Box(-1.0, 1.0, shape=(2, 1))
 
-    class _StopError(Exception):
-        pass
+        def reset(
+            self, *, seed: object = None, options: object = None
+        ) -> tuple[object, dict[str, Any]]:
+            return np.zeros((2, 3), np.float32), {}
 
-    def fake_tag(env: object, tags: object, *, validate: bool = True) -> object:
-        captured["validate"] = validate
-        raise _StopError
+        def step(self, action: object) -> tuple[object, object, object, object, dict]:
+            done = np.zeros(2, bool)
+            return np.zeros((2, 3), np.float32), np.zeros(2), done, done, {}
 
-    monkeypatch.setattr("rlmesh.adapters.tag", fake_tag)
+        def close(self) -> None:
+            pass
 
-    with pytest.raises(_StopError):
-        rlmesh.EnvServer(
-            cast(
-                "Any",
-                SimpleNamespace(
-                    num_envs=2, single_observation_space=0, single_action_space=0
-                ),
-            ),
-            ":0/env",
-            tags=cast("Any", object()),
-        )
-    assert captured["validate"] is False
-
-    with pytest.raises(_StopError):
-        rlmesh.EnvServer(
-            cast("Any", SimpleNamespace(observation_space=0, action_space=0)),
-            ":0/env",
-            tags=cast("Any", object()),
-        )
-    assert captured["validate"] is True
+    mismatched = adapt.EnvTags(
+        observation={"cam": adapt.ImageTag(adapt.IMAGE_PRIMARY)},
+        action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+    )
+    with pytest.raises(adapt.AdapterResolutionError, match="tagged as a Dict space"):
+        adapt.tag(_VectorEnv(), mismatched)
+    vector = cast("Any", _VectorEnv())
+    with rlmesh.EnvServer(vector, ":0/env", tags=mismatched) as server:
+        published = server.env_contract.metadata
+    assert published is not None
+    assert adapt.EnvTags.from_metadata(published) == mismatched
 
 
 def test_from_tensor_rejects_bfloat16() -> None:
