@@ -2,7 +2,6 @@
 //! resets and releases with its handler.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use bytes::Bytes;
 use rlmesh_session::wire::timing::ns;
@@ -12,6 +11,7 @@ use rlmesh_session::wire::{
 use rlmesh_spaces::SpaceSpec;
 use rlmesh_spaces::leaves::encode_leaf_slab;
 use tokio::sync::{Mutex, watch};
+use tokio::time::Instant;
 
 use super::batcher::Batching;
 use super::{ModelService, Route, fault, fault_of};
