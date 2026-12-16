@@ -11,8 +11,10 @@ mod handshake;
 mod health;
 mod keys;
 mod publish;
+mod seal;
 
 pub(super) use datagram::{PathSeen, Paths};
+pub(super) use seal::PeerSeal;
 
 use core::time::Duration;
 use std::collections::{BTreeMap, HashMap, HashSet};

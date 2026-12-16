@@ -43,7 +43,7 @@ impl Paths for Fake {
         7447
     }
 
-    fn add_robot(&mut self, robot: &ParticipantId, _peer: Arc<Peer>) -> Option<u16> {
+    fn add_robot(&mut self, robot: &ParticipantId, _seal: PeerSeal) -> Option<u16> {
         self.calls.push(format!("add {robot}"));
         self.route()
     }

@@ -9,8 +9,7 @@ use zenoh::Wait;
 
 use crate::error::SessionError;
 use crate::host::datagram::{DatagramRelay, Down, RobotPath, Up};
-use crate::host::peer::Peer;
-use crate::host::state::{PathSeen, Paths};
+use crate::host::state::{PathSeen, Paths, PeerSeal};
 use crate::transport::{TrafficClass, Transport, stream_qos};
 use crate::wire::{ChannelId, ClockMode, ParticipantId, SessionKeys, StreamSpec};
 
@@ -50,11 +49,11 @@ impl Paths for Routes {
         self.relay.port()
     }
 
-    fn add_robot(&mut self, robot: &ParticipantId, peer: Arc<Peer>) -> Option<u16> {
+    fn add_robot(&mut self, robot: &ParticipantId, seal: PeerSeal) -> Option<u16> {
         let probe_key = self.keys.datagram_probe(robot);
         let path = self
             .relay
-            .add_robot(robot.clone(), peer, probe_key, self.host_keys.clone())?;
+            .add_robot(robot.clone(), seal, probe_key, self.host_keys.clone())?;
         let probe = path.probe;
         self.robots.insert(
             robot.clone(),

@@ -10,7 +10,7 @@ use tracing::{debug, info, warn};
 
 use crate::authority::Identity;
 use crate::host::peer::{Peer, Peers};
-use crate::host::state::{HostState, QueryId};
+use crate::host::state::{HostState, PeerSeal, QueryId};
 
 const CANDIDATE_TTL: Duration = Duration::from_secs(10);
 
@@ -35,15 +35,16 @@ impl HostState {
             Ok((msg2, candidate)) => {
                 debug!(participant = %candidate.participant, generation = candidate.generation, "handshake");
                 let ttl = i64::try_from(CANDIDATE_TTL.as_nanos()).unwrap_or(i64::MAX);
+                let seal = PeerSeal::new(candidate);
+                let key_id = seal.key_id();
                 let peer = Arc::new(Peer {
-                    participant: candidate.participant,
+                    participant: seal.participant().clone(),
                     identity: Identity {
-                        device: candidate.device,
-                        generation: candidate.generation,
+                        device: seal.device().to_owned(),
+                        generation: seal.generation(),
                     },
                     created_ns: now,
-                    up: Mutex::new(candidate.up),
-                    down: Mutex::new(candidate.down),
+                    seal,
                     requests: Mutex::default(),
                     report: Mutex::default(),
                 });
@@ -55,7 +56,7 @@ impl HostState {
                             .is_some_and(|c| Arc::ptr_eq(c, p))
                             || now.saturating_sub(p.created_ns) < ttl
                     });
-                    by_key.insert(candidate.up_key_id, peer);
+                    by_key.insert(key_id, peer);
                 }
                 Ok(msg2)
             }

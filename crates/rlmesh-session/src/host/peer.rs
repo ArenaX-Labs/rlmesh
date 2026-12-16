@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use crate::wire::codec;
 use crate::wire::{Epoch, HeartbeatEcho, ParticipantId, ParticipantReport, SessionKeys};
 use rlmesh_protocol::auth::RequestWindow;
-use rlmesh_protocol::crypto::{Kind, SealReceiver, SealSender};
+use rlmesh_protocol::crypto::Kind;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use zenoh::Wait;
@@ -16,13 +16,13 @@ use zenoh::Wait;
 use crate::authority::Identity;
 use crate::clock::Clock;
 use crate::host::lock;
+use crate::host::state::PeerSeal;
 
 pub(super) struct Peer {
     pub(super) participant: ParticipantId,
     pub(super) identity: Identity,
     pub(super) created_ns: i64,
-    pub(super) up: Mutex<SealReceiver>,
-    pub(super) down: Mutex<SealSender>,
+    pub(super) seal: PeerSeal,
     pub(super) requests: Mutex<RequestWindow<Vec<u8>>>,
     pub(super) report: Mutex<Option<ParticipantReport>>,
 }
@@ -52,7 +52,7 @@ pub(super) fn on_report_sample(
         return;
     };
     let mut bytes = sample.payload().to_bytes().into_owned();
-    let report = match lock(&peer.up).open(&keys.report(&id), &mut bytes) {
+    let report = match peer.seal.open(&keys.report(&id), &mut bytes) {
         Ok(opened) if opened.header.kind == Kind::ParticipantReport => {
             codec::decode_report(opened.body)
         }
@@ -97,7 +97,7 @@ pub(super) fn on_heartbeat_sample(sink: &HeartbeatSink, sample: &zenoh::sample::
         return;
     };
     let mut bytes = sample.payload().to_bytes().into_owned();
-    let heartbeat = match lock(&peer.up).open(&keys.heartbeat(&id), &mut bytes) {
+    let heartbeat = match peer.seal.open(&keys.heartbeat(&id), &mut bytes) {
         Ok(opened) => codec::decode_heartbeat(opened.body),
         Err(err) => {
             debug!(%id, %err, "heartbeat dropped");
@@ -122,23 +122,25 @@ pub(super) fn on_heartbeat_sample(sink: &HeartbeatSink, sample: &zenoh::sample::
             .map(|(_, publisher)| publisher.clone())
     });
     if let Some(publisher) = echo {
-        let mut down = lock(&peer.down);
-        let echo = HeartbeatEcho {
-            seq: heartbeat.seq,
-            t1_ns: heartbeat.t1_ns,
-            t2_ns: t2,
-            // t3 is read under the lock: waiting for it is the host's hold time, never network time.
-            t3_ns: clock.now_ns(),
-            epoch: Epoch(epoch.load(Ordering::Relaxed)),
-        };
-        let sent = down
-            .seal(
+        let sent = peer
+            .seal
+            .seal_send(
                 Kind::HeartbeatEcho,
                 &keys.heartbeat_echo(&id),
-                &codec::encode_echo(&echo),
+                || {
+                    codec::encode_echo(&HeartbeatEcho {
+                        seq: heartbeat.seq,
+                        t1_ns: heartbeat.t1_ns,
+                        t2_ns: t2,
+                        // t3 is read under the lock: waiting for it is the host's hold time, never network time.
+                        t3_ns: clock.now_ns(),
+                        epoch: Epoch(epoch.load(Ordering::Relaxed)),
+                    })
+                },
+                |sealed| publisher.put(sealed).wait(),
             )
             .map_err(|err| err.to_string())
-            .and_then(|sealed| publisher.put(sealed).wait().map_err(|err| err.to_string()));
+            .and_then(|put| put.map_err(|err| err.to_string()));
         if let Err(err) = sent {
             warn!(%id, %err, "heartbeat echo failed");
         }

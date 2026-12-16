@@ -7,7 +7,6 @@ use rlmesh_protocol::crypto::SignedKind;
 use rlmesh_protocol::crypto::sealed::Kind;
 use tracing::warn;
 
-use crate::host::lock;
 use crate::host::state::{HostState, Output, QueryId, Topic};
 
 const BOARD_MESSAGE: usize = 4096;
@@ -122,7 +121,7 @@ impl HostState {
             .read()
             .ok()
             .and_then(|p| p.current.get(&view.robot).cloned())?;
-        lock(&peer.down)
+        peer.seal
             .seal(
                 Kind::DeviceView,
                 &self.keys.participant_view(&view.robot),

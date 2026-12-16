@@ -32,7 +32,7 @@ use tracing::{debug, info, warn};
 use zenoh::Wait;
 
 use crate::host::lock;
-use crate::host::peer::Peer;
+use crate::host::state::PeerSeal;
 use crate::metrics::RelayTiming;
 use crate::wire::{ChannelId, DatagramOffer, DatagramStats, ParticipantId};
 
@@ -97,7 +97,7 @@ pub(super) struct RobotPath {
     pub(super) robot: ParticipantId,
     pub(super) probe: u16,
     probe_key: String,
-    peer: Arc<Peer>,
+    seal: PeerSeal,
     host_keys: Arc<Mutex<Keyring>>,
     state: Mutex<PathState>,
 }
@@ -171,7 +171,7 @@ impl RobotPath {
     fn open_probe(&self, payload: &[u8]) -> bool {
         let mut msg = payload.to_vec();
         matches!(
-            lock(&self.peer.up).open(&self.probe_key, &mut msg),
+            self.seal.open(&self.probe_key, &mut msg),
             Ok(opened) if opened.header.kind == SealedKind::DatagramProbe
         )
     }
@@ -331,7 +331,7 @@ impl DatagramRelay {
     pub(super) fn add_robot(
         &self,
         robot: ParticipantId,
-        peer: Arc<Peer>,
+        seal: PeerSeal,
         probe_key: String,
         host_keys: Arc<Mutex<Keyring>>,
     ) -> Option<Arc<RobotPath>> {
@@ -341,7 +341,7 @@ impl DatagramRelay {
             robot,
             probe,
             probe_key,
-            peer,
+            seal,
             host_keys,
             state: Mutex::new(PathState {
                 to: Learned::default(),

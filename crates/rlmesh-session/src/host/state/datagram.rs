@@ -5,15 +5,13 @@
 mod fallback;
 
 use core::time::Duration;
-use std::sync::Arc;
 
 use rlmesh_protocol::datagram::{self, HEADER_LEN, MAX_DATAGRAM};
 use tracing::{info, warn};
 
 use crate::clock::nanos;
 use crate::host::datagram::PathCounts;
-use crate::host::peer::Peer;
-use crate::host::state::{HostState, Io};
+use crate::host::state::{HostState, Io, PeerSeal};
 use crate::metrics::{PathTime, RelayTiming};
 use crate::wire::version::LINK_DATAGRAM;
 use crate::wire::{
@@ -30,7 +28,7 @@ pub(in crate::host) trait Paths {
     fn port(&self) -> u16;
 
     /// Puts `robot` on the path with its probe route; `None` when no route is free.
-    fn add_robot(&mut self, robot: &ParticipantId, peer: Arc<Peer>) -> Option<u16>;
+    fn add_robot(&mut self, robot: &ParticipantId, seal: PeerSeal) -> Option<u16>;
 
     /// Takes `robot` and every route of it off the path.
     fn remove_robot(&mut self, robot: &ParticipantId);
@@ -171,7 +169,7 @@ impl HostState {
                 let Some(peer) = peer else {
                     continue;
                 };
-                let Some(probe) = paths.add_robot(&robot, peer) else {
+                let Some(probe) = paths.add_robot(&robot, peer.seal.clone()) else {
                     warn!(%robot, "no free datagram route: its realtime parts ride TCP");
                     continue;
                 };

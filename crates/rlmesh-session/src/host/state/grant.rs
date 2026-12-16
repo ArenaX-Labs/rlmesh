@@ -199,7 +199,7 @@ impl HostState {
         lock(&waiting.peer.requests).complete(request_id, encoded.clone());
         let key = self.keys.ctl();
         for query in waiting.queries {
-            let sealed = lock(&waiting.peer.down).seal(Kind::CtlReply, &key, &encoded);
+            let sealed = waiting.peer.seal.seal(Kind::CtlReply, &key, &encoded);
             match sealed {
                 Ok(sealed) => self.reply(query, sealed),
                 Err(err) => {

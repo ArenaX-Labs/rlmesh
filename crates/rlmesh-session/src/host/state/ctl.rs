@@ -42,7 +42,8 @@ impl HostState {
                     header.key_id
                 ))
             })?;
-        let body = lock(&peer.up)
+        let body = peer
+            .seal
             .open(&self.keys.ctl(), &mut raw)
             .map_err(|err| unauthenticated(format!("the request failed to open: {err}")))?
             .body
@@ -144,7 +145,7 @@ impl HostState {
     }
 
     fn seal_reply(&mut self, query: QueryId, peer: &Arc<Peer>, encoded: &[u8]) {
-        let sealed = lock(&peer.down).seal(Kind::CtlReply, &self.keys.ctl(), encoded);
+        let sealed = peer.seal.seal(Kind::CtlReply, &self.keys.ctl(), encoded);
         match sealed {
             Ok(sealed) => self.reply(query, sealed),
             Err(err) => {

@@ -51,7 +51,7 @@ impl HostState {
                 continue;
             };
             let key = self.keys.participant_keys(&who);
-            let sealed = lock(&peer.down).seal(
+            let sealed = peer.seal.seal(
                 Kind::KeyDelivery,
                 &key,
                 &codec::encode_key_delivery(&delivery),

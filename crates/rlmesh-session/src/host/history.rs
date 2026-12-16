@@ -248,7 +248,7 @@ impl HistoryStore {
             debug!(%key, %device, "a history query without read permission refused");
             return;
         }
-        let request = match lock(&peer.up).open(key, &mut raw) {
+        let request = match peer.seal.open(key, &mut raw) {
             Ok(opened) if opened.header.kind == Kind::HistoryQuery => {
                 codec::decode_history_query(opened.body)
             }
@@ -277,7 +277,7 @@ impl HistoryStore {
             let sealed = codec::encode_batch(&page)
                 .map_err(|err| err.to_string())
                 .and_then(|encoded| {
-                    lock(&peer.down)
+                    peer.seal
                         .seal(Kind::HistoryPage, key, &encoded.to_vec())
                         .map_err(|err| err.to_string())
                 });
