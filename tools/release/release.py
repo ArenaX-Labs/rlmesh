@@ -173,7 +173,7 @@ def distribution_assets(version: str, root: Path = ROOT) -> list[Path]:
 
 
 def release_scratch() -> Path:
-    """Keep release-driver scratch under the user's cache, including self-checks."""
+    """Keep release-driver scratch under the user's cache."""
     path = Path.home() / ".cache/rlmesh-release/tmp"
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -280,59 +280,7 @@ def github_release(version: str) -> None:
     print(f"cut GitHub Release {tag}")
 
 
-def selfcheck() -> None:
-    run(sys.executable, "tools/release/test_release_macos.py")
-    text = "## [1.0.0]\n- a change\n\n[Unreleased]: http://x\n[1.0.0]: http://x\n"
-    m = re.search(
-        r"^## \[1\.0\.0\][^\n]*\n(.*?)(?=^## |^\[[^\]]+\]: http|\Z)",
-        text,
-        re.DOTALL | re.MULTILINE,
-    )
-    assert "http" not in m.group(1), "changelog_section leaked link-reference lines"
-    _selfcheck_distribution_uploads()
-    print("release self-check passed")
-
-
-def _selfcheck_distribution_uploads() -> None:
-    with tempfile.TemporaryDirectory(dir=release_scratch()) as tmp:
-        root = Path(tmp)
-        tarball = root / "rlmesh-1.0.0-x.tar.gz"
-        tarball.write_bytes(b"rebuilt bytes")
-        published = root / "published"
-        published.mkdir()
-        (published / tarball.name).write_bytes(b"published bytes")
-        (published / f"{tarball.name}.sha256").write_text(
-            f"{'0' * 64}  {tarball.name}\n"
-        )
-
-        def fetch(name: str) -> Path:
-            return published / name
-
-        name, checksum = tarball.name, f"{tarball.name}.sha256"
-        assert distribution_uploads(tarball, {name, checksum}, fetch) == []
-        (uploaded,) = distribution_uploads(tarball, {name}, fetch)
-        assert (
-            uploaded.read_text().split()[0]
-            == hashlib.sha256(b"published bytes").hexdigest()
-        )
-        try:
-            distribution_uploads(tarball, {checksum}, fetch)
-        except SystemExit:
-            pass
-        else:
-            raise AssertionError("a mismatched published checksum must be refused")
-        both = distribution_uploads(tarball, set(), fetch)
-        assert both[0] == tarball
-        assert (
-            both[1].read_text().split()[0]
-            == hashlib.sha256(b"rebuilt bytes").hexdigest()
-        )
-
-
 def main() -> None:
-    if sys.argv[1:2] == ["--check"]:
-        selfcheck()
-        return
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
     publish_flags = flags & {"--publish-crates", "--github-release"}

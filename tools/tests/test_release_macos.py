@@ -211,7 +211,3 @@ esac
             self.assertNotEqual(result.returncode, 0, secret)
             self.assertIn("::error::", result.stderr)
         self.assertFalse((self.root / "commands").exists())
-
-
-if __name__ == "__main__":
-    unittest.main()
