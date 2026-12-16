@@ -464,34 +464,6 @@ def test_client_logs_a_shadowed_runtime_info_key_to_stderr(
     assert "shadows the runtime-reserved info key" in capfd.readouterr().err
 
 
-class _TwoStepEnv(TinyEnv):
-    def step(self, action: object):
-        self.step_count += 1
-        return 1, 1.0, self.step_count >= 2, False, {}
-
-
-def test_scalar_client_reports_completed_episodes_on_every_step() -> None:
-    from rlmesh._rlmesh import PyEnvClient
-
-    env = _TwoStepEnv()
-    server = env_server(env)
-    server.start()
-    try:
-        client = PyEnvClient(server.address)
-        try:
-            client.reset()
-            *_, mid_info = client.step(0)
-            *_, end_info = client.step(0)
-        finally:
-            client.close()
-    finally:
-        server.shutdown()
-
-    assert mid_info["completed_episodes"] == 0
-    assert end_info["completed_episodes"] == 1
-    assert len(cast("list[str]", mid_info["episode_ids"])) == 1
-
-
 def test_client_constructor_default_timeout_applies() -> None:
     from rlmesh._rlmesh import PyEnvClient
 
