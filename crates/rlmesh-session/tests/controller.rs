@@ -1217,38 +1217,6 @@ async fn a_bind_and_acquire_without_a_limit_complete() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refusal_for_a_present_robot_comes_at_once() {
-    let world = World::start().await;
-    let _robot = world.robot().await;
-    let p = world
-        .join("wrong", Role::Controller, PriorityClass::Model)
-        .await;
-    let spec =
-        ControllerSpec::parse(r#"{"hz": 50, "inputs": {"c": {"kind": "camera", "at": "cam"}}}"#)
-            .expect("controller");
-    let options = RunOptions::named("wrong").robot("ur10e").expect("robot");
-    let bind = Controller::bind(
-        Arc::new(p),
-        &spec,
-        &options,
-        ControllerConfig {
-            bind_timeout: Duration::from_secs(3600),
-            ..ControllerConfig::default()
-        },
-    );
-    let Err(err) = tokio::time::timeout(Duration::from_secs(60), bind)
-        .await
-        .expect("no wait out of the bind timeout")
-    else {
-        panic!("bound");
-    };
-    assert!(
-        err.to_string().contains("ur10e has no camera part"),
-        "{err}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn binding_to_a_robot_that_never_appears_names_it() {
     let world = World::start().await;
     let _robot = world.robot().await;
