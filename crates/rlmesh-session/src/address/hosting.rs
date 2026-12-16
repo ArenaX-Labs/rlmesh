@@ -234,13 +234,17 @@ async fn probe(addr: SocketAddr) -> Option<Foreign> {
 }
 
 pub(super) async fn or_not_session(base: SocketAddr, error: SessionError) -> SessionError {
-    if !listening(base).await {
-        return error;
-    }
-    match probe(joinable(base)).await {
+    match foreign_at(base).await {
         Some(foreign) => not_session(base, foreign),
         None => error,
     }
+}
+
+async fn foreign_at(base: SocketAddr) -> Option<Foreign> {
+    if !listening(base).await {
+        return None;
+    }
+    probe(joinable(base)).await
 }
 
 pub(crate) fn not_session(base: SocketAddr, foreign: Foreign) -> SessionError {
@@ -288,7 +292,10 @@ pub(super) async fn open_client(
         biased;
         joined = join_client(base, link, deadline) => match joined {
             Ok(transport) => Ok(transport),
-            Err(error) => Err(or_not_session(base, error).await),
+            Err(error) => match tokio::time::timeout_at(deadline, foreign_at(base)).await {
+                Ok(Some(foreign)) => Err(not_session(base, foreign)),
+                _ => Err(error),
+            },
         },
         foreign = delayed => Err(not_session(base, foreign)),
     }

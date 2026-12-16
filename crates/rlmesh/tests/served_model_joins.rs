@@ -215,7 +215,7 @@ async fn a_predict_waits_its_own_deadline_and_fails_at_once_when_the_model_is_go
         (Duration::from_secs(1)..Duration::from_secs(5)).contains(&waited),
         "{waited:?}: {err}"
     );
-    assert!(matches!(err, rlmesh::Error::Timeout(_)), "{err}");
+    assert!(matches!(err, rlmesh::Error::Timeout(..)), "{err}");
     assert!(err.is_transient(), "{err}");
 
     let address = model.address();

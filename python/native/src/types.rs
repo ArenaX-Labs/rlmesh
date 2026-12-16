@@ -106,7 +106,7 @@ pub fn to_py_err(err: Error) -> PyErr {
         Error::Runtime(message) => PyRuntimeError::new_err(message),
         Error::Os(message) => PyOSError::new_err(message),
         Error::Connection(message) => PyConnectionError::new_err(message),
-        error @ Error::Timeout(_) => PyTimeoutError::new_err(error.to_string()),
+        error @ Error::Timeout(..) => PyTimeoutError::new_err(error.to_string()),
         error @ Error::Cancelled => PyKeyboardInterrupt::new_err(error.to_string()),
         other => RLMeshException::new_err(other.to_string()),
     }
@@ -446,9 +446,17 @@ mod tests {
                 "reset",
             ),
             (
-                Error::Timeout(std::time::Duration::from_secs(5)),
+                Error::Timeout(std::time::Duration::from_secs(5), None),
                 "TimeoutError",
                 "operation timed out after 5s",
+            ),
+            (
+                Error::Timeout(
+                    std::time::Duration::from_secs(5),
+                    Some("the session host at 127.0.0.1:7447".into()),
+                ),
+                "TimeoutError",
+                "operation timed out after 5s waiting for the session host at 127.0.0.1:7447",
             ),
             (Error::Cancelled, "KeyboardInterrupt", "cancelled"),
         ];

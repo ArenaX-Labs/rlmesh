@@ -687,7 +687,7 @@ impl Held {
             let closed = (self.close.get().unwrap())().await;
             self.log.lock().unwrap().push(match closed {
                 Ok(()) => "closed",
-                Err(rlmesh::Error::Timeout(_)) if asked.elapsed() < Duration::from_secs(2) => {
+                Err(rlmesh::Error::Timeout(..)) if asked.elapsed() < Duration::from_secs(2) => {
                     "close timed out"
                 }
                 Err(_) => "close failed",
@@ -828,7 +828,7 @@ async fn a_close_waits_for_accepted_work_however_its_request_ends_and_closes_onc
         if ends != Ends::Panicked {
             let early = service.close(Duration::from_millis(100)).await;
             assert!(
-                matches!(early, Err(rlmesh::Error::Timeout(_))),
+                matches!(early, Err(rlmesh::Error::Timeout(..))),
                 "{case}: {early:?}"
             );
             let (late, _) = service

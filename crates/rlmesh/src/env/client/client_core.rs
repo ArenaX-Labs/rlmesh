@@ -33,6 +33,16 @@ pub struct CoreConnect {
     pub request_timeout: Option<Duration>,
 }
 
+fn join_error(error: crate::lockstep::GymError) -> Error {
+    match error {
+        crate::lockstep::GymError::Session(rlmesh_session::SessionError::Timeout(
+            waited,
+            waiting,
+        )) => Error::Timeout(waited, Some(waiting)),
+        other => lockstep_error(other),
+    }
+}
+
 fn join_bound(connect_timeout: Duration) -> Duration {
     connect_timeout.saturating_sub((connect_timeout / 10).min(Duration::from_millis(250)))
 }
@@ -72,11 +82,11 @@ impl EnvClientCore {
     }
 
     /// Dial `address` and handshake. A dial failure is the ConnectionError
-    /// class, and so is a join that runs out of its own bound, saying what it
-    /// waited for; a refused handshake is the ProtocolException class. With a
-    /// `connect_timeout` the join is bound a little under it, and a join still
-    /// pending when `connect_timeout` expires (a session host that never
-    /// answers, say) is the TimeoutError class, naming only the timeout.
+    /// class and a refused handshake the ProtocolException class. A connect
+    /// that runs out of time is the TimeoutError class, naming
+    /// `connect_timeout` and what it was waiting for: the session host at the
+    /// address, the env's robot to declare its parts, or the session to arm
+    /// for its lease. It never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
         let parsed = ConnectAddress::env(address)?;
         let address = parsed.as_str();
@@ -84,9 +94,19 @@ impl EnvClientCore {
         let connect_timeout = normalize_timeout(options.connect_timeout);
         let dial = Self::dial(parsed, connect_timeout.map(join_bound));
         let mut core = match connect_timeout {
-            Some(timeout) => tokio::time::timeout(timeout, dial)
-                .await
-                .map_err(|_| Error::Timeout(timeout))?,
+            Some(timeout) => {
+                let waiting = || {
+                    let shown = rlmesh_session::address::redact(address);
+                    Some(format!("an env at '{shown}'"))
+                };
+                match tokio::time::timeout(timeout, dial).await {
+                    Ok(Err(Error::Timeout(_, waited))) => {
+                        Err(Error::Timeout(timeout, waited.or_else(waiting)))
+                    }
+                    Ok(dialed) => dialed,
+                    Err(_) => Err(Error::Timeout(timeout, waiting())),
+                }
+            }
             None => dial.await,
         }
         .map_err(|err| {
@@ -105,7 +125,7 @@ impl EnvClientCore {
                 }
                 let client = match crate::lockstep::connect_driver(&address, options)
                     .await
-                    .map_err(lockstep_error)?
+                    .map_err(join_error)?
                 {
                     crate::lockstep::Driven::Gym(client) => client,
                     crate::lockstep::Driven::View(view) => {

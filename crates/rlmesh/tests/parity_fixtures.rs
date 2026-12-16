@@ -160,7 +160,7 @@ fn scripted_error(name: &str) -> Error {
         "OSError" | "FileExistsError" | "PermissionError" => Error::Os(text.into()),
         "ConnectionError" => Error::Connection(text.into()),
         "TimeoutError" => binding::AttachedError::with_message(
-            Error::Timeout(Duration::from_secs(5)),
+            Error::Timeout(Duration::from_secs(5), None),
             "authored timeout: checkpoint shard violet".into(),
         ),
         "KeyboardInterrupt" => Error::Cancelled,
@@ -795,7 +795,7 @@ fn model_callback(timeout: bool) -> Json {
         move |_: Value| {
             if timeout {
                 return Err(binding::AttachedError::with_message(
-                    Error::Timeout(Duration::from_secs(5)),
+                    Error::Timeout(Duration::from_secs(5), None),
                     "authored timeout: checkpoint shard violet".into(),
                 ));
             }

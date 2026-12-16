@@ -288,8 +288,10 @@ pub enum Error {
     Os(String),
     /// A transport failure (`ConnectionError`).
     Connection(String),
-    /// A connect or request deadline (`TimeoutError`).
-    Timeout(Duration),
+    /// A connect or request deadline (`TimeoutError`): the bound that ran
+    /// out and, when known, what the call was waiting for (`"the session host
+    /// at 127.0.0.1:7447"`).
+    Timeout(Duration, Option<String>),
     /// The call was cancelled (`KeyboardInterrupt`).
     Cancelled,
     /// In-process host exception transport; only bindings construct this.
@@ -385,7 +387,7 @@ impl Error {
             Self::Runtime(_) => ErrorClass::RuntimeError,
             Self::Os(_) => ErrorClass::OSError,
             Self::Connection(_) => ErrorClass::ConnectionError,
-            Self::Timeout(_) => ErrorClass::TimeoutError,
+            Self::Timeout(..) => ErrorClass::TimeoutError,
             Self::Cancelled => ErrorClass::KeyboardInterrupt,
             Self::Attached(attached) => attached.error.class(),
         }
@@ -405,7 +407,7 @@ impl Error {
     pub(crate) fn is_transient(&self) -> bool {
         match self {
             Self::Attached(attached) => attached.error.is_transient(),
-            _ => matches!(self, Self::Connection(_) | Self::Timeout(_)) || self.is_recoverable(),
+            _ => matches!(self, Self::Connection(_) | Self::Timeout(..)) || self.is_recoverable(),
         }
     }
 
@@ -473,7 +475,13 @@ impl fmt::Display for Error {
             Self::Environment(error) => error.fmt(f),
             Self::Model(error) => error.fmt(f),
             Self::InvalidArgument(error) => error.fmt(f),
-            Self::Timeout(duration) => write!(f, "operation timed out after {duration:?}"),
+            Self::Timeout(duration, None) => write!(f, "operation timed out after {duration:?}"),
+            Self::Timeout(duration, Some(waiting)) => {
+                write!(
+                    f,
+                    "operation timed out after {duration:?} waiting for {waiting}"
+                )
+            }
             Self::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -536,8 +544,12 @@ mod tests {
             (Error::invalid_argument("bad seed"), "bad seed"),
             (Error::invalid_address("nope"), "invalid address: nope"),
             (
-                Error::Timeout(Duration::from_secs(5)),
+                Error::Timeout(Duration::from_secs(5), None),
                 "operation timed out after 5s",
+            ),
+            (
+                Error::Timeout(Duration::from_secs(5), Some("the session host".into())),
+                "operation timed out after 5s waiting for the session host",
             ),
             (Error::Cancelled, "cancelled"),
         ];
@@ -576,7 +588,7 @@ mod tests {
                 true,
                 C::ConnectionError,
             ),
-            (Error::Timeout(second), false, true, C::TimeoutError),
+            (Error::Timeout(second, None), false, true, C::TimeoutError),
             (
                 Error::Internal("boom".into()),
                 false,

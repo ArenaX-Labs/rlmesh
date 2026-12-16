@@ -546,7 +546,7 @@ fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeEr
     let recoverable = error.is_recoverable();
     let source = match error {
         GymError::Env(error) => Error::Environment(error),
-        GymError::Timeout(t) => Error::Timeout(t),
+        GymError::Timeout(t) => Error::Timeout(t, None),
         GymError::Closed(why) => Error::Connection(why),
         other => Error::Protocol(other.to_string()),
     };
@@ -589,7 +589,7 @@ fn run_error(error: RuntimeError) -> Error {
             .map(|error| *error)
         {
             Some(Error::Connection(_)) => Error::Connection(message),
-            Some(Error::Timeout(timeout)) => Error::Timeout(timeout),
+            Some(error @ Error::Timeout(..)) => error,
             Some(Error::Environment(env)) => {
                 Error::Environment(crate::EnvironmentError { message, ..env })
             }
@@ -600,7 +600,7 @@ fn run_error(error: RuntimeError) -> Error {
                 class: None,
             }),
         },
-        RuntimeError::OperationTimeout { timeout, .. } => Error::Timeout(timeout),
+        RuntimeError::OperationTimeout { timeout, .. } => Error::Timeout(timeout, None),
         RuntimeError::Protocol(_) => Error::Protocol(message),
         RuntimeError::InvalidSpec(_) => Error::invalid_argument(message),
         _ => Error::Internal(message),

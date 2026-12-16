@@ -176,7 +176,7 @@ fn immediate_remote_completion_observes_handle_cancellation() {
 }
 
 #[test]
-fn a_host_that_never_answers_is_a_timeout_error_naming_the_connect_timeout() {
+fn a_host_that_never_answers_is_a_timeout_error_naming_the_session_host() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = listener.local_addr().unwrap().port();
     let (_, key) = rlmesh_session::address::launch_identity().unwrap();
@@ -191,9 +191,42 @@ fn a_host_that_never_answers_is_a_timeout_error_naming_the_connect_timeout() {
     };
     let waited = started.elapsed();
     assert_eq!(err.class(), ErrorClass::TimeoutError, "{err}");
-    assert_eq!(err.to_string(), "operation timed out after 500ms");
+    assert_eq!(
+        err.to_string(),
+        format!("operation timed out after 500ms waiting for the session host at 127.0.0.1:{base}")
+    );
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(listener);
+}
+
+#[test]
+fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut host = runtime
+        .block_on(rlmesh_session::address::host_at(
+            "127.0.0.1:0".parse().unwrap(),
+            "empty",
+            Duration::from_secs(1),
+            false,
+        ))
+        .unwrap();
+    let Err(err) = RemoteEnv::new(
+        RemoteEnvOptions::default()
+            .address(host.address.participant_invite("env"))
+            .connect_timeout(Duration::from_secs(1)),
+    ) else {
+        panic!("joined an env that never appeared");
+    };
+    let text = err.to_string();
+    assert_eq!(err.class(), ErrorClass::TimeoutError, "{text}");
+    assert!(
+        text.starts_with(
+            "operation timed out after 1s waiting for robot \"env\" to declare its parts in \
+             session "
+        ) && text.ends_with("(robots there: none yet)"),
+        "{text}"
+    );
+    runtime.block_on(host.close()).unwrap();
 }
 
 #[test]

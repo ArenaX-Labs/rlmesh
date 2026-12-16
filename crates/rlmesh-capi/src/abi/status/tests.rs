@@ -73,7 +73,7 @@ fn each_rust_error_returns_its_status_class_and_text() {
             "reset",
         ),
         (
-            rlmesh::Error::Timeout(Duration::from_secs(5)),
+            rlmesh::Error::Timeout(Duration::from_secs(5), None),
             RLMeshStatus::Timeout,
             RLMeshErrorClass::TimeoutError,
             "operation timed out after 5s",

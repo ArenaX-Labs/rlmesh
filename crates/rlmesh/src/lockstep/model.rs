@@ -76,7 +76,7 @@ fn error_of(fault: ModelFault) -> Error {
 
 fn link_error(err: GymError) -> Error {
     match err {
-        GymError::Timeout(t) => Error::Timeout(t),
+        GymError::Timeout(t) => Error::Timeout(t, None),
         other if !other.is_transient() => Error::Protocol(other.to_string()),
         other => Error::Connection(other.to_string()),
     }

@@ -68,7 +68,7 @@ pub(crate) fn lockstep_error(error: crate::lockstep::GymError) -> Error {
     use crate::lockstep::GymError;
     match error {
         error if env_held(&error) => Error::Connection(ENV_HELD.into()),
-        GymError::Timeout(timeout) => Error::Timeout(timeout),
+        GymError::Timeout(timeout) => Error::Timeout(timeout, None),
         GymError::Closed(why) | GymError::Unreachable(why) => Error::Connection(why),
         error @ GymError::Session(_) if !error.is_transient() => Error::Protocol(error.to_string()),
         GymError::Session(error) => Error::Connection(error.to_string()),

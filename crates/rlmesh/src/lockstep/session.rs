@@ -759,6 +759,11 @@ struct Attached {
     address: LockstepAddress,
     parts: Vec<PartSpec>,
     placed: Placed,
+    deadline: tokio::time::Instant,
+}
+
+fn left(deadline: tokio::time::Instant) -> Duration {
+    deadline.saturating_duration_since(tokio::time::Instant::now())
 }
 
 async fn attach_driver(
@@ -766,6 +771,7 @@ async fn attach_driver(
     options: &ConnectOptions,
     ready: impl FnMut(&AuthoritySnapshot) -> bool,
 ) -> Result<Attached, GymError> {
+    let deadline = tokio::time::Instant::now() + options.timeout;
     let (address, placed) = LockstepAddress::place(address, true).await?;
     let id = match &options.id {
         Some(id) => id.clone(),
@@ -776,15 +782,21 @@ async fn attach_driver(
         ParticipantId::new(id).map_err(|e| GymError::Config(e.to_string()))?,
         vec![Role::Controller],
         PriorityClass::Model,
-        options.timeout,
+        left(deadline),
     )
-    .await?;
+    .await
+    .map_err(|err| match err {
+        GymError::Session(SessionError::Timeout(_, waiting)) => {
+            SessionError::Timeout(options.timeout, waiting).into()
+        }
+        other => other,
+    })?;
     let snapshot = match participant
-        .wait_for("the lockstep robot's parts", options.timeout, ready)
+        .wait_for("the lockstep robot's parts", left(deadline), ready)
         .await
     {
         Ok(snapshot) => snapshot,
-        Err(SessionError::Timeout(waited, _)) => {
+        Err(SessionError::Timeout(..)) => {
             let mut there: Vec<String> = participant
                 .authority()
                 .map(|s| s.parts.iter().map(|p| p.owner.to_string()).collect())
@@ -797,7 +809,7 @@ async fn attach_driver(
             };
             participant.close().await;
             return Err(SessionError::Timeout(
-                waited,
+                options.timeout,
                 format!(
                     "robot {:?} to declare its parts in session {} (robots there: {there})",
                     address.robot.as_str(),
@@ -814,6 +826,7 @@ async fn attach_driver(
         address,
         parts,
         placed,
+        deadline,
     })
 }
 
@@ -839,14 +852,18 @@ impl Attached {
         let participant = self.participant;
         let mut group = LeaseGroup::new(participant.id(), &channels, 0);
         // The robot may be re-arming after a stalled run: wait for an armed session and retry a verb that raced the new epoch.
-        let deadline = tokio::time::Instant::now() + timeout;
-        let busy_until = tokio::time::Instant::now() + LEASE_BUSY_GRACE.min(timeout);
+        let deadline = self.deadline;
+        let busy_until = tokio::time::Instant::now() + LEASE_BUSY_GRACE.min(left(deadline));
         let leases = loop {
             participant
-                .wait_for("an armed lockstep session", timeout, |s| {
+                .wait_for("an armed lockstep session", left(deadline), |s| {
                     matches!(s.mode, Mode::Armed | Mode::Active)
                 })
-                .await?;
+                .await
+                .map_err(|err| match err {
+                    SessionError::Timeout(_, waiting) => SessionError::Timeout(timeout, waiting),
+                    other => other,
+                })?;
             let granted = async {
                 participant
                     .declare_binding(fingerprint, &table, channels.clone(), 0.0)
@@ -903,7 +920,12 @@ impl Attached {
                     self.address.robot.clone(),
                     token,
                 );
-                link.wait_ready(timeout).await?;
+                link.wait_ready(left(deadline))
+                    .await
+                    .map_err(|err| match err {
+                        GymError::Timeout(_) => GymError::Timeout(timeout),
+                        other => other,
+                    })?;
                 let owned = owns_links(participant.transport()).then_some(session);
                 (Arc::new(link), owned)
             }

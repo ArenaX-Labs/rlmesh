@@ -267,7 +267,7 @@ async fn bounded<T>(
             let deadline = tokio::time::Instant::now() + timeout;
             tokio::time::timeout_at(deadline, future)
                 .await
-                .map_err(|_| Error::Timeout(timeout))?
+                .map_err(|_| Error::Timeout(timeout, None))?
         }
         None => future.await,
     }

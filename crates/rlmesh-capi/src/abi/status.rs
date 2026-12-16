@@ -480,7 +480,7 @@ pub(crate) fn error_of_class(class: RLMeshErrorClass, message: &str) -> rlmesh::
         RLMeshErrorClass::OSError => Error::Os(message),
         RLMeshErrorClass::ConnectionError => Error::Connection(message),
         RLMeshErrorClass::TimeoutError => rlmesh::binding::AttachedError::with_message(
-            Error::Timeout(std::time::Duration::ZERO),
+            Error::Timeout(std::time::Duration::ZERO, None),
             message,
         ),
         RLMeshErrorClass::KeyboardInterrupt => Error::Cancelled,
