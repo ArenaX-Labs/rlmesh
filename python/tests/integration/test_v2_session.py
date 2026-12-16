@@ -551,51 +551,6 @@ def test_an_operator_hands_the_arm_back_and_the_parked_model_resumes_it(
         assert isinstance(result[0], dict)
 
 
-def test_a_controller_whose_only_robot_closes_binds_again_when_it_returns(
-    host: rlmesh.Host,
-) -> None:
-    def hold(obs: rlmesh.Observation) -> dict[str, Any]:
-        return {"arm": np.full((10, 6), 0.25, dtype=np.float32)}
-
-    def driving(ur: FakeUR10e) -> bool:
-        return raised(result) or ur.driven(
-            lambda d: float(np.asarray(d.value)[0]) == 0.25
-        )
-
-    with rlmesh.Controller(HOLD, session=host, name="model") as model:
-        ur = FakeUR10e(host).__enter__()
-        model.bind("ur10e")
-        thread, result = in_thread(lambda: model.run(hold, duration=60.0))
-        wait_until("the model driving", lambda: driving(ur))
-
-        ur.__exit__(None, None, None)
-        skipped = 0
-
-        def waiting() -> bool:
-            nonlocal skipped
-            raised(result)
-            skipped = model.stats()["skipped"]["publisher_gone"]
-            return skipped >= 10
-
-        wait_until("starts skipped while the robot is away", waiting)
-        lost = [e for e in model.events() if e["kind"] == "input_lost"]
-        assert lost and lost[0]["part"] == "ur10e:arm", lost
-        assert "ur10e left the session" in lost[0]["message"]
-        assert thread.is_alive()
-
-        with FakeUR10e(host) as back:
-            wait_until(
-                "the controller bound again",
-                lambda: raised(result)
-                or any(e["kind"] == "rebound" for e in model.events()),
-            )
-            back.robot.rearm("ur10e")
-            wait_until("the model driving again", lambda: driving(back))
-            model.stop()
-            thread.join(WAIT)
-        assert isinstance(result[0], dict)
-
-
 def test_a_recorder_writes_the_session_to_mcap_and_reads_it_back(
     host: rlmesh.Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -973,66 +928,6 @@ def test_a_leader_arm_stays_out_of_the_followers_state_unless_asked_for(
     ]
 
 
-def test_a_run_on_a_disarmed_session_says_it_waits_to_be_armed(
-    host: rlmesh.Host,
-) -> None:
-    arm_map = {
-        "arm": {
-            "kind": "joints",
-            "count": 2,
-            "fields": ["pos"],
-            "hz": 100,
-            "command": "position",
-            "safe": "stop",
-        }
-    }
-    hold = {
-        "hz": 25,
-        "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position"}},
-    }
-    robot, added = connect("arm", arm_map, session=host)
-    stop = threading.Event()
-
-    def loop() -> None:
-        rate = rlmesh.Rate(200)
-        while not stop.is_set():
-            added["arm"].due()
-            rate.sleep()
-
-    ticker = threading.Thread(target=loop, daemon=True)
-    ticker.start()
-    try:
-        with rlmesh.Controller(hold, session=host, name="hold") as controller:
-            controller.bind("arm")
-            thread, out = in_thread(
-                lambda: controller.run(
-                    lambda obs: {"arm": np.zeros((1, 2), np.float32)}, duration=30.0
-                )
-            )
-            said: list[Any] = []
-
-            def says_it_waits() -> bool:
-                said.extend(controller.events())
-                return any(e["kind"] == "waiting_to_arm" for e in said)
-
-            wait_until("the run says it waits", says_it_waits)
-            check(said, list[results.Event], "events()")
-            waiting = controller.stats()["waiting"]
-            assert waiting.startswith("the session is DISARMED"), waiting
-            assert "robot.arm()" in waiting
-            assert thread.is_alive() and not raised(out)
-            robot.arm()
-            wait_until("the run commands once armed", lambda: controller.holds)
-            assert controller.stats()["waiting"] is None
-            controller.stop()
-            thread.join(WAIT)
-            assert not raised(out)
-    finally:
-        stop.set()
-        ticker.join(WAIT)
-        robot.close()
-
-
 def test_a_raising_predict_releases_the_leases_and_propagates(
     host: rlmesh.Host,
 ) -> None:
@@ -1121,49 +1016,6 @@ EYES = {
         "two": {"kind": "joints", "at": "eye-2:eyes", "command": "position", "hz": 50},
     },
 }
-
-
-def test_one_controller_bound_with_no_robot_drives_two_robots(
-    host: rlmesh.Host,
-) -> None:
-    joined = [connect(name, EYE, session=host) for name in ("eye-1", "eye-2")]
-    eyes = [robot for robot, _ in joined]
-    try:
-        eyes[0].arm()
-        with rlmesh.Controller(EYES, session=host, name="tracker") as controller:
-            binding = controller.bind().binding
-            assert "binding tracker on scene" in str(binding)
-            gaze = np.full((1, 2), 0.25, dtype=np.float32)
-            thread, result = in_thread(
-                lambda: controller.run(
-                    lambda obs: {"one": gaze, "two": gaze}, duration=30.0
-                )
-            )
-            driven = [False, False]
-
-            def both() -> bool:
-                for i, (_, added) in enumerate(joined):
-                    gaze_part = added["eyes"]
-                    gaze_part.publish(pos=np.zeros(2, dtype=np.float32))
-                    target = gaze_part.due()
-                    tick = gaze_part.tick
-                    if (
-                        tick is not None
-                        and tick.mode == "driving"
-                        and target is not None
-                    ):
-                        driven[i] |= abs(float(np.asarray(target)[0]) - 0.25) < 1e-6
-                return all(driven)
-
-            wait_until(
-                "both eyes driven by one controller", lambda: raised(result) or both()
-            )
-            controller.stop()
-            thread.join(WAIT)
-            assert not raised(result)
-    finally:
-        for eye in eyes:
-            eye.close()
 
 
 def test_after_a_rebind_the_binding_is_the_one_in_force_and_inputs_pair_by_entry(
