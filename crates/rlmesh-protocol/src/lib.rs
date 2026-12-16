@@ -16,6 +16,8 @@
 //!   `Signed`, replay windows, the IK handshake and pairing), with the caller's
 //!   randomness.
 //! - [`cache`]: a controller's input cache and history windows.
+//! - [`chunk_schedule`]: when each action chunk of one lane is predicted, and from which
+//!   observation, under a simulated inference delay.
 //! - [`schedule`]: controller starts, slowdown reporting and start-grid phase
 //!   alignment.
 //! - [`spec`]: the physical-AI layer: kinds, robot maps and controller specs, binding and
@@ -114,6 +116,7 @@ mod float {
 pub mod auth;
 pub mod authority;
 pub mod cache;
+pub mod chunk_schedule;
 pub mod clock;
 pub mod crypto;
 pub mod datagram;
