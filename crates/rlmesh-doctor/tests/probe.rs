@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -5,9 +7,12 @@ use rlmesh_spaces::spaces::{BoxSpaceBuilder, DictSpaceBuilder};
 use rlmesh_spaces::{DType, SpaceSpec as WireSpec};
 use serde_json::json;
 
-use super::*;
 use rlmesh::spaces::Space;
 use rlmesh::{Env, EnvServer, EnvServerOptions, InfoDict, Value};
+use rlmesh_doctor::{
+    ADAPTER_LESS, BenchOptions, CheckStatus, EnvProbeOptions, ModelProbeOptions, ProbeReport,
+    ProbeSubject, SYNTHETIC_ENV_ID, bench_model, failed_handshake, probe_env, probe_model,
+};
 
 fn observation_space() -> WireSpec {
     DictSpaceBuilder::new()
@@ -272,6 +277,8 @@ fn a_model_is_checked_against_its_spec_or_its_reference_env() {
         (Some(adapter_less), None, CheckStatus::Warn, String::new()),
         (None, None, CheckStatus::Fail, String::new()),
     ];
+    let unreached = failed_handshake(ProbeSubject::Model, "");
+    let model_checks: Vec<&str> = unreached.checks.iter().map(|c| c.name.as_str()).collect();
     for (describe, reference_env, handshake, env_id) in cases {
         let report = probe_model(
             &address,
@@ -282,7 +289,7 @@ fn a_model_is_checked_against_its_spec_or_its_reference_env() {
             },
         );
         let names: Vec<&str> = report.checks.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, model::MODEL_CHECK_NAMES);
+        assert_eq!(names, model_checks);
         assert_eq!(report.checks[0].status, handshake, "{:#?}", report.checks);
         assert_eq!(report.env.env_id, env_id);
         if handshake == CheckStatus::Warn {

@@ -193,6 +193,3 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     };
     sorted[((last as f64 * p).round() as usize).min(last)]
 }
-
-#[cfg(test)]
-mod tests;
