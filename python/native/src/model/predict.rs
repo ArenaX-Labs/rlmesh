@@ -484,7 +484,7 @@ fn call_batched(
 }
 
 #[cfg(test)]
-mod review_regressions {
+mod tests {
     use super::*;
     use pyo3::types::PyDictMethods;
     use rlmesh::binding::model::PredictFn;
