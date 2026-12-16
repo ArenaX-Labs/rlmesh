@@ -286,7 +286,6 @@ impl Participant {
             key_work,
             keys_changed,
             heartbeat: std::sync::OnceLock::new(),
-            #[cfg(feature = "gateway")]
             relay: Mutex::new(None),
             keys: keys.clone(),
             id: config.id.clone(),
@@ -336,15 +335,12 @@ impl Participant {
                     let mut bytes = sample.payload().to_bytes().into_owned();
                     let echo = lock(link).echo(&key, &mut bytes);
                     match echo {
-                        #[cfg(feature = "gateway")]
                         Ok(echo) => match &*lock(&shared.relay) {
                             Some(relay) => {
                                 let _ = relay.send(echo);
                             }
                             None => *lock(&shared.completed) = Some(echo.complete(t4)),
                         },
-                        #[cfg(not(feature = "gateway"))]
-                        Ok(echo) => *lock(&shared.completed) = Some(echo.complete(t4)),
                         Err(err) => debug!(%err, "heartbeat echo dropped"),
                     }
                 }
