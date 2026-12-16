@@ -276,7 +276,7 @@ fn finish_route_frames_inner(
 }
 
 #[cfg(test)]
-mod input_context_tests {
+mod tests {
     use std::collections::BTreeMap;
 
     use rlmesh_spaces::{DType, Tensor};

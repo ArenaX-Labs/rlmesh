@@ -119,44 +119,6 @@ fn default_handler(warning: &Warning) {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::Error;
-
-    pub(crate) static HANDLER_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn categories_follow_python() {
-        use WarningCategory::*;
-        assert!(WorkflowEditionWarning.is_subclass_of(UserWarning));
-        assert!(UserWarning.is_subclass_of(UserWarning));
-        assert!(!UserWarning.is_subclass_of(WorkflowEditionWarning));
-        assert!(!RuntimeWarning.is_subclass_of(UserWarning));
-        let warning = Warning {
-            category: RuntimeWarning,
-            message: "short chunk".into(),
-        };
-        assert_eq!(warning.to_string(), "RuntimeWarning: short chunk");
-    }
-
-    #[test]
-    fn a_failing_handler_fails_the_warning_call() {
-        let _guard = HANDLER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink = seen.clone();
-        set_warning_handler(Some(Box::new(move |warning: &Warning| {
-            sink.lock().unwrap().push(warning.clone());
-            Err(Error::Runtime("warnings are errors".into()))
-        })));
-        let err = warn(WarningCategory::UserWarning, "careful").unwrap_err();
-        set_warning_handler(None);
-        assert_eq!(err.to_string(), "warnings are errors");
-        assert_eq!(seen.lock().unwrap()[0].message, "careful");
-        assert!(warn(WarningCategory::UserWarning, "careful").is_ok());
-    }
-}
-
 type WarningRequest = (Warning, std::sync::mpsc::SyncSender<Result<()>>);
 
 #[derive(Clone)]
@@ -229,4 +191,42 @@ pub(crate) async fn blocking<R: Send + 'static>(
         }
     })
     .await
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::Error;
+
+    pub(crate) static HANDLER_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn categories_follow_python() {
+        use WarningCategory::*;
+        assert!(WorkflowEditionWarning.is_subclass_of(UserWarning));
+        assert!(UserWarning.is_subclass_of(UserWarning));
+        assert!(!UserWarning.is_subclass_of(WorkflowEditionWarning));
+        assert!(!RuntimeWarning.is_subclass_of(UserWarning));
+        let warning = Warning {
+            category: RuntimeWarning,
+            message: "short chunk".into(),
+        };
+        assert_eq!(warning.to_string(), "RuntimeWarning: short chunk");
+    }
+
+    #[test]
+    fn a_failing_handler_fails_the_warning_call() {
+        let _guard = HANDLER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        set_warning_handler(Some(Box::new(move |warning: &Warning| {
+            sink.lock().unwrap().push(warning.clone());
+            Err(Error::Runtime("warnings are errors".into()))
+        })));
+        let err = warn(WarningCategory::UserWarning, "careful").unwrap_err();
+        set_warning_handler(None);
+        assert_eq!(err.to_string(), "warnings are errors");
+        assert_eq!(seen.lock().unwrap()[0].message, "careful");
+        assert!(warn(WarningCategory::UserWarning, "careful").is_ok());
+    }
 }

@@ -7,8 +7,6 @@
 mod invariants;
 pub mod schema;
 pub mod stamp;
-#[cfg(test)]
-mod tests;
 mod trajectory;
 mod video;
 
@@ -693,3 +691,6 @@ fn list_files(dir: &Path, root: &Path) -> std::io::Result<Vec<EpisodeFile>> {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
+
+#[cfg(test)]
+mod tests;

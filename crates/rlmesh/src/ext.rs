@@ -375,7 +375,7 @@ pub fn unregister_entrypoint(
 pub use crate::address::ConnectAddress;
 
 #[cfg(test)]
-mod cancellation_regressions {
+mod tests {
     use super::*;
 
     #[test]

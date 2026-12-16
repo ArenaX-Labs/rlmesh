@@ -463,7 +463,7 @@ impl ModelRouteSetup for ServedRoutes {
 }
 
 #[cfg(test)]
-mod horizon_envelope_tests {
+mod tests {
     use super::envelope_execution_horizon as read;
 
     #[test]

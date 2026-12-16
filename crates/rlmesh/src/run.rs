@@ -13,9 +13,6 @@ pub(crate) mod routes;
 pub mod runtime;
 mod targets;
 
-#[cfg(test)]
-mod tests;
-
 pub use bind::Binding;
 pub use hooks::{RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
@@ -156,3 +153,6 @@ pub(crate) fn adapted_env(
 ) -> EnvTarget<'static> {
     EnvTarget(targets::EnvKind::Adapted(adapter))
 }
+
+#[cfg(test)]
+mod tests;

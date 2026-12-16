@@ -3,8 +3,6 @@ pub(crate) mod artifacts;
 mod capture;
 mod export;
 mod records;
-#[cfg(test)]
-mod tests;
 /// The video writer behind capture; hidden and semver-exempt.
 #[doc(hidden)]
 pub mod video;
@@ -516,3 +514,6 @@ impl Recorder {
         .await?
     }
 }
+
+#[cfg(test)]
+mod tests;

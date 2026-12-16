@@ -38,6 +38,4 @@ pub(crate) use types::{EpisodeInfo, HistoryFrame, ModelObservation, ModelRouteCo
 pub(crate) use worker::{ModelWorker, RunLocalOptions};
 
 #[cfg(test)]
-mod facade_tests;
-#[cfg(test)]
 mod tests;

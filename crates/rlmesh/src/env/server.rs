@@ -18,9 +18,6 @@ mod build;
 mod runner;
 mod wrappers;
 
-#[cfg(test)]
-mod cancellation_tests;
-
 use runner::{BackgroundCancel, CancelProbe, cleanup_ready, run};
 pub(crate) use wrappers::Tagged;
 
@@ -661,3 +658,6 @@ fn join(handle: JoinHandle<Result<()>>) -> Result<()> {
         ))
     })
 }
+
+#[cfg(test)]
+mod tests;

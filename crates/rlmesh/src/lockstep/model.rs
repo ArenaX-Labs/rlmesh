@@ -30,9 +30,6 @@ mod link;
 mod served;
 mod service;
 
-#[cfg(all(test, target_os = "linux"))]
-mod reach_tests;
-
 pub use link::{DEFAULT_TIMEOUT, ModelBinding, ModelConnection, ModelLink};
 pub use served::ServedModel;
 
@@ -105,3 +102,6 @@ pub struct ModelService<H> {
     fuses: bool,
     batching: Option<Batching>,
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

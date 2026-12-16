@@ -363,8 +363,9 @@ mod leaving {
 }
 
 #[cfg(test)]
-mod rejoin_tests {
+mod tests {
     use super::*;
+    use crate::lockstep::linked_host::{LinkedHost, timer_survives};
     use crate::lockstep::model::{ModelBinding, ModelConnection};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -406,12 +407,6 @@ mod rejoin_tests {
         served.await.unwrap().unwrap();
         target.close().await.unwrap();
     }
-}
-
-#[cfg(test)]
-mod blocking_tests {
-    use super::*;
-    use crate::lockstep::linked_host::{LinkedHost, timer_survives};
 
     #[test]
     fn dropping_a_model_answering_in_a_session_takes_no_wakeup_of_another_future() {
