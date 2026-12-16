@@ -663,7 +663,11 @@ mod tests {
         vw.finish().expect("finish")
     }
 
-    fn ffprobe(path: &Path) -> Option<(String, u32, u32, u32)> {
+    const NEEDS_FFMPEG: &str = "this test needs ffmpeg (with libx264) and ffprobe on PATH; \
+                                both ship in the ffmpeg package (apt install ffmpeg, \
+                                brew install ffmpeg)";
+
+    fn ffprobe(path: &Path) -> (String, u32, u32, u32) {
         let output = std::process::Command::new("ffprobe")
             .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
             .args([
@@ -673,7 +677,7 @@ mod tests {
             .args(["-of", "default=noprint_wrappers=1"])
             .arg(path)
             .output()
-            .ok()?;
+            .unwrap_or_else(|err| panic!("ffprobe could not run ({err}): {NEEDS_FFMPEG}"));
         assert!(output.status.success(), "ffprobe {}", path.display());
         let text = String::from_utf8(output.stdout).expect("utf-8");
         let field = |key: &str| {
@@ -683,12 +687,12 @@ mod tests {
                 .to_string()
         };
         let number = |key: &str| field(key).parse::<u32>().expect("number");
-        Some((
+        (
             field("codec_name"),
             number("nb_read_frames"),
             number("width"),
             number("height"),
-        ))
+        )
     }
 
     #[test]
@@ -697,13 +701,8 @@ mod tests {
             (VideoCodec::Av1, ("av1", 64)),
             (VideoCodec::H264, ("h264", 66)),
         ] {
-            let encoding = match Encoding::resolve(codec, 60, None) {
-                Ok(encoding) => encoding,
-                Err(err) => {
-                    eprintln!("skipping {codec}: {err}");
-                    continue;
-                }
-            };
+            let encoding = Encoding::resolve(codec, 60, None)
+                .unwrap_or_else(|err| panic!("{codec}: {err}\n{NEEDS_FFMPEG}"));
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("camera.mp4");
             let mut vw = ThreadedVideoWriter::create(&path, 65, 48, 30, &encoding).expect("create");
@@ -712,11 +711,11 @@ mod tests {
             }
             let stats = vw.finish().expect("finish");
             assert_eq!((stats.frame_count, stats.width), (5, expected.1), "{codec}");
-            let Some(probed) = ffprobe(&path) else {
-                eprintln!("skipping {codec} playback: ffprobe is not installed");
-                continue;
-            };
-            assert_eq!(probed, (expected.0.into(), 5, expected.1, 48), "{codec}");
+            assert_eq!(
+                ffprobe(&path),
+                (expected.0.into(), 5, expected.1, 48),
+                "{codec}"
+            );
         }
     }
 
