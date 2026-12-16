@@ -120,7 +120,9 @@ impl RemoteEnv {
     }
 
     /// Apply one action: `(observation, reward, terminated, truncated,
-    /// info)`; `info` carries `episode_ids` and `completed_episodes`.
+    /// info)`; `info` carries `episode_ids` and `completed_episodes` (`1` on a
+    /// step the env reports terminated or truncated, a step after the episode
+    /// ended without a reset included, else `0`).
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;

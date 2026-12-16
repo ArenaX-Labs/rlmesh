@@ -172,8 +172,9 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
             Besides the env's own keys, the info carries two runtime-reserved
             keys on every step: ``episode_ids`` (the runtime-minted episode id
             per lane) and ``completed_episodes`` (how many lanes' episodes
-            ended on this step, ``0`` when none did). An env key of the same
-            name wins and shadows the runtime's; the client logs that once.
+            ended on this step, ``0`` when none did; a lane stepped after its
+            episode ended, without a reset, does not count). An env key of the
+            same name wins and shadows the runtime's; the client logs that once.
         """
         if self._gym_values and not isinstance(actions, list):
             actions = cast("ActionT", self._codecs()[1](actions))

@@ -95,9 +95,10 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
             Observation, reward, terminated flag, truncated flag, and step info.
             Besides the env's own keys, the info carries two runtime-reserved
             keys on every step: ``episode_ids`` (the runtime-minted episode id,
-            as a one-element list) and ``completed_episodes`` (``1`` on the
-            step that ends an episode, else ``0``). An env key of the same name
-            wins and shadows the runtime's; the client logs that once.
+            as a one-element list) and ``completed_episodes`` (``1`` on a step
+            the env reports terminated or truncated, a step after the episode
+            ended without a reset included, else ``0``). An env key of the same
+            name wins and shadows the runtime's; the client logs that once.
         """
         if self._drives_view:
             entries = cast("dict[str, Any]", cast("Any", self.action_space).spaces)
