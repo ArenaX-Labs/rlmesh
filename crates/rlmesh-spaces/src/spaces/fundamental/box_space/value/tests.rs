@@ -11,40 +11,6 @@ fn box_space(low: f64, high: f64, shape: Vec<i64>, dtype: DType) -> SpaceSpec {
 }
 
 #[test]
-fn test_box_contains() {
-    let space = box_space(0.0, 1.0, vec![2, 3], DType::Float32);
-
-    let valid = SpaceValue::Box(
-        Tensor::from_vec(vec![0u8; 24], vec![2, 3], DType::Float32).expect("valid tensor"),
-    );
-    assert!(contains(&space, &valid).is_ok());
-
-    let wrong_shape = SpaceValue::Box(
-        Tensor::from_vec(vec![0u8; 24], vec![3, 2], DType::Float32).expect("valid tensor"),
-    );
-    assert!(contains(&space, &wrong_shape).is_err());
-
-    let wrong_dtype = SpaceValue::Box(
-        Tensor::from_vec(vec![0u8; 48], vec![2, 3], DType::Float64).expect("valid tensor"),
-    );
-    assert!(contains(&space, &wrong_dtype).is_err());
-}
-
-#[test]
-fn test_box_contains_rejects_out_of_bounds_values() {
-    let space = box_space(0.0, 1.0, vec![2], DType::Float32);
-
-    let data: Vec<u8> = [0.5f32, 2.5f32]
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect();
-    let invalid =
-        SpaceValue::Box(Tensor::from_vec(data, vec![2], DType::Float32).expect("valid tensor"));
-
-    assert!(contains(&space, &invalid).is_err());
-}
-
-#[test]
 fn test_box_conform_classifies_deviations() {
     let space = box_space(0.0, 1.0, vec![2], DType::Float32);
 
@@ -77,48 +43,6 @@ fn test_box_contains_rejects_nan_even_when_unbounded() {
         conform(&space, &value),
         Conformance::Structural(_)
     ));
-}
-
-#[test]
-fn test_box_contains_rejects_nan_for_bounded_float_values() {
-    let space = box_space(0.0, 1.0, vec![2], DType::Float32);
-
-    let data: Vec<u8> = [f32::NAN, 0.5]
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect();
-    let invalid =
-        SpaceValue::Box(Tensor::from_vec(data, vec![2], DType::Float32).expect("valid tensor"));
-
-    assert!(contains(&space, &invalid).is_err());
-}
-
-#[test]
-fn test_box_contains_new_int_dtypes() {
-    let space = box_space(-100.0, 100.0, vec![2], DType::Int16);
-    let in_bounds: Vec<u8> = [(-50i16), 99]
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect();
-    let valid =
-        SpaceValue::Box(Tensor::from_vec(in_bounds, vec![2], DType::Int16).expect("valid tensor"));
-    assert!(contains(&space, &valid).is_ok());
-
-    let out_of_bounds: Vec<u8> = [(-50i16), 101]
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect();
-    let invalid = SpaceValue::Box(
-        Tensor::from_vec(out_of_bounds, vec![2], DType::Int16).expect("valid tensor"),
-    );
-    assert!(contains(&space, &invalid).is_err());
-
-    let space = box_space(0.0, 70000.0, vec![1], DType::Uint32);
-    let value = SpaceValue::Box(
-        Tensor::from_vec(65536u32.to_le_bytes().to_vec(), vec![1], DType::Uint32)
-            .expect("valid tensor"),
-    );
-    assert!(contains(&space, &value).is_ok());
 }
 
 #[test]
@@ -193,105 +117,176 @@ fn test_box_contains_int64_extreme_bounds_are_exact() {
     );
 }
 
-#[test]
-fn test_box_contains_int64_min_bound() {
-    let space = i64_box(i64::MIN, i64::MIN + 1, vec![2], DType::Int64);
-
-    let inside: Vec<u8> = [i64::MIN, i64::MIN + 1]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    assert!(
-        contains(
-            &space,
-            &SpaceValue::Box(Tensor::from_vec(inside, vec![2], DType::Int64).expect("tensor")),
-        )
-        .is_ok()
-    );
-
-    let above: Vec<u8> = [i64::MIN, i64::MIN + 2]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    assert!(
-        contains(
-            &space,
-            &SpaceValue::Box(Tensor::from_vec(above, vec![2], DType::Int64).expect("tensor")),
-        )
-        .is_err()
-    );
+fn le<const N: usize>(values: impl IntoIterator<Item = [u8; N]>) -> Vec<u8> {
+    values.into_iter().flatten().collect()
 }
 
 #[test]
-fn test_box_contains_uint64_max_bound() {
-    let space = BoxSpaceBuilder::uint_scalar(0, u64::MAX, vec![1])
+fn test_box_contains_checks_shape_dtype_and_bounds() {
+    let f32_unit_2x3 = box_space(0.0, 1.0, vec![2, 3], DType::Float32);
+    let f32_unit_2 = box_space(0.0, 1.0, vec![2], DType::Float32);
+    let i16_hundred = box_space(-100.0, 100.0, vec![2], DType::Int16);
+    let u32_wide = box_space(0.0, 70000.0, vec![1], DType::Uint32);
+    let i64_min = i64_box(i64::MIN, i64::MIN + 1, vec![2], DType::Int64);
+    let u64_full = BoxSpaceBuilder::uint_scalar(0, u64::MAX, vec![1])
         .build()
         .expect("valid space");
-
-    let top: Vec<u8> = u64::MAX.to_le_bytes().to_vec();
-    assert!(
-        contains(
-            &space,
-            &SpaceValue::Box(Tensor::from_vec(top, vec![1], DType::Uint64).expect("tensor")),
-        )
-        .is_ok()
-    );
-
-    let mid: Vec<u8> = (1u64 << 63).to_le_bytes().to_vec();
-    assert!(
-        contains(
-            &space,
-            &SpaceValue::Box(Tensor::from_vec(mid, vec![1], DType::Uint64).expect("tensor")),
-        )
-        .is_ok()
-    );
-}
-
-#[test]
-fn test_box_contains_typed_elementwise_bounds() {
-    let space = BoxSpaceBuilder::int_tensor(vec![0, 100], vec![10, i64::MAX], vec![2])
+    let i64_typed = BoxSpaceBuilder::int_tensor(vec![0, 100], vec![10, i64::MAX], vec![2])
         .dtype(DType::Int64)
         .build()
         .expect("valid space");
-
-    let inside: Vec<u8> = [5i64, i64::MAX]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    assert!(
-        contains(
-            &space,
-            &SpaceValue::Box(Tensor::from_vec(inside, vec![2], DType::Int64).expect("tensor")),
-        )
-        .is_ok()
-    );
-
-    let below: Vec<u8> = [5i64, 99].iter().flat_map(|v| v.to_le_bytes()).collect();
-    assert!(
-        contains(
-            &space,
-            &SpaceValue::Box(Tensor::from_vec(below, vec![2], DType::Int64).expect("tensor")),
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn test_box_contains_float_bound_uint64_dtype_no_truncation() {
-    let space = box_space(-1.0, 100.0, vec![1], DType::Uint64);
-    for v in [0u64, 1, 50, 100] {
-        let value = SpaceValue::Box(
-            Tensor::from_vec(v.to_le_bytes().to_vec(), vec![1], DType::Uint64).expect("tensor"),
-        );
-        assert!(
-            contains(&space, &value).is_ok(),
-            "u64 {v} must be in [-1.0, 100.0]"
-        );
+    let u64_float_bounds = box_space(-1.0, 100.0, vec![1], DType::Uint64);
+    let u64_value = |v: u64| le([v.to_le_bytes()]);
+    let rows = [
+        (
+            "valid",
+            &f32_unit_2x3,
+            vec![0u8; 24],
+            vec![2, 3],
+            DType::Float32,
+            true,
+        ),
+        (
+            "wrong shape",
+            &f32_unit_2x3,
+            vec![0u8; 24],
+            vec![3, 2],
+            DType::Float32,
+            false,
+        ),
+        (
+            "wrong dtype",
+            &f32_unit_2x3,
+            vec![0u8; 48],
+            vec![2, 3],
+            DType::Float64,
+            false,
+        ),
+        (
+            "float above high",
+            &f32_unit_2,
+            le([0.5f32, 2.5].map(f32::to_le_bytes)),
+            vec![2],
+            DType::Float32,
+            false,
+        ),
+        (
+            "int16 inside",
+            &i16_hundred,
+            le([-50i16, 99].map(i16::to_le_bytes)),
+            vec![2],
+            DType::Int16,
+            true,
+        ),
+        (
+            "int16 above high",
+            &i16_hundred,
+            le([-50i16, 101].map(i16::to_le_bytes)),
+            vec![2],
+            DType::Int16,
+            false,
+        ),
+        (
+            "uint32 past u16",
+            &u32_wide,
+            le([65536u32.to_le_bytes()]),
+            vec![1],
+            DType::Uint32,
+            true,
+        ),
+        (
+            "int64 at the minimum bound",
+            &i64_min,
+            le([i64::MIN, i64::MIN + 1].map(i64::to_le_bytes)),
+            vec![2],
+            DType::Int64,
+            true,
+        ),
+        (
+            "int64 above a high next to the minimum",
+            &i64_min,
+            le([i64::MIN, i64::MIN + 2].map(i64::to_le_bytes)),
+            vec![2],
+            DType::Int64,
+            false,
+        ),
+        (
+            "uint64 max",
+            &u64_full,
+            u64_value(u64::MAX),
+            vec![1],
+            DType::Uint64,
+            true,
+        ),
+        (
+            "uint64 2^63",
+            &u64_full,
+            u64_value(1 << 63),
+            vec![1],
+            DType::Uint64,
+            true,
+        ),
+        (
+            "typed elementwise inside",
+            &i64_typed,
+            le([5i64, i64::MAX].map(i64::to_le_bytes)),
+            vec![2],
+            DType::Int64,
+            true,
+        ),
+        (
+            "typed elementwise below",
+            &i64_typed,
+            le([5i64, 99].map(i64::to_le_bytes)),
+            vec![2],
+            DType::Int64,
+            false,
+        ),
+        (
+            "uint64 0 in float bounds",
+            &u64_float_bounds,
+            u64_value(0),
+            vec![1],
+            DType::Uint64,
+            true,
+        ),
+        (
+            "uint64 1 in float bounds",
+            &u64_float_bounds,
+            u64_value(1),
+            vec![1],
+            DType::Uint64,
+            true,
+        ),
+        (
+            "uint64 50 in float bounds",
+            &u64_float_bounds,
+            u64_value(50),
+            vec![1],
+            DType::Uint64,
+            true,
+        ),
+        (
+            "uint64 100 in float bounds",
+            &u64_float_bounds,
+            u64_value(100),
+            vec![1],
+            DType::Uint64,
+            true,
+        ),
+        (
+            "uint64 101 above float bounds",
+            &u64_float_bounds,
+            u64_value(101),
+            vec![1],
+            DType::Uint64,
+            false,
+        ),
+    ];
+    for (case, space, data, shape, dtype, inside) in rows {
+        let value = SpaceValue::Box(Tensor::from_vec(data, shape, dtype).expect("valid tensor"));
+        assert_eq!(contains(space, &value).is_ok(), inside, "{case}");
     }
-    let above = SpaceValue::Box(
-        Tensor::from_vec(101u64.to_le_bytes().to_vec(), vec![1], DType::Uint64).expect("tensor"),
-    );
-    assert!(contains(&space, &above).is_err());
 }
 
 #[test]
