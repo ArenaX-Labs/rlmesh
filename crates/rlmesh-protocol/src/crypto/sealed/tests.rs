@@ -281,7 +281,10 @@ fn seq_exhaustion_stops_the_flow() {
         Err(SealError::SeqExhausted(Kind::Sample))
     );
     let mut out = vec![9];
-    assert!(tx.seal_to(Kind::Sample, KEYEXPR, b"x", &mut out).is_err());
+    assert_eq!(
+        tx.seal_to(Kind::Sample, KEYEXPR, b"x", &mut out),
+        Err(SealError::SeqExhausted(Kind::Sample))
+    );
     assert_eq!(out, [9], "unchanged on error");
     assert!(tx.seal(Kind::Applied, KEYEXPR, b"x").is_ok());
 }

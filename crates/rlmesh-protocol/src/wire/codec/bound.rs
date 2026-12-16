@@ -375,7 +375,10 @@ mod tests {
         .concat();
         let lens = |max| each(&two, "t", (1, max, 0), |b| Ok(b.len()));
         assert_eq!(lens(2).expect("at the cap"), [2, 2]);
-        assert!(lens(1).is_err());
+        assert_eq!(
+            lens(1).err().and_then(|e| e.why_unread()),
+            Some(Unread::TooLarge("t"))
+        );
         let packed = [
             delimited(1, b"x"),
             delimited(
@@ -390,13 +393,23 @@ mod tests {
             each_u32(&packed, "t", (2, 4)).expect("at the cap"),
             [1, 300, 70_000, u32::MAX]
         );
-        assert!(each_u32(&packed, "t", (2, 3)).is_err());
+        assert_eq!(
+            each_u32(&packed, "t", (2, 3))
+                .err()
+                .and_then(|e| e.why_unread()),
+            Some(Unread::TooLarge("t"))
+        );
         let ten = |last: u8| delimited(2, &[[0xff; 9].as_slice(), &[last]].concat());
         assert_eq!(
             each_u32(&ten(0x01), "t", (2, 1)).expect("ten bytes"),
             [u32::MAX]
         );
-        assert!(each_u32(&ten(0x02), "t", (2, 1)).is_err());
+        assert_eq!(
+            each_u32(&ten(0x02), "t", (2, 1))
+                .err()
+                .and_then(|e| e.why_unread()),
+            Some(Unread::Malformed("packed varint"))
+        );
     }
 
     #[test]
@@ -435,9 +448,9 @@ mod tests {
         let mut key = vec![0x2a, 0x81, 0x02];
         key.extend([1; 257]);
         assert_eq!(refused(&key, &KEY), Some(Unread::TooLarge("key")));
-        assert!(
-            check(&key[..key.len() - 1], &KEY).is_err(),
-            "a length past the end"
+        assert_eq!(
+            refused(&key[..key.len() - 1], &KEY),
+            Some(Unread::Malformed("length past the end"))
         );
     }
 }

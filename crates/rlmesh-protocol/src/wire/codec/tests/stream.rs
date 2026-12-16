@@ -1,4 +1,5 @@
 use super::*;
+use crate::wire::error::WireError;
 
 fn applied_sample() -> Sample {
     Sample {
@@ -57,8 +58,15 @@ fn samples_are_plain_protobuf_with_the_payload_neither_copied_on_send_nor_on_rec
         mode: 99,
         ..pb::Applied::default()
     });
-    assert!(decode_sample(Bytes::from(bad.encode_to_vec())).is_err());
-    assert!(decode_sample(Bytes::from_static(b"\xff\xff")).is_err());
+    assert!(malformed(
+        decode_sample(Bytes::from(bad.encode_to_vec())),
+        "edge mode",
+        "unknown value 99"
+    ));
+    assert!(matches!(
+        decode_sample(Bytes::from_static(b"\xff\xff")),
+        Err(WireError::Protobuf(_))
+    ));
     g.check();
 }
 
@@ -95,7 +103,11 @@ fn batches_round_trip_with_their_gaps() {
     assert!(buf.as_ptr_range().contains(&decoded.payload.as_ptr()));
     let mut huge = batch;
     huge.samples = vec![huge.samples[0]; MAX_BATCH + 1];
-    assert!(encode_batch(&huge).is_err());
+    assert!(malformed(
+        encode_batch(&huge),
+        "sample batch",
+        "257 samples"
+    ));
     g.check();
 }
 
@@ -147,10 +159,18 @@ fn chunks_round_trip_through_plain_protobuf_without_copying_the_actions() {
 
     let mut huge = chunk.clone();
     huge.count = u32::try_from(MAX_CHUNK_ACTIONS + 1).expect("count");
-    assert!(encode_chunk(&huge).is_err());
+    assert!(malformed(
+        encode_chunk(&huge),
+        "action chunk",
+        "1025 actions"
+    ));
     let mut no_binding = pb::ActionChunk::decode(&buf[..]).expect("plain");
     no_binding.binding = Bytes::new();
-    assert!(decode_chunk(Bytes::from(no_binding.encode_to_vec())).is_err());
+    assert!(malformed(
+        decode_chunk(Bytes::from(no_binding.encode_to_vec())),
+        "action chunk",
+        "fingerprint"
+    ));
     g.check();
 }
 
@@ -194,7 +214,11 @@ fn batches_and_chunks_take_exactly_their_caps() {
     assert_eq!(decode_batch(buf.clone()).expect("decode"), batch);
     let mut over = pb::SampleBatch::decode(&buf[..]).expect("plain");
     over.samples.push(over.samples[0]);
-    assert!(decode_batch(Bytes::from(over.encode_to_vec())).is_err());
+    assert!(malformed(
+        decode_batch(Bytes::from(over.encode_to_vec())),
+        "sample batch",
+        "257 samples"
+    ));
     let full = ActionChunk {
         count: 1024,
         actions: Bytes::from(vec![0_u8; 4 << 20]),
@@ -205,5 +229,9 @@ fn batches_and_chunks_take_exactly_their_caps() {
         actions: Bytes::from(vec![0_u8; (4 << 20) + 1]),
         ..full
     };
-    assert!(encode_chunk(&over).is_err());
+    assert!(malformed(
+        encode_chunk(&over),
+        "action chunk",
+        "4194305 bytes"
+    ));
 }

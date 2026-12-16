@@ -26,7 +26,11 @@ fn lockstep_messages_round_trip() {
     }
     let mut bad = reset.clone();
     bad.seeds.push(13);
-    assert!(round_trip(&request(LockstepOp::Reset(bad))).is_err());
+    assert!(malformed(
+        round_trip(&request(LockstepOp::Reset(bad))),
+        "lockstep reset",
+        "3 seeds for 2 lanes"
+    ));
     let step = LockstepStep {
         epoch: Epoch(2),
         step: 41,

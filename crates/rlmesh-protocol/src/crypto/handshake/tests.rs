@@ -1,5 +1,5 @@
 use super::*;
-use crate::crypto::sealed::Kind;
+use crate::crypto::sealed::{Kind, SealError};
 use crate::crypto::testing::{Broken, TestRng};
 
 fn keys() -> (StaticKeypair, StaticKeypair) {
@@ -49,8 +49,14 @@ fn completes_and_both_sides_talk() {
     assert_eq!(h_rx.open(ctl, &mut up).unwrap().body, b"attach");
     let mut down = h_tx.seal(Kind::CtlReply, ctl, b"ok").unwrap();
     assert_eq!(p_rx.open(ctl, &mut down).unwrap().body, b"ok");
-    assert!(p_tx.seal(Kind::CtlReply, ctl, b"").is_err());
-    assert!(h_tx.seal(Kind::CtlRequest, ctl, b"").is_err());
+    assert_eq!(
+        p_tx.seal(Kind::CtlReply, ctl, b""),
+        Err(SealError::WrongKind(Kind::CtlReply))
+    );
+    assert_eq!(
+        h_tx.seal(Kind::CtlRequest, ctl, b""),
+        Err(SealError::WrongKind(Kind::CtlRequest))
+    );
     assert!(p_tx.seal(Kind::Heartbeat, ctl, b"").is_ok());
     assert!(h_tx.seal(Kind::HeartbeatEcho, ctl, b"").is_ok());
 }
@@ -98,11 +104,10 @@ fn the_wrong_responder_static_fails() {
 
 #[test]
 fn a_low_order_participant_static_is_refused() {
-    use crate::crypto::noise::low_order;
     let (_, host) = keys();
     let p = prologue_for("arm");
-    let mut attacker = low_order::builder(PATTERN, [4; 32])
-        .local_private_key(&low_order::MARKER)
+    let mut attacker = noise::testing::builder(PATTERN, [4; 32])
+        .local_private_key(&noise::testing::MARKER)
         .and_then(|b| b.remote_public_key(host.public()))
         .and_then(|b| b.prologue(&p))
         .and_then(|b| b.build_initiator())
@@ -140,7 +145,11 @@ fn tampered_messages_fail() {
     for at in [0, 40, msg1.len() - 1] {
         let mut bad = msg1.clone();
         bad[at] ^= 1;
-        assert!(IkResponder::read_request(&mut TestRng::new(2), &host, &p, &bad).is_err());
+        assert_eq!(
+            IkResponder::read_request(&mut TestRng::new(2), &host, &p, &bad).unwrap_err(),
+            HandshakeError::Rejected,
+            "byte {at}"
+        );
     }
     assert_eq!(
         IkResponder::read_request(&mut TestRng::new(2), &host, &p, &msg1[..50]).unwrap_err(),

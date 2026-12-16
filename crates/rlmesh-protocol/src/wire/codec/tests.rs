@@ -80,6 +80,11 @@ impl Goldens {
     }
 }
 
+fn malformed<T>(decoded: Result<T, crate::wire::error::WireError>, part: &str, why: &str) -> bool {
+    use crate::wire::error::WireError;
+    matches!(decoded, Err(WireError::Malformed { message, reason }) if message == part && reason.contains(why))
+}
+
 fn snapshot() -> AuthoritySnapshot {
     AuthoritySnapshot {
         session: SessionId::named("wire-goldens"),

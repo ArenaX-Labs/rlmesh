@@ -390,10 +390,11 @@ fn estop_latches_and_needs_clear_disarm_arm() {
     assert_eq!(f.auth.mode(), Mode::Estop);
     assert!(f.auth.estop_latched());
     let epoch = f.auth.epoch();
-    assert!(
-        f.auth
-            .check_fence(f.ch("cmd1"), lease.token, epoch, 2)
-            .is_err()
+    assert_eq!(
+        f.auth.check_fence(f.ch("cmd1"), lease.token, epoch, 2),
+        Err(crate::wire::FenceError::NoLease {
+            channel: f.ch("cmd1")
+        })
     );
     let revision = f.auth.revision();
     f.run(

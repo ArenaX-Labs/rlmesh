@@ -165,14 +165,18 @@ mod tests {
             let at_boundary = [3, 8, 17].contains(&cut);
             assert_eq!(truncated.is_ok(), at_boundary, "cut at {cut}");
         }
-        assert!(fields(&[0x12, 0xff, 0xff, 0xff, 0xff, 0x0f]).is_err());
-        assert!(
-            fields(&[
-                0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1
-            ])
-            .is_err()
+        let why = |buf: &[u8]| fields(buf).err().and_then(|e| e.why_unread());
+        assert_eq!(
+            why(&[0x12, 0xff, 0xff, 0xff, 0xff, 0x0f]),
+            Some(Unread::Malformed("length past the end"))
         );
-        assert!(fields(&[0x0b]).is_err());
-        assert!(fields(&[0x00, 0x01]).is_err());
+        assert_eq!(
+            why(&[
+                0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1
+            ]),
+            Some(Unread::Malformed("varint"))
+        );
+        assert_eq!(why(&[0x0b]), Some(Unread::Malformed("wire type")));
+        assert_eq!(why(&[0x00, 0x01]), Some(Unread::Malformed("field number")));
     }
 }

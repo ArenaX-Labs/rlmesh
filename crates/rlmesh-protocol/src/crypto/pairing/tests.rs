@@ -1,5 +1,4 @@
 use super::*;
-use crate::crypto::noise::low_order;
 use crate::crypto::sealed::{Kind, OpenError, SealError};
 use crate::crypto::testing::TestRng;
 
@@ -136,7 +135,10 @@ fn the_link_carries_pairing_kinds_only_one_way_per_key() {
         d.sender.seal(Kind::PairNonce, PAIR, b"x"),
         Err(SealError::WrongKind(Kind::PairNonce))
     );
-    assert!(l.sender.seal(Kind::CtlRequest, PAIR, b"x").is_err());
+    assert_eq!(
+        l.sender.seal(Kind::CtlRequest, PAIR, b"x"),
+        Err(SealError::WrongKind(Kind::CtlRequest))
+    );
     let mut wait = l.sender.seal(Kind::PairWait, PAIR, b"").unwrap();
     assert_eq!(
         l.receiver.open(PAIR, &mut wait.clone()),
@@ -182,8 +184,8 @@ fn a_low_order_daemon_static_is_refused_by_the_laptop() {
     let (laptop, _) = statics();
     let (init, xx1) = PairInitiator::start(&mut TestRng::new(1), &laptop, &EXCHANGE).unwrap();
     let p = prologue(&EXCHANGE);
-    let mut attacker = low_order::builder(PATTERN, [7; 32])
-        .local_private_key(&low_order::MARKER)
+    let mut attacker = noise::testing::builder(PATTERN, [7; 32])
+        .local_private_key(&noise::testing::MARKER)
         .and_then(|b| b.prologue(&p))
         .and_then(|b| b.build_responder())
         .unwrap();
@@ -196,8 +198,8 @@ fn a_low_order_daemon_static_is_refused_by_the_laptop() {
 fn a_low_order_laptop_static_is_refused_by_the_daemon() {
     let (_, daemon) = statics();
     let p = prologue(&EXCHANGE);
-    let mut attacker = low_order::builder(PATTERN, [7; 32])
-        .local_private_key(&low_order::MARKER)
+    let mut attacker = noise::testing::builder(PATTERN, [7; 32])
+        .local_private_key(&noise::testing::MARKER)
         .and_then(|b| b.prologue(&p))
         .and_then(|b| b.build_initiator())
         .unwrap();

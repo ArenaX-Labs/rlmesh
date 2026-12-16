@@ -318,7 +318,11 @@ fn grants_are_capped_per_device_and_robot_and_a_higher_class_evicts_the_newest_l
     assert!(issuer.grant(d.id).is_none());
     let decided = issuer.ready_grants(GRANT_WAIT_NS);
     assert_eq!(decided.len(), 4);
-    assert!(decided.iter().all(|(_, r)| r.is_err()));
+    assert!(
+        decided
+            .iter()
+            .all(|(_, r)| matches!(r, Err(e) if e.status == CtlStatus::LeaseBusy))
+    );
     let _ = (a, b, c);
 }
 

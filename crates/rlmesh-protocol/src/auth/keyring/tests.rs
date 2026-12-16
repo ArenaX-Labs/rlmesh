@@ -172,7 +172,13 @@ fn each_subscription_gets_every_sample_once_and_a_newer_key_restarts_it() {
     };
     for windows in &mut subscriptions {
         assert!(!open(&mut reader, windows, &msg).expect("each gets it"));
-        assert!(open(&mut reader, windows, &msg).is_err(), "a repeat");
+        assert!(
+            matches!(
+                open(&mut reader, windows, &msg),
+                Err(KeyError::Open(OpenError::Replayed(_)))
+            ),
+            "a repeat"
+        );
     }
     let v2 = IssuedKey {
         generation: 2,
@@ -355,7 +361,11 @@ fn a_second_key_of_the_same_version_keeps_the_first_keys_replay_window() {
     let mut windows = StreamWindows::default();
     assert_eq!(windows.commit(&header(9), 1), Ok(false));
     assert_eq!(windows.commit(&header(10), 1), Ok(false));
-    assert!(windows.check(&header(9)).is_err(), "still a repeat");
+    assert_eq!(
+        windows.check(&header(9)),
+        Err(crate::crypto::replay::Replayed(1)),
+        "still a repeat"
+    );
     assert_eq!(windows.commit(&header(11), 2), Ok(true));
     assert!(windows.check(&header(9)).is_ok());
 }

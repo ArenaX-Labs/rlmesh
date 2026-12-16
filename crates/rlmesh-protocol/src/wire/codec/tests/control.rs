@@ -5,6 +5,7 @@ use crate::wire::codec::part::channel_priority_from_pb;
 use crate::wire::codec::state::{state_from_pb, state_to_pb};
 use crate::wire::codec::stream::edge_mode_from_pb;
 use crate::wire::error::{Unread, WireError};
+use crate::wire::ids::IdError;
 
 #[test]
 fn a_device_view_decodes_on_its_own_path() {
@@ -64,7 +65,7 @@ fn a_device_view_decodes_on_its_own_path() {
         bytes[..],
         "the routes only follow the view"
     );
-    assert!(decode_state(&bytes).is_err());
+    assert!(matches!(decode_state(&bytes), Err(WireError::Protobuf(_))));
 
     let reply = ViewReply {
         result: Err(CtlError::new(CtlStatus::LeaseBusy, "held")),
@@ -76,7 +77,7 @@ fn a_device_view_decodes_on_its_own_path() {
     let bytes = encode_view_reply(&reply);
     g.add("view_reply", &bytes);
     assert_eq!(decode_view_reply(&bytes).expect("decode"), reply);
-    assert!(decode_reply(&bytes).is_err(), "no state in it");
+    assert!(malformed(decode_reply(&bytes), "ctl reply", "no state"));
     let full = encode_reply(&CtlReply {
         result: Ok(()),
         state: state.clone(),
@@ -495,10 +496,19 @@ fn control_messages_round_trip() {
         routed
     );
     assert!(
-        decode_report(b"\x0a\x01!").is_err(),
+        matches!(
+            decode_report(b"\x0a\x01!"),
+            Err(WireError::Id(IdError {
+                kind: "participant id",
+                ..
+            }))
+        ),
         "an invalid participant id"
     );
-    assert!(decode_state(b"\xff\xff\xff").is_err());
+    assert!(matches!(
+        decode_state(b"\xff\xff\xff"),
+        Err(WireError::Protobuf(_))
+    ));
 
     let query = HistoryQuery {
         epoch: Epoch(2),
@@ -530,27 +540,41 @@ fn control_messages_round_trip() {
 fn a_bad_fingerprint_or_part_is_malformed() {
     let mut state = state_to_pb(&snapshot());
     state.leases[0].binding = Bytes::from_static(&[1, 2, 3]);
-    assert!(state_from_pb(state).is_err());
+    assert!(malformed(state_from_pb(state), "lease", "fingerprint"));
     let mut state = state_to_pb(&snapshot());
     state.parts[0].path = "Wrist/Cam".into();
-    assert!(state_from_pb(state).is_err(), "an invalid path");
+    assert!(
+        matches!(
+            state_from_pb(state),
+            Err(WireError::Id(IdError { kind: "path", .. }))
+        ),
+        "an invalid path"
+    );
     let mut state = state_to_pb(&snapshot());
     state.parts[1].fields[0].dtype = 13;
     assert!(
-        state_from_pb(state).is_err(),
+        malformed(state_from_pb(state), "field spec", "dtype 13"),
         "bfloat16 is not a v0.2 dtype"
     );
     let mut state = state_to_pb(&snapshot());
     state.parts[0].quality = 0;
-    assert!(state_from_pb(state).is_err());
+    assert!(malformed(state_from_pb(state), "part spec", "quality 0"));
 }
 
 #[test]
 fn unknown_enum_values_are_refused_but_unknown_statuses_are_refusals() {
-    assert!(mode_from_pb(0).is_err());
-    assert!(mode_from_pb(99).is_err());
-    assert!(edge_mode_from_pb(0).is_err());
-    assert!(channel_priority_from_pb(0).is_err());
+    assert!(malformed(mode_from_pb(0), "mode", "unknown value 0"));
+    assert!(malformed(mode_from_pb(99), "mode", "unknown value 99"));
+    assert!(malformed(
+        edge_mode_from_pb(0),
+        "edge mode",
+        "unknown value"
+    ));
+    assert!(malformed(
+        channel_priority_from_pb(0),
+        "channel priority",
+        "unknown value"
+    ));
     assert_eq!(clock_mode_from_pb(0).ok(), Some(ClockMode::Wall));
     assert_eq!(
         status_from_pb(pb::CtlStatus::LeaseBusy as i32, "busy".into()).map_err(|e| e.status),
@@ -787,7 +811,12 @@ fn a_view_decoded_into_the_one_held_allocates_nothing() {
     crate::testing::failing_from(1, || decode_view_into(&two, &mut held, false))
         .expect("decodes with no allocation");
     assert_eq!(held.leases[0].expires_ns, next.leases[0].expires_ns);
-    assert!(decode_view_into(&two[..two.len() - 3], &mut held, false).is_err());
+    assert_eq!(
+        decode_view_into(&two[..two.len() - 3], &mut held, false)
+            .err()
+            .and_then(|e| e.why_unread()),
+        Some(Unread::Malformed("length past the end"))
+    );
     decode_view_into(&one, &mut held, false).expect("decodes");
     assert_eq!(
         DeviceView {
@@ -971,8 +1000,11 @@ fn key_deliveries_and_a_boards_view_reply_carry_every_key_order_and_route() {
         result: Err(CtlError::new(CtlStatus::LeaseBusy, "x".repeat(1025))),
         ..reply
     };
-    assert!(
-        decode_view_reply(&encode_view_reply(&over)).is_err(),
+    assert_eq!(
+        decode_view_reply(&encode_view_reply(&over))
+            .err()
+            .and_then(|e| e.why_unread()),
+        Some(Unread::TooLarge("message")),
         "a message over 1 KiB"
     );
     assert!(

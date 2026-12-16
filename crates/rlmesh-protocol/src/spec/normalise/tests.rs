@@ -22,8 +22,15 @@ fn authored_paths_keep_the_maps_order_and_refuse_duplicates() {
     let json = r#"{"z": {"kind": "text"}, "a/b": {"kind": "text"}, "m": {}}"#;
     assert_eq!(authored_paths(json).expect("paths"), ["z", "a/b", "m"]);
     let twice = r#"{"z": {"kind": "text"}, "z": {"kind": "text"}}"#;
-    assert!(authored_paths(twice).is_err());
-    assert!(authored_paths("[1]").is_err());
+    for bad in [twice, "[1]"] {
+        assert!(matches!(
+            authored_paths(bad),
+            Err(CtlError {
+                status: CtlStatus::InvalidRequest,
+                ..
+            })
+        ));
+    }
 }
 
 fn shapes(part: &PartSpec) -> Vec<(String, DType, Vec<u32>, String)> {

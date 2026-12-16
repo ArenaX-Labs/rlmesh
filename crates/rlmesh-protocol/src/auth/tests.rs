@@ -119,7 +119,10 @@ fn a_link_seals_verbs_and_heartbeats_and_takes_only_the_hosts_replies_and_broadc
         ReplyOutcome::Answer(Box::new(reply(id)))
     );
     assert!(
-        link.reply("ctl", &mut sealed, id, 0).is_err(),
+        matches!(
+            link.reply("ctl", &mut sealed, id, 0),
+            Err(LinkError::Open(OpenError::Replayed(_)))
+        ),
         "a replay is dropped"
     );
     let mut again = link.resend("ctl", id, None, &Command::Arm).expect("seal");
@@ -155,10 +158,10 @@ fn a_link_seals_verbs_and_heartbeats_and_takes_only_the_hosts_replies_and_broadc
         link.reply("ctl", &mut plain, id, 0).expect("a hint"),
         ReplyOutcome::Hint(refusal)
     );
-    assert!(
-        link.reply("ctl", &mut codec::encode_reply(&reply(id)), id, 0)
-            .is_err()
-    );
+    assert!(matches!(
+        link.reply("ctl", &mut codec::encode_reply(&reply(id)), id, 0),
+        Err(LinkError::Open(_))
+    ));
 
     let heartbeat = Heartbeat {
         participant: pid("robot"),
@@ -533,18 +536,20 @@ fn only_an_unauthenticated_plain_refusal_is_a_hint() {
             .expect("a hint"),
         ReplyOutcome::Hint(unauthenticated.clone())
     );
-    assert!(robot.reply("ctl", &mut reply(&other), 1, 0).is_err());
+    assert!(matches!(
+        robot.reply("ctl", &mut reply(&other), 1, 0),
+        Err(LinkError::Open(_))
+    ));
     assert_eq!(
         robot
             .reply_view("ctl", &mut view_reply(&unauthenticated), 1, 0)
             .expect("a hint"),
         ReplyOutcome::Hint(unauthenticated)
     );
-    assert!(
-        robot
-            .reply_view("ctl", &mut view_reply(&other), 1, 0)
-            .is_err()
-    );
+    assert!(matches!(
+        robot.reply_view("ctl", &mut view_reply(&other), 1, 0),
+        Err(LinkError::Open(_))
+    ));
 }
 
 #[test]

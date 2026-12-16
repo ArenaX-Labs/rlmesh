@@ -132,7 +132,7 @@ mod tests {
         let mut w = ReplayWindow::new();
         w.insert(5).unwrap();
         let before = w;
-        assert!(w.insert(5).is_err());
+        assert_eq!(w.insert(5), Err(Replayed(5)));
         assert_eq!(w, before);
     }
 

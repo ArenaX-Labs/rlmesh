@@ -80,6 +80,10 @@ fn model_messages_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), (reply, Some(timing)));
     }
-    assert!(decode_model_request(Bytes::new()).is_err());
+    assert!(malformed(
+        decode_model_request(Bytes::new()),
+        "model request",
+        "no kind"
+    ));
     g.check();
 }

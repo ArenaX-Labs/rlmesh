@@ -267,7 +267,7 @@ fn map(error: snow::Error) -> HandshakeError {
 }
 
 #[cfg(test)]
-pub(crate) mod low_order {
+pub(crate) mod testing {
     use super::*;
 
     pub(crate) const MARKER: [u8; 32] = [0xee; 32];
