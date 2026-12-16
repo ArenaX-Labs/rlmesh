@@ -182,14 +182,7 @@ test = "lint:deps"
 [policy]
 ci_workflow = ".github/workflows/ci.yml"
 baseline = "tools/policy/baseline.toml"
-layout_exceptions = [
-  "crates/rlmesh-protocol/src/crypto/noise.rs",
-  "crates/rlmesh/src/lockstep.rs",
-  "crates/rlmesh/src/lockstep/model/joins.rs",
-  "crates/rlmesh/src/run/report.rs",
-  "python/native/src/lib.rs",
-  "python/native/src/spaces/fundamental/box_space.rs",
-]
+layout_exceptions = []
 
 # Features built and tested apart from the default set until they ship.
 [fenced.gateway]
