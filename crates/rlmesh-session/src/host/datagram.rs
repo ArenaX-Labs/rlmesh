@@ -152,9 +152,9 @@ impl RobotPath {
         }
     }
 
-    pub(super) fn probe_age(&self, now: Instant) -> Option<std::time::Duration> {
-        let state = lock(&self.state);
-        state.last_probe.map(|at| now.saturating_duration_since(at))
+    /// Measured on real time: the relay stamps a probe as it arrives.
+    pub(super) fn probe_age(&self) -> Option<std::time::Duration> {
+        lock(&self.state).last_probe.map(|at| at.elapsed())
     }
 
     pub(super) fn fall_back(&self) {

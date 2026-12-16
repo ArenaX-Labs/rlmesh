@@ -26,10 +26,9 @@ impl HostActor {
         if signed.len() + REPLY_ENVELOPE <= BOARD_MESSAGE {
             return Self::reply(query, signed);
         }
+        let now = self.now();
         if has_board(&snapshot.roster)
-            && let Some(held_back) =
-                self.quiet
-                    .admit("state too large", "", std::time::Instant::now())
+            && let Some(held_back) = self.quiet.admit("state too large", "", now)
         {
             warn!(
                 session = %self.config.session,

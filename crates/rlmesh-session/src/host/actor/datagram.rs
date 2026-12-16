@@ -1,15 +1,18 @@
 //! The session's robots on the host's datagram path: their routes, kept in
 //! step with their parts and bindings, and the fallbacks either end makes.
 
+mod fallback;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rlmesh_protocol::datagram::{self, HEADER_LEN, MAX_DATAGRAM};
 use tracing::{info, warn};
 
+use crate::clock::nanos;
 use crate::host::HostActor;
-use crate::host::datagram::{DatagramRelay, Down, PathCounts, RobotPath, Up};
+use crate::host::datagram::{DatagramRelay, Down, RobotPath, Up};
 use crate::metrics::PathTime;
 use crate::transport::{TrafficClass, declare_publisher, stream_qos};
 use crate::wire::version::LINK_DATAGRAM;
@@ -17,14 +20,9 @@ use crate::wire::{
     AuthoritySnapshot, ChannelId, ChannelPriority, DataPath, DatagramRoute, DatagramRoutes,
     DatagramStats, PartSpec, ParticipantId, Role,
 };
+use fallback::{Fall, Fallback, Seen, Verdict};
 
 const HEALTHY: Duration = Duration::from_millis(300);
-const BROKEN_AFTER: Duration = Duration::from_secs(2);
-const BROKEN_SENT: u64 = 3;
-const RETRY_FIRST: Duration = Duration::from_secs(5);
-const RETRY_MAX: Duration = Duration::from_secs(120);
-const STABLE: Duration = Duration::from_secs(60);
-const PROBING: Duration = Duration::from_secs(3);
 
 pub(in crate::host) struct DatagramSession {
     pub(in crate::host) relay: Arc<DatagramRelay>,
@@ -37,129 +35,7 @@ struct Entry {
     ups: Vec<Arc<Up>>,
     /// The realtime parts the routes were made for, by channel.
     parts: Vec<ChannelId>,
-    /// The board's own fallbacks, as its heartbeats last said (a board
-    /// built before the host judged the path gives it up itself).
-    board_fallbacks: u32,
-    /// Each way's judgment: the counts when the receiving end last opened
-    /// one, and since when.
-    down: Mark,
-    up: Mark,
-    /// Its parts' time on each path and the moves between them.
-    time: Times,
-    /// When the path is tried again, after the parts were moved back.
-    retry_at: Option<Instant>,
-    retry_after: Duration,
-}
-
-impl Entry {
-    fn remark(&mut self, now: Instant, board: Option<DatagramStats>) {
-        let host = self.path.counts();
-        let board = board.unwrap_or_default();
-        self.down = Mark::new(now, host.sent, board.received, 0);
-        self.up = Mark::new(now, board.sent, host.samples, host.probes);
-    }
-
-    fn broken(
-        &mut self,
-        now: Instant,
-        host: PathCounts,
-        board: DatagramStats,
-    ) -> Option<&'static str> {
-        let down = self.down.broken(now, host.sent, board.received, 0);
-        let up = self.up.broken(now, board.sent, host.samples, host.probes);
-        if down {
-            Some("its chunks sent over UDP reach the board no more")
-        } else if up {
-            Some("its samples sent over UDP reach the host no more")
-        } else {
-            None
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Mark {
-    at: Instant,
-    sent: u64,
-    opened: u64,
-    /// Probes that opened then (up: the board's sends count its probes).
-    probes: u64,
-}
-
-impl Mark {
-    fn new(at: Instant, sent: u64, opened: u64, probes: u64) -> Self {
-        Self {
-            at,
-            sent,
-            opened,
-            probes,
-        }
-    }
-
-    fn broken(&mut self, now: Instant, sent: u64, opened: u64, probes: u64) -> bool {
-        if opened > self.opened || sent < self.sent {
-            *self = Self::new(now, sent, opened, probes);
-            return false;
-        }
-        let unanswered = (sent - self.sent).saturating_sub(probes.saturating_sub(self.probes));
-        unanswered >= BROKEN_SENT && now.saturating_duration_since(self.at) >= BROKEN_AFTER
-    }
-}
-
-struct Times {
-    on_datagram: bool,
-    since: Instant,
-    datagram: Duration,
-    session: Duration,
-    fallbacks: u32,
-    returns: u32,
-}
-
-impl Times {
-    fn new(now: Instant) -> Self {
-        Self {
-            on_datagram: false,
-            since: now,
-            datagram: Duration::ZERO,
-            session: Duration::ZERO,
-            fallbacks: 0,
-            returns: 0,
-        }
-    }
-
-    fn switch(&mut self, now: Instant, on_datagram: bool, counted: bool) {
-        if on_datagram == self.on_datagram {
-            return;
-        }
-        let spent = now.saturating_duration_since(self.since);
-        if self.on_datagram {
-            self.datagram += spent;
-        } else {
-            self.session += spent;
-        }
-        self.since = now;
-        self.on_datagram = on_datagram;
-        if counted && on_datagram {
-            self.returns += 1;
-        } else if counted {
-            self.fallbacks += 1;
-        }
-    }
-
-    fn at(&self, now: Instant) -> PathTime {
-        let spent = now.saturating_duration_since(self.since);
-        let (datagram, session) = if self.on_datagram {
-            (self.datagram + spent, self.session)
-        } else {
-            (self.datagram, self.session + spent)
-        };
-        PathTime {
-            datagram,
-            session,
-            fallbacks: self.fallbacks,
-            returns: self.returns,
-        }
-    }
+    fallback: Fallback,
 }
 
 impl DatagramSession {
@@ -265,7 +141,6 @@ impl HostActor {
                     warn!(%robot, "no free datagram route: its realtime parts ride TCP");
                     continue;
                 };
-                let now = Instant::now();
                 session.robots.insert(
                     robot.clone(),
                     Entry {
@@ -273,12 +148,7 @@ impl HostActor {
                         downs: Vec::new(),
                         ups: Vec::new(),
                         parts: Vec::new(),
-                        board_fallbacks: 0,
-                        down: Mark::new(now, 0, 0, 0),
-                        up: Mark::new(now, 0, 0, 0),
-                        time: Times::new(now),
-                        retry_at: None,
-                        retry_after: RETRY_FIRST,
+                        fallback: Fallback::new(self.now()),
                     },
                 );
             }
@@ -358,7 +228,7 @@ impl HostActor {
                 if !datagram::fits(bound) {
                     if let Some(held_back) =
                         self.quiet
-                            .admit("sample too large", &stream.qualified(), Instant::now())
+                            .admit("sample too large", &stream.qualified(), self.now())
                     {
                         warn!(
                             part = %stream.qualified(),
@@ -401,11 +271,10 @@ impl HostActor {
         let Some(entry) = session.robots.get_mut(robot) else {
             return;
         };
-        let now = Instant::now();
-        entry.remark(now, board);
-        if !downs.is_empty() || !ups.is_empty() {
-            entry.time.switch(now, true, false);
-        }
+        let routed = !downs.is_empty() || !ups.is_empty();
+        entry
+            .fallback
+            .routed(self.now(), entry.path.counts(), board, routed);
         info!(
             %robot,
             port = session.relay.port(),
@@ -419,7 +288,7 @@ impl HostActor {
 
     fn warn_chunk_too_large(&mut self, part: &PartSpec, bound: usize, by: &str, chunk: u32) {
         let name = format!("{}:{}", part.owner, part.path);
-        if let Some(held_back) = self.quiet.admit("chunk too large", &name, Instant::now()) {
+        if let Some(held_back) = self.quiet.admit("chunk too large", &name, self.now()) {
             warn!(
                 part = %name,
                 bytes = bound,
@@ -436,7 +305,6 @@ impl HostActor {
         let Some(mut session) = self.datagram.take() else {
             return;
         };
-        let now = Instant::now();
         let now_ns = self.now();
         let strict = self.config.datagram_strict;
         let mut changed = false;
@@ -447,22 +315,23 @@ impl HostActor {
                 .links
                 .get(&robot)
                 .and_then(|l| l.stats.last_arrival_ns())
-                .is_some_and(|at| {
-                    now_ns.saturating_sub(at) < i64::try_from(HEALTHY.as_nanos()).unwrap_or(0)
-                });
+                .is_some_and(|at| now_ns.saturating_sub(at) < nanos(HEALTHY));
             let board = self.links.get(&robot).and_then(|l| l.datagram);
-            let board_fallbacks = board.map_or(0, |d| d.fallbacks);
             let Some(entry) = session.robots.get_mut(&robot) else {
                 continue;
             };
-            if !lock_active(&entry.path) {
-                let probing = entry.path.probe_age(now).is_some_and(|age| age <= PROBING);
-                if healthy && probing && entry.retry_at.is_some_and(|at| now >= at) {
-                    entry.retry_at = None;
+            let seen = Seen {
+                active: lock_active(&entry.path),
+                healthy,
+                host: entry.path.counts(),
+                board,
+                probe_age: entry.path.probe_age(),
+            };
+            let verdict = entry.fallback.judge(&seen, strict, now_ns);
+            if !seen.active {
+                if let Verdict::Return(time) = verdict {
                     entry.path.reactivate();
                     entry.parts.clear();
-                    entry.time.switch(now, true, true);
-                    let time = entry.time.at(now);
                     info!(
                         %robot,
                         returns = time.returns,
@@ -474,56 +343,28 @@ impl HostActor {
                 }
                 continue;
             }
-            if now.saturating_duration_since(entry.time.since) >= STABLE {
-                entry.retry_after = RETRY_FIRST;
+            if !matches!(verdict, Verdict::FallBack(Fall { by_board: true, .. })) {
+                changed |= self.drop_oversize(&session.relay, entry);
             }
-            if board_fallbacks > entry.board_fallbacks {
-                entry.board_fallbacks = board_fallbacks;
-                Self::move_back(&session.relay, entry, now, &robot, "the board gave it up");
-                changed = true;
-                continue;
-            }
-            let oversize: Vec<(ChannelId, usize)> = entry
-                .downs
-                .iter()
-                .filter_map(|d| Some((d.channel, d.oversize()?)))
-                .collect();
-            for (channel, bytes) in oversize {
-                if let Some(at) = entry.downs.iter().position(|d| d.channel == channel) {
-                    let down = entry.downs.remove(at);
-                    session.relay.remove_down(&down);
+            match verdict {
+                Verdict::FallBack(fall) => {
+                    Self::move_back(&session.relay, entry, &robot, fall);
+                    changed = true;
                 }
-                let name = self.authority.part_name(channel);
-                warn!(
-                    part = %name,
-                    bytes,
-                    room = ROOM,
-                    "its chunks go back to TCP: one sealed chunk was {bytes} bytes, past the \
-                     datagram path's {ROOM}; send fewer actions per chunk, or keep the part on TCP"
-                );
-                changed = true;
-            }
-            let (Some(board), true) = (board, healthy) else {
-                entry.remark(now, board);
-                continue;
-            };
-            let Some(why) = entry.broken(now, entry.path.counts(), board) else {
-                continue;
-            };
-            if strict {
-                if let Some(held_back) = self.quiet.admit("datagram broken", robot.as_str(), now) {
-                    warn!(
-                        %robot,
-                        held_back,
-                        "{why}, but the session is strict (--board-data udp-only): its realtime \
-                         parts stay on the datagram path"
-                    );
+                Verdict::Strict(why) => {
+                    if let Some(held_back) =
+                        self.quiet.admit("datagram broken", robot.as_str(), now_ns)
+                    {
+                        warn!(
+                            %robot,
+                            held_back,
+                            "{why}, but the session is strict (--board-data udp-only): its realtime \
+                             parts stay on the datagram path"
+                        );
+                    }
                 }
-                entry.remark(now, Some(board));
-                continue;
+                Verdict::Stay | Verdict::Return(_) => {}
             }
-            Self::move_back(&session.relay, entry, now, &robot, why);
-            changed = true;
         }
         self.datagram = Some(session);
         if retried {
@@ -535,20 +376,35 @@ impl HostActor {
         }
     }
 
-    fn move_back(
-        relay: &DatagramRelay,
-        entry: &mut Entry,
-        now: Instant,
-        robot: &ParticipantId,
-        why: &str,
-    ) {
+    fn drop_oversize(&self, relay: &DatagramRelay, entry: &mut Entry) -> bool {
+        let oversize: Vec<(ChannelId, usize)> = entry
+            .downs
+            .iter()
+            .filter_map(|d| Some((d.channel, d.oversize()?)))
+            .collect();
+        for &(channel, bytes) in &oversize {
+            if let Some(at) = entry.downs.iter().position(|d| d.channel == channel) {
+                let down = entry.downs.remove(at);
+                relay.remove_down(&down);
+            }
+            let name = self.authority.part_name(channel);
+            warn!(
+                part = %name,
+                bytes,
+                room = ROOM,
+                "its chunks go back to TCP: one sealed chunk was {bytes} bytes, past the \
+                 datagram path's {ROOM}; send fewer actions per chunk, or keep the part on TCP"
+            );
+        }
+        !oversize.is_empty()
+    }
+
+    fn move_back(relay: &DatagramRelay, entry: &mut Entry, robot: &ParticipantId, fall: Fall) {
         entry.path.fall_back();
         drop_routes(relay, entry);
-        entry.time.switch(now, false, true);
-        entry.retry_at = Some(now + entry.retry_after);
-        let retry = entry.retry_after;
-        entry.retry_after = (entry.retry_after * 2).min(RETRY_MAX);
-        let time = entry.time.at(now);
+        let Fall {
+            why, retry, time, ..
+        } = fall;
         warn!(
             %robot,
             fallbacks = time.fallbacks,
@@ -612,7 +468,7 @@ impl HostActor {
         } else {
             DataPath::Session
         };
-        (path, Some(stats), Some(entry.time.at(Instant::now())))
+        (path, Some(stats), Some(entry.fallback.time(self.now())))
     }
 
     pub(in crate::host) fn datagram_relay(

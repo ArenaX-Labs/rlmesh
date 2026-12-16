@@ -28,7 +28,7 @@ use tracing::{debug, info, warn};
 use zenoh::query::Query;
 
 use crate::authority::{AuthorityEvent, DetachReason};
-use crate::clock::OffsetEstimator;
+use crate::clock::{OffsetEstimator, elapsed, nanos};
 use crate::edge::core::Rejection;
 use crate::host::peer::Peer;
 use crate::host::{AccessChange, Change, HostActor};
@@ -82,16 +82,16 @@ impl Outcome {
 }
 
 struct Heard {
-    last: tokio::time::Instant,
-    listening_until: Option<tokio::time::Instant>,
+    last: i64,
+    listening_until: Option<i64>,
     stall: Duration,
     grace: Duration,
 }
 
 impl Heard {
-    fn new(now: tokio::time::Instant, tick: Duration, grace: Duration) -> Self {
+    fn new(now_ns: i64, tick: Duration, grace: Duration) -> Self {
         Self {
-            last: now,
+            last: now_ns,
             listening_until: None,
             stall: (grace / 2).max(tick * 4),
             grace,
@@ -104,18 +104,18 @@ impl Heard {
 
     // The first tick after a stall, and any within the grace, only listen: heartbeats sent meanwhile
     // are still in flight, and judging then would lapse the leases of healthy holders.
-    fn judge(&mut self, now: tokio::time::Instant) -> bool {
-        let gap = now.saturating_duration_since(self.last);
-        self.last = now;
+    fn judge(&mut self, now_ns: i64) -> bool {
+        let gap = elapsed(now_ns, self.last);
+        self.last = now_ns;
         match self.listening_until {
-            Some(until) if now < until => false,
+            Some(until) if now_ns < until => false,
             Some(_) => {
                 self.listening_until = None;
                 true
             }
             None if gap > self.stall => {
                 debug!(?gap, "host stalled: listening before judging leases");
-                self.listening_until = Some(now + self.grace);
+                self.listening_until = Some(now_ns.saturating_add(nanos(self.grace)));
                 false
             }
             None => true,
@@ -138,11 +138,7 @@ impl HostActor {
             interval
         };
         let mut tick = interval(self.config.tick);
-        let mut heard = Heard::new(
-            tokio::time::Instant::now(),
-            self.config.tick,
-            self.config.lease_grace,
-        );
+        let mut heard = Heard::new(self.now(), self.config.tick, self.config.lease_grace);
         let mut republish = interval(self.config.republish);
         let health_log = self.config.health_log;
         let mut health = interval(health_log.unwrap_or(Duration::from_secs(1)));
@@ -195,7 +191,7 @@ impl HostActor {
                     while let Ok((id, heartbeat, t2)) = heartbeats.try_recv() {
                         self.on_heartbeat(id, heartbeat, t2);
                     }
-                    if heard.judge(tokio::time::Instant::now()) {
+                    if heard.judge(self.now()) {
                         let events = self.authority.expire(self.now());
                         self.record(events).await;
                     }
@@ -293,7 +289,7 @@ impl HostActor {
 impl HostActor {
     fn warn_of(&mut self, event: &AuthorityEvent) {
         let session = &self.config.session;
-        let now = std::time::Instant::now();
+        let now = self.now();
         match event {
             AuthorityEvent::LeaseGranted { lease, part }
             | AuthorityEvent::LeaseRebound { lease, part, .. }
@@ -338,16 +334,18 @@ mod tests {
 
     #[test]
     fn a_stalled_host_listens_for_a_lease_grace_before_it_judges() {
-        let ms = Duration::from_millis;
-        let start = tokio::time::Instant::now();
-        let mut heard = Heard::new(start, ms(10), ms(250));
+        let ms = |n: i64| n * 1_000_000;
+        let start = 3_000_000_000;
+        let mut heard = Heard::new(start, Duration::from_millis(10), Duration::from_millis(250));
         assert!(heard.judge(start + ms(10)));
         assert!(heard.judge(start + ms(100)));
+        assert!(heard.judge(start + ms(225)));
         let back = start + ms(700);
         assert!(!heard.judge(back));
         assert!(!heard.judge(back + ms(10)));
-        assert!(!heard.judge(back + ms(240)));
-        assert!(heard.judge(back + ms(900)));
+        assert!(!heard.judge(back + ms(250) - 1));
+        assert!(heard.judge(back + ms(250)));
+        assert!(heard.judge(back + ms(375)));
         assert!(!heard.judge(back + ms(1500)));
         assert!(heard.judge(back + ms(1760)));
     }

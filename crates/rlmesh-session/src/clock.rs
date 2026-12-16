@@ -12,6 +12,14 @@ pub(crate) fn deadline_after(timeout: Duration) -> tokio::time::Instant {
     now.checked_add(timeout).unwrap_or_else(|| now + FAR)
 }
 
+pub(crate) fn elapsed(now_ns: i64, since_ns: i64) -> Duration {
+    Duration::from_nanos(u64::try_from(now_ns.saturating_sub(since_ns)).unwrap_or(0))
+}
+
+pub(crate) fn nanos(duration: Duration) -> i64 {
+    i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+}
+
 /// A monotonic clock in nanoseconds. Each participant owns one clock domain.
 pub trait Clock: Send + Sync + 'static {
     /// The current time in this clock domain, in nanoseconds.

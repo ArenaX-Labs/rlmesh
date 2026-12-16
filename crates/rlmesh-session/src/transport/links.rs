@@ -130,7 +130,11 @@ fn watch(ports: &[u16], stop: &mpsc::Receiver<()>) {
             if stalled(&mut stall, link.waiting, link.taken, now) {
                 let peer = link.peer.map(|p| p.ip().to_string()).unwrap_or_default();
                 if sys::cut(&link)
-                    && let Some(held_back) = quiet.admit("link cut", &peer, now)
+                    && let Some(held_back) = quiet.admit(
+                        "link cut",
+                        &peer,
+                        crate::clock::Clock::now_ns(&crate::clock::SystemMonotonicClock),
+                    )
                 {
                     let unread_for = since.map(|since| now.duration_since(since));
                     warn!(
