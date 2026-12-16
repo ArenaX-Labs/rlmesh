@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crate::spec::selector::Selector;
 use crate::spec::{Binding, ControllerSpec, RunOptions};
@@ -59,11 +60,45 @@ pub(super) struct Sources {
     seen: BTreeMap<ParticipantId, Option<Source>>,
     pub(super) gone: Vec<Gone>,
     pub(super) failed: Option<String>,
+    retrying_since_ns: Option<i64>,
+}
+
+impl Sources {
+    fn rebound(&mut self, seen: BTreeMap<ParticipantId, Option<Source>>) {
+        self.seen = seen;
+        self.retrying_since_ns = None;
+    }
+
+    fn fail(
+        &mut self,
+        failed: Failed,
+        now_ns: i64,
+        retry_for: Duration,
+        controller: &str,
+    ) -> Option<SessionError> {
+        let why = match failed {
+            Failed::Stands(why) => why,
+            Failed::Transient(err) => {
+                let since = *self.retrying_since_ns.get_or_insert(now_ns);
+                let bound = i64::try_from(retry_for.as_nanos()).ok();
+                if bound.is_none_or(|bound| now_ns.saturating_sub(since) < bound) {
+                    return Some(err);
+                }
+                format!(
+                    "controller {controller} could not bind again within {retry_for:?} (its bind \
+                     timeout), so its run stopped.\n{err}"
+                )
+            }
+        };
+        self.failed = Some(why);
+        None
+    }
 }
 
 pub(super) struct Rebinder {
     pub(super) spec: ControllerSpec,
     pub(super) options: RunOptions,
+    pub(super) retry_for: Duration,
     pub(super) bound: Mutex<Arc<Bound>>,
     pub(super) sources: Mutex<Sources>,
 }
@@ -169,13 +204,18 @@ impl Rebinder {
             .await
         {
             Ok(rebound) => rebound,
-            Err(Failed::Transient(err)) => {
-                warn!(participant = %participant.id(), %err, "binding again failed; retrying");
-                return;
-            }
-            Err(Failed::Stands(why)) => {
-                warn!(participant = %participant.id(), "{why}");
-                self.sources().failed = Some(why);
+            Err(failed) => {
+                let now_ns = participant.clock().now_ns();
+                let mut sources = self.sources();
+                match sources.fail(failed, now_ns, self.retry_for, &self.options.name) {
+                    Some(err) => {
+                        warn!(participant = %participant.id(), %err, "binding again failed; retrying");
+                    }
+                    None => {
+                        let why = sources.failed.as_deref().unwrap_or_default();
+                        warn!(participant = %participant.id(), "{why}");
+                    }
+                }
                 return;
             }
         };
@@ -185,7 +225,7 @@ impl Rebinder {
                 .unwrap_or_default()
         });
         let mut sources = self.sources();
-        sources.seen = now;
+        sources.rebound(now);
         let reported: Vec<String> = sources.gone.iter().map(|g| g.entry.clone()).collect();
         for lost in gone_before.iter().filter(|g| !reported.contains(&g.entry)) {
             let blank = current
@@ -315,9 +355,13 @@ fn declare_failed(controller: &str, err: SessionError) -> Failed {
     }
 }
 
-// STALE_EPOCH: the grant raced a restart, an epoch or a parts change; EXPIRED: never applied.
+// STALE_EPOCH: the grant raced a restart, an epoch or a parts change; EXPIRED: never applied;
+// LEASE_BUSY: on this verb only the issuer's pending-grant limits, which clear within GRANT_WAIT_NS.
 fn refusal_passes(status: CtlStatus) -> bool {
-    matches!(status, CtlStatus::StaleEpoch | CtlStatus::Expired)
+    matches!(
+        status,
+        CtlStatus::StaleEpoch | CtlStatus::Expired | CtlStatus::LeaseBusy
+    )
 }
 
 fn rows(binding: &Binding) -> impl Iterator<Item = (&str, &PartSpec)> {
@@ -558,11 +602,91 @@ mod tests {
     }
 
     #[test]
+    fn a_rebind_refused_for_a_full_pending_grant_slot_is_retried() {
+        for message in [
+            "device ops already has 2 grants pending",
+            "robot arm already has 4 grants pending",
+            "preempted: a higher class's grant took this robot's last pending slot",
+            "a robot did not install the lease's keys in time",
+        ] {
+            assert!(matches!(
+                refused(CtlStatus::LeaseBusy, message),
+                Failed::Transient(SessionError::Rejected(e)) if e.status == CtlStatus::LeaseBusy
+            ));
+        }
+    }
+
+    const BOUND: Duration = Duration::from_secs(10);
+    const T0: i64 = 1_000_000_000;
+
+    fn busy() -> Failed {
+        refused(
+            CtlStatus::LeaseBusy,
+            "robot arm already has 4 grants pending",
+        )
+    }
+
+    fn fail(sources: &mut Sources, failed: Failed, now_ns: i64) -> bool {
+        sources.fail(failed, now_ns, BOUND, "driver").is_some()
+    }
+
+    #[test]
+    fn a_transient_refusal_stands_once_it_recurred_for_the_bind_timeout() {
+        let bound = i64::try_from(BOUND.as_nanos()).unwrap();
+        let mut sources = Sources::default();
+        assert!(fail(&mut sources, busy(), T0));
+        assert!(fail(&mut sources, busy(), T0 + 500_000_000));
+        assert!(fail(&mut sources, busy(), T0 + bound - 1));
+        assert_eq!(sources.failed, None);
+        assert!(!fail(&mut sources, busy(), T0 + bound));
+        assert_eq!(
+            sources.failed.as_deref(),
+            Some(
+                "controller driver could not bind again within 10s (its bind timeout), so its \
+                 run stopped.\nrefused by the host: LeaseBusy: robot arm already has 4 grants \
+                 pending"
+            )
+        );
+    }
+
+    #[test]
+    fn a_rebind_that_succeeds_before_the_bound_starts_the_next_one_afresh() {
+        let bound = i64::try_from(BOUND.as_nanos()).unwrap();
+        let mut sources = Sources::default();
+        assert!(fail(&mut sources, busy(), T0));
+        sources.rebound(BTreeMap::new());
+        let again = T0 + bound - 1;
+        assert!(fail(&mut sources, busy(), again));
+        assert!(fail(&mut sources, busy(), T0 + bound));
+        assert!(fail(&mut sources, busy(), again + bound - 1));
+        assert!(!fail(&mut sources, busy(), again + bound));
+    }
+
+    #[test]
+    fn a_permanent_refusal_stands_at_once_and_an_unbounded_timeout_never_ends_retries() {
+        let mut sources = Sources::default();
+        assert!(!fail(&mut sources, refused(CtlStatus::Forbidden, "no"), T0));
+        assert_eq!(
+            sources.failed.as_deref(),
+            Some("the session refused controller driver's binding again: no")
+        );
+        let mut forever = Sources::default();
+        assert!(forever.fail(busy(), 0, Duration::MAX, "driver").is_some());
+        assert!(
+            forever
+                .fail(busy(), i64::MAX, Duration::MAX, "driver")
+                .is_some()
+        );
+    }
+
+    #[test]
     fn every_other_refusal_of_a_rebind_stands() {
-        for status in ALL
-            .into_iter()
-            .filter(|s| !matches!(s, CtlStatus::StaleEpoch | CtlStatus::Expired))
-        {
+        for status in ALL.into_iter().filter(|s| {
+            !matches!(
+                s,
+                CtlStatus::StaleEpoch | CtlStatus::Expired | CtlStatus::LeaseBusy
+            )
+        }) {
             match refused(status, "no") {
                 Failed::Stands(why) => assert_eq!(
                     why,

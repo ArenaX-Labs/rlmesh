@@ -12,6 +12,8 @@ pub struct ControllerConfig {
     /// ([`Duration::MAX`]: for as long as it takes), and (until
     /// [`Controller::set_wait_timeout`]) [`Controller::acquire`] for the
     /// clocks to be mapped and [`Controller::release_to`] for the hand-back.
+    /// A run whose binding again keeps failing for this long ends with
+    /// [`RunError::Rebind`](super::RunError::Rebind).
     pub bind_timeout: Duration,
     /// How often a wanted lease is re-requested while it is refused (it is
     /// also re-requested on every authority change).

@@ -244,6 +244,7 @@ impl Controller {
         let rebinder = Arc::new(Rebinder {
             spec: spec.clone(),
             options: options.clone(),
+            retry_for: config.bind_timeout,
             bound: Mutex::new(Arc::new(Bound {
                 binding: Arc::new(binding.clone()),
                 inputs,

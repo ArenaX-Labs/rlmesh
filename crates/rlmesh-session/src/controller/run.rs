@@ -98,7 +98,10 @@ pub enum RunError<E> {
     Lost(Reason),
     /// A part the binding uses came back as something the controller cannot
     /// bind to (another kind, shape or rate): the part, what changed and
-    /// the binder's refusal. The leases were released.
+    /// the binder's refusal. Also the host refusing to let it bind again: a
+    /// permanent refusal at once, a passing one (a race with a change, no
+    /// free pending-grant slot) once it has recurred for the bind timeout.
+    /// The leases were released.
     #[error("{0}")]
     Rebind(String),
 }
