@@ -195,6 +195,26 @@ crates = ["rlmesh-cli", "rlmesh-session", "rlmesh-protocol"]
 # selects no test.
 filter = "test(/gateway/) | binary_id(rlmesh-session::handshake) | binary_id(rlmesh-session::bridge)"
 
+# The crates `test:mutants` mutates: those whose own nextest tests are a fair oracle for their
+# code. `args` go to `cargo nextest run` for each mutant; `exclude` names nextest filter terms
+# whose tests stay out (they run under another task, are red on purpose, or depend on sockets
+# and wall-clock time, so they pass or fail whatever the mutant does).
+[mutants.rlmesh-protocol]
+[mutants.rlmesh-adapters]
+[mutants.rlmesh-spaces]
+[mutants.rlmesh-doctor]
+[mutants.rlmesh-managed]
+
+[mutants.rlmesh]
+exclude = ["binary(parity_fixtures)", "binary(parity_defaults)"]
+
+[mutants.rlmesh-session]
+args = ["--lib"]
+exclude = ["test(a_slow_link_to_a_host_is_no_refusal)"]
+
+[mutants.rlmesh-cli]
+exclude = ["binary(host_process)"]
+
 # Paths whose change affects every crate and binding; with --ci, every check as well.
 [affected]
 all = [

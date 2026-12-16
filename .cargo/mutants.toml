@@ -1,0 +1,7 @@
+test_tool = "nextest"
+gitignore = true
+output = "target/mutants"
+minimum_test_timeout = 90
+timeout_multiplier = 4
+exclude_globs = ["**/tests/**", "**/tests.rs", "**/*_tests.rs", "**/testing.rs", "**/src/bin/**"]
+exclude_re = ['<impl (std::|core::)?(fmt::)?Debug for ']

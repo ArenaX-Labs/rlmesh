@@ -248,9 +248,12 @@ def base_from_git(cli: str | None) -> tuple[str, str]:
     return resolve_base(cli, os.environ.get(BASE_ENV), branch, upstream, default)
 
 
+def merge_base(base: str) -> str:
+    return git("merge-base", "HEAD", base).strip()
+
+
 def changed_files(base: str) -> list[str]:
-    merge_base = git("merge-base", "HEAD", base).strip()
-    tracked = git("diff", "--name-only", merge_base).splitlines()
+    tracked = git("diff", "--name-only", merge_base(base)).splitlines()
     untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
     return sorted(set(tracked) | set(untracked))
 

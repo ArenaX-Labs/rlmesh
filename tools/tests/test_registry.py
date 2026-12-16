@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from tools.dev.affected import SOURCE, TEST_ONLY, plan
 from tools.registry import load
@@ -18,3 +21,14 @@ def test_protocol_test_change_selects_only_the_protocol_crate() -> None:
     assert reach.keys() == REGISTRY.dependents({"rlmesh-protocol"})
     assert reach["rlmesh-protocol"] == SOURCE
     assert len(reach) > 1
+
+
+def test_every_mutants_crate_is_a_workspace_crate() -> None:
+    assert REGISTRY.mutants
+    assert REGISTRY.mutants.keys() <= REGISTRY.crates.keys()
+
+
+def test_a_mutants_crate_outside_the_workspace_fails() -> None:
+    manifest = {**REGISTRY.manifest, "mutants": {"rlmesh-gone": {}}}
+    with pytest.raises(ValueError, match="rlmesh-gone, not a workspace crate"):
+        _ = replace(REGISTRY, manifest=manifest).mutants

@@ -3,8 +3,9 @@
 
 `registry.toml` names each language binding and host integration
 (`[bindings.*]`, `[integrations.*]`), the CI checks tied to crates
-(`[checks.*]`), the test suites tied to paths outside them (`[suites.*]`) and
-the files that carry the release version. `Cargo.toml`'s
+(`[checks.*]`), the test suites tied to paths outside them (`[suites.*]`), the
+crates `test:mutants` mutates (`[mutants.*]`) and the files that carry the
+release version. `Cargo.toml`'s
 `[workspace]` names the crates, where they live, which ones publish and the
 release version. Every script and task takes crate names and paths from here.
 
@@ -88,6 +89,15 @@ class Component:
 
 
 @dataclass(frozen=True)
+class MutantsCrate:
+    """A crate `test:mutants` mutates, with its nextest arguments and excluded tests."""
+
+    name: str
+    args: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Registry:
     root: Path
     manifest: dict[str, Any]
@@ -150,6 +160,27 @@ class Registry:
             )
             for name, raw in self.manifest.get(table, {}).items()
         ]
+
+    @property
+    def mutants(self) -> dict[str, MutantsCrate]:
+        """`[mutants.*]`: the crates `test:mutants` may mutate.
+
+        Raises ValueError for a crate that is not a workspace member.
+        """
+        table = self.manifest.get("mutants", {})
+        unknown = sorted(set(table) - set(self.crates))
+        if unknown:
+            raise ValueError(
+                f"[mutants] names {', '.join(unknown)}, not a workspace crate"
+            )
+        return {
+            name: MutantsCrate(
+                name=name,
+                args=tuple(raw.get("args", ())),
+                exclude=tuple(raw.get("exclude", ())),
+            )
+            for name, raw in table.items()
+        }
 
     def workspace_inputs(self, *, ci: bool = False) -> tuple[str, ...]:
         """Paths whose change affects everything (with `ci`, every CI check too)."""

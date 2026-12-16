@@ -155,6 +155,11 @@ depends = ["test:rust", "test:python", "test:cpp"]
 description = "Run the tests a change can affect since its base (--base, RLMESH_AFFECTED_BASE, the upstream, else origin/main); pass --dry-run to see the selection"
 run = "python tools/dev/affected.py"
 
+[tasks."test:mutants"]
+description = "Mutate the lines a change touched since test:affected's base in the [mutants] crates of registry.toml and fail if a mutant survives; pass --dry-run to list the mutants, --file PATH to mutate whole files"
+env = { NEXTEST_PROFILE = "mutants" }
+run = "python tools/dev/mutants.py"
+
 [tasks."test:ci"]
 description = "Everything CI tests: test, parity fixtures, API surface, examples, tool and system-harness tests, perf budgets, slow Rust tests, and the installed-wheel system profile against a freshly built local wheel"
 depends = ["test:parity"]

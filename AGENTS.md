@@ -28,7 +28,9 @@ repo tasks over ad hoc commands.
    alone), the changed Python test files or the whole Python suite, and the
    `[suites.*]` a path belongs to. It names every other affected binding and
    suite and its task. `-- --dry-run` shows the base, why each crate was
-   chosen and the Python selection. For one test, run
+   chosen and the Python selection. `mise run test:mutants` mutates the
+   Rust lines changed since the same base and fails when no test notices a
+   mutant (`docs/testing.md`). For one test, run
    `cargo nextest run -p <crate> -E 'test(<name>)'` or
    `uv run pytest <file>::<test>`.
 2. Before handing off, run `mise run check` and `mise run test`. `mise run ci`

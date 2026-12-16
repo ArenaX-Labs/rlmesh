@@ -38,7 +38,7 @@ At any other time the last build stays loaded. When a source build was stamped f
 
 ## Affected Tests and the Compile Cache
 
-`mise run test:affected` runs the tests a change can reach. It compares against `-- --base <ref>`, else `RLMESH_AFFECTED_BASE`, else the branch's upstream, else `origin/main`; `-- --dry-run` prints the base and the selection.
+`mise run test:affected` runs the tests a change can reach. It compares against `-- --base <ref>`, else `RLMESH_AFFECTED_BASE`, else the branch's upstream, else `origin/main`; `-- --dry-run` prints the base and the selection. `mise run test:mutants` takes the same base and mutates the Rust lines the change touched ([Testing](testing.md#mutation-testing)).
 
 mise installs [sccache](https://github.com/mozilla/sccache), and CI compiles through it. It is off locally. To share compiled crates between checkouts, set `RUSTC_WRAPPER = "sccache"` under `[env]` in a gitignored `mise.local.toml`; `sccache --show-stats` shows hit rates.
 

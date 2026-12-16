@@ -65,6 +65,20 @@ pytest fails a test, its fixtures included, that runs longer than 120 s (`timeou
 
 A loopback host leaves its key and link-gate files in the runtime directory. On Unix, nextest (every repo task, and a bare `cargo nextest run`) points `RLMESH_RUNTIME_DIR` at a directory of its own for each run, `target/rlmesh-test-runtime/<run id>`, unless it is already set; the Python suites use a temporary one. Each run then removes the directories of earlier runs whose nextest has exited and whose key files no live host still locks (`tools/dev/nextest_runtime_dir.py`). A bare `cargo test` sets none: its hosts write to your real runtime directory and remove their files when they close.
 
+## Mutation Testing
+
+`test:mutants` checks that the tests notice what a change does. It takes the base `test:affected` takes, and for each crate of `[mutants.*]` in `registry.toml` whose Rust source the change touched, it runs [cargo-mutants](https://mutants.rs) on the changed lines only (`--in-diff`): it plants one small bug at a time (a function returning a default, a flipped comparison) and runs that crate's tests against it. It works on a scratch copy of the tree, uncommitted files included, and never edits the checkout. A change only to tests makes no mutants.
+
+```bash
+mise run test:mutants -- --dry-run                           # the base, the crates and every mutant
+mise run test:mutants                                        # run them
+mise run test:mutants -- --file crates/rlmesh-spaces/src/dtype.rs   # a whole file instead of a diff
+```
+
+Run it on a finished change before handing it off; a small change takes minutes. Two mutants build and test at once (`-j`), under the nextest `mutants` profile. It prints each crate's caught, missed, timed-out and unviable counts and every survivor as `file:line: mutation`, and fails when a mutant is missed or times out. Full results are in `target/mutants/changed/<crate>/mutants.out`.
+
+A survivor is a change to the code that no test noticed. There are three honest answers: write the test that catches it; show that the mutant is equivalent, behaving exactly as the original does, and leave it; or decide that the code is not worth a test. Each crate's `[mutants.*]` entry lists the nextest arguments its mutants run under and the tests it leaves out: tests that another task runs, that are red on purpose, or that depend on sockets and wall-clock time. The options common to every crate are in `.cargo/mutants.toml`. CI does not run it.
+
 ## CI Parity
 
 `test:ci` is the single test entrypoint CI runs after `check`. It runs `test`, the parity fixtures, the API surface tests, the perf budgets, the slow Rust tests, the example programs, the tool and system harness tests, then builds a local wheel and runs the installed-artifact system profile against it. `mise run ci` runs the pull request job's three tasks in order: `check`, `test:ci` and `test:cpp:package`.
