@@ -62,6 +62,7 @@ fn box_refuses_fractional_integer_bounds_and_nan() {
     for (low, high) in [(0.5, 1.0), (0.0, 3.7), (0.5, f64::INFINITY)] {
         let err = Box::new(low, high, [1], int32.clone()).unwrap_err();
         assert_eq!(err.class(), ErrorClass::ValueError, "{low}..{high}");
+        assert!(err.to_string().contains("not an integer"), "{err}");
     }
     let err = Box::new(f64::NAN, 1.0, [1], BoxOptions::default()).unwrap_err();
     assert_eq!(err.class(), ErrorClass::ValueError);

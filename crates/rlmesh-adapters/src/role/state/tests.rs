@@ -108,7 +108,7 @@ mod plan_state {
     use std::collections::BTreeMap;
 
     use crate::role::bind::{bind, declare};
-    use crate::role::error::ErrorCode;
+    use crate::role::error::{Error, ErrorCode};
     use crate::role::path::NodePath;
     use crate::role::plan::{ObsPlan, StatePiece, StatePlan};
     use crate::spec::{
@@ -121,6 +121,7 @@ mod plan_state {
     const ROLE: &str = "proprio/eef_rot";
 
     type Width = Result<Option<u32>, ErrorCode>;
+    type Outcome = Result<Option<u32>, (ErrorCode, &'static str)>;
 
     fn piece() -> ConcatPart {
         serde_json::from_value(serde_json::json!(ROLE)).expect("part")
@@ -147,14 +148,16 @@ mod plan_state {
         env: Option<EnvState>,
         allow: &[Projection],
     ) -> Result<StatePiece, ErrorCode> {
-        plan_concat(vec![model], env, allow).map(|mut state| state.pieces.remove(0))
+        plan_concat(vec![model], env, allow)
+            .map(|mut state| state.pieces.remove(0))
+            .map_err(|e| e.code)
     }
 
     fn plan_concat(
         models: Vec<ConcatPart>,
         env: Option<EnvState>,
         allow: &[Projection],
-    ) -> Result<StatePlan, ErrorCode> {
+    ) -> Result<StatePlan, Error> {
         let mut state: State =
             serde_json::from_value(serde_json::json!({"components": [ROLE]})).expect("state");
         state.components = models;
@@ -179,8 +182,8 @@ mod plan_state {
             unknown: Vec::new(),
             advisories: Vec::new(),
         };
-        let declared = declare(&spec).map_err(|e| e.code)?;
-        let bound = bind(&declared, &env, false).map_err(|e| e.code)?;
+        let declared = declare(&spec)?;
+        let bound = bind(&declared, &env, false)?;
         match bound.obs_plans.into_iter().next() {
             Some(ObsPlan::State(state)) => Ok(state),
             other => panic!("not a state plan: {other:?}"),
@@ -261,7 +264,7 @@ mod plan_state {
             ..reads(encoding)
         };
         let gravity = Some(RotationEncoding::GravityXyz);
-        let cases: Vec<(&str, ConcatPart, EnvState, Width)> = vec![
+        let cases: Vec<(&str, ConcatPart, EnvState, Outcome)> = vec![
             (
                 "a custom from its base",
                 custom(true, None, None),
@@ -278,19 +281,22 @@ mod plan_state {
                 "a custom with no from_base",
                 custom(false, None, None),
                 feature(Some(4), quat),
-                Err(ErrorCode::Unsupported),
+                Err((ErrorCode::Unsupported, "")),
             ),
             (
                 "a custom off its base width",
                 custom(true, Some(3), None),
                 feature(Some(4), quat),
-                Err(ErrorCode::Unsupported),
+                Err((
+                    ErrorCode::Unsupported,
+                    "a custom encoding keeps its base width",
+                )),
             ),
             (
                 "a custom keeping one element",
                 custom(true, None, Some(0)),
                 feature(Some(4), quat),
-                Err(ErrorCode::Unsupported),
+                Err((ErrorCode::Unsupported, "")),
             ),
             (
                 "an optional custom",
@@ -299,7 +305,10 @@ mod plan_state {
                     ..custom(true, None, None)
                 },
                 feature(Some(4), quat),
-                Err(ErrorCode::Unsupported),
+                Err((
+                    ErrorCode::Unsupported,
+                    "a custom encoding cannot be optional",
+                )),
             ),
             (
                 "a conversion from a native of its width",
@@ -311,7 +320,7 @@ mod plan_state {
                 "a conversion from a native off its width",
                 reads(RotationEncoding::Rot6d),
                 feature(Some(3), quat),
-                Err(ErrorCode::DimMismatch),
+                Err((ErrorCode::DimMismatch, "")),
             ),
             (
                 "no conversion, whatever the env's width",
@@ -329,12 +338,22 @@ mod plan_state {
                 "a post-rotation of a direction",
                 rotated(RotationEncoding::GravityXyz),
                 feature(Some(3), gravity),
-                Err(ErrorCode::EncodingMismatch),
+                Err((ErrorCode::EncodingMismatch, "")),
             ),
         ];
         for (what, model, env, want) in cases {
-            let got = plan(model, Some(env), &[]).map(|piece| piece.width);
-            assert_eq!(got, want, "{what}");
+            let got = plan_concat(vec![model], Some(env), &[]).map(|state| state.pieces[0].width);
+            match (got, want) {
+                (Err(got), Err((code, says))) => {
+                    assert_eq!(got.code, code, "{what}");
+                    assert!(got.message.contains(says), "{what}: {}", got.message);
+                }
+                (got, want) => assert_eq!(
+                    got.map_err(|e| e.code),
+                    want.map_err(|(code, _)| code),
+                    "{what}"
+                ),
+            }
         }
     }
 
