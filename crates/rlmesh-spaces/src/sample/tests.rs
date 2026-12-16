@@ -1,7 +1,7 @@
 use super::*;
 use crate::spaces::{
-    BoxSpaceBuilder, DictSpaceBuilder, DiscreteBuilder, MultiDiscreteBuilder, TextBuilder,
-    TupleSpaceBuilder, contains,
+    BoxSpaceBuilder, DictSpaceBuilder, DiscreteBuilder, MultiBinaryBuilder, MultiDiscreteBuilder,
+    TextBuilder, TupleSpaceBuilder, contains,
 };
 use crate::types::{BoxSpec, DiscreteSpec};
 use crate::{TypedUniformBounds, encode_i64_scalars};
@@ -40,6 +40,7 @@ fn same_seed_reproduces_identical_samples() {
             .unwrap(),
         DiscreteBuilder::new(7).start(3).build().unwrap(),
         MultiDiscreteBuilder::vector(vec![2, 3, 4]).build().unwrap(),
+        MultiBinaryBuilder::shape(vec![5]).build().unwrap(),
         TextBuilder::new(12).min_length(3).build().unwrap(),
         TupleSpaceBuilder::new()
             .with(DiscreteBuilder::new(3).build().unwrap())
@@ -79,6 +80,35 @@ fn golden_samples_are_frozen() {
             145, 59, 178, 222, 191
         ]
     );
+
+    for (low, high, want) in [
+        (
+            -1.0,
+            f64::INFINITY,
+            [-0.07913121523386923, 2.769187146901803],
+        ),
+        (
+            f64::NEG_INFINITY,
+            1.0,
+            [0.07913121523386923, -2.769187146901803],
+        ),
+    ] {
+        let half_bounded = BoxSpaceBuilder::scalar(low, high, vec![2])
+            .dtype(DType::Float64)
+            .build()
+            .unwrap();
+        let SpaceValue::Box(tensor) = sample_seeded(&half_bounded, SEED).unwrap() else {
+            panic!("expected a Box value");
+        };
+        let got: Vec<f64> = tensor
+            .to_contiguous_bytes()
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| f64::from_le_bytes(*c))
+            .collect();
+        assert_eq!(got, want, "[{low}, {high}]");
+    }
 
     let int_box = BoxSpaceBuilder::int_scalar(0, 100, vec![4])
         .dtype(DType::Int32)
@@ -167,6 +197,120 @@ fn degenerate_specs_are_rng_independent() {
         tensor.to_contiguous_bytes().to_vec(),
         5.0f32.to_le_bytes().to_vec()
     );
+
+    let f64s =
+        |values: &[f64]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let degenerate_boxes = [
+        (
+            BoxSpaceBuilder::int_scalar(3, 3, vec![2]).dtype(DType::Float64),
+            f64s(&[3.0, 3.0]),
+        ),
+        (
+            BoxSpaceBuilder::int_tensor(vec![-2, 7], vec![-2, 7], vec![2]).dtype(DType::Float64),
+            f64s(&[-2.0, 7.0]),
+        ),
+        (
+            BoxSpaceBuilder::tensor(vec![1.0, -4.0], vec![1.0, -4.0], vec![2])
+                .dtype(DType::Float64),
+            f64s(&[1.0, -4.0]),
+        ),
+        (
+            BoxSpaceBuilder::scalar(2.0, 2.0, vec![2]).dtype(DType::Uint8),
+            vec![2, 2],
+        ),
+        (
+            BoxSpaceBuilder::tensor(vec![-3.0, 5.0], vec![-3.0, 5.0], vec![2]).dtype(DType::Int8),
+            vec![0xFD, 5],
+        ),
+        (
+            BoxSpaceBuilder::int_tensor(vec![-2, 7], vec![-2, 7], vec![2]).dtype(DType::Int16),
+            vec![0xFE, 0xFF, 7, 0],
+        ),
+        (
+            BoxSpaceBuilder::scalar(1.0, 1.0, vec![2]).dtype(DType::Bool),
+            vec![1, 1],
+        ),
+    ];
+    for (builder, want) in degenerate_boxes {
+        let spec = builder.build().unwrap();
+        let SpaceValue::Box(tensor) = sample_seeded(&spec, 1).unwrap() else {
+            panic!("expected a Box value");
+        };
+        assert_eq!(tensor.to_contiguous_bytes().to_vec(), want, "{spec}");
+    }
+}
+
+#[test]
+fn integer_box_spanning_zero_samples_within_bounds() {
+    let spec = BoxSpaceBuilder::int_scalar(-1, 1, vec![16])
+        .dtype(DType::Int8)
+        .build()
+        .unwrap();
+    let value = sample_seeded(&spec, 5).unwrap();
+    assert!(contains(&spec, &value).is_ok(), "{value:?}");
+}
+
+#[test]
+fn half_bounded_float_box_samples_stay_on_the_bounded_side() {
+    for (low, high) in [(f64::NEG_INFINITY, 1.0), (-1.0, f64::INFINITY)] {
+        let spec = BoxSpaceBuilder::scalar(low, high, vec![64])
+            .dtype(DType::Float64)
+            .build()
+            .unwrap();
+        let value = sample_seeded(&spec, 3).unwrap();
+        assert!(
+            contains(&spec, &value).is_ok(),
+            "[{low}, {high}]: {value:?}"
+        );
+    }
+}
+
+#[test]
+fn unbounded_integer_box_golden_samples_are_frozen() {
+    let goldens: [(DType, [i128; 4]); 8] = [
+        (DType::Uint8, [154, 250, 24, 127]),
+        (DType::Int8, [26, 122, -104, -1]),
+        (DType::Int16, [6673, 31256, -26555, -48]),
+        (DType::Uint16, [39441, 64024, 6213, 32720]),
+        (DType::Int32, [437343788, 2048395278, -1740294208, -3117254]),
+        (
+            DType::Uint32,
+            [2584827436, 4195878926, 407189440, 2144366394],
+        ),
+        (
+            DType::Int64,
+            [
+                1834352802525030,
+                8591592510253985,
+                -7299322954668996,
+                -13074708613108,
+            ],
+        ),
+        (
+            DType::Uint64,
+            [
+                5420776028633011,
+                8799395882497489,
+                853938150035998,
+                4497062273063942,
+            ],
+        ),
+    ];
+    for (dtype, want) in goldens {
+        let spec = BoxSpaceBuilder::unbounded(vec![4])
+            .dtype(dtype)
+            .build()
+            .unwrap();
+        let SpaceValue::Box(tensor) = sample_seeded(&spec, 0xC0FFEE).unwrap() else {
+            panic!("expected a Box value");
+        };
+        let got: Vec<i128> = decode_scalars(&tensor.to_contiguous_bytes(), dtype)
+            .unwrap()
+            .into_iter()
+            .map(|s| i128::from(s.as_i64()))
+            .collect();
+        assert_eq!(got, want, "{dtype:?}");
+    }
 }
 
 #[test]

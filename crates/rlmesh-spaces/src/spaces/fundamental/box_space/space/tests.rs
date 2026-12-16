@@ -98,6 +98,17 @@ fn test_validate_rejects_typed_uniform_low_above_high() {
 }
 
 #[test]
+fn test_validate_elementwise_bounds_refuse_low_above_high_per_element() {
+    let elementwise = |low: Vec<f64>, high: Vec<f64>| {
+        BoxSpaceBuilder::tensor(low, high, vec![2])
+            .dtype(DType::Float32)
+            .build()
+    };
+    assert!(elementwise(vec![0.0, 2.0], vec![1.0, 2.0]).is_ok());
+    assert!(elementwise(vec![0.0, 2.5], vec![1.0, 2.0]).is_err());
+}
+
+#[test]
 fn test_validate_rejects_nan_bounds() {
     let uniform = SpaceSpec {
         shape: vec![1],
@@ -210,6 +221,30 @@ fn test_float_form_int_bound_rejects_set_changing_saturation() {
             .build()
             .is_ok()
     );
+}
+
+#[test]
+fn test_float_form_int_bounds_admit_exactly_the_dtype_range() {
+    let ranges: [(DType, f64, f64); 6] = [
+        (DType::Uint8, 0.0, 255.0),
+        (DType::Int8, -128.0, 127.0),
+        (DType::Int16, -32768.0, 32767.0),
+        (DType::Uint16, 0.0, 65535.0),
+        (DType::Int32, -2147483648.0, 2147483647.0),
+        (DType::Uint32, 0.0, 4294967295.0),
+    ];
+    for (dtype, min, max) in ranges {
+        let builds = |bound: f64| {
+            BoxSpaceBuilder::scalar(bound, bound, vec![1])
+                .dtype(dtype)
+                .build()
+                .is_ok()
+        };
+        assert!(builds(min), "{dtype:?} {min}");
+        assert!(builds(max), "{dtype:?} {max}");
+        assert!(!builds(min - 1.0), "{dtype:?} {min} - 1");
+        assert!(!builds(max + 1.0), "{dtype:?} {max} + 1");
+    }
 }
 
 #[test]

@@ -312,6 +312,8 @@ fn f64_to_f16_bits_rounds_corners_correctly() {
     let sentinel = 1.0_f64 + 1.0 / 2048.0 + 1.0 / 33_554_432.0;
     assert_eq!(f64_to_f16_bits(sentinel), 0x3C01);
     assert_eq!(f64_to_f16_bits(-sentinel), 0xBC01);
+    let above_tie_odd_f32 = 1.0 + 2.0f64.powi(-11) + 2.0f64.powi(-23) + 2.0f64.powi(-40);
+    assert_eq!(f64_to_f16_bits(above_tie_odd_f32), 0x3C01);
     assert_eq!(f64_to_f16_bits(-2.0), 0xC000);
 
     assert_eq!(f64_to_f16_bits(2.0f64.powi(-30)), 0x0000);
@@ -336,6 +338,20 @@ fn test_bool_coerces_into_every_dtype() {
         assert_eq!(decoded[0].as_i64(), 1, "{dtype:?}");
         assert_eq!(decoded[1].as_i64(), 0, "{dtype:?}");
     }
+}
+
+#[test]
+fn numbers_encode_into_bool_as_nonzero() {
+    let values = [
+        Scalar::Float(0.0),
+        Scalar::Float(-0.5),
+        Scalar::Int(0),
+        Scalar::Int(-3),
+    ];
+    assert_eq!(
+        encode_scalars(&values, DType::Bool).expect("encode"),
+        [0, 1, 0, 1]
+    );
 }
 
 #[test]
@@ -385,6 +401,14 @@ fn test_cmp_typed_mixed_float_int_is_exact_no_truncation() {
         Scalar::Float(-1.0).cmp_typed(Scalar::Int(0), DType::Uint64),
         Some(Ordering::Less),
         "float low -1.0 must be below uint value 0"
+    );
+    assert_eq!(
+        Scalar::Float(0.0).cmp_typed(Scalar::Int(0), DType::Uint64),
+        Some(Ordering::Equal)
+    );
+    assert_eq!(
+        Scalar::Int(0).cmp_typed(Scalar::Float(0.5), DType::Uint64),
+        Some(Ordering::Less)
     );
     let umax = Scalar::Int(-1);
     assert_eq!(
@@ -438,21 +462,51 @@ fn test_to_f64_uint64_reinterprets() {
     assert_eq!(umax.to_f64(DType::Int64), -1.0);
 }
 
+const INTEGER_DTYPE_RANGES: [(DType, i128, i128); 9] = [
+    (DType::Bool, 0, 1),
+    (DType::Uint8, 0, 255),
+    (DType::Int8, -128, 127),
+    (DType::Int16, -32768, 32767),
+    (DType::Uint16, 0, 65535),
+    (DType::Int32, -2147483648, 2147483647),
+    (DType::Uint32, 0, 4294967295),
+    (DType::Int64, -9223372036854775808, 9223372036854775807),
+    (DType::Uint64, 0, 18446744073709551615),
+];
+
 #[test]
-fn test_check_int_in_dtype_range() {
-    assert!(check_int_in_dtype_range(300, DType::Int8).is_err());
-    assert!(check_int_in_dtype_range(127, DType::Int8).is_ok());
-    assert!(check_int_in_dtype_range(-1, DType::Uint8).is_err());
-    assert!(check_int_in_dtype_range(i64::MAX, DType::Int64).is_ok());
-    assert!(check_int_in_dtype_range(i64::MAX, DType::Float32).is_ok());
+fn integer_range_checks_accept_exactly_the_dtype_range() {
+    for (dtype, min, max) in INTEGER_DTYPE_RANGES {
+        let signed = |value: i128| match i64::try_from(value) {
+            Ok(value) => Some(check_int_in_dtype_range(value, dtype).is_ok()),
+            Err(_) => None,
+        };
+        let unsigned = |value: i128| match u64::try_from(value) {
+            Ok(value) => Some(check_uint_in_dtype_range(value, dtype).is_ok()),
+            Err(_) => None,
+        };
+        let i64_max = i128::from(i64::MAX);
+        assert_eq!(signed(min), Some(true), "{dtype:?} signed {min}");
+        assert_eq!(signed(max.min(i64_max)), Some(true), "{dtype:?} signed max");
+        assert_ne!(signed(min - 1), Some(true), "{dtype:?} signed {min} - 1");
+        assert_ne!(signed(max + 1), Some(true), "{dtype:?} signed {max} + 1");
+        assert_eq!(unsigned(min.max(0)), Some(true), "{dtype:?} unsigned min");
+        assert_eq!(unsigned(max), Some(true), "{dtype:?} unsigned {max}");
+        assert_ne!(
+            unsigned(max + 1),
+            Some(true),
+            "{dtype:?} unsigned {max} + 1"
+        );
+    }
 }
 
 #[test]
-fn test_check_uint_in_dtype_range() {
-    assert!(check_uint_in_dtype_range(1u64 << 33, DType::Uint32).is_err());
-    assert!(check_uint_in_dtype_range(u32::MAX as u64, DType::Uint32).is_ok());
-    assert!(check_uint_in_dtype_range(u64::MAX, DType::Uint64).is_ok());
-    assert!(check_uint_in_dtype_range(1u64 << 63, DType::Int64).is_err());
+fn integer_range_checks_accept_any_value_for_float_dtypes() {
+    for dtype in [DType::Float16, DType::Float32, DType::Float64] {
+        assert!(check_int_in_dtype_range(i64::MIN, dtype).is_ok());
+        assert!(check_int_in_dtype_range(i64::MAX, dtype).is_ok());
+        assert!(check_uint_in_dtype_range(u64::MAX, dtype).is_ok());
+    }
 }
 
 #[test]

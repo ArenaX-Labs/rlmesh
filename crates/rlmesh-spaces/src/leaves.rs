@@ -490,7 +490,7 @@ mod tests {
                     discrete(DType::Int32),
                     SpaceSpec {
                         spec: Some(SpaceKind::Tuple(TupleSpec {
-                            spaces: vec![multidiscrete(DType::Uint8), text()],
+                            spaces: vec![multidiscrete(DType::Int32), text()],
                         })),
                         ..Default::default()
                     },
@@ -537,6 +537,43 @@ mod tests {
         let slab = encode_leaf_slab(&lanes, &spec).unwrap();
         assert_eq!(decode_leaf_slab(&slab, &spec, 3).unwrap(), lanes);
         assert!(decode_leaf_slab(&slab, &spec, 2).is_err());
+    }
+
+    #[test]
+    fn box_and_multibinary_leaves_roundtrip_as_raw_bytes() {
+        let spec = SpaceSpec {
+            spec: Some(SpaceKind::Tuple(TupleSpec {
+                spaces: vec![
+                    crate::spaces::BoxSpaceBuilder::unbounded(vec![2])
+                        .dtype(DType::Int16)
+                        .build()
+                        .unwrap(),
+                    crate::spaces::MultiBinaryBuilder::shape(vec![3])
+                        .build()
+                        .unwrap(),
+                ],
+            })),
+            ..Default::default()
+        };
+        let lane = |x: i16, flags: [bool; 3]| {
+            let data = [x.to_le_bytes(), (-x).to_le_bytes()].concat();
+            SpaceValue::Tuple(vec![
+                SpaceValue::Box(native::Tensor::from_vec(data, vec![2], DType::Int16).unwrap()),
+                SpaceValue::MultiBinary(flags.to_vec()),
+            ])
+        };
+        let value = lane(300, [true, false, true]);
+        let leaves = encode_leaves(&value, &spec).unwrap();
+        assert_eq!(leaves, [&[0x2C, 0x01, 0xD4, 0xFE][..], &[1, 0, 1][..]]);
+        assert_eq!(decode_leaves(&leaves, &spec).unwrap(), value);
+
+        let lanes = vec![value, lane(-1, [false, false, true])];
+        let slab = encode_leaf_slab(&lanes, &spec).unwrap();
+        assert_eq!(
+            slab[0],
+            &[0x2C, 0x01, 0xD4, 0xFE, 0xFF, 0xFF, 0x01, 0x00][..]
+        );
+        assert_eq!(decode_leaf_slab(&slab, &spec, 2).unwrap(), lanes);
     }
 
     #[test]
