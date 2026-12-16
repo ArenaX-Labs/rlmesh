@@ -87,4 +87,16 @@ mod tests {
         assert_eq!(reservoir.samples().len(), 4);
         assert_eq!(reservoir.seen(), 10_000);
     }
+
+    #[test]
+    fn late_samples_replace_early_ones_with_falling_odds() {
+        let mut reservoir = ValueReservoir::new(100);
+        for value in 0..10_000u32 {
+            reservoir.push(f64::from(value));
+        }
+        let samples = reservoir.samples();
+        assert!(samples.iter().any(|&value| value >= 100.0), "{samples:?}");
+        assert!(samples.iter().any(|&value| value < 5_000.0), "{samples:?}");
+        assert!(samples.iter().any(|&value| value >= 5_000.0), "{samples:?}");
+    }
 }

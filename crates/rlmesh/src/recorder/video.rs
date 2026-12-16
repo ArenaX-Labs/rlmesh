@@ -722,30 +722,27 @@ mod tests {
 
     #[test]
     fn threaded_writer_matches_sync_stats() {
-        let dir = std::env::temp_dir().join(format!("rlmesh-threaded-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let path = dir.join("threaded.mp4");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("threaded.mp4");
         let mut vw = ThreadedVideoWriter::create(&path, 64, 48, 30, &AV1).expect("create");
         for t in 0..12 {
             vw.push(frame(64, 48, t), 64, 48, 3).expect("push");
         }
         let stats = vw.finish().expect("finish");
-        assert_eq!(stats.frame_count, 12);
-        assert_eq!((stats.width, stats.height), (64, 48));
+        assert_eq!(stats, record(&dir.path().join("sync.mp4"), 64, 48, 12));
+        assert_eq!((stats.frame_count, stats.width, stats.height), (12, 64, 48));
         assert!(
             vw.finish().is_err(),
             "second finish reports already-finished"
         );
         let bytes = std::fs::read(&path).expect("read");
         assert_eq!(&bytes[4..8], b"ftyp");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn threaded_writer_surfaces_encode_error_on_push_or_finish() {
-        let dir = std::env::temp_dir().join(format!("rlmesh-threaded-err-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let path = dir.join("bad.mp4");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("bad.mp4");
         let mut vw = ThreadedVideoWriter::create(&path, 64, 48, 30, &AV1).expect("create");
         vw.push(frame(64, 48, 0), 64, 48, 3).expect("push");
         vw.push(frame(32, 32, 1), 32, 32, 3)
@@ -754,7 +751,6 @@ mod tests {
             .finish()
             .expect_err("size change must fail the recording");
         assert!(err.to_string().contains("size changed"), "{err}");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
