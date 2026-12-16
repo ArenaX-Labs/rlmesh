@@ -309,7 +309,10 @@ GYM_ENVS = [
 @pytest.mark.parametrize(("env_id", "steps"), GYM_ENVS)
 def test_a_gymnasium_env_steps_as_it_does_unserved(env_id: str, steps: int) -> None:
     if env_id.endswith("-v5"):
-        pytest.importorskip("mujoco")
+        pytest.importorskip(
+            "mujoco",
+            reason="MuJoCo rows run in mise run test:python:mujoco (release:check)",
+        )
     assert_matches(lambda: make(env_id), scalars=True, seeds=(0, 1), steps=steps)
 
 

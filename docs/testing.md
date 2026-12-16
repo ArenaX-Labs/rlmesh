@@ -16,8 +16,10 @@ Gymnasium gate (`python/tests/conformance/test_gym_conformance.py`) runs
 plain gymnasium and the same env behind `rlmesh.numpy.RemoteEnv` /
 `RemoteVectorEnv`, over realtime sessions, and compares every
 observation, reward, flag and info bit for bit; its docstring lists the
-documented differences. MuJoCo cases skip when `mujoco` is not installed
-(`uv sync --group mujoco`). `native_gate.py` beside it runs the same rows
+documented differences. Its two MuJoCo rows skip, saying so, in every run but
+`test:python:mujoco`, which installs the `mujoco` dependency group for that run
+only; `release:check` runs it, so a release cannot ship without them.
+`native_gate.py` beside it runs the same rows
 over an env, a model and clients written in another language, against
 Python on a session: `test:cpp` runs it for C++ and the Unreal plugin's
 game-thread env, `test:csharp` for C# and the Unity host, each naming its gate

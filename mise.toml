@@ -216,6 +216,18 @@ run = "uv run pytest python/tests/api_surface -q"
 description = "Run a live session between this tree and the last release (from PyPI) and check that a wire revision change refuses both ways by name"
 run = "uv run pytest python/tests/release -q"
 
+[tasks."test:python:mujoco"]
+description = "Run the Gymnasium conformance gate's MuJoCo rows with the mujoco dependency group, installed from uv.lock for this run only"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+requirements=target/mujoco-requirements.txt
+mkdir -p target
+uv export --frozen --only-group mujoco --no-emit-workspace --no-hashes --no-header --no-annotate -o "$requirements" >/dev/null
+uv run --with-requirements "$requirements" python -c "import mujoco"
+uv run --with-requirements "$requirements" pytest python/tests/conformance/test_gym_conformance.py -q -k "test_a_gymnasium_env_steps_as_it_does_unserved and v5"
+"""
+
 [tasks."test:python:examples"]
 description = "Run the headless example programs end to end"
 run = "uv run pytest python/tests/examples -q"
@@ -363,6 +375,7 @@ run = [
   "python tools/release/check_release_artifact_licenses.py",
   "mise run test:system:heavy",
   "mise run test:python:floors",
+  "mise run test:python:mujoco",
   "mise run test:python:wire-previous",
   "mise run test:sandbox:docker --require",
 ]
