@@ -114,6 +114,7 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
+ignore_without_reason = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
