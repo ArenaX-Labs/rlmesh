@@ -102,91 +102,52 @@ fn build_memory_resolution_ceiling_and_builder_name() {
 }
 
 #[test]
-fn docker_run_args_do_not_auto_remove_container() {
-    let args = docker_run_args("rlmesh-sandbox-test", "sha256:abc", "{}", 4242, 40000);
-
-    assert_eq!(args.first().map(String::as_str), Some("run"));
-    assert!(args.iter().any(|arg| arg == "-d"));
-    assert!(!args.iter().any(|arg| arg == "--rm"));
-    assert!(args.windows(2).any(|pair| pair == ["--cap-drop", "ALL"]));
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--security-opt", "no-new-privileges"])
-    );
-    assert!(args.iter().any(|arg| arg == "rlmesh-sandbox-test"));
-}
-
-#[test]
-fn docker_run_args_publish_the_session_port_on_loopback() {
-    let args = docker_run_args("rlmesh-sandbox-test", "sha256:abc", "{}", 4242, 40000);
-
-    let published: Vec<_> = args
-        .windows(2)
-        .filter(|pair| pair[0] == "-p")
-        .map(|pair| pair[1].as_str())
-        .collect();
-    assert_eq!(published, ["127.0.0.1:40000:40000"]);
-    assert!(args.iter().any(|arg| arg == "RLMESH_ADDRESS=0.0.0.0:40000"));
-    assert!(args.iter().any(|arg| arg == "RLMESH_NAME=env"));
-    assert!(
-        args.windows(2)
-            .any(|pair| pair == ["--env", "RLMESH_HOST_IDENTITY"])
-    );
-}
-
-#[test]
-fn docker_run_args_label_container_for_reaping() {
-    let args = docker_run_args("rlmesh-sandbox-test", "sha256:abc", "{}", 4242, 40000);
-
-    let label_idx = args.iter().position(|arg| arg == "--label");
-    assert!(label_idx.is_some(), "containers must carry an owner label");
-    assert_eq!(
-        args.get(label_idx.unwrap() + 1).map(String::as_str),
-        Some("rlmesh.sandbox=1")
-    );
-}
-
-#[test]
-fn docker_run_args_stamp_owner_pid_label() {
-    let args = docker_run_args("rlmesh-sandbox-test", "sha256:abc", "{}", 4242, 40000);
-
-    assert!(
-        args.iter()
-            .any(|arg| arg == "rlmesh.sandbox.owner-pid=4242"),
-        "containers must record their owner pid: {args:?}"
-    );
-}
-
-#[test]
-fn docker_run_args_stamp_owner_pid_namespace_when_available() {
-    let Some(pid_namespace) = current_pid_namespace_id() else {
-        return;
-    };
-    let args = docker_run_args("rlmesh-sandbox-test", "sha256:abc", "{}", 4242, 40000);
-
-    assert!(
-        args.iter()
-            .any(|arg| arg == &format!("rlmesh.sandbox.owner-pid-ns={pid_namespace}")),
-        "containers must record their owner pid namespace when available: {args:?}"
-    );
-}
-
-#[test]
-fn docker_run_args_inject_bootstrap_payload_at_run_time() {
-    let args = docker_run_args(
-        "rlmesh-sandbox-test",
-        "sha256:abc",
-        "{\"spec\":{\"kind\":\"gym\"}}",
-        4242,
-        40000,
-    );
-
-    let env_idx = args.iter().position(|arg| arg == "--env");
-    assert!(env_idx.is_some(), "bootstrap must be passed via --env");
-    assert_eq!(
-        args.get(env_idx.unwrap() + 1).map(String::as_str),
-        Some("RLMESH_BOOTSTRAP_JSON={\"spec\":{\"kind\":\"gym\"}}")
-    );
+fn docker_run_args_are_the_whole_hardened_command() {
+    let pid_namespace = current_pid_namespace_id();
+    if cfg!(target_os = "linux") {
+        assert!(pid_namespace.is_some(), "Linux exposes /proc/self/ns/pid");
+    }
+    for bootstrap in ["{}", "{\"spec\":{\"kind\":\"gym\"}}"] {
+        let mut expected: Vec<String> = [
+            "run",
+            "-d",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--label",
+            "rlmesh.sandbox=1",
+            "--label",
+            "rlmesh.sandbox.owner-pid=4242",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(pid_namespace) = &pid_namespace {
+            expected.extend([
+                "--label".to_owned(),
+                format!("rlmesh.sandbox.owner-pid-ns={pid_namespace}"),
+            ]);
+        }
+        expected.extend([
+            "--env".to_owned(),
+            format!("RLMESH_BOOTSTRAP_JSON={bootstrap}"),
+            "--env".to_owned(),
+            "RLMESH_ADDRESS=0.0.0.0:40000".to_owned(),
+            "--env".to_owned(),
+            "RLMESH_NAME=env".to_owned(),
+            "--env".to_owned(),
+            "RLMESH_HOST_IDENTITY".to_owned(),
+            "--name".to_owned(),
+            "rlmesh-sandbox-test".to_owned(),
+            "-p".to_owned(),
+            "127.0.0.1:40000:40000".to_owned(),
+            "sha256:abc".to_owned(),
+        ]);
+        assert_eq!(
+            docker_run_args("rlmesh-sandbox-test", "sha256:abc", bootstrap, 4242, 40000),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -276,30 +237,27 @@ fn parse_owned_containers_handles_legacy_unlabeled_pid() {
 }
 
 #[test]
-fn is_orphan_spares_containers_owned_by_a_live_process() {
-    assert!(!is_orphan("running", Some(4242), OwnerPidLiveness::Alive));
-    assert!(!is_orphan("exited", Some(4242), OwnerPidLiveness::Alive));
-}
-
-#[test]
-fn is_orphan_reaps_containers_whose_owner_is_gone() {
-    assert!(is_orphan("running", Some(4242), OwnerPidLiveness::Dead));
-    assert!(is_orphan("exited", Some(4242), OwnerPidLiveness::Dead));
-}
-
-#[test]
-fn is_orphan_spares_containers_when_owner_liveness_is_unknown() {
-    assert!(!is_orphan("running", Some(4242), OwnerPidLiveness::Unknown));
-    assert!(!is_orphan("exited", Some(4242), OwnerPidLiveness::Unknown));
-}
-
-#[test]
-fn is_orphan_treats_legacy_unlabeled_containers_conservatively() {
-    assert!(is_orphan("exited", None, OwnerPidLiveness::Unknown));
-    assert!(is_orphan("dead", None, OwnerPidLiveness::Unknown));
-    assert!(is_orphan("created", None, OwnerPidLiveness::Unknown));
-    assert!(!is_orphan("running", None, OwnerPidLiveness::Unknown));
-    assert!(!is_orphan("Running", None, OwnerPidLiveness::Unknown));
+fn is_orphan_truth_table() {
+    use OwnerPidLiveness::{Alive, Dead, Unknown};
+    for (status, owner_pid, liveness, orphan) in [
+        ("running", Some(4242), Alive, false),
+        ("exited", Some(4242), Alive, false),
+        ("running", Some(4242), Dead, true),
+        ("exited", Some(4242), Dead, true),
+        ("running", Some(4242), Unknown, false),
+        ("exited", Some(4242), Unknown, false),
+        ("exited", None, Unknown, true),
+        ("dead", None, Unknown, true),
+        ("created", None, Unknown, true),
+        ("running", None, Unknown, false),
+        ("Running", None, Unknown, false),
+    ] {
+        assert_eq!(
+            is_orphan(status, owner_pid, liveness),
+            orphan,
+            "{status} owned by {owner_pid:?} ({liveness:?})"
+        );
+    }
 }
 
 #[test]
@@ -492,24 +450,6 @@ fn hf_bootstrap_spec_includes_suite_and_task() {
 #[test]
 fn shell_quote_handles_single_quotes() {
     assert_eq!(shell_quote("pkg=='x'"), "'pkg=='\"'\"'x'\"'\"''");
-}
-
-#[test]
-fn bootstrap_spec_includes_kwargs() {
-    let mut kwargs = BTreeMap::new();
-    kwargs.insert("render_mode".to_string(), json!("rgb_array"));
-    let spec = EffectiveSandboxSpec {
-        imports: vec!["my_envs".to_string()],
-        kwargs,
-        ..gym_spec()
-    };
-
-    match &spec.resolved_source {
-        ResolvedEnvironmentSourceRef::Gym(source) => assert_eq!(source.env_id, "CartPole-v1"),
-        _ => panic!("expected gym source"),
-    }
-    assert_eq!(spec.imports, vec!["my_envs"]);
-    assert_eq!(spec.kwargs["render_mode"], json!("rgb_array"));
 }
 
 struct Still;

@@ -86,64 +86,41 @@ mod tests {
     }
 
     #[test]
-    fn parse_space_accepts_native_space_spec_objects() {
+    fn parse_space_accepts_spec_carrying_objects() {
         Python::attach(|py| {
             let module = PyModule::new(py, "_rlmesh_space_test").unwrap();
             register_classes(&module).unwrap();
-
-            let spec_obj = module
-                .getattr("space_spec_from_gym_space")
-                .unwrap()
-                .call1((discrete_space(py, 3),))
-                .unwrap();
-
-            let parsed = parse_space(&spec_obj).unwrap();
-            assert!(matches!(parsed.spec, Some(SpaceKind::Discrete(_))));
-        });
-    }
-
-    #[test]
-    fn parse_space_accepts_objects_exposing_spec() {
-        Python::attach(|py| {
-            let module = PyModule::new(py, "_rlmesh_space_test").unwrap();
-            register_classes(&module).unwrap();
-
-            let spec = module
-                .getattr("space_spec_from_gym_space")
-                .unwrap()
-                .call1((discrete_space(py, 4),))
-                .unwrap();
-
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("spec", spec).unwrap();
-            let native_like = py
-                .import("types")
-                .unwrap()
-                .getattr("SimpleNamespace")
-                .unwrap()
-                .call((), Some(&kwargs))
-                .unwrap();
-
-            let parsed = parse_space(&native_like).unwrap();
-            assert!(matches!(parsed.spec, Some(SpaceKind::Discrete(_))));
-        });
-    }
-
-    #[test]
-    fn parse_space_accepts_native_space_wrappers_via_spec() {
-        Python::attach(|py| {
-            let module = PyModule::new(py, "_rlmesh_space_test").unwrap();
-            register_classes(&module).unwrap();
-
-            let spec = module
-                .getattr("space_spec_from_gym_space")
-                .unwrap()
-                .call1((discrete_space(py, 5),))
-                .unwrap();
-            let native = spec.call_method0("to_space").unwrap();
-
-            let parsed = parse_space(&native).unwrap();
-            assert!(matches!(parsed.spec, Some(SpaceKind::Discrete(_))));
+            let spec_of = |n: i64| {
+                module
+                    .getattr("space_spec_from_gym_space")
+                    .unwrap()
+                    .call1((discrete_space(py, n),))
+                    .unwrap()
+            };
+            let namespace_with_spec = {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("spec", spec_of(4)).unwrap();
+                py.import("types")
+                    .unwrap()
+                    .getattr("SimpleNamespace")
+                    .unwrap()
+                    .call((), Some(&kwargs))
+                    .unwrap()
+            };
+            for (case, object) in [
+                ("native SpaceSpec", spec_of(3)),
+                ("object exposing .spec", namespace_with_spec),
+                (
+                    "native space wrapper",
+                    spec_of(5).call_method0("to_space").unwrap(),
+                ),
+            ] {
+                let parsed = parse_space(&object).unwrap();
+                assert!(
+                    matches!(parsed.spec, Some(SpaceKind::Discrete(_))),
+                    "{case}"
+                );
+            }
         });
     }
 

@@ -267,45 +267,38 @@ mod tests {
     use super::{EnvironmentSourceRef, HfSourceRef, sanitize_slug};
 
     #[test]
-    fn parses_plain_gym_sources() {
-        let source = EnvironmentSourceRef::parse("CartPole-v1").unwrap();
-        match source {
-            EnvironmentSourceRef::Gym(source) => assert_eq!(source.env_id, "CartPole-v1"),
-            _ => panic!("expected gym"),
+    fn environment_sources_parse_and_print() {
+        for (input, printed) in [
+            ("CartPole-v1", "gym://CartPole-v1"),
+            ("gym://CartPole-v1", "gym://CartPole-v1"),
+            ("hf://org/repo", "hf://org/repo"),
+            (
+                "hf://org/repo@main:suite_1/0",
+                "hf://org/repo@main:suite_1/0",
+            ),
+        ] {
+            let source = EnvironmentSourceRef::parse(input).unwrap();
+            assert_eq!(source.to_string(), printed, "{input}");
         }
     }
 
     #[test]
-    fn parses_gym_scheme_sources() {
-        let source = EnvironmentSourceRef::parse("gym://CartPole-v1").unwrap();
-        assert_eq!(source.to_string(), "gym://CartPole-v1");
-    }
-
-    #[test]
-    fn parses_hf_sources() {
-        let source = HfSourceRef::parse("org/repo@main:suite_1").unwrap();
-        assert_eq!(source.repo, "org/repo");
-        assert_eq!(source.revision.as_deref(), Some("main"));
-        assert_eq!(source.suite.as_deref(), Some("suite_1"));
-        assert_eq!(source.task, None);
-    }
-
-    #[test]
-    fn parses_hf_sources_with_suite_and_task() {
-        let source = HfSourceRef::parse("org/repo@main:suite_1/0").unwrap();
-        assert_eq!(source.repo, "org/repo");
-        assert_eq!(source.revision.as_deref(), Some("main"));
-        assert_eq!(source.suite.as_deref(), Some("suite_1"));
-        assert_eq!(source.task.as_deref(), Some("0"));
-    }
-
-    #[test]
-    fn parses_hf_source_refs() {
-        let source = EnvironmentSourceRef::parse("hf://org/repo").unwrap();
-        assert_eq!(source.to_string(), "hf://org/repo");
-
-        let source = EnvironmentSourceRef::parse("hf://org/repo@main:suite_1/0").unwrap();
-        assert_eq!(source.to_string(), "hf://org/repo@main:suite_1/0");
+    fn hf_sources_parse_into_their_parts() {
+        for (input, revision, suite, task) in [
+            ("org/repo@main:suite_1", Some("main"), Some("suite_1"), None),
+            (
+                "org/repo@main:suite_1/0",
+                Some("main"),
+                Some("suite_1"),
+                Some("0"),
+            ),
+        ] {
+            let source = HfSourceRef::parse(input).unwrap();
+            assert_eq!(source.repo, "org/repo", "{input}");
+            assert_eq!(source.revision.as_deref(), revision, "{input}");
+            assert_eq!(source.suite.as_deref(), suite, "{input}");
+            assert_eq!(source.task.as_deref(), task, "{input}");
+        }
     }
 
     #[test]

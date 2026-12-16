@@ -6,8 +6,10 @@ use pyo3::types::PyAnyMethods;
 use rlmesh_spaces::Tensor;
 use rlmesh_spaces::spaces::BoxSpaceBuilder;
 
-fn numpy_available(py: Python<'_>) -> bool {
-    py.import("numpy").is_ok()
+fn numpy(py: Python<'_>) -> pyo3::Bound<'_, pyo3::types::PyModule> {
+    py.import("numpy").expect(
+        "numpy is a dev dependency: run under `mise run test:rust` or put the venv on PYTHONPATH",
+    )
 }
 
 fn box_spec(shape: Vec<i64>) -> rlmesh_spaces::spaces::SpaceSpec {
@@ -68,9 +70,7 @@ fn encode_without_numpy_rejects_dtype_mismatched_tensor() {
 #[test]
 fn encode_rejects_dtype_mismatched_tensor_on_numpy_backend() {
     Python::attach(|py| {
-        if !numpy_available(py) {
-            return;
-        }
+        numpy(py);
         let space = BoxSpaceBuilder::scalar(-10.0, 10.0, vec![3])
             .dtype(rlmesh_spaces::DType::Int32)
             .build()
@@ -95,10 +95,7 @@ fn encode_rejects_dtype_mismatched_tensor_on_numpy_backend() {
 #[test]
 fn encode_rejects_non_integral_float_for_integer_dtype() {
     Python::attach(|py| {
-        if !numpy_available(py) {
-            return;
-        }
-        let numpy = py.import("numpy").unwrap();
+        let numpy = numpy(py);
         let space = BoxSpaceBuilder::scalar(-10.0, 10.0, vec![2])
             .dtype(rlmesh_spaces::DType::Int32)
             .build()
@@ -143,10 +140,7 @@ fn encode_rejects_non_integral_float_for_integer_dtype() {
 #[test]
 fn encode_rejects_out_of_range_integer_array() {
     Python::attach(|py| {
-        if !numpy_available(py) {
-            return;
-        }
-        let numpy = py.import("numpy").unwrap();
+        let numpy = numpy(py);
         let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
             .dtype(rlmesh_spaces::DType::Uint8)
             .build()
@@ -178,10 +172,7 @@ fn encode_rejects_out_of_range_integer_array() {
 #[test]
 fn encode_rejects_float_at_int64_max_boundary() {
     Python::attach(|py| {
-        if !numpy_available(py) {
-            return;
-        }
-        let numpy = py.import("numpy").unwrap();
+        let numpy = numpy(py);
         let space = BoxSpaceBuilder::scalar(-1e19, 1e19, vec![1])
             .dtype(rlmesh_spaces::DType::Int64)
             .build()
@@ -234,9 +225,7 @@ fn encode_without_numpy_accepts_matching_tensor() {
 #[test]
 fn decode_with_numpy_scalar_box_returns_scalar() {
     Python::attach(|py| {
-        if !numpy_available(py) {
-            return;
-        }
+        numpy(py);
         let space = box_spec(Vec::<i64>::new());
         let bytes = 0.5f32.to_le_bytes();
 
@@ -253,9 +242,7 @@ fn decode_with_numpy_scalar_box_returns_scalar() {
 #[test]
 fn decode_with_numpy_zero_size_box_keeps_rank_one() {
     Python::attach(|py| {
-        if !numpy_available(py) {
-            return;
-        }
+        numpy(py);
         let space = box_spec(vec![0]);
 
         let decoded =
