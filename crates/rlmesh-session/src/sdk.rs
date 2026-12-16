@@ -743,6 +743,58 @@ mod tests {
         let (next, late) = rate.next(55_000_000);
         assert_eq!((next, late, rate.missed()), (50_000_000, 5_000_000, 3));
     }
+
+    #[test]
+    fn bind_options_become_run_options_and_an_unknown_conversion_is_refused() {
+        let positional = ["q".to_string()];
+        let allow = ["resize".to_string()];
+        let options = |allow: &[String]| {
+            BindOptions {
+                name: "c",
+                robot: Some("arm"),
+                under: Some("left"),
+                at: vec![("q".into(), "j/pos".into())],
+                positional: &positional,
+                allow,
+                captures: vec![("side".into(), "left".into())],
+            }
+            .run_options()
+        };
+        let expected = RunOptions::named("c")
+            .robot("arm")
+            .and_then(|o| o.under("left"))
+            .and_then(|o| o.at("q", "j/pos"))
+            .map(|o| o.positional("q").allow(Allow::Resize))
+            .and_then(|o| o.capture("side", "left"));
+        assert_eq!(options(&allow), expected);
+        assert_eq!(
+            options(&["blur".to_string()]),
+            Err("allow: unknown conversion \"blur\"".to_string())
+        );
+    }
+
+    #[test]
+    fn a_refusal_lists_each_problem_by_direction_and_entry() {
+        let spec = ControllerSpec::parse(
+            r#"{"hz": 10, "inputs": {"q": {"kind": "joints", "at": "nowhere"}},
+                "actions": {"arm": {"kind": "joints", "at": "nowhere", "chunk": 1}}}"#,
+        )
+        .expect("spec");
+        let parts = crate::spec::normalise(
+            &crate::wire::ParticipantId::new("a").expect("id"),
+            crate::wire::version::SPEC_VERSION,
+            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
+        )
+        .expect("parts");
+        let options = RunOptions::named("c").robot("a").expect("robot");
+        let err = crate::spec::bind(&spec, &parts, &options).expect_err("refused");
+        let entries: Vec<(&str, String)> = bind_problems(&err)
+            .into_iter()
+            .map(|(_, dir, entry)| (dir, entry))
+            .collect();
+        assert_eq!(entries, [("input", "q".into()), ("action", "arm".into())]);
+        assert!(bind_problems(&BindError::Options("no".into())).is_empty());
+    }
 }
 
 /// One participant's link in the host's health

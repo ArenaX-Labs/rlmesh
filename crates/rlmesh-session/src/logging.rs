@@ -41,7 +41,54 @@ fn is_capped(target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_capped;
+    use super::*;
+    use tracing::callsite::{Callsite, Identifier};
+    use tracing::field::FieldSet;
+    use tracing::metadata::Kind;
+    use tracing::subscriber::Interest;
+
+    struct Site;
+
+    impl Callsite for Site {
+        fn set_interest(&self, _: Interest) {}
+
+        fn metadata(&self) -> &Metadata<'_> {
+            unreachable!()
+        }
+    }
+
+    static SITE: Site = Site;
+
+    fn event(target: &'static str, level: Level) -> Metadata<'static> {
+        Metadata::new(
+            "event",
+            target,
+            level,
+            None,
+            None,
+            None,
+            FieldSet::new(&[], Identifier(&SITE)),
+            Kind::EVENT,
+        )
+    }
+
+    #[test]
+    fn a_capped_target_records_from_info_up_and_any_other_at_every_level() {
+        let cases = [
+            ("zenoh::api::session", Level::INFO, true),
+            ("zenoh::api::session", Level::WARN, true),
+            ("zenoh::api::session", Level::DEBUG, false),
+            ("zenoh::api::scouting", Level::TRACE, false),
+            ("zenoh::net", Level::TRACE, true),
+        ];
+        for (target, level, records) in cases {
+            assert_eq!(
+                may_record(&event(target, level)),
+                records,
+                "{target} {level}"
+            );
+        }
+    }
 
     #[test]
     fn caps_the_config_targets_and_their_submodules_only() {

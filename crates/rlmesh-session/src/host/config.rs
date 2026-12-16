@@ -189,3 +189,67 @@ impl std::fmt::Debug for HostConfig {
         f.finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authority::DeviceAccess;
+
+    fn device(id: &str, key: u8) -> Device {
+        Device {
+            id: id.into(),
+            public: [key; 32],
+            access: DeviceAccess::new(None),
+        }
+    }
+
+    #[test]
+    fn a_config_with_a_zero_period_or_a_device_listed_twice_is_refused() {
+        type Change = fn(&mut HostConfig);
+        let cases: [(&str, Change, Option<&str>); 8] = [
+            ("defaults", |_| {}, None),
+            (
+                "no lease grace",
+                |c| c.lease_grace = Duration::ZERO,
+                Some("lease_grace"),
+            ),
+            (
+                "no presence grace",
+                |c| c.presence_grace = Duration::ZERO,
+                Some("lease_grace"),
+            ),
+            ("no tick", |c| c.tick = Duration::ZERO, Some("tick")),
+            (
+                "no republish",
+                |c| c.republish = Duration::ZERO,
+                Some("tick"),
+            ),
+            (
+                "two devices",
+                |c| c.devices = vec![device("a", 1), device("b", 2)],
+                None,
+            ),
+            (
+                "one id twice",
+                |c| c.devices = vec![device("a", 1), device("a", 2)],
+                Some("device a"),
+            ),
+            (
+                "one key twice",
+                |c| c.devices = vec![device("a", 1), device("b", 1)],
+                Some("device b"),
+            ),
+        ];
+        for (case, change, refusal) in cases {
+            let mut config = HostConfig::new(TenantId::new("t").expect("tenant"), SessionId::new());
+            change(&mut config);
+            match (config.validate(), refusal) {
+                (Ok(()), None) => {}
+                (Err(SessionError::Config(why)), Some(starts)) => {
+                    assert!(why.starts_with(starts), "{case}: {why}");
+                }
+                (got, _) => panic!("{case}: {got:?}"),
+            }
+        }
+    }
+}

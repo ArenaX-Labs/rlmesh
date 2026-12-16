@@ -141,3 +141,44 @@ impl RunConfig {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_mode_is_found_by_its_own_name_only() {
+        let names: Vec<String> = RunMode::ALL.iter().map(ToString::to_string).collect();
+        assert_eq!(names, ["command", "shadow"]);
+        for mode in RunMode::ALL {
+            assert_eq!(RunMode::from_name(mode.name()), Some(mode));
+        }
+        assert_eq!(RunMode::from_name("dry"), None);
+    }
+
+    #[test]
+    fn a_resume_setting_is_found_by_its_own_name_only() {
+        let names: Vec<String> = Resume::ALL.iter().map(ToString::to_string).collect();
+        assert_eq!(names, ["manual", "auto"]);
+        for resume in Resume::ALL {
+            assert_eq!(Resume::from_name(resume.name()), Some(resume));
+        }
+        assert_eq!(Resume::from_name("later"), None);
+    }
+
+    #[test]
+    fn a_run_config_builder_sets_only_its_own_field() {
+        let config = RunConfig::default()
+            .duration(Duration::from_secs(3))
+            .mode(RunMode::Shadow)
+            .resume(Resume::Auto);
+        assert_eq!(
+            config,
+            RunConfig {
+                duration: Some(Duration::from_secs(3)),
+                mode: RunMode::Shadow,
+                resume: Resume::Auto,
+            }
+        );
+    }
+}

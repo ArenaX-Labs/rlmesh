@@ -397,3 +397,32 @@ pub fn paired_credential(dir: &Path, base: SocketAddr) -> Option<Credential> {
         .find(|file| file.reaches(base))
         .map(|file| file.credential())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_file_reaches_a_base_only_at_one_of_its_addresses() {
+        let file = HostFile {
+            host_id: "h".into(),
+            host_key: [1; 32],
+            addresses: vec!["10.0.0.2:7447".into(), "127.0.0.1:9000".into()],
+            device: "laptop".into(),
+            device_key: Zeroizing::new([2; 32]),
+        };
+        let cases = [
+            ("127.0.0.1:9000", true),
+            ("10.0.0.2:7447", true),
+            ("127.0.0.1:7447", false),
+            ("10.0.0.3:7447", false),
+        ];
+        for (base, reaches) in cases {
+            assert_eq!(
+                file.reaches(base.parse().expect("address")),
+                reaches,
+                "{base}"
+            );
+        }
+    }
+}

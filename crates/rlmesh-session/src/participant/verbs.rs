@@ -413,3 +413,38 @@ impl Participant {
             .store(enabled, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_controller_whose_entry_names_its_own_parts_is_refused_unless_at_moves_it() {
+        let spec = ControllerSpec::parse(
+            r#"{"hz": 10, "inputs": {"q": {"kind": "joints", "at": "ctl:arm"},
+                                     "ft": {"kind": "wrench", "at": "robot:ft"}}}"#,
+        )
+        .expect("spec");
+        let id = |name| ParticipantId::new(name).expect("id");
+        let named = RunOptions::named("ctl");
+        let moved = RunOptions::named("ctl").at("q", "arm").expect("at");
+        let cases = [
+            (
+                "itself",
+                &named,
+                id("ctl"),
+                Some("input \"q\" (at \"ctl:arm\") names ctl"),
+            ),
+            ("a robot", &named, id("other"), None),
+            ("at moves it", &moved, id("ctl"), None),
+        ];
+        for (case, options, me, refusal) in cases {
+            let got = names_itself(&spec, options, &me).map(|err| err.to_string());
+            match (got, refusal) {
+                (None, None) => {}
+                (Some(why), Some(names)) => assert!(why.contains(names), "{case}: {why}"),
+                (got, _) => panic!("{case}: {got:?}"),
+            }
+        }
+    }
+}

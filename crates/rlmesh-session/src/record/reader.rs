@@ -468,3 +468,121 @@ fn lease_changes(
     }
     *held = now;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{
+        Applied, EdgeMode, Epoch, Fingerprint, Lease, LeaseToken, PartSpec, ParticipantId,
+        PriorityClass,
+    };
+
+    fn view(parts: Vec<PartSpec>, leases: Vec<Lease>) -> AuthoritySnapshot {
+        let mut view = crate::authority::Authority::new(
+            crate::wire::SessionId::new(),
+            crate::authority::AuthorityConfig::default(),
+        )
+        .snapshot(Vec::new(), 0);
+        view.parts = parts;
+        view.leases = leases;
+        view
+    }
+
+    fn arm() -> PartSpec {
+        let mut part = crate::spec::normalise(
+            &ParticipantId::new("robot").expect("id"),
+            crate::wire::version::SPEC_VERSION,
+            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
+        )
+        .expect("part")
+        .remove(0);
+        part.channel = ChannelId(1);
+        part.applied_channel = Some(ChannelId(2));
+        part
+    }
+
+    fn lease(holder: &str, token: u64) -> Lease {
+        Lease {
+            channel: ChannelId(1),
+            holder: ParticipantId::new(holder).expect("id"),
+            priority: PriorityClass::Model,
+            token: LeaseToken(token),
+            ttl_ns: 1,
+            granted_ns: 0,
+            expires_ns: 1,
+            binding: Fingerprint::from(1),
+            key_id: 0,
+        }
+    }
+
+    #[test]
+    fn the_lease_timeline_records_each_new_holder_and_each_release_once() {
+        let mut held = BTreeMap::new();
+        let mut out = Vec::new();
+        for (log_ns, leases) in [
+            (1, vec![lease("ctl", 7)]),
+            (2, vec![lease("ctl", 7)]),
+            (3, vec![lease("op", 8)]),
+            (4, vec![]),
+            (5, vec![]),
+        ] {
+            lease_changes(&view(vec![arm()], leases), log_ns, &mut held, &mut out);
+        }
+        let timeline: Vec<(u64, &str, Option<&str>, Option<u64>)> = out
+            .iter()
+            .map(|c| (c.log_ns, c.part.as_str(), c.holder.as_deref(), c.token))
+            .collect();
+        assert_eq!(
+            timeline,
+            [
+                (1, "robot/arm", Some("ctl"), Some(7)),
+                (3, "robot/arm", Some("op"), Some(8)),
+                (4, "robot/arm", None, None),
+            ]
+        );
+        assert_eq!(out[0].priority.as_deref(), Some("model"));
+    }
+
+    #[test]
+    fn an_applied_tick_that_dispatched_nothing_decodes_with_no_fields() {
+        let part = arm();
+        let stride = part
+            .applied_stream()
+            .expect("commandable")
+            .expect("stream")
+            .layout
+            .stride()
+            .expect("fixed");
+        let applied = |present: bool, len: usize| RecordedMessage {
+            log_ns: 2,
+            publish_ns: 1,
+            message: Recorded::Sample(Sample {
+                channel: ChannelId(2),
+                epoch: Epoch(1),
+                seq: 1,
+                capture_ns: 1,
+                publish_ns: 1,
+                tick: 0,
+                payload: Bytes::from(vec![0; len]),
+                applied: Some(Applied {
+                    present,
+                    ..Applied::absent(EdgeMode::Driving)
+                }),
+            }),
+        };
+        let messages = [
+            RecordedMessage {
+                log_ns: 1,
+                publish_ns: 1,
+                message: Recorded::Authority(Box::new(view(vec![part], Vec::new()))),
+            },
+            applied(false, 0),
+            applied(true, stride),
+        ];
+        let fields: Vec<usize> = decode_samples(&messages)
+            .iter()
+            .map(|s| s.fields.len())
+            .collect();
+        assert_eq!(fields, [0, 1]);
+    }
+}

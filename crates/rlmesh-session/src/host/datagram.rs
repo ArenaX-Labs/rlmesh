@@ -604,3 +604,21 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_udp_only_keeps_boards_on_the_datagram_path_whatever_it_loses() {
+        let strict: Vec<bool> = BoardData::NAMES
+            .iter()
+            .map(|name| {
+                BoardData::parse(name, "--board-data")
+                    .expect("a name")
+                    .strict()
+            })
+            .collect();
+        assert_eq!(strict, [false, false, true]);
+    }
+}

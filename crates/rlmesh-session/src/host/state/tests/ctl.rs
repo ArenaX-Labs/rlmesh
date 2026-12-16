@@ -108,6 +108,39 @@ fn a_request_the_host_cannot_open_is_refused_unauthenticated_in_the_clear_and_ch
 }
 
 #[test]
+fn a_refusal_in_the_clear_carries_the_state_header_and_nothing_of_the_session() {
+    let (mut host, _robot, controller) = leased();
+    let full = host.state.snapshot();
+    assert!(!full.leases.is_empty() && !full.parts.is_empty() && !full.roster.is_empty());
+    let unsealed = codec::encode_request(&Request {
+        from: controller.id.clone(),
+        epoch: None,
+        request_id: 9,
+        command: Command::Disarm,
+    });
+    let (query, outputs) = host.send(T0 + MS, unsealed);
+    let reply = codec::decode_reply(reply_to(&outputs, query).expect("a reply")).expect("plain");
+    assert_eq!(
+        reply.result.expect_err("refused").status,
+        CtlStatus::Unauthenticated
+    );
+    let header = reply.state;
+    assert_eq!(
+        (header.session, header.epoch, header.revision, header.mode),
+        (full.session, full.epoch, full.revision, full.mode)
+    );
+    assert!(header.roster.is_empty());
+    assert!(header.leases.is_empty());
+    assert!(header.clocks.is_empty());
+    assert!(header.parts.is_empty());
+    assert!(header.bindings.is_empty());
+    assert!(header.contract.is_empty());
+    assert!(header.demands.is_empty());
+    assert!(header.ended.is_empty());
+    assert!(header.held.is_empty());
+}
+
+#[test]
 fn a_request_sealed_under_one_participants_keys_but_sent_as_another_is_refused() {
     let cases = [("a candidate", false), ("an attached participant", true)];
     for (case, attached) in cases {
