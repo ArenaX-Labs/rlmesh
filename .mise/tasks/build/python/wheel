@@ -59,6 +59,11 @@ fi
 if [ "$target" = windows ] && [ -d /opt/homebrew/opt/llvm/bin ]; then
   export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
 fi
+# The xwin inside the pinned maturin picks the newest Windows SDK in
+# Microsoft's manifest and cannot read the 10.0.26100 entry's payload names.
+if [ "$target" = windows ]; then
+  export XWIN_SDK_VERSION="${XWIN_SDK_VERSION:-10.0.22621}"
+fi
 
 cd python/rlmesh
 status=0
