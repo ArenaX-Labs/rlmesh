@@ -30,6 +30,9 @@ pub const SPEC_VERSION: u32 = 1;
 /// freezes the protocol, frozen from then on. 0 on the wire means absent.
 pub const WIRE_REVISION: u32 = 3;
 
+/// The workflow editions this build knows, oldest first: the names a participant can declare.
+pub const WORKFLOW_EDITIONS: &[&str] = &["2026.12"];
+
 const REVISIONS: &[&str] = &[
     "four ports: an earlier 0.2 pre-release",
     "negotiated editions: 0.2.0-alpha.1",

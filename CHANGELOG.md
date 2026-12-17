@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A run hook can end the current episode or stop the run without an error. In Python a hook raises `rlmesh.EndEpisode(reason)` or `rlmesh.StopRun(reason)` from `on_step`, `on_episode_start` or either transform; in Rust, `RunHooks::on_step` and `on_episode_start` return `Result<Flow>` (`Flow::Continue`, `Flow::EndEpisode`, `Flow::Stop`) where they returned `Result<()>`. An ended episode is truncated, with the reason in `EpisodeResult.end_reason`, and the run goes on; a stopped run returns the episodes it finished, with `RunResult.stop_reason`. Recorded bundles keep both. On a vector env only the hook's lane ends; an env that resets its own lanes cannot end one, so asking it to fails the run.
 - Rust: `Robot::due_at(path, now_ns)` runs a robot part's control tick at a time the caller gives. `Robot::due(path)` is `due_at` at the participant's clock.
 - Rust: `rlmesh::binding::check_route_delay(inference_delay, execution_horizon, reads_history)` is the check `rlmesh.run` applies to a route's inference delay, for a runner that builds a `RuntimeDriver` itself.
+- Rust: `rlmesh_protocol::wire::version::WORKFLOW_EDITIONS` names the workflow editions a build knows, oldest first, beside `WIRE_REVISION` and `PROTOCOL_GENERATION`.
 - `EnvContract.autoreset_mode` says how the server restarts a finished lane: `"NextStep"`, `"SameStep"` or `"Disabled"`, the values of Gymnasium's `AutoresetMode`.
 
 #### Other bindings (not published)

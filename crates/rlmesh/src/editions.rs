@@ -24,7 +24,8 @@ pub enum Edition {
 }
 
 impl Edition {
-    /// Every edition this build knows, oldest first.
+    /// Every edition this build knows, oldest first. Their names are
+    /// `rlmesh_protocol::wire::version::WORKFLOW_EDITIONS`.
     pub const ALL: &'static [Edition] = &[Edition::E2026_12];
 
     /// The edition's `YYYY.MM` name.
@@ -377,6 +378,13 @@ pub fn described_driver_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editions_are_the_ones_the_protocol_crate_names() {
+        let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
+        assert_eq!(names, rlmesh_protocol::wire::version::WORKFLOW_EDITIONS);
+        assert_eq!(names.last(), Some(&CURRENT_WORKFLOW_EDITION));
+    }
 
     #[test]
     fn an_undeclared_participant_runs_at_the_oldest_edition_the_build_knows() {
