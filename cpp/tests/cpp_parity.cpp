@@ -778,203 +778,10 @@ void local_runs_refuse_a_retired_edition() {
   }
   assert(factory.builds == 0);
 }
-void adapter_axis_presence() {
-  using namespace adapters;
-  State state{};
-  state.role = JOINT_POS;
-  state.dim = 1;
-  Actuator actuator{};
-  actuator.role = ACTION_JOINT_POS;
-  actuator.dim = 1;
-  ModelSpec absent(state, [&] {
-    Action value{};
-    value.components = {actuator};
-    return value;
-  }());
-  const auto* input = static_cast<const RLMeshState*>(rlmesh_model_spec_input(absent.raw())->leaf);
-  assert(!input->has_scale && !input->axis_scale && !input->has_offset && !input->axis_offset);
-  const auto* output = rlmesh_model_spec_output(absent.raw())->components[0];
-  assert(!output->has_scale && !output->axis_scale && !output->has_offset && !output->axis_offset);
-  for (bool offset : {false, true}) {
-    auto empty_state = state;
-    (offset ? empty_state.offset : empty_state.scale) = std::vector<double>{};
-    bool rejected = false;
-    try {
-      ModelSpec invalid(empty_state, [&] {
-        Action value{};
-        value.components = {actuator};
-        return value;
-      }());
-    } catch (const ValueError&) {
-      rejected = true;
-    }
-    assert(rejected);
-    auto empty_actuator = actuator;
-    (offset ? empty_actuator.offset : empty_actuator.scale) = std::vector<double>{};
-    rejected = false;
-    try {
-      ModelSpec invalid(state, [&] {
-        Action value{};
-        value.components = {empty_actuator};
-        return value;
-      }());
-    } catch (const ValueError&) {
-      rejected = true;
-    }
-    assert(rejected);
-  }
-  state.scale = std::vector<double>{2};
-  state.offset = std::vector<double>{1};
-  actuator.scale = std::vector<double>{2};
-  actuator.offset = std::vector<double>{1};
-  ModelSpec present(state, [&] {
-    Action value{};
-    value.components = {actuator};
-    return value;
-  }());
-  assert(present == ModelSpec(
-                        [&] {
-                          State value{};
-                          value.role = JOINT_POS;
-                          value.dim = 1;
-                          value.scale = std::vector<double>{2};
-                          value.offset = std::vector<double>{1};
-                          return value;
-                        }(),
-                        [&] {
-                          Action value{};
-                          value.components = {actuator};
-                          return value;
-                        }()));
-}
 void adapter_callable_identity() {
   using namespace adapters;
   ObsTransform observation([](const Value& value) { return value; });
-  RotationTransform rotation([](const Value& value) { return value; });
-  Custom input{};
-  input.transform = observation;
-  CustomEncoding encoding{};
-  encoding.base = RotationEncoding::EulerXyz;
-  encoding.from_base = rotation;
-  encoding.to_base = rotation;
-  auto action = [&] {
-    Action value{};
-    value.components = {[&] {
-      rlmesh::adapters::Actuator value{};
-      value.role = ACTION_JOINT_POS;
-      value.dim = 3;
-      value.encoding = encoding;
-      return value;
-    }()};
-    return value;
-  }();
-  detail_adapter::Arena arena;
-  auto custom_action = action.components[0].raw(arena);
-  assert(!custom_action.has_encoding && custom_action.custom_encoding);
-  auto native_action =
-      [&] {
-        Actuator value{};
-        value.role = ACTION_JOINT_POS;
-        value.dim = 3;
-        value.encoding = RotationEncoding::EulerXyz;
-        return value;
-      }()
-          .raw(arena);
-  assert(native_action.has_encoding && !native_action.custom_encoding);
-  ModelSpec spec(input, action);
-  Model model([](const Value&) { return 0; }, rlmesh::ModelOptions{}.with_spec(spec));
-  const auto& reconstructed = std::get<ModelSpec>(*model.spec());
-  auto raw_input = reconstructed.input().raw(arena);
-  auto clone = Custom::from_raw(*static_cast<const RLMeshCustom*>(raw_input.leaf));
-  assert(clone.transform->raw() != observation.raw());
-  assert(clone == input);
-  assert(std::unordered_set<Custom>{input}.count(clone));
-  assert(reconstructed.input() == spec.input());
-  assert(reconstructed.output() == action);
-  const auto& cloned_encoding =
-      std::get<CustomEncoding>(*reconstructed.output().components[0].encoding);
-  assert(std::get<RotationTransform>(*cloned_encoding.from_base).raw() != rotation.raw());
-  assert(cloned_encoding == encoding);
-  assert(std::unordered_set<CustomEncoding>{encoding}.count(cloned_encoding));
   assert(ObsTransform([](const Value& value) { return value; }) != observation);
-  assert(RotationTransform([](const Value& value) { return value; }) != rotation);
-}
-void adapter_dict_equality() {
-  using namespace adapters;
-  auto check = [](auto a, auto b) {
-    using Node = decltype(a);
-    auto first = Node::dict({{"a", a}, {"b", b}});
-    auto reversed = Node::dict({{"b", b}, {"a", a}});
-    assert(first == reversed && reversed == first);
-    assert(Node::dict({{"outer", first}}) == Node::dict({{"outer", reversed}}));
-    assert(first != Node::dict({{"a", b}, {"b", a}}));
-    assert(first != Node::dict({{"a", a}, {"c", b}}));
-    assert(first != Node::dict({{"a", a}}));
-    assert(Node::tuple({a, b}) != Node::tuple({b, a}));
-    assert(Node::dict({}) != Node::tuple({}));
-  };
-  check(InputNode([&] {
-          adapters::Text value{};
-          value.role = "a";
-          return value;
-        }()),
-        InputNode([&] {
-          adapters::Text value{};
-          value.role = "b";
-          return value;
-        }()));
-  check(ObsNode([&] {
-          TextTag value{};
-          value.role = "a";
-          return value;
-        }()),
-        ObsNode([&] {
-          TextTag value{};
-          value.role = "b";
-          return value;
-        }()));
-}
-void adapter_hashes() {
-  using namespace adapters;
-  adapters::Text text{};
-  text.role = "instruction";
-  text.container = TextContainer::Str;
-  text.fill = "";
-  assert(std::unordered_set<adapters::Text>{text}.count(adapters::Text(text)));
-  assert(!std::unordered_set<adapters::Text>{text}.count([&] {
-    adapters::Text value{};
-    value.role = "instruction";
-    return value;
-  }()));
-  ImageTag image{};
-  image.role = IMAGE_PRIMARY;
-  image.layout = ImageLayout::Chw;
-  image.upside_down = true;
-  image.part = "left";
-  assert(std::unordered_set<ImageTag>{image}.count(ImageTag(image)));
-  assert(!std::unordered_set<ImageTag>{image}.count([&] {
-    ImageTag value{};
-    value.role = IMAGE_PRIMARY;
-    return value;
-  }()));
-  assert(std::unordered_set<TextTag>{[&] {
-           rlmesh::adapters::TextTag value{};
-           value.role = "instruction";
-           return value;
-         }()}
-             .count([&] {
-               TextTag value{};
-               value.role = "instruction";
-               return value;
-             }()));
-  Custom entrypoint{};
-  entrypoint.entrypoint = "example:transform";
-  assert(std::unordered_set<Custom>{entrypoint}.count(Custom(entrypoint)));
-  CustomEncoding encoding{};
-  encoding.base = RotationEncoding::EulerXyz;
-  encoding.from_base = "example:from";
-  encoding.to_base = "example:to";
-  assert(std::unordered_set<CustomEncoding>{encoding}.count(CustomEncoding(encoding)));
 }
 Value vector(float f) { return Tensor(&f, sizeof(f), {1}, DType::Float32); }
 struct Tagged {
@@ -989,76 +796,42 @@ struct Tagged {
 };
 void adapters_readers_recorder() {
   using namespace adapters;
-  EnvTags tags(
-      [&] {
-        StateTag value{};
-        value.role = JOINT_POS;
-        return value;
-      }(),
-      [&] {
-        Action value{};
-        value.components = {[&] {
-          rlmesh::adapters::Actuator value{};
-          value.role = ACTION_JOINT_POS;
-          value.dim = 1;
-          return value;
-        }()};
-        return value;
-      }());
-  ModelSpec spec(
-      [&] {
-        State value{};
-        value.role = JOINT_POS;
-        value.dim = 1;
-        return value;
-      }(),
-      [&] {
-        Action value{};
-        value.components = {[&] {
-          rlmesh::adapters::Actuator value{};
-          value.role = ACTION_JOINT_POS;
-          value.dim = 1;
-          return value;
-        }()};
-        return value;
-      }());
-  assert(to_string([&] {
-           TextTag value{};
-           value.role = "instruction";
-           return value;
-         }()) == "TextTag(role='instruction')");
-  assert(to_string(Constant{}) == "Constant(dim=1, fill=0.0)");
-  assert(to_string([&] {
-           Image value{};
-           value.role = IMAGE_PRIMARY;
-           return value;
-         }()
-                       .with_stride(2))
-             .find("offsets=(0,)") != std::string::npos);
+  auto tags = EnvTags::from_json(R"({
+    "observation": {"type": "state", "role": "proprio/joint_pos"},
+    "action": {"components": [{"role": "action/joint_pos", "dim": 1}]}
+  })");
+  auto spec = ModelSpec::from_json(R"({
+    "input": {"type": "state", "components": [{"role": "proprio/joint_pos", "dim": 1}]},
+    "output": {"components": [{"role": "action/joint_pos", "dim": 1}]}
+  })");
   assert(std::hash<Advisory>{}({AdvisorySeverity::Info, "hello"}) ==
          std::hash<Advisory>{}({AdvisorySeverity::Info, "hello"}));
   assert(ModelSpec::from_dict(spec.to_dict()) == spec);
-  ModelSpec timed(spec.input(), spec.output(), {}, Timing{}.with_execution(8));
-  assert(timed.timing().execution == 8);
+  auto timed = ModelSpec::from_json(R"({
+    "input": {"type": "state", "components": [{"role": "proprio/joint_pos", "dim": 1}]},
+    "output": {"components": [{"role": "action/joint_pos", "dim": 1}]},
+    "timing": {"execution": 8}
+  })");
+  assert(!(timed == spec));
   assert(ModelSpec::from_json(timed.to_json()) == timed);
   bool refused_timing = false;
   try {
-    ModelSpec invalid(spec.input(), spec.output(), {}, Timing{}.with_execution(0));
+    ModelSpec::from_json(R"({
+    "input": {"type": "state", "components": [{"role": "proprio/joint_pos", "dim": 1}]},
+    "output": {"components": [{"role": "action/joint_pos", "dim": 1}]},
+      "timing": {"execution": 0}
+    })");
   } catch (const std::invalid_argument&) {
     refused_timing = true;
   }
   assert(refused_timing);
   assert(ModelSpec::from_metadata(spec.to_metadata()) == spec);
   assert(EnvTags::from_json(tags.to_json()) == tags);
-  assert(tags.observation_roles().states.size() == 1);
   Box space(-10, 10, {1});
-  ModelSpec missing(
-      [&] {
-        Custom value{};
-        value.entrypoint = "cpp:unregistered:input";
-        return value;
-      }(),
-      spec.output());
+  auto missing = ModelSpec::from_json(R"({
+    "input": {"type": "custom", "transform": "cpp:unregistered:input"},
+    "output": {"components": [{"role": "action/joint_pos", "dim": 1}]}
+  })");
   try {
     resolve(tags, space.spec(), space.spec(), missing,
             rlmesh::adapters::ResolveOptions{}.with_trust_entrypoints(true));
@@ -1132,8 +905,6 @@ void adapters_readers_recorder() {
   Adapter custom(std::make_shared<Identity>());
   auto kept = static_cast<AdapterBase&>(custom).wrap_predict([](const Value& v) { return v; });
   assert(kept(4).as_int() == 4);
-  assert(Tolerant<Frame>::parse("world").known() == Frame::World);
-  assert(!Tolerant<Frame>::parse("future_frame").known());
   Env env(Tagged{});
   tag(env, tags);
   Model model([](const Value&) { return vector(0); }, rlmesh::ModelOptions{}.with_spec(spec));
@@ -1169,23 +940,20 @@ void adapters_readers_recorder() {
     std::filesystem::remove_all(dir);
   }
   {
-    rlmesh::adapters::Actuator gripper{};
-    gripper.role = ACTION_GRIPPER;
-    gripper.dim = 1;
-    gripper.polarity = "close";
-    gripper.unit = 0.01;
-    State reading{};
-    reading.role = JOINT_POS;
-    reading.dim = 1;
-    reading.polarity = "open";
-    Action output{};
-    output.components = {gripper};
-    ModelSpec flipping(reading, output, {"flip_gripper"});
-    assert(flipping.allow() == std::vector<std::string>{"flip_gripper"});
-    assert(flipping.output().components[0].polarity == std::optional<std::string>("close"));
-    assert(flipping.output().components[0].unit == std::optional<double>(0.01));
-    assert(ModelSpec::from_json(flipping.to_json()) == flipping);
-    assert(!(ModelSpec(reading, output) == flipping));
+    auto flipping = ModelSpec::from_json(R"({
+      "input": {"type": "state", "components": [{"role": "proprio/joint_pos", "dim": 1, "polarity": "open"}]},
+      "output": {"components": [{"role": "action/gripper", "dim": 1, "polarity": "close", "unit": 0.01}]},
+      "allow": ["flip_gripper"]
+    })");
+    const auto text = flipping.to_json();
+    assert(text.find(R"("allow":["flip_gripper"])") != std::string::npos);
+    assert(text.find(R"("polarity":"close")") != std::string::npos);
+    assert(text.find(R"("unit":0.01)") != std::string::npos);
+    assert(ModelSpec::from_json(text) == flipping);
+    assert(!(ModelSpec::from_json(R"({
+      "input": {"type": "state", "components": [{"role": "proprio/joint_pos", "dim": 1, "polarity": "open"}]},
+      "output": {"components": [{"role": "action/gripper", "dim": 1, "polarity": "close", "unit": 0.01}]}
+    })") == flipping));
   }
   View view = View::parse("terminal");
   view.validate();
@@ -1214,10 +982,7 @@ int main() try {
   foreign_error_payloads();
   factories_remote_describe();
   local_runs_refuse_a_retired_edition();
-  adapter_axis_presence();
   adapter_callable_identity();
-  adapter_dict_equality();
-  adapter_hashes();
   adapters_readers_recorder();
   std::cout << "cpp_parity OK\n";
 } catch (const std::exception& e) {

@@ -783,30 +783,6 @@ int main(int argc, char **argv) {
       opts.hooks = hooks;
       OK(rlmesh_model_run(model, rlmesh_env_target(env), &opts, &result));
       rlmesh_run_hooks_free(hooks);
-      RLMeshState state = RLMESH_STATE_INIT;
-      state.role = RLMESH_ADAPTERS_JOINT_POS;
-      state.has_dim = true;
-      state.dim = 1;
-      RLMeshInputNode input = rlmesh_input_node_state(&state);
-      RLMeshAction action_spec = RLMESH_ACTION_INIT;
-      RLMeshActuator actuator = RLMESH_ACTUATOR_INIT;
-      actuator.role = RLMESH_ADAPTERS_ACTION_JOINT_POS;
-      actuator.dim = 1;
-      const RLMeshActuator *components[] = {&actuator};
-      action_spec.components = components;
-      action_spec.components_len = 1;
-      RLMeshModelSpec *spec = NULL;
-      OK(rlmesh_model_spec_new(&input, &action_spec, &spec));
-      const RLMeshState *lent =
-          (const RLMeshState *)rlmesh_model_spec_input(spec)->leaf;
-      struct FutureState {
-        RLMeshState known;
-        bool enabled;
-      };
-      REQUIRE(lent->struct_size == sizeof(*lent));
-      REQUIRE(!future_field(lent, lent->struct_size,
-                            offsetof(struct FutureState, enabled)));
-      rlmesh_model_spec_free(spec);
       printf("\"library_size\":true,\"unknown_default\":true");
     } else {
       struct Extended {

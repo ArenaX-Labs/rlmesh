@@ -230,37 +230,21 @@ int main(void) {
   RLMeshBox* space = NULL;
   CHECK(rlmesh_box_new(rlmesh_bound_float(-10), rlmesh_bound_float(10), shape, 1, NULL, &space) ==
         RLMESH_OK);
-  RLMeshActuator actuator = RLMESH_ACTUATOR_INIT;
-  actuator.role = RLMESH_ADAPTERS_ACTION_GRIPPER;
-  actuator.dim = 1;
-  const RLMeshActuator* components[] = {&actuator};
-  RLMeshAction action = RLMESH_ACTION_INIT;
-  action.components = components;
-  action.components_len = 1;
-  RLMeshStateTag tag = RLMESH_STATE_TAG_INIT;
-  tag.role = RLMESH_ADAPTERS_GRIPPER_POS;
-  RLMeshObsNode obs_tag = rlmesh_obs_node_state_tag(&tag);
   RLMeshEnvTags* tags = NULL;
-  CHECK(rlmesh_env_tags_new(&obs_tag, &action, &tags) == RLMESH_OK);
-  RLMeshState input_state = RLMESH_STATE_INIT;
-  input_state.role = tag.role;
-  RLMeshAdaptersText input_text = RLMESH_ADAPTERS_TEXT_INIT;
-  input_text.role = RLMESH_ADAPTERS_INSTRUCTION;
-  input_text.has_fill = true;
-  input_text.fill = rlmesh_str("fallback");
-  RLMeshImage input_image = RLMESH_IMAGE_INIT;
-  input_image.role = RLMESH_ADAPTERS_IMAGE_PRIMARY;
-  input_image.optional = true;
-  input_image.has_height = input_image.has_width = input_image.has_channels = true;
-  input_image.height = input_image.width = 1;
-  input_image.channels = 3;
-  RLMeshInputNode children[] = {rlmesh_input_node_state(&input_state),
-                                rlmesh_input_node_text(&input_text),
-                                rlmesh_input_node_image(&input_image)};
-  RLMeshStr keys[] = {rlmesh_str("state"), rlmesh_str("instruction"), rlmesh_str("camera")};
-  RLMeshInputNode input = rlmesh_input_node_dict(keys, children, 3);
+  CHECK(rlmesh_env_tags_from_json(
+            "{\"observation\":{\"type\":\"state\",\"role\":\"proprio/gripper\"},"
+            "\"action\":{\"components\":[{\"role\":\"action/gripper\",\"dim\":1}]}}",
+            &tags) == RLMESH_OK);
   RLMeshModelSpec* spec = NULL;
-  CHECK(rlmesh_model_spec_new(&input, &action, &spec) == RLMESH_OK);
+  CHECK(rlmesh_model_spec_from_json(
+            "{\"input\":{"
+            "\"state\":{\"type\":\"state\",\"components\":[\"proprio/gripper\"]},"
+            "\"instruction\":{\"type\":\"text\",\"role\":\"text/instruction\","
+            "\"fill\":\"fallback\"},"
+            "\"camera\":{\"type\":\"image\",\"role\":\"image/primary\",\"optional\":true,"
+            "\"height\":1,\"width\":1,\"channels\":3}},"
+            "\"output\":{\"components\":[{\"role\":\"action/gripper\",\"dim\":1}]}}",
+            &spec) == RLMESH_OK);
   RLMeshEnvVtable ev = RLMESH_ENV_VTABLE_INIT;
   ev.reset = reset;
   ev.step = step;

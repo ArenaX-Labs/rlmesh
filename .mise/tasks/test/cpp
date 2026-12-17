@@ -188,7 +188,7 @@ if [ "$windows_host" != 1 ]; then
   "$tmp/c_serving"
   uv run --no-sync python crates/rlmesh-capi/tests/c_serving.py "$tmp/c_serving"
 fi
-echo "==> C ABI typed adapters, transforms, ownership and model integration"
+echo "==> C ABI adapter specs, transforms, ownership and model integration"
 $CC -std=c11 "${warn[@]}" "${cc_quiet[@]}" -I "$inc" \
   crates/rlmesh-capi/tests/c_adapters.c "${link[@]}" -o "$target/c_adapters_smoke"
 "$target/c_adapters_smoke"

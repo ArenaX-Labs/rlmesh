@@ -64,7 +64,6 @@ def test_c_prototype_and_callback_parameters_are_named() -> None:
     assert functions["rlmesh_tensor_new"][3] == "shape_len"
     assert functions["rlmesh_tensor_reshape"] == ["tensor", "shape", "shape_len", "out"]
     assert "capacity" in functions["rlmesh_remote_vector_env_step"]
-    assert functions["rlmesh_rotation_from_matrix"] == ["rows", "out_value", "out"]
     assert functions["rlmesh_adapter_history_windows_get"][-3:] == [
         "out_placement",
         "out_span",
@@ -350,7 +349,6 @@ def test_cpp_header_classes_and_members(standard: str) -> None:
     )
     assert exports["recorder::SCHEMA"].kind == "constant"
     assert exports["adapters::PARTS"].kind == "function"
-    assert exports["adapters::ROTATION_DIMS"].kind == "function"
     assert "Result" not in exports
     assert "Error" not in exports
     assert not any(
@@ -721,11 +719,8 @@ def test_cpp_constexpr_variable_templates_are_constants(tmp_path: Path) -> None:
     assert exports["Count"].kind == "constant"
 
 
-def test_cpp_image_initvar_parameter_names() -> None:
+def test_cpp_constructor_parameter_names() -> None:
     _, exports = _header("rlmesh.hpp", "c++", "c++17", "rlmesh")
-    signatures = {m.name: m.signature for m in exports["adapters::Image"].members}
-    assert signatures["with_size"] == "Image with_size(uint32_t size) const"
-    assert signatures["with_stride"] == "Image with_stride(uint32_t stride) const"
     constructors = [
         m.signature for m in exports["spaces::Space"].members if m.kind == "constructor"
     ]

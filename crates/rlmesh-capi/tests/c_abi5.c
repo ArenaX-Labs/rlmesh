@@ -44,11 +44,6 @@ static void invalid_bool_inputs(void) {
     CHECK(strstr(rlmesh_last_error_message(), "invalid bool byte") != NULL);
     ((unsigned char*)&episode)[flags[i]] = 0;
   }
-  RLMeshImage image = RLMESH_IMAGE_INIT;
-  ((unsigned char*)&image)[offsetof(RLMeshImage, optional)] = 2;
-  RLMeshReadItem* item = NULL;
-  CHECK(rlmesh_read_item_image(&image, &item) == RLMESH_ERR_INVALID_ARGUMENT && !item);
-  CHECK(strstr(rlmesh_last_error_message(), "invalid bool byte") != NULL);
 }
 int main(void) {
   invalid_bool_inputs();

@@ -110,18 +110,12 @@ struct LvalueEndPolicy : ReviewPolicy {
 static_assert(detail::is_detected<detail::on_episode_end_lvalue_expression, LvalueEndPolicy>);
 static_assert(!detail::is_detected<detail::on_episode_end_id_expression, LvalueEndPolicy>);
 
-static_assert(adapters::Constant{} == adapters::Constant{});
-static_assert(!(adapters::Constant{} != adapters::Constant{}));
-static_assert(noexcept(adapters::Constant{} == adapters::Constant{}));
-static_assert(noexcept(adapters::Constant{} != adapters::Constant{}));
 static_assert(NO_ADAPTER == NO_ADAPTER);
 static_assert(noexcept(NO_ADAPTER == NO_ADAPTER));
 static_assert(RandomSample{} == RandomSample{});
 static_assert(noexcept(RandomSample{} != RandomSample{}));
 static_assert(EpisodeResult{} == EpisodeResult{});
 
-static_assert(noexcept(std::declval<const adapters::TextTag&>() ==
-                       std::declval<const adapters::TextTag&>()));
 static_assert(std::is_same_v<decltype(RunOptions{}.with_episodes(3)), RunOptions>);
 static_assert(std::is_same_v<decltype(std::declval<RunOptions&>().with_episodes(3)), RunOptions&>);
 static_assert(!std::is_constructible_v<ServedEnv, std::vector<Env>>);
@@ -149,15 +143,6 @@ int main() {
   assert(2 != v && v != 2);
   Value text("text");
   assert("text" == text && text == "text" && !("text" != text));
-  adapters::Tolerant<DType> tolerant(DType::Uint8);
-  assert(DType::Uint8 == tolerant && tolerant == DType::Uint8);
-  assert(!(DType::Uint8 != tolerant) && DType::Int8 != tolerant);
-  adapters::Text leaf{};
-  adapters::InputNode input(leaf);
-  assert(leaf == input && input == leaf && !(leaf != input));
-  adapters::TextTag tag{};
-  adapters::ObsNode obs(tag);
-  assert(tag == obs && obs == tag && !(tag != obs));
   Model pointer_like(PointerConvertiblePolicy{});
   DerivedModel derived(ReviewPolicy{});
   Model copy(derived);

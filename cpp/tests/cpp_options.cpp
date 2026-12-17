@@ -31,12 +31,6 @@ void options_setters() {
     options.with_min_length(options.min_length).with_charset(options.charset);
     std::move(options).with_min_length(options.min_length).with_charset(options.charset);
   }
-  static_assert(std::is_aggregate_v<rlmesh::adapters::PreviousOptions>);
-  {
-    rlmesh::adapters::PreviousOptions options;
-    options.with_part(options.part).with_fill(options.fill);
-    std::move(options).with_part(options.part).with_fill(options.fill);
-  }
   static_assert(std::is_aggregate_v<rlmesh::adapters::ResolveOptions>);
   {
     rlmesh::adapters::ResolveOptions options;

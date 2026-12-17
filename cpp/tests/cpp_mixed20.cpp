@@ -11,10 +11,6 @@ int main() {
   const int values[] = {3, 4};
   auto view = mixed_view(rlmesh::Span<const int>(std::span<const int>(values)));
   assert(view.data() == values && view.size() == 2 && view[1] == 4);
-  rlmesh::adapters::ImageTag tag{.role = "camera"};
-  auto result = mixed_tag(tag);
-  tag.part = "left";
-  assert(tag == result && !(tag != result));
   auto model = mixed_model();
   assert(!rlmesh::describe_json(model).empty());
 }
