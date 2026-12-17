@@ -55,25 +55,25 @@ env.close()
 
 ## Features
 
-| Feature                                                                        | What it does                                                                                                                                                                                 |
-| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Adapters](https://rlmesh.dev/docs/guides/adapters/)                           | A model declares one spec, and an environment tags its fields by role, such as cameras, instructions and joint actions. RLMesh maps one onto the other, with no adapter written per pairing. |
-| [Evaluation](https://rlmesh.dev/docs/guides/evaluation/)                       | `model.run()` scores a model over whole episodes, seeded so runs repeat.                                                                                                                     |
-| [Batched models](https://rlmesh.dev/docs/guides/models/#batch-across-sessions) | A served model batches inference across every environment it answers, so one GPU serves many.                                                                                                |
-| [Sandboxes](https://rlmesh.dev/docs/guides/sandboxed-environments/)            | Run an environment from a container image, its dependencies kept out of your process. Experimental.                                                                                          |
-| [Real-time robots](https://rlmesh.dev/docs/robots/realtime/)                   | Controllers and robots on one clock, recorded to MCAP and exported as LeRobot datasets. Experimental.                                                                                        |
-| [Managed RLMesh](https://rlmesh.dev/docs/managed/)                             | Run models against environments on managed clusters and compare the results.                                                                                                                 |
+| Feature                                                                        | What it does                                              |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| [Adapters](https://rlmesh.dev/docs/guides/adapters/)                           | One spec per model, mapped onto any environment's fields  |
+| [Evaluation](https://rlmesh.dev/docs/guides/evaluation/)                       | Seeded episodes with `model.run()`                        |
+| [Batched models](https://rlmesh.dev/docs/guides/models/#batch-across-sessions) | One served model batches inference across environments    |
+| [Sandboxes](https://rlmesh.dev/docs/guides/sandboxed-environments/)            | Environments from container images (Experimental)         |
+| [Real-time robots](https://rlmesh.dev/docs/robots/realtime/)                   | Robot control recorded to MCAP and LeRobot (Experimental) |
+| [Managed RLMesh](https://rlmesh.dev/docs/managed/)                             | Evaluations on managed clusters                           |
 
 ## Examples
 
-| Example                                                                                                | What it shows                                                              |
-| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| [Stack conflict](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/stack-conflict)       | A model and an environment on Python stacks that cannot be merged          |
-| [VLA adapters](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/vla-adapters)           | Four VLAs against three environments, no hand-written adapters             |
-| [LIBERO](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/libero)                       | A manipulation benchmark that is not Gymnasium                             |
-| [Isaac Sim](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/isaacsim/ur10e-pick-place) | Pick and place with a model that uses other conventions than the simulator |
-| [Project Chrono](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/cpp/chrono)                  | A C++ simulator driven by a Python model                                   |
-| [LLM agent](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/llm-agent)                 | An LLM playing Wordle and other text environments                          |
+| Example                                                                                                | What it shows                                           |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| [Stack conflict](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/stack-conflict)       | A model and an environment on separate Python stacks    |
+| [VLA adapters](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/vla-adapters)           | Four VLAs, three environments, no hand-written adapters |
+| [LIBERO](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/libero)                       | A manipulation benchmark that is not Gymnasium          |
+| [Isaac Sim](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/isaacsim/ur10e-pick-place) | Pick and place across different conventions             |
+| [Project Chrono](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/cpp/chrono)                  | A C++ simulator driven by a Python model                |
+| [LLM agent](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/llm-agent)                 | An LLM playing Wordle and other text games              |
 
 More in [rlmesh-examples](https://github.com/ArenaX-Labs/rlmesh-examples).
 
