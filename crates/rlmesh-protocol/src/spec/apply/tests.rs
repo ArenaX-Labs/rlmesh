@@ -149,6 +149,19 @@ fn gripper_metres_and_ranges_rescale_linearly_onto_the_declared_span() {
 }
 
 #[test]
+fn a_gripper_action_in_metres_packs_onto_the_normalised_command() {
+    let b = bound(
+        GRIPPER,
+        r#"{"hz": 10, "actions": {"g": {"kind": "gripper", "at": "gripper", "units": {"pos": "m"},
+            "chunk": 3}}, "allow": ["units"]}"#,
+    );
+    let g = b.action("g").expect("g");
+    let chunk = Tensor::from_f64(DType::F32, vec![3, 1], &[0.0, 0.02, 0.08]);
+    let packed = g.pack(&Value::Tensor(chunk)).expect("pack");
+    assert_eq!(unpacked(&packed, g), [("pos".into(), vec![0.0, 0.25, 1.0])]);
+}
+
+#[test]
 fn an_applied_input_reads_the_command_fields() {
     let b = bound(
         r#"{"arm": {"kind": "joints", "count": 2, "fields": ["pos", "vel"], "hz": 10,

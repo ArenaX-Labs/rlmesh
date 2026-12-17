@@ -305,6 +305,18 @@ fn rescale(values: &mut [f64], from: (f64, f64), to: (f64, f64)) {
     }
 }
 
+/// Metres over `width` to normalised, or back.
+fn gripper_width(fields: &mut [Field], to_normalized: bool, width: (f64, f64)) {
+    let (from, to) = if to_normalized {
+        (width, (0.0, 1.0))
+    } else {
+        ((0.0, 1.0), width)
+    };
+    for f in fields {
+        rescale(f.values(), from, to);
+    }
+}
+
 fn convert_rotation(field: &mut Field, from: Rotation, to: Rotation) {
     let mut out = Vec::new();
     rotation::convert(field.values(), from, to, &mut out);
@@ -423,16 +435,7 @@ impl InputRow {
                         to_normalized,
                         low,
                         high,
-                    } => {
-                        for f in &mut fields {
-                            let (from, to) = if *to_normalized {
-                                ((*low, *high), (0.0, 1.0))
-                            } else {
-                                ((0.0, 1.0), (*low, *high))
-                            };
-                            rescale(f.values(), from, to);
-                        }
-                    }
+                    } => gripper_width(&mut fields, *to_normalized, (*low, *high)),
                     Step::Rotation {
                         field, from, to, ..
                     } => {
@@ -761,11 +764,11 @@ impl ActionRow {
                             }
                         }
                     }
-                    Step::GripperWidth { low, high, .. } => {
-                        for f in &mut fields {
-                            rescale(f.values(), (0.0, 1.0), (*low, *high));
-                        }
-                    }
+                    Step::GripperWidth {
+                        to_normalized,
+                        low,
+                        high,
+                    } => gripper_width(&mut fields, *to_normalized, (*low, *high)),
                     Step::Names(Order::Reorder(index)) => {
                         for f in &mut fields {
                             let rows = f.rows();
