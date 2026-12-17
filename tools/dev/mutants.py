@@ -36,10 +36,7 @@ OUTCOMES = ("caught", "missed", "timeout", "unviable")
 SURVIVED = ("missed", "timeout")
 REPORTED_EXITS = {0, 2, 3}
 BASELINE_FAILED = 4
-UNAVAILABLE = (
-    "cargo mutants is not available: run `mise install` "
-    "(cargo-mutants ships no macOS arm64 build; there, `cargo install --locked cargo-mutants`)"
-)
+UNAVAILABLE = "cargo mutants is not available: run `mise install`"
 
 
 @dataclass(frozen=True)
