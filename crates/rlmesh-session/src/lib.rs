@@ -79,6 +79,7 @@ pub mod sdk;
 pub mod server;
 pub use rlmesh_session_core::lease;
 pub use rlmesh_session_core::schedule;
+pub use rlmesh_session_core::segments;
 pub use rlmesh_session_core::spec;
 pub mod transport;
 pub use rlmesh_session_core::virtual_clock;

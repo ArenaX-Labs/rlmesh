@@ -401,6 +401,213 @@ def test_actions_are_cast_to_the_space_dtype_and_refused_when_the_kind_differs()
     assert discrete.actions == [2, 1]
 
 
+class Fixed(gym.Env):  # type: ignore[misc]
+    def __init__(self, space: Any, observation: Any) -> None:
+        self.observation_space = space
+        self.action_space = spaces.Discrete(2)
+        self.observation = observation
+
+    def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
+        return self.observation, {}
+
+    def step(self, action: Any) -> Any:
+        return self.observation, 0.0, False, False, {}
+
+
+PIXELS = np.random.default_rng(0).integers(0, 256, (4, 6, 3), np.uint8)
+OBSERVED_AS_UINT8 = {
+    "uint8": PIXELS,
+    "reversed_view": PIXELS[:, ::-1],
+    "every_other_row": PIXELS[::2],
+    "fortran_order": np.asfortranarray(PIXELS),
+    "read_only": np.frombuffer(PIXELS.tobytes(), np.uint8).reshape(PIXELS.shape),
+    "bool": PIXELS > 127,
+    "int64_in_range": PIXELS.astype(np.int64),
+    "int8_in_range": (PIXELS // 2).astype(np.int8),
+    "float_integral": PIXELS.astype(np.float64),
+    "nested_lists": PIXELS.tolist(),
+}
+
+
+@pytest.mark.parametrize("case", sorted(OBSERVED_AS_UINT8))
+def test_an_integer_observation_arrives_as_the_space_dtype_whatever_its_layout(
+    case: str,
+) -> None:
+    sent = OBSERVED_AS_UINT8[case]
+    want = np.asarray(sent).astype(np.uint8)
+    space = spaces.Box(0, 255, want.shape, np.uint8)
+    with served(Fixed(space, sent)) as remote:
+        got, _ = remote.reset(seed=0)
+        stepped = remote.step(0)[0]
+    assert got.dtype == np.uint8 and np.array_equal(got, want)
+    assert np.array_equal(stepped, want)
+
+
+OUT_OF_RANGE = {
+    "int64_above": (np.full((2, 2), 300, np.int64), "not representable"),
+    "int8_below": (np.full((2, 2), -1, np.int8), "not representable"),
+    "uint16_above": (np.full((2, 2), 256, np.uint16), "not representable"),
+    "float_fraction": (np.full((2, 2), 1.5), "not integral"),
+    "float_nan": (np.full((2, 2), np.nan), "not integral"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(OUT_OF_RANGE))
+def test_an_integer_observation_that_would_wrap_or_truncate_is_refused(
+    case: str,
+) -> None:
+    sent, why = OUT_OF_RANGE[case]
+    space = spaces.Box(0, 255, sent.shape, np.uint8)
+    with served(Fixed(space, sent)) as remote:
+        with pytest.raises(rlmesh.EnvironmentException, match=why):
+            remote.reset(seed=0)
+
+
+def test_int64_extremes_arrive_in_an_int64_space() -> None:
+    limits = np.iinfo(np.int64)
+    sent = np.array([limits.min, limits.max, 0], np.int64)
+    space = spaces.Box(limits.min, limits.max, sent.shape, np.int64)
+    with served(Fixed(space, sent)) as remote:
+        got, _ = remote.reset(seed=0)
+    assert got.dtype == np.int64 and np.array_equal(got, sent)
+
+
+class Converted:
+    def __init__(self, array: Any) -> None:
+        self.array = array
+        self.conversions = 0
+
+    def __array__(self, dtype: Any = None, copy: Any = None) -> Any:
+        self.conversions += 1
+        return self.array if dtype is None else self.array.astype(dtype)
+
+
+@pytest.mark.parametrize("layout", ["contiguous", "reversed", "fortran"])
+def test_an_observation_is_converted_to_an_array_once_whatever_its_layout(
+    layout: str,
+) -> None:
+    array = {
+        "contiguous": PIXELS,
+        "reversed": PIXELS[:, ::-1],
+        "fortran": np.asfortranarray(PIXELS),
+    }[layout]
+    sent = Converted(array)
+    space = spaces.Box(0, 255, array.shape, np.uint8)
+    with served(Fixed(space, sent)) as remote:
+        got, _ = remote.reset(seed=0)
+        remote.step(0)
+    assert np.array_equal(got, array)
+    assert sent.conversions == 2
+
+
+class Batch(gym.vector.VectorEnv):  # type: ignore[misc]
+    def __init__(self, observations: Any, space: Any) -> None:
+        self.num_envs = len(observations)
+        self.single_observation_space = space
+        self.single_action_space = spaces.Discrete(2)
+        self.observation_space = gym.vector.utils.batch_space(space, self.num_envs)
+        self.action_space = gym.vector.utils.batch_space(
+            self.single_action_space, self.num_envs
+        )
+        self.observations = observations
+
+    def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+        return self.observations, {}
+
+    def step(self, actions: Any) -> Any:
+        done = np.zeros(self.num_envs, bool)
+        return self.observations, np.zeros(self.num_envs), done, done, {}
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.int64])
+def test_a_batch_of_arrays_is_split_into_lanes_without_an_object_per_element(
+    dtype: Any,
+) -> None:
+    import tracemalloc
+
+    lanes = np.random.default_rng(0).integers(0, 256, (4, 64, 64, 3)).astype(dtype)
+    space = spaces.Box(0, 255, lanes.shape[1:], dtype)
+    actions = np.zeros(4, np.int64)
+    with served(Batch(lanes, space)) as remote:
+        got, _ = remote.reset(seed=0)
+        remote.step(actions)
+        tracemalloc.start()
+        try:
+            stepped = remote.step(actions)[0]
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert got.dtype == dtype and np.array_equal(got, lanes)
+    assert np.array_equal(stepped, lanes)
+    assert peak < 2 * lanes.nbytes
+
+
+BATCH_LAYOUTS = {
+    "contiguous": lambda lanes: lanes,
+    "fortran": np.asfortranarray,
+    "reversed": lambda lanes: lanes[:, ::-1],
+    "every_other_lane": lambda lanes: np.repeat(lanes, 2, axis=0)[::2],
+}
+
+
+@pytest.mark.parametrize("layout", sorted(BATCH_LAYOUTS))
+def test_a_batch_arrives_by_value_whatever_its_layout(layout: str) -> None:
+    lanes = BATCH_LAYOUTS[layout](np.stack([PIXELS, PIXELS[::-1], PIXELS // 2]))
+    space = spaces.Box(0, 255, PIXELS.shape, np.uint8)
+    with served(Batch(lanes, space)) as remote:
+        got, _ = remote.reset(seed=0)
+    assert got.dtype == np.uint8 and np.array_equal(got, lanes)
+
+
+REFUSED_LANES = {
+    "int64_above": (np.int64, 300, "not representable"),
+    "float_fraction": (np.float64, 1.5, "not integral"),
+    "float_nan": (np.float64, np.nan, "not integral"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED_LANES))
+def test_a_batch_with_one_lane_that_would_wrap_or_truncate_is_refused(
+    case: str,
+) -> None:
+    dtype, bad, why = REFUSED_LANES[case]
+    lanes = np.zeros((3, 4), dtype)
+    lanes[1, 2] = bad
+    space = spaces.Box(0, 255, (4,), np.uint8)
+    with served(Batch(lanes, space)) as remote:
+        with pytest.raises(rlmesh.EnvironmentException, match=why):
+            remote.reset(seed=0)
+
+
+def test_a_masked_batch_keeps_its_mask() -> None:
+    data = np.arange(12, dtype=np.float32).reshape(3, 4)
+    mask = np.zeros((3, 4), bool)
+    mask[1, 2] = True
+    floats = spaces.Box(-1000, 1000, (4,), np.float32)
+    with served(Batch(np.ma.MaskedArray(data), floats)) as remote:
+        got, _ = remote.reset(seed=0)
+    assert np.array_equal(got, data)
+    for masked, space in (
+        (np.ma.MaskedArray(data, mask), floats),
+        (
+            np.ma.MaskedArray(data.astype(np.uint8), mask),
+            spaces.Box(0, 255, (4,), np.uint8),
+        ),
+    ):
+        with served(Batch(masked, space)) as remote:
+            with pytest.raises(rlmesh.EnvironmentException, match="doesn't fit"):
+                remote.reset(seed=0)
+
+
+def test_a_batch_with_the_wrong_number_of_lanes_is_refused() -> None:
+    space = spaces.Box(0, 255, PIXELS.shape, np.uint8)
+    env = Batch(np.stack([PIXELS] * 3), space)
+    env.observations = np.stack([PIXELS] * 2)
+    with served(env) as remote:
+        with pytest.raises(rlmesh.EnvironmentException, match="expected 3 batched"):
+            remote.reset(seed=0)
+
+
 @pytest.mark.parametrize(
     ("where", "error"),
     [("reset", ValueError), ("step", RuntimeError)],
@@ -750,15 +957,97 @@ def median_step(env: str, steps: int) -> float:
     return statistics.median(latencies)
 
 
-PERF = {
-    "cartpole": ("cartpole", 2000, 0.0005),
-    "image_224": ("(224, 224, 3)", 500, 0.001),
-    "image_1080p": ("(1080, 1920, 3)", 100, 0.02),
-}
+ANSWER_IN_A_CHILD = """
+import socket, sys
+
+reply = bytes(int(sys.argv[1]))
+listener = socket.create_server(("127.0.0.1", 0))
+print(listener.getsockname()[1], flush=True)
+peer, _ = listener.accept()
+peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+while peer.recv(1):
+    peer.sendall(reply)
+"""
+
+
+@contextmanager
+def answered_by_a_child(nbytes: int) -> Iterator[Callable[[], object]]:
+    import socket
+    import subprocess
+    import sys
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", ANSWER_IN_A_CHILD, str(nbytes)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None
+    try:
+        port = int(child.stdout.readline())
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as peer:
+            peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            reply = bytearray(nbytes)
+
+            def round_trip() -> None:
+                peer.sendall(b"x")
+                rest = memoryview(reply)
+                while rest:
+                    received = peer.recv_into(rest)
+                    if not received:
+                        raise ConnectionError("the answering child went away")
+                    rest = rest[received:]
+
+            yield round_trip
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def seconds(call: Callable[[], object]) -> float:
+    started = time.perf_counter()
+    call()
+    return time.perf_counter() - started
 
 
 @pytest.mark.perf
-@pytest.mark.parametrize("case", sorted(PERF))
-def test_a_two_process_step_is_fast(case: str) -> None:
-    env, steps, budget = PERF[case]
-    assert median_step(env, steps) < budget
+def test_a_two_process_step_is_fast() -> None:
+    assert median_step("cartpole", 2000) < 0.0005
+
+
+IMAGES = {
+    "image_224": ((224, 224, 3), 500),
+    "image_480p": ((480, 640, 3), 300),
+    "image_720p": ((720, 1280, 3), 200),
+    "image_1080p": ((1080, 1920, 3), 100),
+}
+PASSES = 14
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("case", sorted(IMAGES))
+def test_an_image_step_stays_within_reach_of_a_socket_round_trip(case: str) -> None:
+    shape, rounds = IMAGES[case]
+    nbytes = math.prod(shape)
+    with (
+        served_in_a_child(str(shape)) as image,
+        served_in_a_child("(1, 1, 3)") as pixel,
+        answered_by_a_child(nbytes) as round_trip,
+    ):
+        image.reset(seed=0)
+        pixel.reset(seed=0)
+        samples = [
+            (
+                seconds(lambda: image.step(0)),
+                seconds(lambda: pixel.step(0)),
+                seconds(round_trip),
+            )
+            for _ in range(rounds)
+        ]
+    step, empty, carried = (
+        statistics.median(column) for column in zip(*samples, strict=True)
+    )
+    assert step < 2 * empty + PASSES * carried, (
+        f"a step took {step * 1e3:.3f} ms; one with a single pixel takes "
+        f"{empty * 1e3:.3f} ms and a socket carries the observation's {nbytes} "
+        f"bytes in {carried * 1e3:.3f} ms"
+    )

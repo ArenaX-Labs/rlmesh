@@ -14,7 +14,7 @@ keywords = { workspace = true }
 publish = true
 
 [package.metadata.cargo-machete]
-ignored = ["poly1305", "tonic-prost-build"]
+ignored = ["tonic-prost-build"]
 
 # Sans-IO: must build for wasm32-unknown-unknown and without std; `mise run check:sans-io` checks it.
 [dependencies]
@@ -30,6 +30,9 @@ uuid = { version = "1", default-features = false }
 libm = "0.2"
 # snow's randomness is the caller's (`crypto::Rng`): no `use-getrandom`, no snow `std`.
 blake2 = { version = "0.10", default-features = false }
+# The version chacha20poly1305 builds on: the tag of an integrity-only message is computed
+# with its pieces, over buffers the AEAD would need joined.
+chacha20 = { version = "0.9", default-features = false, features = ["zeroize"] }
 chacha20poly1305 = { version = "0.10", default-features = false }
 ed25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
 snow = { version = "0.10", default-features = false, features = [
@@ -39,7 +42,6 @@ snow = { version = "0.10", default-features = false, features = [
   "use-curve25519",
   "risky-raw-split",
 ] }
-# Only to turn on `zeroize` for chacha20poly1305's MAC.
 poly1305 = { version = "0.8", default-features = false, features = ["zeroize"] }
 subtle = { version = "2.6", default-features = false }
 x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }

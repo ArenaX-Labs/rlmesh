@@ -91,6 +91,73 @@ impl Goldens {
     }
 }
 
+struct Mangler(u64);
+
+impl Mangler {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit.max(1) as u64) as usize
+    }
+
+    fn mangle(&mut self, valid: &[u8]) -> Vec<u8> {
+        let mut bytes = valid.to_vec();
+        let at = self.below(bytes.len());
+        match self.below(5) {
+            0 => bytes.truncate(at),
+            1 => bytes.insert(at, self.below(256) as u8),
+            2 if !bytes.is_empty() => bytes[at] ^= 1 << self.below(8),
+            3 if !bytes.is_empty() => bytes[at] = self.below(256) as u8,
+            _ => {
+                let end = (at + self.below(9)).min(bytes.len());
+                for byte in &mut bytes[at..end] {
+                    *byte = self.below(256) as u8;
+                }
+            }
+        }
+        bytes
+    }
+}
+
+fn decodes_in_segments_as_in_one_buffer<T: core::fmt::Debug>(
+    valid: &[u8],
+    whole: impl Fn(Bytes) -> Result<T, crate::wire::error::WireError>,
+    segmented: impl Fn(crate::segments::SegmentBuf<'_>) -> Result<T, crate::wire::error::WireError>,
+) {
+    let mut mangler = Mangler(0x2545_f491_4f6c_dd1d ^ valid.len() as u64);
+    for round in 0..1500 {
+        let input = if round == 0 {
+            valid.to_vec()
+        } else {
+            mangler.mangle(valid)
+        };
+        let want = alloc::format!("{:?}", whole(Bytes::copy_from_slice(&input)));
+        let len = input.len();
+        for cuts in [
+            vec![],
+            vec![0],
+            vec![1.min(len)],
+            vec![len / 2],
+            vec![len / 3, len / 3, 2 * len / 3, len],
+            (0..=len.min(48)).collect(),
+        ] {
+            let mut segments = Vec::new();
+            let mut at = 0;
+            for cut in cuts.iter().copied() {
+                segments.push(&input[at..cut]);
+                at = cut;
+            }
+            segments.push(&input[at..]);
+            let got = alloc::format!(
+                "{:?}",
+                segmented(crate::segments::SegmentBuf::new(&segments))
+            );
+            assert_eq!(got, want, "{} bytes cut at {cuts:?}", input.len());
+        }
+    }
+}
+
 fn snapshot() -> AuthoritySnapshot {
     AuthoritySnapshot {
         session: SessionId::named("wire-goldens"),

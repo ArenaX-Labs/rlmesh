@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
-const ALIGN: usize = 64;
+use bytes::Bytes;
+
+pub(crate) const ALIGN: usize = 64;
 
 /// Reference-counted, immutable byte storage shared by one or more
 /// [`Tensor`](super::Tensor) views.
 ///
 /// Buffers allocated here ([`from_slice`](Storage::from_slice),
 /// [`zeroed`](Storage::zeroed)) are 64-byte aligned; a buffer adopted with
-/// [`from_vec`](Storage::from_vec) keeps its allocation and has no alignment guarantee.
+/// [`from_vec`](Storage::from_vec) or shared with [`from_bytes`](Storage::from_bytes) keeps
+/// its allocation and has no alignment guarantee.
 #[derive(Debug, Clone)]
 pub struct Storage(Inner);
 
@@ -17,12 +20,19 @@ enum Inner {
     Aligned(Arc<AlignedBytes>),
     /// Caller-owned buffer adopted without copying.
     Adopted(Arc<Vec<u8>>),
+    /// A buffer shared with its other holders.
+    Shared(Bytes),
 }
 
 impl Storage {
     /// Adopt an existing buffer without copying.
     pub fn from_vec(data: Vec<u8>) -> Self {
         Storage(Inner::Adopted(Arc::new(data)))
+    }
+
+    /// Share `data` without copying.
+    pub fn from_bytes(data: Bytes) -> Self {
+        Storage(Inner::Shared(data))
     }
 
     /// Copy `data` into a fresh 64-byte-aligned buffer.
@@ -50,6 +60,7 @@ impl Storage {
         match &self.0 {
             Inner::Aligned(bytes) => bytes.as_slice(),
             Inner::Adopted(bytes) => bytes.as_slice(),
+            Inner::Shared(bytes) => bytes,
         }
     }
 
@@ -63,11 +74,13 @@ impl Storage {
         self.as_slice().is_empty()
     }
 
-    /// Whether two storages share the same underlying allocation.
+    /// Whether two storages are the same buffer: the same allocation, or for a buffer shared
+    /// with [`from_bytes`](Storage::from_bytes) the same span of it.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Inner::Aligned(a), Inner::Aligned(b)) => Arc::ptr_eq(a, b),
             (Inner::Adopted(a), Inner::Adopted(b)) => Arc::ptr_eq(a, b),
+            (Inner::Shared(a), Inner::Shared(b)) => a.as_ptr() == b.as_ptr() && a.len() == b.len(),
             _ => false,
         }
     }
@@ -118,6 +131,17 @@ mod tests {
         let storage = Storage::from_vec(data);
         assert_eq!(storage.as_slice().as_ptr(), heap_ptr);
         assert_eq!(storage.as_slice(), &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn test_from_bytes_shares_without_copying() {
+        let data = Bytes::from(vec![1u8, 2, 3, 4]);
+        let storage = Storage::from_bytes(data.clone());
+        assert_eq!(storage.as_slice().as_ptr(), data.as_ptr());
+        assert_eq!(storage.as_slice(), &[1, 2, 3, 4]);
+        assert!(storage.ptr_eq(&Storage::from_bytes(data.clone())));
+        assert!(!storage.ptr_eq(&Storage::from_bytes(data.slice(1..))));
+        assert!(!storage.ptr_eq(&Storage::from_vec(vec![1, 2, 3, 4])));
     }
 
     #[test]

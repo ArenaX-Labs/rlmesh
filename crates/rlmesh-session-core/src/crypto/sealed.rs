@@ -20,13 +20,17 @@
 //! rejected. Keys go into one [`SealSender`] or [`SealReceiver`] by value, and a sender's
 //! counters start at 1 and never restart, so a (key, kind, seq) nonce is never reused.
 
+use bytes::{Buf, BufMut, Bytes};
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce, Tag};
+use zeroize::Zeroizing;
 
 use super::Key;
 use super::lp::{LpTooLong, lp_prefix};
+use super::mac::Mac;
 use super::replay::{ReplayWindow, Replayed};
 use crate::prelude::*;
+use crate::segments::{SegmentBuf, Segments};
 
 /// The envelope version this build writes and reads.
 pub const VERSION: u8 = 1;
@@ -248,6 +252,23 @@ impl Header {
         if msg.len() < OVERHEAD {
             return Err(OpenError::Truncated);
         }
+        let mut head = [0u8; HEADER_LEN];
+        head.copy_from_slice(&msg[..HEADER_LEN]);
+        Self::decode(&head)
+    }
+
+    /// [`parse`](Self::parse) for a message held in several buffers.
+    ///
+    /// # Errors
+    /// [`OpenError`], as [`parse`](Self::parse).
+    pub fn parse_segments(msg: &SegmentBuf<'_>) -> Result<Self, OpenError> {
+        if msg.remaining() < OVERHEAD {
+            return Err(OpenError::Truncated);
+        }
+        Self::decode(&msg.peek().ok_or(OpenError::Truncated)?)
+    }
+
+    fn decode(msg: &[u8; HEADER_LEN]) -> Result<Self, OpenError> {
         if msg[0] != VERSION {
             return Err(OpenError::Version(msg[0]));
         }
@@ -292,20 +313,19 @@ pub fn nonce(kind: Kind, seq: u64) -> [u8; 12] {
     out
 }
 
-/// AADs up to this size are built on the stack; a larger one costs one heap allocation per seal
-/// or open.
+/// An encrypted message's AAD up to this size is built on the stack; a larger one costs one
+/// heap allocation per seal or open. An integrity-only message's is never built: its tag is
+/// computed over the header, the key expression and the body where they lie.
 pub const INLINE_AAD: usize = 256;
 
 fn with_aad<R>(
     header: &[u8; HEADER_LEN],
     keyexpr: &str,
-    body: Option<&[u8]>,
     f: impl FnOnce(&[u8]) -> R,
 ) -> Result<R, LpTooLong> {
     let prefix = lp_prefix(keyexpr.as_bytes())?;
-    let body = body.unwrap_or(&[]);
-    let len = HEADER_LEN + 2 + keyexpr.len() + body.len();
-    let parts: [&[u8]; 4] = [header, &prefix, keyexpr.as_bytes(), body];
+    let len = HEADER_LEN + 2 + keyexpr.len();
+    let parts: [&[u8]; 3] = [header, &prefix, keyexpr.as_bytes()];
     if len <= INLINE_AAD {
         let mut buf = [0u8; INLINE_AAD];
         let mut at = 0;
@@ -317,6 +337,31 @@ fn with_aad<R>(
     } else {
         Ok(f(&parts.concat()))
     }
+}
+
+fn integrity_tag(
+    key: &[u8; 32],
+    header: &Header,
+    keyexpr: &str,
+    body: impl FnOnce(&mut Mac),
+) -> Result<[u8; TAG_LEN], LpTooLong> {
+    let prefix = lp_prefix(keyexpr.as_bytes())?;
+    let mut mac = Mac::new(key, &nonce(header.kind, header.seq));
+    mac.update(&header.to_bytes());
+    mac.update(&prefix);
+    mac.update(keyexpr.as_bytes());
+    body(&mut mac);
+    Ok(mac.finish())
+}
+
+fn held(key: &Key) -> Zeroizing<[u8; 32]> {
+    let mut held = Zeroizing::new([0u8; 32]);
+    held.copy_from_slice(key.as_bytes());
+    held
+}
+
+fn same_tag(a: &[u8; TAG_LEN], b: &[u8; TAG_LEN]) -> bool {
+    subtle::ConstantTimeEq::ct_eq(&a[..], &b[..]).into()
 }
 
 /// Why a message couldn't be sealed.
@@ -378,6 +423,7 @@ pub enum OpenError {
 /// Callers sharing one across tasks hold one lock per (key, kind) across sealing and enqueuing.
 pub struct SealSender {
     aead: ChaCha20Poly1305,
+    key: Zeroizing<[u8; 32]>,
     key_id: u32,
     kinds: KindSet,
     security: Security,
@@ -398,6 +444,7 @@ impl SealSender {
     pub fn new(key_id: u32, key: Key, kinds: KindSet, security: Security) -> Self {
         Self {
             aead: ChaCha20Poly1305::new(key.as_bytes().into()),
+            key: held(&key),
             key_id,
             kinds,
             security,
@@ -468,6 +515,7 @@ impl SealSender {
         };
         Ok(Sealing {
             aead: self.aead.clone(),
+            key: self.key.clone(),
             header,
             seq,
         })
@@ -482,6 +530,7 @@ impl SealSender {
 /// One message being sealed, its `seq` taken ([`SealSender::begin`]).
 pub struct Sealing {
     aead: ChaCha20Poly1305,
+    key: Zeroizing<[u8; 32]>,
     header: Header,
     seq: u64,
 }
@@ -500,34 +549,68 @@ impl Sealing {
     /// # Errors
     /// [`SealError`].
     pub fn finish_to(self, keyexpr: &str, body: &[u8], out: &mut Vec<u8>) -> Result<(), SealError> {
-        let header = self.header.to_bytes();
-        let nonce = Nonce::from(nonce(self.header.kind, self.seq));
         let start = out.len();
-        out.extend_from_slice(&header);
+        out.extend_from_slice(&self.header.to_bytes());
         out.extend_from_slice(body);
         let sealed = if self.header.encrypted {
-            let buffer = &mut out[start + HEADER_LEN..];
-            with_aad(&header, keyexpr, None, |aad| {
-                self.aead.encrypt_in_place_detached(&nonce, aad, buffer)
-            })
+            self.encrypt(keyexpr, &mut out[start + HEADER_LEN..])
         } else {
-            with_aad(&header, keyexpr, Some(body), |aad| {
-                self.aead.encrypt_in_place_detached(&nonce, aad, &mut [])
-            })
+            integrity_tag(&self.key, &self.header, keyexpr, |mac| mac.update(body))
+                .map_err(|LpTooLong| SealError::KeyExprTooLong)
         };
         match sealed {
-            Ok(Ok(tag)) => {
+            Ok(tag) => {
                 out.extend_from_slice(&tag);
                 Ok(())
             }
-            Ok(Err(_)) => {
+            Err(err) => {
                 out.truncate(start);
-                Err(SealError::TooLong)
+                Err(err)
             }
-            Err(LpTooLong) => {
-                out.truncate(start);
-                Err(SealError::KeyExprTooLong)
-            }
+        }
+    }
+
+    /// Seals the body `encode` writes on `keyexpr` and returns the message in the buffers it
+    /// lies in: an integrity-only body is tagged where it is, so a buffer `encode` shares is
+    /// never copied; an encrypted one is joined into one buffer first.
+    ///
+    /// # Errors
+    /// [`SealError`].
+    pub fn finish_segments(
+        self,
+        keyexpr: &str,
+        encode: impl FnOnce(&mut Segments),
+    ) -> Result<Vec<Bytes>, SealError> {
+        let mut out = Segments::new();
+        out.put_slice(&self.header.to_bytes());
+        encode(&mut out);
+        if self.header.encrypted {
+            let mut joined = out.into_vec(TAG_LEN);
+            let tag = self.encrypt(keyexpr, &mut joined[HEADER_LEN..])?;
+            joined.extend_from_slice(&tag);
+            return Ok(vec![Bytes::from(joined)]);
+        }
+        let tag = integrity_tag(&self.key, &self.header, keyexpr, |mac| {
+            let mut skip = HEADER_LEN;
+            out.for_each(|segment| {
+                let skipped = skip.min(segment.len());
+                skip -= skipped;
+                mac.update(&segment[skipped..]);
+            });
+        })
+        .map_err(|LpTooLong| SealError::KeyExprTooLong)?;
+        out.put_slice(&tag);
+        Ok(out.finish())
+    }
+
+    fn encrypt(&self, keyexpr: &str, body: &mut [u8]) -> Result<[u8; TAG_LEN], SealError> {
+        let nonce = Nonce::from(nonce(self.header.kind, self.seq));
+        match with_aad(&self.header.to_bytes(), keyexpr, |aad| {
+            self.aead.encrypt_in_place_detached(&nonce, aad, body)
+        }) {
+            Ok(Ok(tag)) => Ok(tag.into()),
+            Ok(Err(_)) => Err(SealError::TooLong),
+            Err(LpTooLong) => Err(SealError::KeyExprTooLong),
         }
     }
 }
@@ -536,6 +619,7 @@ impl Sealing {
 /// and its replay window.
 pub struct Opening {
     aead: ChaCha20Poly1305,
+    key: Zeroizing<[u8; 32]>,
     header: Header,
 }
 
@@ -563,28 +647,96 @@ impl Opening {
             return Err(OpenError::Auth);
         }
         let header = self.header;
-        let nonce = Nonce::from(nonce(header.kind, header.seq));
-        let (head, rest) = msg.split_at_mut(HEADER_LEN);
+        let (_, rest) = msg.split_at_mut(HEADER_LEN);
         let (body, tag) = rest.split_at_mut(rest.len() - TAG_LEN);
-        let tag = Tag::clone_from_slice(tag);
-        let mut header_bytes = [0u8; HEADER_LEN];
-        header_bytes.copy_from_slice(head);
-        let verified = if header.encrypted {
-            with_aad(&header_bytes, keyexpr, None, |aad| {
-                self.aead.decrypt_in_place_detached(&nonce, aad, body, &tag)
-            })
+        let mut sent = [0u8; TAG_LEN];
+        sent.copy_from_slice(tag);
+        if header.encrypted {
+            self.decrypt(keyexpr, body, &sent)?;
         } else {
-            with_aad(&header_bytes, keyexpr, Some(body), |aad| {
-                self.aead
-                    .decrypt_in_place_detached(&nonce, aad, &mut [], &tag)
-            })
+            self.verify(keyexpr, &sent, |mac| mac.update(body))?;
+        }
+        Ok(Opened { header, body })
+    }
+
+    /// [`finish`](Self::finish) for a message held in several buffers. An integrity-only
+    /// body is verified where it lies and returned as those buffers; an encrypted one is
+    /// joined into one buffer and decrypted there.
+    ///
+    /// The integrity-only body is read once to verify it and again by whoever decodes it, so
+    /// `msg` must be memory no other process can write: bytes from memory another process
+    /// shares are copied first and the copy is what is verified.
+    ///
+    /// # Errors
+    /// [`OpenError`].
+    pub fn finish_segments<'m>(
+        &self,
+        keyexpr: &str,
+        msg: &SegmentBuf<'m>,
+    ) -> Result<Body<'m>, OpenError> {
+        if Header::parse_segments(msg)? != self.header {
+            return Err(OpenError::Auth);
+        }
+        let end = msg.remaining() - TAG_LEN;
+        let (Some(body), Some(sent)) = (
+            msg.slice(HEADER_LEN, end),
+            msg.slice(end, end + TAG_LEN).and_then(|tag| tag.peek()),
+        ) else {
+            return Err(OpenError::Truncated);
         };
-        match verified {
-            Ok(Ok(())) => Ok(Opened { header, body }),
+        if self.header.encrypted {
+            let mut joined = Vec::with_capacity(body.remaining());
+            body.for_each_chunk(|chunk| joined.extend_from_slice(chunk));
+            self.decrypt(keyexpr, &mut joined, &sent)?;
+            return Ok(Body::Decrypted(Bytes::from(joined)));
+        }
+        self.verify(keyexpr, &sent, |mac| {
+            body.for_each_chunk(|chunk| mac.update(chunk));
+        })?;
+        Ok(Body::Clear(body))
+    }
+
+    fn decrypt(
+        &self,
+        keyexpr: &str,
+        body: &mut [u8],
+        tag: &[u8; TAG_LEN],
+    ) -> Result<(), OpenError> {
+        let nonce = Nonce::from(nonce(self.header.kind, self.header.seq));
+        match with_aad(&self.header.to_bytes(), keyexpr, |aad| {
+            self.aead
+                .decrypt_in_place_detached(&nonce, aad, body, Tag::from_slice(tag))
+        }) {
+            Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(OpenError::Auth),
             Err(LpTooLong) => Err(OpenError::KeyExprTooLong),
         }
     }
+
+    fn verify(
+        &self,
+        keyexpr: &str,
+        sent: &[u8; TAG_LEN],
+        body: impl FnOnce(&mut Mac),
+    ) -> Result<(), OpenError> {
+        let tag = integrity_tag(&self.key, &self.header, keyexpr, body)
+            .map_err(|LpTooLong| OpenError::KeyExprTooLong)?;
+        if same_tag(&tag, sent) {
+            Ok(())
+        } else {
+            Err(OpenError::Auth)
+        }
+    }
+}
+
+/// The verified body of a message opened from several buffers
+/// ([`Opening::finish_segments`]).
+#[derive(Debug)]
+pub enum Body<'m> {
+    /// An integrity-only body: the message's own bytes.
+    Clear(SegmentBuf<'m>),
+    /// A decrypted body.
+    Decrypted(Bytes),
 }
 
 /// An opened message: its header and its body (decrypted in place).
@@ -606,6 +758,7 @@ impl Opened<'_> {
 /// The receiving side of one key: a replay window per kind.
 pub struct SealReceiver {
     aead: ChaCha20Poly1305,
+    key: Zeroizing<[u8; 32]>,
     key_id: u32,
     kinds: KindSet,
     security: Security,
@@ -626,6 +779,7 @@ impl SealReceiver {
     pub fn new(key_id: u32, key: Key, kinds: KindSet, security: Security) -> Self {
         Self {
             aead: ChaCha20Poly1305::new(key.as_bytes().into()),
+            key: held(&key),
             key_id,
             kinds,
             security,
@@ -657,8 +811,16 @@ impl SealReceiver {
     /// # Errors
     /// [`OpenError`].
     pub fn begin(&self, msg: &[u8]) -> Result<Opening, OpenError> {
-        let opening = self.begin_unwindowed(msg)?;
-        self.windows[opening.header.kind.index()].check(opening.header.seq)?;
+        self.begin_parsed(Header::parse(msg)?)
+    }
+
+    /// [`begin`](Self::begin) on a header already parsed from the message.
+    ///
+    /// # Errors
+    /// [`OpenError`].
+    pub fn begin_parsed(&self, header: Header) -> Result<Opening, OpenError> {
+        let opening = self.check(header)?;
+        self.windows[header.kind.index()].check(header.seq)?;
         Ok(opening)
     }
 
@@ -668,7 +830,10 @@ impl SealReceiver {
     /// # Errors
     /// [`OpenError`].
     pub fn begin_unwindowed(&self, msg: &[u8]) -> Result<Opening, OpenError> {
-        let header = Header::parse(msg)?;
+        self.check(Header::parse(msg)?)
+    }
+
+    fn check(&self, header: Header) -> Result<Opening, OpenError> {
         if header.key_id != self.key_id {
             return Err(OpenError::WrongKey(header.key_id));
         }
@@ -680,6 +845,7 @@ impl SealReceiver {
         }
         Ok(Opening {
             aead: self.aead.clone(),
+            key: self.key.clone(),
             header,
         })
     }
@@ -995,5 +1161,142 @@ mod tests {
         let mut msg = tx.seal(Kind::Sample, KEYEXPR, b"x").unwrap();
         assert_eq!(rx.open(&long, &mut msg), Err(OpenError::KeyExprTooLong));
         assert_eq!(Header::parse(&msg).unwrap().seq, 1);
+    }
+
+    fn cut<'a>(msg: &'a [u8], cuts: &[usize]) -> Vec<&'a [u8]> {
+        let mut segments = Vec::new();
+        let mut at = 0;
+        for cut in cuts {
+            segments.push(&msg[at..*cut]);
+            at = *cut;
+        }
+        segments.push(&msg[at..]);
+        segments
+    }
+
+    fn open_segments(
+        rx: &mut SealReceiver,
+        segments: &[&[u8]],
+    ) -> Result<(Header, Vec<u8>), OpenError> {
+        let msg = SegmentBuf::new(segments);
+        let opening = rx.begin_parsed(Header::parse_segments(&msg)?)?;
+        let body = match opening.finish_segments(KEYEXPR, &msg)? {
+            Body::Clear(mut body) => body.copy_to_bytes(body.remaining()),
+            Body::Decrypted(body) => body,
+        };
+        rx.commit(opening.header())?;
+        Ok((*opening.header(), body.to_vec()))
+    }
+
+    #[test]
+    fn a_message_sealed_in_segments_is_the_bytes_of_one_sealed_in_one_buffer() {
+        let shared = Bytes::from(vec![9u8; 5000]);
+        for security in [Security::Mac, Security::Seal] {
+            let (mut joined, _) = pair(security);
+            let (mut split, mut rx) = pair(security);
+            for body in [&[][..], b"small", &[shared.as_ref(), b"tail"].concat()] {
+                let want = joined.seal(Kind::Sample, KEYEXPR, body).unwrap();
+                let segments = split
+                    .begin(Kind::Sample)
+                    .unwrap()
+                    .finish_segments(KEYEXPR, |out| {
+                        for part in body.chunks(5000) {
+                            if part.len() == 5000 {
+                                out.put(shared.clone());
+                            } else {
+                                out.put_slice(part);
+                            }
+                        }
+                    })
+                    .unwrap();
+                assert_eq!(segments.concat(), want, "{security:?} {}", body.len());
+                assert!(segments.iter().all(|segment| !segment.is_empty()));
+
+                let uncopied = segments.iter().any(|s| s.as_ptr() == shared.as_ptr());
+                assert_eq!(
+                    uncopied,
+                    security == Security::Mac && body.len() >= 5000,
+                    "only an integrity-only body is left where it lies"
+                );
+                let parts: Vec<&[u8]> = segments.iter().map(|s| s.as_ref()).collect();
+                assert_eq!(open_segments(&mut rx, &parts).unwrap().1, body);
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_opens_from_segments_cut_anywhere() {
+        for security in [Security::Mac, Security::Seal] {
+            let (mut tx, mut rx) = pair(security);
+            let body: Vec<u8> = (0..40).collect();
+            let len = OVERHEAD + body.len();
+            let cuts = (0..=len).map(|at| vec![at]).chain([
+                vec![],
+                vec![3, 3, 20],
+                vec![14, 15, 16, len - 17, len - 16, len - 1],
+            ]);
+            for (n, cuts) in cuts.enumerate() {
+                let msg = tx.seal(Kind::Sample, KEYEXPR, &body).unwrap();
+                let (header, opened) = open_segments(&mut rx, &cut(&msg, &cuts)).unwrap();
+                assert_eq!(opened, body, "{security:?} cut at {cuts:?}");
+                assert_eq!(header.seq, n as u64 + 1);
+                assert!(matches!(
+                    open_segments(&mut rx, &cut(&msg, &cuts)),
+                    Err(OpenError::Replayed(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn segments_with_any_changed_byte_never_open() {
+        for security in [Security::Mac, Security::Seal] {
+            let (mut tx, mut rx) = pair(security);
+            let good = tx
+                .seal(Kind::Sample, KEYEXPR, b"twenty bytes of body")
+                .unwrap();
+            for at in 0..good.len() {
+                let mut msg = good.clone();
+                msg[at] ^= 1;
+                let mut cuts = [at, good.len() / 2];
+                cuts.sort_unstable();
+                let opened = open_segments(&mut rx, &cut(&msg, &cuts));
+                assert!(opened.is_err(), "{security:?} byte {at}");
+                if at >= HEADER_LEN {
+                    assert_eq!(opened, Err(OpenError::Auth), "{security:?} byte {at}");
+                }
+            }
+            let mut wrong_key =
+                SealReceiver::new(42, Key::from_bytes([8; 32]), KindSet::ALL, security);
+            assert_eq!(
+                open_segments(&mut wrong_key, &[&good]),
+                Err(OpenError::Auth)
+            );
+            let whole = [&good[..]];
+            let opening = rx.begin(&good).unwrap();
+            assert!(matches!(
+                opening.finish_segments("another/key", &SegmentBuf::new(&whole)),
+                Err(OpenError::Auth)
+            ));
+            assert!(open_segments(&mut rx, &[&good]).is_ok());
+        }
+    }
+
+    #[test]
+    fn segments_that_are_short_or_another_message_are_refused() {
+        let (mut tx, mut rx) = pair(Security::Mac);
+        let first = tx.seal(Kind::Sample, KEYEXPR, b"one").unwrap();
+        let second = tx.seal(Kind::Sample, KEYEXPR, b"two").unwrap();
+        assert_eq!(
+            open_segments(&mut rx, &cut(&first[..OVERHEAD - 1], &[4])),
+            Err(OpenError::Truncated)
+        );
+        assert_eq!(open_segments(&mut rx, &[]), Err(OpenError::Truncated));
+        let opening = rx.begin(&first).unwrap();
+        let other = [&second[..]];
+        assert!(matches!(
+            opening.finish_segments(KEYEXPR, &SegmentBuf::new(&other)),
+            Err(OpenError::Auth)
+        ));
     }
 }

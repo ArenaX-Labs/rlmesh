@@ -167,3 +167,33 @@ def test_tensor_reshape_and_copy() -> None:
 
     with pytest.raises(ValueError, match="reshape"):
         tensor.reshape([4, 2])
+
+
+def test_tensor_takes_its_bytes_from_any_buffer_or_sequence_of_them() -> None:
+    import array
+
+    import rlmesh
+
+    raw = bytes(range(12))
+    odd = memoryview(bytes(range(24)))[::2]
+    for buffer in (
+        raw,
+        bytearray(raw),
+        memoryview(raw),
+        memoryview(raw).cast("B", (3, 4)),
+        array.array("B", raw),
+        list(raw),
+    ):
+        tensor = rlmesh.Tensor(buffer, [3, 4], "uint8")
+        assert tensor.tobytes() == raw, type(buffer)
+    assert rlmesh.Tensor(odd, [3, 4], "uint8").tobytes() == bytes(range(0, 24, 2))
+
+    wide = array.array("i", [1, 2, 3])
+    assert rlmesh.Tensor(wide, [3], "uint8").tobytes() == b"\x01\x02\x03"
+    with pytest.raises(ValueError, match="tensor byte length mismatch"):
+        rlmesh.Tensor(bytearray(raw), [5], "uint8")
+
+    held = bytearray(raw)
+    tensor = rlmesh.Tensor(held, [12], "uint8")
+    held[0] = 99
+    assert tensor.tobytes() == raw

@@ -208,11 +208,55 @@ fn py_any_to_batched_space_values_unchecked(
 
             Ok(values.into_iter().map(SpaceValue::Tuple).collect())
         }
-        _ => batched_items(value, num_envs)?
-            .iter()
-            .map(|item| py_any_to_space_value_unchecked(py, item, space, backend))
-            .collect(),
+        _ => {
+            let items = match array_lanes(py, value, space, num_envs, backend)? {
+                Some(lanes) => lanes,
+                None => batched_items(value, num_envs)?,
+            };
+            items
+                .iter()
+                .map(|item| py_any_to_space_value_unchecked(py, item, space, backend))
+                .collect()
+        }
     }
+}
+
+/// The lanes of a numeric ndarray batch of a Box space, each a view of it: no element
+/// becomes a Python object on the way. Only for an exact `numpy.ndarray`: a subclass (a
+/// masked array) says what its elements are through its own `tolist`.
+fn array_lanes<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+    space: &SpaceSpec,
+    num_envs: usize,
+    backend: ValueBackend,
+) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
+    if !matches!(space.spec.as_ref(), Some(SpaceKind::Box(_))) || !backend.prefers_numpy(py)? {
+        return Ok(None);
+    }
+    if !value
+        .get_type()
+        .is(&py.import("numpy")?.getattr("ndarray")?)
+    {
+        return Ok(None);
+    }
+    let kind = value
+        .getattr("dtype")?
+        .getattr("kind")?
+        .extract::<String>()?;
+    if value.getattr("ndim")?.extract::<usize>()? < 2
+        || !matches!(kind.as_str(), "b" | "i" | "u" | "f")
+    {
+        return Ok(None);
+    }
+    let lanes = value.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    if lanes.len() != num_envs {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "expected {num_envs} batched values, got {}",
+            lanes.len()
+        )));
+    }
+    Ok(Some(lanes))
 }
 
 /// Neutral-backend batched decode: native tensors stay zero-copy where the

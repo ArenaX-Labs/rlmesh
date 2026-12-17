@@ -8,6 +8,7 @@ pub use storage::Storage;
 
 use std::borrow::Cow;
 
+use bytes::Bytes;
 use thiserror::Error;
 
 use crate::dtype::{DType, dtype_size};
@@ -121,6 +122,22 @@ impl Tensor {
             });
         }
         Self::from_storage(Storage::from_slice(data), dtype, shape.to_vec(), None, 0)
+    }
+
+    /// A C-contiguous tensor over `data`: shared without copying when it is 64-byte aligned,
+    /// copied into a fresh 64-byte-aligned buffer otherwise.
+    pub fn from_bytes(data: Bytes, shape: &[i64], dtype: DType) -> Result<Self, TensorError> {
+        if !data.as_ptr().addr().is_multiple_of(storage::ALIGN) {
+            return Self::from_slice(&data, shape, dtype);
+        }
+        let expected = checked_nbytes(shape, dtype)?;
+        if data.len() != expected {
+            return Err(TensorError::ByteLengthMismatch {
+                expected,
+                actual: data.len(),
+            });
+        }
+        Self::from_storage(Storage::from_bytes(data), dtype, shape.to_vec(), None, 0)
     }
 
     /// A zero-filled, 64-byte-aligned C-contiguous tensor.
@@ -768,5 +785,48 @@ mod tests {
             .expect("valid tensor");
         assert!(tensor.is_contiguous());
         assert!(matches!(tensor.to_contiguous_bytes(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn test_from_bytes_shares_an_aligned_buffer_and_copies_an_unaligned_one() {
+        let source = Tensor::from_slice(
+            &(0..130).map(|i| i as u8).collect::<Vec<_>>(),
+            &[130],
+            DType::Uint8,
+        )
+        .unwrap();
+        let held = Holder(source.storage().clone());
+        let whole = bytes::Bytes::from_owner(held);
+        assert_eq!(whole.as_ptr().addr() % 64, 0);
+
+        let shared = Tensor::from_bytes(whole.slice(..128), &[2, 64], DType::Uint8).unwrap();
+        assert_eq!(shared.storage().as_slice().as_ptr(), whole.as_ptr());
+        assert_eq!(shared.to_contiguous_bytes().as_ref(), &whole[..128]);
+
+        let later = Tensor::from_bytes(whole.slice(64..128), &[64], DType::Uint8).unwrap();
+        assert_eq!(later.storage().as_slice().as_ptr(), whole[64..].as_ptr());
+
+        let copied = Tensor::from_bytes(whole.slice(1..129), &[128], DType::Uint8).unwrap();
+        assert_ne!(copied.storage().as_slice().as_ptr(), whole[1..].as_ptr());
+        assert_eq!(copied.storage().as_slice().as_ptr().addr() % 64, 0);
+        assert_eq!(copied.to_contiguous_bytes().as_ref(), &whole[1..129]);
+
+        for data in [whole.slice(..128), whole.slice(1..129)] {
+            assert!(matches!(
+                Tensor::from_bytes(data, &[127], DType::Uint8),
+                Err(TensorError::ByteLengthMismatch {
+                    expected: 127,
+                    actual: 128
+                })
+            ));
+        }
+    }
+
+    struct Holder(Storage);
+
+    impl AsRef<[u8]> for Holder {
+        fn as_ref(&self) -> &[u8] {
+            self.0.as_slice()
+        }
     }
 }

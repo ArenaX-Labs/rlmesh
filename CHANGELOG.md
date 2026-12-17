@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - `rlmesh.adapters.convert_rotation(value, from_encoding, to_encoding, *, reference=None)` converts rotations between the encodings adapters use, on NumPy arrays, single or batched. It runs the adapters' own conversion code, so an environment that tracks its own pose can compose and report orientations without scipy. `"matrix"` is a `(..., 3, 3)` rotation matrix, so you compose with `@`; a matrix input that is not a rotation is refused, as a `post_rotate` value is. A quaternion result takes the sign nearer to `reference`, so passing the previous quaternion keeps a reported orientation continuous. `axis_angle` to a quaternion uses the half-angle formula, so a rotation vector past pi keeps its negative scalar part and converts back to itself; an adapter keeps its matrix path for that pair. `RotationForm` names the encodings it accepts.
 
+### Changed
+
+- A step or a predict call that carries a large array is faster. Between two processes on one machine, an environment step returning a 640x480x3 `uint8` frame takes 0.53 ms where it took 1.6 ms, a 1280x720x3 frame 1.6 ms where it took 5.8 ms, and a 1920x1080x3 frame 3.9 ms where it took 13.3 ms. A predict call to a served model carrying the same frames takes 0.28, 0.80 and 1.9 ms where it took 0.45, 1.6 and 5.7 ms. The serving side no longer range-checks an integer array whose dtype cannot exceed the space's dtype, and copies an array once on its way to the wire instead of several times. The receiving side checks a response in the buffers it arrived in and copies each large array once. An array that could wrap or truncate is refused as before, the bytes on the wire are the same, and this build still talks to 0.2.0-alpha.6.
+- A served vector environment that returns its observations as one NumPy array, as `gymnasium.vector.SyncVectorEnv` does, is split into its environments without turning the batch into Python lists. A step of 32 environments with 256x256x3 frames takes about 9 ms where it took about 680 ms. A subclass of `numpy.ndarray`, such as a masked array, is handled as it was.
+- `rlmesh.numpy.from_array` copies an array once instead of twice: 0.2 ms where it took 2.7 ms for a 1920x1080x3 frame. So does `Tensor(buffer, shape, dtype)` when `buffer` is a contiguous buffer of single bytes, such as a `bytearray`, a `memoryview` of bytes or a `uint8` array.
+
 ### Fixed
 
 - An actuator's `invert` keeps a continuous command within its range. It reflects the value, `low + high - value`, within the env actuator's range (by default the action space's bounds), else the model's, where it used to negate it. A model declaring `range=(0, 1), invert=True` against a `(0, 1)` gripper sent `-0.3` for `0.3`, and now sends `0.7`. On a range symmetric about zero, such as `(-1, 1)`, nothing changes.
@@ -17,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A `flip_gripper` polarity reversal reverses a command as `invert` does, within the same range, so a binary gripper bridged by polarity closes on an asymmetric range. It reflected within the env's range only and could only ever open there.
 - A binary command whose `threshold` puts its split outside the range raises a `caution` advisory naming the actuator and the split, and `explain()` marks it `always open` or `always closed`.
 - `Adapter.explain()` shows what these apply when the range is not symmetric about zero: `invert within (0.0, 2.0)` on a continuous command, and `snap to 0.0 or 1.0, split at 0.5` on a binary one.
+- On older NumPy 1.x releases (seen on 1.23.5; 1.26.4 was not affected), an `int64` array holding a value within 512 of the `int64` maximum is accepted for an `int64` space. It was refused as out of range.
 
 ## [0.2.0-alpha.6] - 2026-12-09
 
