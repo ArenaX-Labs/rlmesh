@@ -502,6 +502,114 @@ def test_an_observation_is_converted_to_an_array_once_whatever_its_layout(
     assert sent.conversions == 2
 
 
+class Batch(gym.vector.VectorEnv):  # type: ignore[misc]
+    def __init__(self, observations: Any, space: Any) -> None:
+        self.num_envs = len(observations)
+        self.single_observation_space = space
+        self.single_action_space = spaces.Discrete(2)
+        self.observation_space = gym.vector.utils.batch_space(space, self.num_envs)
+        self.action_space = gym.vector.utils.batch_space(
+            self.single_action_space, self.num_envs
+        )
+        self.observations = observations
+
+    def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+        return self.observations, {}
+
+    def step(self, actions: Any) -> Any:
+        done = np.zeros(self.num_envs, bool)
+        return self.observations, np.zeros(self.num_envs), done, done, {}
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.int64])
+def test_a_batch_of_arrays_is_split_into_lanes_without_an_object_per_element(
+    dtype: Any,
+) -> None:
+    import tracemalloc
+
+    lanes = np.random.default_rng(0).integers(0, 256, (4, 64, 64, 3)).astype(dtype)
+    space = spaces.Box(0, 255, lanes.shape[1:], dtype)
+    actions = np.zeros(4, np.int64)
+    with served(Batch(lanes, space)) as remote:
+        got, _ = remote.reset(seed=0)
+        remote.step(actions)
+        tracemalloc.start()
+        try:
+            stepped = remote.step(actions)[0]
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert got.dtype == dtype and np.array_equal(got, lanes)
+    assert np.array_equal(stepped, lanes)
+    assert peak < 4 * lanes.nbytes
+
+
+BATCH_LAYOUTS = {
+    "contiguous": lambda lanes: lanes,
+    "fortran": np.asfortranarray,
+    "reversed": lambda lanes: lanes[:, ::-1],
+    "every_other_lane": lambda lanes: np.repeat(lanes, 2, axis=0)[::2],
+}
+
+
+@pytest.mark.parametrize("layout", sorted(BATCH_LAYOUTS))
+def test_a_batch_arrives_by_value_whatever_its_layout(layout: str) -> None:
+    lanes = BATCH_LAYOUTS[layout](np.stack([PIXELS, PIXELS[::-1], PIXELS // 2]))
+    space = spaces.Box(0, 255, PIXELS.shape, np.uint8)
+    with served(Batch(lanes, space)) as remote:
+        got, _ = remote.reset(seed=0)
+    assert got.dtype == np.uint8 and np.array_equal(got, lanes)
+
+
+REFUSED_LANES = {
+    "int64_above": (np.int64, 300, "not representable"),
+    "float_fraction": (np.float64, 1.5, "not integral"),
+    "float_nan": (np.float64, np.nan, "not integral"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFUSED_LANES))
+def test_a_batch_with_one_lane_that_would_wrap_or_truncate_is_refused(
+    case: str,
+) -> None:
+    dtype, bad, why = REFUSED_LANES[case]
+    lanes = np.zeros((3, 4), dtype)
+    lanes[1, 2] = bad
+    space = spaces.Box(0, 255, (4,), np.uint8)
+    with served(Batch(lanes, space)) as remote:
+        with pytest.raises(rlmesh.EnvironmentException, match=why):
+            remote.reset(seed=0)
+
+
+def test_a_masked_batch_keeps_its_mask() -> None:
+    data = np.arange(12, dtype=np.float32).reshape(3, 4)
+    mask = np.zeros((3, 4), bool)
+    mask[1, 2] = True
+    floats = spaces.Box(-1000, 1000, (4,), np.float32)
+    with served(Batch(np.ma.MaskedArray(data), floats)) as remote:
+        got, _ = remote.reset(seed=0)
+    assert np.array_equal(got, data)
+    for masked, space in (
+        (np.ma.MaskedArray(data, mask), floats),
+        (
+            np.ma.MaskedArray(data.astype(np.uint8), mask),
+            spaces.Box(0, 255, (4,), np.uint8),
+        ),
+    ):
+        with served(Batch(masked, space)) as remote:
+            with pytest.raises(rlmesh.EnvironmentException, match="doesn't fit"):
+                remote.reset(seed=0)
+
+
+def test_a_batch_with_the_wrong_number_of_lanes_is_refused() -> None:
+    space = spaces.Box(0, 255, PIXELS.shape, np.uint8)
+    env = Batch(np.stack([PIXELS] * 3), space)
+    env.observations = np.stack([PIXELS] * 2)
+    with served(env) as remote:
+        with pytest.raises(rlmesh.EnvironmentException, match="expected 3 batched"):
+            remote.reset(seed=0)
+
+
 @pytest.mark.parametrize(
     ("where", "error"),
     [("reset", ValueError), ("step", RuntimeError)],
