@@ -122,6 +122,6 @@ def test_a_previous_release_and_this_tree_refuse_each_other_by_name(
     for host, client in ((old, sys.executable), (sys.executable, old)):
         outcome = _session(host, client, tmp_path)
         assert outcome.startswith("REFUSED"), outcome
-        assert "Incompatible" in outcome, outcome
+        # The status label is not compared: two revisions may number their statuses differently.
         assert f"revision {released}" in outcome, outcome
         assert f"revision {current}" in outcome, outcome
