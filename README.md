@@ -55,14 +55,13 @@ env.close()
 
 ## Features
 
-| Feature                                                                        | What it does                                              |
-| ------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| [Adapters](https://rlmesh.dev/docs/guides/adapters/)                           | One spec per model, mapped onto any environment's fields  |
-| [Evaluation](https://rlmesh.dev/docs/guides/evaluation/)                       | Seeded episodes with `model.run()`                        |
-| [Batched models](https://rlmesh.dev/docs/guides/models/#batch-across-sessions) | One served model batches inference across environments    |
-| [Sandboxes](https://rlmesh.dev/docs/guides/sandboxed-environments/)            | Environments from container images (Experimental)         |
-| [Real-time robots](https://rlmesh.dev/docs/robots/realtime/)                   | Robot control recorded to MCAP and LeRobot (Experimental) |
-| [Managed RLMesh](https://rlmesh.dev/docs/managed/)                             | Evaluations on managed clusters                           |
+| Feature                                                                        | What it does                                             |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| [Adapters](https://rlmesh.dev/docs/guides/adapters/)                           | One spec per model, mapped onto any environment's fields |
+| [Evaluation](https://rlmesh.dev/docs/guides/evaluation/)                       | Seeded episodes with `model.run()`                       |
+| [Batched models](https://rlmesh.dev/docs/guides/models/#batch-across-sessions) | One served model batches inference across environments   |
+| [Sandboxes](https://rlmesh.dev/docs/guides/sandboxed-environments/)            | Environments from container images (Experimental)        |
+| [Managed RLMesh](https://rlmesh.dev/docs/managed/)                             | Evaluations on managed clusters                          |
 
 ## Examples
 
