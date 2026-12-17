@@ -822,6 +822,50 @@ fn lane_reset_options(
 mod tests {
     use super::*;
     #[test]
+    fn a_conformance_warning_is_reported_once_per_lane() {
+        let space = rlmesh_spaces::spaces::BoxSpaceBuilder::scalar(0.0, 1.0, vec![1])
+            .dtype(rlmesh_spaces::DType::Float32)
+            .build()
+            .unwrap();
+        let conformance = Conformance {
+            policy: ValidationPolicy::Warn,
+            ..Conformance::from_env()
+        };
+        let outside = [spaces::SpaceValue::Box(
+            rlmesh_spaces::tensor::Tensor::from_vec(
+                2.5f32.to_le_bytes().to_vec(),
+                vec![1],
+                rlmesh_spaces::DType::Float32,
+            )
+            .unwrap(),
+        )];
+        let mut warnings = Vec::new();
+        for lane in [0, 0, 1, 1, 0] {
+            conformance
+                .enforce_all(&space, &outside, "observation", &[lane], &mut warnings)
+                .unwrap();
+        }
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().all(|w| w.kind == "observation"));
+        conformance
+            .enforce_all(&space, &outside, "action", &[0], &mut warnings)
+            .unwrap();
+        assert_eq!(warnings.len(), 3);
+    }
+
+    #[test]
+    fn a_batch_with_the_wrong_lane_count_is_refused() {
+        let actions = [spaces::SpaceValue::Discrete(0)];
+        assert!(validate_action_count(&actions, 1).is_ok());
+        let error = validate_action_count(&actions, 2).unwrap_err();
+        assert_eq!(error.code, EnvErrorCode::InvalidAction);
+        assert_eq!(error.message, "expected 2 actions, got 1");
+        let error = validate_count(&[(); 3], 2, "observations").unwrap_err();
+        assert_eq!(error.code, EnvErrorCode::Internal);
+        assert_eq!(error.message, "env returned 3 observations for 2 envs");
+    }
+
+    #[test]
     fn malformed_actions_are_recoverable_before_native_callbacks() {
         use spaces::spaces::{DictSpaceBuilder, DiscreteBuilder};
         let child = DictSpaceBuilder::new()
