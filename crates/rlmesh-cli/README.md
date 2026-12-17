@@ -9,10 +9,10 @@ This crate publishes the `rlmesh` binary and is also embedded in the Python pack
 The Python package includes the `rlmesh` command:
 
 ```bash
-pip install --pre rlmesh
+pip install rlmesh
 ```
 
-The 0.2 pre-releases do not publish this crate to crates.io. To build the command from a release tag, install `protoc` and run:
+To build the command from a release tag, install `protoc` and run:
 
 ```bash
 cargo install --git https://github.com/ArenaX-Labs/rlmesh --tag <release tag> rlmesh-cli

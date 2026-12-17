@@ -14,7 +14,7 @@ This crate is **Preview**. It may still change in a `0.x` minor release, and eve
 
 ## Install
 
-The 0.2 pre-releases do not publish this crate to crates.io. Depend on this repository at a tag from the [releases page](https://github.com/ArenaX-Labs/rlmesh/releases):
+Depend on this repository at a tag from the [releases page](https://github.com/ArenaX-Labs/rlmesh/releases):
 
 ```toml
 [dependencies]
