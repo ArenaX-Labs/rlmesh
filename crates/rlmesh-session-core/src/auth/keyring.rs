@@ -25,10 +25,11 @@ use bytes::Bytes;
 use crate::crypto::replay::Replayed;
 use crate::crypto::sealed::{HEADER_LEN, Header, TAG_LEN};
 use crate::crypto::{
-    Key, Kind, KindSet, OpenError, Opening, ReplayWindow, SealError, SealReceiver, SealSender,
-    Sealing,
+    Body, Key, Kind, KindSet, OpenError, Opening, ReplayWindow, SealError, SealReceiver,
+    SealSender, Sealing,
 };
 use crate::prelude::*;
+use crate::segments::SegmentBuf;
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::{
@@ -416,7 +417,10 @@ impl Keyring {
     }
 
     fn opening(&self, msg: &[u8], kind: Kind) -> Result<(Opening, &Scope), KeyError> {
-        let header = Header::parse(msg)?;
+        self.opening_parsed(Header::parse(msg)?, kind)
+    }
+
+    fn opening_parsed(&self, header: Header, kind: Kind) -> Result<(Opening, &Scope), KeyError> {
         if header.kind != kind {
             return Err(OpenError::WrongKind(kind).into());
         }
@@ -424,7 +428,7 @@ impl Keyring {
             .held
             .get(&header.key_id)
             .ok_or(KeyError::Unknown(header.key_id))?;
-        Ok((held.rx.begin(msg)?, &held.scope))
+        Ok((held.rx.begin_parsed(header)?, &held.scope))
     }
 
     /// Records the `seq` of a message an [`Opening`] verified.
@@ -664,11 +668,29 @@ impl Keyring {
         token: LeaseToken,
         response: &LockstepResponse,
     ) -> Result<Vec<u8>, KeyError> {
+        Ok(self
+            .seal_lockstep_response_segments(keyexpr, token, response)?
+            .concat())
+    }
+
+    /// [`seal_lockstep_response`](Self::seal_lockstep_response), the message in the buffers
+    /// it lies in: an integrity-only response shares its large slabs instead of copying them.
+    ///
+    /// # Errors
+    /// [`KeyError::NoKey`] without the lease's `k_obs`.
+    pub fn seal_lockstep_response_segments(
+        &mut self,
+        keyexpr: &str,
+        token: LeaseToken,
+        response: &LockstepResponse,
+    ) -> Result<Vec<Bytes>, KeyError> {
         let me = self.me.clone();
-        let body = codec::encode_lockstep_response(response);
-        self.seal(Kind::LockstepReply, keyexpr, &body, "lockstep", |s| {
+        let sealing = self.sender(Kind::LockstepReply, "lockstep", |s| {
             s.purpose == KeyPurpose::LockstepReply && s.robot == me && s.token == token
-        })
+        })?;
+        Ok(sealing.finish_segments(keyexpr, |out| {
+            codec::encode_lockstep_response_into(response, out);
+        })?)
     }
 
     /// Opens `robot`'s lockstep response under token `token`'s `k_obs`.
@@ -690,6 +712,37 @@ impl Keyring {
             return Err(KeyError::Scope("not this lease's reply key"));
         }
         Ok(codec::decode_lockstep_response(body)?)
+    }
+
+    /// [`open_lockstep_response`](Self::open_lockstep_response) for a message held in the
+    /// buffers it arrived in: an integrity-only one is verified there, and each large slab is
+    /// copied once, into an aligned buffer of its own.
+    ///
+    /// # Errors
+    /// [`KeyError`]: it is dropped.
+    pub fn open_lockstep_response_segments(
+        &mut self,
+        keyexpr: &str,
+        msg: &[&[u8]],
+        robot: &ParticipantId,
+        token: LeaseToken,
+    ) -> Result<LockstepResponse, KeyError> {
+        let msg = SegmentBuf::new(msg);
+        let (opening, scope) =
+            self.opening_parsed(Header::parse_segments(&msg)?, Kind::LockstepReply)?;
+        let scope = scope.clone();
+        let body = opening.finish_segments(keyexpr, &msg)?;
+        self.commit_open(opening.header())?;
+        if scope.purpose != KeyPurpose::LockstepReply
+            || scope.robot.as_ref() != Some(robot)
+            || scope.token != token
+        {
+            return Err(KeyError::Scope("not this lease's reply key"));
+        }
+        Ok(match body {
+            Body::Clear(body) => codec::decode_lockstep_response(body)?,
+            Body::Decrypted(body) => codec::decode_lockstep_response(body)?,
+        })
     }
 
     /// Opens `msg` (which must be `kind`) and returns its body, sliced from the buffer without
@@ -1492,5 +1545,76 @@ mod tests {
         crate::crypto::assert_redacted(&ring, &secret);
         crate::crypto::assert_redacted(&key, &secret);
         crate::crypto::assert_redacted(&KeyBytes(secret), &secret);
+    }
+
+    #[test]
+    fn a_lockstep_response_in_segments_opens_as_the_one_sealed_and_only_once() {
+        let slab = Bytes::from((0..20_000).map(|i| i as u8).collect::<Vec<_>>());
+        let response = LockstepResponse {
+            request_id: 1,
+            result: crate::wire::LockstepResult::Frame(slab.clone()),
+        };
+        for security in [Security::Mac, Security::Seal] {
+            let key = |send| IssuedKey {
+                security,
+                ..lease_key(31, KeyPurpose::LockstepReply, "arm", "arm", 5, send)
+            };
+            let mut edge = Keyring::new(Some(pid("arm")), 1);
+            let mut holder = Keyring::new(Some(pid("controller")), 1);
+            edge.install(&key(true), 0);
+            holder.install(&key(false), 0);
+
+            let segments = edge
+                .seal_lockstep_response_segments(KEY, LeaseToken(5), &response)
+                .expect("seal");
+            assert_eq!(
+                segments.iter().any(|s| s.as_ptr() == slab.as_ptr()),
+                security == Security::Mac
+            );
+            let joined = segments.concat();
+            let arrived: Vec<&[u8]> = joined.chunks(7000).collect();
+            let mut open = |msg: &[&[u8]]| {
+                holder.open_lockstep_response_segments(KEY, msg, &pid("arm"), LeaseToken(5))
+            };
+            let mut changed = joined.clone();
+            changed[joined.len() / 2] ^= 1;
+            assert!(matches!(
+                open(&changed.chunks(7000).collect::<Vec<_>>()),
+                Err(KeyError::Open(OpenError::Auth))
+            ));
+            assert_eq!(open(&arrived).expect("open"), response);
+            assert!(matches!(
+                open(&arrived),
+                Err(KeyError::Open(OpenError::Replayed(_)))
+            ));
+            for (robot, token) in [("gripper", 5), ("arm", 6)] {
+                let sealed = edge
+                    .seal_lockstep_response_segments(KEY, LeaseToken(5), &response)
+                    .expect("seal")
+                    .concat();
+                assert!(
+                    matches!(
+                        holder.open_lockstep_response_segments(
+                            KEY,
+                            &sealed.chunks(7000).collect::<Vec<_>>(),
+                            &pid(robot),
+                            LeaseToken(token)
+                        ),
+                        Err(KeyError::Scope(_))
+                    ),
+                    "{robot} {token}"
+                );
+            }
+
+            let again = edge
+                .seal_lockstep_response(KEY, LeaseToken(5), &response)
+                .expect("seal");
+            assert_eq!(
+                holder
+                    .open_lockstep_response(KEY, again, &pid("arm"), LeaseToken(5))
+                    .expect("open"),
+                response
+            );
+        }
     }
 }

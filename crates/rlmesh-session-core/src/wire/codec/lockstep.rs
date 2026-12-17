@@ -3,8 +3,10 @@
 use super::pb;
 use crate::prelude::*;
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use prost::Message as _;
+
+use crate::segments::Segments;
 
 use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
@@ -195,6 +197,17 @@ pub fn decode_lockstep_request(buf: Bytes) -> Result<LockstepRequest, WireError>
 
 /// Encodes a lockstep response.
 pub fn encode_lockstep_response(response: &LockstepResponse) -> Vec<u8> {
+    lockstep_response_to_pb(response).encode_to_vec()
+}
+
+/// Appends an encoded lockstep response to `out`, the same bytes as
+/// [`encode_lockstep_response`]: a large slab or frame is shared with the response, not
+/// copied.
+pub fn encode_lockstep_response_into(response: &LockstepResponse, out: &mut Segments) {
+    lockstep_response_to_pb(response).encode_raw(out);
+}
+
+fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::LockstepResponse {
     use pb::lockstep_response::Result as R;
     let result = match &response.result {
         LockstepResult::Obs(reply) => R::Obs(lockstep_reply_to_pb(reply)),
@@ -206,11 +219,11 @@ pub fn encode_lockstep_response(response: &LockstepResponse) -> Vec<u8> {
         request_id: response.request_id,
         result: Some(result),
     }
-    .encode_to_vec()
 }
 
-/// Decodes a lockstep response. Slabs and frames slice `buf` (no copy).
-pub fn decode_lockstep_response(buf: Bytes) -> Result<LockstepResponse, WireError> {
+/// Decodes a lockstep response. Slabs and frames slice a `buf` that is [`Bytes`] (no copy),
+/// and are copied once out of any other buffer.
+pub fn decode_lockstep_response(buf: impl Buf) -> Result<LockstepResponse, WireError> {
     use pb::lockstep_response::Result as R;
     let r = pb::LockstepResponse::decode(buf)?;
     let result = match r.result {
