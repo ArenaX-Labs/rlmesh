@@ -174,31 +174,10 @@ impl ClientCore {
         let runtime = self.runtime;
 
         let outcome = py.detach(|| {
-            runtime.block_on(async move {
-                let mut rpc = make(client);
-
-                let mut poll = tokio::time::interval(SIGNAL_POLL_INTERVAL);
-                poll.tick().await; // first tick fires immediately; consume it.
-
-                let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-
-                loop {
-                    tokio::select! {
-                        result = &mut rpc => return RpcOutcome::Done(result),
-                        _ = poll.tick() => {
-                            // Re-acquire the GIL only to check for pending signals.
-                            if let Err(err) = Python::attach(|py| py.check_signals()) {
-                                return RpcOutcome::Signal(err);
-                            }
-                            if let Some(deadline) = deadline
-                                && tokio::time::Instant::now() >= deadline
-                            {
-                                return RpcOutcome::TimedOut;
-                            }
-                        }
-                    }
-                }
-            })
+            runtime.block_on(await_rpc(make(client), timeout, || {
+                // Re-acquire the GIL only to check for pending signals.
+                Python::attach(|py| py.check_signals())
+            }))
         });
 
         match outcome {
@@ -307,6 +286,43 @@ enum RpcOutcome<T> {
     Done(rlmesh::Result<T>),
     Signal(PyErr),
     TimedOut,
+}
+
+/// The Python-signal poll of a blocked call. Its first tick is one interval
+/// out, so a call that is ready is never held back for a timer.
+pub(crate) fn signal_poll() -> tokio::time::Interval {
+    tokio::time::interval_at(
+        tokio::time::Instant::now() + SIGNAL_POLL_INTERVAL,
+        SIGNAL_POLL_INTERVAL,
+    )
+}
+
+/// Drive `rpc` to completion, checking `signals` on every poll tick and
+/// giving up at the first tick past `timeout`.
+async fn await_rpc<T>(
+    rpc: impl Future<Output = rlmesh::Result<T>>,
+    timeout: Option<Duration>,
+    mut signals: impl FnMut() -> PyResult<()>,
+) -> RpcOutcome<T> {
+    let mut rpc = std::pin::pin!(rpc);
+    let mut poll = signal_poll();
+    let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
+
+    loop {
+        tokio::select! {
+            result = &mut rpc => return RpcOutcome::Done(result),
+            _ = poll.tick() => {
+                if let Err(err) = signals() {
+                    return RpcOutcome::Signal(err);
+                }
+                if let Some(deadline) = deadline
+                    && tokio::time::Instant::now() >= deadline
+                {
+                    return RpcOutcome::TimedOut;
+                }
+            }
+        }
+    }
 }
 
 /// Emits a `PyEnvClient`/`PyVectorEnvClient` pyclass: the struct, the methods
@@ -801,8 +817,24 @@ fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeRenderFrame, decode_render_bytes};
+    use super::{NativeRenderFrame, RpcOutcome, await_rpc, decode_render_bytes};
     use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    #[test]
+    fn a_ready_rpc_completes_on_its_first_poll() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let _context = runtime.enter();
+        let mut call = std::pin::pin!(await_rpc(std::future::ready(Ok(7)), None, || Ok(())));
+
+        let first_poll = call.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+
+        assert!(matches!(first_poll, Poll::Ready(RpcOutcome::Done(Ok(7)))));
+    }
 
     fn png_frame(raw: &[u8], width: u32, height: u32, color: ColorType) -> NativeRenderFrame {
         let mut encoded = Vec::new();
