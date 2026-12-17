@@ -63,6 +63,13 @@ fi
 # Microsoft's manifest and cannot read the 10.0.26100 entry's payload names.
 if [ "$target" = windows ]; then
   export XWIN_SDK_VERSION="${XWIN_SDK_VERSION:-10.0.22621}"
+  # xwin takes llvm-lib and llvm-dlltool from the Rust toolchain's llvm-ar when
+  # the host has none, so the host only has to provide clang.
+  rustup component list --installed | grep -q '^llvm-tools' || rustup component add llvm-tools
+  if ! command -v clang-cl >/dev/null && ! command -v clang >/dev/null; then
+    echo "error: the Windows cross-build compiles C dependencies with clang-cl: put clang on PATH (e.g. apt install clang)" >&2
+    exit 1
+  fi
 fi
 
 cd python/rlmesh
