@@ -66,6 +66,31 @@ status = "provisional"
     assert policy._changed_sealed_records(workflow, {}) == ["2026.06"]
 
 
+def test_a_released_package_carries_the_repository_licence_texts(
+    tmp_path: Path,
+) -> None:
+    for name in ("LICENSE-APACHE", "LICENSE-MIT"):
+        (tmp_path / name).write_text(name)
+    for package in ("linked", "broken", "bare", "edited"):
+        (tmp_path / package).mkdir()
+    for name in ("LICENSE-APACHE", "LICENSE-MIT"):
+        (tmp_path / "linked" / name).symlink_to(f"../{name}")
+        (tmp_path / "broken" / name).symlink_to(f"../../{name}")
+        (tmp_path / "edited" / name).write_text("another text")
+    packages = [PurePosixPath(p) for p in ("linked", "broken", "bare", "edited")]
+
+    errors = policy.check_license_files(tmp_path, packages)
+
+    assert errors == [
+        "bare/LICENSE-APACHE is missing or a broken link, so the package would be released without it",
+        "broken/LICENSE-APACHE is missing or a broken link, so the package would be released without it",
+        "edited/LICENSE-APACHE differs from the repository's LICENSE-APACHE",
+        "bare/LICENSE-MIT is missing or a broken link, so the package would be released without it",
+        "broken/LICENSE-MIT is missing or a broken link, so the package would be released without it",
+        "edited/LICENSE-MIT differs from the repository's LICENSE-MIT",
+    ]
+
+
 def test_rust_version_follows_the_toolchain() -> None:
     assert not policy._check_rust_version("1.99", "1.99")
     assert not policy._check_rust_version({"version": "1.99.0"}, "1.99")

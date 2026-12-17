@@ -125,6 +125,13 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
                 )
 
     errors.extend(_validate_published_crates(registry))
+    errors.extend(
+        check_license_files(
+            repo_root,
+            [crate.dir for crate in registry.crates.values() if crate.publish]
+            + [PurePosixPath("python")],
+        )
+    )
     errors.extend(_validate_components(registry))
     errors.extend(_validate_buf_policy(repo_root))
     errors.extend(_validate_editions(repo_root, editions, release_status))
@@ -189,6 +196,23 @@ def _validate_published_crates(registry: Registry) -> list[str]:
             registry.published_crates()
         except ValueError as exc:
             errors.append(str(exc))
+    return errors
+
+
+def check_license_files(root: Path, packages: list[PurePosixPath]) -> list[str]:
+    """Each released package carries the repository's licence texts."""
+    errors: list[str] = []
+    for name in ("LICENSE-APACHE", "LICENSE-MIT"):
+        text = (root / name).read_bytes()
+        for package in sorted(packages):
+            path = root / package / name
+            if not path.is_file():
+                errors.append(
+                    f"{package}/{name} is missing or a broken link, so the package "
+                    "would be released without it"
+                )
+            elif path.read_bytes() != text:
+                errors.append(f"{package}/{name} differs from the repository's {name}")
     return errors
 
 
