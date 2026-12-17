@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh"
-description = "Internal RLMesh crate (unstable Rust API): Rust bindings for model-environment evaluation; build on the rlmesh Python package."
+description = "The Rust API of RLMesh, a rollout runtime that runs any model against any environment, across processes, languages and machines."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

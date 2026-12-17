@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-session"
-description = "Internal RLMesh crate (unstable Rust API): real-time sessions (protocol v2) on Zenoh: the session host, participants, clock offsets and per-class transport."
+description = "Real-time RLMesh sessions over Zenoh: the session host, participants and transport. Internal to RLMesh, so use the rlmesh crate."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

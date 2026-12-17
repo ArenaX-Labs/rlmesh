@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-adapters"
-description = "Internal RLMesh crate (unstable Rust API): declarative env-model IO spec resolution."
+description = "Adapter specs that map an environment's fields onto a model's inputs and outputs. Internal to RLMesh, so use the rlmesh crate."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

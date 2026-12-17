@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-cli"
-description = "Internal RLMesh crate (unstable Rust API): the rlmesh command-line binary."
+description = "The rlmesh command-line tool. Its Rust API is internal to RLMesh."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

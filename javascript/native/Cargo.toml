@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-node"
-description = "Internal RLMesh crate (unstable Rust API): the Node and Electron binding's native addon: an embedded session host, robots and bound policies over rlmesh-session, loaded by the rlmesh npm package."
+description = "The native addon of the rlmesh npm package for Node and Electron. Internal to RLMesh."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

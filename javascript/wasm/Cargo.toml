@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-wasm"
-description = "Internal RLMesh crate (unstable Rust API): the browser binding's wasm core: rlmesh-protocol (the wire and the sans-IO state machines) behind wasm-bindgen, loaded once per class Worker by the rlmesh npm package."
+description = "The wasm core of the rlmesh npm package for browsers. Internal to RLMesh."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

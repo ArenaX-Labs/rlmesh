@@ -3,7 +3,7 @@ use clap::{Args, Parser, Subcommand};
 #[derive(Parser, Debug)]
 #[command(
     name = "rlmesh",
-    about = "RLMesh - Gymnasium-compatible infrastructure for model-environment evaluation",
+    about = "RLMesh, a rollout runtime that runs any model against any environment",
     version,
     arg_required_else_help = true
 )]

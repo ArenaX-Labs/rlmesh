@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-device"
-description = "Internal RLMesh crate (unstable Rust API): the device runtime a networked board (an ESP32) links as a static library with a C header: the session's crypto and the robot edge over the no_std core, with the platform's clock and randomness passed in."
+description = "The device runtime an ESP32 links as a static library with a C header. Internal to RLMesh."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

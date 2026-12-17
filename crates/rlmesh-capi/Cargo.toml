@@ -7,7 +7,7 @@ homepage = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 publish = false
-description = "Experimental C ABI for RLMesh — a thin extern \"C\" projection of the core model/env runtime."
+description = "The C API of RLMesh, rlmesh.h, a header and library for C and C-based languages."
 
 [lib]
 name = "rlmesh_capi"

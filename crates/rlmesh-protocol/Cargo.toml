@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-protocol"
-description = "Internal RLMesh crate (unstable Rust API): the sans-IO state machines of a real-time session (protocol v2): authority, leases, clock offsets, input caches, start schedules, stream receive rules and the robot edge. Builds without std."
+description = "The sans-IO state machines of an RLMesh real-time session, without std. Internal to RLMesh, so use the rlmesh crate."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

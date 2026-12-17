@@ -1,6 +1,8 @@
 # RLMesh
 
-RLMesh connects models to environments and robots, on one machine or over the network. You serve a Gymnasium environment in one process and drive it from another with the same `reset` and `step` calls.
+RLMesh is a rollout runtime that runs any model against any environment, across processes, languages and machines. Use it inside one stack, or to evaluate against an external model, another team's environment or an older version of your own simulator, each on its own stack.
+
+RLMesh is built for physical AI first and works with any Gymnasium environment. A remote environment is a `gymnasium.Env`, so Gymnasium wrappers and Stable-Baselines3 work on it.
 
 > **0.2 is a pre-release.** Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a8`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
 
@@ -41,7 +43,7 @@ From another machine or a container, use the full address that `EnvServer.addres
 
 - Documentation: https://rlmesh.dev/docs/
 - Robots and real-time sessions: https://rlmesh.dev/docs/robots/realtime/
-- Examples: https://rlmesh.dev/docs/examples/
+- Examples: https://github.com/ArenaX-Labs/rlmesh-examples
 - Repository: https://github.com/ArenaX-Labs/rlmesh
 - Issues: https://github.com/ArenaX-Labs/rlmesh/issues
 - Default contact: research@competesai.com

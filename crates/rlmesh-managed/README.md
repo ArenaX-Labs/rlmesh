@@ -1,15 +1,15 @@
 # rlmesh-managed
 
-A client for the managed RLMesh platform: submit and read evaluations over its public HTTP API, sharing the `rlmesh` CLI's sign-in.
+A client for the managed [RLMesh](https://github.com/ArenaX-Labs/rlmesh) platform, which runs evaluations of models against environments on managed clusters.
 
-This crate is an internal component of `rlmesh`. The Rust API exposed here is unstable and will have frequent breaking changes.
+This crate is internal to RLMesh. Its Rust API has no stability promise and changes in any release. Use the [`rlmesh`](https://crates.io/crates/rlmesh) crate instead.
 
 ## Links
 
 - Project: https://github.com/ArenaX-Labs/rlmesh
 - Documentation: https://rlmesh.dev/docs/
 - API docs: https://docs.rs/rlmesh-managed
-- Higher-level SDK: https://crates.io/crates/rlmesh
+- The Rust API to use: https://crates.io/crates/rlmesh
 
 ## License
 

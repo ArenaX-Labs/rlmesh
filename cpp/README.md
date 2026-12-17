@@ -1,6 +1,6 @@
 # RLMesh C++ API
 
-RLMesh connects models to environments and robots, on one machine or over the network. `rlmesh.hpp` is its C++ API, a header-only C++17 wrapper over the [C API](../crates/rlmesh-capi/README.md) with RAII handles and exceptions. It needs C++17 and exceptions, and is tested at C++17 and C++20.
+RLMesh is a rollout runtime that runs any model against any environment, across processes, languages and machines. `rlmesh.hpp` is its C++ API, a header-only C++17 wrapper over the [C API](../crates/rlmesh-capi/README.md) with RAII handles and exceptions. It needs C++17 and exceptions, and is tested at C++17 and C++20.
 
 The C++ API is **Experimental**. It changes together with the C API it wraps. The 0.2 releases do not publish it, so build it from source.
 

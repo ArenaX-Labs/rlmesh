@@ -1,6 +1,6 @@
 # rlmesh-cli
 
-Command-line entrypoint for RLMesh authentication, profile management, registry access, and distribution inspection.
+The `rlmesh` command-line tool for [RLMesh](https://github.com/ArenaX-Labs/rlmesh), a rollout runtime that runs any model against any environment. It signs you in, keeps named profiles, reaches the registry and inspects what you distribute.
 
 This crate publishes the `rlmesh` binary and is also embedded in the Python package as the `python -m rlmesh` entrypoint; macOS wheels run the signed standalone binary they bundle instead. Named profiles keep platform configuration separate, and each profile's credentials are stored in a file only you can read.
 

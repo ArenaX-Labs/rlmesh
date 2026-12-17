@@ -1,7 +1,7 @@
-//! Rust SDK for RLMesh model-environment evaluation workflows.
+//! The Rust API of RLMesh, a rollout runtime for any model and any environment.
 //!
-//! RLMesh connects a model to an environment over a session: participant
-//! addresses such as `:0/env`. This crate is the Rust facade
+//! RLMesh runs any model against any environment, across processes, languages
+//! and machines, over a session at an address such as `:0/env`. This crate is the Rust facade
 //! over the transport, wire, and runtime crates. RLMesh uses
 //! the same nouns and constructs in every language, following each
 //! language's conventions. Use this crate to serve or drive environments

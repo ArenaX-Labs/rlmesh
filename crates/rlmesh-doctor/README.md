@@ -1,15 +1,15 @@
 # rlmesh-doctor
 
-The checks and benchmarks behind `rlmesh doctor` and `rlmesh bench`: probe a served env or model on one machine and report what was observed.
+The checks and benchmarks behind `rlmesh doctor` and `rlmesh bench` in [RLMesh](https://github.com/ArenaX-Labs/rlmesh), a rollout runtime that runs any model against any environment. It probes a served environment or model on one machine and reports what it observed.
 
-This crate is an internal component of `rlmesh`. The Rust API exposed here is unstable and will have frequent breaking changes.
+This crate is internal to RLMesh. Its Rust API has no stability promise and changes in any release. Use the [`rlmesh`](https://crates.io/crates/rlmesh) crate instead.
 
 ## Links
 
 - Project: https://github.com/ArenaX-Labs/rlmesh
 - Documentation: https://rlmesh.dev/docs/
 - API docs: https://docs.rs/rlmesh-doctor
-- Higher-level SDK: https://crates.io/crates/rlmesh
+- The Rust API to use: https://crates.io/crates/rlmesh
 
 ## License
 

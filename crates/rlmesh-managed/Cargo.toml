@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-managed"
-description = "Internal RLMesh crate (unstable Rust API): a client for the managed RLMesh platform."
+description = "A client for the managed RLMesh platform. Internal to RLMesh, so use the rlmesh crate."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

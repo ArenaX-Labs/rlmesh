@@ -14,7 +14,7 @@
 
 ## About
 
-RLMesh is a rollout runtime that runs any model against any environment, across processes, languages and machines. A simulator and a model rarely share a stack: they want different Python, CUDA and torch versions, or one isn't Python at all. RLMesh runs each side in its own process or container, in its own language, and connects them with the `reset` and `step` calls Gymnasium uses.
+RLMesh is a rollout runtime that runs any model against any environment, across processes, languages and machines. Use it inside one stack, or to evaluate against an external model, another team's environment or an older version of your own simulator, each on its own stack.
 
 RLMesh is built for physical AI first and works with any Gymnasium environment. A remote environment is a `gymnasium.Env`, so Gymnasium wrappers and Stable-Baselines3 work on it.
 

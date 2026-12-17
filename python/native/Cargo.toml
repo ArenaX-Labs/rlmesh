@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-python"
-description = "Native extension bridge for the RLMesh Python package"
+description = "The native extension of the rlmesh Python package. Internal to RLMesh."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }

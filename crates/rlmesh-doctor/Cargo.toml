@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-doctor"
-description = "Internal RLMesh crate (unstable Rust API): checks and benchmarks against a served env or model."
+description = "The checks and benchmarks behind rlmesh doctor and rlmesh bench. Internal to RLMesh, so use the rlmesh crate."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
