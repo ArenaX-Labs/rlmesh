@@ -394,6 +394,27 @@ fn to_host_arraylike<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'p
     Ok(None)
 }
 
+/// Whether every value `source`'s dtype can hold is representable in the
+/// integer dtype `target`, so that no element needs a range check. A float
+/// source never qualifies.
+fn source_dtype_fits(
+    numpy: &Bound<'_, PyModule>,
+    source: &Bound<'_, PyAny>,
+    target: &str,
+) -> PyResult<bool> {
+    let dtype = source.getattr("dtype")?;
+    if !matches!(
+        dtype.getattr("kind")?.extract::<String>()?.as_str(),
+        "i" | "u" | "b"
+    ) {
+        return Ok(false);
+    }
+    numpy
+        .getattr("can_cast")?
+        .call1((dtype, target, "safe"))?
+        .is_truthy()
+}
+
 fn encode_with_numpy(
     py: Python<'_>,
     value: &Bound<'_, PyAny>,
@@ -439,24 +460,26 @@ fn encode_with_numpy(
             }
         }
 
-        let info = numpy.getattr("iinfo")?.call1((dtype_name,))?;
-        // Use a strict `< max+1`, with max+1 computed in Python's arbitrary-
-        // precision int (`iinfo.max` is a Python int, not a numpy scalar that
-        // would wrap). iinfo.max such as 2**63-1 is not representable in f64 and
-        // rounds *up* to 2**63, so `<= max` would wrongly accept 2**63 and the
-        // int cast below would then overflow-wrap. max+1 is an exact power-of-two
-        // float, so `< max+1` is an exact boundary.
-        let max_exclusive = info.getattr("max")?.call_method1("__add__", (1,))?;
-        let in_range = source
-            .call_method1("__ge__", (info.getattr("min")?,))?
-            .call_method1(
-                "__and__",
-                (source.call_method1("__lt__", (max_exclusive,))?,),
-            )?;
-        if !numpy.getattr("all")?.call1((in_range,))?.is_truthy()? {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "value supplied for integer dtype {dtype_name} is not representable in its range"
-            )));
+        if !source_dtype_fits(&numpy, &source, dtype_name)? {
+            let info = numpy.getattr("iinfo")?.call1((dtype_name,))?;
+            // Use a strict `< max+1`, with max+1 computed in Python's arbitrary-
+            // precision int (`iinfo.max` is a Python int, not a numpy scalar that
+            // would wrap). iinfo.max such as 2**63-1 is not representable in f64 and
+            // rounds *up* to 2**63, so `<= max` would wrongly accept 2**63 and the
+            // int cast below would then overflow-wrap. max+1 is an exact power-of-two
+            // float, so `< max+1` is an exact boundary.
+            let max_exclusive = info.getattr("max")?.call_method1("__add__", (1,))?;
+            let in_range = source
+                .call_method1("__ge__", (info.getattr("min")?,))?
+                .call_method1(
+                    "__and__",
+                    (source.call_method1("__lt__", (max_exclusive,))?,),
+                )?;
+            if !numpy.getattr("all")?.call1((in_range,))?.is_truthy()? {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "value supplied for integer dtype {dtype_name} is not representable in its range"
+                )));
+            }
         }
     }
 
@@ -914,6 +937,28 @@ mod tests {
                 encode_array_like_value_with_backend(py, &within, &space, ValueBackend::Auto)
                     .is_ok()
             );
+        });
+    }
+
+    #[test]
+    fn range_check_is_needed_only_when_the_source_dtype_can_exceed_the_target() {
+        Python::attach(|py| {
+            let numpy = py.import("numpy").expect("the dev environment has numpy");
+            let fits = |source: &str, target: &str| {
+                let array = numpy.call_method1("zeros", (2, source)).unwrap();
+                super::source_dtype_fits(&numpy, &array, target).unwrap()
+            };
+
+            assert!(fits("uint8", "uint8"));
+            assert!(fits("bool", "uint8"));
+            assert!(fits("uint8", "int16"));
+            assert!(fits("int64", "int64"));
+
+            assert!(!fits("int64", "uint8"));
+            assert!(!fits("int8", "uint8"));
+            assert!(!fits("uint64", "int64"));
+            assert!(!fits("float32", "int64"));
+            assert!(!fits("float64", "uint8"));
         });
     }
 
