@@ -7,6 +7,8 @@
 //! As in Gymnasium, integer Box elements are uniform over `[ceil(low), floor(high)]`,
 //! unbounded or half-bounded continuous elements draw from exponential or normal tails, Text
 //! draws a length then characters from the charset, and composites recurse in declared order.
+//! An unbounded side of an integer Box is its dtype's limit, or ±2^53 for a 64-bit dtype, so
+//! every sample is exact as an `f64`.
 
 use std::collections::BTreeMap;
 
