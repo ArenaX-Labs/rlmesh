@@ -33,7 +33,7 @@ pub const WIRE_REVISION: u32 = 3;
 const REVISIONS: &[&str] = &[
     "four ports: an earlier 0.2 pre-release",
     "negotiated editions: 0.2.0-alpha.1",
-    "declared editions: 0.2.0-alpha.2 to 0.2.0-alpha.6",
+    "declared editions: 0.2.0-alpha.2 to 0.2.0-alpha.7",
     "no lobby",
 ];
 
