@@ -360,3 +360,6 @@ impl Default for Hud {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
