@@ -4,7 +4,7 @@ use crate::spaces::{
     TextBuilder, TupleSpaceBuilder, contains,
 };
 use crate::types::{BoxSpec, DiscreteSpec};
-use crate::{TypedUniformBounds, encode_i64_scalars};
+use crate::{ElementwiseBounds, TypedElementwiseBounds, TypedUniformBounds, encode_i64_scalars};
 use rand::SeedableRng;
 
 fn typed_uniform_spec(low: i64, high: i64, dtype: DType) -> BoxSpec {
@@ -332,7 +332,7 @@ fn box_sample_storage_is_aligned() {
 #[test]
 fn uint64_max_bound_decodes_to_positive_for_sampling() {
     let spec = typed_uniform_spec(0, -1, DType::Uint64);
-    let (low, high) = integer_box_bounds(&spec, 1, DType::Uint64);
+    let (low, high) = integer_box_bounds(&spec, 1, DType::Uint64).unwrap();
     assert_eq!(low.at(0), Some(0));
     assert_eq!(
         high.at(0),
@@ -406,6 +406,48 @@ fn int64_bounds_beyond_2_53_sample_exactly() {
 fn scalar_to_f64_matches_dtype() {
     assert_eq!(Scalar::Int(-1).to_f64(DType::Uint64), u64::MAX as f64);
     assert_eq!(Scalar::Int(-1).to_f64(DType::Int64), -1.0);
+}
+
+#[test]
+fn bounds_that_do_not_cover_the_shape_are_refused_not_sampled_as_unbounded() {
+    let two = |dtype| encode_i64_scalars(&[0, 1], dtype).expect("encode");
+    let short = [
+        BoxBounds::Elementwise(ElementwiseBounds {
+            low: vec![0.0; 2],
+            high: vec![1.0; 2],
+        }),
+        BoxBounds::TypedElementwise(TypedElementwiseBounds {
+            low: two(DType::Int32),
+            high: two(DType::Int32),
+        }),
+        BoxBounds::TypedUniform(TypedUniformBounds {
+            low: two(DType::Int32),
+            high: two(DType::Int32),
+        }),
+    ];
+    for bounds in short {
+        for dtype in [DType::Int32, DType::Float32] {
+            let spec = SpaceSpec {
+                shape: vec![3],
+                dtype,
+                spec: Some(SpaceKind::Box(BoxSpec {
+                    bounds: Some(bounds.clone()),
+                })),
+            };
+            assert!(sample_seeded(&spec, 1).is_err(), "{dtype:?} {bounds:?}");
+        }
+    }
+    let empty = SpaceSpec {
+        shape: vec![0],
+        dtype: DType::Float32,
+        spec: Some(SpaceKind::Box(BoxSpec {
+            bounds: Some(BoxBounds::Elementwise(ElementwiseBounds::default())),
+        })),
+    };
+    assert!(
+        sample_seeded(&empty, 1).is_ok(),
+        "no elements need no bounds"
+    );
 }
 
 #[test]

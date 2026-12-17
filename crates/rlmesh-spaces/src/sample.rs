@@ -94,7 +94,7 @@ fn sample_box<R: rand::Rng + ?Sized>(
     };
     if is_integer_dtype(space.dtype) {
         // Integer bounds are decoded as integers, never through f64.
-        let (low, high) = integer_box_bounds(spec, numel.max(1), space.dtype);
+        let (low, high) = integer_box_bounds(spec, numel, space.dtype)?;
         for index in 0..numel {
             let scalar =
                 sample_integer_box_scalar(rng, low.at(index), high.at(index), space.dtype)?;
@@ -104,7 +104,7 @@ fn sample_box<R: rand::Rng + ?Sized>(
             }
         }
     } else {
-        let (low, high) = box_bounds(spec, numel.max(1), space.dtype);
+        let (low, high) = box_bounds(spec, numel, space.dtype)?;
         for index in 0..numel {
             let scalar = sample_box_scalar(rng, low.at(index), high.at(index), space.dtype)?;
             block.push(scalar);
@@ -136,97 +136,92 @@ impl<T: Copy> Edges<T> {
     }
 }
 
-fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> (Edges<f64>, Edges<f64>) {
-    match &spec.bounds {
+type Bounds<T> = Result<(Edges<T>, Edges<T>), SpaceError>;
+
+/// One bound per element, or a refusal: a spec that skipped validation is not sampled as unbounded.
+fn each<T>(edges: Vec<T>, numel: usize) -> Result<Edges<T>, SpaceError> {
+    if edges.len() == numel {
+        Ok(Edges::Each(edges))
+    } else {
+        Err(SpaceError::invalid(
+            "$",
+            format!("{} bounds for {numel} elements", edges.len()),
+        ))
+    }
+}
+
+/// The scalars of typed bounds: `count` of them, or one for a uniform bound.
+fn typed(bytes: &[u8], dtype: DType) -> Result<Vec<Scalar>, SpaceError> {
+    decode_scalars(bytes, dtype).map_err(|err| SpaceError::invalid("$", err.to_string()))
+}
+
+fn typed_one(bytes: &[u8], dtype: DType) -> Result<Scalar, SpaceError> {
+    match typed(bytes, dtype)?.as_slice() {
+        [one] => Ok(*one),
+        many => Err(SpaceError::invalid(
+            "$",
+            format!("{} values for a uniform bound", many.len()),
+        )),
+    }
+}
+
+fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<f64> {
+    let float = |s: Scalar| s.to_f64(dtype);
+    Ok(match &spec.bounds {
         Some(BoxBounds::Uniform(bounds)) => (Edges::All(bounds.low), Edges::All(bounds.high)),
         Some(BoxBounds::Elementwise(bounds)) => (
-            elementwise_or_default(bounds.low.as_slice(), numel, f64::NEG_INFINITY),
-            elementwise_or_default(bounds.high.as_slice(), numel, f64::INFINITY),
+            each(bounds.low.clone(), numel)?,
+            each(bounds.high.clone(), numel)?,
         ),
-        Some(BoxBounds::TypedUniform(bounds)) => {
-            let low = decode_typed_one(&bounds.low, dtype).unwrap_or(f64::NEG_INFINITY);
-            let high = decode_typed_one(&bounds.high, dtype).unwrap_or(f64::INFINITY);
-            (Edges::All(low), Edges::All(high))
+        Some(BoxBounds::TypedUniform(bounds)) => (
+            Edges::All(float(typed_one(&bounds.low, dtype)?)),
+            Edges::All(float(typed_one(&bounds.high, dtype)?)),
+        ),
+        Some(BoxBounds::TypedElementwise(bounds)) => {
+            let floats = |bytes| Ok(typed(bytes, dtype)?.into_iter().map(float).collect());
+            (
+                each(floats(&bounds.low)?, numel)?,
+                each(floats(&bounds.high)?, numel)?,
+            )
         }
-        Some(BoxBounds::TypedElementwise(bounds)) => (
-            decode_typed_many(&bounds.low, dtype, numel, f64::NEG_INFINITY),
-            decode_typed_many(&bounds.high, dtype, numel, f64::INFINITY),
-        ),
         Some(BoxBounds::Unbounded(_)) | None => {
             (Edges::All(f64::NEG_INFINITY), Edges::All(f64::INFINITY))
         }
-    }
-}
-
-fn decode_typed_one(bytes: &[u8], dtype: DType) -> Option<f64> {
-    decode_scalars(bytes, dtype)
-        .ok()
-        .and_then(|scalars| scalars.first().copied().map(|s| s.to_f64(dtype)))
-}
-
-fn decode_typed_many(bytes: &[u8], dtype: DType, numel: usize, default: f64) -> Edges<f64> {
-    match decode_scalars(bytes, dtype) {
-        Ok(scalars) if scalars.len() == numel => {
-            Edges::Each(scalars.into_iter().map(|s| s.to_f64(dtype)).collect())
-        }
-        _ => Edges::All(default),
-    }
+    })
 }
 
 type IntEdge = Option<i128>;
 
-fn integer_box_bounds(
-    spec: &BoxSpec,
-    numel: usize,
-    dtype: DType,
-) -> (Edges<IntEdge>, Edges<IntEdge>) {
+fn integer_box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<IntEdge> {
     fn float_low(low: f64) -> IntEdge {
         low.is_finite().then(|| low.ceil() as i128)
     }
     fn float_high(high: f64) -> IntEdge {
         high.is_finite().then(|| high.floor() as i128)
     }
-    fn float_edges(values: &[f64], numel: usize, edge: fn(f64) -> IntEdge) -> Edges<IntEdge> {
-        if values.len() == numel {
-            Edges::Each(values.iter().map(|value| edge(*value)).collect())
-        } else {
-            Edges::All(None)
-        }
-    }
-    let typed_one = |bytes: &[u8]| -> IntEdge {
-        decode_scalars(bytes, dtype)
-            .ok()
-            .and_then(|scalars| scalars.first().map(|s| scalar_to_int_edge(*s, dtype)))
-    };
-    let typed_many = |bytes: &[u8]| -> Edges<IntEdge> {
-        match decode_scalars(bytes, dtype) {
-            Ok(scalars) if scalars.len() == numel => Edges::Each(
-                scalars
-                    .into_iter()
-                    .map(|s| Some(scalar_to_int_edge(s, dtype)))
-                    .collect(),
-            ),
-            _ => Edges::All(None),
-        }
-    };
-    match &spec.bounds {
+    let int = |s: Scalar| Some(scalar_to_int_edge(s, dtype));
+    Ok(match &spec.bounds {
         Some(BoxBounds::Uniform(bounds)) => (
             Edges::All(float_low(bounds.low)),
             Edges::All(float_high(bounds.high)),
         ),
         Some(BoxBounds::Elementwise(bounds)) => (
-            float_edges(bounds.low.as_slice(), numel, float_low),
-            float_edges(bounds.high.as_slice(), numel, float_high),
+            each(bounds.low.iter().copied().map(float_low).collect(), numel)?,
+            each(bounds.high.iter().copied().map(float_high).collect(), numel)?,
         ),
         Some(BoxBounds::TypedUniform(bounds)) => (
-            Edges::All(typed_one(&bounds.low)),
-            Edges::All(typed_one(&bounds.high)),
+            Edges::All(int(typed_one(&bounds.low, dtype)?)),
+            Edges::All(int(typed_one(&bounds.high, dtype)?)),
         ),
         Some(BoxBounds::TypedElementwise(bounds)) => {
-            (typed_many(&bounds.low), typed_many(&bounds.high))
+            let ints = |bytes| Ok(typed(bytes, dtype)?.into_iter().map(int).collect());
+            (
+                each(ints(&bounds.low)?, numel)?,
+                each(ints(&bounds.high)?, numel)?,
+            )
         }
         Some(BoxBounds::Unbounded(_)) | None => (Edges::All(None), Edges::All(None)),
-    }
+    })
 }
 
 fn scalar_to_int_edge(scalar: Scalar, dtype: DType) -> i128 {
@@ -234,14 +229,6 @@ fn scalar_to_int_edge(scalar: Scalar, dtype: DType) -> i128 {
         Scalar::Int(_) if dtype == DType::Uint64 => i128::from(scalar.as_u64()),
         Scalar::Float(value) => value as i128,
         other => i128::from(other.as_i64()),
-    }
-}
-
-fn elementwise_or_default(values: &[f64], len: usize, default: f64) -> Edges<f64> {
-    if values.len() == len {
-        Edges::Each(values.to_vec())
-    } else {
-        Edges::All(default)
     }
 }
 
