@@ -301,3 +301,139 @@ fn rejects_a_key_expression_over_lp_max() {
     assert_eq!(rx.open(&long, &mut msg), Err(OpenError::KeyExprTooLong));
     assert_eq!(Header::parse(&msg).unwrap().seq, 1);
 }
+
+fn cut<'a>(msg: &'a [u8], cuts: &[usize]) -> Vec<&'a [u8]> {
+    let mut segments = Vec::new();
+    let mut at = 0;
+    for cut in cuts {
+        segments.push(&msg[at..*cut]);
+        at = *cut;
+    }
+    segments.push(&msg[at..]);
+    segments
+}
+
+fn open_segments(
+    rx: &mut SealReceiver,
+    segments: &[&[u8]],
+) -> Result<(Header, Vec<u8>), OpenError> {
+    let msg = SegmentBuf::new(segments);
+    let opening = rx.begin_parsed(Header::parse_segments(&msg)?)?;
+    let body = match opening.finish_segments(KEYEXPR, &msg)? {
+        Body::Clear(mut body) => body.copy_to_bytes(body.remaining()),
+        Body::Decrypted(body) => body,
+    };
+    rx.commit(opening.header())?;
+    Ok((*opening.header(), body.to_vec()))
+}
+
+#[test]
+fn a_message_sealed_in_segments_is_the_bytes_of_one_sealed_in_one_buffer() {
+    let shared = Bytes::from(vec![9u8; 5000]);
+    for security in [Security::Mac, Security::Seal] {
+        let (mut joined, _) = pair(security);
+        let (mut split, mut rx) = pair(security);
+        for body in [&[][..], b"small", &[shared.as_ref(), b"tail"].concat()] {
+            let want = joined.seal(Kind::Sample, KEYEXPR, body).unwrap();
+            let segments = split
+                .begin(Kind::Sample)
+                .unwrap()
+                .finish_segments(KEYEXPR, |out| {
+                    for part in body.chunks(5000) {
+                        if part.len() == 5000 {
+                            out.put(shared.clone());
+                        } else {
+                            out.put_slice(part);
+                        }
+                    }
+                })
+                .unwrap();
+            assert_eq!(segments.concat(), want, "{security:?} {}", body.len());
+            assert!(segments.iter().all(|segment| !segment.is_empty()));
+
+            let uncopied = segments.iter().any(|s| s.as_ptr() == shared.as_ptr());
+            assert_eq!(
+                uncopied,
+                security == Security::Mac && body.len() >= 5000,
+                "only an integrity-only body is left where it lies"
+            );
+            let parts: Vec<&[u8]> = segments.iter().map(|s| s.as_ref()).collect();
+            assert_eq!(open_segments(&mut rx, &parts).unwrap().1, body);
+        }
+    }
+}
+
+#[test]
+fn a_message_opens_from_segments_cut_anywhere() {
+    for security in [Security::Mac, Security::Seal] {
+        let (mut tx, mut rx) = pair(security);
+        let body: Vec<u8> = (0..40).collect();
+        let len = OVERHEAD + body.len();
+        let cuts = (0..=len).map(|at| vec![at]).chain([
+            vec![],
+            vec![3, 3, 20],
+            vec![14, 15, 16, len - 17, len - 16, len - 1],
+        ]);
+        for (n, cuts) in cuts.enumerate() {
+            let msg = tx.seal(Kind::Sample, KEYEXPR, &body).unwrap();
+            let (header, opened) = open_segments(&mut rx, &cut(&msg, &cuts)).unwrap();
+            assert_eq!(opened, body, "{security:?} cut at {cuts:?}");
+            assert_eq!(header.seq, n as u64 + 1);
+            assert!(matches!(
+                open_segments(&mut rx, &cut(&msg, &cuts)),
+                Err(OpenError::Replayed(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn segments_with_any_changed_byte_never_open() {
+    for security in [Security::Mac, Security::Seal] {
+        let (mut tx, mut rx) = pair(security);
+        let good = tx
+            .seal(Kind::Sample, KEYEXPR, b"twenty bytes of body")
+            .unwrap();
+        for at in 0..good.len() {
+            let mut msg = good.clone();
+            msg[at] ^= 1;
+            let mut cuts = [at, good.len() / 2];
+            cuts.sort_unstable();
+            let opened = open_segments(&mut rx, &cut(&msg, &cuts));
+            assert!(opened.is_err(), "{security:?} byte {at}");
+            if at >= HEADER_LEN {
+                assert_eq!(opened, Err(OpenError::Auth), "{security:?} byte {at}");
+            }
+        }
+        let mut wrong_key = SealReceiver::new(42, Key::from_bytes([8; 32]), KindSet::ALL, security);
+        assert_eq!(
+            open_segments(&mut wrong_key, &[&good]),
+            Err(OpenError::Auth)
+        );
+        let whole = [&good[..]];
+        let opening = rx.begin(&good).unwrap();
+        assert!(matches!(
+            opening.finish_segments("another/key", &SegmentBuf::new(&whole)),
+            Err(OpenError::Auth)
+        ));
+        assert!(open_segments(&mut rx, &[&good]).is_ok());
+    }
+}
+
+#[test]
+fn segments_that_are_short_or_another_message_are_refused() {
+    let (mut tx, mut rx) = pair(Security::Mac);
+    let first = tx.seal(Kind::Sample, KEYEXPR, b"one").unwrap();
+    let second = tx.seal(Kind::Sample, KEYEXPR, b"two").unwrap();
+    assert_eq!(
+        open_segments(&mut rx, &cut(&first[..OVERHEAD - 1], &[4])),
+        Err(OpenError::Truncated)
+    );
+    assert_eq!(open_segments(&mut rx, &[]), Err(OpenError::Truncated));
+    let opening = rx.begin(&first).unwrap();
+    let other = [&second[..]];
+    assert!(matches!(
+        opening.finish_segments(KEYEXPR, &SegmentBuf::new(&other)),
+        Err(OpenError::Auth)
+    ));
+}

@@ -20,6 +20,8 @@
 //!   observation, under a simulated inference delay.
 //! - [`schedule`]: controller starts, slowdown reporting and start-grid phase
 //!   alignment.
+//! - [`segments`]: a message held in several buffers, written and read without joining
+//!   them.
 //! - [`spec`]: the physical-AI layer: kinds, robot maps and controller specs, binding and
 //!   delivery contracts.
 //! - [`stream`]: a subscriber's receive rules: epochs, seq gaps as losses,
@@ -123,6 +125,7 @@ pub mod datagram;
 pub mod edge;
 pub mod lease;
 pub mod schedule;
+pub mod segments;
 pub mod spec;
 pub mod stream;
 pub mod wire;

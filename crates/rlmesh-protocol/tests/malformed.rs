@@ -10,6 +10,7 @@ use rlmesh_protocol::crypto::sealed::{KindSet, SealReceiver, Security as Sealing
 use rlmesh_protocol::crypto::signed::SignedReceiver;
 use rlmesh_protocol::crypto::{Key, Rng, RngError, StaticKeypair};
 use rlmesh_protocol::datagram;
+use rlmesh_protocol::segments::SegmentBuf;
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::{
     ChannelId, CtlError, CtlStatus, DeviceView, Epoch, EstopSignal, IssuedKey, KeyBytes,
@@ -309,6 +310,39 @@ fn shared<T>(decode: fn(Bytes) -> Result<T, WireError>) -> impl Fn(&[u8]) -> Res
     move |input| decode(Bytes::copy_from_slice(input))
 }
 
+fn segmented<T: PartialEq + Debug>(
+    whole: fn(Bytes) -> Result<T, WireError>,
+    decode: impl Fn(SegmentBuf<'_>) -> Result<T, WireError>,
+) -> impl Fn(&[u8]) -> Result<T, WireError> {
+    move |input| {
+        let want = whole(Bytes::copy_from_slice(input));
+        let len = input.len();
+        for cuts in [
+            vec![],
+            vec![0],
+            vec![1.min(len)],
+            vec![len / 2],
+            vec![len / 3, len / 3, 2 * len / 3, len],
+            (0..=len.min(48)).collect(),
+        ] {
+            let mut segments = Vec::new();
+            let mut at = 0;
+            for cut in cuts.iter().copied() {
+                segments.push(&input[at..cut]);
+                at = cut;
+            }
+            segments.push(&input[at..]);
+            let got = decode(SegmentBuf::new(&segments));
+            assert_eq!(
+                format!("{got:?}"),
+                format!("{want:?}"),
+                "cut at {cuts:?} it does not decode as it does in one buffer"
+            );
+        }
+        want
+    }
+}
+
 fn stored() -> BTreeMap<String, Vec<Vec<u8>>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/wire");
     let mut by_message: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
@@ -556,6 +590,16 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
             codec(
                 shared(codec::decode_model_request),
                 codec::encode_model_request,
+            ),
+        ),
+        target(
+            "decode_lockstep_response in segments",
+            take(&["lockstep_response"]),
+            codec(
+                segmented(codec::decode_lockstep_response, |buf| {
+                    codec::decode_lockstep_response(buf)
+                }),
+                codec::encode_lockstep_response,
             ),
         ),
         target(

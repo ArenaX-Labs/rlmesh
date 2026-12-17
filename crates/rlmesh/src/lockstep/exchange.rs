@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh_session::Sealer;
 use rlmesh_session::edge::command::CommandCheck;
-use rlmesh_session::transport::{Transport, payload_bytes};
+use rlmesh_session::transport::{Transport, payload_bytes, segmented_payload};
 use rlmesh_session::wire::timing::ns;
 use rlmesh_session::wire::{
     AuthoritySnapshot, ChannelId, LeaseToken, LockstepOp, LockstepReply, LockstepRequest,
@@ -448,10 +448,10 @@ impl ZenohLink {
         while let Ok(reply) = replies.recv_async().await {
             match reply.result() {
                 Ok(sample) => {
-                    let msg = sample.payload().to_bytes().into_owned();
+                    let msg: Vec<&[u8]> = sample.payload().slices().collect();
                     match self.sealer.open_lockstep_response(
                         &self.key,
-                        msg,
+                        &msg,
                         &self.robot,
                         self.token,
                     ) {
@@ -543,7 +543,12 @@ async fn answer(
     let sealed =
         sealer.seal_lockstep_response(key, token, &LockstepResponse { request_id, result });
     let sent = match sealed {
-        Ok(sealed) => query.reply(key, sealed).express(true).await,
+        Ok(sealed) => {
+            query
+                .reply(key, segmented_payload(sealed))
+                .express(true)
+                .await
+        }
         Err(err) => {
             debug!(%err, "lockstep reply not sealed");
             return;

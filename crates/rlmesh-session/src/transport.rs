@@ -823,9 +823,40 @@ pub fn payload_bytes(payload: &ZBytes) -> Bytes {
     }
 }
 
+/// A payload of `segments` in order, none of them copied.
+pub fn segmented_payload(segments: Vec<Bytes>) -> ZBytes {
+    let mut writer = ZBytes::writer();
+    for segment in segments {
+        writer.append(ZBytes::from(segment));
+    }
+    writer.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_segmented_payload_is_its_segments_in_order_and_uncopied() {
+        let segments = vec![
+            Bytes::from_static(b"head"),
+            Bytes::from(vec![7_u8; 9000]),
+            Bytes::from_static(b"tail"),
+        ];
+        let payload = segmented_payload(segments.clone());
+        let sent: Vec<&[u8]> = payload.slices().collect();
+        assert_eq!(sent, segments);
+        for (sent, segment) in sent.iter().zip(&segments) {
+            assert_eq!(sent.as_ptr(), segment.as_ptr());
+        }
+        assert_eq!(
+            segmented_payload(vec![segments[1].clone()])
+                .slices()
+                .count(),
+            1
+        );
+        assert!(segmented_payload(Vec::new()).is_empty());
+    }
 
     #[test]
     fn tuning_lands_in_the_zenoh_config() {

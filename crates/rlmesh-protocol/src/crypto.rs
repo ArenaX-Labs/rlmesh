@@ -17,6 +17,7 @@ use zeroize::Zeroize;
 
 pub mod handshake;
 pub mod lp;
+mod mac;
 mod noise;
 pub mod pairing;
 pub mod replay;
@@ -28,7 +29,7 @@ pub use lp::{LpTooLong, lp};
 pub use pairing::{PairLink, PairingError, Sas};
 pub use replay::ReplayWindow;
 pub use sealed::{
-    Kind, KindSet, OpenError, Opened, Opening, SealError, SealReceiver, SealSender, Sealing,
+    Body, Kind, KindSet, OpenError, Opened, Opening, SealError, SealReceiver, SealSender, Sealing,
     Security,
 };
 pub use signed::{

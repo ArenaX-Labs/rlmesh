@@ -360,6 +360,22 @@ impl Link {
             .seal_lockstep_response(keyexpr, token, response)?)
     }
 
+    /// [`seal_lockstep_response`](Self::seal_lockstep_response), the message in the buffers
+    /// it lies in: an integrity-only response shares its large slabs instead of copying them.
+    ///
+    /// # Errors
+    /// [`LinkError::Key`] without the lease's `k_obs`.
+    pub fn seal_lockstep_response_segments(
+        &mut self,
+        keyexpr: &str,
+        token: LeaseToken,
+        response: &LockstepResponse,
+    ) -> Result<Vec<Bytes>, LinkError> {
+        Ok(self
+            .keyring
+            .seal_lockstep_response_segments(keyexpr, token, response)?)
+    }
+
     /// Opens `robot`'s response under token `token`'s `k_obs`.
     ///
     /// # Errors
@@ -374,6 +390,23 @@ impl Link {
         Ok(self
             .keyring
             .open_lockstep_response(keyexpr, msg, robot, token)?)
+    }
+
+    /// [`open_lockstep_response`](Self::open_lockstep_response) for a message held in the
+    /// buffers it arrived in.
+    ///
+    /// # Errors
+    /// [`LinkError::Key`]: it is dropped.
+    pub fn open_lockstep_response_segments(
+        &mut self,
+        keyexpr: &str,
+        msg: &[&[u8]],
+        robot: &ParticipantId,
+        token: LeaseToken,
+    ) -> Result<LockstepResponse, LinkError> {
+        Ok(self
+            .keyring
+            .open_lockstep_response_segments(keyexpr, msg, robot, token)?)
     }
 
     /// Seals this participant's e-stop signal on `keyexpr` (`…/estop/{participant}`) under its

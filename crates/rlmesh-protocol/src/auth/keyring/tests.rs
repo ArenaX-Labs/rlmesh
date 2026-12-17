@@ -721,3 +721,74 @@ fn a_keyrings_debug_output_never_shows_a_keys_bytes() {
     crate::crypto::assert_redacted(&key, &secret);
     crate::crypto::assert_redacted(&KeyBytes(secret), &secret);
 }
+
+#[test]
+fn a_lockstep_response_in_segments_opens_as_the_one_sealed_and_only_once() {
+    let slab = Bytes::from((0..20_000).map(|i| i as u8).collect::<Vec<_>>());
+    let response = LockstepResponse {
+        request_id: 1,
+        result: crate::wire::LockstepResult::Frame(slab.clone()),
+    };
+    for security in [Security::Mac, Security::Seal] {
+        let key = |send| IssuedKey {
+            security,
+            ..lease_key(31, KeyPurpose::LockstepReply, "arm", "arm", 5, send)
+        };
+        let mut edge = Keyring::new(Some(pid("arm")), 1);
+        let mut holder = Keyring::new(Some(pid("controller")), 1);
+        edge.install(&key(true), 0);
+        holder.install(&key(false), 0);
+
+        let segments = edge
+            .seal_lockstep_response_segments(KEY, LeaseToken(5), &response)
+            .expect("seal");
+        assert_eq!(
+            segments.iter().any(|s| s.as_ptr() == slab.as_ptr()),
+            security == Security::Mac
+        );
+        let joined = segments.concat();
+        let arrived: Vec<&[u8]> = joined.chunks(7000).collect();
+        let mut open = |msg: &[&[u8]]| {
+            holder.open_lockstep_response_segments(KEY, msg, &pid("arm"), LeaseToken(5))
+        };
+        let mut changed = joined.clone();
+        changed[joined.len() / 2] ^= 1;
+        assert!(matches!(
+            open(&changed.chunks(7000).collect::<Vec<_>>()),
+            Err(KeyError::Open(OpenError::Auth))
+        ));
+        assert_eq!(open(&arrived).expect("open"), response);
+        assert!(matches!(
+            open(&arrived),
+            Err(KeyError::Open(OpenError::Replayed(_)))
+        ));
+        for (robot, token) in [("gripper", 5), ("arm", 6)] {
+            let sealed = edge
+                .seal_lockstep_response_segments(KEY, LeaseToken(5), &response)
+                .expect("seal")
+                .concat();
+            assert!(
+                matches!(
+                    holder.open_lockstep_response_segments(
+                        KEY,
+                        &sealed.chunks(7000).collect::<Vec<_>>(),
+                        &pid(robot),
+                        LeaseToken(token)
+                    ),
+                    Err(KeyError::Scope(_))
+                ),
+                "{robot} {token}"
+            );
+        }
+
+        let again = edge
+            .seal_lockstep_response(KEY, LeaseToken(5), &response)
+            .expect("seal");
+        assert_eq!(
+            holder
+                .open_lockstep_response(KEY, again, &pid("arm"), LeaseToken(5))
+                .expect("open"),
+            response
+        );
+    }
+}

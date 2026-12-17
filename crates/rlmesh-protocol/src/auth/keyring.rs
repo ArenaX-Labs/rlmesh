@@ -25,10 +25,11 @@ use bytes::Bytes;
 use crate::crypto::replay::Replayed;
 use crate::crypto::sealed::{HEADER_LEN, Header, TAG_LEN};
 use crate::crypto::{
-    Key, Kind, KindSet, OpenError, Opening, ReplayWindow, SealError, SealReceiver, SealSender,
-    Sealing,
+    Body, Key, Kind, KindSet, OpenError, Opening, ReplayWindow, SealError, SealReceiver,
+    SealSender, Sealing,
 };
 use crate::prelude::*;
+use crate::segments::SegmentBuf;
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::{
@@ -416,7 +417,10 @@ impl Keyring {
     }
 
     fn opening(&self, msg: &[u8], kind: Kind) -> Result<(Opening, &Scope), KeyError> {
-        let header = Header::parse(msg)?;
+        self.opening_parsed(Header::parse(msg)?, kind)
+    }
+
+    fn opening_parsed(&self, header: Header, kind: Kind) -> Result<(Opening, &Scope), KeyError> {
         if header.kind != kind {
             return Err(OpenError::WrongKind(kind).into());
         }
@@ -424,7 +428,7 @@ impl Keyring {
             .held
             .get(&header.key_id)
             .ok_or(KeyError::Unknown(header.key_id))?;
-        Ok((held.rx.begin(msg)?, &held.scope))
+        Ok((held.rx.begin_parsed(header)?, &held.scope))
     }
 
     /// Records the `seq` of a message an [`Opening`] verified.
@@ -664,11 +668,29 @@ impl Keyring {
         token: LeaseToken,
         response: &LockstepResponse,
     ) -> Result<Vec<u8>, KeyError> {
+        Ok(self
+            .seal_lockstep_response_segments(keyexpr, token, response)?
+            .concat())
+    }
+
+    /// [`seal_lockstep_response`](Self::seal_lockstep_response), the message in the buffers
+    /// it lies in: an integrity-only response shares its large slabs instead of copying them.
+    ///
+    /// # Errors
+    /// [`KeyError::NoKey`] without the lease's `k_obs`.
+    pub fn seal_lockstep_response_segments(
+        &mut self,
+        keyexpr: &str,
+        token: LeaseToken,
+        response: &LockstepResponse,
+    ) -> Result<Vec<Bytes>, KeyError> {
         let me = self.me.clone();
-        let body = codec::encode_lockstep_response(response);
-        self.seal(Kind::LockstepReply, keyexpr, &body, "lockstep", |s| {
+        let sealing = self.sender(Kind::LockstepReply, "lockstep", |s| {
             s.purpose == KeyPurpose::LockstepReply && s.robot == me && s.token == token
-        })
+        })?;
+        Ok(sealing.finish_segments(keyexpr, |out| {
+            codec::encode_lockstep_response_into(response, out);
+        })?)
     }
 
     /// Opens `robot`'s lockstep response under token `token`'s `k_obs`.
@@ -690,6 +712,37 @@ impl Keyring {
             return Err(KeyError::Scope("not this lease's reply key"));
         }
         Ok(codec::decode_lockstep_response(body)?)
+    }
+
+    /// [`open_lockstep_response`](Self::open_lockstep_response) for a message held in the
+    /// buffers it arrived in: an integrity-only one is verified there, and each large slab is
+    /// copied once, into an aligned buffer of its own.
+    ///
+    /// # Errors
+    /// [`KeyError`]: it is dropped.
+    pub fn open_lockstep_response_segments(
+        &mut self,
+        keyexpr: &str,
+        msg: &[&[u8]],
+        robot: &ParticipantId,
+        token: LeaseToken,
+    ) -> Result<LockstepResponse, KeyError> {
+        let msg = SegmentBuf::new(msg);
+        let (opening, scope) =
+            self.opening_parsed(Header::parse_segments(&msg)?, Kind::LockstepReply)?;
+        let scope = scope.clone();
+        let body = opening.finish_segments(keyexpr, &msg)?;
+        self.commit_open(opening.header())?;
+        if scope.purpose != KeyPurpose::LockstepReply
+            || scope.robot.as_ref() != Some(robot)
+            || scope.token != token
+        {
+            return Err(KeyError::Scope("not this lease's reply key"));
+        }
+        Ok(match body {
+            Body::Clear(body) => codec::decode_lockstep_response(body)?,
+            Body::Decrypted(body) => codec::decode_lockstep_response(body)?,
+        })
     }
 
     /// Opens `msg` (which must be `kind`) and returns its body, sliced from the buffer without
