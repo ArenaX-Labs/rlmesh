@@ -966,6 +966,51 @@ def test_capture_warnings_never_raise_under_warnings_as_errors() -> None:
     rec.close()
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_an_absent_camera_warns_once_and_a_raising_handler_does_not_abort_the_run(
+    fail: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import warnings as warnings_mod
+
+    class _Env:
+        def __init__(self) -> None:
+            from rlmesh import spaces
+
+            self.observation_space = spaces.Discrete(3)
+            self.action_space = spaces.Discrete(3)
+
+        def reset(self, *, seed: object = None, options: object = None) -> Any:
+            return 0, {}
+
+        def step(self, action: object) -> Any:
+            return 1, 1.0, True, False, {}
+
+        def close(self) -> None:
+            pass
+
+    shown: list[tuple[type[Warning], str]] = []
+
+    def show(message: Warning | str, category: type[Warning], *_: object) -> None:
+        shown.append((category, str(message)))
+        if fail:
+            raise TypeError("warning abort")
+
+    with warnings_mod.catch_warnings():
+        warnings_mod.simplefilter("always")
+        monkeypatch.setattr(warnings_mod, "showwarning", show)
+        with Recorder() as recorder:
+            capture = recorder.capture(model="model", env="env", cameras=["absent"])
+            result = rlmesh.Model(lambda obs: 0).run(_Env(), hooks=capture)
+    assert result.num_episodes == 1
+    assert shown == [
+        (
+            UserWarning,
+            "recorder: no frames captured for ['absent'] (role absent or not a "
+            "1/3/4-channel image)",
+        )
+    ]
+
+
 @pytest.mark.parametrize("path", ["bind", "native"])
 def test_live_capture_and_add_record_the_same_episode_metrics(path: str) -> None:
     from rlmesh.numpy import Model

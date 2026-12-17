@@ -176,6 +176,23 @@ def test_pyviewer_api_smoke() -> None:
     pv.close()
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("port", 0, "View.port must be in 1..65535; got 0"),
+        ("fps", 0, "View.fps must be >= 1; got 0"),
+        ("quality", 0, "View.quality must be in 1..100; got 0"),
+        ("step_hz", 0.0, "View.step_hz must be a finite rate > 0 or None; got 0.0"),
+    ],
+)
+def test_view_refusals_name_the_field_and_the_value(
+    field: str, value: float, message: str
+) -> None:
+    with pytest.raises(ValueError) as raised:
+        cast(Any, View)(**{field: value})
+    assert str(raised.value) == message
+
+
 def test_view_validates_hold_and_step_hz() -> None:
     View(hold=True)
     View(hold=2.5)

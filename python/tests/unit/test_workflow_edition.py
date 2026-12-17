@@ -211,3 +211,20 @@ def test_edition_on_a_type_rlmesh_does_not_own_counts_only_in_edition_shape() ->
     assert edition_declared_by(OlderNameEnv) == "deluxe"
     with pytest.raises(ValueError, match=UNKNOWN_EDITION):
         rlmesh.Model(lambda _obs: 0).run(ShapedEnv(), episodes=1)
+
+
+def test_a_model_declaring_no_edition_runs_without_a_warning() -> None:
+    import warnings
+
+    class Authored(rlmesh.Model):
+        def predict(self, observation: object) -> object:
+            return 0
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        authored = Authored()
+        try:
+            assert authored.run(_TinyEnv()).num_episodes == 1
+        finally:
+            authored.close()
+    assert [str(warning.message) for warning in caught] == []

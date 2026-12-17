@@ -138,6 +138,25 @@ def test_resolve_passthrough_without_kwargs_target_raises() -> None:
         )
 
 
+class _Keyed(rlmesh.Model):
+    def load(self, checkpoint: object) -> None:
+        raise AssertionError("an invalid config reached load")
+
+    def predict(self, observation: object) -> object:
+        return 0
+
+
+def test_model_from_config_names_the_missing_key_and_the_unforwardable_ones() -> None:
+    with pytest.raises(MissingParamError) as missing:
+        _Keyed.from_config()
+    assert str(missing.value) == "missing required parameter: 'checkpoint'"
+    with pytest.raises(UnknownParamError) as unknown:
+        _Keyed.from_config(checkpoint=1, scripted=2)
+    assert str(unknown.value) == (
+        "extra='passthrough' but _Keyed.load has no **kwargs to forward: scripted"
+    )
+
+
 def test_resolve_derived_signature_arg_is_type_checked() -> None:
     def target(*, gain: int = 1) -> None: ...
 

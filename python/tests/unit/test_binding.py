@@ -489,6 +489,41 @@ def test_unchunked_warning_points_at_the_caller() -> None:
     binding.close()
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_an_unchunked_horizon_warns_once_on_the_calling_thread(
+    fail: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import warnings as warnings_mod
+
+    shown: list[tuple[type[Warning], str, bool]] = []
+
+    def show(message: Warning | str, category: type[Warning], *_: object) -> None:
+        shown.append((category, str(message), threading.get_ident() == caller))
+        if fail:
+            raise TypeError("warning abort")
+
+    caller = threading.get_ident()
+    model = rlmesh.Model(lambda obs: 0)
+    with warnings_mod.catch_warnings():
+        warnings_mod.simplefilter("always")
+        monkeypatch.setattr(warnings_mod, "showwarning", show)
+        if fail:
+            with pytest.raises(TypeError) as raised:
+                model.run(_TinyEnv(), execution_horizon=2)
+            assert str(raised.value) == "warning abort"
+        else:
+            assert model.run(_TinyEnv(), execution_horizon=2).num_episodes == 1
+    assert shown == [
+        (
+            UserWarning,
+            "execution_horizon=2 was requested but the model defines no "
+            "predict_chunk(); running un-chunked.",
+            True,
+        )
+    ]
+
+
 def test_tree_set_preserves_tuple_payloads() -> None:
     from rlmesh._models._instruction import tree_set
 
