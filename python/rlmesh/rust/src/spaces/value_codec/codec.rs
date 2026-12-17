@@ -175,8 +175,9 @@ fn py_any_to_space_value_unchecked(
     backend: ValueBackend,
 ) -> PyResult<SpaceValue> {
     Ok(match space.spec.as_ref() {
-        Some(SpaceKind::Box(_)) => SpaceValue::Box(
-            Tensor::from_vec(
+        Some(SpaceKind::Box(_)) => SpaceValue::Box(match shared_native_box(value, space)? {
+            Some(tensor) => tensor,
+            None => Tensor::from_vec(
                 encode_array_like_value_with_backend(py, value, space, backend)?,
                 space.shape.clone(),
                 space.dtype,
@@ -184,7 +185,7 @@ fn py_any_to_space_value_unchecked(
             .map_err(|err| {
                 pyo3::exceptions::PyValueError::new_err(format!("invalid box value: {err}"))
             })?,
-        ),
+        }),
         Some(SpaceKind::Discrete(_)) => {
             let unwrapped = scalar_from_native_tensor(value)?;
             let normalized = normalize_space_value_input(unwrapped.as_ref().unwrap_or(value))?;
@@ -263,6 +264,23 @@ fn py_any_to_space_value_unchecked(
             ));
         }
     })
+}
+
+/// A native tensor that already holds one value of this Box space's dtype and
+/// element count, viewed at the space's shape and sharing its storage. `None`
+/// for any other value, which the copying encode validates and reports.
+fn shared_native_box(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> PyResult<Option<Tensor>> {
+    let Some(tensor) = extract_tensor(value)? else {
+        return Ok(None);
+    };
+    let tensor = &tensor.inner;
+    if tensor.dtype() != space.dtype
+        || !tensor.is_contiguous()
+        || space.shape.iter().any(|&dim| dim < 0)
+    {
+        return Ok(None);
+    }
+    Ok(tensor.reshape(&space.shape).ok())
 }
 
 pub(crate) fn tensor_from_array_bytes<'py>(
@@ -1177,7 +1195,7 @@ mod tests {
     use rlmesh_spaces::spaces::{
         Conformance, DictSpaceBuilder, DiscreteBuilder, TextBuilder, conform,
     };
-    use rlmesh_spaces::{DType, MetaValue};
+    use rlmesh_spaces::{DType, MetaValue, SpaceValue};
 
     #[test]
     fn metadata_roundtrips_without_protobuf() {
@@ -1268,6 +1286,45 @@ class AutoresetMode:
             let err = encode(pyo3::ffi::c_str!("[float('nan'), 2.5]")).unwrap_err();
             assert!(
                 err.to_string().contains("Box value at element 0 is NaN"),
+                "unexpected error: {err}"
+            );
+        });
+    }
+
+    #[test]
+    fn encode_of_a_native_tensor_shares_its_storage() {
+        Python::attach(|py| {
+            let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2, 2])
+                .dtype(DType::Uint8)
+                .build()
+                .unwrap();
+            let encode = |tensor: Tensor| {
+                let value = wrap_native_tensor(py, tensor).unwrap();
+                py_any_to_space_value_with_backend(py, &value, &space, ValueBackend::Native)
+            };
+
+            for shape in [vec![2, 2], vec![4]] {
+                let tensor = Tensor::from_vec(vec![1, 2, 3, 4], shape, DType::Uint8).unwrap();
+                let SpaceValue::Box(encoded) = encode(tensor.clone()).unwrap() else {
+                    panic!("expected a Box value");
+                };
+                assert!(encoded.storage().ptr_eq(tensor.storage()));
+                assert_eq!(encoded.shape(), [2, 2]);
+                assert_eq!(encoded.to_contiguous_bytes().as_ref(), [1, 2, 3, 4]);
+            }
+
+            let two_values = Tensor::from_vec(vec![0; 8], vec![2, 2, 2], DType::Uint8).unwrap();
+            let err = encode(two_values).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid box value"),
+                "unexpected error: {err}"
+            );
+
+            let wrong_dtype = Tensor::from_vec(vec![0; 4], vec![2, 2], DType::Int8).unwrap();
+            let err = encode(wrong_dtype).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("tensor dtype int8 does not match space dtype uint8"),
                 "unexpected error: {err}"
             );
         });
