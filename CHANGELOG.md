@@ -71,6 +71,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `rlmesh eval run` gives a split workload of an environment that takes no trial index its planned seeds, where it passed the workload's first slot as a trial base. The seeds are the same, and the run no longer warns `trial_index_base is set but the env contract declares no such reset option` once per environment.
 - C: a callback that returns a nonzero status without setting an error fails with `callback failed with status <n>`, naming the status it returned. It failed with `env callback failed`, `model callback failed`, `hook callback failed` or `context callback failed`.
 - A space conversion that cannot import `gymnasium` raises `gymnasium`'s own error, such as a NumPy that failed to load. It raised `No module named 'gym'` whenever the legacy `gym` package was not installed too.
+- A `float64` value written to a `float16` space or field rounds to the nearest `float16`, as NumPy does, and a value past `float32`'s range becomes infinity. A value just under a rounding tie rounded up, and a finite value past `float32`'s range, such as `1e39`, became NaN.
+- A real-time gripper action a model emits in metres (`"units": {"pos": "m"}`) is scaled over the part's `width_m` onto its normalised command. It was scaled as if it were already normalised, so 0.08 m on a 0 to 0.08 m gripper commanded 0.0064 where it should command 1.
+- A real-time pose action whose rotation is in the model's own encoding (`"rotation": "quat_xyzw"`, `"quat_wxyz"` or `"rot6d"`) packs when the model returns its fields as one array. It failed with `p.rot: 0 bytes, the command field takes 12`.
+- A blank camera input with per-channel `scale` or `offset` fills its channels by the entry's `layout`. An HWC image as many rows tall as it has channels was filled as CHW.
+- Sampling a Box whose bounds do not cover its shape, which only a space that skipped validation can carry, raises an error. It drew values as if the Box were unbounded.
+- The session host's size bound for an applied sample counts the sample's reason code. The bound was 2 bytes short, so a part within 2 bytes of the datagram limit was admitted to the datagram path and sent its samples that carry a reason over TCP.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 
