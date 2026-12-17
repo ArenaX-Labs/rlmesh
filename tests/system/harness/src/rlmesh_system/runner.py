@@ -37,7 +37,7 @@ SYSTEM_DIR = ROOT / "tests" / "system"
 DEFAULT_PROFILE_DIR = SYSTEM_DIR / "profiles"
 DEFAULT_FIXTURE_DIR = ROOT / "tools" / "rlmesh_system_fixtures"
 DEFAULT_TRACE_DIR = SYSTEM_DIR / "traces"
-DEFAULT_WHEEL_DIR = ROOT / "python" / "rlmesh" / "dist"
+DEFAULT_WHEEL_DIR = ROOT / "python" / "dist"
 DEFAULT_WORK_DIR = ROOT / "target" / "python-validation"
 SERVER_ADDRESS_RE = re.compile(r"RLMesh serving env on (\S+)")
 
