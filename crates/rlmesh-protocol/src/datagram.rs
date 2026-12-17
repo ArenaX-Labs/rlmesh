@@ -170,7 +170,7 @@ pub fn sample_bound(stream: &StreamSpec) -> usize {
             lease_token: LeaseToken(u64::MAX),
             chunk_seq: u64::MAX,
             action_index: u32::MAX,
-            reason: ReasonCode::Unspecified,
+            reason: ReasonCode::VoidedByEstop,
         }),
     };
     let envelope = codec::encode_sample(&widest).to_vec().len();
@@ -512,7 +512,7 @@ mod tests {
                 lease_token: LeaseToken(u64::MAX),
                 chunk_seq: u64::MAX,
                 action_index: u32::MAX,
-                reason: ReasonCode::Unspecified,
+                reason: ReasonCode::VoidedByEstop,
             }),
             ..real.clone()
         };
