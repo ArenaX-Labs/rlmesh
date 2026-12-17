@@ -2,9 +2,9 @@
 
 <img src="docs/assets/brand-mark.svg" alt="RLMesh" width="96" height="96">
 
-<h3>RLMesh</h3>
+# RLMesh
 
-A rollout runtime for any model and any environment.
+**A rollout runtime for any model and any environment.**
 
 [Documentation](https://rlmesh.dev/docs/) · [Examples](#examples) · [Install](#install) · [Contributing](CONTRIBUTING.md)
 
