@@ -2,13 +2,11 @@
 
 <img src="docs/assets/brand-mark.svg" alt="RLMesh" width="96" height="96">
 
-# RLMesh
+<h3>RLMesh</h3>
 
-**A rollout runtime for any model and any environment.**
+A rollout runtime for any model and any environment.
 
 [Documentation](https://rlmesh.dev/docs/) · [Examples](#examples) · [Install](#install) · [Contributing](CONTRIBUTING.md)
-
-[![CI](https://github.com/ArenaX-Labs/rlmesh/actions/workflows/ci.yml/badge.svg)](https://github.com/ArenaX-Labs/rlmesh/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ArenaX-Labs/rlmesh?include_prereleases)](https://github.com/ArenaX-Labs/rlmesh/releases)
 
 </div>
 
@@ -54,6 +52,17 @@ while not done:
 
 env.close()
 ```
+
+## Features
+
+| Feature                                                                        | What it does                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Adapters](https://rlmesh.dev/docs/guides/adapters/)                           | A model declares one spec, and an environment tags its fields by role, such as cameras, instructions and joint actions. RLMesh maps one onto the other, with no adapter written per pairing. |
+| [Evaluation](https://rlmesh.dev/docs/guides/evaluation/)                       | `model.run()` scores a model over whole episodes, seeded so runs repeat.                                                                                                                     |
+| [Batched models](https://rlmesh.dev/docs/guides/models/#batch-across-sessions) | A served model batches inference across every environment it answers, so one GPU serves many.                                                                                                |
+| [Sandboxes](https://rlmesh.dev/docs/guides/sandboxed-environments/)            | Run an environment from a container image, its dependencies kept out of your process. Experimental.                                                                                          |
+| [Real-time robots](https://rlmesh.dev/docs/robots/realtime/)                   | Controllers and robots on one clock, recorded to MCAP and exported as LeRobot datasets. Experimental.                                                                                        |
+| [Managed RLMesh](https://rlmesh.dev/docs/managed/)                             | Run models against environments on managed clusters and compare the results.                                                                                                                 |
 
 ## Examples
 
