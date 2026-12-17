@@ -900,6 +900,23 @@ def test_remote_envs_vectorise_on_the_client_side() -> None:
     assert difference(want, got, scalars=True) is None
 
 
+def test_gymnasium_makes_an_id_registered_with_a_remote_env() -> None:
+    with served(make("CartPole-v1")) as remote:
+        gym.register(
+            "RemoteCartPole-v0", entry_point=lambda: remote, max_episode_steps=3
+        )
+        try:
+            env = gym.make("RemoteCartPole-v0")
+        finally:
+            gym.registry.pop("RemoteCartPole-v0")
+        assert env.unwrapped is remote
+        assert env.spec is not None and env.spec.id == "RemoteCartPole-v0"
+        assert remote.spec.id == "RemoteCartPole-v0"
+        env.reset(seed=0)
+        transitions = [env.step(k % 2) for k in range(3)]
+        assert [t[3] for t in transitions] == [False, False, True]
+
+
 SERVE_IN_A_CHILD = """
 import sys, gymnasium as gym, numpy as np, rlmesh
 

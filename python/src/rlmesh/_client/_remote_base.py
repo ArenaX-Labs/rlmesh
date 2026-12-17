@@ -15,6 +15,7 @@ from ._endpoint import normalize_connect_address, redact_address
 from ._metadata import EMPTY_METADATA
 
 _GYM_SPEC_KEY = "rlmesh.gym.spec"
+_UNASSIGNED: Any = object()
 
 ValueT = TypeVar("ValueT")
 ActionT = TypeVar("ActionT")
@@ -33,6 +34,7 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
     _gym: ClassVar[bool] = False
     _address: str
     _client: Any
+    _assigned_spec: Any = _UNASSIGNED
 
     def __init__(
         self,
@@ -121,10 +123,14 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
 
     @property
     def spec(self) -> Any:
-        """The served Gymnasium env's ``EnvSpec``.
+        """The served Gymnasium env's ``EnvSpec``, or the one assigned to this client.
 
+        ``gymnasium.make`` assigns the spec it was called with, so an env id
+        registered with a remote env as its entry point reports that id.
         ``None`` when the env has no spec or Gymnasium is not installed.
         """
+        if self._assigned_spec is not _UNASSIGNED:
+            return self._assigned_spec
         text = (self._env_contract.metadata or {}).get(_GYM_SPEC_KEY)
         if not isinstance(text, str):
             return None
@@ -133,6 +139,10 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         except ImportError:
             return None
         return EnvSpec.from_json(text)
+
+    @spec.setter
+    def spec(self, value: Any) -> None:
+        self._assigned_spec = value
 
     @property
     def observation_space_spec(self) -> SpaceSpec:

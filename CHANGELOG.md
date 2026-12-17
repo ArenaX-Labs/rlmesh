@@ -77,6 +77,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A blank camera input with per-channel `scale` or `offset` fills its channels by the entry's `layout`. An HWC image as many rows tall as it has channels was filled as CHW.
 - Sampling a Box whose bounds do not cover its shape, which only a space that skipped validation can carry, raises an error. It drew values as if the Box were unbounded.
 - The session host's size bound for an applied sample counts the sample's reason code. The bound was 2 bytes short, so a part within 2 bytes of the datagram limit was admitted to the datagram path and sent its samples that carry a reason over TCP.
+- `gymnasium.make` builds an env id registered with a `RemoteEnv` as its entry point. It failed with `AttributeError: property 'spec' of 'RemoteEnv' object has no setter`. The remote env's `spec` is the one `gymnasium.make` assigns.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 
