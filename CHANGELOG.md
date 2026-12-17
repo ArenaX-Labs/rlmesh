@@ -6,13 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.2.0-alpha.7] - 2026-12-17
+
+Large arrays move through a session faster. An environment step or a predict call that carries an image takes about a third of the time it took, and a served vector environment no longer turns its batch of observations into Python lists. `rlmesh.adapters.convert_rotation` converts rotations between the encodings adapters use, and an adapter's `invert` and binary commands stay within an actuator range that is not symmetric about zero. This release is wire revision 2, as 0.2.0-alpha.2 to 0.2.0-alpha.6 are. It works with 0.2.0-alpha.6 in both directions, and with the earlier ones as 0.2.0-alpha.6 does: a driver on this release runs environments built on any of them, and a driver from before 0.2.0-alpha.6 refuses an environment built on this one. Nothing in this release is a breaking change.
+
 ### Added
 
 - `rlmesh.adapters.convert_rotation(value, from_encoding, to_encoding, *, reference=None)` converts rotations between the encodings adapters use, on NumPy arrays, single or batched. It runs the adapters' own conversion code, so an environment that tracks its own pose can compose and report orientations without scipy. `"matrix"` is a `(..., 3, 3)` rotation matrix, so you compose with `@`; a matrix input that is not a rotation is refused, as a `post_rotate` value is. A quaternion result takes the sign nearer to `reference`, so passing the previous quaternion keeps a reported orientation continuous. `axis_angle` to a quaternion uses the half-angle formula, so a rotation vector past pi keeps its negative scalar part and converts back to itself; an adapter keeps its matrix path for that pair. `RotationForm` names the encodings it accepts.
 
 ### Changed
 
-- A step or a predict call that carries a large array is faster. Between two processes on one machine, an environment step returning a 640x480x3 `uint8` frame takes 0.53 ms where it took 1.6 ms, a 1280x720x3 frame 1.6 ms where it took 5.8 ms, and a 1920x1080x3 frame 3.9 ms where it took 13.3 ms. A predict call to a served model carrying the same frames takes 0.28, 0.80 and 1.9 ms where it took 0.45, 1.6 and 5.7 ms. The serving side no longer range-checks an integer array whose dtype cannot exceed the space's dtype, and copies an array once on its way to the wire instead of several times. The receiving side checks a response in the buffers it arrived in and copies each large array once. An array that could wrap or truncate is refused as before, the bytes on the wire are the same, and this build still talks to 0.2.0-alpha.6.
+- A step or a predict call that carries a large array is faster. Between two processes on one machine, an environment step returning a 640x480x3 `uint8` frame takes 0.53 ms where it took 1.6 ms, a 1280x720x3 frame 1.6 ms where it took 5.8 ms, and a 1920x1080x3 frame 3.9 ms where it took 13.3 ms. A predict call to a served model carrying the same frames takes 0.28, 0.80 and 1.9 ms where it took 0.45, 1.6 and 5.7 ms. The serving side no longer range-checks an integer array whose dtype cannot exceed the space's dtype, and copies an array once on its way to the wire instead of several times. The receiving side checks a response in the buffers it arrived in and copies each large array once. An array that could wrap or truncate is refused as before, and the bytes on the wire are the same.
 - A served vector environment that returns its observations as one NumPy array, as `gymnasium.vector.SyncVectorEnv` does, is split into its environments without turning the batch into Python lists. A step of 32 environments with 256x256x3 frames takes about 9 ms where it took about 680 ms. A subclass of `numpy.ndarray`, such as a masked array, is handled as it was.
 - `rlmesh.numpy.from_array` copies an array once instead of twice: 0.2 ms where it took 2.7 ms for a 1920x1080x3 frame. So does `Tensor(buffer, shape, dtype)` when `buffer` is a contiguous buffer of single bytes, such as a `bytearray`, a `memoryview` of bytes or a `uint8` array.
 
@@ -547,7 +551,8 @@ RLMesh connects models to environments across process, dependency, and machine b
 - The describe envelope's `runtime` block advertises the edition handshake under the wire's names: `protocol_generation`, `supported_workflow_editions`, and `preferred_workflow_edition`, and `rlmesh.build_info().supported_workflow_editions` lists the editions a build can drive.
 - `python -m rlmesh.serve` warns at startup when the served model declares no `spec`: automated input synthesis requires a `ModelSpec`.
 
-[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.6...HEAD
+[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.7...HEAD
+[0.2.0-alpha.7]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.7
 [0.2.0-alpha.6]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.6
 [0.2.0-alpha.5]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.5
 [0.2.0-alpha.4]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.4
