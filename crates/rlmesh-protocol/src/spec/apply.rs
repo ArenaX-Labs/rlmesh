@@ -103,7 +103,9 @@ fn f64_to_f16(value: f64) -> u16 {
     let odd = if f64::from(nearest) == value || value.is_nan() {
         nearest
     } else {
-        f32::from_bits(nearest.to_bits() | 1)
+        // The neighbour towards zero with its last bit set, so a value past `f32` stays finite.
+        let away = f64::from(nearest).abs() > value.abs();
+        f32::from_bits((nearest.to_bits() - u32::from(away)) | 1)
     };
     let bits = odd.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;

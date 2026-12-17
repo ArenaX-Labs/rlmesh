@@ -269,10 +269,12 @@ pub fn f64_to_f16_bits(value: f64) -> u16 {
     // Round-to-odd through f32 avoids double rounding, matching a direct f64->f16 round as numpy does.
     // `half::f16::from_f64` double-rounds on x86 F16C and in its software fallback.
     let nearest = value as f32;
-    let odd = if f64::from(nearest) == value {
+    let odd = if f64::from(nearest) == value || value.is_nan() {
         nearest
     } else {
-        f32::from_bits(nearest.to_bits() | 1)
+        // The neighbour towards zero with its last bit set, so a value past `f32` stays finite.
+        let away = f64::from(nearest).abs() > value.abs();
+        f32::from_bits((nearest.to_bits() - u32::from(away)) | 1)
     };
     f16::from_f32(odd).to_bits()
 }

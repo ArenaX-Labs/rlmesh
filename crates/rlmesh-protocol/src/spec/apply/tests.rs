@@ -100,6 +100,13 @@ fn casts_round_half_away_from_zero_and_saturate() {
         assert_eq!(f16_to_f64(f64_to_f16(x)), x, "{x}");
     }
     assert!(f16_to_f64(f64_to_f16(1e6)).is_infinite());
+    assert_eq!(f64_to_f16(1e300), 0x7C00, "past f32 is still infinity");
+    assert_eq!(f64_to_f16(-1e39), 0xFC00);
+    let below = 1.0 + 2f64.powi(-11) - 2f64.powi(-40);
+    assert_eq!(f64_to_f16(below), 0x3C00, "just under a tie rounds down");
+    assert_eq!(f64_to_f16(-below), 0xBC00);
+    let below_odd = 1.0 + 3.0 * 2f64.powi(-11) - 2f64.powi(-40);
+    assert_eq!(f64_to_f16(below_odd), 0x3C01);
     let above = 1.0 + 2f64.powi(-11) + 2f64.powi(-25);
     assert_eq!(f64_to_f16(above), 0x3C01);
     let odd_above = 1.0 + 2f64.powi(-11) + 2f64.powi(-23) + 2f64.powi(-30);

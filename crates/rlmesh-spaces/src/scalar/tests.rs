@@ -302,6 +302,18 @@ fn f64_to_f16_bits_rounds_corners_correctly() {
     assert_eq!(f64_to_f16_bits(65519.0), 0x7BFF);
     assert_eq!(f64_to_f16_bits(65520.0), 0x7C00);
     assert_eq!(f64_to_f16_bits(70000.0), 0x7C00);
+    assert_eq!(f64_to_f16_bits(1e300), 0x7C00);
+    assert_eq!(f64_to_f16_bits(-1e39), 0xFC00);
+    assert_eq!(f64_to_f16_bits(f64::NAN) & 0x7C00, 0x7C00);
+    assert_ne!(f64_to_f16_bits(f64::NAN) & 0x03FF, 0);
+
+    let below = 1.0_f64 + 1.0 / 2048.0 - 2.0f64.powi(-40);
+    assert_eq!(f64_to_f16_bits(below), 0x3C00);
+    assert_eq!(f64_to_f16_bits(-below), 0xBC00);
+    assert_eq!(
+        f64_to_f16_bits(1.0 + 3.0 / 2048.0 - 2.0f64.powi(-40)),
+        0x3C01
+    );
 
     assert_eq!(f64_to_f16_bits(2.0f64.powi(-24)), 0x0001);
     assert_eq!(f64_to_f16_bits(2.0f64.powi(-25)), 0x0000);
