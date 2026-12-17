@@ -472,6 +472,34 @@ def test_int64_extremes_arrive_in_an_int64_space() -> None:
     assert got.dtype == np.int64 and np.array_equal(got, sent)
 
 
+class Converted:
+    def __init__(self, array: Any) -> None:
+        self.array = array
+        self.conversions = 0
+
+    def __array__(self, dtype: Any = None, copy: Any = None) -> Any:
+        self.conversions += 1
+        return self.array if dtype is None else self.array.astype(dtype)
+
+
+@pytest.mark.parametrize("layout", ["contiguous", "reversed", "fortran"])
+def test_an_observation_is_converted_to_an_array_once_whatever_its_layout(
+    layout: str,
+) -> None:
+    array = {
+        "contiguous": PIXELS,
+        "reversed": PIXELS[:, ::-1],
+        "fortran": np.asfortranarray(PIXELS),
+    }[layout]
+    sent = Converted(array)
+    space = spaces.Box(0, 255, array.shape, np.uint8)
+    with served(Fixed(space, sent)) as remote:
+        got, _ = remote.reset(seed=0)
+        remote.step(0)
+    assert np.array_equal(got, array)
+    assert sent.conversions == 2
+
+
 @pytest.mark.parametrize(
     ("where", "error"),
     [("reset", ValueError), ("step", RuntimeError)],

@@ -60,7 +60,7 @@ pub fn decode_leaves(leaves: &[Bytes], spec: &SpaceSpec) -> Result<SpaceValue, L
     let values = leaves
         .iter()
         .zip(specs)
-        .map(|(bytes, leaf_spec)| decode_leaf(bytes, leaf_spec))
+        .map(|(bytes, leaf_spec)| decode_whole_leaf(bytes, leaf_spec))
         .collect::<Result<Vec<_>, _>>()?;
     native::assemble_value(spec, values).map_err(structural_decode)
 }
@@ -81,7 +81,7 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
         } else {
             // A fixed-stride slab has no per-lane framing: a wrong-arity lane would be re-sliced across lanes on decode.
             let stride = leaf_stride(leaf_spec)?;
-            let mut buf = Vec::with_capacity(stride.saturating_mul(lanes.len()));
+            let mut slab = Slab::new(stride, lanes.len());
             for (lane, leaf_value) in column.enumerate() {
                 let leaf = encode_leaf(leaf_value, leaf_spec)?;
                 if leaf.len() != stride {
@@ -90,9 +90,9 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
                         leaf.len()
                     )));
                 }
-                buf.extend_from_slice(&leaf);
+                slab.push(leaf);
             }
-            Ok(Bytes::from(buf))
+            Ok(slab.finish())
         }
     };
     let estimated_bytes = specs
@@ -159,6 +159,36 @@ pub fn decode_leaf_slab(
         .collect()
 }
 
+/// One lane's leaf is its own slab: only several lanes are copied together.
+enum Slab {
+    One(Option<Bytes>),
+    Many(Vec<u8>),
+}
+
+impl Slab {
+    fn new(stride: usize, lanes: usize) -> Self {
+        if lanes == 1 {
+            Self::One(None)
+        } else {
+            Self::Many(Vec::with_capacity(stride.saturating_mul(lanes)))
+        }
+    }
+
+    fn push(&mut self, leaf: Bytes) {
+        match self {
+            Self::One(only) => *only = Some(leaf),
+            Self::Many(buf) => buf.extend_from_slice(&leaf),
+        }
+    }
+
+    fn finish(self) -> Bytes {
+        match self {
+            Self::One(only) => only.unwrap_or_default(),
+            Self::Many(buf) => Bytes::from(buf),
+        }
+    }
+}
+
 fn encode_leaf(value: &SpaceValue, spec: &SpaceSpec) -> Result<Bytes, LeafError> {
     match (spec.spec.as_ref(), value) {
         (Some(SpaceKind::Box(_)), SpaceValue::Box(tensor)) => {
@@ -194,6 +224,18 @@ fn encode_leaf(value: &SpaceValue, spec: &SpaceSpec) -> Result<Bytes, LeafError>
             "value kind did not match leaf space {:?}",
             spec.space_type()
         ))),
+    }
+}
+
+/// A leaf that is its whole buffer: a box shares it when it is aligned, so no other lane is
+/// kept alive with it. A buffer that is a slice of a larger one keeps that one alive.
+fn decode_whole_leaf(leaf: &Bytes, spec: &SpaceSpec) -> Result<SpaceValue, LeafError> {
+    match spec.spec.as_ref() {
+        Some(SpaceKind::Box(_)) => Ok(SpaceValue::Box(
+            native::Tensor::from_bytes(leaf.clone(), &spec.shape, spec.dtype)
+                .map_err(|err| LeafError::Decode(format!("invalid box payload: {err}")))?,
+        )),
+        _ => decode_leaf(leaf, spec),
     }
 }
 
@@ -237,7 +279,7 @@ fn decode_leaf(bytes: &[u8], spec: &SpaceSpec) -> Result<SpaceValue, LeafError> 
 }
 
 fn decode_leaf_column(
-    slab: &[u8],
+    slab: &Bytes,
     spec: &SpaceSpec,
     n: usize,
 ) -> Result<Vec<SpaceValue>, LeafError> {
@@ -257,7 +299,10 @@ fn decode_leaf_column(
     if stride == 0 {
         return (0..n).map(|_| decode_leaf(&[], spec)).collect();
     }
-    if slab.len() >= PARALLEL_SLAB_MIN_BYTES && n > 1 {
+    if n == 1 {
+        return Ok(vec![decode_whole_leaf(slab, spec)?]);
+    }
+    if slab.len() >= PARALLEL_SLAB_MIN_BYTES {
         return slab
             .par_chunks(stride)
             .map(|chunk| decode_leaf(chunk, spec))
@@ -609,5 +654,96 @@ mod tests {
         let below = f64::from_bits(two_pow_63.to_bits() - 1);
         assert_eq!(float_to_int(below).unwrap(), below as i64);
         assert_eq!(float_to_int(i64::MIN as f64).unwrap(), i64::MIN);
+    }
+
+    fn image(lanes: usize) -> (SpaceSpec, Vec<SpaceValue>) {
+        let spec = crate::spaces::BoxSpaceBuilder::scalar(0.0, 255.0, vec![8, 8, 2])
+            .dtype(DType::Uint8)
+            .build()
+            .unwrap();
+        let values = (0..lanes)
+            .map(|lane| {
+                let pixels: Vec<u8> = (0..128).map(|i| (i + lane) as u8).collect();
+                SpaceValue::Box(
+                    native::Tensor::from_slice(&pixels, &[8, 8, 2], DType::Uint8).unwrap(),
+                )
+            })
+            .collect();
+        (spec, values)
+    }
+
+    fn pointer(value: &SpaceValue) -> *const u8 {
+        match value {
+            SpaceValue::Box(tensor) => tensor.storage().as_slice().as_ptr(),
+            other => panic!("{other:?} is not a box"),
+        }
+    }
+
+    #[test]
+    fn a_single_lane_slab_is_the_tensor_s_own_buffer() {
+        let (spec, values) = image(1);
+        let slab = encode_leaf_slab(&values, &spec).unwrap();
+        assert_eq!(slab[0].as_ptr(), pointer(&values[0]));
+        assert_eq!(slab, encode_leaves(&values[0], &spec).unwrap());
+    }
+
+    #[test]
+    fn several_lanes_are_copied_into_one_slab() {
+        let (spec, values) = image(3);
+        let slab = encode_leaf_slab(&values, &spec).unwrap();
+        assert_eq!(slab[0].len(), 3 * 128);
+        let lanes: Vec<Bytes> = values
+            .iter()
+            .map(|value| encode_leaves(value, &spec).unwrap().remove(0))
+            .collect();
+        assert_eq!(slab[0], lanes.concat());
+        assert_eq!(decode_leaf_slab(&slab, &spec, 3).unwrap(), values);
+    }
+
+    fn aligned(bytes: &[u8], lead: usize) -> Bytes {
+        let backing = vec![0u8; bytes.len() + 64 + lead];
+        let start = backing.as_ptr().addr().wrapping_neg() % 64 + lead;
+        let mut backing = backing;
+        backing[start..start + bytes.len()].copy_from_slice(bytes);
+        Bytes::from(backing).slice(start..start + bytes.len())
+    }
+
+    #[test]
+    fn a_lone_lane_shares_an_aligned_slab() {
+        let (spec, values) = image(1);
+        let slab = aligned(&encode_leaf_slab(&values, &spec).unwrap()[0], 0);
+        assert_eq!(slab.as_ptr().addr() % 64, 0);
+
+        let decoded = decode_leaf_slab(std::slice::from_ref(&slab), &spec, 1).unwrap();
+        assert_eq!(decoded, values);
+        assert_eq!(pointer(&decoded[0]), slab.as_ptr());
+        let single = decode_leaves(std::slice::from_ref(&slab), &spec).unwrap();
+        assert_eq!(pointer(&single), slab.as_ptr());
+    }
+
+    #[test]
+    fn each_of_several_lanes_gets_an_aligned_copy_of_its_own() {
+        let (spec, values) = image(3);
+        let slab = aligned(&encode_leaf_slab(&values, &spec).unwrap()[0], 0);
+        assert_eq!(slab.as_ptr().addr() % 64, 0);
+
+        let decoded = decode_leaf_slab(std::slice::from_ref(&slab), &spec, 3).unwrap();
+        assert_eq!(decoded, values);
+        for lane in &decoded {
+            assert!(!slab.as_ptr_range().contains(&pointer(lane)));
+            assert_eq!(pointer(lane).addr() % 64, 0);
+        }
+    }
+
+    #[test]
+    fn an_unaligned_slab_decodes_into_an_aligned_copy() {
+        let (spec, values) = image(1);
+        let slab = aligned(&encode_leaf_slab(&values, &spec).unwrap()[0], 1);
+        assert_eq!(slab.as_ptr().addr() % 64, 1);
+
+        let decoded = decode_leaf_slab(std::slice::from_ref(&slab), &spec, 1).unwrap();
+        assert_eq!(decoded, values);
+        assert!(!slab.as_ptr_range().contains(&pointer(&decoded[0])));
+        assert_eq!(pointer(&decoded[0]).addr() % 64, 0);
     }
 }

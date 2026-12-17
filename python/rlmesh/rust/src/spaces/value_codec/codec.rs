@@ -157,17 +157,7 @@ pub(super) fn py_any_to_space_value_unchecked(
     backend: ValueBackend,
 ) -> PyResult<SpaceValue> {
     Ok(match space.spec.as_ref() {
-        Some(SpaceKind::Box(_)) => SpaceValue::Box(match shared_native_tensor(value, space)? {
-            Some(tensor) => tensor,
-            None => Tensor::from_vec(
-                encode_array_like_value_with_backend(py, value, space, backend)?,
-                space.shape.clone(),
-                space.dtype,
-            )
-            .map_err(|err| {
-                pyo3::exceptions::PyValueError::new_err(format!("invalid box value: {err}"))
-            })?,
-        }),
+        Some(SpaceKind::Box(_)) => SpaceValue::Box(box_tensor(py, value, space, backend)?),
         Some(SpaceKind::Discrete(_)) => {
             let unwrapped = scalar_from_native_tensor(value)?;
             let normalized = normalize_space_value_input(unwrapped.as_ref().unwrap_or(value))?;
@@ -243,6 +233,38 @@ pub(super) fn py_any_to_space_value_unchecked(
             ));
         }
     })
+}
+
+fn box_tensor(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    space: &SpaceSpec,
+    backend: ValueBackend,
+) -> PyResult<Tensor> {
+    let invalid = |err: rlmesh_spaces::TensorError| {
+        pyo3::exceptions::PyValueError::new_err(format!("invalid box value: {err}"))
+    };
+    if let Some(tensor) = extract_tensor(value)? {
+        if let Some(shared) = shared_native_tensor(&tensor.inner, space) {
+            return Ok(shared);
+        }
+    } else if backend.prefers_numpy(py)? {
+        let array = numpy_array(py, value, space)?;
+        let copied = with_contiguous_bytes(&array, |bytes| {
+            Tensor::from_slice(bytes, &space.shape, space.dtype)
+        });
+        return match copied {
+            Some(tensor) => tensor,
+            None => Tensor::from_vec(gathered_bytes(&array)?, space.shape.clone(), space.dtype),
+        }
+        .map_err(invalid);
+    }
+    Tensor::from_vec(
+        encode_array_like_value_with_backend(py, value, space, backend)?,
+        space.shape.clone(),
+        space.dtype,
+    )
+    .map_err(invalid)
 }
 
 pub(crate) fn tensor_from_array_bytes<'py>(
@@ -364,6 +386,23 @@ fn encode_with_numpy(
     value: &Bound<'_, PyAny>,
     space: &SpaceSpec,
 ) -> PyResult<Vec<u8>> {
+    let array = numpy_array(py, value, space)?;
+    if let Some(bytes) = with_contiguous_bytes(&array, <[u8]>::to_vec) {
+        return Ok(bytes);
+    }
+    gathered_bytes(&array)
+}
+
+fn gathered_bytes(array: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    array.call_method0("tobytes")?.extract::<Vec<u8>>()
+}
+
+/// `value` as a NumPy array of the space's dtype, refused when the cast would lose a value.
+fn numpy_array<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+    space: &SpaceSpec,
+) -> PyResult<Bound<'py, PyAny>> {
     let numpy = py.import("numpy")?;
     let dtype_name = dtype_name(space.dtype as i32);
 
@@ -412,12 +451,7 @@ fn encode_with_numpy(
         }
     }
 
-    let array = numpy.getattr("asarray")?.call1((&source, dtype_name))?;
-    if let Some(bytes) = contiguous_bytes(&array) {
-        return Ok(bytes);
-    }
-    let bytes_obj = array.call_method0("tobytes")?;
-    bytes_obj.extract::<Vec<u8>>()
+    numpy.getattr("asarray")?.call1((&source, dtype_name))
 }
 
 /// Whether every value an integer or bool array can hold fits `dtype_name`.
@@ -436,32 +470,30 @@ fn casts_exactly(
         .is_truthy()
 }
 
-/// The element bytes of a C-contiguous buffer exporter, in one copy.
+/// Runs `read` on the element bytes of a C-contiguous buffer exporter, without copying them.
 #[allow(unsafe_code)]
-fn contiguous_bytes(array: &Bound<'_, PyAny>) -> Option<Vec<u8>> {
+fn with_contiguous_bytes<R>(array: &Bound<'_, PyAny>, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
     let buffer = PyUntypedBuffer::get(array).ok()?;
     if !buffer.is_c_contiguous() {
         return None;
     }
     let len = buffer.len_bytes();
     if len == 0 {
-        return Some(Vec::new());
+        return Some(read(&[]));
     }
     // SAFETY: a C-contiguous buffer is `len_bytes` readable bytes at `buf_ptr`, and the view
-    // holds its exporter while they are copied under the GIL.
-    Some(unsafe { std::slice::from_raw_parts(buffer.buf_ptr().cast::<u8>(), len) }.to_vec())
+    // holds its exporter while `read` runs under the GIL.
+    Some(read(unsafe {
+        std::slice::from_raw_parts(buffer.buf_ptr().cast::<u8>(), len)
+    }))
 }
 
 /// A native tensor that already is the space's value, sharing its storage.
-fn shared_native_tensor(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> PyResult<Option<Tensor>> {
-    let Some(tensor) = extract_tensor(value)? else {
-        return Ok(None);
-    };
-    let inner = &tensor.inner;
-    if inner.dtype() != space.dtype || !inner.is_contiguous() {
-        return Ok(None);
+fn shared_native_tensor(tensor: &Tensor, space: &SpaceSpec) -> Option<Tensor> {
+    if tensor.dtype() != space.dtype || !tensor.is_contiguous() {
+        return None;
     }
-    Ok(inner.reshape(&space.shape).ok())
+    tensor.reshape(&space.shape).ok()
 }
 
 fn encode_native_tensor(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> PyResult<Option<Vec<u8>>> {
