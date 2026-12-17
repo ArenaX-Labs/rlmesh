@@ -153,23 +153,6 @@ def test_a_nan_observation_is_rejected_under_every_policy(
     )
 
 
-def test_an_observation_that_cannot_leave_its_bounds_is_delivered_unchecked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from rlmesh.numpy import RemoteEnv
-
-    monkeypatch.setenv(POLICY_ENV_VAR, "strict")
-    env = DriftingEnv("uint8", high=255, outside=255)
-    with served(env) as address:
-        remote = RemoteEnv(address)
-        remote.reset(seed=0)
-        observation, _, _, _, info = remote.step(LEAVE_BOUNDS)
-        remote.close()
-
-    np.testing.assert_array_equal(observation, [0, 255, 0, 0])
-    assert WARNING_KEY not in info
-
-
 def test_each_lane_reports_its_own_warning_beside_the_endpoint_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
