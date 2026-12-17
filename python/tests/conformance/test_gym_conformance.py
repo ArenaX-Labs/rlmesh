@@ -403,6 +403,77 @@ def test_actions_are_cast_to_the_space_dtype_and_refused_when_the_kind_differs()
     assert discrete.actions == [2, 1]
 
 
+class Fixed(gym.Env):  # type: ignore[misc]
+    def __init__(self, space: Any, observation: Any) -> None:
+        self.observation_space = space
+        self.action_space = spaces.Discrete(2)
+        self.observation = observation
+
+    def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
+        return self.observation, {}
+
+    def step(self, action: Any) -> Any:
+        return self.observation, 0.0, False, False, {}
+
+
+PIXELS = np.random.default_rng(0).integers(0, 256, (4, 6, 3), np.uint8)
+OBSERVED_AS_UINT8 = {
+    "uint8": PIXELS,
+    "reversed_view": PIXELS[:, ::-1],
+    "every_other_row": PIXELS[::2],
+    "fortran_order": np.asfortranarray(PIXELS),
+    "read_only": np.frombuffer(PIXELS.tobytes(), np.uint8).reshape(PIXELS.shape),
+    "bool": PIXELS > 127,
+    "int64_in_range": PIXELS.astype(np.int64),
+    "int8_in_range": (PIXELS // 2).astype(np.int8),
+    "float_integral": PIXELS.astype(np.float64),
+    "nested_lists": PIXELS.tolist(),
+}
+
+
+@pytest.mark.parametrize("case", sorted(OBSERVED_AS_UINT8))
+def test_an_integer_observation_arrives_as_the_space_dtype_whatever_its_layout(
+    case: str,
+) -> None:
+    sent = OBSERVED_AS_UINT8[case]
+    want = np.asarray(sent).astype(np.uint8)
+    space = spaces.Box(0, 255, want.shape, np.uint8)
+    with served(Fixed(space, sent)) as remote:
+        got, _ = remote.reset(seed=0)
+        stepped = remote.step(0)[0]
+    assert got.dtype == np.uint8 and np.array_equal(got, want)
+    assert np.array_equal(stepped, want)
+
+
+OUT_OF_RANGE = {
+    "int64_above": (np.full((2, 2), 300, np.int64), "not representable"),
+    "int8_below": (np.full((2, 2), -1, np.int8), "not representable"),
+    "uint16_above": (np.full((2, 2), 256, np.uint16), "not representable"),
+    "float_fraction": (np.full((2, 2), 1.5), "not integral"),
+    "float_nan": (np.full((2, 2), np.nan), "not integral"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(OUT_OF_RANGE))
+def test_an_integer_observation_that_would_wrap_or_truncate_is_refused(
+    case: str,
+) -> None:
+    sent, why = OUT_OF_RANGE[case]
+    space = spaces.Box(0, 255, sent.shape, np.uint8)
+    with served(Fixed(space, sent)) as remote:
+        with pytest.raises(rlmesh.EnvironmentException, match=why):
+            remote.reset(seed=0)
+
+
+def test_int64_extremes_arrive_in_an_int64_space() -> None:
+    limits = np.iinfo(np.int64)
+    sent = np.array([limits.min, limits.max, 0], np.int64)
+    space = spaces.Box(limits.min, limits.max, sent.shape, np.int64)
+    with served(Fixed(space, sent)) as remote:
+        got, _ = remote.reset(seed=0)
+    assert got.dtype == np.int64 and np.array_equal(got, sent)
+
+
 @pytest.mark.parametrize(
     ("where", "error"),
     [("reset", ValueError), ("step", RuntimeError)],
