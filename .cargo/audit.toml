@@ -13,6 +13,14 @@ ignore = [
   # paste (proc-macro helper) is unmaintained but sound; pulled in transitively by
   # rav1e 0.8 (the recorder's in-process AV1 encoder). No patched version exists.
   "RUSTSEC-2024-0436", # paste
+  # chrono is unmaintained with no patched version; it reaches only the stub
+  # generator, through pyo3-stub-gen 0.23, and never links into the extension.
+  "RUSTSEC-2026-0543", # chrono
+  # The zbus value crates are unmaintained with no patched versions; they come
+  # in through zbus 5.17, the Secret Service keyring store the CLI uses on Linux.
+  "RUSTSEC-2026-0370", # zvariant
+  "RUSTSEC-2026-0371", # zbus_names
+  "RUSTSEC-2026-0372", # zvariant_derive
 ]
 
 [output]
