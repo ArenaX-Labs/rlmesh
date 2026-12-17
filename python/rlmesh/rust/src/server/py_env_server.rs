@@ -14,12 +14,12 @@ use rlmesh::{BindAddress, ServeOptions};
 use rlmesh_grpc::env::{Environment, env_service_from_shared};
 use rlmesh_grpc::lifecycle::{
     ShutdownTrigger, await_close_with_timeout, await_server_shutdown, start_idle_shutdown,
+    tcp_incoming,
 };
 use rlmesh_spaces::EnvContract;
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
-use tokio_stream::wrappers::TcpListenerStream;
 #[cfg(unix)]
 use tokio_stream::wrappers::UnixListenerStream;
 
@@ -674,10 +674,7 @@ where
         BoundListener::Tcp(listener) => await_server_shutdown(
             tonic::transport::Server::builder()
                 .add_service(service)
-                .serve_with_incoming_shutdown(
-                    TcpListenerStream::new(listener),
-                    shutdown.cancelled_owned(),
-                ),
+                .serve_with_incoming_shutdown(tcp_incoming(listener), shutdown.cancelled_owned()),
             shutdown.clone(),
             drain_timeout,
         )

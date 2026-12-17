@@ -10,7 +10,6 @@ use std::net::SocketAddr;
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
-use tokio_stream::wrappers::TcpListenerStream;
 #[cfg(unix)]
 use tokio_stream::wrappers::UnixListenerStream;
 
@@ -87,7 +86,7 @@ impl BoundListener {
         match self {
             Self::Tcp(listener) => rlmesh_grpc::lifecycle::await_server_shutdown(
                 router.serve_with_incoming_shutdown(
-                    TcpListenerStream::new(listener),
+                    rlmesh_grpc::lifecycle::tcp_incoming(listener),
                     shutdown.cancelled_owned(),
                 ),
                 shutdown.clone(),

@@ -219,6 +219,13 @@ pub fn start_idle_shutdown(
     Some(tx)
 }
 
+/// Accepted connections of `listener`, each with `TCP_NODELAY` set. Tonic
+/// applies its own nodelay setting only to a listener it binds itself.
+#[doc(hidden)]
+pub fn tcp_incoming(listener: tokio::net::TcpListener) -> tonic::transport::server::TcpIncoming {
+    tonic::transport::server::TcpIncoming::from(listener).with_nodelay(Some(true))
+}
+
 #[doc(hidden)]
 pub async fn await_server_shutdown<F>(
     server: F,
@@ -278,6 +285,22 @@ mod tests {
                 workflow_edition: None,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn accepted_tcp_connections_have_nodelay_set() {
+        use tokio_stream::StreamExt;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut incoming = tcp_incoming(listener);
+
+        let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let accepted = incoming.next().await.unwrap().unwrap();
+
+        assert!(accepted.nodelay().unwrap());
     }
 
     #[tokio::test]
