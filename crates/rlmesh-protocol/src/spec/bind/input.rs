@@ -514,7 +514,11 @@ impl<'a> Binder<'a> {
             applied: false,
             status: Status::Blank,
             plan: Plan {
-                steps: vec![Step::Blank { what, fill }],
+                steps: vec![Step::Blank {
+                    what,
+                    fill,
+                    chw: kind == Kind::Camera && input.layout == ImageLayout::Chw,
+                }],
                 notes: Vec::new(),
             },
             delivers: Delivery::of(delivered, (input.history > 1).then_some(input.history)),

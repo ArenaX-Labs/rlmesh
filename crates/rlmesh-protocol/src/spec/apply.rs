@@ -599,18 +599,21 @@ impl InputRow {
     }
 
     fn blank_value(&self) -> Value {
-        let fill = self.plan.steps.iter().find_map(|s| match s {
-            Step::Blank { fill, .. } => Some(fill.clone()),
-            _ => None,
-        });
-        let fill = fill.unwrap_or_else(|| vec![0.0]);
+        let (fill, chw) = self
+            .plan
+            .steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Blank { fill, chw, .. } => Some((fill.clone(), *chw)),
+                _ => None,
+            })
+            .unwrap_or_else(|| (vec![0.0], false));
         let tensor = |d: &Delivered| -> Tensor {
             let n: usize = d.shape.iter().map(|x| *x as usize).product();
             let values: Vec<f64> = match fill.as_slice() {
                 [one] => vec![*one; n],
                 per => {
                     let c = per.len();
-                    let chw = d.shape.len() >= 3 && d.shape[d.shape.len() - 3] as usize == c;
                     let plane = if chw { n / c } else { 1 };
                     (0..n)
                         .map(|i| {

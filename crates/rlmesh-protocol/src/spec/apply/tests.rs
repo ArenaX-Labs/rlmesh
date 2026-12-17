@@ -200,6 +200,16 @@ fn a_blank_camera_fills_each_channel_in_either_layout() {
             "allow": ["blank"]}"#,
     );
     assert_eq!(input(&b, "hwc", &[]), [1.0, 2.0, 3.0].repeat(4));
+    let tall = bound(
+        r#"{"cam": {"kind": "camera", "width": 2, "height": 2, "hz": 10}}"#,
+        r#"{"hz": 10, "inputs": {"hwc": {"kind": "camera", "at": "nope", "optional": true,
+            "size": [3, 2], "offset": [1, 2, 3]}}, "allow": ["blank"]}"#,
+    );
+    assert_eq!(
+        input(&tall, "hwc", &[]),
+        [1.0, 2.0, 3.0].repeat(6),
+        "three rows are not three channels"
+    );
     assert_eq!(
         input(&b, "chw", &[]),
         [[1.0; 4], [2.0; 4], [3.0; 4]].concat()

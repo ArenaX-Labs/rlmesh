@@ -207,6 +207,8 @@ pub enum Step {
         /// The value each element takes: one, or one per image channel
         /// (a black frame through the entry's declared preprocessing).
         fill: Vec<f64>,
+        /// The channels are the first image axis, not the last.
+        chw: bool,
     },
     /// A named projection the binding applied.
     Project(Projection),
