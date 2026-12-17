@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform};
 
@@ -486,8 +487,26 @@ fn encode_with_numpy(
     // Reuse the already-materialized `source` so the data is parsed once.
     let array = numpy.getattr("asarray")?.call1((&source, dtype_name))?;
 
+    if let Some(bytes) = contiguous_array_bytes(py, &array)? {
+        return Ok(bytes);
+    }
     let bytes_obj = array.call_method0("tobytes")?;
     bytes_obj.extract::<Vec<u8>>()
+}
+
+/// The element bytes of a C-contiguous array, copied once out of its buffer.
+/// `None` for a layout whose buffer is not those bytes in order (strided,
+/// Fortran-ordered) or that exports no byte view (zero-size).
+fn contiguous_array_bytes(py: Python<'_>, array: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
+    let c_contiguous = array.getattr("flags")?.getattr("c_contiguous")?;
+    if !c_contiguous.is_truthy()? || array.getattr("size")?.extract::<usize>()? == 0 {
+        return Ok(None);
+    }
+    let Ok(view) = PyMemoryView::from(array).and_then(|view| view.call_method1("cast", ("B",)))
+    else {
+        return Ok(None);
+    };
+    PyBuffer::<u8>::get(&view)?.to_vec(py).map(Some)
 }
 
 // Validate + encode a native rlmesh tensor; returns None when `value` is not a
@@ -959,6 +978,90 @@ mod tests {
             assert!(!fits("uint64", "int64"));
             assert!(!fits("float32", "int64"));
             assert!(!fits("float64", "uint8"));
+        });
+    }
+
+    #[test]
+    fn contiguous_array_bytes_are_the_arrays_c_order_bytes() {
+        Python::attach(|py| {
+            let numpy = py.import("numpy").expect("the dev environment has numpy");
+            let locals = pyo3::types::PyDict::new(py);
+            locals.set_item("np", &numpy).unwrap();
+            let array = |source: &str| {
+                let source = std::ffi::CString::new(source).unwrap();
+                py.eval(&source, None, Some(&locals)).unwrap()
+            };
+            let tobytes = |array: &pyo3::Bound<'_, pyo3::PyAny>| {
+                array
+                    .call_method0("tobytes")
+                    .unwrap()
+                    .extract::<Vec<u8>>()
+                    .unwrap()
+            };
+
+            for dtype in [
+                "bool", "uint8", "int8", "uint16", "int16", "uint32", "int32", "uint64", "int64",
+                "float16", "float32", "float64",
+            ] {
+                let cube = array(&format!("np.arange(24).reshape(2, 3, 4).astype('{dtype}')"));
+                assert_eq!(
+                    super::contiguous_array_bytes(py, &cube).unwrap(),
+                    Some(tobytes(&cube)),
+                    "{dtype}"
+                );
+            }
+            for source in [
+                "np.float32(1.5).reshape(())",
+                "np.arange(6, dtype='int16')[2:5]",
+                "np.frombuffer(bytes(range(8)), dtype='uint8')",
+            ] {
+                let contiguous = array(source);
+                assert_eq!(
+                    super::contiguous_array_bytes(py, &contiguous).unwrap(),
+                    Some(tobytes(&contiguous)),
+                    "{source}"
+                );
+            }
+            for source in [
+                "np.arange(24, dtype='int32').reshape(4, 6)[:, ::2]",
+                "np.asfortranarray(np.arange(6, dtype='float64').reshape(2, 3))",
+                "np.zeros((0, 3), dtype='uint8')",
+            ] {
+                assert_eq!(
+                    super::contiguous_array_bytes(py, &array(source)).unwrap(),
+                    None,
+                    "{source}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn encode_of_a_strided_array_keeps_its_c_order_bytes() {
+        Python::attach(|py| {
+            let numpy = py.import("numpy").expect("the dev environment has numpy");
+            let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![4, 3])
+                .dtype(rlmesh_spaces::DType::Uint8)
+                .build()
+                .unwrap();
+            let strided = numpy
+                .call_method1("arange", (24,))
+                .unwrap()
+                .call_method1("astype", ("uint8",))
+                .unwrap()
+                .call_method1("reshape", (4, 6))
+                .unwrap()
+                .call_method1(
+                    "__getitem__",
+                    ((py.Ellipsis(), pyo3::types::PySlice::new(py, 0, 6, 2)),),
+                )
+                .unwrap();
+
+            let encoded =
+                encode_array_like_value_with_backend(py, &strided, &space, ValueBackend::Auto)
+                    .unwrap();
+
+            assert_eq!(encoded, vec![0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]);
         });
     }
 
