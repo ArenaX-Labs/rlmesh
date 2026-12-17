@@ -70,6 +70,7 @@ pub mod sdk;
 pub mod server;
 pub use rlmesh_protocol::lease;
 pub use rlmesh_protocol::schedule;
+pub use rlmesh_protocol::segments;
 pub use rlmesh_protocol::spec;
 pub mod transport;
 

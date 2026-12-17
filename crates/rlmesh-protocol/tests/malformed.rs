@@ -593,6 +593,16 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
             ),
         ),
         target(
+            "decode_model_request in segments",
+            take(&["model_request"]),
+            codec(
+                segmented(codec::decode_model_request, |buf| {
+                    codec::decode_model_request(buf)
+                }),
+                codec::encode_model_request,
+            ),
+        ),
+        target(
             "decode_lockstep_response in segments",
             take(&["lockstep_response"]),
             codec(

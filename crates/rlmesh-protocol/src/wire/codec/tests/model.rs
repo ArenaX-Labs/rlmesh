@@ -87,3 +87,44 @@ fn model_messages_round_trip() {
     ));
     g.check();
 }
+
+#[test]
+fn a_predict_request_written_in_segments_is_the_same_bytes_with_its_large_slabs_shared() {
+    use crate::segments::{ALIGN, SHARED_MIN, SegmentBuf, Segments};
+    let image = Bytes::from((0..2 * SHARED_MIN + 3).map(|i| i as u8).collect::<Vec<_>>());
+    let state = Bytes::from(vec![3_u8; 24]);
+    let request = ModelRequest::Predict(vec![ModelGroup {
+        route: "pixels".into(),
+        episodes: vec![ModelEpisode {
+            id: "a".into(),
+            seed: None,
+        }],
+        observation: vec![image.clone(), state.clone()],
+        history: vec![ModelHistoryRow {
+            observation: vec![image.slice(1..), state.clone()],
+            episodes: Vec::new(),
+            step: 3,
+        }],
+        step: Some(4),
+    }]);
+    let want = encode_model_request(&request);
+    let mut out = Segments::new();
+    encode_model_request_into(&request, &mut out);
+    let segments = out.finish();
+    assert_eq!(segments.concat(), want);
+    assert!(segments.iter().any(|s| s.as_ptr() == image.as_ptr()));
+    assert!(segments.iter().any(|s| s.as_ptr() == image[1..].as_ptr()));
+    assert!(segments.iter().all(|s| s.as_ptr() != state.as_ptr()));
+
+    let arrived: Vec<&[u8]> = want.chunks(SHARED_MIN - 1).collect();
+    let decoded = decode_model_request(SegmentBuf::new(&arrived)).expect("decode");
+    assert_eq!(decoded, request);
+    let ModelRequest::Predict(groups) = decoded else {
+        unreachable!()
+    };
+    assert_eq!(groups[0].observation[0].as_ptr().addr() % ALIGN, 0);
+    assert_eq!(
+        groups[0].history[0].observation[0].as_ptr().addr() % ALIGN,
+        0
+    );
+}

@@ -97,6 +97,7 @@ pub use lockstep::{
 };
 pub use model::{
     decode_model_reply, decode_model_request, encode_model_reply, encode_model_request,
+    encode_model_request_into,
 };
 pub use pair::{
     decode_pair_commit, decode_pair_nonce, decode_pair_reply, decode_pair_request,

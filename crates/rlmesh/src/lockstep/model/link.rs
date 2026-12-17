@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rlmesh_session::address::{Address, LEASE_GRACE, Placed, SessionAddress, place};
-use rlmesh_session::transport::{Transport, payload_bytes};
-use rlmesh_session::wire::codec::{decode_model_reply, encode_model_request};
+use rlmesh_session::segments::Segments;
+use rlmesh_session::transport::{Transport, payload_bytes, segmented_payload};
+use rlmesh_session::wire::codec::{decode_model_reply, encode_model_request_into};
 use rlmesh_session::wire::{
     EndpointTiming, ModelReply, ModelRequest, ParticipantId, PriorityClass, Role,
 };
@@ -67,11 +68,13 @@ impl ModelLink {
     ) -> Result<(ModelReply, Option<EndpointTiming>), GymError> {
         let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
         let started = tokio::time::Instant::now();
+        let mut encoded = Segments::new();
+        encode_model_request_into(request, &mut encoded);
         let replies = self
             .session
             .control()
             .get(&self.key)
-            .payload(encode_model_request(request))
+            .payload(segmented_payload(encoded.finish()))
             .consolidation(ConsolidationMode::None)
             .priority(Priority::RealTime)
             .congestion_control(CongestionControl::Block)
