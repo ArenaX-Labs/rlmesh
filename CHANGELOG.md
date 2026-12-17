@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-17
+
+RLMesh 0.1.1 is a patch release that removes most of the time a step spent outside the environment when it returns an image observation. The wire (`rlmesh-wire-v1`), the `2026.06` edition and the public API are unchanged, and a 0.1.1 peer works with a 0.1.0 peer in either direction.
+
+### Changed
+
+- Checking a Box value against its space no longer expands every element into temporaries. An integer dtype whose whole range lies within the bounds is not scanned, and other bounds are scanned in place; the verdict, the element it names and its message are unchanged. Measured on one machine over TCP, a step returning a 640x480 `uint8` image drops from about 25 ms to about 0.5 ms, 1280x720 from about 160 ms to about 1.3 ms, and 1920x1080 from about 335 ms to about 4 ms; a model predict on a 640x480 observation drops from about 9.5 ms to about 0.65 ms.
+- A served Python environment classifies each observation against its space once, while encoding it, instead of twice.
+- Encoding a NumPy observation skips the integer range check when the array's dtype cannot hold a value outside the space's dtype, and copies the array's bytes once instead of twice.
+- A single-lane reply, and a native `Tensor` passed as a Box value, share their bytes with the outgoing message instead of copying them.
+- `rustls`, `rustls-webpki`, `webpki-root-certs`, `serde_json`, `url`, `tokio`, `rustix`, and `pulldown-cmark` move to releases that fix published security advisories.
+
+### Fixed
+
+- Env and model servers set `TCP_NODELAY` on accepted connections. Over TCP, a reply of two or more HTTP/2 frames under about 64 KB, such as an observation between 16 KB and 70 KB, waited about 40 ms on the client's delayed ACK.
+- `RemoteEnv` and `RemoteVectorEnv` calls no longer wait about 1 ms for a timer tick before each request is sent.
+- An `int64` observation within 512 of the type's maximum is no longer rejected as "not representable in its range" for an `int64` space on older NumPy 1.x releases (seen on 1.23.5; 1.26.4 was not affected).
+
 ## [0.1.0] - 2026-09-23
 
 RLMesh connects models to environments across process, dependency, and machine boundaries with a Gymnasium-style API. RLMesh 0.1.0 ships the sealed `2026.06` edition and retains `rlmesh-wire-v1`. Declare the edition a model or environment was authored against to keep its behavior across package upgrades. The runtime selects a shared edition and refuses interactions a peer cannot express; see the compatibility policy for the contract and its current test coverage.
@@ -101,5 +119,6 @@ RLMesh connects models to environments across process, dependency, and machine b
 - The describe envelope's `runtime` block advertises the edition handshake under the wire's names: `protocol_generation`, `supported_workflow_editions`, and `preferred_workflow_edition`, and `rlmesh.build_info().supported_workflow_editions` lists the editions a build can drive.
 - `python -m rlmesh.serve` warns at startup when the served model declares no `spec`: the managed probe cannot synthesize inputs for it.
 
-[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.1.0

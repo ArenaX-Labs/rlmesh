@@ -44,7 +44,7 @@ static inline int rlmesh_abi_check(void) { return RLMESH_ABI_VERSION == rlmesh_a
  * compatibility on these; use RLMESH_ABI_VERSION / rlmesh_abi_check(). */
 #define RLMESH_ABI_VERSION_MAJOR 0
 #define RLMESH_ABI_VERSION_MINOR 1
-#define RLMESH_ABI_VERSION_PATCH 0
+#define RLMESH_ABI_VERSION_PATCH 1
 
 RLMESH_API uint32_t rlmesh_abi_version_major(void);
 RLMESH_API uint32_t rlmesh_abi_version_minor(void);
