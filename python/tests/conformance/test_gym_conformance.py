@@ -851,15 +851,97 @@ def median_step(env: str, steps: int) -> float:
     return statistics.median(latencies)
 
 
-PERF = {
-    "cartpole": ("cartpole", 2000, 0.0005),
-    "image_224": ("(224, 224, 3)", 500, 0.001),
-    "image_1080p": ("(1080, 1920, 3)", 100, 0.02),
-}
+ANSWER_IN_A_CHILD = """
+import socket, sys
+
+reply = bytes(int(sys.argv[1]))
+listener = socket.create_server(("127.0.0.1", 0))
+print(listener.getsockname()[1], flush=True)
+peer, _ = listener.accept()
+peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+while peer.recv(1):
+    peer.sendall(reply)
+"""
+
+
+@contextmanager
+def answered_by_a_child(nbytes: int) -> Iterator[Callable[[], object]]:
+    import socket
+    import subprocess
+    import sys
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", ANSWER_IN_A_CHILD, str(nbytes)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None
+    try:
+        port = int(child.stdout.readline())
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as peer:
+            peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            reply = bytearray(nbytes)
+
+            def round_trip() -> None:
+                peer.sendall(b"x")
+                rest = memoryview(reply)
+                while rest:
+                    received = peer.recv_into(rest)
+                    if not received:
+                        raise ConnectionError("the answering child went away")
+                    rest = rest[received:]
+
+            yield round_trip
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def seconds(call: Callable[[], object]) -> float:
+    started = time.perf_counter()
+    call()
+    return time.perf_counter() - started
 
 
 @pytest.mark.perf
-@pytest.mark.parametrize("case", sorted(PERF))
-def test_a_two_process_step_is_fast(case: str) -> None:
-    env, steps, budget = PERF[case]
-    assert median_step(env, steps) < budget
+def test_a_two_process_step_is_fast() -> None:
+    assert median_step("cartpole", 2000) < 0.0005
+
+
+IMAGES = {
+    "image_224": ((224, 224, 3), 500),
+    "image_480p": ((480, 640, 3), 300),
+    "image_720p": ((720, 1280, 3), 200),
+    "image_1080p": ((1080, 1920, 3), 100),
+}
+PASSES = 14
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("case", sorted(IMAGES))
+def test_an_image_step_stays_within_reach_of_a_socket_round_trip(case: str) -> None:
+    shape, rounds = IMAGES[case]
+    nbytes = math.prod(shape)
+    with (
+        served_in_a_child(str(shape)) as image,
+        served_in_a_child("(1, 1, 3)") as pixel,
+        answered_by_a_child(nbytes) as round_trip,
+    ):
+        image.reset(seed=0)
+        pixel.reset(seed=0)
+        samples = [
+            (
+                seconds(lambda: image.step(0)),
+                seconds(lambda: pixel.step(0)),
+                seconds(round_trip),
+            )
+            for _ in range(rounds)
+        ]
+    step, empty, carried = (
+        statistics.median(column) for column in zip(*samples, strict=True)
+    )
+    assert step < 2 * empty + PASSES * carried, (
+        f"a step took {step * 1e3:.3f} ms; one with a single pixel takes "
+        f"{empty * 1e3:.3f} ms and a socket carries the observation's {nbytes} "
+        f"bytes in {carried * 1e3:.3f} ms"
+    )
