@@ -60,7 +60,7 @@ pub fn decode_leaves(leaves: &[Bytes], spec: &SpaceSpec) -> Result<SpaceValue, L
     let values = leaves
         .iter()
         .zip(specs)
-        .map(|(bytes, leaf_spec)| decode_leaf(bytes, leaf_spec))
+        .map(|(bytes, leaf_spec)| decode_whole_leaf(bytes, leaf_spec))
         .collect::<Result<Vec<_>, _>>()?;
     native::assemble_value(spec, values).map_err(structural_decode)
 }
@@ -81,7 +81,7 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
         } else {
             // A fixed-stride slab has no per-lane framing: a wrong-arity lane would be re-sliced across lanes on decode.
             let stride = leaf_stride(leaf_spec)?;
-            let mut buf = Vec::with_capacity(stride.saturating_mul(lanes.len()));
+            let mut slab = Slab::new(stride, lanes.len());
             for (lane, leaf_value) in column.enumerate() {
                 let leaf = encode_leaf(leaf_value, leaf_spec)?;
                 if leaf.len() != stride {
@@ -90,9 +90,9 @@ pub fn encode_leaf_slab(values: &[SpaceValue], spec: &SpaceSpec) -> Result<Vec<B
                         leaf.len()
                     )));
                 }
-                buf.extend_from_slice(&leaf);
+                slab.push(leaf);
             }
-            Ok(Bytes::from(buf))
+            Ok(slab.finish())
         }
     };
     let estimated_bytes = specs
@@ -159,6 +159,36 @@ pub fn decode_leaf_slab(
         .collect()
 }
 
+/// One lane's leaf is its own slab: only several lanes are copied together.
+enum Slab {
+    One(Option<Bytes>),
+    Many(Vec<u8>),
+}
+
+impl Slab {
+    fn new(stride: usize, lanes: usize) -> Self {
+        if lanes == 1 {
+            Self::One(None)
+        } else {
+            Self::Many(Vec::with_capacity(stride.saturating_mul(lanes)))
+        }
+    }
+
+    fn push(&mut self, leaf: Bytes) {
+        match self {
+            Self::One(only) => *only = Some(leaf),
+            Self::Many(buf) => buf.extend_from_slice(&leaf),
+        }
+    }
+
+    fn finish(self) -> Bytes {
+        match self {
+            Self::One(only) => only.unwrap_or_default(),
+            Self::Many(buf) => Bytes::from(buf),
+        }
+    }
+}
+
 fn encode_leaf(value: &SpaceValue, spec: &SpaceSpec) -> Result<Bytes, LeafError> {
     match (spec.spec.as_ref(), value) {
         (Some(SpaceKind::Box(_)), SpaceValue::Box(tensor)) => {
@@ -194,6 +224,18 @@ fn encode_leaf(value: &SpaceValue, spec: &SpaceSpec) -> Result<Bytes, LeafError>
             "value kind did not match leaf space {:?}",
             spec.space_type()
         ))),
+    }
+}
+
+/// A leaf that is its whole buffer: a box shares it when it is aligned, so no other lane is
+/// kept alive with it. A buffer that is a slice of a larger one keeps that one alive.
+fn decode_whole_leaf(leaf: &Bytes, spec: &SpaceSpec) -> Result<SpaceValue, LeafError> {
+    match spec.spec.as_ref() {
+        Some(SpaceKind::Box(_)) => Ok(SpaceValue::Box(
+            native::Tensor::from_bytes(leaf.clone(), &spec.shape, spec.dtype)
+                .map_err(|err| LeafError::Decode(format!("invalid box payload: {err}")))?,
+        )),
+        _ => decode_leaf(leaf, spec),
     }
 }
 
@@ -237,7 +279,7 @@ fn decode_leaf(bytes: &[u8], spec: &SpaceSpec) -> Result<SpaceValue, LeafError> 
 }
 
 fn decode_leaf_column(
-    slab: &[u8],
+    slab: &Bytes,
     spec: &SpaceSpec,
     n: usize,
 ) -> Result<Vec<SpaceValue>, LeafError> {
@@ -257,7 +299,10 @@ fn decode_leaf_column(
     if stride == 0 {
         return (0..n).map(|_| decode_leaf(&[], spec)).collect();
     }
-    if slab.len() >= PARALLEL_SLAB_MIN_BYTES && n > 1 {
+    if n == 1 {
+        return Ok(vec![decode_whole_leaf(slab, spec)?]);
+    }
+    if slab.len() >= PARALLEL_SLAB_MIN_BYTES {
         return slab
             .par_chunks(stride)
             .map(|chunk| decode_leaf(chunk, spec))
@@ -453,198 +498,4 @@ fn structural_decode(err: native::errors::SpaceError) -> LeafError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{DType, DictSpec, DiscreteSpec, MultiDiscreteSpec, TextSpec, TupleSpec};
-    use std::collections::BTreeMap;
-
-    fn discrete(dtype: DType) -> SpaceSpec {
-        SpaceSpec {
-            dtype,
-            spec: Some(SpaceKind::Discrete(DiscreteSpec { n: 1000, start: 0 })),
-            ..Default::default()
-        }
-    }
-    fn text() -> SpaceSpec {
-        SpaceSpec {
-            spec: Some(SpaceKind::Text(TextSpec::default())),
-            ..Default::default()
-        }
-    }
-    fn multidiscrete(dtype: DType) -> SpaceSpec {
-        SpaceSpec {
-            shape: vec![2],
-            dtype,
-            spec: Some(SpaceKind::MultiDiscrete(MultiDiscreteSpec {
-                nvec: vec![4, 4],
-                ..Default::default()
-            })),
-        }
-    }
-
-    fn nested() -> SpaceSpec {
-        SpaceSpec {
-            spec: Some(SpaceKind::Dict(DictSpec {
-                keys: vec!["z".into(), "a".into()],
-                spaces: vec![
-                    discrete(DType::Int32),
-                    SpaceSpec {
-                        spec: Some(SpaceKind::Tuple(TupleSpec {
-                            spaces: vec![multidiscrete(DType::Int32), text()],
-                        })),
-                        ..Default::default()
-                    },
-                ],
-            })),
-            ..Default::default()
-        }
-    }
-
-    fn nested_value(d: i64, m: (i64, i64), s: &str) -> SpaceValue {
-        let mut map = BTreeMap::new();
-        map.insert("z".to_string(), SpaceValue::Discrete(d));
-        map.insert(
-            "a".to_string(),
-            SpaceValue::Tuple(vec![
-                SpaceValue::MultiDiscrete(vec![m.0, m.1]),
-                SpaceValue::Text(s.into()),
-            ]),
-        );
-        SpaceValue::Dict(map)
-    }
-
-    #[test]
-    fn single_roundtrip_declared_order_and_dtype_width() {
-        let spec = nested();
-        let value = nested_value(300, (1, 2), "hi");
-        let leaves = encode_leaves(&value, &spec).unwrap();
-        assert_eq!(
-            leaves[0].len(),
-            4,
-            "Discrete encodes at declared dtype width"
-        );
-        assert_eq!(decode_leaves(&leaves, &spec).unwrap(), value);
-    }
-
-    #[test]
-    fn batch_slab_roundtrip_and_n_is_authoritative() {
-        let spec = nested();
-        let lanes = vec![
-            nested_value(1, (0, 1), "a"),
-            nested_value(2, (3, 3), "bb"),
-            nested_value(3, (1, 1), ""),
-        ];
-        let slab = encode_leaf_slab(&lanes, &spec).unwrap();
-        assert_eq!(decode_leaf_slab(&slab, &spec, 3).unwrap(), lanes);
-        assert!(decode_leaf_slab(&slab, &spec, 2).is_err());
-    }
-
-    #[test]
-    fn box_and_multibinary_leaves_roundtrip_as_raw_bytes() {
-        let spec = SpaceSpec {
-            spec: Some(SpaceKind::Tuple(TupleSpec {
-                spaces: vec![
-                    crate::spaces::BoxSpaceBuilder::unbounded(vec![2])
-                        .dtype(DType::Int16)
-                        .build()
-                        .unwrap(),
-                    crate::spaces::MultiBinaryBuilder::shape(vec![3])
-                        .build()
-                        .unwrap(),
-                ],
-            })),
-            ..Default::default()
-        };
-        let lane = |x: i16, flags: [bool; 3]| {
-            let data = [x.to_le_bytes(), (-x).to_le_bytes()].concat();
-            SpaceValue::Tuple(vec![
-                SpaceValue::Box(native::Tensor::from_vec(data, vec![2], DType::Int16).unwrap()),
-                SpaceValue::MultiBinary(flags.to_vec()),
-            ])
-        };
-        let value = lane(300, [true, false, true]);
-        let leaves = encode_leaves(&value, &spec).unwrap();
-        assert_eq!(leaves, [&[0x2C, 0x01, 0xD4, 0xFE][..], &[1, 0, 1][..]]);
-        assert_eq!(decode_leaves(&leaves, &spec).unwrap(), value);
-
-        let lanes = vec![value, lane(-1, [false, false, true])];
-        let slab = encode_leaf_slab(&lanes, &spec).unwrap();
-        assert_eq!(
-            slab[0],
-            &[0x2C, 0x01, 0xD4, 0xFE, 0xFF, 0xFF, 0x01, 0x00][..]
-        );
-        assert_eq!(decode_leaf_slab(&slab, &spec, 2).unwrap(), lanes);
-    }
-
-    #[test]
-    fn batch_encode_rejects_wrong_arity_lane() {
-        let spec = multidiscrete(DType::Uint8);
-        let lanes = vec![
-            SpaceValue::MultiDiscrete(vec![1, 2, 3]),
-            SpaceValue::MultiDiscrete(vec![0]),
-        ];
-        assert!(matches!(
-            encode_leaf_slab(&lanes, &spec),
-            Err(LeafError::LengthMismatch(_))
-        ));
-    }
-
-    #[test]
-    fn encode_rejects_out_of_dtype_range() {
-        let spec = multidiscrete(DType::Uint8);
-        let value = SpaceValue::MultiDiscrete(vec![300, 0]);
-        assert!(matches!(
-            encode_leaves(&value, &spec),
-            Err(LeafError::OutOfRange(_))
-        ));
-    }
-
-    #[test]
-    fn encode_rejects_box_shape_mismatch() {
-        let spec = crate::spaces::BoxSpaceBuilder::scalar(0.0, 255.0, vec![2, 1])
-            .dtype(DType::Uint8)
-            .build()
-            .unwrap();
-        let value = SpaceValue::Box(
-            native::Tensor::from_vec(vec![0u8, 0u8], vec![1, 2], DType::Uint8).unwrap(),
-        );
-        assert!(matches!(
-            encode_leaves(&value, &spec),
-            Err(LeafError::Encode(_))
-        ));
-    }
-
-    #[test]
-    fn decode_rejects_wrong_leaf_length() {
-        let spec = discrete(DType::Int32);
-        assert!(matches!(
-            decode_leaves(&[Bytes::from_static(&[0u8; 3])], &spec),
-            Err(LeafError::LengthMismatch(_))
-        ));
-        let mb = SpaceSpec {
-            shape: vec![3],
-            spec: Some(SpaceKind::MultiBinary(Default::default())),
-            ..Default::default()
-        };
-        assert!(decode_leaves(&[Bytes::from_static(&[1u8, 0, 1, 1])], &mb).is_err());
-
-        let md = multidiscrete(DType::Int16);
-        assert!(matches!(
-            decode_leaves(&[Bytes::from_static(&[0u8; 6])], &md),
-            Err(LeafError::LengthMismatch(_))
-        ));
-        assert!(decode_leaves(&[Bytes::from_static(&[0u8; 2])], &md).is_err());
-    }
-
-    #[test]
-    fn float_to_int_rejects_two_pow_63_boundary() {
-        let two_pow_63 = (i64::MAX as f64) + 1.0 - 1.0;
-        assert_eq!(two_pow_63, 9223372036854775808.0);
-        let err = float_to_int(two_pow_63).expect_err("2^63 is out of i64 range");
-        assert!(err.to_string().contains("out of range"));
-
-        let below = f64::from_bits(two_pow_63.to_bits() - 1);
-        assert_eq!(float_to_int(below).unwrap(), below as i64);
-        assert_eq!(float_to_int(i64::MIN as f64).unwrap(), i64::MIN);
-    }
-}
+mod tests;

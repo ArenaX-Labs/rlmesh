@@ -6,6 +6,7 @@ pub use storage::Storage;
 
 use std::borrow::Cow;
 
+use bytes::Bytes;
 use thiserror::Error;
 
 use crate::dtype::{DType, dtype_size};
@@ -119,6 +120,22 @@ impl Tensor {
             });
         }
         Self::from_storage(Storage::from_slice(data), dtype, shape.to_vec(), None, 0)
+    }
+
+    /// A C-contiguous tensor over `data`: shared without copying when it is 64-byte aligned,
+    /// copied into a fresh 64-byte-aligned buffer otherwise.
+    pub fn from_bytes(data: Bytes, shape: &[i64], dtype: DType) -> Result<Self, TensorError> {
+        if !data.as_ptr().addr().is_multiple_of(storage::ALIGN) {
+            return Self::from_slice(&data, shape, dtype);
+        }
+        let expected = checked_nbytes(shape, dtype)?;
+        if data.len() != expected {
+            return Err(TensorError::ByteLengthMismatch {
+                expected,
+                actual: data.len(),
+            });
+        }
+        Self::from_storage(Storage::from_bytes(data), dtype, shape.to_vec(), None, 0)
     }
 
     /// A zero-filled, 64-byte-aligned C-contiguous tensor.
