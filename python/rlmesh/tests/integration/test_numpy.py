@@ -95,3 +95,51 @@ def test_numpy_asarray_is_writable_copy() -> None:
         rlmesh_numpy.asarray(tensor),
         np.arange(4, dtype=np.float32),
     )
+
+
+def test_a_served_int64_observation_keeps_the_extremes_of_its_dtype() -> None:
+    import rlmesh
+    from rlmesh import spaces
+    from rlmesh.numpy import RemoteEnv
+
+    limits = np.iinfo(np.int64)
+    extremes = np.array([limits.max, limits.min], dtype=np.int64)
+
+    class ExtremesEnv:
+        observation_space = spaces.Box(
+            limits.min, limits.max, shape=(2,), dtype="int64"
+        )
+        action_space = spaces.Discrete(1)
+
+        def reset(
+            self, *, seed: int | None = None, options: dict[str, object] | None = None
+        ) -> tuple[object, dict[str, object]]:
+            _ = seed, options
+            return np.zeros(2, dtype=np.int64), {}
+
+        def step(
+            self, action: object
+        ) -> tuple[object, float, bool, bool, dict[str, object]]:
+            _ = action
+            return extremes, 0.0, False, False, {}
+
+        def close(self) -> None:
+            return None
+
+    try:
+        server = rlmesh.EnvServer(ExtremesEnv(), host="127.0.0.1", port=0)
+    except ConnectionError as exc:
+        if "Operation not permitted" in str(exc):
+            pytest.skip("local tcp bind is not permitted in this environment")
+        raise
+    server.start()
+    try:
+        remote = RemoteEnv(server.address)
+        remote.reset(seed=0)
+        observation, _, _, _, _ = remote.step(0)
+        remote.close()
+    finally:
+        server.shutdown()
+
+    assert observation.dtype == np.int64
+    np.testing.assert_array_equal(observation, extremes)
