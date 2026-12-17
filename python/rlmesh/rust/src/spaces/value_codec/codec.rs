@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use pyo3::buffer::PyUntypedBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
@@ -156,8 +157,9 @@ pub(super) fn py_any_to_space_value_unchecked(
     backend: ValueBackend,
 ) -> PyResult<SpaceValue> {
     Ok(match space.spec.as_ref() {
-        Some(SpaceKind::Box(_)) => SpaceValue::Box(
-            Tensor::from_vec(
+        Some(SpaceKind::Box(_)) => SpaceValue::Box(match shared_native_tensor(value, space)? {
+            Some(tensor) => tensor,
+            None => Tensor::from_vec(
                 encode_array_like_value_with_backend(py, value, space, backend)?,
                 space.shape.clone(),
                 space.dtype,
@@ -165,7 +167,7 @@ pub(super) fn py_any_to_space_value_unchecked(
             .map_err(|err| {
                 pyo3::exceptions::PyValueError::new_err(format!("invalid box value: {err}"))
             })?,
-        ),
+        }),
         Some(SpaceKind::Discrete(_)) => {
             let unwrapped = scalar_from_native_tensor(value)?;
             let normalized = normalize_space_value_input(unwrapped.as_ref().unwrap_or(value))?;
@@ -377,7 +379,10 @@ fn encode_with_numpy(
         .getattr("kind")?
         .extract::<String>()?;
     // Reject out-of-range integers: the asarray cast would silently wrap (300 -> 44 for uint8).
-    if resolve_dtype(space.dtype).is_integer() && matches!(kind.as_str(), "f" | "i" | "u" | "b") {
+    if resolve_dtype(space.dtype).is_integer()
+        && matches!(kind.as_str(), "f" | "i" | "u" | "b")
+        && !casts_exactly(&numpy, &source, &kind, dtype_name)?
+    {
         // A float for an integer dtype coerces only when every element is finite,
         // exactly integral and in range: never truncate or wrap silently.
         if kind == "f" {
@@ -408,9 +413,55 @@ fn encode_with_numpy(
     }
 
     let array = numpy.getattr("asarray")?.call1((&source, dtype_name))?;
-
+    if let Some(bytes) = contiguous_bytes(&array) {
+        return Ok(bytes);
+    }
     let bytes_obj = array.call_method0("tobytes")?;
     bytes_obj.extract::<Vec<u8>>()
+}
+
+/// Whether every value an integer or bool array can hold fits `dtype_name`.
+fn casts_exactly(
+    numpy: &Bound<'_, PyModule>,
+    source: &Bound<'_, PyAny>,
+    kind: &str,
+    dtype_name: &str,
+) -> PyResult<bool> {
+    if kind == "f" {
+        return Ok(false);
+    }
+    numpy
+        .getattr("can_cast")?
+        .call1((source.getattr("dtype")?, dtype_name, "safe"))?
+        .is_truthy()
+}
+
+/// The element bytes of a C-contiguous buffer exporter, in one copy.
+#[allow(unsafe_code)]
+fn contiguous_bytes(array: &Bound<'_, PyAny>) -> Option<Vec<u8>> {
+    let buffer = PyUntypedBuffer::get(array).ok()?;
+    if !buffer.is_c_contiguous() {
+        return None;
+    }
+    let len = buffer.len_bytes();
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: a C-contiguous buffer is `len_bytes` readable bytes at `buf_ptr`, and the view
+    // holds its exporter while they are copied under the GIL.
+    Some(unsafe { std::slice::from_raw_parts(buffer.buf_ptr().cast::<u8>(), len) }.to_vec())
+}
+
+/// A native tensor that already is the space's value, sharing its storage.
+fn shared_native_tensor(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> PyResult<Option<Tensor>> {
+    let Some(tensor) = extract_tensor(value)? else {
+        return Ok(None);
+    };
+    let inner = &tensor.inner;
+    if inner.dtype() != space.dtype || !inner.is_contiguous() {
+        return Ok(None);
+    }
+    Ok(inner.reshape(&space.shape).ok())
 }
 
 fn encode_native_tensor(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> PyResult<Option<Vec<u8>>> {
