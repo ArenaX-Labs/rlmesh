@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use pyo3::buffer::PyUntypedBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
@@ -8,7 +7,9 @@ use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform};
 
 use super::ValueBackend;
 use super::normalization::normalize_space_value_input;
-use crate::spaces::tensor::{extract_tensor, make_tensor, wrap_native_tensor};
+use crate::spaces::tensor::{
+    extract_tensor, make_tensor, with_contiguous_bytes, wrap_native_tensor,
+};
 use crate::spaces::utils::dtype_name;
 
 pub(crate) fn space_value_to_py_with_backend<'py>(
@@ -250,7 +251,7 @@ fn box_tensor(
         }
     } else if backend.prefers_numpy(py)? {
         let array = numpy_array(py, value, space)?;
-        let copied = with_contiguous_bytes(&array, |bytes| {
+        let copied = with_contiguous_bytes(&array, |_, bytes| {
             Tensor::from_slice(bytes, &space.shape, space.dtype)
         });
         return match copied {
@@ -387,7 +388,7 @@ fn encode_with_numpy(
     space: &SpaceSpec,
 ) -> PyResult<Vec<u8>> {
     let array = numpy_array(py, value, space)?;
-    if let Some(bytes) = with_contiguous_bytes(&array, <[u8]>::to_vec) {
+    if let Some(bytes) = with_contiguous_bytes(&array, |_, bytes| bytes.to_vec()) {
         return Ok(bytes);
     }
     gathered_bytes(&array)
@@ -468,24 +469,6 @@ fn casts_exactly(
         .getattr("can_cast")?
         .call1((source.getattr("dtype")?, dtype_name, "safe"))?
         .is_truthy()
-}
-
-/// Runs `read` on the element bytes of a C-contiguous buffer exporter, without copying them.
-#[allow(unsafe_code)]
-fn with_contiguous_bytes<R>(array: &Bound<'_, PyAny>, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    let buffer = PyUntypedBuffer::get(array).ok()?;
-    if !buffer.is_c_contiguous() {
-        return None;
-    }
-    let len = buffer.len_bytes();
-    if len == 0 {
-        return Some(read(&[]));
-    }
-    // SAFETY: a C-contiguous buffer is `len_bytes` readable bytes at `buf_ptr`, and the view
-    // holds its exporter while `read` runs under the GIL.
-    Some(read(unsafe {
-        std::slice::from_raw_parts(buffer.buf_ptr().cast::<u8>(), len)
-    }))
 }
 
 /// A native tensor that already is the space's value, sharing its storage.

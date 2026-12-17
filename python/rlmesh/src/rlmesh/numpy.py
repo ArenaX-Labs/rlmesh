@@ -116,10 +116,15 @@ def from_array(array: object) -> Tensor | PrimitiveValue:
         raise ValueError("bfloat16 is not supported on the wire; cast to float32 first")
     contiguous = cast(NumpyArray, np.ascontiguousarray(ndarray))
     return Tensor(
-        contiguous.tobytes(order="C"),
-        list(contiguous.shape),
-        str(contiguous.dtype),
+        _element_bytes(contiguous), list(contiguous.shape), str(contiguous.dtype)
     )
+
+
+def _element_bytes(contiguous: NumpyArray) -> object:
+    try:
+        return memoryview(cast("Any", contiguous)).cast("B")
+    except (BufferError, TypeError, ValueError):
+        return contiguous.tobytes(order="C")
 
 
 def _encode_leaf(value: object) -> object:
