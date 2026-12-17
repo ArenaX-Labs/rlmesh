@@ -350,6 +350,16 @@ pub fn f64_to_f16_bits(value: f64) -> u16 {
 /// Strict: trailing bytes that do not form a whole element are an error.
 /// `u64` values above `i64::MAX` wrap; [`Scalar`] has no unsigned variant.
 pub fn decode_scalars(bytes: &[u8], dtype: DType) -> Result<Vec<Scalar>, ScalarError> {
+    let elem = scalar_width(bytes, dtype)?;
+    Ok(bytes
+        .chunks_exact(elem)
+        .map(|chunk| decode_scalar(chunk, dtype))
+        .collect())
+}
+
+/// The element size of `dtype`, after checking that `bytes` holds a whole
+/// number of elements.
+pub(crate) fn scalar_width(bytes: &[u8], dtype: DType) -> Result<usize, ScalarError> {
     if dtype == DType::Unspecified {
         return Err(ScalarError::UnspecifiedDtype);
     }
@@ -361,24 +371,27 @@ pub fn decode_scalars(bytes: &[u8], dtype: DType) -> Result<Vec<Scalar>, ScalarE
             dtype,
         });
     }
-    let decode_one = |chunk: &[u8]| -> Scalar {
-        match dtype {
-            DType::Bool => Scalar::Bool(chunk[0] != 0),
-            DType::Uint8 => Scalar::Int(chunk[0] as i64),
-            DType::Int8 => Scalar::Int(chunk[0] as i8 as i64),
-            DType::Int16 => Scalar::Int(i16::from_le_bytes(le_bytes(chunk)) as i64),
-            DType::Uint16 => Scalar::Int(u16::from_le_bytes(le_bytes(chunk)) as i64),
-            DType::Int32 => Scalar::Int(i32::from_le_bytes(le_bytes(chunk)) as i64),
-            DType::Uint32 => Scalar::Int(u32::from_le_bytes(le_bytes(chunk)) as i64),
-            DType::Int64 => Scalar::Int(i64::from_le_bytes(le_bytes(chunk))),
-            DType::Uint64 => Scalar::Int(u64::from_le_bytes(le_bytes(chunk)) as i64),
-            DType::Float16 => Scalar::Float(f16::from_le_bytes(le_bytes(chunk)).to_f64()),
-            DType::Float32 => Scalar::Float(f32::from_le_bytes(le_bytes(chunk)) as f64),
-            DType::Float64 => Scalar::Float(f64::from_le_bytes(le_bytes(chunk))),
-            DType::Unspecified => unreachable!("checked above"),
-        }
-    };
-    Ok(bytes.chunks_exact(elem).map(decode_one).collect())
+    Ok(elem)
+}
+
+/// Decode the one element held by `chunk`, which must be exactly one element
+/// of a specified `dtype` wide.
+pub(crate) fn decode_scalar(chunk: &[u8], dtype: DType) -> Scalar {
+    match dtype {
+        DType::Bool => Scalar::Bool(chunk[0] != 0),
+        DType::Uint8 => Scalar::Int(chunk[0] as i64),
+        DType::Int8 => Scalar::Int(chunk[0] as i8 as i64),
+        DType::Int16 => Scalar::Int(i16::from_le_bytes(le_bytes(chunk)) as i64),
+        DType::Uint16 => Scalar::Int(u16::from_le_bytes(le_bytes(chunk)) as i64),
+        DType::Int32 => Scalar::Int(i32::from_le_bytes(le_bytes(chunk)) as i64),
+        DType::Uint32 => Scalar::Int(u32::from_le_bytes(le_bytes(chunk)) as i64),
+        DType::Int64 => Scalar::Int(i64::from_le_bytes(le_bytes(chunk))),
+        DType::Uint64 => Scalar::Int(u64::from_le_bytes(le_bytes(chunk)) as i64),
+        DType::Float16 => Scalar::Float(f16::from_le_bytes(le_bytes(chunk)).to_f64()),
+        DType::Float32 => Scalar::Float(f32::from_le_bytes(le_bytes(chunk)) as f64),
+        DType::Float64 => Scalar::Float(f64::from_le_bytes(le_bytes(chunk))),
+        DType::Unspecified => unreachable!("an unspecified dtype has no elements"),
+    }
 }
 
 fn le_bytes<const N: usize>(chunk: &[u8]) -> [u8; N] {

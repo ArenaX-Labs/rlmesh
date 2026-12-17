@@ -1,13 +1,16 @@
 use crate::BoxBounds;
-use crate::dtype::DType;
+use crate::dtype::{DType, dtype_size};
 use crate::errors::{SpaceError, err_space};
-use crate::scalar::{Scalar, decode_scalars};
+use crate::scalar::{Scalar, decode_scalar, decode_scalars, scalar_width};
 use crate::spaces::{Conformance, SpaceKind, SpaceSpec, SpaceValue};
 
 /// A per-element low/high bound. `None` means "unbounded on this side" so
 /// integer bounds never have to invent a sentinel that collides with a real
 /// value (`i64::MIN`/`u64::MAX` are legitimate bounds).
 type Bound = (Option<Scalar>, Option<Scalar>);
+
+/// Elements folded per step of an interval scan before looking at the result.
+const SCAN_BLOCK: usize = 1024;
 
 pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> Conformance {
     let tensor = match value {
@@ -46,15 +49,234 @@ pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> 
         ));
     }
 
-    let numel = tensor.numel();
-    let bounds = match box_bounds(space, numel, dtype, path) {
+    let bounds = match box_bounds(space, tensor.numel(), dtype, path) {
         Ok(bounds) => bounds,
         Err(err) => return Conformance::Structural(err),
     };
 
-    let data = tensor.to_contiguous_bytes();
-    let values = match decode_scalars(&data, dtype) {
-        Ok(values) => values,
+    // A NaN is never a member of any space, so it is a structural rejection
+    // that outranks an out-of-bounds element found earlier in the tensor; an
+    // out-of-bounds value is only a range deviation the serving side may
+    // tolerate.
+    let (nan, range) = match Scan::plan(&bounds, dtype) {
+        Scan::Skip => return Conformance::Ok,
+        Scan::IntInterval { low, high } => {
+            let data = tensor.to_contiguous_bytes();
+            (None, first_outside_int(&data, dtype, low, high))
+        }
+        Scan::FloatInterval { low, high } => {
+            let data = tensor.to_contiguous_bytes();
+            first_nan_and_outside_float(&data, dtype, low, high)
+        }
+        Scan::Elementwise => {
+            return conform_elementwise(&tensor.to_contiguous_bytes(), dtype, &bounds, path);
+        }
+    };
+
+    if let Some(index) = nan {
+        return Conformance::Structural(nan_error(path, index));
+    }
+    let deviation = range.and_then(|index| {
+        let width = dtype_size(dtype);
+        let data = tensor.to_contiguous_bytes();
+        let value = decode_scalar(&data[index * width..(index + 1) * width], dtype);
+        let (low, high) = bounds.at(index, dtype);
+        box_scalar_range(value, low.as_ref(), high.as_ref(), dtype, path, index)
+    });
+    match deviation {
+        Some(err) => Conformance::Range(err),
+        None => Conformance::Ok,
+    }
+}
+
+/// How a Box value's elements are checked against its bounds.
+#[derive(Debug, PartialEq)]
+enum Scan {
+    /// An integer dtype whose whole range lies within the bounds: no element
+    /// can deviate, so none is read.
+    Skip,
+    /// Integer elements against one inclusive interval inside the dtype's range.
+    IntInterval { low: i128, high: i128 },
+    /// Float elements against one interval; an absent bound is an infinity.
+    FloatInterval { low: f64, high: f64 },
+    /// Every element decoded and compared against its own bounds.
+    Elementwise,
+}
+
+impl Scan {
+    fn plan(bounds: &Bounds<'_>, dtype: DType) -> Self {
+        let Bounds::Uniform((low, high)) = bounds else {
+            return Scan::Elementwise;
+        };
+        if let Some((min, max)) = int_range(dtype) {
+            let low = low.map_or(i128::MIN, |bound| lowest_admitted(bound, dtype));
+            let high = high.map_or(i128::MAX, |bound| highest_admitted(bound, dtype));
+            if low <= min && high >= max {
+                return Scan::Skip;
+            }
+            if dtype == DType::Bool || low > max || high < min {
+                return Scan::Elementwise;
+            }
+            return Scan::IntInterval {
+                low: low.max(min),
+                high: high.min(max),
+            };
+        }
+        match (
+            dtype,
+            float_bound(*low, f64::NEG_INFINITY),
+            float_bound(*high, f64::INFINITY),
+        ) {
+            (DType::Float32 | DType::Float64, Some(low), Some(high)) => {
+                Scan::FloatInterval { low, high }
+            }
+            _ => Scan::Elementwise,
+        }
+    }
+}
+
+/// The value range of an integer or bool dtype; `None` for the float dtypes.
+fn int_range(dtype: DType) -> Option<(i128, i128)> {
+    Some(match dtype {
+        DType::Bool => (0, 1),
+        DType::Uint8 => (u8::MIN.into(), u8::MAX.into()),
+        DType::Uint16 => (u16::MIN.into(), u16::MAX.into()),
+        DType::Uint32 => (u32::MIN.into(), u32::MAX.into()),
+        DType::Uint64 => (u64::MIN.into(), u64::MAX.into()),
+        DType::Int8 => (i8::MIN.into(), i8::MAX.into()),
+        DType::Int16 => (i16::MIN.into(), i16::MAX.into()),
+        DType::Int32 => (i32::MIN.into(), i32::MAX.into()),
+        DType::Int64 => (i64::MIN.into(), i64::MAX.into()),
+        DType::Float16 | DType::Float32 | DType::Float64 | DType::Unspecified => return None,
+    })
+}
+
+/// The smallest integer a low bound admits. A NaN bound is unordered and so
+/// excludes nothing.
+fn lowest_admitted(bound: Scalar, dtype: DType) -> i128 {
+    match bound {
+        Scalar::Float(value) if value.is_nan() => i128::MIN,
+        Scalar::Float(value) => value.ceil() as i128,
+        integral => int_value(integral, dtype),
+    }
+}
+
+/// The largest integer a high bound admits.
+fn highest_admitted(bound: Scalar, dtype: DType) -> i128 {
+    match bound {
+        Scalar::Float(value) if value.is_nan() => i128::MAX,
+        Scalar::Float(value) => value.floor() as i128,
+        integral => int_value(integral, dtype),
+    }
+}
+
+fn int_value(scalar: Scalar, dtype: DType) -> i128 {
+    if dtype == DType::Uint64 {
+        scalar.as_u64().into()
+    } else {
+        scalar.as_i64().into()
+    }
+}
+
+/// A float dtype's bound as an `f64`, `unbounded` when absent. `None` when the
+/// bound is not a float and so needs the exact mixed comparison.
+fn float_bound(bound: Option<Scalar>, unbounded: f64) -> Option<f64> {
+    match bound {
+        None => Some(unbounded),
+        Some(Scalar::Float(value)) => Some(value),
+        Some(_) => None,
+    }
+}
+
+/// Index of the first `N`-byte element of `data` that `hit` matches.
+fn first_where<const N: usize>(data: &[u8], hit: impl Fn(&[u8; N]) -> bool) -> Option<usize> {
+    let (elements, _) = data.as_chunks::<N>();
+    for (block_index, block) in elements.chunks(SCAN_BLOCK).enumerate() {
+        if block.iter().fold(false, |any, element| any | hit(element)) {
+            return block
+                .iter()
+                .position(&hit)
+                .map(|index| block_index * SCAN_BLOCK + index);
+        }
+    }
+    None
+}
+
+/// Index of the first integer element outside `low..=high`, both of which lie
+/// within `dtype`'s range.
+fn first_outside_int(data: &[u8], dtype: DType, low: i128, high: i128) -> Option<usize> {
+    macro_rules! scan {
+        ($ty:ty) => {{
+            let (low, high) = (low as $ty, high as $ty);
+            first_where(data, |element| {
+                let value = <$ty>::from_le_bytes(*element);
+                (value < low) | (value > high)
+            })
+        }};
+    }
+    match dtype {
+        DType::Uint8 => scan!(u8),
+        DType::Uint16 => scan!(u16),
+        DType::Uint32 => scan!(u32),
+        DType::Uint64 => scan!(u64),
+        DType::Int8 => scan!(i8),
+        DType::Int16 => scan!(i16),
+        DType::Int32 => scan!(i32),
+        DType::Int64 => scan!(i64),
+        _ => unreachable!("only an integer dtype plans an integer interval scan"),
+    }
+}
+
+/// Indices of the first NaN element and of the first element outside
+/// `low..=high`. The scan stops at the first NaN.
+fn first_nan_and_outside_float(
+    data: &[u8],
+    dtype: DType,
+    low: f64,
+    high: f64,
+) -> (Option<usize>, Option<usize>) {
+    macro_rules! scan {
+        ($ty:ty) => {{
+            let (elements, _) = data.as_chunks::<{ size_of::<$ty>() }>();
+            let value =
+                |element: &[u8; size_of::<$ty>()]| f64::from(<$ty>::from_le_bytes(*element));
+            let outside = |value: f64| (low > value) | (value > high);
+            let mut range = None;
+            for (block_index, block) in elements.chunks(SCAN_BLOCK).enumerate() {
+                let start = block_index * SCAN_BLOCK;
+                let (any_nan, any_outside) =
+                    block.iter().fold((false, false), |(nan, out), element| {
+                        let value = value(element);
+                        (nan | value.is_nan(), out | outside(value))
+                    });
+                if any_outside && range.is_none() {
+                    range = block
+                        .iter()
+                        .position(|element| outside(value(element)))
+                        .map(|index| start + index);
+                }
+                if any_nan {
+                    let nan = block
+                        .iter()
+                        .position(|element| value(element).is_nan())
+                        .map(|index| start + index);
+                    return (nan, range);
+                }
+            }
+            (None, range)
+        }};
+    }
+    match dtype {
+        DType::Float32 => scan!(f32),
+        DType::Float64 => scan!(f64),
+        _ => unreachable!("only float32 and float64 plan a float interval scan"),
+    }
+}
+
+/// Decode and check one element at a time, each against its own bounds.
+fn conform_elementwise(data: &[u8], dtype: DType, bounds: &Bounds<'_>, path: &str) -> Conformance {
+    let width = match scalar_width(data, dtype) {
+        Ok(width) => width,
         Err(err) => {
             return Conformance::Structural(SpaceError::invalid(
                 path,
@@ -63,24 +285,19 @@ pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> 
         }
     };
 
-    // One scan. A NaN is never a member of any space, so it is a structural
-    // rejection that outranks an out-of-bounds element found earlier in the
-    // tensor; an out-of-bounds value is only a range deviation the serving side
-    // may tolerate. Keep scanning every element for NaN even after a range
-    // deviation is recorded so a later NaN can still take priority.
+    // Keep scanning every element for NaN even after a range deviation is
+    // recorded so a later NaN can still take priority.
     let mut range: Option<SpaceError> = None;
-    for (index, value) in values.iter().enumerate() {
+    for (index, chunk) in data.chunks_exact(width).enumerate() {
+        let value = decode_scalar(chunk, dtype);
         if let Scalar::Float(v) = value
             && v.is_nan()
         {
-            return Conformance::Structural(SpaceError::invalid(
-                path,
-                format!("Box value at element {index} is NaN"),
-            ));
+            return Conformance::Structural(nan_error(path, index));
         }
         if range.is_none() {
-            let (low, high) = &bounds[index];
-            range = box_scalar_range(*value, low.as_ref(), high.as_ref(), dtype, path, index);
+            let (low, high) = bounds.at(index, dtype);
+            range = box_scalar_range(value, low.as_ref(), high.as_ref(), dtype, path, index);
         }
     }
 
@@ -90,16 +307,53 @@ pub(crate) fn conform_box(space: &SpaceSpec, value: &SpaceValue, path: &str) -> 
     }
 }
 
-/// Resolve per-element bounds for every dtype, comparing in the dtype's native
-/// domain. Float bounds carried as `double` (`Uniform`/`Elementwise`) are
-/// decoded as `Scalar::Float`; dtype-typed byte bounds are decoded with the
-/// space's dtype so integer ranges stay exact.
-fn box_bounds(
-    space: &SpaceSpec,
+fn nan_error(path: &str, index: usize) -> SpaceError {
+    SpaceError::invalid(path, format!("Box value at element {index} is NaN"))
+}
+
+/// A Box's bounds, resolved once per check and read per element, comparing in
+/// the dtype's native domain. Float bounds carried as `double`
+/// (`Uniform`/`Elementwise`) read as `Scalar::Float`; dtype-typed byte bounds
+/// are decoded with the space's dtype so integer ranges stay exact.
+enum Bounds<'a> {
+    /// One pair for every element.
+    Uniform(Bound),
+    Elementwise {
+        low: &'a [f64],
+        high: &'a [f64],
+    },
+    /// Per-element bounds as the little-endian bytes of `width`-byte scalars.
+    TypedElementwise {
+        low: &'a [u8],
+        high: &'a [u8],
+        width: usize,
+    },
+}
+
+impl Bounds<'_> {
+    fn at(&self, index: usize, dtype: DType) -> Bound {
+        match self {
+            Bounds::Uniform(bound) => *bound,
+            Bounds::Elementwise { low, high } => {
+                (finite_float(low[index]), finite_float(high[index]))
+            }
+            Bounds::TypedElementwise { low, high, width } => {
+                let element = index * width..(index + 1) * width;
+                (
+                    Some(decode_scalar(&low[element.clone()], dtype)),
+                    Some(decode_scalar(&high[element], dtype)),
+                )
+            }
+        }
+    }
+}
+
+fn box_bounds<'a>(
+    space: &'a SpaceSpec,
     numel: usize,
     dtype: DType,
     path: &str,
-) -> Result<Vec<Bound>, SpaceError> {
+) -> Result<Bounds<'a>, SpaceError> {
     let spec = match &space.spec {
         Some(SpaceKind::Box(spec)) => spec,
         _ => return err_space!(path, "space is not Box"),
@@ -107,8 +361,7 @@ fn box_bounds(
 
     Ok(match &spec.bounds {
         Some(BoxBounds::Uniform(bounds)) => {
-            let bound = (finite_float(bounds.low), finite_float(bounds.high));
-            vec![bound; numel]
+            Bounds::Uniform((finite_float(bounds.low), finite_float(bounds.high)))
         }
         // Elementwise bounds carry one value per element; the validator
         // guarantees low.len() == high.len() == numel, so a length mismatch
@@ -126,27 +379,26 @@ fn box_bounds(
                     )
                 );
             }
-            bounds
-                .low
-                .iter()
-                .zip(bounds.high.iter())
-                .map(|(lo, hi)| (finite_float(*lo), finite_float(*hi)))
-                .collect()
+            Bounds::Elementwise {
+                low: &bounds.low,
+                high: &bounds.high,
+            }
         }
         Some(BoxBounds::TypedUniform(bounds)) => {
             let low = decode_typed_bounds(&bounds.low, 1, dtype, path)?;
             let high = decode_typed_bounds(&bounds.high, 1, dtype, path)?;
-            vec![(Some(low[0]), Some(high[0])); numel]
+            Bounds::Uniform((Some(low[0]), Some(high[0])))
         }
         Some(BoxBounds::TypedElementwise(bounds)) => {
-            let low = decode_typed_bounds(&bounds.low, numel, dtype, path)?;
-            let high = decode_typed_bounds(&bounds.high, numel, dtype, path)?;
-            low.into_iter()
-                .zip(high)
-                .map(|(lo, hi)| (Some(lo), Some(hi)))
-                .collect()
+            let width = check_typed_bounds(&bounds.low, numel, dtype, path)?;
+            check_typed_bounds(&bounds.high, numel, dtype, path)?;
+            Bounds::TypedElementwise {
+                low: &bounds.low,
+                high: &bounds.high,
+                width,
+            }
         }
-        Some(BoxBounds::Unbounded(_)) | None => vec![(None, None); numel],
+        Some(BoxBounds::Unbounded(_)) | None => Bounds::Uniform((None, None)),
     })
 }
 
@@ -178,6 +430,31 @@ fn decode_typed_bounds(
     Ok(scalars)
 }
 
+/// Check that `bytes` holds exactly `count` typed bounds, as
+/// [`decode_typed_bounds`] does, without decoding them. Returns the element
+/// width.
+fn check_typed_bounds(
+    bytes: &[u8],
+    count: usize,
+    dtype: DType,
+    path: &str,
+) -> Result<usize, SpaceError> {
+    let width = scalar_width(bytes, dtype).map_err(|err| SpaceError::Invalid {
+        path: path.to_string(),
+        msg: format!("cannot decode typed Box bounds: {err}"),
+    })?;
+    if bytes.len() / width != count {
+        return err_space!(
+            path,
+            format!(
+                "Box typed bounds length mismatch: expected {count} elements, got {}",
+                bytes.len() / width
+            )
+        );
+    }
+    Ok(width)
+}
+
 /// Out-of-bounds check for a single in-domain (non-NaN) scalar, returning a range
 /// deviation if it falls outside its bounds. NaN is handled by the caller as a
 /// structural rejection, so it never reaches here.
@@ -207,6 +484,9 @@ fn box_scalar_range(
     }
     None
 }
+
+#[cfg(test)]
+mod proptests;
 
 #[cfg(test)]
 mod tests {
@@ -592,5 +872,83 @@ mod tests {
             })),
         };
         assert!(crate::spaces::validate_space(&space).is_err());
+    }
+
+    fn planned(space: &SpaceSpec) -> Scan {
+        let numel = space.shape.iter().product::<i64>() as usize;
+        let bounds = box_bounds(space, numel, space.dtype, "$").expect("valid bounds");
+        Scan::plan(&bounds, space.dtype)
+    }
+
+    #[test]
+    fn test_bounds_covering_an_integer_dtype_read_no_element() {
+        // The image case: every uint8 is within [0, 255], whichever form the
+        // bounds take.
+        assert_eq!(
+            planned(&box_space(0.0, 255.0, vec![4, 4, 3], DType::Uint8)),
+            Scan::Skip
+        );
+        assert_eq!(
+            planned(&i64_box(0, 255, vec![4, 4, 3], DType::Uint8)),
+            Scan::Skip
+        );
+        assert_eq!(
+            planned(&box_space(-1e9, 1e9, vec![2], DType::Int16)),
+            Scan::Skip
+        );
+        assert_eq!(
+            planned(&i64_box(i64::MIN, i64::MAX, vec![2], DType::Int64)),
+            Scan::Skip
+        );
+        let unbounded = SpaceSpec {
+            shape: vec![2],
+            dtype: DType::Uint32,
+            spec: Some(SpaceKind::Box(crate::BoxSpec { bounds: None })),
+        };
+        assert_eq!(planned(&unbounded), Scan::Skip);
+    }
+
+    #[test]
+    fn test_bounds_narrower_than_the_dtype_are_scanned() {
+        assert_eq!(
+            planned(&box_space(0.0, 254.0, vec![2], DType::Uint8)),
+            Scan::IntInterval { low: 0, high: 254 }
+        );
+        assert_eq!(
+            planned(&box_space(-100.0, 1e9, vec![2], DType::Int16)),
+            Scan::IntInterval {
+                low: -100,
+                high: i16::MAX.into()
+            }
+        );
+        // A float can always be NaN, so a float dtype is never skipped.
+        assert_eq!(
+            planned(&box_space(
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                vec![2],
+                DType::Float32
+            )),
+            Scan::FloatInterval {
+                low: f64::NEG_INFINITY,
+                high: f64::INFINITY
+            }
+        );
+    }
+
+    #[test]
+    fn test_interval_scan_names_the_first_deviation_past_a_block() {
+        let space = box_space(0.0, 254.0, vec![3000], DType::Uint8);
+        let mut data = vec![7u8; 3000];
+        data[2500] = 255;
+        data[2900] = 255;
+        let value = SpaceValue::Box(Tensor::from_vec(data, vec![3000], DType::Uint8).unwrap());
+        let Conformance::Range(err) = conform(&space, &value) else {
+            panic!("expected a range deviation");
+        };
+        assert_eq!(
+            err.to_string(),
+            "$: Box value at element 2500 out of bounds: above high bound"
+        );
     }
 }
