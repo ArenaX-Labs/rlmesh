@@ -90,6 +90,13 @@ impl PyTensor {
         if let Ok(bytes) = buffer.cast::<pyo3::types::PyBytes>() {
             return Self::from_parts(bytes.as_bytes(), shape, dtype);
         }
+        // Only a buffer of single bytes: a wider item is read value by value below.
+        let copied = with_contiguous_bytes(buffer, |item_size, bytes| {
+            (item_size == 1).then(|| Self::from_parts(bytes, shape.clone(), dtype.clone()))
+        });
+        if let Some(Some(tensor)) = copied {
+            return tensor;
+        }
         Self::from_parts(&extract_buffer_bytes(buffer)?, shape, dtype)
     }
 
@@ -399,6 +406,29 @@ pub(crate) fn extract_tensor<'py>(
         Ok(leaf) => Ok(Some(leaf)),
         Err(_) => Ok(None),
     }
+}
+
+/// Runs `read` on the item size and the element bytes of a C-contiguous buffer exporter,
+/// without copying them.
+pub(crate) fn with_contiguous_bytes<R>(
+    exporter: &Bound<'_, PyAny>,
+    read: impl FnOnce(usize, &[u8]) -> R,
+) -> Option<R> {
+    let buffer = pyo3::buffer::PyUntypedBuffer::get(exporter).ok()?;
+    if !buffer.is_c_contiguous() {
+        return None;
+    }
+    let len = buffer.len_bytes();
+    if len == 0 {
+        return Some(read(buffer.item_size(), &[]));
+    }
+    // SAFETY: a C-contiguous buffer is `len_bytes` readable bytes at `buf_ptr`, and the view
+    // keeps its exporter from freeing or resizing them while `read` runs. Nothing may write
+    // them meanwhile: like the exporter's own `tobytes()`, this relies on the caller not
+    // handing over a buffer another thread is writing.
+    Some(read(buffer.item_size(), unsafe {
+        std::slice::from_raw_parts(buffer.buf_ptr().cast::<u8>(), len)
+    }))
 }
 
 pub(crate) fn extract_buffer_bytes(value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
