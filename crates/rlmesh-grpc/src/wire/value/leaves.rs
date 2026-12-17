@@ -78,8 +78,7 @@ pub fn encode_leaf_slab(
             // decode (the aggregate length can still match when sizes
             // compensate). Reject it here rather than corrupt the batch.
             let stride = leaf_stride(leaf_spec)?;
-            let mut buf = Vec::with_capacity(stride.saturating_mul(lanes.len()));
-            for (lane, leaf_value) in column.enumerate() {
+            let mut leaves = column.enumerate().map(|(lane, leaf_value)| {
                 let leaf = encode_leaf(leaf_value, leaf_spec)?;
                 if leaf.len() != stride {
                     return Err(ProtocolError::LengthMismatch(format!(
@@ -87,7 +86,17 @@ pub fn encode_leaf_slab(
                         leaf.len()
                     )));
                 }
-                buf.extend_from_slice(&leaf);
+                Ok(leaf)
+            });
+            // One lane's slab is that lane's leaf, shared rather than copied.
+            if lanes.len() == 1
+                && let Some(leaf) = leaves.next()
+            {
+                return leaf;
+            }
+            let mut buf = Vec::with_capacity(stride.saturating_mul(lanes.len()));
+            for leaf in leaves {
+                buf.extend_from_slice(&leaf?);
             }
             Ok(Bytes::from(buf))
         }

@@ -139,6 +139,40 @@ fn batched_dict_values_roundtrip_through_wire_helpers() {
 }
 
 #[test]
+fn a_single_lane_box_slab_shares_the_tensors_storage() {
+    let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2, 2])
+        .dtype(DType::Uint8)
+        .build()
+        .unwrap();
+    let tensor = Tensor::from_vec(vec![1, 2, 3, 4], vec![2, 2], DType::Uint8).unwrap();
+    let storage = tensor.storage().as_slice().as_ptr();
+
+    let payload = encode_batched_partial_values(&[SpaceValue::Box(tensor)], &space).unwrap();
+
+    assert_eq!(payload.leaves.len(), 1);
+    assert_eq!(payload.leaves[0].as_ref(), &[1, 2, 3, 4]);
+    assert_eq!(payload.leaves[0].as_ptr(), storage);
+}
+
+#[test]
+fn a_single_lane_slab_still_rejects_a_leaf_of_the_wrong_stride() {
+    let space = TupleSpaceBuilder::new()
+        .with(
+            BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
+                .dtype(DType::Uint8)
+                .build()
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    let wrong_shape = SpaceValue::Tuple(vec![SpaceValue::Box(
+        Tensor::from_vec(vec![1, 2, 3], vec![3], DType::Uint8).unwrap(),
+    )]);
+
+    assert!(encode_batched_partial_values(&[wrong_shape], &space).is_err());
+}
+
+#[test]
 fn batched_partial_box_values_use_raw_concatenated_slab() {
     let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
         .dtype(DType::Uint8)
