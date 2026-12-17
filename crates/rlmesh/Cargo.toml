@@ -35,7 +35,7 @@ rlmesh-protocol = { workspace = true }
 rlmesh-session = { workspace = true, features = ["record"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 tempfile = { workspace = true }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 futures = { workspace = true }
 image = { workspace = true, features = ["png"] }
 rav1e = { workspace = true }
