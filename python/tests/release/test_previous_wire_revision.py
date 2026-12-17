@@ -56,7 +56,9 @@ def _pep440(version: str) -> str:
 @pytest.fixture(scope="module")
 def previous(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, int, int]:
     tag = _git("describe", "--tags", "--abbrev=0", "--match", "v*").strip()
-    match = REVISION.search(_git("show", f"{tag}:{VERSION_RS}"))
+    # The last release may have kept the constant in another crate.
+    found = _git("grep", "-l", "pub const WIRE_REVISION: u32", tag, "--", "crates")
+    match = REVISION.search(_git("show", found.splitlines()[0]))
     assert match, f"{tag} has no WIRE_REVISION"
     released = int(match.group(1))
     current_match = REVISION.search((ROOT / VERSION_RS).read_text(encoding="utf-8"))
