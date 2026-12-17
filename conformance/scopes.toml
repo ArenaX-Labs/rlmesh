@@ -1,0 +1,14 @@
+[scope.env_host]
+title = "Host an environment that a model elsewhere evaluates against"
+
+[scope.client]
+title = "Drive an environment served elsewhere"
+
+[scope.model_host]
+title = "Serve a model that an evaluation elsewhere calls"
+
+[scope.full_evaluation]
+title = "Run a model against an environment in one program"
+
+[scope.python_ecosystem]
+title = "Work with Python libraries and processes"

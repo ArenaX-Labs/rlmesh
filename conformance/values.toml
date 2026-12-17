@@ -1,0 +1,105 @@
+area = "values"
+
+[group.spaces]
+title = "Exchange values of each space"
+
+[group.images]
+title = "Exchange camera images"
+
+[group.free_form]
+title = "Carry free-form values in info, options and metadata"
+
+[group.interop]
+title = "Convert values and spaces"
+
+[capability."values.discrete"]
+title = "Discrete values"
+group = "spaces"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.multi_discrete"]
+title = "MultiDiscrete values"
+group = "spaces"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.multi_binary"]
+title = "MultiBinary values"
+group = "spaces"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.box"]
+title = "Box tensors of every dtype"
+group = "spaces"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.text"]
+title = "Text values"
+group = "spaces"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.dict"]
+title = "Dict values, nested"
+group = "spaces"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.tuple"]
+title = "Tuple values, nested"
+group = "spaces"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.image"]
+title = "Camera images up to 1080p"
+group = "images"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.free_form"]
+title = "Nested dicts, lists, NaN and infinities, bytes, None, bools and arrays"
+group = "free_form"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.space_specs"]
+title = "Describe spaces as specs"
+group = "interop"
+scopes = ["env_host", "client", "model_host", "full_evaluation"]
+
+[capability."values.tensor"]
+title = "Read values as tensors"
+group = "interop"
+scopes = ["client", "model_host", "full_evaluation"]
+
+[capability."values.gymnasium"]
+title = "Convert spaces to and from Gymnasium"
+group = "interop"
+scopes = ["python_ecosystem"]
+
+[[core_owned]]
+rule = "A Dict action with a missing or unexpected nested key is refused by its path, recoverably."
+test = "crates/rlmesh/src/env/wire.rs::malformed_actions_are_recoverable_before_native_callbacks"
+
+[[core_owned]]
+rule = "A Box value outside its bounds, and a Text value outside its length or charset, does not conform."
+test = "crates/rlmesh-spaces/tests/conformance.rs::conformance_contract_2026_06"
+
+[[core_owned]]
+rule = "Elementwise Box bounds that do not match the shape are refused."
+test = "crates/rlmesh-spaces/src/spaces/fundamental/box_space/value/tests.rs::test_box_contains_rejects_mismatched_elementwise_bounds"
+
+[[core_owned]]
+rule = "float16 encoding rounds ties to even and overflows to infinity."
+test = "crates/rlmesh-spaces/src/scalar/tests.rs::f64_to_f16_bits_rounds_corners_correctly"
+
+[[core_owned]]
+rule = "Every dtype encodes little-endian, bit for bit."
+test = "crates/rlmesh-spaces/src/scalar/tests.rs::value_encoding_v1_float_golden"
+
+[[core_owned]]
+rule = "Integer dtypes encode little-endian, bit for bit."
+test = "crates/rlmesh-spaces/src/scalar/tests.rs::value_encoding_v1_integer_golden"
+
+[[core_owned]]
+rule = "NaN, infinities, -0.0 and subnormals in info and metadata round-trip."
+test = "crates/rlmesh/src/lockstep/meta_json.rs::every_meta_value_round_trips"
+
+[[core_owned]]
+rule = "An unbounded 64-bit integer Box samples within plus or minus 2^53."
+test = "crates/rlmesh-spaces/src/sample/tests.rs::unbounded_integer_box_golden_samples_are_frozen"
