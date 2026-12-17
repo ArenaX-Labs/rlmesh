@@ -4,8 +4,10 @@ use super::lockstep::{endpoint_timing_from_pb, endpoint_timing_to_pb};
 use super::pb;
 use crate::prelude::*;
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use prost::Message as _;
+
+use crate::segments::Segments;
 
 use crate::wire::error::WireError;
 use crate::wire::model::{
@@ -62,6 +64,16 @@ fn fault_from_pb(fault: pb::ModelFault) -> ModelFault {
 
 /// Encodes a request to a served model.
 pub fn encode_model_request(request: &ModelRequest) -> Vec<u8> {
+    model_request_to_pb(request).encode_to_vec()
+}
+
+/// Appends an encoded request to a served model to `out`, the same bytes as
+/// [`encode_model_request`]: a large slab is shared with the request, not copied.
+pub fn encode_model_request_into(request: &ModelRequest, out: &mut Segments) {
+    model_request_to_pb(request).encode_raw(out);
+}
+
+fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
     use pb::model_request::Kind;
     let kind = match request {
         ModelRequest::Resolve(r) => Kind::Resolve(pb::ModelResolve {
@@ -115,11 +127,12 @@ pub fn encode_model_request(request: &ModelRequest) -> Vec<u8> {
             session: session.clone(),
         }),
     };
-    pb::ModelRequest { kind: Some(kind) }.encode_to_vec()
+    pb::ModelRequest { kind: Some(kind) }
 }
 
-/// Decodes a request to a served model. The slabs slice `buf` (no copy).
-pub fn decode_model_request(buf: Bytes) -> Result<ModelRequest, WireError> {
+/// Decodes a request to a served model. The slabs slice a `buf` that is [`Bytes`] (no copy),
+/// and are copied once out of any other buffer.
+pub fn decode_model_request(buf: impl Buf) -> Result<ModelRequest, WireError> {
     use pb::model_request::Kind;
     let kind = pb::ModelRequest::decode(buf)?
         .kind

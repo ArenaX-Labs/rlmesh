@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rlmesh_session::address::SessionAddress;
-use rlmesh_session::transport::{Transport, payload_bytes};
+use rlmesh_session::segments::SegmentBuf;
+use rlmesh_session::transport::Transport;
 use rlmesh_session::wire::codec::{decode_model_request, encode_model_reply};
 use rlmesh_session::wire::timing::ns;
 use rlmesh_session::wire::{
@@ -280,8 +281,11 @@ async fn serve_zenoh<H: ModelHandler + 'static, R>(
             let (reply, timing) = if query.parameters().contains_key(PROBE) {
                 (ModelReply::Done, None)
             } else {
-                let payload = query.payload().map(payload_bytes).unwrap_or_default();
-                match decode_model_request(payload) {
+                let arrived_in: Vec<&[u8]> = query
+                    .payload()
+                    .map(|p| p.slices().collect())
+                    .unwrap_or_default();
+                match decode_model_request(SegmentBuf::new(&arrived_in)) {
                     Ok(ModelRequest::Join { session }) => {
                         let joined = joins.join(&session).await;
                         (
