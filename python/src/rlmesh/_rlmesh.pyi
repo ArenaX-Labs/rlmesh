@@ -385,6 +385,13 @@ class EnvContract:
     @property
     def num_envs(self) -> builtins.int: ...
     @property
+    def autoreset_mode(self) -> builtins.str:
+        r"""
+        How the server restarts a finished lane: `"NextStep"`, `"SameStep"` or
+        `"Disabled"`, the values of Gymnasium's `AutoresetMode`. A served list
+        of environments is `"Disabled"`: reset a finished lane yourself.
+        """
+    @property
     def metadata(self) -> dict[str, object] | None: ...
     @property
     def observation_space(self) -> SpaceSpec: ...

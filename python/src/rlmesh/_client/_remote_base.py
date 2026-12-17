@@ -117,7 +117,7 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         """Endpoint metadata reported by the environment contract."""
         metadata = self._env_contract.metadata
         if metadata is None:
-            return EMPTY_METADATA
+            return self._adapt_metadata(EMPTY_METADATA)
         metadata = {k: v for k, v in metadata.items() if k != _GYM_SPEC_KEY}
         return self._adapt_metadata(cast("Mapping[str, object]", metadata))
 

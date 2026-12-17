@@ -917,6 +917,32 @@ def test_gymnasium_makes_an_id_registered_with_a_remote_env() -> None:
         assert [t[3] for t in transitions] == [False, False, True]
 
 
+@pytest.mark.parametrize(
+    ("case", "mode"),
+    [
+        ("list", AR.DISABLED),
+        ("sync_next_step", AR.NEXT_STEP),
+        ("sync_same_step", AR.SAME_STEP),
+        ("sync_disabled", AR.DISABLED),
+    ],
+)
+def test_a_remote_vector_env_reports_how_the_server_resets_finished_lanes(
+    case: str, mode: Any
+) -> None:
+    served_envs: Any = (
+        [make("CartPole-v1") for _ in range(2)] if case == "list" else VECTORS[case]()
+    )
+    server = rlmesh.EnvServer(served_envs, ADDRESS)
+    server.start()
+    try:
+        remote = rlmesh.numpy.RemoteVectorEnv(server.address)
+        assert remote.env_contract.autoreset_mode == mode.value
+        assert remote.metadata["autoreset_mode"] is mode
+        remote.close()
+    finally:
+        server.shutdown()
+
+
 SERVE_IN_A_CHILD = """
 import sys, gymnasium as gym, numpy as np, rlmesh
 

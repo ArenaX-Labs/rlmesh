@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `rlmesh eval run` expands `--task GROUP` into the group's scenarios, and maps `-n`, `--workers`, `--seed` and `--checkpoint` onto the request's fields. A task that names no `workers`, from the arguments or a request file, runs on one environment container, where the platform starts one per episode. The seeds are the same either way. `--print-request` prints the request, as `rlmesh eval submit` takes it, and exits. An image whose package declares `resourceClass: gpu` runs with `--gpus all` when Docker on the machine has GPUs. The run prints what each name resolved to and a line per workload as it finishes.
 - A run hook can end the current episode or stop the run without an error. In Python a hook raises `rlmesh.EndEpisode(reason)` or `rlmesh.StopRun(reason)` from `on_step`, `on_episode_start` or either transform; in Rust, `RunHooks::on_step` and `on_episode_start` return `Result<Flow>` (`Flow::Continue`, `Flow::EndEpisode`, `Flow::Stop`) where they returned `Result<()>`. An ended episode is truncated, with the reason in `EpisodeResult.end_reason`, and the run goes on; a stopped run returns the episodes it finished, with `RunResult.stop_reason`. Recorded bundles keep both. On a vector env only the hook's lane ends; an env that resets its own lanes cannot end one, so asking it to fails the run.
 - Rust: `Robot::due_at(path, now_ns)` runs a robot part's control tick at a time the caller gives. `Robot::due(path)` is `due_at` at the participant's clock.
+- `EnvContract.autoreset_mode` says how the server restarts a finished lane: `"NextStep"`, `"SameStep"` or `"Disabled"`, the values of Gymnasium's `AutoresetMode`.
 
 #### Other bindings (not published)
 
@@ -78,6 +79,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Sampling a Box whose bounds do not cover its shape, which only a space that skipped validation can carry, raises an error. It drew values as if the Box were unbounded.
 - The session host's size bound for an applied sample counts the sample's reason code. The bound was 2 bytes short, so a part within 2 bytes of the datagram limit was admitted to the datagram path and sent its samples that carry a reason over TCP.
 - `gymnasium.make` builds an env id registered with a `RemoteEnv` as its entry point. It failed with `AttributeError: property 'spec' of 'RemoteEnv' object has no setter`. The remote env's `spec` is the one `gymnasium.make` assigns.
+- `RemoteVectorEnv.metadata["autoreset_mode"]` is the mode the server runs. A served list of environments reports `AutoresetMode.DISABLED`: a finished lane steps on until `reset(options={"reset_mask": ...})` restarts it. It reported no mode, so Gymnasium's vector wrappers took it for `NEXT_STEP` and counted an episode at every step past the end.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

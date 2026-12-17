@@ -128,6 +128,18 @@ impl PyEnvContract {
         self.inner.num_envs
     }
 
+    /// How the server restarts a finished lane: `"NextStep"`, `"SameStep"` or
+    /// `"Disabled"`, the values of Gymnasium's `AutoresetMode`. A served list
+    /// of environments is `"Disabled"`: reset a finished lane yourself.
+    #[getter]
+    fn autoreset_mode(&self) -> &'static str {
+        match self.inner.autoreset_mode {
+            rlmesh_spaces::AutoresetMode::NextStep => "NextStep",
+            rlmesh_spaces::AutoresetMode::SameStep => "SameStep",
+            rlmesh_spaces::AutoresetMode::Disabled => "Disabled",
+        }
+    }
+
     #[getter]
     #[gen_stub(override_return_type(type_repr = "dict[str, object] | None", imports = ()))]
     fn metadata<'py>(&self, py: Python<'py>) -> PyResult<Py<PyAny>> {

@@ -62,7 +62,10 @@ class RemoteVectorEnvBase(RemoteClientBase[ValueT, ActionT]):
         )
 
     def _adapt_metadata(self, metadata: Mapping[str, object]) -> Metadata:
-        return _normalize_autoreset_mode(metadata)
+        # The contract's mode is what the server runs; a served list reports none in its metadata.
+        return _normalize_autoreset_mode(
+            {**metadata, "autoreset_mode": self._env_contract.autoreset_mode}
+        )
 
     @property
     def num_envs(self) -> int:

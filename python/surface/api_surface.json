@@ -7401,6 +7401,10 @@
             "kind": "property",
             "signature": "property action_space: SpaceSpec"
           },
+          "autoreset_mode": {
+            "kind": "property",
+            "signature": "property autoreset_mode: str"
+          },
           "env": {
             "kind": "property",
             "signature": "property env: EnvContract"

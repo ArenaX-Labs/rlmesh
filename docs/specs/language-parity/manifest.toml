@@ -16732,6 +16732,23 @@ status = "present"
 path = "rlmesh::specs::EnvContract::action_space"
 params = {}
 
+["rlmesh.specs:EnvContract.autoreset_mode"]
+area = "core"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.specs:EnvContract.autoreset_mode".rust]
+status = "missing"
+gap = "G-36"
+
+["rlmesh.specs:EnvContract.autoreset_mode".c]
+status = "missing"
+gap = "G-36"
+
+["rlmesh.specs:EnvContract.autoreset_mode".cpp]
+status = "missing"
+gap = "G-36"
+
 ["rlmesh.specs:EnvContract.env"]
 area = "core"
 rule = ["R-4"]
