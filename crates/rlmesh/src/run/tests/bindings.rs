@@ -157,14 +157,182 @@ fn a_binding_closes_a_factory_built_env_and_a_local_env_only_under_close_env() {
     binding.reset(None, None).unwrap();
     binding.close().unwrap();
     assert_eq!(closes.load(Ordering::SeqCst), 1);
+    let (model, ends, _) = counting();
     let mut env = Steps::new();
     let closes = Arc::clone(&env.closes);
     let options = BindOptions {
         close_env: true,
         ..Default::default()
     };
-    drop(model.bind(&mut env, options).unwrap());
+    let mut binding = model.bind(&mut env, options).unwrap();
+    binding.reset(Some(0), None).unwrap();
+    drop(binding);
     assert_eq!(closes.load(Ordering::SeqCst), 1);
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn closing_a_binding_ends_its_live_episode_and_leaves_the_model_and_env_open() {
+    let (model, ends, model_closes) = counting();
+    let mut env = Steps::new();
+    let env_closes = Arc::clone(&env.closes);
+    let mut binding = model.bind(&mut env, BindOptions::default()).unwrap();
+    binding.reset(Some(0), None).unwrap();
+    binding.close().unwrap();
+    drop(binding);
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
+    assert_eq!(env_closes.load(Ordering::SeqCst), 0);
+    assert_eq!(model_closes.load(Ordering::SeqCst), 0);
+    model.run(&mut env, RunOptions::default()).unwrap();
+}
+
+#[test]
+fn a_policy_error_of_each_class_comes_back_from_step_unchanged() {
+    use crate::ErrorClass as C;
+    let text = "scripted failure";
+    let timeout = crate::binding::AttachedError::with_message(
+        Error::Timeout(Duration::from_secs(5), None),
+        "authored timeout: checkpoint shard violet".into(),
+    );
+    let none = [false; 5];
+    let rlmesh = [true, false, false, true, false];
+    let environment = [true, false, false, true, true];
+    let value = [false, false, true, false, false];
+    let os = [false, true, false, false, false];
+    let rows = [
+        (
+            Error::Internal(text.into()),
+            "RLMeshException",
+            text,
+            "",
+            false,
+            rlmesh,
+        ),
+        (
+            Error::Protocol(text.into()),
+            "ProtocolException",
+            text,
+            "",
+            false,
+            rlmesh,
+        ),
+        (
+            Error::environment(text),
+            "EnvironmentException",
+            "[INTERNAL] scripted failure",
+            "INTERNAL",
+            false,
+            environment,
+        ),
+        (
+            Error::environment_recoverable(text),
+            "RecoverableEnvironmentException",
+            "[INTERNAL] scripted failure",
+            "INTERNAL",
+            true,
+            environment,
+        ),
+        (
+            Error::model(text),
+            "ModelException",
+            "[INTERNAL] scripted failure",
+            "INTERNAL",
+            false,
+            rlmesh,
+        ),
+        (
+            Error::model_recoverable(text),
+            "ModelException",
+            "[INTERNAL] scripted failure",
+            "INTERNAL",
+            true,
+            rlmesh,
+        ),
+        (
+            Error::invalid_argument(text),
+            "ValueError",
+            text,
+            "",
+            false,
+            value,
+        ),
+        (
+            Error::adapter_resolution(text),
+            "AdapterResolutionError",
+            text,
+            "",
+            false,
+            value,
+        ),
+        (Error::Type(text.into()), "TypeError", text, "", false, none),
+        (
+            Error::Runtime(text.into()),
+            "RuntimeError",
+            text,
+            "",
+            false,
+            [true, false, false, false, false],
+        ),
+        (Error::Os(text.into()), "OSError", text, "", false, os),
+        (
+            Error::Connection(text.into()),
+            "ConnectionError",
+            text,
+            "",
+            false,
+            os,
+        ),
+        (
+            timeout,
+            "TimeoutError",
+            "authored timeout: checkpoint shard violet",
+            "",
+            false,
+            os,
+        ),
+        (
+            Error::Cancelled,
+            "KeyboardInterrupt",
+            "cancelled",
+            "",
+            false,
+            none,
+        ),
+    ];
+    for (failure, class, message, code, recoverable, bases) in rows {
+        let model = Model::new(
+            move |_: Value| Err(failure.clone()),
+            ModelOptions::default(),
+        )
+        .unwrap();
+        let mut env = Steps::new();
+        let mut binding = model.bind(&mut env, BindOptions::default()).unwrap();
+        binding.reset(Some(0), None).unwrap();
+        let error = binding.step(None).unwrap_err();
+        let observed_code = match &error {
+            Error::Environment(error) => error.code.as_str(),
+            Error::Model(error) => error.code.as_str(),
+            _ => "",
+        };
+        let observed_bases = [
+            C::RuntimeError,
+            C::OSError,
+            C::ValueError,
+            C::RLMeshException,
+            C::EnvironmentException,
+        ]
+        .map(|base| error.class().is_subclass_of(base));
+        assert_eq!(
+            (
+                error.class().name(),
+                error.to_string().as_str(),
+                observed_code,
+                error.is_recoverable(),
+                observed_bases,
+            ),
+            (class, message, code, recoverable, bases),
+        );
+    }
 }
 
 #[test]
@@ -183,6 +351,28 @@ fn a_binding_reaches_a_served_env_and_refuses_what_it_cannot_drive() {
         crate::RemoteModel::new(crate::RemoteModelOptions::default().address("127.0.0.1:1"))
             .unwrap_err();
     assert_eq!(error.class(), ErrorClass::ValueError);
+    server.shutdown().unwrap();
+}
+
+#[test]
+fn a_second_driver_of_a_held_served_env_is_refused_and_the_first_keeps_stepping() {
+    let model = ones();
+    let server = steps_server();
+    let mut first = model.bind(&server, BindOptions::default()).unwrap();
+    first.reset(Some(0), None).unwrap();
+    let error = match model.bind(&server, BindOptions::default()) {
+        Err(error) => error,
+        Ok(mut second) => second.reset(Some(0), None).unwrap_err(),
+    };
+    assert_eq!(error.class(), ErrorClass::ConnectionError);
+    assert_eq!(
+        error.to_string(),
+        "the env is held by another driver (a binding, a run or a RemoteEnv): close that one \
+         first"
+    );
+    first.step(None).unwrap();
+    first.close().unwrap();
+    drop(first);
     server.shutdown().unwrap();
 }
 

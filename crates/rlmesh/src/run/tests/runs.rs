@@ -93,6 +93,42 @@ fn a_run_dials_an_address_or_an_env_server() {
     .unwrap();
     assert_eq!(by_server.num_episodes(), 2);
     server.shutdown().unwrap();
+    let bare = EnvServer::new(
+        Steps::new(),
+        EnvServerOptions {
+            address: Some(":0".into()),
+            ..quick()
+        },
+    )
+    .unwrap();
+    bare.start().unwrap();
+    let (host, name) = bare.address().rsplit_once('/').unwrap();
+    assert_eq!(name, "env");
+    let by_host = model.run(host, RunOptions::default()).unwrap();
+    assert_eq!((by_host.num_episodes(), by_host.total_steps()), (1, 3));
+    bare.shutdown().unwrap();
+}
+
+#[test]
+fn a_run_refuses_a_bare_port_and_a_v1_env_endpoint() {
+    let model = ones();
+    for (address, text) in [
+        (
+            "5555",
+            "Model.run(\"5555\"): \"5555\" is a bare port, which names no host: write \":5555\" for \
+             this machine's port 5555 (or \"host:5555\")",
+        ),
+        (
+            "https://127.0.0.1:1",
+            "Model.run(\"https://127.0.0.1:1\"): a v1 env endpoint, which rlmesh 0.2 no longer \
+             dials; serve the env at a session address (EnvServer(env, \":0/name\")) and run \
+             against that, or pass the env object itself",
+        ),
+    ] {
+        let error = model.run(address, RunOptions::default()).unwrap_err();
+        assert_eq!(error.class(), ErrorClass::ValueError, "{address}");
+        assert_eq!(error.to_string(), text);
+    }
 }
 
 #[test]
@@ -355,22 +391,144 @@ fn a_fired_cancel_token_fails_the_call() {
 
 #[test]
 fn sync_calls_refuse_async_code_naming_the_twin() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    fn call() -> Result<RunResult> {
+        ones().run(&mut Steps::new(), RunOptions::default())
+    }
+    struct Nested;
+    impl RunHooks for Nested {
+        fn on_step(&mut self, _: &StepEvent) -> Result<crate::Flow> {
+            call().map(|_| crate::Flow::Continue)
+        }
+    }
+    let nested = |asynchronous: bool| {
+        let model = ones();
+        let mut env = Steps::new();
+        let options = RunOptions {
+            hooks: Some(&mut Nested),
+            ..Default::default()
+        };
+        if asynchronous {
+            futures::executor::block_on(model.run_async(&mut env, options))
+        } else {
+            model.run(&mut env, options)
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
         .build()
         .unwrap();
-    let model = ones();
-    let error = runtime.block_on(async {
-        tokio::spawn(async move {
-            let mut env = Steps::new();
-            model.run(&mut env, RunOptions::default()).unwrap_err()
+    let handle = runtime.handle().clone();
+    let results = [
+        (
+            "task",
+            runtime.block_on(async { tokio::spawn(async { call() }).await.unwrap() }),
+        ),
+        (
+            "block_in_place",
+            runtime.block_on(async {
+                tokio::spawn(async { tokio::task::block_in_place(call) })
+                    .await
+                    .unwrap()
+            }),
+        ),
+        (
+            "spawn_blocking",
+            runtime.block_on(async { tokio::task::spawn_blocking(call).await.unwrap() }),
+        ),
+        (
+            "entered_thread",
+            std::thread::spawn(move || {
+                let _guard = handle.enter();
+                call()
+            })
+            .join()
+            .unwrap(),
+        ),
+        ("root", runtime.block_on(async { call() })),
+        ("sync_hook", nested(false)),
+        ("async_hook", nested(true)),
+    ];
+    let refused = "RuntimeError: Model::run() blocks; call Model::run_async() from async code";
+    let observed: Vec<_> = results
+        .into_iter()
+        .map(|(context, result)| {
+            let outcome = match result {
+                Ok(result) => format!("episodes={}", result.num_episodes()),
+                Err(error) => format!("{}: {error}", error.class().name()),
+            };
+            (context, outcome)
         })
-        .await
-        .unwrap()
-    });
-    assert_eq!(error.class(), ErrorClass::RuntimeError);
+        .collect();
     assert_eq!(
-        error.to_string(),
-        "Model::run() blocks; call Model::run_async() from async code"
+        observed,
+        [
+            ("task", refused.to_string()),
+            ("block_in_place", refused.to_string()),
+            ("spawn_blocking", refused.to_string()),
+            ("entered_thread", "episodes=1".to_string()),
+            ("root", "episodes=1".to_string()),
+            ("sync_hook", "episodes=1".to_string()),
+            ("async_hook", refused.to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_token_fired_inside_a_step_cancels_the_run_and_ends_its_episode() {
+    struct CancelInStep(Steps, Option<crate::ext::CancelToken>, bool);
+    impl Env for CancelInStep {
+        fn observation_space(&self) -> Space {
+            self.0.observation_space()
+        }
+        fn action_space(&self) -> Space {
+            self.0.action_space()
+        }
+        fn reset(
+            &mut self,
+            seed: Option<i64>,
+            options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.2 = false;
+            self.0.reset(seed, options)
+        }
+        fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            if let Some(token) = self.1.take() {
+                token.cancel();
+                self.2 = true;
+            }
+            let (observation, reward, terminated, truncated, info) = self.0.step(action)?;
+            Ok((observation, reward, terminated && !self.2, truncated, info))
+        }
+    }
+    let (model, ends, _) = counting();
+    let token = crate::ext::CancelToken::new();
+    let mut env = CancelInStep(Steps::new(), Some(token.clone()), false);
+    let mut log = Log::default();
+    let error = model
+        .run(
+            &mut env,
+            RunOptions {
+                cancel: Some(token),
+                hooks: Some(&mut log),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.class(), ErrorClass::KeyboardInterrupt);
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
+    let run_ends: Vec<_> = log
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("run_end"))
+        .collect();
+    assert_eq!(run_ends, ["run_end episodes=0"]);
+    assert_eq!(
+        model
+            .run(&mut env, RunOptions::default())
+            .unwrap()
+            .num_episodes(),
+        1
     );
 }
 
@@ -508,6 +666,143 @@ fn an_undeclared_model_runs_and_binds_without_an_edition_warning() {
     authored.run(&mut env, RunOptions::default()).unwrap();
     crate::set_warning_handler(None);
     assert_eq!(warnings.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn run_warnings_reach_the_calling_thread_and_a_failing_handler_fails_the_run() {
+    struct Chunk;
+    impl crate::Policy for Chunk {
+        const CORNERS: crate::Corners =
+            crate::Corners::PREDICT.union(crate::Corners::PREDICT_CHUNK);
+        fn predict(&mut self, _: Value) -> Result<Value> {
+            Ok(Value::Int(0))
+        }
+        fn predict_chunk(&mut self, _: Value, _: u32) -> Result<Value> {
+            Ok(Value::List(vec![Value::Int(0)]))
+        }
+    }
+    fn chunked() -> Model {
+        Model::new(Chunk, ModelOptions::default()).unwrap()
+    }
+    let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
+    for (model, category) in [
+        (ones as fn() -> Model, "UserWarning"),
+        (chunked, "RuntimeWarning"),
+    ] {
+        for fail in [false, true] {
+            let caller = std::thread::current().id();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&seen);
+            crate::set_warning_handler(Some(Box::new(move |warning| {
+                sink.lock().unwrap().push((
+                    warning.category.name(),
+                    std::thread::current().id() == caller,
+                ));
+                if fail {
+                    Err(Error::Type("warning abort".into()))
+                } else {
+                    Ok(())
+                }
+            })));
+            let result = model().run(
+                &mut Steps::new(),
+                RunOptions {
+                    execution_horizon: Some(2),
+                    ..Default::default()
+                },
+            );
+            crate::set_warning_handler(None);
+            assert_eq!(*seen.lock().unwrap(), [(category, true)], "{category}");
+            if fail {
+                let error = result.unwrap_err();
+                assert_eq!(error.class(), ErrorClass::TypeError, "{category}");
+                assert_eq!(error.to_string(), "warning abort");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dropped_run_future_starts_no_step_and_fires_no_run_end() {
+    struct Counted(Steps, Arc<AtomicUsize>);
+    impl Env for Counted {
+        fn observation_space(&self) -> Space {
+            self.0.observation_space()
+        }
+        fn action_space(&self) -> Space {
+            self.0.action_space()
+        }
+        fn reset(
+            &mut self,
+            seed: Option<i64>,
+            options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.0.reset(seed, options)
+        }
+        fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.step(action)
+        }
+    }
+    let (entered, mut predicting) = futures::channel::mpsc::unbounded();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let ends = Arc::new(AtomicUsize::new(0));
+    let ended = Arc::clone(&ends);
+    let mut first = true;
+    let model = Model::new(
+        move |_: Value| {
+            if std::mem::take(&mut first) {
+                let _ = entered.unbounded_send(());
+                let _ = gate.recv_timeout(Duration::from_secs(10));
+            }
+            Ok(Value::Int(1))
+        },
+        ModelOptions {
+            on_episode_end: Some(Box::new(move |_| {
+                ended.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let steps = Arc::new(AtomicUsize::new(0));
+    let mut env = Counted(Steps::new(), Arc::clone(&steps));
+    let mut log = Log::default();
+    futures::executor::block_on(async {
+        let run = model.run_async(
+            &mut env,
+            RunOptions {
+                hooks: Some(&mut log),
+                ..Default::default()
+            },
+        );
+        futures::pin_mut!(run);
+        tokio::select! {
+            ended = &mut run => panic!("the run ended before its predict: {ended:?}"),
+            _ = futures::StreamExt::next(&mut predicting) => {}
+        }
+    });
+    release.send(()).unwrap();
+    assert_eq!(steps.load(Ordering::SeqCst), 0);
+    assert_eq!(ends.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        log.calls,
+        [
+            "run_start contract=false num_envs=1",
+            "episode_start 0 None"
+        ]
+    );
+    assert_eq!(
+        model
+            .run(&mut env, RunOptions::default())
+            .unwrap()
+            .num_episodes(),
+        1
+    );
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
 }
 
 #[test]

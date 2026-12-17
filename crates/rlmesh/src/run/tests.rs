@@ -83,6 +83,28 @@ fn ones() -> Model {
     .unwrap()
 }
 
+fn counting() -> (Model, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let ends = Arc::new(AtomicUsize::new(0));
+    let closes = Arc::new(AtomicUsize::new(0));
+    let (ended, closed) = (Arc::clone(&ends), Arc::clone(&closes));
+    let model = Model::new(
+        |_observation: Value| Ok(Value::Int(1)),
+        ModelOptions {
+            on_episode_end: Some(Box::new(move |_| {
+                ended.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            on_close: Some(Box::new(move || {
+                closed.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (model, ends, closes)
+}
+
 fn quick() -> EnvServerOptions {
     EnvServerOptions {
         address: Some(crate::tests::ENV_ADDRESS.into()),

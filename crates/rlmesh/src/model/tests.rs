@@ -611,6 +611,78 @@ fn a_cancelled_serve_closes_the_model_and_fails_with_the_cancellation_class() {
     assert_eq!(error.class(), ErrorClass::RuntimeError);
 }
 
+fn serving(model: Model) -> (EnvServer, crate::RemoteModel, impl FnOnce()) {
+    let (host, address) = session_host();
+    let ready = model_ready_at(&address);
+    let cancel = crate::ext::CancelToken::new();
+    let thread = {
+        let (address, cancel) = (address.clone(), cancel.clone());
+        std::thread::spawn(move || model.serve(&address, quick_serve(Some(cancel))))
+    };
+    ready
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the serve announces it is ready");
+    let remote =
+        crate::RemoteModel::new(crate::RemoteModelOptions::default().address(&address)).unwrap();
+    let stop = move || {
+        cancel.cancel();
+        assert_eq!(thread.join().unwrap(), Err(crate::Error::Cancelled));
+    };
+    (host, remote, stop)
+}
+
+#[test]
+fn a_served_models_authored_error_text_reaches_its_driver() {
+    let model = Model::new(
+        |_: Value| {
+            Err(crate::binding::AttachedError::with_message(
+                crate::Error::Timeout(Duration::from_secs(5), None),
+                "authored timeout: checkpoint shard violet".into(),
+            ))
+        },
+        ModelOptions::default(),
+    )
+    .unwrap();
+    let (_host, remote, stop) = serving(model);
+    let error = crate::run(
+        &remote,
+        &mut crate::run::tests::Steps::new(),
+        crate::RunOptions::default(),
+    )
+    .unwrap_err();
+    stop();
+    assert_eq!(error.class(), ErrorClass::ModelException);
+    assert_eq!(
+        error.to_string(),
+        "[INTERNAL] authored timeout: checkpoint shard violet"
+    );
+}
+
+#[test]
+fn a_policy_drives_a_served_model_through_the_sync_facade() {
+    let (_host, remote, stop) =
+        serving(Model::new(|_: Value| Ok(Value::Int(1)), ModelOptions::default()).unwrap());
+    let (server, _) = served_env();
+    let callback = Model::new(
+        move |_: Value| {
+            let mut binding = crate::bind(&remote, &server, crate::BindOptions::default())?;
+            binding.reset(Some(0), None)?;
+            let (observation, ..) = binding.step(None)?;
+            binding.close()?;
+            Ok(Value::Int(observation.as_int()? - 1))
+        },
+        ModelOptions::default(),
+    )
+    .unwrap();
+    let result = callback.run(
+        &mut crate::run::tests::Steps::new(),
+        crate::RunOptions::default(),
+    );
+    callback.close().unwrap();
+    stop();
+    assert_eq!(result.unwrap().num_episodes(), 1);
+}
+
 #[test]
 fn close_stops_a_running_serve_which_then_returns_ok() {
     let log = Arc::new(Mutex::new(Log::default()));

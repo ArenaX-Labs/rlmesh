@@ -341,6 +341,67 @@ fn rust_drop_detaches_a_close_beyond_its_timeout() {
 }
 
 #[test]
+fn a_dropped_serve_async_does_not_wait_for_a_blocked_close() {
+    let (closing, entered) = std::sync::mpsc::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let (dropped, destroyed) = std::sync::mpsc::channel();
+    let server = Arc::new(
+        EnvServer::new(
+            ShutdownProbe {
+                server: Arc::new(Mutex::new(std::sync::Weak::new())),
+                closing: Some(closing),
+                release: Some(blocked),
+                dropped,
+                fail: false,
+                reenter_drop: false,
+            },
+            quick(),
+        )
+        .unwrap(),
+    );
+    let served = Arc::clone(&server);
+    let (done, returned) = std::sync::mpsc::channel();
+    let task = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::spawn(async move {
+                    let mut serving = Box::pin(served.serve_async());
+                    assert!(futures::poll!(serving.as_mut()).is_pending());
+                    drop(serving);
+                    done.send(()).unwrap();
+                })
+                .await
+                .unwrap();
+            });
+    });
+    let early = returned.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    task.join().unwrap();
+    early.expect("dropping serve_async must not wait for the env's close");
+    assert!(server.wait(Some(Duration::from_secs(10))).unwrap());
+    drop(server);
+    destroyed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(entered.try_iter().count(), 1);
+}
+
+#[test]
+fn a_dropped_wait_async_leaves_the_server_running() {
+    let counters = Arc::new(Counters::default());
+    let server = EnvServer::new(Counter::new(&counters), quick()).unwrap();
+    server.start().unwrap();
+    futures::executor::block_on(async {
+        let mut waiting = Box::pin(server.wait_async(None));
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+    });
+    assert!(!server.wait(Some(Duration::ZERO)).unwrap());
+    server.shutdown().unwrap();
+    assert_eq!(counters.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn async_wait_sleeps_until_a_started_or_ready_drain_completes() {
     use std::future::Future;
     struct Wakes(AtomicUsize);
