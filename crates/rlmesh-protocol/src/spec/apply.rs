@@ -657,14 +657,23 @@ impl ActionRow {
         let stride = layout.stride().ok_or_else(|| err("a text command"))?;
         let chunk = self.chunk as usize;
         let model_fields: Vec<(String, Vec<u32>)> = match &self.delivers {
-            Delivery::Array { shape, concat, .. } if !concat.is_empty() => {
-                let _ = shape;
-                command
-                    .fields
-                    .iter()
-                    .map(|f| (f.name.clone(), f.shape.clone()))
-                    .collect()
-            }
+            // The model's fields are the command's, except a rotation in the model's encoding.
+            Delivery::Array { concat, .. } if !concat.is_empty() => command
+                .fields
+                .iter()
+                .map(|f| {
+                    let mut shape = f.shape.clone();
+                    for step in &self.plan.steps {
+                        if let Step::Rotation { field, from, .. } = step
+                            && field == &f.name
+                            && let Some(last) = shape.last_mut()
+                        {
+                            *last = from.width();
+                        }
+                    }
+                    (f.name.clone(), shape)
+                })
+                .collect(),
             Delivery::Array { shape, .. } => {
                 vec![(command.fields[0].name.clone(), shape[1..].to_vec())]
             }

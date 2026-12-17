@@ -361,6 +361,49 @@ fn a_pose_chunk_packs_each_action_and_converts_only_the_unit_field() {
 }
 
 #[test]
+fn a_pose_chunk_with_the_models_rotation_encoding_packs_as_the_commands() {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let (s, c) = (
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    );
+    for (rotation, turn) in [
+        ("quat_xyzw", vec![0.0, 0.0, s, c]),
+        ("quat_wxyz", vec![c, 0.0, 0.0, s]),
+        ("rot6d", vec![0.0, 1.0, 0.0, -1.0, 0.0, 0.0]),
+    ] {
+        let b = bound(
+            r#"{"tcp": {"kind": "pose", "frame": "b", "child": "t", "hz": 10, "command": "delta",
+                "reference": "current", "safe": "stop"}}"#,
+            &format!(
+                r#"{{"hz": 10, "actions": {{"p": {{"kind": "pose", "at": "tcp", "command": "delta",
+                    "reference": "current", "rotation": "{rotation}", "chunk": 2}}}},
+                    "allow": ["rotation"]}}"#
+            ),
+        );
+        let p = b.action("p").expect("p");
+        let width = 3 + turn.len() as u32;
+        let chunk: Vec<f64> = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
+            .iter()
+            .flat_map(|pos| pos.iter().chain(&turn).copied())
+            .collect();
+        let tensor = Tensor::from_f64(DType::F32, vec![2, width], &chunk);
+        let packed = p.pack(&Value::Tensor(tensor)).expect(rotation);
+        let fields = unpacked(&packed, p);
+        assert_eq!(
+            fields[0],
+            ("pos".into(), f32s(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]))
+        );
+        let (name, rot) = &fields[1];
+        assert_eq!(name, "rot");
+        for (got, want) in rot.iter().zip([0.0, 0.0, quarter, 0.0, 0.0, quarter]) {
+            assert!((got - want).abs() < 1e-6, "{rotation}: {rot:?}");
+        }
+        assert_eq!(rot.len(), 6, "{rotation}");
+    }
+}
+
+#[test]
 fn a_dict_chunk_packs_by_name_and_unpacks_to_the_same_arrays() {
     let schema = r#"{"a": ["float32", [2]], "b": ["uint8", []]}"#;
     let b = bound(
