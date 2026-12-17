@@ -89,6 +89,8 @@ impl EnvClientCore {
     /// address, the env's robot to declare its parts, or the session to arm
     /// for its lease. It never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
+        rlmesh_session::transport::refuse_forked_child()
+            .map_err(|err| Error::Runtime(err.to_string()))?;
         let parsed = ConnectAddress::env(address)?;
         let address = parsed.as_str();
         let address = address.as_str();

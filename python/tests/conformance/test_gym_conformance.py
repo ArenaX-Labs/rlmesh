@@ -943,6 +943,38 @@ def test_a_remote_vector_env_reports_how_the_server_resets_finished_lanes(
         server.shutdown()
 
 
+def test_a_process_forked_after_its_parent_connected_is_refused_rather_than_left_waiting() -> (
+    None
+):
+    import os
+    import select
+
+    with served(make("CartPole-v1")) as remote:
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(read)
+            try:
+                rlmesh.numpy.RemoteEnv(remote.address)
+                outcome = "connected"
+            except BaseException as err:
+                outcome = f"{type(err).__name__}: {err}"
+            os.write(write, outcome.encode())
+            os._exit(0)
+        os.close(write)
+        try:
+            answered, _, _ = select.select([read], [], [], 30)
+            outcome = os.read(read, 4096).decode() if answered else "no answer in 30 s"
+        finally:
+            os.close(read)
+            if not answered:
+                os.kill(pid, 9)
+            os.waitpid(pid, 0)
+    assert outcome.startswith(
+        "RuntimeError: RLMesh cannot connect from a process forked"
+    ), outcome
+
+
 SERVE_IN_A_CHILD = """
 import sys, gymnasium as gym, numpy as np, rlmesh
 

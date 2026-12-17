@@ -29,7 +29,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::wire::codec::Encoded;
@@ -508,7 +508,11 @@ impl std::fmt::Debug for Transport {
 impl Transport {
     /// Opens the sessions `config` describes, off the calling thread (see
     /// [`off_thread`]).
+    ///
+    /// # Errors
+    /// [`SessionError::Forked`] in a process forked from one that had opened a session.
     pub async fn open(config: &TransportConfig) -> Result<Self, SessionError> {
+        refuse_forked_child()?;
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) if multi_thread(&runtime) => {
                 let config = config.clone();
@@ -727,8 +731,32 @@ fn multi_thread(runtime: &tokio::runtime::Handle) -> bool {
     runtime.runtime_flavor() != tokio::runtime::RuntimeFlavor::CurrentThread
 }
 
+static OPENED_IN: OnceLock<u32> = OnceLock::new();
+
+/// Refuses to go on in a process forked from one that opened a session: the child inherits the
+/// runtimes' state but none of their threads, so whatever it awaits would wait forever. Call it
+/// before the first await of anything that connects.
+///
+/// # Errors
+/// [`SessionError::Forked`] in a process forked from one that had opened a session.
+pub fn refuse_forked_child() -> Result<(), SessionError> {
+    refuse_if_forked(&OPENED_IN, std::process::id())
+}
+
+fn refuse_if_forked(opened_in: &OnceLock<u32>, pid: u32) -> Result<(), SessionError> {
+    if *opened_in.get_or_init(|| pid) == pid {
+        Ok(())
+    } else {
+        Err(SessionError::Forked)
+    }
+}
+
 /// Opens a Zenoh session off the calling thread (see [`off_thread`]).
+///
+/// # Errors
+/// [`SessionError::Forked`] in a process forked from one that had opened a session.
 pub async fn open_session(config: zenoh::Config) -> Result<zenoh::Session, SessionError> {
+    refuse_forked_child()?;
     off_thread(move || zenoh::Wait::wait(zenoh::open(config)))
         .await?
         .map_err(SessionError::from)
@@ -831,6 +859,17 @@ pub fn segmented_payload(segments: Vec<Bytes>) -> ZBytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_process_that_first_opened_a_session_opens_another() {
+        let opened_in = OnceLock::new();
+        assert!(refuse_if_forked(&opened_in, 41).is_ok());
+        assert!(refuse_if_forked(&opened_in, 41).is_ok());
+        assert!(matches!(
+            refuse_if_forked(&opened_in, 42),
+            Err(SessionError::Forked)
+        ));
+    }
 
     #[test]
     fn a_segmented_payload_is_its_segments_in_order_and_uncopied() {
