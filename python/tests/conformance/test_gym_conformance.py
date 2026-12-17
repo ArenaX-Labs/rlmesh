@@ -541,7 +541,7 @@ def test_a_batch_of_arrays_is_split_into_lanes_without_an_object_per_element(
             tracemalloc.stop()
     assert got.dtype == dtype and np.array_equal(got, lanes)
     assert np.array_equal(stepped, lanes)
-    assert peak < 4 * lanes.nbytes
+    assert peak < 2 * lanes.nbytes
 
 
 BATCH_LAYOUTS = {
