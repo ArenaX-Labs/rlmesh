@@ -3801,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -3821,10 +3821,10 @@ dependencies = [
  "rav1e",
  "rayon",
  "re_mp4",
- "rlmesh-adapters 0.2.0-alpha.7",
+ "rlmesh-adapters 0.2.0-alpha.8",
  "rlmesh-protocol",
  "rlmesh-session",
- "rlmesh-spaces 0.2.0-alpha.7",
+ "rlmesh-spaces 0.2.0-alpha.8",
  "scoped-tls-hkt",
  "serde",
  "serde_json",
@@ -3856,14 +3856,14 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-adapters"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "image",
  "jpeg-encoder",
  "rlmesh-adapters 0.1.0",
  "rlmesh-protocol",
  "rlmesh-spaces 0.1.0",
- "rlmesh-spaces 0.2.0-alpha.7",
+ "rlmesh-spaces 0.2.0-alpha.8",
  "serde",
  "serde_json",
  "thiserror",
@@ -3871,19 +3871,19 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-capi"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "async-trait",
  "libc",
  "rlmesh",
- "rlmesh-spaces 0.2.0-alpha.7",
+ "rlmesh-spaces 0.2.0-alpha.8",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "rlmesh-cli"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -3909,7 +3909,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-device"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "bytes",
  "rlmesh-protocol",
@@ -3922,14 +3922,14 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-doctor"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "chrono",
  "image",
  "rlmesh",
- "rlmesh-adapters 0.2.0-alpha.7",
+ "rlmesh-adapters 0.2.0-alpha.8",
  "rlmesh-session",
- "rlmesh-spaces 0.2.0-alpha.7",
+ "rlmesh-spaces 0.2.0-alpha.8",
  "serde",
  "serde_json",
  "tempfile",
@@ -3940,7 +3940,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-managed"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3957,7 +3957,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-node"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "bytes",
  "napi",
@@ -3970,7 +3970,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-protocol"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "blake2",
  "blake3",
@@ -3996,7 +3996,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-python"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4009,10 +4009,10 @@ dependencies = [
  "pyo3-stub-gen-derive",
  "rand 0.10.1",
  "rlmesh",
- "rlmesh-adapters 0.2.0-alpha.7",
+ "rlmesh-adapters 0.2.0-alpha.8",
  "rlmesh-cli",
  "rlmesh-session",
- "rlmesh-spaces 0.2.0-alpha.7",
+ "rlmesh-spaces 0.2.0-alpha.8",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -4028,7 +4028,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-session"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "axum",
  "blake3",
@@ -4074,7 +4074,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-spaces"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "bytes",
  "chacha20 0.10.2",
@@ -4087,7 +4087,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-wasm"
-version = "0.2.0-alpha.7"
+version = "0.2.0-alpha.8"
 dependencies = [
  "bytes",
  "console_error_panic_hook",
