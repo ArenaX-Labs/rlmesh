@@ -318,14 +318,14 @@ mod tests {
     use super::*;
 
     /// A stand-in interpreter: a shell script that behaves like
-    /// `python -m rlmesh._describe` would for the test at hand.
+    /// `python -m rlmesh._describe` would for the test at hand. The script is
+    /// passed inline, since executing a file just written fails with
+    /// `ETXTBSY` while a process another test forked still holds it open.
     #[cfg(unix)]
-    fn fake_python(dir: &tempfile::TempDir, body: &str) -> Command {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.path().join("python");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Command::new(path)
+    fn fake_python(body: &str) -> Command {
+        let mut python = Command::new("/bin/sh");
+        python.args(["-c", body, "python"]);
+        python
     }
 
     #[test]
@@ -347,8 +347,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn describe_passes_python_output_and_exit_code_through() {
-        let dir = tempfile::tempdir().unwrap();
-        let python = fake_python(&dir, r#"echo "args: $*"; echo "banner" >&2; exit 3"#);
+        let python = fake_python(r#"echo "args: $*"; echo "banner" >&2; exit 3"#);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = describe_with(python, "pkg:Policy", true, &mut out, &mut err).unwrap();
         assert_eq!(code, 3);
@@ -362,10 +361,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn python_report_is_parsed_from_stdout_regardless_of_exit_code() {
-        let dir = tempfile::tempdir().unwrap();
         // Echo stdin back inside the report so the labels round trip is visible.
         let python = fake_python(
-            &dir,
             r#"read input; printf '{"failed":["x: %s"],"warnings":[],"not_checked":[],"passed":[]}
 ' "$input"; exit 1"#,
         );
@@ -374,7 +371,7 @@ mod tests {
                 .unwrap();
         assert_eq!(report.failed, ["x: labels"]);
         // No JSON on stdout: an error that carries the tail of stderr.
-        let python = fake_python(&dir, r#"echo "Traceback" >&2; exit 1"#);
+        let python = fake_python(r#"echo "Traceback" >&2; exit 1"#);
         let error =
             run_python_report_with(python, &["--check-entrypoint", "pkg:X"], None).unwrap_err();
         let text = format!("{error:#}");
