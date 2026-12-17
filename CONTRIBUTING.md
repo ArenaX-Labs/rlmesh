@@ -1,62 +1,43 @@
 # Contributing
 
-RLMesh is pre-1.0 (`0.x`). Issues and focused pull requests are welcome. Maintainers may be selective while the API and package structure are still settling.
+RLMesh is pre-1.0, so the API still changes. Issues and focused pull requests are welcome. Open an issue before you start a large change to the API, architecture, dependencies or roadmap. Small fixes, docs and tests can come straight as pull requests.
 
-For larger API, architecture, dependency, or roadmap changes, please open an issue before starting implementation work. Small bug fixes, docs improvements, tests, and narrowly scoped compatibility fixes can come directly as pull requests.
+Report security issues privately, as [`SECURITY.md`](SECURITY.md) describes, never in a public issue.
 
-Please do not report vulnerabilities, credential exposure, sandbox escape concerns, or dependency-chain compromises in public issues. Use the repository security policy or contact research@competesai.com.
-
-## Pull Request Expectations
-
-Use focused pull requests rather than broad refactors. Internal and external contributors should follow the same PR template and validation expectations.
-
-PRs should explain the intent, scope, user-facing impact, and checks run. Maintainers may ask for smaller scope, additional tests, or follow-up issues before merge.
-
-Changes that touch public Python or Rust APIs should update API surface snapshots or generated native stubs when needed. Changes that touch packaging, wheels, sandboxing, transport, or compatibility should explain which system validation was run or why it was skipped.
-
-## Examples
-
-Examples live in `examples/python/` and `crates/rlmesh/examples/`. Each one shares the repository environment and runs against the working tree, so it breaks in the same pull request that breaks the code it exercises: every Python example is typechecked by `basedpyright`, and the headless ones (quickstart, adapters) are executed end to end in CI by `mise run test:python:examples`. Run a Python example from the repository root:
-
-```bash
-uv run python examples/python/<dir>/<file>.py
-```
-
-One rule keeps the set honest: an in-repo example shares the repo environment. If an example needs its own `pyproject.toml` or lockfile, it is a Demo rather than an Example, and it belongs in the separate `rlmesh-examples` repository.
-
-## Commit Messages
-
-Commits follow the [Conventional Commits](https://www.conventionalcommits.org) format: `type(scope): summary`, with `!` after the type or scope for breaking changes (`feat(proto)!: ...`). Common types are `feat`, `fix`, `perf`, `refactor`, `docs`, `chore`, `ci`, `test`, and `build`.
-
-Write summaries that read well in release notes. Squash-merged pull requests must keep a conventional title, since that title becomes the commit message. Maintainers write the changelog from these titles when they cut a release, as [Curate the changelog](docs/release.md#curate-the-changelog) describes.
-
-## Local Setup
-
-Install local tools, Python development dependencies, and git hooks:
+## Set up
 
 ```bash
 mise run setup
 ```
 
-Building the Rust crates requires the Protocol Buffers compiler `protoc`, because the session protobuf messages are generated from `.proto` files at build time. `mise` pins a `protoc` for in-repo development; downstream crates.io consumers must provide their own (`apt install protobuf-compiler`, `brew install protobuf`, or set `PROTOC`). More setup and build details live in [docs/local-dev.md](docs/local-dev.md).
+This installs the tools, the Python development dependencies and the git hooks. [Local development](docs/local-dev.md) covers building, and [the repository layout](docs/layout.md) shows where each part of the code lives.
 
-## Checks
+## Check your change
 
-While you iterate, run the tests for what you changed: Rust tests for the crates changed since `origin/main` and their dependents, plus the Python tests when your change can reach them. Before you open a pull request, run the static checks too:
+While you work, run the tests for what you changed. Before you open a pull request, run the static checks too:
 
 ```bash
 mise run test:affected
 mise run check
 ```
 
-CI runs the full test suite once the pull request is ready for review. If a check cannot be run locally, explain why in the PR template. Test layers and system profiles are described in [docs/testing.md](docs/testing.md).
+CI runs the full suite once the pull request is ready for review. [Testing](docs/testing.md) describes the test layers.
 
-For cross-language API changes, follow [When check:parity or test:parity fails](docs/testing.md#when-checkparity-or-testparity-fails), including manifest mappings and shared behavioural fixtures.
+## Change a public API
 
-Maintainer release process notes live in [docs/release.md](docs/release.md).
+- Update the Python API surface snapshot, `python/surface/api_surface.json`.
+- Regenerate the native stubs with `mise run generate:python`.
+- For an API in more than one language, follow [When check:parity or test:parity fails](docs/testing.md#when-checkparity-or-testparity-fails).
+- Before you add a workflow edition default, read [Adding a Default](docs/editions/index.md#adding-a-default).
 
-## Development Notes
+## Open a pull request
 
-- Keep Python public API changes reflected in `python/surface/api_surface.json`.
-- Keep generated native stubs current with `mise run generate:python`.
-- Before adding a workflow edition default, read [Adding a Default](docs/editions/index.md#adding-a-default): a default the other side applies is published, never looked up by edition name.
+Keep it focused. Fill in the template: what the change is for, what it touches, what users see, and which checks you ran. If you could not run a check, say why.
+
+The title follows [Conventional Commits](https://www.conventionalcommits.org), such as `fix(session): ...`, with `!` for a breaking change. Pull requests are squash-merged, so the title becomes the commit, and maintainers write the changelog from it.
+
+## Examples
+
+Examples in `examples/python/` and `crates/rlmesh/examples/` share the repository's environment and run against the working tree. An example that needs its own `pyproject.toml` or lockfile belongs in [rlmesh-examples](https://github.com/ArenaX-Labs/rlmesh-examples).
+
+Maintainers cut releases as [docs/release.md](docs/release.md) describes.
