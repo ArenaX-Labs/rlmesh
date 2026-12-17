@@ -186,7 +186,14 @@ pub(crate) fn check_inference_delay(inference_delay: u64, execution_horizon: u32
         .map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
-pub(crate) fn check_route_delay(
+/// Refuse an inference delay a route cannot run: one above its execution horizon, or equal to
+/// it for a model that reads observation history, which would read an episode's reset
+/// observation twice. `rlmesh.run` applies it; a runner that builds a
+/// [`RuntimeDriver`](crate::binding::runtime::RuntimeDriver) itself calls it before it runs.
+///
+/// # Errors
+/// `InvalidArgument` naming the delay, the horizon and the reason.
+pub fn check_route_delay(
     inference_delay: u32,
     execution_horizon: u32,
     reads_history: bool,

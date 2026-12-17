@@ -15,8 +15,8 @@ mod targets;
 
 pub use bind::Binding;
 pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
-pub use options::{BindOptions, RunOptions, resolve_execution_horizon};
-pub(crate) use options::{check_horizon, check_inference_delay, check_route_delay};
+pub use options::{BindOptions, RunOptions, check_route_delay, resolve_execution_horizon};
+pub(crate) use options::{check_horizon, check_inference_delay};
 pub use results::{EpisodeResult, RunResult, RunResultSaveOptions, StepEvent, TelemetryRow};
 pub(crate) use results::{success_rate, success_rate_of};
 pub use targets::{EnvTarget, ModelTarget, RANDOM_SAMPLE, RandomSample};
