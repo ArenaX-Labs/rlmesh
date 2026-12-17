@@ -11,7 +11,7 @@ use rlmesh::{
 };
 use rlmesh_grpc::error::{EnvError, EnvErrorCode};
 use rlmesh_spaces::errors::EnvRuntimeError;
-use rlmesh_spaces::spaces::{PolicyOutcome, SpaceSpec, ValidationPolicy};
+use rlmesh_spaces::spaces::{Conformance, PolicyOutcome, SpaceSpec, ValidationPolicy};
 use rlmesh_spaces::{
     CloseRequest, CloseRequest as SingleCloseRequest, CloseResult as SingleCloseResult,
     EnvContract, MetaMap, MetaValue, RenderFrame as NativeRenderFrame, RenderRequest,
@@ -29,8 +29,8 @@ use super::conversion::{
 };
 use crate::spaces::{
     ValueBackend, batched_space_values_to_py_neutral, batched_space_values_to_py_with_backend,
-    meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
-    py_any_to_space_value_with_backend, space_value_to_py_with_backend,
+    meta_map_to_pydict, py_any_to_batched_space_values_with_backend,
+    py_any_to_conformed_space_value, py_any_to_meta_map, space_value_to_py_with_backend,
 };
 use crate::telemetry::ProfileCollector;
 use crate::types::space_value_size as native_value_size;
@@ -335,7 +335,28 @@ impl PyEnvironment {
         kind: &str,
         warnings: &mut Vec<ConformanceWarning>,
     ) -> Result<(), EnvError> {
-        match policy.check(space, value) {
+        Self::resolve(policy.check(space, value), warned, kind, warnings)
+    }
+
+    /// [`Self::enforce`] for a value whose conformance the encode already
+    /// classified.
+    fn enforce_classified(
+        policy: ValidationPolicy,
+        warned: &mut HashSet<(String, String)>,
+        conformance: Conformance,
+        kind: &str,
+        warnings: &mut Vec<ConformanceWarning>,
+    ) -> Result<(), EnvError> {
+        Self::resolve(policy.evaluate(conformance), warned, kind, warnings)
+    }
+
+    fn resolve(
+        outcome: PolicyOutcome,
+        warned: &mut HashSet<(String, String)>,
+        kind: &str,
+        warnings: &mut Vec<ConformanceWarning>,
+    ) -> Result<(), EnvError> {
+        match outcome {
             PolicyOutcome::Accept => Ok(()),
             PolicyOutcome::Reject(err) => {
                 let code = if kind == "action" {
@@ -516,7 +537,7 @@ impl PyEnvironment {
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
-        let (observation, mut info, phases) = spawn_py(
+        let (observation, conformance, mut info, phases) = spawn_py(
             self.dispatch.clone(),
             "reset",
             move |py| {
@@ -536,12 +557,8 @@ impl PyEnvironment {
                 let (obs, info) = normalize_reset_result(py, result, &observation_space)?;
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
-                let observation = py_any_to_space_value_with_backend(
-                    py,
-                    &obs,
-                    &observation_space,
-                    value_backend,
-                )?;
+                let (observation, conformance) =
+                    py_any_to_conformed_space_value(py, &obs, &observation_space, value_backend)?;
                 let encode = encode_guard.finish(native_value_size(&observation));
 
                 let info = if info.is_none() {
@@ -552,6 +569,7 @@ impl PyEnvironment {
 
                 Ok((
                     observation,
+                    conformance,
                     info,
                     EndpointPhases::from_durations(Duration::ZERO, user, encode),
                 ))
@@ -564,11 +582,10 @@ impl PyEnvironment {
             .finish(native_value_size(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
 
         let mut warnings = Vec::new();
-        Self::enforce(
+        Self::enforce_classified(
             self.policy,
             &mut self.warned,
-            &self.observation_space,
-            &observation,
+            conformance,
             "observation",
             &mut warnings,
         )?;
@@ -606,7 +623,7 @@ impl PyEnvironment {
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
-        let (observation, reward, terminated, truncated, mut info, phases) = spawn_py(
+        let (observation, conformance, reward, terminated, truncated, mut info, phases) = spawn_py(
             self.dispatch.clone(),
             "step",
             move |py| {
@@ -630,12 +647,8 @@ impl PyEnvironment {
                     normalize_single_step_result(result)?;
 
                 let encode_guard = profiler.start("server.step.encode_obs");
-                let observation = py_any_to_space_value_with_backend(
-                    py,
-                    &obs,
-                    &observation_space,
-                    value_backend,
-                )?;
+                let (observation, conformance) =
+                    py_any_to_conformed_space_value(py, &obs, &observation_space, value_backend)?;
                 let encode = encode_guard.finish(native_value_size(&observation));
 
                 let info = if info.is_none() {
@@ -646,6 +659,7 @@ impl PyEnvironment {
 
                 Ok((
                     observation,
+                    conformance,
                     reward,
                     terminated,
                     truncated,
@@ -660,11 +674,10 @@ impl PyEnvironment {
         let _ = total_guard
             .finish(native_value_size(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
 
-        Self::enforce(
+        Self::enforce_classified(
             self.policy,
             &mut self.warned,
-            &self.observation_space,
-            &observation,
+            conformance,
             "observation",
             &mut warnings,
         )?;

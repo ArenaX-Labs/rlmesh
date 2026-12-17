@@ -142,15 +142,29 @@ pub(crate) fn py_any_to_space_value_with_backend(
     space: &SpaceSpec,
     backend: ValueBackend,
 ) -> PyResult<SpaceValue> {
+    py_any_to_conformed_space_value(py, value, space, backend).map(|(encoded, _)| encoded)
+}
+
+/// Encode `value` and classify it against `space` in the one pass the encode
+/// makes. The returned conformance is `Ok` or the range deviation, for the
+/// serving side to resolve under its policy without checking the value again.
+pub(crate) fn py_any_to_conformed_space_value(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    space: &SpaceSpec,
+    backend: ValueBackend,
+) -> PyResult<(SpaceValue, Conformance)> {
     let encoded = py_any_to_space_value_unchecked(py, value, space, backend)?;
     // Structural deviations (wrong shape/dtype/arity/domain, NaN, a missing key)
     // are rejected at encode regardless of policy. Range deviations (Box bounds,
     // Text charset/length) pass through so the serving side can apply its
     // validation policy (warn by default); see the env server's enforcement.
-    if let Conformance::Structural(err) = conform(space, &encoded) {
-        return Err(pyo3::exceptions::PyValueError::new_err(err.to_string()));
+    match conform(space, &encoded) {
+        Conformance::Structural(err) => {
+            Err(pyo3::exceptions::PyValueError::new_err(err.to_string()))
+        }
+        conformance => Ok((encoded, conformance)),
     }
-    Ok(encoded)
 }
 
 fn py_any_to_space_value_unchecked(
@@ -1007,9 +1021,14 @@ mod tests {
         batched_space_values_to_py_with_backend, meta_map_to_pydict,
         py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
     };
-    use super::{py_any_to_space_value_with_backend, space_value_to_py_with_backend};
+    use super::{
+        py_any_to_conformed_space_value, py_any_to_space_value_with_backend,
+        space_value_to_py_with_backend,
+    };
     use pyo3::types::PyDictMethods;
-    use rlmesh_spaces::spaces::{DictSpaceBuilder, DiscreteBuilder, TextBuilder};
+    use rlmesh_spaces::spaces::{
+        Conformance, DictSpaceBuilder, DiscreteBuilder, TextBuilder, conform,
+    };
     use rlmesh_spaces::{DType, MetaValue};
 
     #[test]
@@ -1066,6 +1085,42 @@ class AutoresetMode:
             assert_eq!(
                 native.get("autoreset_mode"),
                 Some(&MetaValue::String("next_step".to_string()))
+            );
+        });
+    }
+
+    #[test]
+    fn encode_returns_the_range_deviation_it_classified() {
+        Python::attach(|py| {
+            let space = BoxSpaceBuilder::scalar(0.0, 1.0, vec![2])
+                .dtype(DType::Float32)
+                .build()
+                .unwrap();
+            let encode = |source: &std::ffi::CStr| {
+                let value = py.eval(source, None, None).unwrap();
+                py_any_to_conformed_space_value(py, &value, &space, ValueBackend::Native)
+            };
+
+            let (_, conformance) = encode(pyo3::ffi::c_str!("[0.25, 1.0]")).unwrap();
+            assert!(matches!(conformance, Conformance::Ok));
+
+            let (value, conformance) = encode(pyo3::ffi::c_str!("[0.25, 2.5]")).unwrap();
+            let Conformance::Range(deviation) = conformance else {
+                panic!("expected a range deviation, got {conformance:?}");
+            };
+            let Conformance::Range(checked_again) = conform(&space, &value) else {
+                panic!("expected a range deviation");
+            };
+            assert_eq!(deviation.to_string(), checked_again.to_string());
+            assert_eq!(
+                deviation.to_string(),
+                "$: Box value at element 1 out of bounds: above high bound"
+            );
+
+            let err = encode(pyo3::ffi::c_str!("[float('nan'), 2.5]")).unwrap_err();
+            assert!(
+                err.to_string().contains("Box value at element 0 is NaN"),
+                "unexpected error: {err}"
             );
         });
     }
