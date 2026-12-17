@@ -102,8 +102,8 @@ description = "Typecheck Python code"
 run = "uv run basedpyright"
 
 [tasks.check]
-description = "Run every non-mutating check: formatting, lint, policy and cross-language parity"
-depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:parity"]
+description = "Run every non-mutating check: formatting, lint, policy, cross-language parity and capability tags"
+depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:parity", "check:capabilities"]
 
 [tasks."check:policy"]
 description = "Check registry.toml, release versions, the test-code rules and baselines, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
@@ -121,6 +121,10 @@ run = [
   "uv run python -m rlmesh_api_surface.parity",
   "uv run pytest tests/parity/test_defaults_generator.py -q",
 ]
+
+[tasks."check:capabilities"]
+description = "Check every public Python module is listed and every export names a catalogued conformance capability or is pending"
+run = "uv run python -m rlmesh_api_surface.capabilities"
 
 [tasks."check:csharp"]
 description = "Check generated interop and both C# assembly surfaces"

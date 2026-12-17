@@ -49,6 +49,7 @@ A Rust crate under a language directory is a member of the root Cargo workspace,
 | `[suites.*]`       | A test suite for paths no crate or binding owns                |
 | `[checks.*]`       | A CI check that runs only when its crates or inputs change     |
 | `[fenced.*]`       | Features that are linted and tested apart from the default set |
+| `[conformance]`    | The conformance capability catalogue                           |
 | `[affected]`       | Paths whose change affects everything                          |
 
 A binding is affected by a change when a file under its `path` or `inputs` changes, or when one of its `crates` or a crate that one depends on changes. `mise run test:affected -- --dry-run` prints the result.

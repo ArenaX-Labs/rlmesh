@@ -142,6 +142,8 @@ Every public Python symbol carries a stability label:
 
 The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`. The snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. The extractor reads the source without importing it, so a function built at import time, such as a backend's `realtime.drive`, names the function it wraps under `wraps` in the same file to get its signature. `[api.*]` in `registry.toml` gives the Rust, C and C++ surfaces their labels, Preview or Experimental, and `check:policy` checks it.
 
+Every public Python export also names the conformance capabilities it belongs to (`capability` in the same file, one id or a list; a member names its own only where they differ from its export's, and a re-export of a tagged object takes its tag), ids from the catalogue in `conformance/`. There is no module default: `mise run check:capabilities` fails on an untagged export not listed by name in `capability_pending`, on a pending list longer than `capability_pending_max`, on an id the catalogue lacks, on a stale pending entry, and on a public module with `__all__` missing from `module_order`. `"capability": "none"` needs a `capability_reason`.
+
 ## Dependency floors
 
 The optional framework extras declare the lowest versions they support, in `python/pyproject.toml`. This task builds a `cp310` wheel and runs the framework tests on Python 3.10 against those floors, NumPy 1.22.4, Torch 1.13.1 and JAX 0.4.24:

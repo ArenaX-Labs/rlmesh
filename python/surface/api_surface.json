@@ -176,6 +176,9 @@
         "stability": "Stable"
       },
       "ENV_RESET_OPTIONS_KEY": {
+        "capability": [
+          "env.reset_options"
+        ],
         "kind": "type alias",
         "signature": "ENV_RESET_OPTIONS_KEY = str",
         "stability": "Stable"
@@ -192,6 +195,9 @@
         "stability": "Stable"
       },
       "EnvFactory": {
+        "capability": [
+          "env.factory"
+        ],
         "kind": "class",
         "members": {
           "close": {
@@ -199,10 +205,16 @@
             "signature": "close() -> None"
           },
           "describe": {
+            "capability": [
+              "env.factory.describe"
+            ],
             "kind": "function",
             "signature": "describe() -> dict[str, Any]"
           },
           "edition": {
+            "capability": [
+              "env.factory.edition"
+            ],
             "kind": "attribute",
             "signature": "edition: str | None"
           },
@@ -211,6 +223,9 @@
             "signature": "make(**kwargs: Any) -> EnvLike[Any, Any]"
           },
           "params": {
+            "capability": [
+              "env.factory.params"
+            ],
             "kind": "attribute",
             "signature": "params: ParamSpec | None",
             "stability": "Experimental"
@@ -220,16 +235,25 @@
             "signature": "prepare() -> None"
           },
           "render_params": {
+            "capability": [
+              "env.factory.params"
+            ],
             "kind": "attribute",
             "signature": "render_params: tuple[str, ...]",
             "stability": "Experimental"
           },
           "requires_episode_cap": {
+            "capability": [
+              "env.factory.params"
+            ],
             "kind": "attribute",
             "signature": "requires_episode_cap: bool",
             "stability": "Experimental"
           },
           "reset_options": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "attribute",
             "signature": "reset_options: tuple[str, ...]"
           },
@@ -238,18 +262,30 @@
             "signature": "serve(address: str, *, num_envs: int = 1, vectorization_mode: str | None = None, framework: str | None = None, device: object | None = None, **make_kwargs: Any) -> None"
           },
           "tag_params": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "attribute",
             "signature": "tag_params: tuple[str, ...]"
           },
           "tags": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "attribute",
             "signature": "tags: EnvTags | None"
           },
           "tags_for": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "function",
             "signature": "tags_for(**params: Any) -> EnvTags | None"
           },
           "workflow_edition": {
+            "capability": [
+              "env.factory.edition"
+            ],
             "kind": "attribute",
             "signature": "workflow_edition: str | None"
           }
@@ -257,6 +293,9 @@
         "stability": "Stable"
       },
       "EnvServer": {
+        "capability": [
+          "env.serve.background"
+        ],
         "kind": "class",
         "members": {
           "address": {
@@ -268,6 +307,9 @@
             "signature": "property env_contract: EnvContract"
           },
           "serve": {
+            "capability": [
+              "env.serve.foreground"
+            ],
             "kind": "function",
             "signature": "serve() -> None"
           },
@@ -288,6 +330,9 @@
         "stability": "Stable"
       },
       "EnvironmentException": {
+        "capability": [
+          "env.errors"
+        ],
         "kind": "class",
         "members": {
           "code": {
@@ -645,6 +690,9 @@
         "stability": "Stable"
       },
       "RecoverableEnvironmentException": {
+        "capability": [
+          "env.errors"
+        ],
         "kind": "class",
         "members": {
           "code": {
@@ -1170,6 +1218,9 @@
         "stability": "Experimental"
       },
       "ServeOptions": {
+        "capability": [
+          "env.serve.background"
+        ],
         "kind": "class",
         "members": {
           "close_timeout_seconds": {
@@ -1294,6 +1345,9 @@
         "stability": "Stable"
       },
       "Tensor": {
+        "capability": [
+          "values.tensor"
+        ],
         "kind": "class",
         "members": {
           "buffer": {
@@ -1353,6 +1407,9 @@
         "stability": "Stable"
       },
       "Variant": {
+        "capability": [
+          "env.factory.variants"
+        ],
         "kind": "class",
         "members": {
           "id": {
@@ -1486,6 +1543,9 @@
         "stability": "Stable"
       },
       "trial_index": {
+        "capability": [
+          "env.trial_index"
+        ],
         "kind": "function",
         "signature": "trial_index(options: Mapping[str, Any] | None, *, lane: int | None = None) -> int | None",
         "stability": "Stable"
@@ -3946,6 +4006,9 @@
     ],
     "objects": {
       "EnvFactory": {
+        "capability": [
+          "env.factory"
+        ],
         "kind": "class",
         "members": {
           "close": {
@@ -3953,10 +4016,16 @@
             "signature": "close() -> None"
           },
           "describe": {
+            "capability": [
+              "env.factory.describe"
+            ],
             "kind": "function",
             "signature": "describe() -> dict[str, Any]"
           },
           "edition": {
+            "capability": [
+              "env.factory.edition"
+            ],
             "kind": "attribute",
             "signature": "edition: str | None"
           },
@@ -3965,6 +4034,9 @@
             "signature": "make(**kwargs: Any) -> EnvLike[Any, Any]"
           },
           "params": {
+            "capability": [
+              "env.factory.params"
+            ],
             "kind": "attribute",
             "signature": "params: ParamSpec | None",
             "stability": "Experimental"
@@ -3974,16 +4046,25 @@
             "signature": "prepare() -> None"
           },
           "render_params": {
+            "capability": [
+              "env.factory.params"
+            ],
             "kind": "attribute",
             "signature": "render_params: tuple[str, ...]",
             "stability": "Experimental"
           },
           "requires_episode_cap": {
+            "capability": [
+              "env.factory.params"
+            ],
             "kind": "attribute",
             "signature": "requires_episode_cap: bool",
             "stability": "Experimental"
           },
           "reset_options": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "attribute",
             "signature": "reset_options: tuple[str, ...]"
           },
@@ -3992,18 +4073,30 @@
             "signature": "serve(address: str, *, num_envs: int = 1, vectorization_mode: str | None = None, framework: str | None = None, device: object | None = None, **make_kwargs: Any) -> None"
           },
           "tag_params": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "attribute",
             "signature": "tag_params: tuple[str, ...]"
           },
           "tags": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "attribute",
             "signature": "tags: EnvTags | None"
           },
           "tags_for": {
+            "capability": [
+              "env.factory.variants"
+            ],
             "kind": "function",
             "signature": "tags_for(**params: Any) -> EnvTags | None"
           },
           "workflow_edition": {
+            "capability": [
+              "env.factory.edition"
+            ],
             "kind": "attribute",
             "signature": "workflow_edition: str | None"
           }
@@ -4116,6 +4209,9 @@
         "stability": "Stable"
       },
       "NumpyValue": {
+        "capability": [
+          "values.tensor"
+        ],
         "kind": "type alias",
         "signature": "NumpyValue = PrimitiveValue | NumpyArray | list['NumpyValue'] | tuple['NumpyValue', ...] | dict[str, 'NumpyValue']",
         "stability": "Stable"
@@ -4546,6 +4642,9 @@
         "stability": "Experimental"
       },
       "asarray": {
+        "capability": [
+          "values.tensor"
+        ],
         "kind": "function",
         "signature": "asarray(tensor: Tensor | bool | int | float) -> NumpyArray",
         "stability": "Stable"
@@ -4556,11 +4655,17 @@
         "stability": "Stable"
       },
       "from_array": {
+        "capability": [
+          "values.tensor"
+        ],
         "kind": "function",
         "signature": "from_array(array: object) -> Tensor | PrimitiveValue",
         "stability": "Stable"
       },
       "space_from_spec": {
+        "capability": [
+          "values.space_specs"
+        ],
         "kind": "function",
         "signature": "space_from_spec(spec: SpaceSpec) -> Space[NumpyValue]",
         "stability": "Stable"
@@ -6038,6 +6143,18 @@
       "wrench": {
         "kind": "function",
         "signature": "wrench(at: str | None = None, *, frame: str | None = None, point: str | None = None, fields: Sequence[WrenchField] | None = None, dtype: DType | None = None, units: Mapping[str, str] | None = None, scale: float | Sequence[float] | None = None, offset: float | Sequence[float] | None = None, range: tuple[float, float] | None = None, source: Source | None = None, optional: bool | None = None, max_age_ms: float | None = None, history: int | None = None, history_hz: float | None = None, allow: Sequence[Conversion] | None = None) -> Entry",
+        "stability": "Experimental"
+      }
+    }
+  },
+  "rlmesh.realtime.lerobot": {
+    "exports": [
+      "export"
+    ],
+    "objects": {
+      "export": {
+        "kind": "function",
+        "signature": "export(source: str | os.PathLike[str], out: str | os.PathLike[str], *, repo_id: str, fps: int = 30, task: str = '', state: Sequence[str] | None = None) -> int",
         "stability": "Experimental"
       }
     }
@@ -8053,6 +8170,39 @@
       }
     }
   },
+  "rlmesh.serve": {
+    "exports": [
+      "main",
+      "serve_env",
+      "serve_model",
+      "startup_marks"
+    ],
+    "objects": {
+      "main": {
+        "kind": "function",
+        "signature": "main(argv: Sequence[str] | None = None) -> int",
+        "stability": "Experimental"
+      },
+      "serve_env": {
+        "capability": [
+          "env.serve.foreground"
+        ],
+        "kind": "function",
+        "signature": "serve_env(env_source: object, address: str, /, *, num_envs: int = 1, vectorization_mode: str | None = None, framework: str | None = None, device: object | None = None, lane_mode: str | None = None, **make_kwargs: object) -> None",
+        "stability": "Experimental"
+      },
+      "serve_model": {
+        "kind": "function",
+        "signature": "serve_model(model_source: object, address: str, *, name: str = 'model', binding: dict[str, Any] | None = None, batching: BatchOptions | None = None) -> None",
+        "stability": "Experimental"
+      },
+      "startup_marks": {
+        "kind": "function",
+        "signature": "startup_marks() -> dict[str, str]",
+        "stability": "Experimental"
+      }
+    }
+  },
   "rlmesh.spaces": {
     "exports": [
       "Box",
@@ -8070,6 +8220,9 @@
     ],
     "objects": {
       "Box": {
+        "capability": [
+          "values.box"
+        ],
         "kind": "class",
         "members": {
           "bounds_kind": {
@@ -8121,6 +8274,9 @@
         "stability": "Stable"
       },
       "Dict": {
+        "capability": [
+          "values.dict"
+        ],
         "kind": "class",
         "members": {
           "contains": {
@@ -8176,6 +8332,9 @@
         "stability": "Stable"
       },
       "Discrete": {
+        "capability": [
+          "values.discrete"
+        ],
         "kind": "class",
         "members": {
           "contains": {
@@ -8223,6 +8382,9 @@
         "stability": "Stable"
       },
       "MultiBinary": {
+        "capability": [
+          "values.multi_binary"
+        ],
         "kind": "class",
         "members": {
           "contains": {
@@ -8270,6 +8432,9 @@
         "stability": "Experimental"
       },
       "MultiDiscrete": {
+        "capability": [
+          "values.multi_discrete"
+        ],
         "kind": "class",
         "members": {
           "contains": {
@@ -8313,6 +8478,9 @@
         "stability": "Experimental"
       },
       "Space": {
+        "capability": [
+          "values.space_specs"
+        ],
         "kind": "class",
         "members": {
           "contains": {
@@ -8352,6 +8520,9 @@
         "stability": "Stable"
       },
       "SpaceSpec": {
+        "capability": [
+          "values.space_specs"
+        ],
         "kind": "class",
         "members": {
           "dtype": {
@@ -8378,6 +8549,9 @@
         "stability": "Stable"
       },
       "Text": {
+        "capability": [
+          "values.text"
+        ],
         "kind": "class",
         "members": {
           "charset": {
@@ -8429,6 +8603,9 @@
         "stability": "Experimental"
       },
       "Tuple": {
+        "capability": [
+          "values.tuple"
+        ],
         "kind": "class",
         "members": {
           "contains": {
@@ -8472,16 +8649,25 @@
         "stability": "Experimental"
       },
       "from_gymnasium_space": {
+        "capability": [
+          "values.gymnasium"
+        ],
         "kind": "function",
         "signature": "from_gymnasium_space(space: object) -> Space[Value]",
         "stability": "Stable"
       },
       "space_from_spec": {
+        "capability": [
+          "values.space_specs"
+        ],
         "kind": "function",
         "signature": "space_from_spec(spec: SpaceSpec, *, bridge: ValueBridge | None = None) -> Space[OutputT] | Space[Value]",
         "stability": "Stable"
       },
       "to_gymnasium_space": {
+        "capability": [
+          "values.gymnasium"
+        ],
         "kind": "function",
         "signature": "to_gymnasium_space(space: Space[Any] | SpaceSpec) -> object",
         "stability": "Stable"
@@ -8541,6 +8727,9 @@
         "stability": "Stable"
       },
       "SpaceSpec": {
+        "capability": [
+          "values.space_specs"
+        ],
         "kind": "class",
         "members": {
           "dtype": {
@@ -9782,6 +9971,9 @@
         "stability": "Stable"
       },
       "EnvLike": {
+        "capability": [
+          "env.author"
+        ],
         "kind": "class",
         "members": {
           "action_space": {
@@ -9823,6 +10015,9 @@
         "stability": "Stable"
       },
       "HasEnvContract": {
+        "capability": [
+          "env.serve.background"
+        ],
         "kind": "class",
         "members": {
           "env_contract": {
@@ -9833,6 +10028,9 @@
         "stability": "Stable"
       },
       "InfoDict": {
+        "capability": [
+          "values.free_form"
+        ],
         "kind": "type alias",
         "signature": "InfoDict = dict[str, Any]",
         "stability": "Stable"
@@ -9843,6 +10041,9 @@
         "stability": "Stable"
       },
       "Metadata": {
+        "capability": [
+          "values.free_form"
+        ],
         "kind": "type alias",
         "signature": "Metadata = Mapping[str, object]",
         "stability": "Stable"
@@ -9882,11 +10083,17 @@
         "stability": "Stable"
       },
       "PrimitiveValue": {
+        "capability": [
+          "values.free_form"
+        ],
         "kind": "type alias",
         "signature": "PrimitiveValue = None | bool | int | float | str | bytes",
         "stability": "Stable"
       },
       "SpaceLike": {
+        "capability": [
+          "values.space_specs"
+        ],
         "kind": "class",
         "members": {
           "contains": {
@@ -9905,11 +10112,17 @@
         "stability": "Stable"
       },
       "SpecArg": {
+        "capability": [
+          "values.space_specs"
+        ],
         "kind": "type alias",
         "signature": "SpecArg = Union['_ModelSpec', '_NoAdapter', None]",
         "stability": "Stable"
       },
       "SupportsMake": {
+        "capability": [
+          "env.factory"
+        ],
         "kind": "class",
         "members": {
           "make": {
@@ -9920,6 +10133,9 @@
         "stability": "Stable"
       },
       "SupportsResetStep": {
+        "capability": [
+          "env.author"
+        ],
         "kind": "class",
         "members": {
           "reset": {
@@ -9934,11 +10150,17 @@
         "stability": "Stable"
       },
       "Value": {
+        "capability": [
+          "values.free_form"
+        ],
         "kind": "type alias",
         "signature": "Value = Union[PrimitiveValue, '_Tensor', list['Value'], tuple['Value', ...], dict[str, 'Value']]",
         "stability": "Stable"
       },
       "VectorEnvLike": {
+        "capability": [
+          "env.vector"
+        ],
         "kind": "class",
         "members": {
           "close": {

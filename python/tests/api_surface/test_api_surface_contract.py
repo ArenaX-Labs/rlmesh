@@ -48,3 +48,25 @@ def test_recording_types_are_stable_with_internal_helpers() -> None:
         assert objects[name]["stability"] == "Stable"
     assert objects["ResultSet"]["stability"] == "Internal"
     assert objects["EpisodeRecord"]["members"]["from_result"]["stability"] == "Internal"
+
+
+def test_members_name_a_capability_only_where_it_differs() -> None:
+    contract = collect_python_api_surface().to_contract()
+    server = contract["rlmesh"]["objects"]["EnvServer"]
+    assert server["capability"] == ["env.serve.background"]
+    assert server["members"]["serve"]["capability"] == ["env.serve.foreground"]
+    assert "capability" not in server["members"]["start"]
+    factory = contract["rlmesh.numpy"]["objects"]["EnvFactory"]
+    assert factory["capability"] == ["env.factory"]
+    assert factory["members"]["tags_for"]["capability"] == ["env.factory.variants"]
+    assert "capability" not in factory["members"]["make"]
+
+
+def test_a_reexport_takes_the_tag_of_the_object_it_names() -> None:
+    contract = collect_python_api_surface().to_contract()
+    assert contract["rlmesh.spaces"]["objects"]["SpaceSpec"]["capability"] == [
+        "values.space_specs"
+    ]
+    assert contract["rlmesh.specs"]["objects"]["SpaceSpec"]["capability"] == [
+        "values.space_specs"
+    ]

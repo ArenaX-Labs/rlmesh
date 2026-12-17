@@ -135,6 +135,11 @@ inputs = ["tools/rlmesh_api_surface", "docs/specs/language-parity"]
 test = "check:parity"
 affected = true
 
+[suites.capabilities]
+inputs = ["tools/rlmesh_api_surface", "conformance"]
+test = "check:capabilities"
+affected = true
+
 [suites.system-harness]
 inputs = ["tests/system/harness", "tests/system/fixtures"]
 test = "test:system:harness"
@@ -185,6 +190,10 @@ ci_workflow = ".github/workflows/ci.yml"
 baseline = "tools/policy/baseline.toml"
 layout_exceptions = []
 no_io = ["crates/rlmesh-session/src/host/state.rs", "crates/rlmesh-session/src/host/state"]
+
+# The conformance catalogue: every `[capability."<id>"]` a public API tag may name.
+[conformance]
+path = "conformance"
 
 # Features built and tested apart from the default set until they ship.
 [fenced.gateway]

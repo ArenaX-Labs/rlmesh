@@ -67,11 +67,14 @@ class ApiMember:
     documentation: str = ""
     defined_at: SourceLocation | None = None
     stability: str | None = None
+    capability: tuple[str, ...] = ()
 
-    def to_contract(self) -> dict[str, str]:
-        result = {"kind": self.kind, "signature": self.signature}
+    def to_contract(self) -> dict[str, object]:
+        result: dict[str, object] = {"kind": self.kind, "signature": self.signature}
         if self.stability is not None:
             result["stability"] = self.stability
+        if self.capability:
+            result["capability"] = list(self.capability)
         return result
 
     def to_docs_api_surface(self) -> dict[str, object]:
@@ -82,6 +85,8 @@ class ApiMember:
         }
         if self.stability is not None:
             snapshot["stability"] = self.stability
+        if self.capability:
+            snapshot["capability"] = list(self.capability)
         if self.documentation:
             snapshot["documentation"] = self.documentation
         if self.defined_at is not None:
@@ -101,12 +106,15 @@ class ApiExport:
     exported_at: SourceLocation | None = None
     members: list[ApiMember] = field(default_factory=list)
     aliases: list[str] = field(default_factory=list)
+    capability: tuple[str, ...] = ()
 
     def to_contract(self) -> dict[str, object]:
         snapshot: dict[str, object] = {
             "kind": self.kind,
             "stability": self.stability,
         }
+        if self.capability:
+            snapshot["capability"] = list(self.capability)
         if self.signature:
             snapshot["signature"] = self.signature
         if self.members:
@@ -123,6 +131,8 @@ class ApiExport:
             "documentation": self.documentation,
             "members": [member.to_docs_api_surface() for member in self.members],
         }
+        if self.capability:
+            snapshot["capability"] = list(self.capability)
         if self.signature:
             snapshot["signature"] = self.signature
         if self.qualified_name:
@@ -424,8 +434,10 @@ class _Collector:
         self.source_repo = str(metadata.get("source", {}).get("repo", SOURCE_REPO))
         self.source_commit = _git_commit(repo_root)
         self.modules = griffe.ModulesCollection()
+        self.tagged: dict[str, dict[str, Any]] = {}
 
     def collect(self) -> ApiSurface:
+        self.tagged = self._tagged_definitions()
         modules = [self._collect_module(name) for name in self.metadata["module_order"]]
         native_exports = self._collect_native_exports()
         return ApiSurface(modules=modules, native_exports=native_exports)
@@ -446,6 +458,35 @@ class _Collector:
             documentation=_documentation_for(module, module_metadata["description"]),
             exports=exports,
         )
+
+    def _tagged_definitions(self) -> dict[str, dict[str, Any]]:
+        exports = self.metadata.get("exports", {})
+        tagged: dict[str, dict[str, Any]] = {}
+        for module_name in self.metadata["module_order"]:
+            module = self._load_module(module_name)
+            for name in _module_exports(module):
+                entry = exports.get(f"{module_name}.{name}", {})
+                if "capability" in entry:
+                    tagged.setdefault(_definition_path(module.members[name]), entry)
+        return tagged
+
+    def _capability_metadata(
+        self, export_metadata: dict[str, Any], exported_obj: Any
+    ) -> tuple[tuple[str, ...], dict[str, Any]]:
+        members = export_metadata.get("members", {})
+        if "capability" in export_metadata:
+            return capabilities(export_metadata["capability"]), members
+        definition = self.tagged.get(_definition_path(exported_obj))
+        if definition is None:
+            return (), members
+        inherited = {
+            name: {"capability": entry["capability"]}
+            for name, entry in definition.get("members", {}).items()
+            if "capability" in entry
+        }
+        for name, entry in members.items():
+            inherited[name] = {**inherited.get(name, {}), **entry}
+        return capabilities(definition["capability"]), inherited
 
     def _collect_native_exports(self) -> list[ApiExport]:
         module = self._load_module(NATIVE_MODULE)
@@ -493,14 +534,18 @@ class _Collector:
         module_metadata = self.metadata["modules"][module_name]
         stability = export_metadata.get("stability", module_metadata["stability"])
         description = export_metadata.get("description", "")
+        capability, member_metadata = self._capability_metadata(
+            export_metadata, exported_obj
+        )
         return self._export_from_object(
             module_name=module_name,
             export_name=export_name,
             obj=obj,
             fallback_description=description,
             stability=stability,
+            capability=capability,
             exported_at=self._source_location(exported_obj),
-            member_metadata=export_metadata.get("members", {}),
+            member_metadata=member_metadata,
         )
 
     def _export_from_object(
@@ -511,6 +556,7 @@ class _Collector:
         obj: Any,
         fallback_description: str,
         stability: str,
+        capability: tuple[str, ...] = (),
         exported_at: SourceLocation | None = None,
         member_metadata: dict[str, Any] | None = None,
     ) -> ApiExport:
@@ -522,6 +568,7 @@ class _Collector:
             name=export_name,
             kind=kind,
             stability=stability,
+            capability=capability,
             signature=(
                 ""
                 if kind == "class"
@@ -535,7 +582,9 @@ class _Collector:
             exported_at=_distinct_source_location(
                 exported_at, self._source_location(obj)
             ),
-            members=_class_members(obj, self._source_location, member_metadata)
+            members=_class_members(
+                obj, self._source_location, member_metadata, capability
+            )
             if kind == "class"
             else [],
         )
@@ -768,7 +817,10 @@ def _attribute_signature(export_name: str, obj: Any) -> str:
 
 
 def _class_members(
-    obj: Any, source_location: Any | None = None, metadata: dict[str, Any] | None = None
+    obj: Any,
+    source_location: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    capability: tuple[str, ...] = (),
 ) -> list[ApiMember]:
     if not hasattr(obj, "members"):
         return []
@@ -795,10 +847,34 @@ def _class_members(
                     documentation=_documentation_for(member),
                     defined_at=source_location(member) if source_location else None,
                     stability=(metadata or {}).get(name, {}).get("stability"),
+                    capability=_member_capability(
+                        (metadata or {}).get(name, {}), capability
+                    ),
                 )
             )
             seen.add(name)
     return members
+
+
+def capabilities(value: str | list[str] | None) -> tuple[str, ...]:
+    """A `capability` metadata value, one id or a list of them, as a tuple."""
+    if value is None:
+        return ()
+    return (value,) if isinstance(value, str) else tuple(value)
+
+
+def _member_capability(
+    metadata: dict[str, Any], export: tuple[str, ...]
+) -> tuple[str, ...]:
+    own = capabilities(metadata.get("capability"))
+    return () if own == export else own
+
+
+def _definition_path(exported_obj: Any) -> str:
+    try:
+        return str(getattr(exported_obj, "final_target", exported_obj).path)
+    except (griffe.AliasResolutionError, griffe.CyclicAliasError):
+        return str(getattr(exported_obj, "path", ""))
 
 
 def _class_and_bases(obj: Any) -> list[Any]:
