@@ -38,6 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Rust: `Edge::tick_at(now_ns)` applies the stall guard on the wall clock, as `Edge::tick` does. A gap between tick times over half of `hold_max` listens for one `hold_max` before it judges.
 - Rust: `RuntimeDriver::with_inference_delay(steps, execution_horizon)` takes the execution horizon. A driver built directly refuses a delay above the horizon, or equal to it for a model that reads observation history, as `rlmesh.run` does. It handed such a model the reset observation twice.
 - `RemoteEnv` reports `completed_episodes` 1 only on the step that ends the episode. A step taken after the end without a reset reports 0, where it reported 1 again, and an episode a reset cut short is not counted on the next step, where that step reported 1, or 2 if it also ended an episode. A robot driven through its Gym view is unchanged.
+- A step or a predict call that carries a large array is faster. Between two processes on one machine, an environment step returning a 640x480x3 `uint8` frame takes 0.53 ms where it took 1.6 ms, a 1280x720x3 frame 1.6 ms where it took 5.8 ms, and a 1920x1080x3 frame 3.9 ms where it took 13.3 ms. A predict call to a served model carrying the same frames takes 0.28, 0.80 and 1.9 ms where it took 0.45, 1.6 and 5.7 ms. The serving side no longer range-checks an integer array whose dtype cannot exceed the space's dtype, and copies an array once on its way to the wire instead of several times. The receiving side checks a response in the buffers it arrived in and copies each large array once. An array that could wrap or truncate is refused as before, the bytes on the wire are the same, and this build still talks to 0.2.0-alpha.6.
+- A served vector environment that returns its observations as one NumPy array, as `gymnasium.vector.SyncVectorEnv` does, is split into its environments without turning the batch into Python lists. A step of 32 environments with 256x256x3 frames takes about 9 ms where it took about 680 ms. A subclass of `numpy.ndarray`, such as a masked array, is handled as it was.
+- `rlmesh.numpy.from_array` copies an array once instead of twice: 0.2 ms where it took 2.7 ms for a 1920x1080x3 frame. So does `Tensor(buffer, shape, dtype)` when `buffer` is a contiguous buffer of single bytes, such as a `bytearray`, a `memoryview` of bytes or a `uint8` array.
 
 ### Removed
 
@@ -77,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `rlmesh eval run` gives a split workload of an environment that takes no trial index its planned seeds, where it passed the workload's first slot as a trial base. The seeds are the same, and the run no longer warns `trial_index_base is set but the env contract declares no such reset option` once per environment.
 - C: a callback that returns a nonzero status without setting an error fails with `callback failed with status <n>`, naming the status it returned. It failed with `env callback failed`, `model callback failed`, `hook callback failed` or `context callback failed`.
 - A space conversion that cannot import `gymnasium` raises `gymnasium`'s own error, such as a NumPy that failed to load. It raised `No module named 'gym'` whenever the legacy `gym` package was not installed too.
+- On older NumPy 1.x releases (seen on 1.23.5; 1.26.4 was not affected), an `int64` array holding a value within 512 of the `int64` maximum is accepted for an `int64` space. It was refused as out of range.
 
 ## [0.2.0-alpha.6] - 2026-12-09
 
