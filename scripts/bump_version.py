@@ -273,6 +273,17 @@ def bump(old: str, new: str) -> None:
     for readme in sorted((ROOT / "crates").glob("*/README.md")):
         sub_file(readme, [(rf'= "{o}"', f'= "{new}"'), (rf"--version {o}", f"--version {new}")])
 
+    # The C header's package-version macros, which a rlmesh-capi test holds to
+    # the crate version.
+    parts = zip(("MAJOR", "MINOR", "PATCH"), new.split("-", 1)[0].split("."))
+    sub_file(
+        ROOT / "crates/rlmesh-capi/include/rlmesh.h",
+        [
+            (rf"(#define RLMESH_ABI_VERSION_{name}) \d+", rf"\g<1> {value}")
+            for name, value in parts
+        ],
+    )
+
     # Prose (docs + example READMEs): every literal version mention — pip specs,
     # cohort examples, "this documents X" claims — tracks the release. Both the
     # SemVer and PEP 440 spellings are rewritten; the bare-SemVer swap also fixes
