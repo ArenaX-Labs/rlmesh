@@ -796,11 +796,7 @@ pub async fn open_local_listener(ip: IpAddr) -> Result<(Transport, SocketAddr), 
 /// An encoded message as one `ZBytes`, gathering its segments without
 /// copying them.
 pub fn frame_zbytes(encoded: Encoded) -> ZBytes {
-    let mut writer = ZBytes::writer();
-    for segment in encoded.segments {
-        writer.append(ZBytes::from(segment));
-    }
-    writer.finish()
+    segmented_payload(encoded.segments)
 }
 
 struct ZOwner(ZBytes);
