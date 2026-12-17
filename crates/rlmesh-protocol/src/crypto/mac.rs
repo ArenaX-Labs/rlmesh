@@ -8,10 +8,13 @@ use poly1305::universal_hash::{KeyInit, UniversalHash};
 use zeroize::Zeroize;
 
 const BLOCK: usize = 16;
+// Poly1305's wide backends take four blocks at a time, and only from a state that holds no
+// block of an unfinished four: every piece fed before the last is a whole number of these.
+const GROUP: usize = 4 * BLOCK;
 
 pub(super) struct Mac {
     mac: Poly1305,
-    held: [u8; BLOCK],
+    held: [u8; GROUP],
     holds: usize,
     len: u64,
 }
@@ -24,7 +27,7 @@ impl Mac {
         mac_key.zeroize();
         Self {
             mac,
-            held: [0; BLOCK],
+            held: [0; GROUP],
             holds: 0,
             len: 0,
         }
@@ -33,17 +36,17 @@ impl Mac {
     pub(super) fn update(&mut self, mut part: &[u8]) {
         self.len += part.len() as u64;
         if self.holds > 0 {
-            let take = (BLOCK - self.holds).min(part.len());
+            let take = (GROUP - self.holds).min(part.len());
             self.held[self.holds..self.holds + take].copy_from_slice(&part[..take]);
             self.holds += take;
             part = &part[take..];
-            if self.holds < BLOCK {
+            if self.holds < GROUP {
                 return;
             }
             self.mac.update_padded(&self.held);
             self.holds = 0;
         }
-        let (whole, rest) = part.split_at(part.len() - part.len() % BLOCK);
+        let (whole, rest) = part.split_at(part.len() - part.len() % GROUP);
         if !whole.is_empty() {
             self.mac.update_padded(whole);
         }
@@ -149,6 +152,47 @@ mod tests {
             }
         }
         assert!(cases > 4000 && empty > 1000 && single > 1000);
+    }
+
+    #[test]
+    fn the_tag_is_the_aead_tag_around_every_block_and_group_edge() {
+        let (key, nonce) = ([3u8; 32], [5u8; 12]);
+        let edges = [0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65];
+        let lengths = || {
+            edges
+                .into_iter()
+                .chain([79, 80, 81, 127, 128, 129, 191, 192, 193, 255, 256, 257])
+        };
+        let mut cases = 0;
+        for prefix in lengths() {
+            for body in lengths().chain([4 * 64 + 17, 1000, 49_143]) {
+                let whole = bytes(prefix + body, prefix + 3 * body);
+                let want = aead_tag(&key, &nonce, &whole);
+                for inside in edges {
+                    let cut = (prefix + inside).min(whole.len());
+                    let mut mac = Mac::new(&key, &nonce);
+                    mac.update(&whole[..prefix]);
+                    mac.update(&whole[prefix..cut]);
+                    mac.update(&whole[cut..]);
+                    assert_eq!(
+                        mac.finish(),
+                        want,
+                        "a {prefix}-byte prefix, a {body}-byte body cut {inside} bytes in"
+                    );
+                    cases += 1;
+                }
+                let mut mac = Mac::new(&key, &nonce);
+                for piece in whole.chunks(63) {
+                    mac.update(piece);
+                }
+                assert_eq!(
+                    mac.finish(),
+                    want,
+                    "{prefix} + {body} bytes in 63-byte pieces"
+                );
+            }
+        }
+        assert!(cases > 10_000);
     }
 
     #[test]
