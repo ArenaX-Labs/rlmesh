@@ -1,0 +1,192 @@
+//! The pair channel: an evaluation's two-party session between a **server** (an env or a
+//! model) and its **client** (the driver), as sans-IO state machines.
+//!
+//! It is the bottom layer of the session, not a second protocol: the same key namespace, the
+//! same Noise IK handshake ([`crate::crypto::handshake`], under [`pair_prologue`]), the same
+//! `Sealed` envelope and replay windows. It has no host, roster, leases, issued keys,
+//! heartbeats or clock exchange, and nothing in it sends unless asked, except a client's
+//! keep-alive and a server's working notices.
+//!
+//! - Join: one handshake on `hs` ([`ClientHandshake`], [`ChannelServer::handshake`]). The
+//!   accept states the profile, the server kind, the connection's generation, its key ids,
+//!   payload level, limits and features; the client checks each.
+//! - Confirm: a connection takes effect when its first sealed request, a hello, authenticates
+//!   under its up key. A replayed msg 1 makes a candidate nobody can confirm.
+//! - Requests: one sealed request path on the server's request key (`l/{name}` or
+//!   `m/{name}`). A request may have several replies; the server keeps the replies of its last
+//!   completed requests, so a retry under the same request id gets the first result and never
+//!   runs the operation twice.
+//! - Liveness: an idle timeout from the last authenticated message, a client keep-alive after a
+//!   quarter of it, working notices from the server on a slow request, an explicit close, and
+//!   the transport's own report of a lost peer.
+//!
+//! Every time is a caller's monotonic nanosecond count (`now_ns`); nothing here reads a clock,
+//! draws randomness of its own or does I/O.
+//!
+//! [`pair_prologue`]: crate::crypto::handshake::pair_prologue
+
+use crate::crypto::handshake::{self, HandshakeError};
+use crate::crypto::lp::LpTooLong;
+use crate::crypto::{Kind, OpenError, SealError, Security};
+use crate::prelude::*;
+use crate::wire::CtlError;
+use crate::wire::channel::{ChannelLimits, ServerKind};
+use crate::wire::error::WireError;
+use crate::wire::ids::{ParticipantId, SessionId, TenantId};
+use crate::wire::keys::SessionKeys;
+
+mod client;
+mod server;
+mod window;
+
+pub use client::{ChannelClient, ClientConfig, ClientHandshake, Incoming, Outbound, Poll};
+pub use server::{
+    ChannelServer, Clients, EndReason, HandshakeAnswer, Policy, QueryId, ServerConfig,
+    ServerCounters, ServerEvent,
+};
+
+/// How many handshakes a server holds unconfirmed at once; the oldest goes first.
+pub const DEFAULT_CANDIDATES: usize = 8;
+/// How long a server holds an unconfirmed handshake.
+pub const DEFAULT_HANDSHAKE_TIMEOUT_NS: u64 = 10_000_000_000;
+/// A connection with no authenticated message for this long is closed.
+pub const DEFAULT_IDLE_TIMEOUT_MS: u32 = 30_000;
+/// The shortest idle timeout a server states and a client accepts.
+pub const MIN_IDLE_TIMEOUT_MS: u32 = 5_000;
+/// Completed requests whose replies a server keeps per connection.
+pub const DEFAULT_REPLY_WINDOW: u32 = 8;
+/// The bytes of replies a server keeps per connection; the oldest request's go first.
+pub const DEFAULT_REPLY_WINDOW_BYTES: usize = 64 << 20;
+/// The largest request a server takes.
+pub const DEFAULT_MAX_MESSAGE_BYTES: u32 = 64 << 20;
+/// The most live connections a shared server holds.
+pub const DEFAULT_MAX_SHARED: usize = 64;
+/// The payload level a server offers and a client requires by default: integrity only, as the
+/// session's lockstep path.
+pub const DEFAULT_SECURITY: Security = Security::Mac;
+
+/// The limits a server states by default.
+pub const DEFAULT_LIMITS: ChannelLimits = ChannelLimits {
+    max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+    idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
+    reply_window: DEFAULT_REPLY_WINDOW,
+};
+
+/// Why a pair client could not join, send or open.
+#[derive(Debug, thiserror::Error)]
+pub enum ChannelError {
+    /// The handshake failed: msg 2 did not authenticate, or the caller's RNG failed.
+    #[error(transparent)]
+    Handshake(#[from] HandshakeError),
+    /// A name is over 65,535 bytes.
+    #[error(transparent)]
+    TooLong(#[from] LpTooLong),
+    /// The server refused. At the handshake this is an unauthenticated hint; after it, the
+    /// server's sealed answer.
+    #[error("refused: {0}")]
+    Refused(CtlError),
+    /// The server's accept fails this client's checks: another profile, revision or server
+    /// kind, a level under its minimum, or a feature it lacks.
+    #[error("incompatible: {0}")]
+    Incompatible(String),
+    /// It authenticated but did not decode.
+    #[error(transparent)]
+    Wire(#[from] WireError),
+    /// Sealing failed.
+    #[error(transparent)]
+    Seal(#[from] SealError),
+    /// A message under the down key failed to open: forged, replayed or another connection's.
+    #[error(transparent)]
+    Open(#[from] OpenError),
+    /// A request before the server welcomed the connection, or a second hello.
+    #[error("the connection is not open")]
+    NotOpen,
+    /// The connection was closed.
+    #[error("the connection is closed")]
+    Closed,
+    /// An operation another kind of server runs.
+    #[error("{0} does not run this operation")]
+    WrongServer(ServerKind),
+    /// No request with this id is in flight.
+    #[error("no request {0} is in flight")]
+    UnknownRequest(u64),
+    /// An answer skipped one: the replies of request `request_id` from index `expected` on
+    /// were lost.
+    #[error("request {request_id} skipped from answer {expected} to {got}")]
+    Gap {
+        /// The request.
+        request_id: u64,
+        /// The answer expected next.
+        expected: u32,
+        /// The answer received.
+        got: u32,
+    },
+}
+
+/// Where a pair channel lives: the tenant and session namespace and the server's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Address {
+    /// The tenant.
+    pub tenant: TenantId,
+    /// The session.
+    pub session: SessionId,
+    /// The server's name: its request key's last chunk.
+    pub server: ParticipantId,
+    /// What the server serves.
+    pub kind: ServerKind,
+}
+
+impl Address {
+    /// The handshake key (`hs`).
+    pub fn handshake_key(&self) -> String {
+        SessionKeys::new(&self.tenant, self.session).handshake()
+    }
+
+    /// The server's one request key: `l/{name}` for an env, `m/{name}` for a model.
+    pub fn request_key(&self) -> String {
+        let keys = SessionKeys::new(&self.tenant, self.session);
+        match self.kind {
+            ServerKind::Env => keys.lockstep(&self.server),
+            ServerKind::Model => keys.model(&self.server),
+        }
+    }
+
+    pub(crate) fn prologue(&self, client: &ParticipantId) -> Result<Vec<u8>, LpTooLong> {
+        handshake::pair_prologue(
+            self.tenant.as_str(),
+            &self.session.to_string(),
+            self.server.as_str(),
+            client.as_str(),
+        )
+    }
+}
+
+pub(crate) fn request_kind(call: bool) -> Kind {
+    if call {
+        Kind::ChannelRequest
+    } else {
+        Kind::ChannelControl
+    }
+}
+
+pub(crate) fn reply_kind(answer: bool) -> Kind {
+    if answer {
+        Kind::ChannelReply
+    } else {
+        Kind::ChannelNotice
+    }
+}
+
+pub(crate) fn level_name(security: Security) -> &'static str {
+    match security {
+        Security::Mac => "MAC (integrity only)",
+        Security::Seal => "SEAL (encrypted)",
+    }
+}
+
+pub(crate) fn at_least(security: Security, minimum: Security) -> bool {
+    security == Security::Seal || minimum == Security::Mac
+}
+
+#[cfg(test)]
+mod tests;

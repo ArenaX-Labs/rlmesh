@@ -1,0 +1,173 @@
+use super::*;
+
+const IDLE: u64 = DEFAULT_IDLE_TIMEOUT_MS as u64 * 1_000_000;
+const QUARTER: u64 = IDLE / 4;
+
+#[test]
+fn the_idle_timeout_closes_a_silent_connection_and_frees_the_server() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    rig.send(&out.message);
+    let heard = rig.now;
+    assert_eq!(rig.server.next_deadline(), Some(heard + QUARTER));
+    rig.now = heard + IDLE - 1;
+    let events = rig.server.tick(rig.now);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ServerEvent::Ended { .. }))
+    );
+    rig.now = heard + IDLE;
+    let events = rig.server.tick(rig.now);
+    assert!(events.contains(&ServerEvent::Ended {
+        generation: 1,
+        reason: EndReason::Idle,
+        cancelled: vec![out.request_id],
+    }));
+    assert!(rig.server.live().is_empty());
+    assert_eq!(rig.server.next_deadline(), None);
+    rig.join(3, "other");
+}
+
+#[test]
+fn keep_alives_hold_an_idle_connection() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let start = rig.now;
+    assert_eq!(client.next_deadline(), Some(start + QUARTER));
+    assert_eq!(
+        client.poll(start + QUARTER - 1).expect("poll"),
+        Poll::default()
+    );
+    for n in 1..=12 {
+        rig.now = start + n * QUARTER;
+        let poll = client.poll(rig.now).expect("poll");
+        assert!(poll.timed_out.is_empty());
+        let keep = poll.keep_alive.expect("a keep-alive each quarter");
+        assert!(
+            client.poll(rig.now).expect("poll").keep_alive.is_none(),
+            "one only"
+        );
+        let (events, got) = rig.send(&keep.message);
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e, ServerEvent::Ended { .. }))
+        );
+        assert_eq!(
+            rig.take(&mut client, &got),
+            vec![Incoming::Ack {
+                request_id: keep.request_id,
+                result: Ok(())
+            }]
+        );
+        assert!(rig.server.tick(rig.now).is_empty());
+    }
+    assert_eq!(rig.server.live(), vec![1]);
+    let busy = rig.now;
+    let out = client.request(step(1), busy).expect("request");
+    rig.send(&out.message);
+    assert!(
+        client
+            .poll(busy + QUARTER - 1)
+            .expect("poll")
+            .keep_alive
+            .is_none(),
+        "a request counts as traffic"
+    );
+}
+
+#[test]
+fn working_notices_hold_a_slow_request() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    let start = rig.now;
+    for n in 1..=8 {
+        rig.now = start + n * QUARTER;
+        let events = rig.server.tick(rig.now);
+        let got = answered(&events, query);
+        assert_eq!(got.messages.len(), 1, "one notice per quarter: {events:?}");
+        assert!(!got.finished);
+        assert_eq!(
+            rig.take(&mut client, &got),
+            vec![Incoming::Working {
+                request_id: out.request_id
+            }]
+        );
+        let poll = client.poll(rig.now).expect("poll");
+        assert!(poll.timed_out.is_empty(), "a notice holds the request");
+        if let Some(keep) = poll.keep_alive {
+            let (_, got) = rig.send(&keep.message);
+            rig.take(&mut client, &got);
+        }
+    }
+    let events = rig
+        .server
+        .reply(1, out.request_id, Ok(frame(3)), true, rig.now);
+    assert!(matches!(
+        rig.take(&mut client, &answered(&events, query))[..],
+        [Incoming::Reply { last: true, .. }]
+    ));
+}
+
+#[test]
+fn a_request_with_no_reply_and_no_notice_for_the_idle_timeout_times_out_once() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    assert_eq!(
+        client.poll(rig.now + IDLE - 1).expect("poll").timed_out,
+        Vec::<u64>::new()
+    );
+    assert_eq!(
+        client.poll(rig.now + IDLE).expect("poll").timed_out,
+        vec![out.request_id]
+    );
+    let later = client.poll(rig.now + 2 * IDLE).expect("poll");
+    assert!(!later.timed_out.contains(&out.request_id), "reported once");
+    assert!(client.in_flight().contains(&out.request_id));
+    client
+        .retry(out.request_id, rig.now + 2 * IDLE)
+        .expect("retry");
+    assert_eq!(
+        client.next_deadline(),
+        Some(rig.now + 2 * IDLE + QUARTER),
+        "a retry restarts its timeout and counts as traffic"
+    );
+}
+
+#[test]
+fn a_lost_peer_ends_its_connection() {
+    let mut rig = Rig::new(ServerKind::Model);
+    let a = rig.join(2, "driver");
+    let b = rig.join(3, "other");
+    let events = rig.server.peer_lost(a.generation());
+    assert_eq!(
+        events,
+        vec![ServerEvent::Ended {
+            generation: a.generation(),
+            reason: EndReason::PeerLost,
+            cancelled: Vec::new(),
+        }]
+    );
+    assert_eq!(rig.server.live(), vec![b.generation()]);
+    assert!(rig.server.peer_lost(a.generation()).is_empty());
+}
+
+#[test]
+fn an_idle_server_and_client_send_nothing_unasked() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let start = rig.now;
+    let mut sent = 0;
+    for ms in (0..=QUARTER / 1_000_000).step_by(250) {
+        rig.now = start + ms * 1_000_000;
+        assert!(rig.server.tick(rig.now).is_empty());
+        sent += usize::from(client.poll(rig.now).expect("poll").keep_alive.is_some());
+    }
+    assert_eq!(sent, 1, "one keep-alive per quarter of the idle timeout");
+}

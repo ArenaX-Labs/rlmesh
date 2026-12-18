@@ -1,0 +1,306 @@
+use super::*;
+use crate::wire::ModelRequest;
+
+fn answer(rig: &mut Rig, generation: u32, request_id: u64, byte: u8, last: bool) -> Answered {
+    let events = rig
+        .server
+        .reply(generation, request_id, Ok(frame(byte)), last, rig.now);
+    let query = events
+        .iter()
+        .find_map(|e| match e {
+            ServerEvent::Send { query, .. } => Some(*query),
+            _ => None,
+        })
+        .expect("a reply");
+    answered(&events, query)
+}
+
+#[test]
+fn a_retried_request_gets_its_first_reply_and_never_runs_twice() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let (events, _) = rig.send(&out.message);
+    assert_eq!(runs(&events).len(), 1);
+    let lost = answer(&mut rig, 1, out.request_id, 7, true);
+    assert!(lost.finished);
+
+    rig.now += DEFAULT_IDLE_TIMEOUT_MS as u64 * 1_000_000;
+    let poll = client.poll(rig.now).expect("poll");
+    assert_eq!(poll.timed_out, vec![out.request_id]);
+    let again = client.retry(out.request_id, rig.now).expect("retry");
+    assert_ne!(again, out.message, "a new sequence number");
+    let (events, got) = rig.send(&again);
+    assert!(runs(&events).is_empty(), "not run again: {events:?}");
+    assert!(got.finished);
+    assert_eq!(
+        rig.take(&mut client, &got),
+        vec![Incoming::Reply {
+            request_id: out.request_id,
+            index: 0,
+            last: true,
+            result: Ok(frame(7)),
+        }]
+    );
+    let (_, got) = rig.send(&again);
+    assert!(
+        got.finished && got.messages.is_empty(),
+        "the replayed copy is dropped"
+    );
+    assert_eq!(rig.server.counters().unauthenticated, 1);
+}
+
+#[test]
+fn a_retry_of_a_running_request_attaches_to_it() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let first_query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    let first = answer(&mut rig, 1, out.request_id, 1, false);
+    assert!(!first.finished);
+    let taken = rig.take(&mut client, &first);
+    assert!(matches!(
+        taken[..],
+        [Incoming::Reply {
+            index: 0,
+            last: false,
+            ..
+        }]
+    ));
+
+    let again = client.retry(out.request_id, rig.now).expect("retry");
+    let (events, got) = rig.send(&again);
+    assert!(runs(&events).is_empty());
+    assert!(
+        answered(&events, first_query).finished,
+        "the first query is let go"
+    );
+    assert!(!got.finished);
+    assert_eq!(
+        rig.take(&mut client, &got),
+        vec![Incoming::Duplicate {
+            request_id: out.request_id,
+            index: 0
+        }]
+    );
+    let rest = answer(&mut rig, 1, out.request_id, 2, true);
+    assert!(rest.finished);
+    assert_eq!(
+        rig.take(&mut client, &rest),
+        vec![Incoming::Reply {
+            request_id: out.request_id,
+            index: 1,
+            last: true,
+            result: Ok(frame(2)),
+        }]
+    );
+}
+
+#[test]
+fn a_request_older_than_the_reply_window_is_stale() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let first = client.request(step(0), rig.now).expect("request");
+    rig.send(&first.message);
+    answer(&mut rig, 1, first.request_id, 0, true);
+    for n in 1..=DEFAULT_REPLY_WINDOW {
+        let out = client
+            .request(step(u64::from(n)), rig.now)
+            .expect("request");
+        rig.send(&out.message);
+        let got = answer(&mut rig, 1, out.request_id, 0, true);
+        rig.take(&mut client, &got);
+    }
+    let again = client.retry(first.request_id, rig.now).expect("retry");
+    let (events, got) = rig.send(&again);
+    assert!(runs(&events).is_empty());
+    let status = refusal(&rig.take(&mut client, &got));
+    assert_eq!(status, CtlStatus::Expired);
+    assert!(client.in_flight().is_empty());
+}
+
+#[test]
+fn the_reply_window_holds_by_bytes_too() {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.reply_window_bytes = 200;
+    let mut rig = Rig::with(config);
+    let mut client = rig.join(2, "driver");
+    let big = |byte| {
+        Answer::Env(LockstepResponse {
+            request_id: 0,
+            result: LockstepResult::Frame(bytes::Bytes::from(vec![byte; 120])),
+        })
+    };
+    let mut ids = Vec::new();
+    for byte in 1..=2 {
+        let out = client.request(step(1), rig.now).expect("request");
+        rig.send(&out.message);
+        rig.server
+            .reply(1, out.request_id, Ok(big(byte)), true, rig.now);
+        ids.push(out.request_id);
+    }
+    let evicted = client.retry(ids[0], rig.now).expect("retry");
+    let (events, got) = rig.send(&evicted);
+    assert!(runs(&events).is_empty());
+    assert_eq!(refusal(&rig.take(&mut client, &got)), CtlStatus::Expired);
+    let kept = client.retry(ids[1], rig.now).expect("retry");
+    let (_, got) = rig.send(&kept);
+    assert_eq!(
+        rig.take(&mut client, &got),
+        vec![Incoming::Reply {
+            request_id: ids[1],
+            index: 0,
+            last: true,
+            result: Ok(big(2)),
+        }]
+    );
+}
+
+#[test]
+fn a_server_refuses_an_operation_of_the_other_kind_and_a_join() {
+    let mut rig = Rig::new(ServerKind::Model);
+    let mut client = rig.join(2, "driver");
+    assert!(matches!(
+        client.request(step(1), rig.now),
+        Err(ChannelError::WrongServer(ServerKind::Model))
+    ));
+    let join = client
+        .request(
+            Operation::Model(ModelRequest::Join {
+                session: "elsewhere".into(),
+            }),
+            rig.now,
+        )
+        .expect("request");
+    let (events, got) = rig.send(&join.message);
+    assert!(runs(&events).is_empty());
+    assert_eq!(
+        refusal(&rig.take(&mut client, &got)),
+        CtlStatus::Unsupported
+    );
+    let describe = client
+        .request(Operation::Model(ModelRequest::Describe), rig.now)
+        .expect("request");
+    let (events, _) = rig.send(&describe.message);
+    assert_eq!(runs(&events), vec![(1, describe.request_id)]);
+}
+
+#[test]
+fn a_cancelled_request_is_stopped_and_its_late_reply_dropped() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    let cancel = client.cancel(out.request_id, rig.now).expect("cancel");
+    let (events, got) = rig.send(&cancel.message);
+    assert!(events.contains(&ServerEvent::Cancel {
+        generation: 1,
+        request_id: out.request_id
+    }));
+    assert!(answered(&events, query).finished);
+    assert_eq!(
+        rig.take(&mut client, &got),
+        vec![Incoming::Ack {
+            request_id: cancel.request_id,
+            result: Ok(())
+        }]
+    );
+    assert!(
+        rig.server
+            .reply(1, out.request_id, Ok(frame(1)), true, rig.now)
+            .is_empty()
+    );
+    assert!(client.in_flight().is_empty());
+}
+
+#[test]
+fn a_close_ends_the_connection_at_once_and_frees_an_exclusive_server() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let running = client.request(step(1), rig.now).expect("request");
+    rig.send(&running.message);
+    let close = client.close(rig.now).expect("close");
+    let (events, got) = rig.send(&close.message);
+    assert!(got.finished);
+    assert!(events.contains(&ServerEvent::Ended {
+        generation: 1,
+        reason: EndReason::Closed,
+        cancelled: vec![running.request_id],
+    }));
+    assert!(rig.server.live().is_empty());
+    assert!(matches!(
+        client.request(step(2), rig.now),
+        Err(ChannelError::Closed)
+    ));
+    rig.join(3, "other");
+}
+
+#[test]
+fn a_request_over_the_size_limit_is_refused_unrun() {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.limits.max_message_bytes = 64;
+    let mut rig = Rig::with(config);
+    let mut client = rig.join(2, "driver");
+    let big = Operation::Env(LockstepRequest {
+        request_id: 0,
+        op: LockstepOp::Step(LockstepStep {
+            commands: vec![crate::wire::PartValues {
+                channel: crate::wire::ChannelId(1),
+                payload: bytes::Bytes::from(vec![0; 100]),
+            }],
+            ..LockstepStep::default()
+        }),
+    });
+    let out = client.request(big, rig.now).expect("request");
+    let (events, got) = rig.send(&out.message);
+    assert!(runs(&events).is_empty());
+    assert_eq!(
+        refusal(&rig.take(&mut client, &got)),
+        CtlStatus::InvalidRequest
+    );
+}
+
+#[test]
+fn a_client_sends_nothing_before_the_welcome_and_takes_answers_in_order() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let config = rig.client_config("driver");
+    let mut client = rig.dial(2, config).0.expect("joined");
+    assert!(matches!(
+        client.request(step(1), rig.now),
+        Err(ChannelError::NotOpen)
+    ));
+    let hello = client.hello(rig.now).expect("hello");
+    assert!(matches!(client.hello(rig.now), Err(ChannelError::NotOpen)));
+    let (_, got) = rig.send(&hello.message);
+    rig.take(&mut client, &got);
+    let out = client.request(step(1), rig.now).expect("request");
+    assert!(out.request_id > hello.request_id);
+    rig.send(&out.message);
+    let first = rig
+        .server
+        .reply(1, out.request_id, Ok(frame(1)), false, rig.now);
+    let second = rig
+        .server
+        .reply(1, out.request_id, Ok(frame(2)), true, rig.now);
+    let query = QueryId(rig.next_query);
+    let second = answered(&second, query).messages.remove(0);
+    assert!(matches!(
+        client.open(second, rig.now),
+        Err(ChannelError::Gap {
+            expected: 0,
+            got: 1,
+            ..
+        })
+    ));
+    let first = answered(&first, query).messages.remove(0);
+    assert!(matches!(
+        client.open(first, rig.now),
+        Ok(Incoming::Reply {
+            index: 0,
+            last: false,
+            ..
+        })
+    ));
+}

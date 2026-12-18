@@ -1,0 +1,958 @@
+//! The server's side: handshakes, candidates, live connections and their requests.
+
+use alloc::collections::{BTreeMap, VecDeque};
+use bytes::Bytes;
+
+use super::window::{ReplyWindow, Stored};
+use super::{
+    Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
+    DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, MIN_IDLE_TIMEOUT_MS, reply_kind, request_kind,
+};
+use crate::crypto::handshake::IkResponder;
+use crate::crypto::replay::ReplayWindow;
+use crate::crypto::sealed::{HEADER_LEN, Header, OVERHEAD, TAG_LEN};
+use crate::crypto::{Rng, SealReceiver, SealSender, Security, StaticKeypair};
+use crate::prelude::*;
+use crate::wire::channel::{
+    Answer, ChannelAccept, ChannelBody, ChannelLimits, ChannelOp, ChannelReply, ChannelRequest,
+    Operation, Profile, ServerKind,
+};
+use crate::wire::codec;
+use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
+use crate::wire::{CtlError, CtlStatus, ModelRequest, ParticipantId};
+
+/// The transport's handle on one received query, which the server answers through
+/// [`ServerEvent::Send`] and ends through `Send { last: true }` or [`ServerEvent::Finish`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct QueryId(pub u64);
+
+/// How many clients a server serves at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    /// One live connection (an env). The same client's newer connection supersedes it; another
+    /// client is refused `BUSY`.
+    Exclusive,
+    /// Up to `max` live connections, each with its own keys (a model).
+    Shared {
+        /// The most live connections.
+        max: usize,
+    },
+}
+
+/// Which clients' static keys a server accepts handshakes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Clients {
+    /// Any key: whoever knows the server's static key.
+    Any,
+    /// Only these keys.
+    Only(Vec<[u8; 32]>),
+}
+
+impl Clients {
+    fn admits(&self, key: &[u8; 32]) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Only(keys) => keys.contains(key),
+        }
+    }
+}
+
+/// A pair server's configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// Where it serves.
+    pub address: Address,
+    /// How many clients it serves at once.
+    pub policy: Policy,
+    /// Which clients it accepts.
+    pub clients: Clients,
+    /// The payload level it offers; control messages are always encrypted.
+    pub security: Security,
+    /// The limits it states. An idle timeout under [`MIN_IDLE_TIMEOUT_MS`] is raised to it.
+    pub limits: ChannelLimits,
+    /// The bytes of replies it keeps per connection.
+    pub reply_window_bytes: usize,
+    /// How many unconfirmed handshakes it holds (at least 1).
+    pub candidates: usize,
+    /// How long it holds an unconfirmed handshake.
+    pub handshake_timeout_ns: u64,
+    /// Features it implements.
+    pub supports: Vec<String>,
+    /// Features its clients must implement.
+    pub requires: Vec<String>,
+}
+
+impl ServerConfig {
+    /// The defaults for a server at `address` accepting `clients`: exclusive for an env, shared
+    /// up to [`DEFAULT_MAX_SHARED`] for a model.
+    pub fn new(address: Address, clients: Clients) -> Self {
+        let policy = match address.kind {
+            ServerKind::Env => Policy::Exclusive,
+            ServerKind::Model => Policy::Shared {
+                max: DEFAULT_MAX_SHARED,
+            },
+        };
+        Self {
+            address,
+            policy,
+            clients,
+            security: DEFAULT_SECURITY,
+            limits: DEFAULT_LIMITS,
+            reply_window_bytes: DEFAULT_REPLY_WINDOW_BYTES,
+            candidates: DEFAULT_CANDIDATES,
+            handshake_timeout_ns: DEFAULT_HANDSHAKE_TIMEOUT_NS,
+            supports: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+}
+
+/// The answer to a handshake request: the bytes to reply on `hs`, and what they say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandshakeAnswer {
+    /// The encoded `HandshakeReply`: msg 2, or the refusal.
+    pub reply: Vec<u8>,
+    /// The candidate's generation, or why it was refused.
+    pub result: Result<u32, CtlError>,
+}
+
+/// Why a live connection ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    /// The client closed it.
+    Closed,
+    /// The same client's connection of this generation took over.
+    Superseded(u32),
+    /// No authenticated message for the idle timeout.
+    Idle,
+    /// The transport reported the client gone ([`ChannelServer::peer_lost`]).
+    PeerLost,
+}
+
+/// What the server asks its caller to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerEvent {
+    /// A connection is live: its hello authenticated and was welcomed.
+    Opened {
+        /// Its generation.
+        generation: u32,
+        /// The client's name.
+        client: ParticipantId,
+        /// The client's static key.
+        key: [u8; 32],
+    },
+    /// Run `operation` for request `request_id` of connection `generation`, then answer it
+    /// with [`ChannelServer::reply`].
+    Run {
+        /// The connection.
+        generation: u32,
+        /// The request.
+        request_id: u64,
+        /// What to run.
+        operation: Operation,
+    },
+    /// Reply `message` on `query`; when `last`, the query is done.
+    Send {
+        /// The query.
+        query: QueryId,
+        /// The sealed reply.
+        message: Vec<u8>,
+        /// The query's final reply.
+        last: bool,
+    },
+    /// The query is done with no further reply: drop it.
+    Finish {
+        /// The query.
+        query: QueryId,
+    },
+    /// Stop running request `request_id` of connection `generation`; a reply to it is ignored.
+    Cancel {
+        /// The connection.
+        generation: u32,
+        /// The request.
+        request_id: u64,
+    },
+    /// Connection `generation` ended: stop running `cancelled`, whose queries are finished.
+    Ended {
+        /// The connection.
+        generation: u32,
+        /// Why.
+        reason: EndReason,
+        /// Its requests still running.
+        cancelled: Vec<u64>,
+    },
+}
+
+/// What a server dropped without answering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerCounters {
+    /// Sealed messages under a key id no candidate or live connection holds: unknown,
+    /// superseded, closed or expired.
+    pub unknown_key: u64,
+    /// Sealed messages that failed to open: forged, replayed or another key's.
+    pub unauthenticated: u64,
+    /// Messages that opened but did not decode, came under the wrong kind, or were not a hello
+    /// on a candidate.
+    pub malformed: u64,
+    /// Handshakes refused.
+    pub refused_handshakes: u64,
+    /// Candidates dropped for a newer one at the bound.
+    pub candidates_evicted: u64,
+    /// Candidates dropped unconfirmed after the handshake timeout.
+    pub candidates_expired: u64,
+}
+
+struct Candidate {
+    generation: u32,
+    name: ParticipantId,
+    key: [u8; 32],
+    up_key_id: u32,
+    up: SealReceiver,
+    down: SealSender,
+    expires_ns: u64,
+}
+
+struct Running {
+    query: QueryId,
+    answers: Vec<Stored>,
+    next_index: u32,
+    last_sent_ns: u64,
+}
+
+struct Connection {
+    generation: u32,
+    name: ParticipantId,
+    key: [u8; 32],
+    up_key_id: u32,
+    up: SealReceiver,
+    down: SealSender,
+    last_heard_ns: u64,
+    seen: ReplayWindow,
+    running: BTreeMap<u64, Running>,
+    done: ReplyWindow,
+}
+
+enum Dropped {
+    Unauthenticated,
+    Malformed,
+}
+
+fn refused(status: CtlStatus, message: impl core::fmt::Display) -> CtlError {
+    CtlError::new(status, message)
+}
+
+fn open(
+    up: &mut SealReceiver,
+    keyexpr: &str,
+    mut msg: Vec<u8>,
+) -> Result<(ChannelRequest, usize), Dropped> {
+    let len = msg.len();
+    let kind = up
+        .open(keyexpr, &mut msg)
+        .map_err(|_| Dropped::Unauthenticated)?
+        .header
+        .kind;
+    let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
+    let request = codec::decode_channel_request(body).map_err(|_| Dropped::Malformed)?;
+    if request_kind(request.op.is_call()) != kind {
+        return Err(Dropped::Malformed);
+    }
+    Ok((request, len))
+}
+
+fn stored(reply: &ChannelReply) -> Stored {
+    Stored {
+        kind: reply_kind(reply.is_answer()),
+        plain: Bytes::from(codec::encode_channel_reply(reply)),
+    }
+}
+
+fn final_reply(
+    request_id: u64,
+    result: Result<Option<ChannelBody>, CtlError>,
+    now_ns: u64,
+) -> ChannelReply {
+    ChannelReply {
+        request_id,
+        result,
+        index: 0,
+        last: true,
+        sent_ns: now_ns,
+    }
+}
+
+fn send(
+    down: &mut SealSender,
+    keyexpr: &str,
+    query: QueryId,
+    reply: &Stored,
+    last: bool,
+    out: &mut Vec<ServerEvent>,
+) {
+    out.push(match down.seal(reply.kind, keyexpr, &reply.plain) {
+        Ok(message) => ServerEvent::Send {
+            query,
+            message,
+            last,
+        },
+        Err(_) => ServerEvent::Finish { query },
+    });
+}
+
+fn resend(
+    down: &mut SealSender,
+    keyexpr: &str,
+    query: QueryId,
+    replies: &[Stored],
+    complete: bool,
+    out: &mut Vec<ServerEvent>,
+) {
+    for (i, reply) in replies.iter().enumerate() {
+        send(
+            down,
+            keyexpr,
+            query,
+            reply,
+            complete && i + 1 == replies.len(),
+            out,
+        );
+    }
+}
+
+/// A pair server: see the [module docs](super).
+pub struct ChannelServer {
+    identity: StaticKeypair,
+    config: ServerConfig,
+    request_key: String,
+    last_generation: u32,
+    last_key_id: u32,
+    candidates: VecDeque<Candidate>,
+    live: Vec<Connection>,
+    counters: ServerCounters,
+}
+
+impl core::fmt::Debug for ChannelServer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChannelServer")
+            .field("address", &self.config.address)
+            .field("candidates", &self.candidates.len())
+            .field(
+                "live",
+                &self.live.iter().map(|c| c.generation).collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChannelServer {
+    /// A server with static key `identity`, serving as `config` says.
+    pub fn new(identity: StaticKeypair, mut config: ServerConfig) -> Self {
+        config.limits.idle_timeout_ms = config.limits.idle_timeout_ms.max(MIN_IDLE_TIMEOUT_MS);
+        config.candidates = config.candidates.max(1);
+        let request_key = config.address.request_key();
+        Self {
+            identity,
+            config,
+            request_key,
+            last_generation: 0,
+            last_key_id: 0,
+            candidates: VecDeque::new(),
+            live: Vec::new(),
+            counters: ServerCounters::default(),
+        }
+    }
+
+    /// Its configuration, with the idle timeout at least the floor.
+    pub fn config(&self) -> &ServerConfig {
+        &self.config
+    }
+
+    /// The key it answers requests on (`l/{name}` or `m/{name}`).
+    pub fn request_key(&self) -> &str {
+        &self.request_key
+    }
+
+    /// What it dropped without answering.
+    pub fn counters(&self) -> ServerCounters {
+        self.counters
+    }
+
+    /// The generations of its live connections, oldest first.
+    pub fn live(&self) -> Vec<u32> {
+        self.live.iter().map(|c| c.generation).collect()
+    }
+
+    /// The name and static key of live connection `generation`'s client.
+    pub fn client(&self, generation: u32) -> Option<(&ParticipantId, &[u8; 32])> {
+        self.connection(generation).map(|c| (&c.name, &c.key))
+    }
+
+    /// How many handshakes wait for their hello.
+    pub fn candidates(&self) -> usize {
+        self.candidates.len()
+    }
+
+    fn idle_ns(&self) -> u64 {
+        u64::from(self.config.limits.idle_timeout_ms) * 1_000_000
+    }
+
+    fn working_ns(&self) -> u64 {
+        self.idle_ns() / 4
+    }
+
+    fn connection(&self, generation: u32) -> Option<&Connection> {
+        self.live.iter().find(|c| c.generation == generation)
+    }
+
+    /// Answers a `HandshakeRequest` received on `hs` at `now_ns`: msg 2 carrying the accept and
+    /// a new candidate, or a refusal (`INVALID_REQUEST` for bytes that are not one,
+    /// `INCOMPATIBLE` for another profile or pair revision, `UNAUTHENTICATED` for a msg 1 that
+    /// fails to authenticate or a client key it does not accept, `UNSUPPORTED` once every
+    /// generation or key id is used).
+    pub fn handshake(&mut self, rng: &mut dyn Rng, request: &[u8], now_ns: u64) -> HandshakeAnswer {
+        match self.accept(rng, request, now_ns) {
+            Ok((msg2, generation)) => HandshakeAnswer {
+                reply: codec::encode_handshake_reply(&Ok(msg2)),
+                result: Ok(generation),
+            },
+            Err(err) => {
+                self.counters.refused_handshakes += 1;
+                HandshakeAnswer {
+                    reply: codec::encode_handshake_reply(&Err(err.clone())),
+                    result: Err(err),
+                }
+            }
+        }
+    }
+
+    fn accept(
+        &mut self,
+        rng: &mut dyn Rng,
+        request: &[u8],
+        now_ns: u64,
+    ) -> Result<(Vec<u8>, u32), CtlError> {
+        let address = &self.config.address;
+        let request = codec::decode_channel_handshake(request)
+            .map_err(|err| refused(CtlStatus::InvalidRequest, err))?;
+        if request.profile != Profile::Pair {
+            return Err(refused(
+                CtlStatus::Incompatible,
+                format!(
+                    "{} is a pair server ({}); the handshake asks for profile {:?}",
+                    address.server, address.kind, request.profile
+                ),
+            ));
+        }
+        if request.pair_revision != PAIR_REVISION {
+            return Err(refused(
+                CtlStatus::Incompatible,
+                format!(
+                    "client {} speaks pair revision {}; server {} speaks pair revision \
+                     {PAIR_REVISION}; rebuild both from the same release",
+                    request.client, request.pair_revision, address.server
+                ),
+            ));
+        }
+        let prologue = address
+            .prologue(&request.client)
+            .map_err(|_| refused(CtlStatus::InvalidRequest, "a name over 65535 bytes"))?;
+        let responder = IkResponder::read_request(rng, &self.identity, &prologue, &request.noise)
+            .map_err(|err| {
+            refused(
+                CtlStatus::Unauthenticated,
+                format!(
+                    "the handshake failed ({err}): the address is stale or names another \
+                         server"
+                ),
+            )
+        })?;
+        let key = *responder.initiator_static();
+        if !self.config.clients.admits(&key) {
+            return Err(refused(
+                CtlStatus::Unauthenticated,
+                "this client's key is not accepted",
+            ));
+        }
+        let exhausted = || {
+            refused(
+                CtlStatus::Unsupported,
+                "this server has issued every generation or key id; restart it",
+            )
+        };
+        let generation = self.last_generation.checked_add(1).ok_or_else(exhausted)?;
+        let up_key_id = self.last_key_id.checked_add(1).ok_or_else(exhausted)?;
+        let down_key_id = up_key_id.checked_add(1).ok_or_else(exhausted)?;
+        let accept = ChannelAccept {
+            profile: Profile::Pair,
+            server_kind: Some(address.kind),
+            generation,
+            up_key_id,
+            down_key_id,
+            security: Some(self.config.security),
+            limits: Some(self.config.limits),
+            supports: self.config.supports.clone(),
+            requires: self.config.requires.clone(),
+            pair_revision: PAIR_REVISION,
+            wire_revision: WIRE_REVISION,
+        };
+        let (msg2, keys) = responder
+            .accept(&codec::encode_channel_accept(&accept))
+            .map_err(|err| refused(CtlStatus::Unauthenticated, err))?;
+        self.last_generation = generation;
+        self.last_key_id = down_key_id;
+        let (down, up) = keys.into_pair_server(up_key_id, down_key_id, self.config.security);
+        self.expire(now_ns);
+        while self.candidates.len() >= self.config.candidates {
+            self.candidates.pop_front();
+            self.counters.candidates_evicted += 1;
+        }
+        self.candidates.push_back(Candidate {
+            generation,
+            name: request.client,
+            key,
+            up_key_id,
+            up,
+            down,
+            expires_ns: now_ns.saturating_add(self.config.handshake_timeout_ns),
+        });
+        Ok((msg2, generation))
+    }
+
+    fn expire(&mut self, now_ns: u64) {
+        let before = self.candidates.len();
+        self.candidates.retain(|c| c.expires_ns > now_ns);
+        self.counters.candidates_expired += (before - self.candidates.len()) as u64;
+    }
+
+    /// Takes a sealed request received on the request key as `query` at `now_ns`.
+    ///
+    /// Every query ends in exactly one `Send { last: true }` or `Finish`, from this call or a
+    /// later one. A message under an unknown key id, or one that fails to open or decode, is
+    /// counted ([`counters`](Self::counters)) and finished unanswered.
+    pub fn receive(&mut self, query: QueryId, msg: Vec<u8>, now_ns: u64) -> Vec<ServerEvent> {
+        let mut out = Vec::new();
+        self.expire(now_ns);
+        let Ok(header) = Header::parse(&msg) else {
+            self.counters.malformed += 1;
+            out.push(ServerEvent::Finish { query });
+            return out;
+        };
+        if let Some(at) = self.live.iter().position(|c| c.up_key_id == header.key_id) {
+            self.on_live(at, query, msg, now_ns, &mut out);
+        } else if let Some(at) = self
+            .candidates
+            .iter()
+            .position(|c| c.up_key_id == header.key_id)
+        {
+            self.on_candidate(at, query, msg, now_ns, &mut out);
+        } else {
+            self.counters.unknown_key += 1;
+            out.push(ServerEvent::Finish { query });
+        }
+        out
+    }
+
+    fn count(&mut self, dropped: Dropped) {
+        match dropped {
+            Dropped::Unauthenticated => self.counters.unauthenticated += 1,
+            Dropped::Malformed => self.counters.malformed += 1,
+        }
+    }
+
+    fn on_candidate(
+        &mut self,
+        at: usize,
+        query: QueryId,
+        msg: Vec<u8>,
+        now_ns: u64,
+        out: &mut Vec<ServerEvent>,
+    ) {
+        let candidate = &mut self.candidates[at];
+        let request = match open(&mut candidate.up, &self.request_key, msg) {
+            Ok((request, _)) => request,
+            Err(dropped) => {
+                self.count(dropped);
+                out.push(ServerEvent::Finish { query });
+                return;
+            }
+        };
+        let ChannelOp::Hello(hello) = &request.op else {
+            self.counters.malformed += 1;
+            out.push(ServerEvent::Finish { query });
+            return;
+        };
+        let missing = missing_features(&hello.requires, &self.config.supports);
+        let Some(mut candidate) = self.candidates.remove(at) else {
+            return;
+        };
+        let id = request.request_id;
+        let refusal = if id == 0 {
+            Some(refused(CtlStatus::InvalidRequest, "request ids start at 1"))
+        } else if !missing.is_empty() {
+            Some(refused(
+                CtlStatus::Incompatible,
+                format!(
+                    "the client requires {missing:?}, which server {} lacks",
+                    self.config.address.server
+                ),
+            ))
+        } else {
+            self.admit(&candidate, out)
+        };
+        if let Some(err) = refusal {
+            let reply = stored(&final_reply(id, Err(err), now_ns));
+            send(
+                &mut candidate.down,
+                &self.request_key,
+                query,
+                &reply,
+                true,
+                out,
+            );
+            return;
+        }
+        let mut seen = ReplayWindow::new();
+        let _ = seen.insert(id);
+        let mut connection = Connection {
+            generation: candidate.generation,
+            name: candidate.name,
+            key: candidate.key,
+            up_key_id: candidate.up_key_id,
+            up: candidate.up,
+            down: candidate.down,
+            last_heard_ns: now_ns,
+            seen,
+            running: BTreeMap::new(),
+            done: ReplyWindow::new(
+                self.config.limits.reply_window as usize,
+                self.config.reply_window_bytes,
+            ),
+        };
+        out.push(ServerEvent::Opened {
+            generation: connection.generation,
+            client: connection.name.clone(),
+            key: connection.key,
+        });
+        let welcome = stored(&final_reply(
+            id,
+            Ok(Some(ChannelBody::Welcome(connection.generation))),
+            now_ns,
+        ));
+        send(
+            &mut connection.down,
+            &self.request_key,
+            query,
+            &welcome,
+            true,
+            out,
+        );
+        connection.done.insert(id, vec![welcome]);
+        self.live.push(connection);
+    }
+
+    /// Whether `candidate` may go live under the policy: `None`, after ending the connection
+    /// it supersedes, or the refusal.
+    fn admit(&mut self, candidate: &Candidate, out: &mut Vec<ServerEvent>) -> Option<CtlError> {
+        let server = &self.config.address.server;
+        match self.config.policy {
+            Policy::Exclusive => {
+                let live = self.live.first()?;
+                if live.key != candidate.key {
+                    return Some(refused(
+                        CtlStatus::Busy,
+                        format!("{server} serves another client"),
+                    ));
+                }
+                if live.generation > candidate.generation {
+                    return Some(refused(
+                        CtlStatus::Unauthenticated,
+                        format!(
+                            "generation {} is superseded by generation {}",
+                            candidate.generation, live.generation
+                        ),
+                    ));
+                }
+                self.end(0, EndReason::Superseded(candidate.generation), out);
+                None
+            }
+            Policy::Shared { max } => (self.live.len() >= max).then(|| {
+                refused(
+                    CtlStatus::Busy,
+                    format!("{server} serves {} clients, its most", self.live.len()),
+                )
+            }),
+        }
+    }
+
+    fn on_live(
+        &mut self,
+        at: usize,
+        query: QueryId,
+        msg: Vec<u8>,
+        now_ns: u64,
+        out: &mut Vec<ServerEvent>,
+    ) {
+        let key = &self.request_key;
+        let kind = self.config.address.kind;
+        let max_len = self.config.limits.max_message_bytes as usize + OVERHEAD;
+        let connection = &mut self.live[at];
+        let (request, len) = match open(&mut connection.up, key, msg) {
+            Ok(opened) => opened,
+            Err(dropped) => {
+                self.count(dropped);
+                out.push(ServerEvent::Finish { query });
+                return;
+            }
+        };
+        connection.last_heard_ns = now_ns;
+        let id = request.request_id;
+        let refuse = |connection: &mut Connection, err: CtlError, keep: bool, out: &mut _| {
+            let reply = stored(&final_reply(id, Err(err), now_ns));
+            send(&mut connection.down, key, query, &reply, true, out);
+            if keep {
+                connection.done.insert(id, vec![reply]);
+            }
+        };
+        if id == 0 {
+            refuse(
+                connection,
+                refused(CtlStatus::InvalidRequest, "request ids start at 1"),
+                false,
+                out,
+            );
+            return;
+        }
+        if let Some(running) = connection.running.get_mut(&id) {
+            let old = core::mem::replace(&mut running.query, query);
+            out.push(ServerEvent::Finish { query: old });
+            resend(
+                &mut connection.down,
+                key,
+                query,
+                &running.answers,
+                false,
+                out,
+            );
+            return;
+        }
+        if let Some(replies) = connection.done.get(id) {
+            let replies = replies.to_vec();
+            resend(&mut connection.down, key, query, &replies, true, out);
+            return;
+        }
+        if connection.seen.insert(id).is_err() {
+            refuse(
+                connection,
+                refused(
+                    CtlStatus::Expired,
+                    format!(
+                        "request {id} is older than the reply window: it is not run again, and \
+                         its first outcome is unknown"
+                    ),
+                ),
+                false,
+                out,
+            );
+            return;
+        }
+        if len > max_len {
+            let err = refused(
+                CtlStatus::InvalidRequest,
+                format!("{len} bytes, over the limit of {max_len}"),
+            );
+            refuse(connection, err, true, out);
+            return;
+        }
+        let generation = connection.generation;
+        match request.op {
+            ChannelOp::Hello(_) => refuse(
+                connection,
+                refused(CtlStatus::InvalidRequest, "the connection is already open"),
+                true,
+                out,
+            ),
+            ChannelOp::KeepAlive => {
+                let reply = stored(&final_reply(id, Ok(None), now_ns));
+                send(&mut connection.down, key, query, &reply, true, out);
+            }
+            ChannelOp::Close => {
+                let reply = stored(&final_reply(id, Ok(None), now_ns));
+                send(&mut connection.down, key, query, &reply, true, out);
+                self.end(at, EndReason::Closed, out);
+            }
+            ChannelOp::Cancel(target) => {
+                if let Some(running) = connection.running.remove(&target) {
+                    out.push(ServerEvent::Cancel {
+                        generation,
+                        request_id: target,
+                    });
+                    out.push(ServerEvent::Finish {
+                        query: running.query,
+                    });
+                }
+                let reply = stored(&final_reply(id, Ok(None), now_ns));
+                send(&mut connection.down, key, query, &reply, true, out);
+            }
+            ChannelOp::Call(operation) => {
+                let refusal = match (&operation, kind) {
+                    (
+                        Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }),
+                        _,
+                    ) => Some("a pair has no session for a model to join or leave"),
+                    (Operation::Env(_), ServerKind::Env)
+                    | (Operation::Model(_), ServerKind::Model) => None,
+                    (Operation::Env(_), ServerKind::Model) => {
+                        Some("a model server does not run env requests")
+                    }
+                    (Operation::Model(_), ServerKind::Env) => {
+                        Some("an env server does not run model requests")
+                    }
+                };
+                if let Some(why) = refusal {
+                    refuse(connection, refused(CtlStatus::Unsupported, why), true, out);
+                    return;
+                }
+                connection.running.insert(
+                    id,
+                    Running {
+                        query,
+                        answers: Vec::new(),
+                        next_index: 0,
+                        last_sent_ns: now_ns,
+                    },
+                );
+                out.push(ServerEvent::Run {
+                    generation,
+                    request_id: id,
+                    operation,
+                });
+            }
+        }
+    }
+
+    /// Answers request `request_id` of connection `generation` at `now_ns` with an answer
+    /// (`last` when it is the request's final one) or a refusal (always final). Nothing is
+    /// sent for a request that is no longer running: cancelled, or its connection ended.
+    pub fn reply(
+        &mut self,
+        generation: u32,
+        request_id: u64,
+        result: Result<Answer, CtlError>,
+        last: bool,
+        now_ns: u64,
+    ) -> Vec<ServerEvent> {
+        let mut out = Vec::new();
+        let key = &self.request_key;
+        let Some(connection) = self.live.iter_mut().find(|c| c.generation == generation) else {
+            return out;
+        };
+        let Some(running) = connection.running.get_mut(&request_id) else {
+            return out;
+        };
+        let last = last || result.is_err();
+        let reply = stored(&ChannelReply {
+            request_id,
+            result: result.map(|answer| Some(ChannelBody::Answer(answer))),
+            index: running.next_index,
+            last,
+            sent_ns: now_ns,
+        });
+        send(
+            &mut connection.down,
+            key,
+            running.query,
+            &reply,
+            last,
+            &mut out,
+        );
+        running.next_index = running.next_index.saturating_add(1);
+        running.last_sent_ns = now_ns;
+        running.answers.push(reply);
+        if last && let Some(done) = connection.running.remove(&request_id) {
+            connection.done.insert(request_id, done.answers);
+        }
+        out
+    }
+
+    /// Advances to `now_ns`: drops expired candidates, closes idle connections and sends a
+    /// working notice for each request that has had no reply for a quarter of the idle timeout.
+    pub fn tick(&mut self, now_ns: u64) -> Vec<ServerEvent> {
+        let mut out = Vec::new();
+        self.expire(now_ns);
+        let idle = self.idle_ns();
+        while let Some(at) = self
+            .live
+            .iter()
+            .position(|c| now_ns.saturating_sub(c.last_heard_ns) >= idle)
+        {
+            self.end(at, EndReason::Idle, &mut out);
+        }
+        let period = self.working_ns();
+        let key = &self.request_key;
+        for connection in &mut self.live {
+            for (id, running) in &mut connection.running {
+                if now_ns.saturating_sub(running.last_sent_ns) < period {
+                    continue;
+                }
+                let notice = stored(&ChannelReply {
+                    request_id: *id,
+                    result: Ok(Some(ChannelBody::Working)),
+                    index: running.next_index,
+                    last: false,
+                    sent_ns: now_ns,
+                });
+                send(
+                    &mut connection.down,
+                    key,
+                    running.query,
+                    &notice,
+                    false,
+                    &mut out,
+                );
+                running.last_sent_ns = now_ns;
+            }
+        }
+        out
+    }
+
+    /// When [`tick`](Self::tick) next has work: a candidate expiring, a connection going idle
+    /// or a working notice falling due.
+    pub fn next_deadline(&self) -> Option<u64> {
+        let idle = self.idle_ns();
+        let period = self.working_ns();
+        let candidates = self.candidates.iter().map(|c| c.expires_ns);
+        let connections = self.live.iter().flat_map(|c| {
+            core::iter::once(c.last_heard_ns.saturating_add(idle)).chain(
+                c.running
+                    .values()
+                    .map(|r| r.last_sent_ns.saturating_add(period)),
+            )
+        });
+        candidates.chain(connections).min()
+    }
+
+    /// The transport reports connection `generation`'s client gone: the connection ends.
+    pub fn peer_lost(&mut self, generation: u32) -> Vec<ServerEvent> {
+        let mut out = Vec::new();
+        if let Some(at) = self.live.iter().position(|c| c.generation == generation) {
+            self.end(at, EndReason::PeerLost, &mut out);
+        }
+        out
+    }
+
+    fn end(&mut self, at: usize, reason: EndReason, out: &mut Vec<ServerEvent>) {
+        let connection = self.live.remove(at);
+        let mut cancelled = Vec::new();
+        for (id, running) in connection.running {
+            out.push(ServerEvent::Finish {
+                query: running.query,
+            });
+            cancelled.push(id);
+        }
+        out.push(ServerEvent::Ended {
+            generation: connection.generation,
+            reason,
+            cancelled,
+        });
+    }
+}

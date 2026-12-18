@@ -1,0 +1,615 @@
+//! The client's side: the handshake and its accept checks, then requests, retries, replies
+//! and the keep-alive schedule.
+
+use alloc::collections::BTreeMap;
+use bytes::Bytes;
+
+use super::{
+    Address, ChannelError, DEFAULT_SECURITY, MIN_IDLE_TIMEOUT_MS, at_least, level_name, reply_kind,
+    request_kind,
+};
+use crate::crypto::handshake::IkInitiator;
+use crate::crypto::sealed::{HEADER_LEN, TAG_LEN};
+use crate::crypto::{Kind, Rng, SealReceiver, SealSender, Security, StaticKeypair};
+use crate::prelude::*;
+use crate::wire::channel::{
+    Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
+    ChannelRequest, Operation, Profile, ServerKind,
+};
+use crate::wire::codec;
+use crate::wire::error::WireError;
+use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
+use crate::wire::{CtlError, ParticipantId};
+
+/// A pair client's configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientConfig {
+    /// The server it dials, and the kind it expects there.
+    pub address: Address,
+    /// Its own name, bound by the prologue.
+    pub name: ParticipantId,
+    /// The lowest payload level it accepts.
+    pub min_security: Security,
+    /// Features it implements.
+    pub supports: Vec<String>,
+    /// Features the server must implement.
+    pub requires: Vec<String>,
+    /// Its build, for the server's logs.
+    pub build: String,
+}
+
+impl ClientConfig {
+    /// The defaults for client `name` dialling `address`.
+    pub fn new(address: Address, name: ParticipantId) -> Self {
+        Self {
+            address,
+            name,
+            min_security: DEFAULT_SECURITY,
+            supports: Vec::new(),
+            requires: Vec::new(),
+            build: String::new(),
+        }
+    }
+}
+
+/// A sealed request to send on the request key, and its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outbound {
+    /// The request's id.
+    pub request_id: u64,
+    /// The sealed message.
+    pub message: Vec<u8>,
+}
+
+/// What a reply was ([`ChannelClient::open`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Incoming {
+    /// The hello was answered: the connection is open.
+    Welcome {
+        /// The connection's generation.
+        generation: u32,
+    },
+    /// An answer to a call, or its refusal (always the last).
+    Reply {
+        /// The request.
+        request_id: u64,
+        /// The answer's place among the request's answers.
+        index: u32,
+        /// The request's final reply: it is no longer in flight.
+        last: bool,
+        /// The answer, or the refusal.
+        result: Result<Answer, CtlError>,
+    },
+    /// The server is still working on the request.
+    Working {
+        /// The request.
+        request_id: u64,
+    },
+    /// A keep-alive or a cancel was answered.
+    Ack {
+        /// The request.
+        request_id: u64,
+        /// `Ok`, or the refusal.
+        result: Result<(), CtlError>,
+    },
+    /// An answer already taken, sent again to a retry.
+    Duplicate {
+        /// The request.
+        request_id: u64,
+        /// The answer's place.
+        index: u32,
+    },
+    /// A reply to no request in flight: late, cancelled or forgotten.
+    Stray {
+        /// The request.
+        request_id: u64,
+    },
+}
+
+/// What is due ([`ChannelClient::poll`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Poll {
+    /// A keep-alive to send: nothing was sent for a quarter of the idle timeout.
+    pub keep_alive: Option<Outbound>,
+    /// Requests with no reply and no working notice for the idle timeout, each reported once
+    /// until it is retried.
+    pub timed_out: Vec<u64>,
+}
+
+/// A pair handshake in progress: msg 1 sent, the reply awaited.
+pub struct ClientHandshake {
+    initiator: IkInitiator,
+    config: ClientConfig,
+}
+
+impl core::fmt::Debug for ClientHandshake {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ClientHandshake")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClientHandshake {
+    /// Starts a handshake as `local` with the server whose static key is `server_static`: the
+    /// state and the `HandshakeRequest` to send on `hs`.
+    ///
+    /// # Errors
+    /// [`ChannelError::Handshake`] if `rng` failed, [`ChannelError::TooLong`] for a name over
+    /// 65,535 bytes.
+    pub fn start(
+        rng: &mut dyn Rng,
+        local: &StaticKeypair,
+        server_static: &[u8; 32],
+        config: ClientConfig,
+    ) -> Result<(Self, Vec<u8>), ChannelError> {
+        let prologue = config.address.prologue(&config.name)?;
+        let (initiator, noise) = IkInitiator::start(rng, local, server_static, &prologue)?;
+        let request = codec::encode_channel_handshake(&ChannelHandshake {
+            client: config.name.clone(),
+            noise,
+            profile: Profile::Pair,
+            pair_revision: PAIR_REVISION,
+            wire_revision: WIRE_REVISION,
+        });
+        Ok((Self { initiator, config }, request))
+    }
+
+    /// Reads the server's `HandshakeReply` at `now_ns` and checks its accept: the connection,
+    /// not yet open; send its [`hello`](ChannelClient::hello) next.
+    ///
+    /// # Errors
+    /// [`ChannelError::Refused`] for the server's (unauthenticated) refusal,
+    /// [`ChannelError::Handshake`] for a msg 2 that fails to authenticate,
+    /// [`ChannelError::Incompatible`] for an accept that fails a check, naming both values.
+    pub fn finish(self, reply: &[u8], now_ns: u64) -> Result<ChannelClient, ChannelError> {
+        let msg2 = codec::decode_handshake_reply(reply)?.map_err(ChannelError::Refused)?;
+        let (accept, keys) = self.initiator.finish(&msg2)?;
+        let accept = codec::decode_channel_accept(&accept)?;
+        let (security, limits) = check(&self.config, &accept)?;
+        let (up, down) = keys.into_pair_client(accept.up_key_id, accept.down_key_id, security);
+        Ok(ChannelClient {
+            keyexpr: self.config.address.request_key(),
+            hello: ChannelHello {
+                supports: self.config.supports.clone(),
+                requires: self.config.requires.clone(),
+                build: self.config.build.clone(),
+            },
+            config: self.config,
+            accept,
+            limits,
+            up,
+            down,
+            state: State::Joined,
+            next_id: 1,
+            last_sent_ns: now_ns,
+            pending: BTreeMap::new(),
+        })
+    }
+}
+
+fn check(
+    config: &ClientConfig,
+    accept: &ChannelAccept,
+) -> Result<(Security, ChannelLimits), ChannelError> {
+    let server = &config.address.server;
+    let refuse = |why: String| Err(ChannelError::Incompatible(why));
+    if accept.profile != Profile::Pair {
+        return refuse(format!(
+            "{server} accepted profile {:?}; this client dials profile {:?}",
+            accept.profile,
+            Profile::Pair
+        ));
+    }
+    if accept.pair_revision != PAIR_REVISION {
+        return refuse(format!(
+            "{server} speaks pair revision {}; this build speaks pair revision {PAIR_REVISION}; \
+             rebuild both from the same release",
+            accept.pair_revision
+        ));
+    }
+    if accept.server_kind != Some(config.address.kind) {
+        return refuse(format!(
+            "{server} serves {}; this client dialled {}",
+            accept
+                .server_kind
+                .map_or_else(|| "nothing it names".to_string(), |k| k.to_string()),
+            config.address.kind
+        ));
+    }
+    let Some(security) = accept.security else {
+        return refuse(format!("{server} states no payload level"));
+    };
+    if !at_least(security, config.min_security) {
+        return refuse(format!(
+            "{server} offers payload level {}; this client requires at least {}",
+            level_name(security),
+            level_name(config.min_security)
+        ));
+    }
+    let Some(limits) = accept.limits else {
+        return refuse(format!("{server} states no limits"));
+    };
+    if limits.idle_timeout_ms < MIN_IDLE_TIMEOUT_MS {
+        return refuse(format!(
+            "{server} states an idle timeout of {} ms; the floor is {MIN_IDLE_TIMEOUT_MS} ms",
+            limits.idle_timeout_ms
+        ));
+    }
+    let missing = missing_features(&accept.requires, &config.supports);
+    if !missing.is_empty() {
+        return refuse(format!(
+            "{server} requires {missing:?}; this client supports {:?}",
+            config.supports
+        ));
+    }
+    Ok((security, limits))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Joined,
+    Hello(u64),
+    Open,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    Hello,
+    KeepAlive,
+    Cancel,
+    Call,
+}
+
+#[derive(Debug)]
+struct Pending {
+    what: What,
+    kind: Kind,
+    plain: Bytes,
+    heard_ns: u64,
+    next_index: u32,
+    timed_out: bool,
+}
+
+/// A pair client's connection: see the [module docs](super).
+pub struct ChannelClient {
+    config: ClientConfig,
+    accept: ChannelAccept,
+    limits: ChannelLimits,
+    keyexpr: String,
+    hello: ChannelHello,
+    up: SealSender,
+    down: SealReceiver,
+    state: State,
+    next_id: u64,
+    last_sent_ns: u64,
+    pending: BTreeMap<u64, Pending>,
+}
+
+impl core::fmt::Debug for ChannelClient {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChannelClient")
+            .field("server", &self.config.address.server)
+            .field("generation", &self.accept.generation)
+            .field("state", &self.state)
+            .field("in_flight", &self.pending.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChannelClient {
+    /// The server's accept.
+    pub fn accept(&self) -> &ChannelAccept {
+        &self.accept
+    }
+
+    /// The connection's generation.
+    pub fn generation(&self) -> u32 {
+        self.accept.generation
+    }
+
+    /// The connection's limits.
+    pub fn limits(&self) -> ChannelLimits {
+        self.limits
+    }
+
+    /// The key every request goes to (`l/{name}` or `m/{name}`).
+    pub fn request_key(&self) -> &str {
+        &self.keyexpr
+    }
+
+    /// Whether the server welcomed the connection and it is not closed.
+    pub fn is_open(&self) -> bool {
+        self.state == State::Open
+    }
+
+    /// The ids of the requests in flight.
+    pub fn in_flight(&self) -> Vec<u64> {
+        self.pending.keys().copied().collect()
+    }
+
+    fn idle_ns(&self) -> u64 {
+        u64::from(self.limits.idle_timeout_ms) * 1_000_000
+    }
+
+    fn keep_alive_ns(&self) -> u64 {
+        self.idle_ns() / 4
+    }
+
+    fn send(&mut self, op: ChannelOp, now_ns: u64) -> Result<Outbound, ChannelError> {
+        let what = match &op {
+            ChannelOp::Hello(_) => What::Hello,
+            ChannelOp::KeepAlive => What::KeepAlive,
+            ChannelOp::Cancel(_) => What::Cancel,
+            ChannelOp::Close | ChannelOp::Call(_) => What::Call,
+        };
+        let close = matches!(op, ChannelOp::Close);
+        let request_id = self.next_id;
+        let kind = request_kind(op.is_call());
+        let plain = Bytes::from(codec::encode_channel_request(&ChannelRequest::new(
+            request_id, now_ns, op,
+        )));
+        let message = self.up.seal(kind, &self.keyexpr, &plain)?;
+        self.next_id += 1;
+        self.last_sent_ns = now_ns;
+        if !close {
+            self.pending.insert(
+                request_id,
+                Pending {
+                    what,
+                    kind,
+                    plain,
+                    heard_ns: now_ns,
+                    next_index: 0,
+                    timed_out: false,
+                },
+            );
+        }
+        Ok(Outbound {
+            request_id,
+            message,
+        })
+    }
+
+    /// The hello that confirms the connection, sent once at `now_ns`.
+    ///
+    /// # Errors
+    /// [`ChannelError::NotOpen`] after the first, [`ChannelError::Closed`] once closed,
+    /// [`ChannelError::Seal`].
+    pub fn hello(&mut self, now_ns: u64) -> Result<Outbound, ChannelError> {
+        match self.state {
+            State::Joined => {}
+            State::Closed => return Err(ChannelError::Closed),
+            State::Hello(_) | State::Open => return Err(ChannelError::NotOpen),
+        }
+        let out = self.send(ChannelOp::Hello(self.hello.clone()), now_ns)?;
+        self.state = State::Hello(out.request_id);
+        Ok(out)
+    }
+
+    /// Seals `operation` as the next request at `now_ns`.
+    ///
+    /// # Errors
+    /// [`ChannelError::NotOpen`] before the welcome, [`ChannelError::Closed`] once closed,
+    /// [`ChannelError::WrongServer`] for an operation the server's kind does not run,
+    /// [`ChannelError::Seal`].
+    pub fn request(&mut self, operation: Operation, now_ns: u64) -> Result<Outbound, ChannelError> {
+        self.ensure_open()?;
+        let kind = self.config.address.kind;
+        if !matches!(
+            (&operation, kind),
+            (Operation::Env(_), ServerKind::Env) | (Operation::Model(_), ServerKind::Model)
+        ) {
+            return Err(ChannelError::WrongServer(kind));
+        }
+        self.send(ChannelOp::Call(operation), now_ns)
+    }
+
+    fn ensure_open(&self) -> Result<(), ChannelError> {
+        match self.state {
+            State::Open => Ok(()),
+            State::Closed => Err(ChannelError::Closed),
+            State::Joined | State::Hello(_) => Err(ChannelError::NotOpen),
+        }
+    }
+
+    /// Seals request `request_id` again at `now_ns`, under the same id and a new sequence
+    /// number: the server answers it from its reply window, or attaches to it if it still
+    /// runs, and never runs it twice. Its timeout starts again.
+    ///
+    /// # Errors
+    /// [`ChannelError::UnknownRequest`] if it is not in flight, [`ChannelError::Closed`],
+    /// [`ChannelError::Seal`].
+    pub fn retry(&mut self, request_id: u64, now_ns: u64) -> Result<Vec<u8>, ChannelError> {
+        if self.state == State::Closed {
+            return Err(ChannelError::Closed);
+        }
+        let pending = self
+            .pending
+            .get_mut(&request_id)
+            .ok_or(ChannelError::UnknownRequest(request_id))?;
+        let message = self.up.seal(pending.kind, &self.keyexpr, &pending.plain)?;
+        pending.heard_ns = now_ns;
+        pending.timed_out = false;
+        self.last_sent_ns = now_ns;
+        Ok(message)
+    }
+
+    /// Cancels request `request_id` at `now_ns`: it leaves the flight, a late reply to it is
+    /// [`Incoming::Stray`], and a retry of it would be `STALE`.
+    ///
+    /// # Errors
+    /// [`ChannelError::UnknownRequest`] if it is not in flight, [`ChannelError::NotOpen`],
+    /// [`ChannelError::Closed`], [`ChannelError::Seal`].
+    pub fn cancel(&mut self, request_id: u64, now_ns: u64) -> Result<Outbound, ChannelError> {
+        self.ensure_open()?;
+        if !self.pending.contains_key(&request_id) {
+            return Err(ChannelError::UnknownRequest(request_id));
+        }
+        let out = self.send(ChannelOp::Cancel(request_id), now_ns)?;
+        self.pending.remove(&request_id);
+        Ok(out)
+    }
+
+    /// Stops waiting for request `request_id` without telling the server.
+    pub fn forget(&mut self, request_id: u64) {
+        self.pending.remove(&request_id);
+    }
+
+    /// Closes the connection at `now_ns`: the close to send, best effort. Nothing is in flight
+    /// after it.
+    ///
+    /// # Errors
+    /// [`ChannelError::Closed`] once closed, [`ChannelError::Seal`].
+    pub fn close(&mut self, now_ns: u64) -> Result<Outbound, ChannelError> {
+        if self.state == State::Closed {
+            return Err(ChannelError::Closed);
+        }
+        let out = self.send(ChannelOp::Close, now_ns)?;
+        self.state = State::Closed;
+        self.pending.clear();
+        Ok(out)
+    }
+
+    /// Opens a reply received on the request key at `now_ns`, in place.
+    ///
+    /// # Errors
+    /// [`ChannelError::Open`] for a message that fails to open (forged, replayed, another
+    /// connection's), [`ChannelError::Wire`] for one that does not decode or came under the
+    /// wrong kind, [`ChannelError::Refused`] when the server refused the hello (the connection
+    /// is closed then), [`ChannelError::Gap`] for an answer after a lost one,
+    /// [`ChannelError::Closed`].
+    pub fn open(&mut self, mut msg: Vec<u8>, now_ns: u64) -> Result<Incoming, ChannelError> {
+        if self.state == State::Closed {
+            return Err(ChannelError::Closed);
+        }
+        let len = msg.len();
+        let kind = self.down.open(&self.keyexpr, &mut msg)?.header.kind;
+        let reply = codec::decode_channel_reply(Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN))?;
+        if reply_kind(reply.is_answer()) != kind {
+            return Err(WireError::malformed("channel reply", "under the wrong kind").into());
+        }
+        let request_id = reply.request_id;
+        let Some(pending) = self.pending.get_mut(&request_id) else {
+            return Ok(Incoming::Stray { request_id });
+        };
+        pending.heard_ns = now_ns;
+        if matches!(reply.result, Ok(Some(ChannelBody::Working))) {
+            return Ok(Incoming::Working { request_id });
+        }
+        let malformed = |why: &str| -> Result<Incoming, ChannelError> {
+            Err(WireError::malformed("channel reply", why.to_string()).into())
+        };
+        match pending.what {
+            What::Hello => {
+                self.pending.remove(&request_id);
+                match reply.result {
+                    Ok(Some(ChannelBody::Welcome(generation)))
+                        if generation == self.accept.generation =>
+                    {
+                        self.state = State::Open;
+                        Ok(Incoming::Welcome { generation })
+                    }
+                    Err(err) => {
+                        self.state = State::Closed;
+                        Err(ChannelError::Refused(err))
+                    }
+                    _ => {
+                        self.state = State::Closed;
+                        malformed("a hello answered without this connection's welcome")
+                    }
+                }
+            }
+            What::KeepAlive | What::Cancel => {
+                self.pending.remove(&request_id);
+                match reply.result {
+                    Ok(None) => Ok(Incoming::Ack {
+                        request_id,
+                        result: Ok(()),
+                    }),
+                    Err(err) => Ok(Incoming::Ack {
+                        request_id,
+                        result: Err(err),
+                    }),
+                    Ok(Some(_)) => malformed("a body on an acknowledgement"),
+                }
+            }
+            What::Call => {
+                let result = match reply.result {
+                    Ok(Some(ChannelBody::Answer(answer))) => {
+                        if reply.index < pending.next_index {
+                            return Ok(Incoming::Duplicate {
+                                request_id,
+                                index: reply.index,
+                            });
+                        }
+                        if reply.index > pending.next_index {
+                            return Err(ChannelError::Gap {
+                                request_id,
+                                expected: pending.next_index,
+                                got: reply.index,
+                            });
+                        }
+                        pending.next_index += 1;
+                        Ok(answer)
+                    }
+                    Err(err) => Err(err),
+                    Ok(_) => return malformed("an answer with no body"),
+                };
+                let last = reply.last || result.is_err();
+                if last {
+                    self.pending.remove(&request_id);
+                }
+                Ok(Incoming::Reply {
+                    request_id,
+                    index: reply.index,
+                    last,
+                    result,
+                })
+            }
+        }
+    }
+
+    /// What is due at `now_ns`: a keep-alive when the connection is open and nothing was sent
+    /// for a quarter of the idle timeout, and the requests that timed out (no reply and no
+    /// working notice for the idle timeout).
+    ///
+    /// # Errors
+    /// [`ChannelError::Seal`] if the keep-alive cannot be sealed.
+    pub fn poll(&mut self, now_ns: u64) -> Result<Poll, ChannelError> {
+        let idle = self.idle_ns();
+        let mut timed_out = Vec::new();
+        for (id, pending) in &mut self.pending {
+            if !pending.timed_out && now_ns.saturating_sub(pending.heard_ns) >= idle {
+                pending.timed_out = true;
+                timed_out.push(*id);
+            }
+        }
+        let keep_alive = if self.state == State::Open
+            && now_ns.saturating_sub(self.last_sent_ns) >= self.keep_alive_ns()
+        {
+            Some(self.send(ChannelOp::KeepAlive, now_ns)?)
+        } else {
+            None
+        };
+        Ok(Poll {
+            keep_alive,
+            timed_out,
+        })
+    }
+
+    /// When [`poll`](Self::poll) next has work: a keep-alive or a request's timeout falling
+    /// due.
+    pub fn next_deadline(&self) -> Option<u64> {
+        let idle = self.idle_ns();
+        let keep_alive = (self.state == State::Open)
+            .then(|| self.last_sent_ns.saturating_add(self.keep_alive_ns()));
+        let timeouts = self
+            .pending
+            .values()
+            .filter(|p| !p.timed_out)
+            .map(|p| p.heard_ns.saturating_add(idle));
+        keep_alive.into_iter().chain(timeouts).min()
+    }
+}

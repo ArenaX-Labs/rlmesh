@@ -16,6 +16,8 @@
 //!   `Signed`, replay windows, the IK handshake and pairing), with the caller's
 //!   randomness.
 //! - [`cache`]: a controller's input cache and history windows.
+//! - [`channel`]: the pair channel, an evaluation's two-party session between a server (an
+//!   env or a model) and its client.
 //! - [`chunk_schedule`]: when each action chunk of one lane is predicted, and from which
 //!   observation, under a simulated inference delay.
 //! - [`schedule`]: controller starts, slowdown reporting and start-grid phase
@@ -118,6 +120,7 @@ mod float {
 pub mod auth;
 pub mod authority;
 pub mod cache;
+pub mod channel;
 pub mod chunk_schedule;
 pub mod clock;
 pub mod crypto;
