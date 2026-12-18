@@ -127,19 +127,11 @@ pub(crate) async fn run_local(
     shared.check_not_reentrant("run")?;
     shared.admit()?;
     let _slot = shared.claim_run()?;
-    if let crate::Clock::Stepped(stepped) = &options.clock
-        && let Some(crate::clock::Span::Ticks(replan_every)) = stepped.replan_every_span()
-        && replan_every > 1
-        && !shared.decl.has_chunk()
-    {
-        crate::warnings::warn(
-            crate::WarningCategory::UserWarning,
-            format!(
-                "replan_every={replan_every} was requested but the model defines no \
-                 predict_chunk(); running un-chunked."
-            ),
-        )?;
-    }
+    let declared = super::super::local::Declared {
+        model_chunk: shared.decl.native_chunk,
+        has_chunk: Some(shared.decl.has_chunk()),
+    };
     let mut handler = super::super::bridge::engine_handler(Arc::clone(shared));
-    super::super::local::run_local(&mut handler, options, cancellation, hooks).await
+    super::super::local::run_local_declared(&mut handler, options, declared, cancellation, hooks)
+        .await
 }

@@ -981,3 +981,45 @@ fn run_local_options_cover_all_axes() {
     assert_eq!(default_run.base_seed, None);
     assert_eq!(default_run.clock, crate::Clock::default());
 }
+
+#[test]
+fn run_local_warns_for_a_time_and_reports_the_cadence_an_unchunked_model_ran() {
+    let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
+    let (server, address) = served_env();
+    let model = Model::new(
+        |_observation: Value| Ok(Value::Int(1)),
+        ModelOptions::default(),
+    )
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    crate::set_warning_handler(Some(Box::new(move |warning| {
+        sink.lock().unwrap().push(warning.message.clone());
+        Ok(())
+    })));
+    let mut options = RunLocalOptions::parse(&address).unwrap();
+    options.clock = crate::Clock::stepped()
+        .replan_every(Duration::from_millis(200))
+        .tick_hz(10.0)
+        .into();
+    let report = run_model_local(&model, options);
+    crate::set_warning_handler(None);
+    let clock = report.unwrap().clock.expect("a run reports its clock");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "replan_every=2 was requested but the model defines no predict_chunk(); running \
+          un-chunked."
+        ]
+    );
+    assert_eq!(clock.replan_every, 1);
+    assert!(
+        clock
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("replan_every=2 ran as 1")),
+        "{clock:?}"
+    );
+    model.close().unwrap();
+    drop(server);
+}

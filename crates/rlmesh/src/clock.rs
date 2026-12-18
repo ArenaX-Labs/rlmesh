@@ -560,6 +560,61 @@ impl ClockPlan {
         Ok((schedule, summary))
     }
 
+    /// Refuses `schedule` for a route that reads observation history when the run would
+    /// compute one observation twice, judged on the schedule the model actually follows: a
+    /// model with no chunked predict replans every tick and is charged at most one tick.
+    pub(crate) fn check_route(
+        &self,
+        schedule: ChunkSchedule,
+        summary: &ClockSummary,
+        reads_history: bool,
+    ) -> Result<()> {
+        let unchunked = self.has_chunk == Some(false) && schedule.replan_every() > 1;
+        if !unchunked {
+            return schedule
+                .for_route(reads_history)
+                .map(|_| ())
+                .map_err(|refused| {
+                    self.stepped.refusal(
+                        &refused,
+                        schedule.replan_every(),
+                        schedule.latency(),
+                        summary.tick_hz,
+                    )
+                });
+        }
+        if !reads_history || schedule.latency() == 0 {
+            return Ok(());
+        }
+        let latency = match self.stepped.latency {
+            Some(span @ Span::Time(_)) => format!(
+                "latency={} ({})",
+                span_arg(span),
+                ticks_text(schedule.latency())
+            ),
+            _ => format!("latency={}", ticks_text(schedule.latency())),
+        };
+        Err(Error::invalid_argument(format!(
+            "{latency} cannot run for this model: it defines no predict_chunk(), so it replans \
+             every tick (replan_every={} runs as 1) and is charged 1 tick, which computes an \
+             episode's second action from the reset observation its first action read; the \
+             model reads observation history and cannot take that observation twice. Give \
+             latency=0, or define predict_chunk()",
+            schedule.replan_every()
+        )))
+    }
+
+    /// Warns before the run connects when the cadence is known in ticks and above 1 for a
+    /// model with no chunked predict.
+    pub(crate) fn warn_known_unchunked(&self) -> Result<()> {
+        match self.known_replan() {
+            Some(replan_every) if replan_every > 1 && self.has_chunk == Some(false) => {
+                unchunked_warning(replan_every)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Refuses before the run connects what is already known to break the schedule's rules:
     /// every setting given in ticks, and a time when the clock gives the tick rate.
     pub(crate) fn check_known(&self) -> Result<()> {

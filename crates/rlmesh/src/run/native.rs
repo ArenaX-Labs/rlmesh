@@ -210,12 +210,7 @@ pub(crate) async fn run_route(
         .then(|| Arc::new(HookRelay::new(driver.clone(), context.clone())));
     let outcome = async {
         crate::editions::resolve_workflow_edition(declared_edition.as_deref())?;
-        if let Some(replan_every) = clock.known_replan()
-            && replan_every > 1
-            && has_chunk == Some(false)
-        {
-            crate::clock::unchunked_warning(replan_every)?;
-        }
+        clock.warn_known_unchunked()?;
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let plan = Plan {
             ended: ended.clone(),

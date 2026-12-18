@@ -38,6 +38,26 @@ pub(super) async fn run_local<H>(
 where
     H: ModelHandler + 'static,
 {
+    run_local_declared(handler, options, Declared::default(), cancellation, hooks).await
+}
+
+/// What a model declares about its chunks, for a run that knows its declaration.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Declared {
+    pub(crate) model_chunk: Option<u32>,
+    pub(crate) has_chunk: Option<bool>,
+}
+
+pub(crate) async fn run_local_declared<H>(
+    handler: &mut H,
+    options: super::worker::RunLocalOptions,
+    declared: Declared,
+    cancellation: tokio_util::sync::CancellationToken,
+    hooks: Arc<dyn RuntimeHooks>,
+) -> Result<RuntimeReport>
+where
+    H: ModelHandler + 'static,
+{
     let episodes = options.episode_budget()?;
     let stepped = match options.clock {
         crate::Clock::Stepped(stepped) => stepped,
@@ -46,10 +66,11 @@ where
     let clock = crate::clock::ClockPlan {
         stepped,
         default_replan: 1,
-        model_chunk: None,
-        has_chunk: None,
+        model_chunk: declared.model_chunk,
+        has_chunk: declared.has_chunk,
     };
     clock.check_known()?;
+    clock.warn_known_unchunked()?;
     if episodes == 0 {
         return Ok(empty_report());
     }
@@ -121,11 +142,11 @@ where
             .await?;
         wants_history = needs.history.is_some();
         advisories = needs.advisories;
-        if let Err(refused) = schedule.for_route(wants_history) {
+        if let Err(refused) = options.clock.check_route(schedule, &clock, wants_history) {
             if let Err(err) = route_setup.release_adapter(&env_id).await {
                 tracing::debug!("{err}");
             }
-            return Err(Error::invalid_argument(refused.to_string()));
+            return Err(refused);
         }
     }
 
