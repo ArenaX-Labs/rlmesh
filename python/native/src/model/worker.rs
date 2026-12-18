@@ -147,6 +147,8 @@ impl PyModel {
                 clock,
                 trial_index_base,
                 close_env: option!("close_env", bool).unwrap_or(false),
+                suites: crate::lifecycle::parse_suites(option!("suites", Vec<String>))?,
+                post_quantum_integrity: option!("post_quantum_integrity", bool).unwrap_or(false),
                 ..Default::default()
             },
             default_horizon: option!("default_horizon", u32),

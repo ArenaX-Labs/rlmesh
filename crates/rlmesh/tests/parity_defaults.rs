@@ -72,6 +72,7 @@ fn defaults_match_python_literals() {
         "rlmesh:Model.run.trial_index_base"
     );
     assert!(value.view.is_none(), "rlmesh:Model.run.view");
+    assert!(value.suites.is_none(), "rlmesh:Model.run.suites");
     let value = rlmesh::ModelServeOptions::default();
     assert!(value.options.is_none(), "rlmesh:Model.serve.options");
     assert!(value.name.is_none(), "rlmesh:Model.serve.name");

@@ -1306,6 +1306,8 @@ class ModelBase(Generic[ObsT, ActT]):
         clock: Clock | None = None,
         trial_index_base: int = 0,
         view: ViewArg = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> RunResult:
         """Drive this model against an env on the native runtime loop.
 
@@ -1410,6 +1412,11 @@ class ModelBase(Generic[ObsT, ActT]):
         :class:`~rlmesh.View`), the first lane of a vectorized env: skipping
         truncates the episodes in flight and the run goes on, and quitting
         truncates them and returns the partial result.
+
+        ``suites`` and ``post_quantum_integrity``, for an env reached by address,
+        choose the crypto suites the run's dial may run (``None`` follows
+        ``RLMESH_PAIR_SUITES``, else classical only), and dial even when every one
+        has a post-quantum key exchange while integrity-only payloads are accepted.
         """
         from ._eval import Interrupted, NativeRunContext, as_hooks
         from ._facade import EnvTarget, FacadeHookRelay, result_from_native
@@ -1449,6 +1456,8 @@ class ModelBase(Generic[ObsT, ActT]):
                     default_horizon=self._default_horizon(clock),
                     trial_index_base=trial_index_base,
                     close_env=close_env,
+                    suites=None if suites is None else list(suites),
+                    post_quantum_integrity=post_quantum_integrity,
                 ),
             )
             failed = False
@@ -1927,6 +1936,8 @@ def run(
     clock: Clock | None = None,
     view: ViewArg = None,
     trial_index_base: int = 0,
+    suites: Sequence[str] | None = None,
+    post_quantum_integrity: bool | None = None,
 ) -> RunResult:
     """Drive ``model`` against ``env`` to completion and return a :class:`RunResult`.
 
@@ -1964,6 +1975,8 @@ def run(
             clock=clock,
             trial_index_base=trial_index_base,
             view=view,
+            suites=suites,
+            post_quantum_integrity=post_quantum_integrity,
         )
     finally:
         # A model built here is this call's own; an instance is the caller's

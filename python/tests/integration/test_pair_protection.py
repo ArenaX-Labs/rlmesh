@@ -148,3 +148,21 @@ def test_suites_on_a_model_are_for_one_served_elsewhere() -> None:
         rlmesh.Model(lambda observation: 0, suites=["classical"])
     model = rlmesh.Model("127.0.0.1:1/policy", suites=["classical"])
     assert model is not None
+
+
+def test_a_run_against_an_address_takes_its_suites_from_the_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = rlmesh.EnvServer(Env(), "127.0.0.1:0")
+    server.start()
+    try:
+        monkeypatch.setenv("RLMESH_PAIR_SUITES", "quantum")
+        model = rlmesh.Model(lambda observation: 0)
+        with pytest.raises(Exception, match="RLMESH_PAIR_SUITES"):
+            model.run(server.address, seeds=[0])
+        result = model.run(server.address, seeds=[0], suites=["classical"])
+        assert len(result.episodes) == 1
+        result = rlmesh.run(model, server.address, seeds=[1], suites=["classical"])
+        assert len(result.episodes) == 1
+    finally:
+        server.shutdown()

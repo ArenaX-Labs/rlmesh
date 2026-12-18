@@ -41,6 +41,12 @@ pub struct RunOptions<'h> {
     pub trial_index_base: u64,
     /// Cancels the run.
     pub cancel: Option<crate::ext::CancelToken>,
+    /// For an env reached by address: the crypto suites the run's dial may run (`None`: as
+    /// `RLMESH_PAIR_SUITES` names, else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// For an env reached by address: dial even when every allowed suite has a post-quantum
+    /// key exchange while integrity-only payloads are accepted.
+    pub post_quantum_integrity: bool,
 }
 
 impl fmt::Debug for RunOptions<'_> {
@@ -56,6 +62,8 @@ impl fmt::Debug for RunOptions<'_> {
             .field("trust_entrypoints", &self.trust_entrypoints)
             .field("clock", &self.clock)
             .field("trial_index_base", &self.trial_index_base)
+            .field("suites", &self.suites)
+            .field("post_quantum_integrity", &self.post_quantum_integrity)
             .field("cancel", &self.cancel)
             .finish()
     }

@@ -27,6 +27,8 @@ pub(crate) struct LocalRun {
     pub(crate) max_episode_seconds: Option<f64>,
     pub(crate) close_env: bool,
     pub(crate) clock: crate::clock::ClockPlan,
+    /// The pair suites and post-quantum integrity override of a dial by address.
+    pub(crate) pair: (Option<crate::PairSuites>, bool),
 }
 
 pub(super) async fn run_local<H>(
@@ -86,6 +88,7 @@ where
         max_episode_seconds: options.max_episode_seconds,
         close_env: options.close_env,
         clock,
+        pair: (None, false),
     };
     drive_local(handler, run, cancellation, hooks, &|_| {}).await
 }
@@ -256,12 +259,14 @@ async fn connect_env(options: &LocalRun) -> Result<Route> {
             ));
         }
         // Boxed: held inline, the connect future overflows the stack of a run nested in a hook.
-        let target = Box::pin(crate::lockstep::connect_model(
-            &options.address,
-            Default::default(),
-        ))
-        .await
-        .map_err(crate::env::client::lockstep_error)?;
+        let connect = crate::lockstep::ConnectOptions {
+            suites: options.pair.0.clone(),
+            post_quantum_integrity: options.pair.1,
+            ..crate::lockstep::ConnectOptions::default()
+        };
+        let target = Box::pin(crate::lockstep::connect_model(&options.address, connect))
+            .await
+            .map_err(crate::env::client::lockstep_error)?;
         match target {
             crate::lockstep::ModelTarget::Gym(client) => {
                 let connected = LockstepEnv::connected(client)?;
