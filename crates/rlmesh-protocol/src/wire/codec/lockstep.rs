@@ -11,8 +11,9 @@ use crate::segments::Segments;
 use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
 use crate::wire::lockstep::{
-    LockstepOp, LockstepReply, LockstepRequest, LockstepReset, LockstepResponse, LockstepResult,
-    LockstepStep, PartValues,
+    LockstepOp, LockstepPlan, LockstepPlay, LockstepReply, LockstepRequest, LockstepReset,
+    LockstepResponse, LockstepResult, LockstepStep, LockstepTicks, PartValues, PlayEnd, PlayStop,
+    TickParts, TickRender,
 };
 use crate::wire::timing::EndpointTiming;
 
@@ -161,6 +162,12 @@ pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepR
         }),
         LockstepOp::Render(lane) => Op::Render(*lane),
         LockstepOp::Probe => Op::Probe(pb::LockstepProbe {}),
+        LockstepOp::Play(play) => Op::Play(play_to_pb(play)),
+        LockstepOp::Plan(plan) => Op::Plan(pb::LockstepPlan {
+            lanes: plan.lanes.clone(),
+            count: plan.count,
+            commands: values_to_pb(&plan.commands),
+        }),
     };
     pb::LockstepRequest {
         request_id: request.request_id,
@@ -203,6 +210,12 @@ pub(super) fn lockstep_request_from_pb(
         }
         Some(Op::Render(lane)) => LockstepOp::Render(lane),
         Some(Op::Probe(_)) => LockstepOp::Probe,
+        Some(Op::Play(play)) => LockstepOp::Play(play_from_pb(play)?),
+        Some(Op::Plan(plan)) => LockstepOp::Plan(LockstepPlan {
+            lanes: plan.lanes,
+            count: plan.count,
+            commands: values_from_pb(plan.commands),
+        }),
         Some(Op::Describe(_)) => {
             return Err(WireError::malformed(
                 "lockstep request",
@@ -236,6 +249,7 @@ pub(super) fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::Lockst
         LockstepResult::Frame(frame) => R::Frame(frame.clone()),
         LockstepResult::Probe => R::Probe(pb::LockstepProbe {}),
         LockstepResult::Failure(failure) => R::Failure(failure.clone()),
+        LockstepResult::Ticks(ticks) => R::Ticks(ticks_to_pb(ticks)),
     };
     pb::LockstepResponse {
         request_id: response.request_id,
@@ -258,6 +272,7 @@ pub(super) fn lockstep_response_from_pb(
         Some(R::Frame(frame)) => LockstepResult::Frame(frame),
         Some(R::Probe(_)) => LockstepResult::Probe,
         Some(R::Failure(failure)) => LockstepResult::Failure(failure),
+        Some(R::Ticks(ticks)) => LockstepResult::Ticks(Box::new(ticks_from_pb(ticks)?)),
         Some(R::Description(_)) => {
             return Err(WireError::malformed(
                 "lockstep response",
@@ -269,5 +284,167 @@ pub(super) fn lockstep_response_from_pb(
     Ok(LockstepResponse {
         request_id: r.request_id,
         result,
+    })
+}
+
+/// The most ticks one play may carry: the schedule's longest cadence.
+pub const MAX_PLAY_TICKS: u32 = crate::chunk_schedule::MAX_REPLAN_EVERY;
+
+fn play_to_pb(play: &LockstepPlay) -> pb::LockstepPlay {
+    pb::LockstepPlay {
+        lanes: play.lanes.clone(),
+        start: play.start,
+        count: play.count,
+        commands: values_to_pb(&play.commands),
+        observe_every: play.observe_every,
+        observe_at: play.observe_at.clone(),
+        render_every: play.render_every,
+        render_at: play.render_at.clone(),
+        render_lanes: play.render_lanes.clone(),
+        pack_bytes: play.pack_bytes,
+        plan_every: play.plan_every,
+    }
+}
+
+fn ascending_offsets(offsets: &[u32], count: u32, what: &str) -> Result<(), WireError> {
+    if offsets.windows(2).any(|w| w[0] >= w[1]) || offsets.last().is_some_and(|&o| o >= count) {
+        return Err(WireError::malformed(
+            "lockstep play",
+            format!("{what} must be ascending offsets below the count {count}"),
+        ));
+    }
+    Ok(())
+}
+
+fn play_from_pb(play: pb::LockstepPlay) -> Result<LockstepPlay, WireError> {
+    if play.count == 0 || play.count > MAX_PLAY_TICKS {
+        return Err(WireError::malformed(
+            "lockstep play",
+            format!("{} ticks, outside 1 to {MAX_PLAY_TICKS}", play.count),
+        ));
+    }
+    ascending_offsets(&play.observe_at, play.count, "observe_at")?;
+    ascending_offsets(&play.render_at, play.count, "render_at")?;
+    Ok(LockstepPlay {
+        lanes: play.lanes,
+        start: play.start,
+        count: play.count,
+        commands: values_from_pb(play.commands),
+        observe_every: play.observe_every,
+        observe_at: play.observe_at,
+        render_every: play.render_every,
+        render_at: play.render_at,
+        render_lanes: play.render_lanes,
+        pack_bytes: play.pack_bytes,
+        plan_every: play.plan_every,
+    })
+}
+
+fn stop_to_pb(stop: PlayStop) -> pb::PlayStop {
+    match stop {
+        PlayStop::Unspecified => pb::PlayStop::Unspecified,
+        PlayStop::Count => pb::PlayStop::Count,
+        PlayStop::EpisodeEnd => pb::PlayStop::EpisodeEnd,
+        PlayStop::NotContinuous => pb::PlayStop::NotContinuous,
+    }
+}
+
+fn stop_from_pb(stop: i32) -> PlayStop {
+    match pb::PlayStop::try_from(stop) {
+        Ok(pb::PlayStop::Count) => PlayStop::Count,
+        Ok(pb::PlayStop::EpisodeEnd) => PlayStop::EpisodeEnd,
+        Ok(pb::PlayStop::NotContinuous) => PlayStop::NotContinuous,
+        Ok(pb::PlayStop::Unspecified) | Err(_) => PlayStop::Unspecified,
+    }
+}
+
+fn ticks_to_pb(ticks: &LockstepTicks) -> pb::LockstepTicks {
+    pb::LockstepTicks {
+        first: ticks.first,
+        count: ticks.count,
+        reward: ticks.reward.clone(),
+        terminated: ticks.terminated.clone(),
+        truncated: ticks.truncated.clone(),
+        info_json: ticks.info_json.clone(),
+        timing: ticks.timing.iter().map(endpoint_timing_to_pb).collect(),
+        observations: ticks
+            .observations
+            .iter()
+            .map(|t| pb::TickParts {
+                tick: t.tick,
+                parts: values_to_pb(&t.parts),
+            })
+            .collect(),
+        renders: ticks
+            .renders
+            .iter()
+            .map(|r| pb::TickRender {
+                tick: r.tick,
+                lane: r.lane,
+                png: r.png.clone(),
+            })
+            .collect(),
+        end: ticks.end.map(|end| pb::PlayEnd {
+            played: end.played,
+            stop: stop_to_pb(end.stop) as i32,
+        }),
+    }
+}
+
+fn ticks_from_pb(ticks: pb::LockstepTicks) -> Result<LockstepTicks, WireError> {
+    let per_tick = |what: &str, len: usize| {
+        if len == ticks.count as usize {
+            Ok(())
+        } else {
+            Err(WireError::malformed(
+                "lockstep ticks",
+                format!("{len} {what} for {} ticks", ticks.count),
+            ))
+        }
+    };
+    per_tick("infos", ticks.info_json.len())?;
+    per_tick("timings", ticks.timing.len())?;
+    let within = |tick: u32| tick >= ticks.first && tick - ticks.first < ticks.count;
+    if !ticks.observations.iter().all(|t| within(t.tick))
+        || !ticks.renders.iter().all(|r| within(r.tick))
+    {
+        return Err(WireError::malformed(
+            "lockstep ticks",
+            "an observation or render outside the ticks it rides with",
+        ));
+    }
+    Ok(LockstepTicks {
+        first: ticks.first,
+        count: ticks.count,
+        reward: ticks.reward,
+        terminated: ticks.terminated,
+        truncated: ticks.truncated,
+        info_json: ticks.info_json,
+        timing: ticks
+            .timing
+            .into_iter()
+            .map(endpoint_timing_from_pb)
+            .collect(),
+        observations: ticks
+            .observations
+            .into_iter()
+            .map(|t| TickParts {
+                tick: t.tick,
+                parts: values_from_pb(t.parts),
+            })
+            .collect(),
+        renders: ticks
+            .renders
+            .into_iter()
+            .map(|r| TickRender {
+                tick: r.tick,
+                lane: r.lane,
+                png: r.png,
+            })
+            .collect(),
+        end: ticks.end.map(|end| PlayEnd {
+            played: end.played,
+            stop: stop_from_pb(end.stop),
+        }),
     })
 }

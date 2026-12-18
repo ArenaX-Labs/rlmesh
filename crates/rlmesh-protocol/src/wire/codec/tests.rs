@@ -23,8 +23,9 @@ use crate::wire::heartbeat::{
 };
 use crate::wire::ids::{ChannelId, Epoch, Fingerprint, LeaseToken};
 use crate::wire::lockstep::{
-    LockstepOp, LockstepReply, LockstepRequest, LockstepReset, LockstepResponse, LockstepResult,
-    LockstepStep, PartValues,
+    LockstepOp, LockstepPlan, LockstepPlay, LockstepReply, LockstepRequest, LockstepReset,
+    LockstepResponse, LockstepResult, LockstepStep, LockstepTicks, PartValues, PlayEnd, PlayStop,
+    TickParts, TickRender,
 };
 use crate::wire::model::{
     ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelReply, ModelRequest, ModelResolve,

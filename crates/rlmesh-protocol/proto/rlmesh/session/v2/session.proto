@@ -1243,6 +1243,11 @@ message LockstepRequest {
     LockstepProbe probe = 5;
     // What the env is (a pair only: the session's authority state carries it there).
     LockstepDescribe describe = 6;
+    // Plays a chunk of ticks (a pair env that states `env.play` only).
+    LockstepPlay play = 7;
+    // Hands an env that chunks itself its next actions (a pair env that states `env.chunk`
+    // only): answered with an empty `obs`.
+    LockstepPlan plan = 8;
   }
 }
 
@@ -1261,7 +1266,8 @@ message LockstepDescription {
   // The clocks it runs under. A driver refuses an env that lists none a run needs, and skips
   // values it does not know.
   repeated ClockMode clocks = 3;
-  // The ticks one step request advances (0 or 1: one). A driver refuses a chunk it cannot run.
+  // The env's chunk: the ticks it wants handed over at once (0 or 1: one). A step request still
+  // advances one tick. A driver refuses a chunk it cannot hand over.
   uint32 chunk_ticks = 4;
   // Its tick rate in Hz (0: undeclared).
   double tick_hz = 5;
@@ -1283,6 +1289,8 @@ message LockstepResponse {
     string failure = 5;
     // The answer to a describe (a pair only).
     LockstepDescription description = 6;
+    // Ticks a play played: interim replies, then the last with `end` set.
+    LockstepTicks ticks = 7;
   }
 }
 
@@ -1567,3 +1575,99 @@ message ChannelCancel {
 
 // The server is still working on the request.
 message ChannelWorking {}
+
+// A lane group's chunk: the env plays up to `count` ticks, one per action, and stops early after
+// the tick on which any of its lanes' episodes ends, or between ticks once the play is cancelled.
+message LockstepPlay {
+  // The lanes; empty = all. Lane-scoped like LockstepStep.lanes.
+  repeated uint32 lanes = 1;
+  // The ticks these lanes have played since their last reset, as the driver counts them. A play
+  // that does not start where the env's count is gets PLAY_STOP_NOT_CONTINUOUS and plays nothing.
+  uint64 start = 2;
+  // The ticks the env may play, 1 to 1024.
+  uint32 count = 3;
+  // One slab per command part: count x lanes x stride bytes, tick-major.
+  repeated PartValues commands = 4;
+  // Every tick carries the lanes' observation. Offset k is the tick of the k-th action
+  // (0-based); the tick a play stops at always carries one.
+  bool observe_every = 5;
+  // Offsets that carry an observation and are sent the moment they are played, ascending.
+  repeated uint32 observe_at = 6;
+  // The same for a PNG render of each lane in `render_lanes`, taken right after the tick.
+  bool render_every = 7;
+  repeated uint32 render_at = 8;
+  repeated uint32 render_lanes = 9;
+  // Ticks waiting to be sent go once they hold this many bytes (0: every tick on its own). A
+  // tick in observe_at or render_at, and the stopping tick, are sent at once.
+  uint32 pack_bytes = 10;
+  // The env's chunk (0 or 1: none). The env hands each block of `plan_every` actions, counted
+  // from offset 0, to its plan before playing the block's first tick; the last block may be
+  // shorter (a step cap).
+  uint32 plan_every = 11;
+}
+
+// One or more consecutive ticks of a play.
+message LockstepTicks {
+  // The offset of the first tick here, and how many follow (K, 0 only when nothing was played).
+  uint32 first = 1;
+  uint32 count = 2;
+  // f64 [K x N], tick-major, N the play's lanes.
+  bytes reward = 3;
+  // bool [K x N] each.
+  bytes terminated = 4;
+  bytes truncated = 5;
+  // One per tick, "" when the env returned no info.
+  repeated string info_json = 6;
+  // One per tick: what the env measured for that tick.
+  repeated EndpointTiming timing = 7;
+  // The ticks here that carry an observation, each N lanes of every observation part.
+  repeated TickParts observations = 8;
+  // The renders taken here.
+  repeated TickRender renders = 9;
+  // Set on the play's last reply only.
+  PlayEnd end = 10;
+}
+
+// One tick's observation slabs.
+message TickParts {
+  // Its offset in the play.
+  uint32 tick = 1;
+  repeated PartValues parts = 2;
+}
+
+// One lane's render after one tick.
+message TickRender {
+  // Its offset in the play.
+  uint32 tick = 1;
+  uint32 lane = 2;
+  // PNG bytes; empty when the env rendered nothing.
+  bytes png = 3;
+}
+
+// How a play ended.
+message PlayEnd {
+  // The ticks played, all sent before or in this reply.
+  uint32 played = 1;
+  PlayStop stop = 2;
+}
+
+// Why a play stopped.
+enum PlayStop {
+  PLAY_STOP_UNSPECIFIED = 0;
+  // It played every tick it was given.
+  PLAY_STOP_COUNT = 1;
+  // A lane's episode ended on the last tick played.
+  PLAY_STOP_EPISODE_END = 2;
+  // `start` was not where these lanes are; nothing was played.
+  PLAY_STOP_NOT_CONTINUOUS = 3;
+}
+
+// The next actions of an env that chunks itself, before the first of them is stepped.
+message LockstepPlan {
+  // The lanes; empty = all. Lane-scoped like LockstepStep.lanes.
+  repeated uint32 lanes = 1;
+  // The env's chunk, or fewer when the episode is truncated after the last of them.
+  uint32 count = 2;
+  // One slab per command part: count x lanes x stride bytes, tick-major.
+  repeated PartValues commands = 3;
+}

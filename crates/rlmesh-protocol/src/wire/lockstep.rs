@@ -82,6 +82,114 @@ pub struct LockstepReply {
     pub timing: Option<EndpointTiming>,
 }
 
+/// A lane group's chunk: the env plays up to `count` ticks, one per action, and stops early
+/// after the tick on which any of its lanes' episodes ends, or between ticks once cancelled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LockstepPlay {
+    /// The lanes; empty is every lane.
+    pub lanes: Vec<u32>,
+    /// The ticks these lanes have played since their last reset, as the driver counts them.
+    pub start: u64,
+    /// The ticks the env may play.
+    pub count: u32,
+    /// One slab per commanded part: `count × lanes × stride` bytes, tick-major.
+    pub commands: Vec<PartValues>,
+    /// Every tick carries the lanes' observation.
+    pub observe_every: bool,
+    /// Offsets that carry an observation and are sent the moment they are played, ascending.
+    pub observe_at: Vec<u32>,
+    /// Every tick carries a render of each lane in `render_lanes`.
+    pub render_every: bool,
+    /// Offsets that carry a render of each lane in `render_lanes`, ascending.
+    pub render_at: Vec<u32>,
+    /// The lanes rendered.
+    pub render_lanes: Vec<u32>,
+    /// Ticks waiting to be sent go once they hold this many bytes (0: every tick on its own).
+    pub pack_bytes: u32,
+    /// The env's chunk (0 or 1: none): each block of this many actions, counted from offset 0,
+    /// is handed to the env's plan before its first tick.
+    pub plan_every: u32,
+}
+
+/// One tick's observation slabs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TickParts {
+    /// Its offset in the play.
+    pub tick: u32,
+    /// One slab per observation part.
+    pub parts: Vec<PartValues>,
+}
+
+/// One lane's render after one tick.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TickRender {
+    /// Its offset in the play.
+    pub tick: u32,
+    /// The lane.
+    pub lane: u32,
+    /// PNG bytes; empty when the env rendered nothing.
+    pub png: Bytes,
+}
+
+/// Why a play stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayStop {
+    /// Not set, or a value this build does not know.
+    #[default]
+    Unspecified,
+    /// It played every tick it was given.
+    Count,
+    /// A lane's episode ended on the last tick played.
+    EpisodeEnd,
+    /// The play's `start` was not where its lanes are; nothing was played.
+    NotContinuous,
+}
+
+/// How a play ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayEnd {
+    /// The ticks played, all sent before or with it.
+    pub played: u32,
+    /// Why it stopped.
+    pub stop: PlayStop,
+}
+
+/// One or more consecutive ticks of a play.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LockstepTicks {
+    /// The offset of the first tick here.
+    pub first: u32,
+    /// How many ticks follow (0 only when nothing was played).
+    pub count: u32,
+    /// `f64 [count × lanes]`, tick-major.
+    pub reward: Bytes,
+    /// `bool [count × lanes]`.
+    pub terminated: Bytes,
+    /// `bool [count × lanes]`.
+    pub truncated: Bytes,
+    /// One per tick, empty when the env returned no info.
+    pub info_json: Vec<String>,
+    /// One per tick: what the env measured for that tick.
+    pub timing: Vec<EndpointTiming>,
+    /// The ticks here that carry an observation.
+    pub observations: Vec<TickParts>,
+    /// The renders taken here.
+    pub renders: Vec<TickRender>,
+    /// Set on the play's last reply only.
+    pub end: Option<PlayEnd>,
+}
+
+/// The next actions of an env that chunks itself, before the first of them is stepped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LockstepPlan {
+    /// The lanes; empty is every lane.
+    pub lanes: Vec<u32>,
+    /// The env's chunk, or fewer when the episode is truncated after the last of them.
+    pub count: u32,
+    /// One slab per commanded part: `count × lanes × stride` bytes, tick-major.
+    pub commands: Vec<PartValues>,
+}
+
 /// What a lockstep request asks: carried in the authenticated body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LockstepOp {
@@ -93,6 +201,10 @@ pub enum LockstepOp {
     Render(u32),
     /// Is the route to the env up?
     Probe,
+    /// Play a chunk of ticks (a pair only).
+    Play(LockstepPlay),
+    /// Hand an env that chunks itself its next actions (a pair only).
+    Plan(LockstepPlan),
 }
 
 /// A lockstep request: kind 11 under the lease's `k_cmd`.
@@ -115,6 +227,8 @@ pub enum LockstepResult {
     Probe,
     /// The env's failure, as JSON `{code, message, recoverable}`.
     Failure(String),
+    /// Ticks a play played (a pair only).
+    Ticks(Box<LockstepTicks>),
 }
 
 /// What an env is, for a pair client with no session state: the answer to a describe

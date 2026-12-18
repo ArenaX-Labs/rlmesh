@@ -566,7 +566,10 @@ fn strip_authority(operation: &mut Operation) {
                 reset.epoch = Epoch(0);
                 reset.lease_token = LeaseToken(0);
             }
-            LockstepOp::Render(_) | LockstepOp::Probe => {}
+            LockstepOp::Render(_)
+            | LockstepOp::Probe
+            | LockstepOp::Play(_)
+            | LockstepOp::Plan(_) => {}
         }
     }
 }

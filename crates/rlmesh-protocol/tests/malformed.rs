@@ -578,7 +578,10 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
         ),
         target(
             "decode_lockstep_request",
-            lockstep_requests(),
+            lockstep_requests()
+                .into_iter()
+                .chain(take(&["lockstep_request"]))
+                .collect(),
             codec(
                 shared(codec::decode_lockstep_request),
                 codec::encode_lockstep_request,

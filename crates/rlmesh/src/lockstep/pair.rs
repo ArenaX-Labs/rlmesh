@@ -647,6 +647,13 @@ async fn run(
                 Err(err) => failure(&err),
             };
         }
+        LockstepOp::Play(_) | LockstepOp::Plan(_) => {
+            return failure(&GymError::env(
+                crate::ErrorCode::Unsupported,
+                "this env server does not play or plan",
+                false,
+            ));
+        }
         LockstepOp::Reset(reset) => Request::Reset(reset),
         LockstepOp::Step(step) => Request::Step(step),
     };
@@ -679,6 +686,8 @@ impl PairShared {
         let lane_scoped = match op {
             LockstepOp::Step(step) => !step.lanes.is_empty(),
             LockstepOp::Reset(reset) => !reset.lanes.is_empty(),
+            LockstepOp::Play(play) => !play.lanes.is_empty(),
+            LockstepOp::Plan(plan) => !plan.lanes.is_empty(),
             LockstepOp::Render(_) | LockstepOp::Probe => true,
         };
         let concurrent = match &*self.ready.borrow() {

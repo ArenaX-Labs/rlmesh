@@ -128,6 +128,14 @@ pub const PAIR_ENV_DESCRIBE: &str = "env.describe";
 /// client reads them in order.
 pub const PAIR_REPLIES: &str = "replies.several";
 
+/// A pair env server plays a chunk of ticks for one request
+/// ([`LockstepOp::Play`](crate::wire::LockstepOp::Play)) and streams them back.
+pub const PAIR_ENV_PLAY: &str = "env.play";
+
+/// A pair env server hands an env that chunks itself its next actions
+/// ([`LockstepOp::Plan`](crate::wire::LockstepOp::Plan), and `LockstepPlay.plan_every`).
+pub const PAIR_ENV_CHUNK: &str = "env.chunk";
+
 /// The features a pair env server of this build states in its accept.
 pub const PAIR_ENV_FEATURES: &[&str] = &[PAIR_ENV_DESCRIBE, PAIR_REPLIES];
 

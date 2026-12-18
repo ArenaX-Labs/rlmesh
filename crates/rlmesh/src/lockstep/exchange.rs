@@ -646,6 +646,15 @@ pub async fn serve_zenoh<R>(
                 answer(&query, &key, &sealer, token, request_id, frame).await;
                 continue;
             }
+            LockstepOp::Play(_) | LockstepOp::Plan(_) => {
+                let unsupported = GymError::env(
+                    ErrorCode::Unsupported,
+                    "a play or a plan runs on a pair env only, not over the robot session",
+                    false,
+                );
+                answer(&query, &key, &sealer, token, request_id, Err(unsupported)).await;
+                continue;
+            }
             LockstepOp::Reset(reset) => Request::Reset(reset),
             LockstepOp::Step(step) => Request::Step(step),
         };

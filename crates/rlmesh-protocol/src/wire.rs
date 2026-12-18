@@ -80,8 +80,9 @@ pub use ids::{
 pub use key::{IssuedKey, KeyBytes, KeyDelivery, KeyPurpose, KeysAck, Security};
 pub use keys::SessionKeys;
 pub use lockstep::{
-    LockstepDescription, LockstepOp, LockstepReply, LockstepRequest, LockstepReset,
-    LockstepResponse, LockstepResult, LockstepStep, PartValues,
+    LockstepDescription, LockstepOp, LockstepPlan, LockstepPlay, LockstepReply, LockstepRequest,
+    LockstepReset, LockstepResponse, LockstepResult, LockstepStep, LockstepTicks, PartValues,
+    PlayEnd, PlayStop, TickParts, TickRender,
 };
 pub use model::{
     ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelOutcome, ModelReply, ModelRequest,

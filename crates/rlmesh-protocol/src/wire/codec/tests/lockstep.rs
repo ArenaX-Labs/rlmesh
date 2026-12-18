@@ -180,3 +180,153 @@ fn a_response_written_in_segments_is_the_same_bytes_with_its_large_slabs_shared(
         }
     }
 }
+
+#[test]
+fn plays_ticks_and_plans_round_trip() {
+    let mut g = Goldens::new("lockstep_play");
+    let commands = vec![PartValues {
+        channel: ChannelId(1),
+        payload: Bytes::from(vec![3_u8; 24]),
+    }];
+    let play = LockstepPlay {
+        lanes: vec![2],
+        start: 16,
+        count: 3,
+        commands: commands.clone(),
+        observe_every: false,
+        observe_at: vec![1],
+        render_every: false,
+        render_at: vec![2],
+        render_lanes: vec![2],
+        pack_bytes: 262_144,
+        plan_every: 3,
+    };
+    let plan = LockstepPlan {
+        lanes: Vec::new(),
+        count: 3,
+        commands,
+    };
+    for op in [LockstepOp::Play(play.clone()), LockstepOp::Plan(plan)] {
+        let request = LockstepRequest { request_id: 6, op };
+        let buf = Bytes::from(encode_lockstep_request(&request));
+        g.add("lockstep_request", &buf);
+        assert_eq!(decode_lockstep_request(buf).expect("decode"), request);
+    }
+    let ticks = LockstepTicks {
+        first: 1,
+        count: 2,
+        reward: Bytes::from([0.5_f64, 1.0].map(f64::to_le_bytes).concat()),
+        terminated: Bytes::from_static(&[0, 1]),
+        truncated: Bytes::from_static(&[0, 0]),
+        info_json: vec![String::new(), "{\"k\":1}".into()],
+        timing: vec![
+            EndpointTiming {
+                user_ns: Some(5),
+                ..EndpointTiming::default()
+            },
+            EndpointTiming::default(),
+        ],
+        observations: vec![TickParts {
+            tick: 2,
+            parts: vec![PartValues {
+                channel: ChannelId(4),
+                payload: Bytes::from(vec![2_u8; 8]),
+            }],
+        }],
+        renders: vec![TickRender {
+            tick: 2,
+            lane: 2,
+            png: Bytes::from_static(b"png"),
+        }],
+        end: Some(PlayEnd {
+            played: 3,
+            stop: PlayStop::EpisodeEnd,
+        }),
+    };
+    let response = LockstepResponse {
+        request_id: 6,
+        result: LockstepResult::Ticks(Box::new(ticks.clone())),
+    };
+    let buf = Bytes::from(encode_lockstep_response(&response));
+    g.add("lockstep_response", &buf);
+    assert_eq!(decode_lockstep_response(buf).expect("decode"), response);
+    g.check();
+
+    let refused = |play: LockstepPlay, why: &str| {
+        let request = LockstepRequest {
+            request_id: 6,
+            op: LockstepOp::Play(play),
+        };
+        malformed(
+            decode_lockstep_request(Bytes::from(encode_lockstep_request(&request))),
+            "lockstep play",
+            why,
+        )
+    };
+    for count in [0, MAX_PLAY_TICKS + 1] {
+        assert!(refused(
+            LockstepPlay {
+                count,
+                observe_at: Vec::new(),
+                render_at: Vec::new(),
+                ..play.clone()
+            },
+            "outside 1 to 1024"
+        ));
+    }
+    assert!(refused(
+        LockstepPlay {
+            observe_at: vec![1, 1],
+            ..play.clone()
+        },
+        "observe_at must be ascending"
+    ));
+    assert!(refused(
+        LockstepPlay {
+            render_at: vec![3],
+            ..play
+        },
+        "render_at must be ascending"
+    ));
+    let short = |ticks: LockstepTicks, why: &str| {
+        let response = LockstepResponse {
+            request_id: 6,
+            result: LockstepResult::Ticks(Box::new(ticks)),
+        };
+        malformed(
+            decode_lockstep_response(Bytes::from(encode_lockstep_response(&response))),
+            "lockstep ticks",
+            why,
+        )
+    };
+    assert!(short(
+        LockstepTicks {
+            info_json: Vec::new(),
+            ..ticks.clone()
+        },
+        "0 infos for 2 ticks"
+    ));
+    assert!(short(
+        LockstepTicks { first: 3, ..ticks },
+        "outside the ticks"
+    ));
+}
+
+#[test]
+fn an_unknown_stop_reads_as_unspecified() {
+    let message = pb::LockstepResponse {
+        request_id: 6,
+        result: Some(pb::lockstep_response::Result::Ticks(pb::LockstepTicks {
+            end: Some(pb::PlayEnd {
+                played: 0,
+                stop: 99,
+            }),
+            ..pb::LockstepTicks::default()
+        })),
+    };
+    let decoded = decode_lockstep_response(Bytes::from(message.encode_to_vec())).expect("decode");
+    let LockstepResult::Ticks(ticks) = decoded.result else {
+        panic!("{decoded:?}");
+    };
+    assert_eq!(ticks.end.map(|end| end.stop), Some(PlayStop::Unspecified));
+}

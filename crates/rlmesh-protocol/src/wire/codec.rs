@@ -98,8 +98,8 @@ pub use health::{
 };
 pub use keys::{decode_key_delivery, encode_key_delivery};
 pub use lockstep::{
-    decode_lockstep_reply, decode_lockstep_request, decode_lockstep_response, decode_lockstep_step,
-    encode_lockstep_reply, encode_lockstep_request, encode_lockstep_response,
+    MAX_PLAY_TICKS, decode_lockstep_reply, decode_lockstep_request, decode_lockstep_response,
+    decode_lockstep_step, encode_lockstep_reply, encode_lockstep_request, encode_lockstep_response,
     encode_lockstep_response_into, encode_lockstep_step,
 };
 pub use model::{
