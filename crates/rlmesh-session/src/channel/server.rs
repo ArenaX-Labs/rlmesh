@@ -773,6 +773,39 @@ async fn dispatch<H: Handler>(
     }
 }
 
+/// Handshakes the server answers in one burst, before [`HANDSHAKE_RATE`] paces it.
+const HANDSHAKE_BURST: f64 = 64.0;
+/// Handshakes a second the server answers once a burst is spent; more are dropped unanswered
+/// and counted shed. Every handshake costs Noise work before it authenticates, and Zenoh bounds
+/// a link's reassembly only as a whole, not per key.
+const HANDSHAKE_RATE: f64 = 256.0;
+
+/// A token bucket over the handshakes every source sends together.
+struct HandshakeRate {
+    tokens: f64,
+    last: tokio::time::Instant,
+}
+
+impl HandshakeRate {
+    fn new(now: tokio::time::Instant) -> Self {
+        Self {
+            tokens: HANDSHAKE_BURST,
+            last: now,
+        }
+    }
+
+    fn take(&mut self, now: tokio::time::Instant) -> bool {
+        let refill = now.duration_since(self.last).as_secs_f64() * HANDSHAKE_RATE;
+        self.tokens = (self.tokens + refill).min(HANDSHAKE_BURST);
+        self.last = now;
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
 struct Queues {
     handshakes: mpsc::Receiver<(Query, Permit)>,
     requests: mpsc::Receiver<(Query, Permit)>,
@@ -788,6 +821,7 @@ async fn serve(
     let mut rng = OsRng;
     let mut order = Sequencer::new();
     let mut ready = Vec::new();
+    let mut rate = HandshakeRate::new(tokio::time::Instant::now());
     loop {
         let deadline = shared.deadline();
         let due = async {
@@ -802,7 +836,11 @@ async fn serve(
             Some((zid, open)) = queues.transports.recv() => shared.transport(zid, open),
             () = due => shared.tick(),
             Some((query, permit)) = queues.handshakes.recv() => {
-                shared.handshake(&mut rng, query, &handshake_key, permit);
+                if rate.take(tokio::time::Instant::now()) {
+                    shared.handshake(&mut rng, query, &handshake_key, permit);
+                } else {
+                    shared.shed.fetch_add(1, Ordering::Relaxed);
+                }
             }
             Some((query, permit)) = queues.requests.recv() => {
                 shared.arrive(&mut order, query, permit);
