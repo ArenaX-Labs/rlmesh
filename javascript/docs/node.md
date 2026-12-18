@@ -265,8 +265,4 @@ mise run bench:javascript:native   # the same 1 kHz robot and 50 Hz controller, 
 needs no wasm toolchain.
 
 The addon has no npm dependencies. On linux-x64 it is 15.0 MB stripped (6.8
-MB gzipped). `mise run release:javascript:native` builds one per platform (linux-x64
-and linux-arm64 against glibc 2.28, win32-x64, and darwin-x64 and darwin-arm64
-on macOS), and `mise run release:javascript:package` packs each as
-`@rlmesh/{platform}-{arch}`, with `rlmesh` naming them all as optional
-dependencies at its own version. The release workflow runs neither.
+MB gzipped).
