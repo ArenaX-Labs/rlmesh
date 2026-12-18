@@ -885,6 +885,27 @@
     },
     "rlmesh.serve.serve_env": {
       "capability": "env.serve.foreground"
+    },
+    "rlmesh.adapters.IMAGE_LAYOUTS": {
+      "description": "The ImageLayout spellings, in order: 'hwc', 'chw'."
+    },
+    "rlmesh.adapters.RESAMPLES": {
+      "description": "The Resample filter spellings, in order."
+    },
+    "rlmesh.adapters.CropMode": {
+      "description": "How an image crop box is taken: 'zoom' (resample the fractional box) or 'slice' (cut an integer box, then resize)."
+    },
+    "rlmesh.adapters.CROP_MODES": {
+      "description": "The CropMode spellings, in order: 'zoom', 'slice'."
+    },
+    "rlmesh.adapters.ChannelOrder": {
+      "description": "Image channel-order vocabulary: 'rgb' or 'bgr'."
+    },
+    "rlmesh.adapters.CHANNEL_ORDERS": {
+      "description": "The ChannelOrder spellings, in order: 'rgb', 'bgr'."
+    },
+    "rlmesh.adapters.Polarity": {
+      "description": "Which way a gripper value moves as it rises: 'open' or 'close'."
     }
   },
   "native": {
@@ -919,7 +940,7 @@
     "rlmesh.adapters.specs.vocabularies",
     "rlmesh.adapters.tag"
   ],
-  "capability_pending_max": 289,
+  "capability_pending_max": 296,
   "capability_pending": [
     "rlmesh.DESCRIBE_METADATA_KEY",
     "rlmesh.DESCRIBE_SCHEMA_VERSION",
@@ -1018,7 +1039,9 @@
     "rlmesh.adapters.BASE",
     "rlmesh.adapters.BASE_ANG_VEL",
     "rlmesh.adapters.BASE_ROT",
+    "rlmesh.adapters.CHANNEL_ORDERS",
     "rlmesh.adapters.COMMAND_BASE_VEL",
+    "rlmesh.adapters.CROP_MODES",
     "rlmesh.adapters.EEF_POS",
     "rlmesh.adapters.EEF_ROT",
     "rlmesh.adapters.EEF_WRENCH",
@@ -1026,6 +1049,7 @@
     "rlmesh.adapters.ENV_METADATA_KEY",
     "rlmesh.adapters.GRIPPER_POS",
     "rlmesh.adapters.HEAD",
+    "rlmesh.adapters.IMAGE_LAYOUTS",
     "rlmesh.adapters.IMAGE_PRIMARY",
     "rlmesh.adapters.IMAGE_SECONDARY",
     "rlmesh.adapters.IMAGE_WRIST",
@@ -1036,6 +1060,7 @@
     "rlmesh.adapters.LEFT_LEG",
     "rlmesh.adapters.MODEL_METADATA_KEY",
     "rlmesh.adapters.PARTS",
+    "rlmesh.adapters.RESAMPLES",
     "rlmesh.adapters.RIGHT_ARM",
     "rlmesh.adapters.RIGHT_LEG",
     "rlmesh.adapters.ROTATION_DIMS",
@@ -1046,9 +1071,11 @@
     "rlmesh.adapters.AdapterBase",
     "rlmesh.adapters.AdapterResolutionError",
     "rlmesh.adapters.Advisory",
+    "rlmesh.adapters.ChannelOrder",
     "rlmesh.adapters.Concat",
     "rlmesh.adapters.ConcatPart",
     "rlmesh.adapters.Constant",
+    "rlmesh.adapters.CropMode",
     "rlmesh.adapters.Custom",
     "rlmesh.adapters.CustomEncoding",
     "rlmesh.adapters.EnvTags",
@@ -1065,6 +1092,7 @@
     "rlmesh.adapters.ObsNode",
     "rlmesh.adapters.ObsTransform",
     "rlmesh.adapters.ObservationRoles",
+    "rlmesh.adapters.Polarity",
     "rlmesh.adapters.Previous",
     "rlmesh.adapters.Provenance",
     "rlmesh.adapters.Reference",

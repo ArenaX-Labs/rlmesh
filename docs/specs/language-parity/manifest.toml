@@ -7198,8 +7198,6 @@ also = [
   "rlmesh::adapters::Actuator::unknown",
   "rlmesh::adapters::Advisory::caution",
   "rlmesh::adapters::Advisory::info",
-  "rlmesh::adapters::CHANNEL_ORDERS",
-  "rlmesh::adapters::CROP_MODES",
   "rlmesh::adapters::ConcatPart::Default",
   "rlmesh::adapters::ConcatPart::axis_offset",
   "rlmesh::adapters::ConcatPart::axis_scale",
@@ -7346,26 +7344,11 @@ also = [
   "rlmesh::adapters::PartSource::Serialize",
   "rlmesh::adapters::PartSource::StructuralPartialEq",
   "rlmesh::adapters::PartSource::TrivialClone",
-  "rlmesh::adapters::Polarity",
-  "rlmesh::adapters::Polarity::Clone",
-  "rlmesh::adapters::Polarity::Close",
-  "rlmesh::adapters::Polarity::Copy",
-  "rlmesh::adapters::Polarity::Debug",
-  "rlmesh::adapters::Polarity::Deserialize<'de>",
-  "rlmesh::adapters::Polarity::Eq",
-  "rlmesh::adapters::Polarity::Hash",
-  "rlmesh::adapters::Polarity::Open",
-  "rlmesh::adapters::Polarity::PartialEq",
-  "rlmesh::adapters::Polarity::Serialize",
-  "rlmesh::adapters::Polarity::StructuralPartialEq",
-  "rlmesh::adapters::Polarity::TrivialClone",
-  "rlmesh::adapters::Polarity::as_str",
   "rlmesh::adapters::Polarity::flipped",
   "rlmesh::adapters::Polarity::through",
   "rlmesh::adapters::Provenance::ALL",
   "rlmesh::adapters::Provenance::from_name",
   "rlmesh::adapters::REFERENCES",
-  "rlmesh::adapters::RESAMPLES",
   "rlmesh::adapters::RotationEncoding::ALL",
   "rlmesh::adapters::RotationEncoding::From<RotationEncoding>",
   "rlmesh::adapters::RotationEncoding::Rot6dRowMajor",
@@ -7531,8 +7514,6 @@ also_rules = { "rlmesh::adapters::tag_vector" = [
   "R-3",
 ], "rlmesh::adapters::Normalize::range" = [
   "R-3",
-], "rlmesh::adapters::Polarity::as_str" = [
-  "R-3",
 ], "rlmesh::adapters::Polarity::flipped" = [
   "R-3",
 ], "rlmesh::adapters::Polarity::through" = [
@@ -7559,17 +7540,11 @@ also_rules = { "rlmesh::adapters::tag_vector" = [
   "R-3",
 ], "rlmesh::adapters::SpecMetadata::from_metadata" = [
   "R-3",
-], "rlmesh::adapters::CHANNEL_ORDERS" = [
-  "R-3",
-], "rlmesh::adapters::CROP_MODES" = [
-  "R-3",
 ], "rlmesh::adapters::FRAMES" = [
   "R-3",
 ], "rlmesh::adapters::PROVENANCES" = [
   "R-3",
 ], "rlmesh::adapters::REFERENCES" = [
-  "R-3",
-], "rlmesh::adapters::RESAMPLES" = [
   "R-3",
 ], "rlmesh::adapters::Image::new" = [
   "R-3",
@@ -9516,6 +9491,24 @@ status = "present"
 path = "rlmesh::adapters::BASE_ROT"
 params = {}
 
+["rlmesh.adapters:CHANNEL_ORDERS"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:CHANNEL_ORDERS".rust]
+status = "present"
+path = "rlmesh::adapters::CHANNEL_ORDERS"
+params = {}
+
+["rlmesh.adapters:CHANNEL_ORDERS".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:CHANNEL_ORDERS".cpp]
+status = "missing"
+gap = "G-33"
+
 ["rlmesh.adapters:COMMAND_BASE_VEL"]
 area = "adapters"
 rule = ["R-4"]
@@ -9535,6 +9528,41 @@ params = {}
 status = "present"
 path = "rlmesh::adapters::COMMAND_BASE_VEL"
 params = {}
+
+["rlmesh.adapters:CROP_MODES"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:CROP_MODES".rust]
+status = "present"
+path = "rlmesh::adapters::CROP_MODES"
+params = {}
+
+["rlmesh.adapters:CROP_MODES".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:CROP_MODES".cpp]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:ChannelOrder"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:ChannelOrder".rust]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:ChannelOrder".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:ChannelOrder".cpp]
+status = "missing"
+gap = "G-33"
 
 ["rlmesh.adapters:Concat"]
 area = "adapters"
@@ -9730,6 +9758,23 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Constant.fill".cpp]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:CropMode"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:CropMode".rust]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:CropMode".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:CropMode".cpp]
 status = "missing"
 gap = "G-33"
 
@@ -10468,6 +10513,23 @@ params = {}
 status = "present"
 path = "rlmesh::adapters::HEAD"
 params = {}
+
+["rlmesh.adapters:IMAGE_LAYOUTS"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:IMAGE_LAYOUTS".rust]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:IMAGE_LAYOUTS".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:IMAGE_LAYOUTS".cpp]
+status = "missing"
+gap = "G-33"
 
 ["rlmesh.adapters:IMAGE_PRIMARY"]
 area = "adapters"
@@ -11677,6 +11739,40 @@ status = "present"
 path = "rlmesh::adapters::PARTS"
 params = {}
 
+["rlmesh.adapters:Polarity"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:Polarity".rust]
+status = "present"
+path = "rlmesh::adapters::Polarity"
+params = {}
+also = [
+  "rlmesh::adapters::Polarity::TrivialClone",
+  "rlmesh::adapters::Polarity::Clone",
+  "rlmesh::adapters::Polarity::Close",
+  "rlmesh::adapters::Polarity::Copy",
+  "rlmesh::adapters::Polarity::Debug",
+  "rlmesh::adapters::Polarity::Deserialize<'de>",
+  "rlmesh::adapters::Polarity::Eq",
+  "rlmesh::adapters::Polarity::Hash",
+  "rlmesh::adapters::Polarity::Open",
+  "rlmesh::adapters::Polarity::PartialEq",
+  "rlmesh::adapters::Polarity::Serialize",
+  "rlmesh::adapters::Polarity::StructuralPartialEq",
+  "rlmesh::adapters::Polarity::as_str",
+]
+rule = ["R-3"]
+
+["rlmesh.adapters:Polarity".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:Polarity".cpp]
+status = "missing"
+gap = "G-33"
+
 ["rlmesh.adapters:Previous"]
 area = "adapters"
 rule = ["R-4"]
@@ -11723,6 +11819,24 @@ status = "missing"
 gap = "G-33"
 
 ["rlmesh.adapters:Provenance".cpp]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:RESAMPLES"]
+area = "adapters"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh.adapters:RESAMPLES".rust]
+status = "present"
+path = "rlmesh::adapters::RESAMPLES"
+params = {}
+
+["rlmesh.adapters:RESAMPLES".c]
+status = "missing"
+gap = "G-33"
+
+["rlmesh.adapters:RESAMPLES".cpp]
 status = "missing"
 gap = "G-33"
 

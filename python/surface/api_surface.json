@@ -1568,7 +1568,9 @@
       "BASE",
       "BASE_ANG_VEL",
       "BASE_ROT",
+      "CHANNEL_ORDERS",
       "COMMAND_BASE_VEL",
+      "CROP_MODES",
       "EEF_POS",
       "EEF_ROT",
       "EEF_WRENCH",
@@ -1576,6 +1578,7 @@
       "ENV_METADATA_KEY",
       "GRIPPER_POS",
       "HEAD",
+      "IMAGE_LAYOUTS",
       "IMAGE_PRIMARY",
       "IMAGE_SECONDARY",
       "IMAGE_WRIST",
@@ -1586,6 +1589,7 @@
       "LEFT_LEG",
       "MODEL_METADATA_KEY",
       "PARTS",
+      "RESAMPLES",
       "RIGHT_ARM",
       "RIGHT_LEG",
       "ROTATION_DIMS",
@@ -1596,9 +1600,11 @@
       "AdapterBase",
       "AdapterResolutionError",
       "Advisory",
+      "ChannelOrder",
       "Concat",
       "ConcatPart",
       "Constant",
+      "CropMode",
       "Custom",
       "CustomEncoding",
       "EnvTags",
@@ -1615,6 +1621,7 @@
       "ObsNode",
       "ObsTransform",
       "ObservationRoles",
+      "Polarity",
       "Previous",
       "Provenance",
       "Reference",
@@ -1895,9 +1902,24 @@
         "signature": "BASE_ROT = str",
         "stability": "Stable"
       },
+      "CHANNEL_ORDERS": {
+        "kind": "type alias",
+        "signature": "CHANNEL_ORDERS = list[str]",
+        "stability": "Stable"
+      },
       "COMMAND_BASE_VEL": {
         "kind": "type alias",
         "signature": "COMMAND_BASE_VEL = str",
+        "stability": "Stable"
+      },
+      "CROP_MODES": {
+        "kind": "type alias",
+        "signature": "CROP_MODES = list[str]",
+        "stability": "Stable"
+      },
+      "ChannelOrder": {
+        "kind": "type alias",
+        "signature": "ChannelOrder = Literal['rgb', 'bgr']",
         "stability": "Stable"
       },
       "Concat": {
@@ -1949,6 +1971,11 @@
           }
         },
         "signature": "Constant(*, dim: int = 1, fill: float = 0.0)",
+        "stability": "Stable"
+      },
+      "CropMode": {
+        "kind": "type alias",
+        "signature": "CropMode = Literal['zoom', 'slice']",
         "stability": "Stable"
       },
       "Custom": {
@@ -2126,6 +2153,11 @@
       "HEAD": {
         "kind": "type alias",
         "signature": "HEAD = str",
+        "stability": "Stable"
+      },
+      "IMAGE_LAYOUTS": {
+        "kind": "type alias",
+        "signature": "IMAGE_LAYOUTS = list[str]",
         "stability": "Stable"
       },
       "IMAGE_PRIMARY": {
@@ -2400,6 +2432,11 @@
         "signature": "PARTS = list[str]",
         "stability": "Stable"
       },
+      "Polarity": {
+        "kind": "type alias",
+        "signature": "Polarity = Literal['open', 'close']",
+        "stability": "Stable"
+      },
       "Previous": {
         "kind": "function",
         "signature": "Previous(role: str, *, part: str | None = None, fill: float = 0.0)",
@@ -2408,6 +2445,11 @@
       "Provenance": {
         "kind": "type alias",
         "signature": "Provenance = Literal['sensed', 'estimated', 'privileged']",
+        "stability": "Stable"
+      },
+      "RESAMPLES": {
+        "kind": "type alias",
+        "signature": "RESAMPLES = list[str]",
         "stability": "Stable"
       },
       "RIGHT_ARM": {

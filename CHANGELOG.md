@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Rust: `rlmesh::binding::check_route_delay(inference_delay, execution_horizon, reads_history)` is the check `rlmesh.run` applies to a route's inference delay, for a runner that builds a `RuntimeDriver` itself.
 - Rust: `rlmesh_protocol::wire::version::WORKFLOW_EDITIONS` names the workflow editions a build knows, oldest first, beside `WIRE_REVISION` and `PROTOCOL_GENERATION`.
 - `EnvContract.autoreset_mode` says how the server restarts a finished lane: `"NextStep"`, `"SameStep"` or `"Disabled"`, the values of Gymnasium's `AutoresetMode`.
+- `rlmesh.adapters` exports the vocabularies `ChannelOrder`, `CropMode` and `Polarity`, and the value lists `CHANNEL_ORDERS`, `CROP_MODES`, `IMAGE_LAYOUTS` and `RESAMPLES`, so a spec can be typed and checked without importing from a submodule.
 
 #### Other bindings (not published)
 
