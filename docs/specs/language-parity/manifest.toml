@@ -17897,6 +17897,7 @@ also = [
   "rlmesh::env::Env::id",
   "rlmesh::env::Env::metadata",
   "rlmesh::env::Env::observation_space",
+  "rlmesh::env::Env::plan",
   "rlmesh::env::Env::render",
   "rlmesh::env::Env::render_mode",
   "rlmesh::env::Env::reset",
@@ -17909,6 +17910,8 @@ rule = ["R-3"]
 also_rules = { "rlmesh::env::Env::id" = [
   "R-3",
 ], "rlmesh::env::Env::metadata" = [
+  "R-3",
+], "rlmesh::env::Env::plan" = [
   "R-3",
 ], "rlmesh::env::Env::render" = [
   "R-3",
@@ -19634,6 +19637,7 @@ rust = [
   { path = "rlmesh::serve_options::BatchOptions::max_in_flight_batches", rule = "R-25" },
   { path = "rlmesh::Error::Attached", rule = "R-12" },
   { path = "rlmesh::RunHooks::artifacts", rule = "R-25" },
+  { path = "rlmesh::RunHooks::chunk_safe", rule = "R-25" },
   { path = "rlmesh::RunHooks::take_flow", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_action", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_observation", rule = "R-25" },
