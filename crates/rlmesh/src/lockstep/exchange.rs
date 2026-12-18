@@ -568,7 +568,9 @@ pub(crate) async fn timed(
     let mut reply = handled.await?;
     let call = called.elapsed();
     let timing = reply.timing.get_or_insert_default();
-    timing.decode_ns = ns(decode).map(|wire| wire + timing.decode_ns.unwrap_or(0));
+    if let Some(wire) = ns(decode) {
+        timing.decode_ns = Some(wire.saturating_add(timing.decode_ns.unwrap_or(0)));
+    }
     if timing.user_ns.is_none() {
         timing.user_ns = ns(call);
     }
@@ -695,6 +697,26 @@ pub async fn serve_zenoh<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_measured_decode_survives_an_unmeasured_wire_and_adds_to_a_measured_one() {
+        let handled = || async {
+            Ok(LockstepReply {
+                timing: Some(rlmesh_session::wire::EndpointTiming {
+                    decode_ns: Some(1_234),
+                    ..Default::default()
+                }),
+                ..LockstepReply::default()
+            })
+        };
+        let arrived = std::time::Instant::now();
+        let alone = timed(handled(), arrived, Duration::ZERO).await.unwrap();
+        assert_eq!(alone.timing.unwrap().decode_ns, Some(1_234));
+        let summed = timed(handled(), arrived, Duration::from_nanos(66))
+            .await
+            .unwrap();
+        assert_eq!(summed.timing.unwrap().decode_ns, Some(1_300));
+    }
 
     #[tokio::test]
     async fn replies_that_end_early_name_the_server_going_away() {
