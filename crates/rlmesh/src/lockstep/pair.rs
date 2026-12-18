@@ -181,10 +181,67 @@ pub fn reserved_in_process() -> usize {
     lock_in_process().reserved.len()
 }
 
+/// The table key of a run's in-process address: only the exact keyless placeholder host, so an
+/// address of another host, or one with a key, never reaches a local env.
 fn in_process_key(address: &Address) -> Option<String> {
+    let host = address.host.as_ref()?.to_string();
+    if host != IN_PROCESS_HOST || address.key.is_some() {
+        return None;
+    }
     let session = address.session.as_deref()?;
     let name = address.participant.as_deref()?;
     Some(format!("{session}/{name}"))
+}
+
+fn pair_listeners() -> std::sync::MutexGuard<'static, HashMap<SocketAddr, usize>> {
+    static LISTENERS: OnceLock<Mutex<HashMap<SocketAddr, usize>>> = OnceLock::new();
+    LISTENERS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a pair env server of this process listens at the session address `session`.
+pub fn listening_here(session: &str) -> bool {
+    Address::session(session)
+        .ok()
+        .and_then(|address| address.joining().ok())
+        .is_some_and(|session| pair_listeners().contains_key(&session.base))
+}
+
+/// Whether the session address `session` names an env of this process: a run's in-process
+/// env (with `robot` its name) or a pair env server listening here. A driver reaches either
+/// without a session host.
+#[doc(hidden)]
+pub fn env_here(session: &str, robot: &str) -> bool {
+    served_here(&format!("{}/{robot}", session.trim_end_matches('/'))) || listening_here(session)
+}
+
+/// A pair env server's entry in the table of this process's listeners, while it lives.
+struct Listed(Option<SocketAddr>);
+
+impl Listed {
+    fn new(serving: &Serving) -> Self {
+        let base = serving.address().map(|address| address.base);
+        if let Some(base) = base {
+            *pair_listeners().entry(base).or_default() += 1;
+        }
+        Self(base)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        if let Some(base) = self.0 {
+            let mut listeners = pair_listeners();
+            if let Some(count) = listeners.get_mut(&base) {
+                *count -= 1;
+                if *count == 0 {
+                    listeners.remove(&base);
+                }
+            }
+        }
+    }
 }
 
 fn take_reserved(address: &Address) -> Option<String> {
@@ -236,6 +293,7 @@ impl std::fmt::Debug for EnvBinding {
 
 /// A pair server for an env, its handler set once it serves.
 pub struct PairServer {
+    listed: Listed,
     serving: Arc<Serving>,
     shared: Arc<PairShared>,
     ready: ReadyTx,
@@ -348,6 +406,7 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
         .invite()
         .ok_or_else(|| GymError::Closed("the pair server has no address".into()))?;
     Ok(EnvBinding::Pair(Box::new(PairServer {
+        listed: Listed::new(&serving),
         serving: Arc::new(serving),
         shared,
         ready,
@@ -401,6 +460,7 @@ impl EnvBinding {
             Self::Session(binding) => binding.serve(env, options, shutdown).await,
             Self::Pair(server) => {
                 let PairServer {
+                    listed,
                     serving,
                     shared,
                     ready,
@@ -428,6 +488,7 @@ impl EnvBinding {
                 let busy = !shared.admission.idle();
                 let drained = stop::drain(shared.admission.until_idle(), busy, deadline).await;
                 stop::by(deadline + CLOSE_GRACE, close_serving(serving)).await;
+                drop(listed);
                 if drained {
                     stop::by(deadline, handler.flush()).await;
                 }

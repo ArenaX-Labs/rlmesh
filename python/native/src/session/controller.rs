@@ -94,7 +94,7 @@ pub struct PyController {
     controller: Mutex<Option<Driving>>,
     /// The parts it publishes (annotations), when it declared any.
     published: Option<Arc<rlmesh_session::edge::Published>>,
-    session: EmbeddedHost,
+    session: Option<EmbeddedHost>,
 }
 
 impl PyController {
@@ -161,8 +161,20 @@ impl PyController {
         wait_timeout_s: Option<f64>,
         publishes_json: Option<&str>,
     ) -> PyResult<Self> {
-        let session = place(py, address, LEASE_GRACE, false)?;
-        let address = session.address().clone();
+        // An env of this process (served by `bind(env)`) is reached without a session host.
+        let (session, address) = match robot {
+            Some(robot) if rlmesh::lockstep::pair::env_here(address, robot) => {
+                let joined = rlmesh_session::address::Address::session(address)
+                    .and_then(|address| address.joining())
+                    .map_err(super::address_err)?;
+                (None, joined)
+            }
+            _ => {
+                let session = place(py, address, LEASE_GRACE, false)?;
+                let address = session.address().clone();
+                (Some(session), address)
+            }
+        };
         let wait = limit(timeout_s)?;
         let later = limit(wait_timeout_s)?;
         let class = self::priority(priority)?;
@@ -709,7 +721,10 @@ impl PyController {
                 }
                 None => {}
             }
-            self.session.close().await.map_err(session_err)
+            match &self.session {
+                Some(session) => session.close().await.map_err(session_err),
+                None => Ok(()),
+            }
         })
     }
 }

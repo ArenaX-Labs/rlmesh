@@ -66,6 +66,47 @@ async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_
     shutdown.cancel();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_exact_in_process_address_reaches_a_runs_env() {
+    let session = reserve_in_process();
+    let address = format!("{session}/env");
+    let binding = bind_env(&address, false).await.unwrap();
+    assert!(served_here(&address));
+    let run = session.rsplit('/').next().unwrap();
+    assert!(
+        !served_here(&format!("10.0.0.5:7447/{run}/env")),
+        "another host"
+    );
+    let keyed = bind_env("127.0.0.1:0/keyed", false).await.unwrap();
+    let key = keyed
+        .address()
+        .split_once('#')
+        .unwrap()
+        .1
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        !served_here(&format!("127.0.0.1:0/{run}#{key}/env")),
+        "an address with a key"
+    );
+    keyed.close().await;
+    binding.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pair_env_server_of_this_process_is_known_by_its_address_while_it_listens() {
+    let binding = bind_env("127.0.0.1:0/listed", false).await.unwrap();
+    let invite = binding.address();
+    let session = invite.rsplit_once('/').unwrap().0.to_string();
+    assert!(listening_here(&session), "{session}");
+    assert!(env_here(&session, "listed"));
+    assert!(!listening_here("127.0.0.1:1/listed"));
+    binding.close().await;
+    assert!(!listening_here(&session), "it listens no more");
+}
+
 #[test]
 fn a_switch_is_off_unless_its_variable_says_yes() {
     assert!(!flag("RLMESH_TEST_UNSET_SWITCH"));

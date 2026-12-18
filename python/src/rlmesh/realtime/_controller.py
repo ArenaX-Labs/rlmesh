@@ -390,7 +390,8 @@ class Controller(Generic[ArrayT]):
         except BaseException:
             self._release()
             raise
-        return session
+        # Where the env actually serves: its session's address, or its own listener's.
+        return self._server.address.rsplit("/", 1)[0]
 
     def _release(self) -> None:
         from .._models._connect import shutdown_env

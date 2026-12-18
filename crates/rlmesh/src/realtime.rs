@@ -92,7 +92,7 @@ pub async fn bind(
         Ok(BoundController::Lockstep(bound))
     };
     if let Some(robot) = &options.robot
-        && crate::lockstep::pair::served_here(&session.participant_invite(robot.as_str()))
+        && crate::lockstep::pair::env_here(&session.invite(), robot.as_str())
     {
         return lockstep(robot).await;
     }

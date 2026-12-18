@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Any, ClassVar
@@ -557,3 +558,49 @@ def test_a_leaf_space_binds_the_part_a_served_env_declares_for_it(
     with v2.Controller(hz=10, inputs={"x": leaf}, actions={"a": leaf}) as controller:
         controller.bind(_Leaves(leaf), at={"x": "obs", "a": "action"})
         assert controller.clock is v2.Clock.LOCKSTEP
+
+
+def _inet_sockets() -> int:
+    """TCP and UDP sockets this process holds."""
+    import os
+
+    inodes: set[str] = set()
+    for table in ("tcp", "tcp6", "udp", "udp6"):
+        with open(f"/proc/net/{table}", encoding="ascii") as rows:
+            inodes.update(row.split()[9] for row in list(rows)[1:])
+    held = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            link = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if link.startswith("socket:[") and link[8:-1] in inodes:
+            held += 1
+    return held
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_controller_binding_an_env_object_opens_no_socket_and_dials_a_wired_env_at_its_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def lean(obs: v2.Observation) -> dict[str, Any]:
+        return {"push": np.array([int(obs["x"][2] > 0)], np.int64)}
+
+    def balance() -> v2.Controller:
+        return v2.Controller(
+            hz=50,
+            inputs={"x": spaces.Box(-np.inf, np.inf, (4,), np.float32)},
+            actions={"push": spaces.Discrete(2)},
+            timeout=5,
+        )
+
+    before = _inet_sockets()
+    with balance() as direct:
+        assert direct.bind(gym.make("CartPole-v1")).clock is v2.Clock.LOCKSTEP
+        assert _inet_sockets() == before, "no listener and no link"
+        ran = direct.run(lean, episodes=1, seed=0)
+
+    monkeypatch.setenv("RLMESH_IN_PROCESS_WIRE", "1")
+    with balance() as wired:
+        assert wired.bind(gym.make("CartPole-v1")).clock is v2.Clock.LOCKSTEP
+        assert wired.run(lean, episodes=1, seed=0)["episodes"] == ran["episodes"]
