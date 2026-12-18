@@ -1,11 +1,16 @@
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <rlmesh.hpp>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <unordered_set>
@@ -356,6 +361,25 @@ void missing_dict_action_keys() {
   remote.close();
   server.shutdown();
 }
+void set_ready_file(const char* path) {
+#if defined(_WIN32)
+  const int set = _putenv_s("RLMESH_READY_FILE", path);
+#else
+  const int set = *path ? setenv("RLMESH_READY_FILE", path, 1) : unsetenv("RLMESH_READY_FILE");
+#endif
+  assert(set == 0);
+  (void)set;
+}
+int ready_port(const std::string& path) {
+  for (int tries = 0; tries < 3000; ++tries) {
+    std::ifstream file(path);
+    const std::string body{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const auto at = body.find("\"port\":");
+    if (at != std::string::npos) return std::stoi(body.substr(at + 7));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  throw RuntimeError("the model server wrote no ready file");
+}
 void binding_target_lifetimes() {
   Env env(Counter{});
   int closed = 0;
@@ -388,8 +412,12 @@ void binding_target_lifetimes() {
   }
   assert(closed == 3);
   Model served([](const Value&) { return 0; });
-  auto host = make_server();
-  const auto address = host.address().substr(0, host.address().rfind('/')) + "/policy";
+  const auto ready =
+      (std::filesystem::temp_directory_path() /
+       ("rlmesh-cpp-parity-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json"))
+          .string();
+  set_ready_file(ready.c_str());
   ext::CancelToken stop;
 #if defined(__unix__) || defined(__APPLE__)
   struct sigaction before_int{}, before_term{}, during{};
@@ -398,8 +426,9 @@ void binding_target_lifetimes() {
 #endif
   auto server = std::async(std::launch::async, [&] {
     try {
-      served.serve(address, rlmesh::ModelServeOptions{}.with_cancel(stop).with_ext(
-                                ext::ModelServeOptions{}.with_no_signal_handlers(true)));
+      served.serve("127.0.0.1:0/policy",
+                   rlmesh::ModelServeOptions{}.with_cancel(stop).with_ext(
+                       ext::ModelServeOptions{}.with_no_signal_handlers(true)));
     } catch (const ext::CancelledError&) {
     }
   });
@@ -408,6 +437,8 @@ void binding_target_lifetimes() {
       server.get();
       throw RuntimeError("model server stopped before startup");
     }
+    const auto address = "127.0.0.1:" + std::to_string(ready_port(ready)) + "/policy";
+    set_ready_file("");
     {
       auto b = Model::from_address(address).bind(make_server());
       b.reset();
