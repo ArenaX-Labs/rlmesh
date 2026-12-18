@@ -482,6 +482,12 @@ fn check_suites(
             suite::MAX_SUITES
         )));
     }
+    if accept.suites.first() == Some(&0) || accept.suites.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(ChannelError::Incompatible(format!(
+            "{server} states the suites {:?}, which are not ascending, distinct and nonzero",
+            accept.suites
+        )));
+    }
     match suite::best_common(&accept.suites, &config.suites) {
         Some(best) if best == chosen => Ok(()),
         best => Err(ChannelError::Incompatible(format!(

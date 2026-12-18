@@ -268,6 +268,9 @@ fn a_client_refuses_an_accept_whose_suites_show_its_choice_was_steered() {
         (vec![1, NEWER], true),
         (vec![NEWER], false),
         (Vec::new(), false),
+        (vec![NEWER, 1], false),
+        (vec![1, 1], false),
+        (vec![0, 1], false),
         ((1..=9).collect(), false),
     ] {
         let joined = super::join::accepted_by_hand(config.clone(), |accept: &mut ChannelAccept| {
