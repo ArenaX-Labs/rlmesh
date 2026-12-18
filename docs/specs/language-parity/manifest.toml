@@ -107,32 +107,32 @@ gap = "G-33"
 status = "missing"
 gap = "G-33"
 
-["rlmesh.numpy:Model.prepare"]
+["rlmesh.numpy:Model.preprocess"]
 area = "model"
 rule = ["R-24"]
 parameters = { "observation" = {} }
 
-["rlmesh.numpy:Model.prepare".rust]
+["rlmesh.numpy:Model.preprocess".rust]
 status = "bridge"
 
-["rlmesh.numpy:Model.prepare".c]
+["rlmesh.numpy:Model.preprocess".c]
 status = "bridge"
 
-["rlmesh.numpy:Model.prepare".cpp]
+["rlmesh.numpy:Model.preprocess".cpp]
 status = "bridge"
 
-["rlmesh.numpy:Model.prepare_batch"]
+["rlmesh.numpy:Model.preprocess_batch"]
 area = "model"
 rule = ["R-24"]
 parameters = { "observations" = {} }
 
-["rlmesh.numpy:Model.prepare_batch".rust]
+["rlmesh.numpy:Model.preprocess_batch".rust]
 status = "bridge"
 
-["rlmesh.numpy:Model.prepare_batch".c]
+["rlmesh.numpy:Model.preprocess_batch".c]
 status = "bridge"
 
-["rlmesh.numpy:Model.prepare_batch".cpp]
+["rlmesh.numpy:Model.preprocess_batch".cpp]
 status = "bridge"
 
 ["rlmesh.numpy:Model.reset_options"]
@@ -3438,41 +3438,41 @@ params = { "observations" = "rlmesh::Policy#observations" }
 rule = ["R-12"]
 protocol = "predict_chunk_batch"
 
-["rlmesh:Model.prepare"]
+["rlmesh:Model.preprocess"]
 area = "model"
 rule = ["R-4"]
 parameters = { "observation" = {} }
 
-["rlmesh:Model.prepare".rust]
+["rlmesh:Model.preprocess".rust]
 status = "present"
-path = "rlmesh::Prepare::prepare"
-params = { "observation" = "rlmesh::Prepare::prepare#observation" }
-also = ["rlmesh::Policy::preparer", "rlmesh::Prepare"]
-also_rules = { "rlmesh::Policy::preparer" = ["R-12"], "rlmesh::Prepare" = ["R-12"] }
+path = "rlmesh::Preprocess::preprocess"
+params = { "observation" = "rlmesh::Preprocess::preprocess#observation" }
+also = ["rlmesh::Policy::preprocessor", "rlmesh::Preprocess"]
+also_rules = { "rlmesh::Policy::preprocessor" = ["R-12"], "rlmesh::Preprocess" = ["R-12"] }
 
-["rlmesh:Model.prepare".c]
+["rlmesh:Model.preprocess".c]
 status = "missing"
 gap = "G-36"
 
-["rlmesh:Model.prepare".cpp]
+["rlmesh:Model.preprocess".cpp]
 status = "missing"
 gap = "G-36"
 
-["rlmesh:Model.prepare_batch"]
+["rlmesh:Model.preprocess_batch"]
 area = "model"
 rule = ["R-4"]
 parameters = { "observations" = {} }
 
-["rlmesh:Model.prepare_batch".rust]
+["rlmesh:Model.preprocess_batch".rust]
 status = "present"
-path = "rlmesh::Prepare::prepare_batch"
-params = { "observations" = "rlmesh::Prepare::prepare_batch#observations" }
+path = "rlmesh::Preprocess::preprocess_batch"
+params = { "observations" = "rlmesh::Preprocess::preprocess_batch#observations" }
 
-["rlmesh:Model.prepare_batch".c]
+["rlmesh:Model.preprocess_batch".c]
 status = "missing"
 gap = "G-36"
 
-["rlmesh:Model.prepare_batch".cpp]
+["rlmesh:Model.preprocess_batch".cpp]
 status = "missing"
 gap = "G-36"
 

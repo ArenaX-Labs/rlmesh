@@ -492,39 +492,39 @@ text naming the missing `CORNERS` / `CONTEXT` entry (R-22). C and C++ have no
 such path: a NULL slot or an undetected member is never called, so an
 undefined corner cannot be reached there (Authoring).
 
-### Prepare stage
+### Preprocess stage
 
-A model can split its call in two: a prepare stage for CPU work such as tokenizing and image transforms, and the forward. Use it when the forward leaves the GPU idle while the next batch waits to be preprocessed.
+A model can split its call in two: a preprocess stage for CPU work such as tokenizing and image transforms, and the forward. Use it when the forward leaves the GPU idle while the next batch waits to be preprocessed.
 
 ```python
 class Policy(rlmesh.torch.Model):
-    def prepare_batch(self, observations):
+    def preprocess_batch(self, observations):
         return self.processor(observations)
 
-    def predict_chunk_batch(self, prepared):
-        return self.policy(prepared)
+    def predict_chunk_batch(self, preprocessed):
+        return self.policy(preprocessed)
 ```
 
-| Python                        | Rust (`Policy`)                                                                                     | Receives                   | Its forward                            |
-| ----------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------- |
-| `prepare(observation)`        | `fn preparer(&self) -> Option<Arc<dyn Prepare>>`; `Prepare::prepare(&self, Value) -> Result<Value>` | what `predict` would       | `predict`, `predict_chunk`             |
-| `prepare_batch(observations)` | `Prepare::prepare_batch(&self, Vec<Value>) -> Result<Vec<Value>>`                                   | what `predict_batch` would | `predict_batch`, `predict_chunk_batch` |
+| Python                           | Rust (`Policy`)                                                                                                  | Receives                   | Its forward                            |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------- |
+| `preprocess(observation)`        | `fn preprocessor(&self) -> Option<Arc<dyn Preprocess>>`; `Preprocess::preprocess(&self, Value) -> Result<Value>` | what `predict` would       | `predict`, `predict_chunk`             |
+| `preprocess_batch(observations)` | `Preprocess::preprocess_batch(&self, Vec<Value>) -> Result<Vec<Value>>`                                          | what `predict_batch` would | `predict_batch`, `predict_chunk_batch` |
 
-The forward receives what the prepare stage returned in place of the observations, and still returns one action or chunk per row. A corner the runtime derives from another, such as `predict` from `predict_batch`, runs its source's prepare stage. A model without a prepare stage runs as one call.
+The forward receives what the preprocess stage returned in place of the observations, and still returns one action or chunk per row. A corner the runtime derives from another, such as `predict` from `predict_batch`, runs its source's preprocess stage. A model without a preprocess stage runs as one call.
 
-| Rule             |                                                                                                                                                                                    |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Lock             | The prepare stage runs outside the model's lock. Only the forward holds it.                                                                                                        |
-| How many at once | One batch is in the prepare stage while one is in its forward.                                                                                                                     |
-| Order            | Batches reach the forward in the order they entered the prepare stage.                                                                                                             |
-| State            | The prepare stage must not read or change per-episode model state. It receives no context.                                                                                         |
-| Python thread    | It runs on a thread, so it overlaps the forward only while the forward releases the interpreter lock. PyTorch, JAX and NumPy kernels release it.                                   |
-| Refused          | An `async` prepare. A prepare that no forward receives, such as `prepare_batch` with no batched corner. A prepare on a model with `concurrency` above 1 or an `async def predict`. |
-| Errors           | An error fails the call's rows as the forward's error would.                                                                                                                       |
-| No spec          | On a route without a spec the prepare stage runs right before the forward, inside the same call.                                                                                   |
-| Results          | A stepped run's results do not depend on whether a model has a prepare stage.                                                                                                      |
+| Rule             |                                                                                                                                                                                                |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lock             | The preprocess stage runs outside the model's lock. Only the forward holds it.                                                                                                                 |
+| How many at once | One batch is in the preprocess stage while one is in its forward.                                                                                                                              |
+| Order            | Batches reach the forward in the order they entered the preprocess stage.                                                                                                                      |
+| State            | The preprocess stage must not read or change per-episode model state. It receives no context.                                                                                                  |
+| Python thread    | It runs on a thread, so it overlaps the forward only while the forward releases the interpreter lock. PyTorch, JAX and NumPy kernels release it.                                               |
+| Refused          | An `async` preprocess. A preprocess that no forward receives, such as `preprocess_batch` with no batched corner. A preprocess on a model with `concurrency` above 1 or an `async def predict`. |
+| Errors           | An error fails the call's rows as the forward's error would.                                                                                                                                   |
+| No spec          | On a route without a spec the preprocess stage runs right before the forward, inside the same call.                                                                                            |
+| Results          | A stepped run's results do not depend on whether a model has a preprocess stage.                                                                                                               |
 
-Each served predict reports the stages on `EndpointTiming`: `prepare_ns`, `lock_wait_ns`, `forward_ns` and `rows`. A run records them as `predict.prepare`, `predict.lock_wait`, `predict.forward` and `predict.rows`.
+Each served predict reports the stages on `EndpointTiming`: `preprocess_ns`, `lock_wait_ns`, `forward_ns` and `rows`. A run records them as `predict.preprocess`, `predict.lock_wait`, `predict.forward` and `predict.rows`.
 
 ### Hooks and lifecycle
 
