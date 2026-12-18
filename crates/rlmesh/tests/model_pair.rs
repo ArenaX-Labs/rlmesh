@@ -440,7 +440,7 @@ async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored
     let dials = model_dials();
     let classical = rlmesh::PairSuites::parse("classical").unwrap();
     let mut models = Vec::new();
-    let mut dial = |address: &String, suites: Option<rlmesh::PairSuites>, override_: bool| {
+    let dial = |address: &String, suites: Option<rlmesh::PairSuites>, override_: bool| {
         ServedModel::new(address.clone(), Duration::from_secs(10)).with_suites(suites, override_)
     };
     for model in [

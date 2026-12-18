@@ -166,7 +166,7 @@ fn an_address_key_has_one_spelling_and_an_uppercase_one_is_refused() {
         text.to_uppercase(),
         format!("{}.{host}", secret.to_uppercase()),
         format!("{secret}.{}", host.to_uppercase()),
-        format!("{}{}.{host}", &secret[..1].to_uppercase(), &secret[1..]),
+        format!("{}{}.{host}", secret[..1].to_uppercase(), &secret[1..]),
     ] {
         let err = alias.parse::<AddressKey>().unwrap_err();
         assert_eq!(err, AddressKeyError::NotAsPrinted, "{alias}");

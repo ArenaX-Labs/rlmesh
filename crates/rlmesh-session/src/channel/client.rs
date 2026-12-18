@@ -993,7 +993,7 @@ impl Connection {
         config.build.clone_from(&options.build);
         config.suites = super::allowed_suites(options.suites.as_ref())?;
         config.post_quantum_integrity = check_dial_policy(&options)?;
-        let budget = options.budget.clone().unwrap_or_else(DialBudget::new);
+        let budget = options.budget.clone().unwrap_or_default();
         config.suite = budget.suite().or(options.suite);
         let handshake_key = address.handshake_key();
         let waited = options.timeout;

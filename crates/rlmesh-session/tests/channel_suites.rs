@@ -259,7 +259,7 @@ async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
         dial(),
     )
     .await;
-    let mut errors = vec![opened.err().expect("nobody answers")];
+    let mut errors = vec![opened.expect_err("nobody answers")];
     errors.push(
         connect(
             &keyed,
@@ -270,15 +270,13 @@ async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
             },
         )
         .await
-        .err()
-        .expect("nobody listens"),
+        .expect_err("nobody listens"),
     );
     let critical = invite.replacen("/cartpole", ".crlmy/cartpole", 1);
     errors.push(
         connect(&critical, ServerKind::Env, dial())
             .await
-            .err()
-            .expect("refused"),
+            .expect_err("refused"),
     );
     let _ = AddressKey::of;
     for err in &errors {
