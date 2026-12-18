@@ -162,8 +162,13 @@ pub(crate) async fn run_route(
         _ => None,
     };
     let reported = async {
-        let horizon =
-            super::cadence::declared_cadence(replan, declared, reporter.as_deref_mut()).await?;
+        let horizon = super::cadence::replan_cadence(
+            replan,
+            declared,
+            reporter.as_deref_mut(),
+            super::cadence::EnvChunk::Unknown,
+        )
+        .await?;
         let chunks = match reporter {
             Some(reporter) if has_chunk.is_none() => reporter.reported_chunks().await?,
             _ => has_chunk,

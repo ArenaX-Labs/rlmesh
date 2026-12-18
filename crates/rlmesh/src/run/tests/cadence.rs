@@ -160,7 +160,13 @@ fn the_caller_names_the_cadence_else_the_model_its_server_first_then_its_declara
         let handler = server
             .as_mut()
             .map(|server| server as &mut dyn crate::model::ModelHandler);
-        let got = crate::drive::block_on_library(replan_cadence(replan, declared, handler));
+        let got = crate::drive::block_on_library(replan_cadence(
+            replan,
+            declared,
+            handler,
+            crate::binding::EnvChunk::Known(1),
+        ))
+        .map(|got| got.expect("a known env decides the cadence"));
         match (got, expected) {
             (Ok(got), Ok(want)) => assert_eq!(got, want, "{row}"),
             (Err(error), Err(text)) => {
@@ -180,21 +186,26 @@ fn the_caller_names_the_cadence_else_the_model_its_server_first_then_its_declara
 
 #[test]
 fn a_model_that_declares_no_cadence_leaves_it_to_the_env_chunk() {
-    use crate::binding::{declared_cadence, default_cadence};
+    use crate::binding::EnvChunk;
+    let decide = |declared, env| {
+        crate::drive::block_on_library(replan_cadence(Replan::Model, declared, None, env)).unwrap()
+    };
     let nothing = CadenceDecl::default();
-    let open = crate::drive::block_on_library(declared_cadence(Replan::Model, nothing, None));
-    assert_eq!(open.unwrap(), None);
-    let named = CadenceDecl {
-        execution_horizon: Some(1),
+    let named = |horizon| CadenceDecl {
+        execution_horizon: Some(horizon),
         ..CadenceDecl::default()
     };
-    let one = crate::drive::block_on_library(declared_cadence(Replan::Model, named, None));
     assert_eq!(
-        one.unwrap(),
+        decide(nothing, EnvChunk::Unknown),
+        None,
+        "decided once the env is known"
+    );
+    assert_eq!(decide(nothing, EnvChunk::Known(16)), Some(16));
+    assert_eq!(decide(nothing, EnvChunk::Known(1)), Some(1));
+    assert_eq!(decide(named(32), EnvChunk::Known(16)), Some(32));
+    assert_eq!(
+        decide(named(1), EnvChunk::Unknown),
         Some(1),
         "declaring 1 is not declaring nothing"
     );
-    assert_eq!(default_cadence(None, 16), 16);
-    assert_eq!(default_cadence(None, 1), 1);
-    assert_eq!(default_cadence(Some(32), 16), 32);
 }

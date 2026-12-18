@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::cadence::{CadenceDecl, Replan, replan_cadence};
+use super::cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
 use super::native::OwnedMadeEnv;
@@ -154,7 +154,12 @@ impl<'a> Binding<'a> {
         }
         let replan = replan_every.map_or(Replan::Model, Replan::Ticks);
         let decide = |declared, handler: Option<&mut dyn ModelHandler>| {
-            crate::drive::block_on_library(replan_cadence(replan, declared, handler))
+            crate::drive::block_on_library(replan_cadence(
+                replan,
+                declared,
+                handler,
+                EnvChunk::Unknown,
+            ))
         };
         let context = LibraryContext::new();
         let (handler, execution_horizon): (Box<dyn ModelHandler>, _) = match model.0 {
@@ -164,12 +169,14 @@ impl<'a> Binding<'a> {
                 shared.admit()?;
                 let execution_horizon = decide(shared.decl.cadence(), None)?;
                 crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
-                if execution_horizon > 1 && !shared.decl.has_chunk() {
+                if execution_horizon.is_some_and(|horizon| horizon > 1) && !shared.decl.has_chunk()
+                {
                     crate::warnings::warn(
                         crate::WarningCategory::UserWarning,
                         format!(
-                            "replan_every={execution_horizon} was requested but the model \
-                             defines no predict_chunk(); running un-chunked."
+                            "replan_every={} was requested but the model defines no \
+                             predict_chunk(); running un-chunked.",
+                            execution_horizon.unwrap_or(1)
                         ),
                     )?;
                 }
@@ -200,7 +207,9 @@ impl<'a> Binding<'a> {
             ModelKind::Prepared(mut model) => {
                 let horizon = decide(model.cadence, Some(&mut *model.handler))?;
                 crate::editions::resolve_workflow_edition(model.workflow_edition.as_deref())?;
-                if horizon > 1 && model.has_chunk == Some(false) {
+                if let Some(horizon) = horizon.filter(|&horizon| horizon > 1)
+                    && model.has_chunk == Some(false)
+                {
                     crate::warnings::warn(
                         crate::WarningCategory::UserWarning,
                         format!(

@@ -56,11 +56,12 @@ pub struct Binding {
 impl Binding {
     /// Binds `handler` to the env at the session address `address` and
     /// resolves its route. Each step runs at most the first `execution_horizon` actions of a
-    /// chunk the model returns.
+    /// chunk the model returns; `None` follows the env's chunk
+    /// ([`replan_cadence`](crate::binding::replan_cadence)).
     pub async fn connect(
         handler: Box<dyn ModelHandler>,
         address: &str,
-        execution_horizon: u32,
+        execution_horizon: Option<u32>,
         connect: crate::lockstep::ConnectOptions,
     ) -> Result<Self> {
         let address = &crate::address::env_address(address);
@@ -85,6 +86,9 @@ impl Binding {
                 connected.num_envs
             )));
         }
+        let env_chunk = crate::clock::declared_env_chunk(&connected.contract)
+            .map_err(Error::invalid_argument)?;
+        let execution_horizon = crate::run::default_cadence(execution_horizon, env_chunk);
         let client = connected.env.client().clone();
         let driver_defaults = connected.driver_defaults().clone();
         let env_id = crate::mint_id();

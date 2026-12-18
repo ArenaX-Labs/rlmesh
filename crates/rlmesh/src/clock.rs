@@ -447,13 +447,8 @@ impl ClockSummary {
             .tick_hz
             .map(|hz| format!(" at {} Hz", number(hz)))
             .unwrap_or_default();
-        let transport = self
-            .transport
-            .as_ref()
-            .map(|transport| format!(", env {transport}"))
-            .unwrap_or_default();
         format!(
-            "replan every {}, latency {}{rate}{transport}",
+            "replan every {}, latency {}{rate}",
             ticks_text(self.replan_every),
             ticks_text(self.latency)
         )
@@ -516,8 +511,40 @@ pub fn merge_clocks<'c>(
 ) -> Option<ClockSummary> {
     let clocks: Vec<Option<&ClockSummary>> = clocks.into_iter().collect();
     let first = clocks.iter().find_map(|clock| *clock)?;
-    if clocks.iter().all(|clock| *clock == Some(first)) {
-        return Some(first.clone());
+    let transports: Vec<Option<&str>> = clocks
+        .iter()
+        .map(|clock| clock.and_then(|clock| clock.transport.as_deref()))
+        .collect();
+    let transport = if transports
+        .iter()
+        .all(|transport| *transport == transports[0])
+    {
+        first.transport.clone()
+    } else {
+        Some(
+            transports
+                .iter()
+                .enumerate()
+                .map(|(index, transport)| {
+                    format!("route {index}: {}", transport.unwrap_or("no reset"))
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    };
+    let same = |clock: &&ClockSummary| ClockSummary {
+        transport: None,
+        ..(*clock).clone()
+    };
+    let bare = same(&first);
+    if clocks
+        .iter()
+        .all(|clock| clock.map(|clock| same(&clock)).as_ref() == Some(&bare))
+    {
+        return Some(ClockSummary {
+            transport,
+            ..first.clone()
+        });
     }
     let each = clocks
         .iter()
@@ -532,6 +559,7 @@ pub fn merge_clocks<'c>(
         note: Some(format!(
             "the routes followed different clocks, so this is the first one's: {each}"
         )),
+        transport,
         ..first.clone()
     })
 }
@@ -672,17 +700,28 @@ impl ClockPlan {
     }
 
     /// Refuses before the run connects what is already known to break the schedule's rules:
-    /// every setting given in ticks, and a time when the clock gives the tick rate.
+    /// every setting given in ticks, and a time when the clock gives the tick rate. A cadence
+    /// the env's chunk decides is checked once the run connects.
     pub(crate) fn check_known(&self) -> Result<()> {
-        if !self.known_before_connect() {
+        let Some(replan_every) = self.known_replan().filter(|_| self.known_before_connect()) else {
+            let most = rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY;
+            if let Some(Span::Ticks(latency)) = self.stepped.latency
+                && latency > most
+            {
+                return Err(Error::invalid_argument(format!(
+                    "latency={} exceeds the most a run replans after, {}",
+                    ticks_text(latency),
+                    ticks_text(most)
+                )));
+            }
             return Ok(());
-        }
+        };
         self.stepped
             .resolve(&ClockInputs {
                 declared_hz: Ok(None),
                 env_chunk: 1,
                 model_chunk: self.model_chunk,
-                default_replan: self.default_replan.unwrap_or(1),
+                default_replan: self.default_replan.unwrap_or(replan_every),
             })
             .map(|_| ())
     }
@@ -690,7 +729,9 @@ impl ClockPlan {
     /// The replan cadence when it is already known in ticks before the run connects.
     pub(crate) fn known_replan(&self) -> Option<u32> {
         match self.stepped.replan_every {
-            None => self.default_replan,
+            None => self
+                .default_replan
+                .or((self.has_chunk == Some(false)).then_some(1)),
             Some(Span::Ticks(ticks)) => Some(ticks),
             Some(span @ Span::Time(_)) => {
                 let hz = self.stepped.tick_hz_given()?;

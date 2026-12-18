@@ -97,8 +97,10 @@ def test_a_run_reports_the_clock_it_followed() -> None:
         "clock     stepped, 50 Hz ticks (env)\n"
         "replan    every 8 ticks (160 ms); model chunk 16; env chunk 1\n"
         "latency   2 ticks simulated (40 ms)\n"
+        "env       plays chunks: one request per replan\n"
         "late      never (the world waits)"
     )
+    assert result.clock.transport == "plays chunks: one request per replan"
     assert (result.clock.replan_every, result.clock.latency) == (8, 2)
     assert (result.clock.tick_hz, result.clock.model_chunk) == (50.0, 16)
 
@@ -124,6 +126,7 @@ def test_no_clock_is_a_stepped_run_at_the_model_cadence_with_no_latency() -> Non
         "clock     stepped, ticks at no declared rate\n"
         "replan    every 1 tick; model chunk 16; env chunk 1\n"
         "latency   none (the model is charged no ticks)\n"
+        "env       one request per tick: the run replans every tick\n"
         "late      never (the world waits)"
     )
 

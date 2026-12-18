@@ -279,3 +279,15 @@ def test_a_model_whose_chunk_falls_short_of_the_envs_fails_naming_both() -> None
     with pytest.raises(rlmesh.ProtocolException, match="at least 16 actions"):
         short.run(env, seeds=[1], max_episode_steps=CAP)
     assert env.calls == []
+
+
+def test_a_latency_alone_runs_at_the_env_chunk_when_the_model_declares_no_cadence() -> (
+    None
+):
+    env = WorldModel()
+    result = Chunked().run(
+        env, seeds=[1], max_episode_steps=CAP, clock=rlmesh.Clock.stepped(latency=2)
+    )
+    assert result.clock is not None
+    assert (result.clock.replan_every, result.clock.latency) == (CHUNK, 2)
+    assert env.hand_stepped == 0
