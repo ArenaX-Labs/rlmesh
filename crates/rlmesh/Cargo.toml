@@ -13,7 +13,7 @@ license = { workspace = true }
 categories = { workspace = true }
 keywords = { workspace = true }
 publish = { workspace = true }
-exclude = ["conformance/program.rs", "conformance/program/", "examples/env_step"]
+exclude = ["conformance/program.rs", "conformance/program/", "examples/env_step", "tests/step_allocations.rs"]
 
 # Example scraping is nightly-only; docs.rs builds nightly, the stable local/CI `cargo doc` does not.
 [package.metadata.docs.rs]
