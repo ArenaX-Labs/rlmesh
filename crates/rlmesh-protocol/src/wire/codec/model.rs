@@ -120,12 +120,6 @@ pub(super) fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
             episode: episodes_to_pb(core::slice::from_ref(episode)).pop(),
             trial_index: *trial_index,
         }),
-        ModelRequest::Join { session } => Kind::Join(pb::ModelJoin {
-            session: session.clone(),
-        }),
-        ModelRequest::Leave { session } => Kind::Leave(pb::ModelLeave {
-            session: session.clone(),
-        }),
     };
     pb::ModelRequest { kind: Some(kind) }
 }
@@ -182,8 +176,6 @@ pub(super) fn model_request_from_pb(request: pb::ModelRequest) -> Result<ModelRe
                 .unwrap_or_default(),
             trial_index: r.trial_index,
         },
-        Kind::Join(j) => ModelRequest::Join { session: j.session },
-        Kind::Leave(l) => ModelRequest::Leave { session: l.session },
     })
 }
 

@@ -40,12 +40,6 @@ fn model_messages_round_trip() {
             episode: episode("a"),
             trial_index: Some(2),
         },
-        ModelRequest::Join {
-            session: "10.0.0.5:7447/bench".into(),
-        },
-        ModelRequest::Leave {
-            session: "10.0.0.5:7447/bench".into(),
-        },
     ] {
         let decoded = decode_model_request(Bytes::copy_from_slice(
             g.add("model_request", &encode_model_request(&request)),

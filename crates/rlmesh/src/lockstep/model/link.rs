@@ -130,13 +130,6 @@ impl channel::Handler for PairHandler {
             return;
         };
         let request = match call.operation {
-            Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }) => {
-                answers.finish(Err(CtlError::new(
-                    CtlStatus::Unsupported,
-                    "a model on the pair channel joins no session",
-                )));
-                return;
-            }
             Operation::Model(request) => request,
             Operation::Env(_) | Operation::EnvDescribe => {
                 answers.finish(Err(CtlError::new(

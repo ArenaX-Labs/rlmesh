@@ -166,17 +166,10 @@ fn the_reply_window_holds_by_bytes_too() {
 }
 
 #[test]
-fn a_client_refuses_a_join_a_leave_or_the_other_kind_before_sealing_anything() {
+fn a_client_refuses_the_other_kind_before_sealing_anything() {
     let mut rig = Rig::new(ServerKind::Model);
     let mut client = rig.join(2, "driver");
-    let keyed = "rlmesh://acme/eval?key=c2VjcmV0".to_string();
-    for operation in [
-        step(1),
-        Operation::Model(ModelRequest::Join {
-            session: keyed.clone(),
-        }),
-        Operation::Model(ModelRequest::Leave { session: keyed }),
-    ] {
+    for operation in [step(1), Operation::EnvDescribe] {
         assert!(matches!(
             client.request(operation, rig.now),
             Err(ChannelError::WrongServer(ServerKind::Model))
@@ -201,25 +194,11 @@ fn hand_sealed(rig: &mut Rig, client: &mut ChannelClient, id: u64, op: ChannelOp
 }
 
 #[test]
-fn a_server_refuses_a_join_a_leave_and_an_operation_of_the_other_kind_unrun() {
+fn a_server_refuses_an_operation_of_the_other_kind_unrun() {
     let mut rig = Rig::new(ServerKind::Model);
     let mut client = rig.join(2, "driver");
-    let join = ChannelOp::Call(Operation::Model(ModelRequest::Join {
-        session: "elsewhere".into(),
-    }));
     assert_eq!(
-        hand_sealed(&mut rig, &mut client, 2, join),
-        CtlStatus::Unsupported
-    );
-    let leave = ChannelOp::Call(Operation::Model(ModelRequest::Leave {
-        session: "elsewhere".into(),
-    }));
-    assert_eq!(
-        hand_sealed(&mut rig, &mut client, 3, leave),
-        CtlStatus::Unsupported
-    );
-    assert_eq!(
-        hand_sealed(&mut rig, &mut client, 4, ChannelOp::Call(step(1))),
+        hand_sealed(&mut rig, &mut client, 2, ChannelOp::Call(step(1))),
         CtlStatus::Unsupported
     );
 

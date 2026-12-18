@@ -23,7 +23,7 @@ use crate::wire::channel::{
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
-use crate::wire::{CtlError, ModelRequest, ParticipantId};
+use crate::wire::{CtlError, ParticipantId};
 
 /// A pair client's configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -568,9 +568,8 @@ impl ChannelClient {
     ///
     /// # Errors
     /// [`ChannelError::NotOpen`] before the welcome, [`ChannelError::Closed`] once closed,
-    /// [`ChannelError::WrongServer`] for an operation the server's kind does not run, and for
-    /// a model `Join` or `Leave` (a pair has no session to join, and the address may carry a
-    /// secret), [`ChannelError::Seal`].
+    /// [`ChannelError::WrongServer`] for an operation the server's kind does not run,
+    /// [`ChannelError::Seal`].
     pub fn request(&mut self, operation: Operation, now_ns: u64) -> Result<Outbound, ChannelError> {
         let prepared = self.prepare_request(operation, now_ns)?;
         self.sealed(prepared)
@@ -590,7 +589,6 @@ impl ChannelClient {
         self.ensure_open()?;
         let kind = self.config.address.kind;
         let runs = match &operation {
-            Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }) => false,
             Operation::Env(_) | Operation::EnvDescribe => kind == ServerKind::Env,
             Operation::Model(_) => kind == ServerKind::Model,
         };

@@ -6,8 +6,7 @@
 //! driver ◀──ModelReply::Predicted{outcomes}──────── model
 //! ```
 //!
-//! A driver first invites the model into its own session (`ModelRequest::Join`), so
-//! predicts travel there. A route is one env as the model sees it: its contract, resolved
+//! A route is one env as the model sees it: its contract, resolved
 //! once. A predict carries any number of routes' rows (groups), so one caller's envs can
 //! share one forward pass; each group gets its own outcome. Values are leaf slabs (one
 //! buffer per leaf of the route's space, rows row-major).
@@ -102,9 +101,8 @@ pub struct ModelFault {
 /// frames, each one row per episode, or its fault.
 pub type ModelOutcome = Result<Vec<Leaves>, ModelFault>;
 
-/// A request to a served model. Its `Debug` leaves a session address's key
-/// (`#…`) out.
-#[derive(Clone, PartialEq, Eq)]
+/// A request to a served model.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelRequest {
     /// Resolves a route.
     Resolve(ModelResolve),
@@ -134,61 +132,6 @@ pub enum ModelRequest {
         /// Its trial.
         trial_index: Option<u64>,
     },
-    /// Invites the model into the driver's session (its address), where it
-    /// then answers predicts.
-    Join {
-        /// The session address.
-        session: String,
-    },
-    /// Ends an invitation.
-    Leave {
-        /// The session address.
-        session: String,
-    },
-}
-
-impl core::fmt::Debug for ModelRequest {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Resolve(resolve) => f.debug_tuple("Resolve").field(resolve).finish(),
-            Self::Predict(groups) => f.debug_tuple("Predict").field(groups).finish(),
-            Self::Reset { route, episode_ids } => f
-                .debug_struct("Reset")
-                .field("route", route)
-                .field("episode_ids", episode_ids)
-                .finish(),
-            Self::Release { route } => f.debug_struct("Release").field("route", route).finish(),
-            Self::Describe => f.write_str("Describe"),
-            Self::ResetOptions {
-                route,
-                episode,
-                trial_index,
-            } => f
-                .debug_struct("ResetOptions")
-                .field("route", route)
-                .field("episode", episode)
-                .field("trial_index", trial_index)
-                .finish(),
-            Self::Join { session } => f
-                .debug_struct("Join")
-                .field("session", &keyless(session))
-                .finish(),
-            Self::Leave { session } => f
-                .debug_struct("Leave")
-                .field("session", &keyless(session))
-                .finish(),
-        }
-    }
-}
-
-fn keyless(address: &str) -> String {
-    match address.split_once('#') {
-        Some((before, rest)) => {
-            let after = &rest[rest.find('/').unwrap_or(rest.len())..];
-            format!("{before}#…{after}")
-        }
-        None => address.to_string(),
-    }
 }
 
 /// A served model's reply.
@@ -206,29 +149,4 @@ pub enum ModelReply {
     Options(String),
     /// The request failed as a whole.
     Fault(ModelFault),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_join_debug_leaves_the_session_key_out() {
-        let key = "k3yS3cr3tXyZ";
-        let session = format!("lab:7447/s#{key}");
-        let at_participant = format!("lab:7447#{key}/s/controller");
-        for request in [
-            ModelRequest::Join {
-                session: session.clone(),
-            },
-            ModelRequest::Leave { session },
-            ModelRequest::Join {
-                session: at_participant,
-            },
-        ] {
-            let shown = format!("{request:?} {request:#?}");
-            assert!(!shown.contains(key), "{shown}");
-            assert!(shown.contains("#…"), "{shown}");
-        }
-    }
 }

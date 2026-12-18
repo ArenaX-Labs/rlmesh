@@ -221,45 +221,6 @@ async fn a_served_model_is_a_handler_a_driver_drives_like_a_local_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_served_model_runs_no_invitation_into_a_session() {
-    let binding = ModelBinding::bind(":0/echo").await.unwrap();
-    let address = binding.address();
-    let probe = binding.probe();
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let service = Arc::new(ModelService::new(Echo, String::new()));
-    let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
-    let model = ModelConnection::connect(&address, "driver", Duration::from_secs(10))
-        .await
-        .unwrap();
-
-    for request in [
-        ModelRequest::Join {
-            session: "127.0.0.1:1/run".into(),
-        },
-        ModelRequest::Leave {
-            session: "127.0.0.1:1/run".into(),
-        },
-    ] {
-        let err = model.link.call(request, None).await.unwrap_err();
-        assert!(err.to_string().contains("joins no session"), "{err}");
-    }
-    assert_eq!(probe.counts().requests, 0, "the model ran an invitation");
-    assert!(matches!(
-        model
-            .link
-            .call(ModelRequest::Describe, None)
-            .await
-            .unwrap()
-            .0,
-        ModelReply::Described(_)
-    ));
-
-    model.close().await;
-    cancel.cancel();
-    served.await.unwrap().unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_models_declared_edition_reaches_its_driver_through_describe() {
     use rlmesh::lockstep::ServedModel;
 

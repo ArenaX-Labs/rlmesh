@@ -50,10 +50,7 @@ fn routes_of(request: &ModelRequest) -> Vec<&str> {
         ModelRequest::Reset { route, .. }
         | ModelRequest::Release { route }
         | ModelRequest::ResetOptions { route, .. } => vec![route.as_str()],
-        ModelRequest::Resolve(_)
-        | ModelRequest::Describe
-        | ModelRequest::Join { .. }
-        | ModelRequest::Leave { .. } => Vec::new(),
+        ModelRequest::Resolve(_) | ModelRequest::Describe => Vec::new(),
     }
 }
 

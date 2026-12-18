@@ -24,9 +24,7 @@ use crate::wire::channel::{
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
-use crate::wire::{
-    CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ModelRequest, ParticipantId,
-};
+use crate::wire::{CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ParticipantId};
 
 /// The transport's handle on one received query, which the server answers through
 /// [`ServerEvent::Send`] and ends through `Send { last: true }` or [`ServerEvent::Finish`].
@@ -1469,13 +1467,6 @@ impl ChannelServer {
                     "the connection is already open",
                 )),
                 Some(operation) => match (operation, kind) {
-                    (
-                        Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }),
-                        _,
-                    ) => Some(refused(
-                        CtlStatus::Unsupported,
-                        "a pair has no session for a model to join or leave",
-                    )),
                     (Operation::Env(_) | Operation::EnvDescribe, ServerKind::Model) => {
                         Some(refused(
                             CtlStatus::Unsupported,
