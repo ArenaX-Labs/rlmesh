@@ -1176,7 +1176,7 @@ class ModelBase(Generic[ObsT, ActT]):
         result, each episode's ``predict_ms`` / ``step_ms`` are that episode's
         own per-step means (the runtime times every predict and env step it
         issues; see :class:`~rlmesh.StepEvent` for how chunk replay and
-        an inference delay are charged), and ``RunResult.telemetry`` carries the run-wide
+        a clock's latency are charged), and ``RunResult.telemetry`` carries the run-wide
         aggregate -- every measured op/metric series with count and avg/p50/p95/p99
         (``print(result.format_telemetry())`` for a table) -- so a slow run can
         be attributed to the model forward, the env step, serialization, or

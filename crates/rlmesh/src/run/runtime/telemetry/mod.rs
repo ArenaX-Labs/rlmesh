@@ -92,7 +92,7 @@ pub mod metrics {
     /// a route that negotiated history: one sample per predict that carried any.
     pub const HISTORY_ROWS: Metric = Metric::count("history.rows");
     /// Steps between the observation a chunk was computed from and the step it started on, for
-    /// a run with an inference delay: one sample per lane per chunk, zero for an episode's first.
+    /// a run with a latency: one sample per lane per chunk, zero for an episode's first.
     pub const CHUNK_DELAY: Metric = Metric::count("chunk.delay");
 
     /// The cardinality allowlist — derived from the catalog, not a second table.

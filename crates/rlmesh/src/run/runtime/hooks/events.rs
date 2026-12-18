@@ -153,7 +153,7 @@ pub struct StepCompletedEvent {
     /// rolled.
     pub autoreset_roll: Vec<bool>,
     /// Wall time, in milliseconds, of the predict(s) that landed since the group's previous
-    /// step (zero for a step served from chunk replay; under an inference delay, the next chunk's predict
+    /// step (zero for a step served from chunk replay; under a latency, the next chunk's predict
     /// counts on the step it landed on) and of this step's env round trip. Every lane of the
     /// group experienced both.
     pub predict_ms: f64,
