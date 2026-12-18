@@ -69,7 +69,7 @@ async fn describing(description: LockstepDescription) -> Serving {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_served_env_describes_itself_as_stepped() {
+async fn a_served_env_describes_itself_as_stepped_one_tick_per_request() {
     let (address, cancel) = serve_env("stepped").await;
     let connection = channel::connect(&address, ServerKind::Env, dial())
         .await
@@ -80,6 +80,7 @@ async fn a_served_env_describes_itself_as_stepped() {
         panic!("not a description");
     };
     assert_eq!(description.clocks, vec![ClockMode::Stepped]);
+    assert_eq!(description.chunk_ticks, 1);
     connection.close().await;
     cancel.cancel();
 }
@@ -99,5 +100,27 @@ async fn a_driver_refuses_an_env_without_the_stepped_clock_naming_both() {
     let why = err.to_string();
     assert!(matches!(err, GymError::Config(_)), "{err:?}");
     assert!(why.contains("[wall]") && why.contains("stepped"), "{why}");
+    serving.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_refuses_an_env_whose_chunk_it_cannot_run() {
+    let serving = describing(LockstepDescription {
+        clocks: vec![ClockMode::Stepped],
+        chunk_ticks: 16,
+        lanes: 1,
+        ..LockstepDescription::default()
+    })
+    .await;
+    let err = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire())
+        .await
+        .err()
+        .expect("refused");
+    let why = err.to_string();
+    assert!(matches!(err, GymError::Config(_)), "{err:?}");
+    assert!(
+        why.contains("16 ticks") && why.contains("one tick per request"),
+        "{why}"
+    );
     serving.close().await;
 }

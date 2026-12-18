@@ -566,7 +566,7 @@ pub(crate) fn describe(
         parts,
         spec_version: SPEC_VERSION,
         clocks: vec![ClockMode::Stepped],
-        chunk_ticks: 0,
+        chunk_ticks: 1,
         tick_hz: crate::clock::declared_tick_hz(&map.info.contract)
             .ok()
             .flatten()
@@ -1231,8 +1231,8 @@ pub(crate) async fn reach(
     }))
 }
 
-/// Why a driver of this build cannot run the env `description` describes: it steps an env, so
-/// the env must list the stepped clock.
+/// Why a driver of this build cannot run the env `description` describes: it steps an env one
+/// tick per request, so the env must list the stepped clock and advance one tick per step.
 fn runnable(description: &LockstepDescription, robot: &ParticipantId) -> Result<(), String> {
     if !description.clocks.contains(&ClockMode::Stepped) {
         let listed: Vec<&str> = description.clocks.iter().map(|c| clock_name(*c)).collect();
@@ -1240,6 +1240,13 @@ fn runnable(description: &LockstepDescription, robot: &ParticipantId) -> Result<
             "env {robot:?} runs under the clocks [{}]; this driver steps an env, which needs the \
              stepped clock: serve it with a build of this release",
             listed.join(", ")
+        ));
+    }
+    if description.chunk_ticks > 1 {
+        return Err(format!(
+            "env {robot:?} advances {} ticks per step request; this build steps one tick per \
+             request",
+            description.chunk_ticks
         ));
     }
     Ok(())
