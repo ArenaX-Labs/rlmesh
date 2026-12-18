@@ -1,0 +1,251 @@
+//! The pair client against a server that loses an answer or never answers: a core driven by
+//! hand behind two Zenoh queryables, over loopback.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use rlmesh_session::auth::Credential;
+use rlmesh_session::channel::core::{
+    Address, ChannelServer, Clients, DEFAULT_LIMITS, QueryId, ServerConfig, ServerEvent,
+};
+use rlmesh_session::channel::{Connection, DialOptions, Error};
+use rlmesh_session::crypto::StaticKeypair;
+use rlmesh_session::host::OsRng;
+use rlmesh_session::transport::{
+    Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
+};
+use rlmesh_session::wire::{
+    Answer, ChannelLimits, LockstepOp, LockstepRequest, LockstepResponse, LockstepResult,
+    LockstepStep, Operation, ParticipantId, ServerKind, SessionId, TenantId,
+};
+use zenoh::bytes::ZBytes;
+use zenoh::query::Query;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// The first answer of the first call is lost: its query ends without it.
+    LoseFirstAnswer,
+    /// Calls run and are never answered, and no working notice is sent.
+    NeverAnswer,
+}
+
+struct Raw {
+    endpoint: String,
+    server: [u8; 32],
+    address: Address,
+    runs: Arc<AtomicUsize>,
+    deliveries: Arc<AtomicUsize>,
+    _transport: Transport,
+}
+
+fn address() -> Address {
+    Address {
+        tenant: TenantId::new("local").unwrap(),
+        session: SessionId::named("faults"),
+        server: ParticipantId::new("cartpole").unwrap(),
+        kind: ServerKind::Env,
+    }
+}
+
+fn answer(step: u64) -> Answer {
+    Answer::Env(LockstepResponse {
+        request_id: 0,
+        result: LockstepResult::Frame(Bytes::from(step.to_le_bytes().to_vec())),
+    })
+}
+
+async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let server = *identity.public();
+    let mut config = ServerConfig::new(address(), Clients::Only(vec![client]));
+    config.limits = ChannelLimits {
+        idle_timeout_ms: 5_000,
+        ..DEFAULT_LIMITS
+    };
+    let mut core = ChannelServer::new(identity, config);
+    let session = transport.control().clone();
+    let handshakes = session
+        .declare_queryable(address().handshake_key())
+        .await
+        .unwrap();
+    let request_key = core.request_key().to_string();
+    let requests = session.declare_queryable(&request_key).await.unwrap();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let deliveries = Arc::new(AtomicUsize::new(0));
+    let (ran, delivered) = (runs.clone(), deliveries.clone());
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let now = || u64::try_from(started.elapsed().as_nanos()).unwrap();
+        let mut held: HashMap<QueryId, Query> = HashMap::new();
+        let mut next = 0;
+        let mut lost = false;
+        loop {
+            let mut events = tokio::select! {
+                Ok(query) = handshakes.recv_async() => {
+                    let request = query.payload().unwrap().to_bytes().into_owned();
+                    let answer = core.handshake(&mut OsRng, &request, now());
+                    query
+                        .reply(address().handshake_key(), ZBytes::from(answer.reply))
+                        .await
+                        .unwrap();
+                    continue;
+                }
+                Ok(query) = requests.recv_async() => {
+                    next += 1;
+                    delivered.store(next, Ordering::SeqCst);
+                    let id = QueryId(next as u64);
+                    let msg = query.payload().unwrap().to_bytes().into_owned();
+                    held.insert(id, query);
+                    core.receive(id, msg, now())
+                }
+                else => return,
+            };
+            while !events.is_empty() {
+                let mut more = Vec::new();
+                for event in events {
+                    match event {
+                        ServerEvent::Send {
+                            query,
+                            message,
+                            last,
+                        } => {
+                            let answer = rlmesh_session::crypto::sealed::Header::parse(&message)
+                                .unwrap()
+                                .kind
+                                == rlmesh_session::crypto::Kind::ChannelReply;
+                            if fault == Fault::LoseFirstAnswer && answer && !lost {
+                                lost = true;
+                                held.remove(&query);
+                                continue;
+                            }
+                            if let Some(held) = held.get(&query) {
+                                held.reply(&request_key, ZBytes::from(message))
+                                    .await
+                                    .unwrap();
+                            }
+                            if last {
+                                held.remove(&query);
+                            }
+                        }
+                        ServerEvent::Finish { query } => {
+                            held.remove(&query);
+                        }
+                        ServerEvent::Run {
+                            generation,
+                            request_id,
+                            operation,
+                        } => {
+                            ran.fetch_add(1, Ordering::SeqCst);
+                            if fault == Fault::NeverAnswer {
+                                continue;
+                            }
+                            let Operation::Env(LockstepRequest {
+                                op: LockstepOp::Step(step),
+                                ..
+                            }) = operation
+                            else {
+                                panic!("a step");
+                            };
+                            more.extend(core.reply(
+                                generation,
+                                request_id,
+                                Ok(answer(step.step)),
+                                true,
+                                now(),
+                            ));
+                        }
+                        ServerEvent::Opened { .. }
+                        | ServerEvent::Cancel { .. }
+                        | ServerEvent::Ended { .. } => {}
+                    }
+                }
+                events = more;
+            }
+        }
+    });
+    Raw {
+        endpoint,
+        server,
+        address: address(),
+        runs,
+        deliveries,
+        _transport: transport,
+    }
+}
+
+async fn dial(raw: &Raw, identity: StaticKeypair) -> Connection {
+    let transport = Transport::open(&TransportConfig::shared(&[], &[&raw.endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    Connection::open(
+        transport,
+        true,
+        raw.address.clone(),
+        &Credential::new(identity, raw.server),
+        &raw.endpoint,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        DialOptions::default(),
+    )
+    .await
+    .unwrap()
+}
+
+fn step(n: u64) -> Operation {
+    Operation::Env(LockstepRequest {
+        request_id: 0,
+        op: LockstepOp::Step(LockstepStep {
+            step: n,
+            ..LockstepStep::default()
+        }),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_answer_is_fetched_again_under_the_same_id_and_never_rerun() {
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let raw = raw_server(Fault::LoseFirstAnswer, *identity.public()).await;
+    let client = dial(&raw, identity).await;
+    let got = client.call(step(41)).await.unwrap();
+    assert_eq!(got, answer(41), "the first run's answer");
+    assert_eq!(raw.runs.load(Ordering::SeqCst), 1, "the step ran once");
+    assert_eq!(
+        raw.deliveries.load(Ordering::SeqCst),
+        3,
+        "the hello, the step and its retry under the same id"
+    );
+    assert_eq!(client.call(step(42)).await.unwrap(), answer(42));
+    assert_eq!(raw.runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_a_server_never_answers_fails_after_the_idle_timeout() {
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let raw = raw_server(Fault::NeverAnswer, *identity.public()).await;
+    let client = dial(&raw, identity).await;
+    let started = Instant::now();
+    let silent = client.call(step(1)).await;
+    let waited = started.elapsed();
+    match silent {
+        Err(Error::Silent { idle, .. }) => {
+            assert_eq!(idle, Duration::from_secs(5));
+            assert!(waited >= idle && waited < idle * 2, "{waited:?}");
+        }
+        other => panic!("not silent: {other:?}"),
+    }
+    assert_eq!(raw.runs.load(Ordering::SeqCst), 1);
+    assert!(client.is_open(), "the connection itself stays open");
+}
