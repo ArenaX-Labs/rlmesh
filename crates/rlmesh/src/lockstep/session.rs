@@ -910,7 +910,7 @@ impl Attached {
         let local_key = self.address.key();
         let local = direct.then(|| local_handler(&local_key)).flatten();
         let (link, lockstep): (Arc<dyn LockstepLink>, _) = match local {
-            Some(handler) => (Arc::new(DirectLink(handler)), None),
+            Some(handler) => (Arc::new(DirectLink::new(handler)), None),
             None => {
                 let session =
                     lockstep_transport(participant.transport(), &self.address.session).await?;

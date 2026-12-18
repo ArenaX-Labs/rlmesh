@@ -1232,7 +1232,7 @@ mod play {
             let handler: Arc<dyn LockstepHandler> =
                 Arc::new(Lying(served(Arc::new(Ticker::new(1, 100))), reply));
             let client = crate::lockstep::LockstepClient::new(
-                Arc::new(DirectLink(Arc::downgrade(&handler))),
+                Arc::new(DirectLink::new(Arc::downgrade(&handler))),
                 map.clone(),
                 rlmesh_session::wire::Epoch(0),
                 rlmesh_session::wire::LeaseToken(0),

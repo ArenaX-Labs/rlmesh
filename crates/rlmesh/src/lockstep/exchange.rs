@@ -402,13 +402,70 @@ pub(crate) async fn within<T>(
 /// The same-process link: a function call, no serialisation. It holds
 /// the handler weakly, so a client outliving the env's server fails as a
 /// remote one would instead of stepping an env that stopped serving.
-pub struct DirectLink(pub Weak<dyn LockstepHandler>);
+pub struct DirectLink {
+    handler: Weak<dyn LockstepHandler>,
+    abandoned: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
 
 impl DirectLink {
+    /// A link to `handler`.
+    pub fn new(handler: Weak<dyn LockstepHandler>) -> Self {
+        Self {
+            handler,
+            abandoned: Arc::default(),
+        }
+    }
+
     fn handler(&self) -> Result<Arc<dyn LockstepHandler>, GymError> {
-        self.0
+        self.handler
             .upgrade()
             .ok_or_else(|| GymError::Closed("the env stopped serving".into()))
+    }
+
+    /// Waits for every play given up on to finish the tick it was in, so nothing sent later
+    /// runs on the env before it.
+    async fn settle(&self) {
+        let abandoned = std::mem::take(
+            &mut *self
+                .abandoned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for play in abandoned {
+            let _ = play.await;
+        }
+    }
+}
+
+struct ChannelOut(tokio::sync::mpsc::UnboundedSender<LockstepTicks>);
+
+impl TickOut for ChannelOut {
+    fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError> {
+        self.0
+            .send(ticks)
+            .map_err(|_| GymError::Closed("nobody reads the play".into()))
+    }
+}
+
+/// A direct play's task: dropped before the play returns, it cancels the play, which stops
+/// before its next tick, and leaves the task to finish the tick it is in.
+struct DirectPlay {
+    cancel: CancellationToken,
+    task: Option<tokio::task::JoinHandle<Result<LockstepTicks, GymError>>>,
+    abandoned: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Drop for DirectPlay {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            self.cancel.cancel();
+            self.abandoned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(tokio::spawn(async move {
+                    let _ = task.await;
+                }));
+        }
     }
 }
 
@@ -419,6 +476,7 @@ impl LockstepLink for DirectLink {
         request: Request,
         timeout: Option<Duration>,
     ) -> Result<LockstepReply, GymError> {
+        self.settle().await;
         within(timeout, self.handler()?.handle(request)).await
     }
 
@@ -427,15 +485,20 @@ impl LockstepLink for DirectLink {
         lane: u32,
         timeout: Option<Duration>,
     ) -> Result<Option<Bytes>, GymError> {
+        self.settle().await;
         within(timeout, self.handler()?.render(lane)).await
     }
 
     fn plays(&self) -> bool {
-        self.0.upgrade().is_some_and(|handler| handler.plays())
+        self.handler
+            .upgrade()
+            .is_some_and(|handler| handler.plays())
     }
 
     fn plans(&self) -> bool {
-        self.0.upgrade().is_some_and(|handler| handler.plays())
+        self.handler
+            .upgrade()
+            .is_some_and(|handler| handler.plays())
     }
 
     async fn play(
@@ -443,13 +506,31 @@ impl LockstepLink for DirectLink {
         play: LockstepPlay,
         out: &mut (dyn TickOut + '_),
     ) -> Result<LockstepTicks, GymError> {
+        self.settle().await;
         let handler = self.handler()?;
         let cancel = CancellationToken::new();
-        let _cancel_on_drop = cancel.clone().drop_guard();
-        handler.play(play, out, &cancel).await
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let stop = cancel.clone();
+        let mut running = DirectPlay {
+            cancel,
+            task: Some(tokio::spawn(async move {
+                handler.play(play, &mut ChannelOut(tx), &stop).await
+            })),
+            abandoned: Arc::clone(&self.abandoned),
+        };
+        while let Some(ticks) = rx.recv().await {
+            out.send(ticks)?;
+        }
+        let task = running
+            .task
+            .take()
+            .expect("the play's task runs until it returns");
+        task.await
+            .map_err(|err| GymError::Closed(format!("the env's play stopped: {err}")))?
     }
 
     async fn plan(&self, plan: LockstepPlan, timeout: Option<Duration>) -> Result<(), GymError> {
+        self.settle().await;
         within(timeout, self.handler()?.plan(plan)).await
     }
 }
@@ -796,6 +877,84 @@ pub async fn serve_zenoh<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Gated {
+        events: std::sync::Mutex<Vec<&'static str>>,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    impl Gated {
+        fn note(&self, event: &'static str) {
+            self.events.lock().unwrap().push(event);
+        }
+    }
+
+    #[async_trait]
+    impl LockstepHandler for Gated {
+        async fn handle(&self, _request: Request) -> Result<LockstepReply, GymError> {
+            self.note("call");
+            Ok(LockstepReply::default())
+        }
+
+        fn plays(&self) -> bool {
+            true
+        }
+
+        async fn play(
+            &self,
+            play: LockstepPlay,
+            out: &mut (dyn TickOut + '_),
+            cancel: &CancellationToken,
+        ) -> Result<LockstepTicks, GymError> {
+            for _ in 0..play.count {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                self.note("tick");
+                self.entered.notify_one();
+                self.release.notified().await;
+                self.note("ticked");
+                out.send(LockstepTicks::default())?;
+            }
+            Ok(LockstepTicks::default())
+        }
+    }
+
+    struct Discard;
+
+    impl TickOut for Discard {
+        fn send(&mut self, _ticks: LockstepTicks) -> Result<(), GymError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_direct_play_given_up_mid_tick_finishes_that_tick_before_the_next_call() {
+        let gated = Arc::new(Gated::default());
+        let handler: Arc<dyn LockstepHandler> = gated.clone();
+        let link = DirectLink::new(Arc::downgrade(&handler));
+        let play = LockstepPlay {
+            count: 4,
+            ..LockstepPlay::default()
+        };
+        let mut discard = Discard;
+        tokio::select! {
+            _ = link.play(play, &mut discard) => panic!("the play waits on its first tick"),
+            () = gated.entered.notified() => {}
+        }
+        let reset = link.call(Request::Reset(LockstepReset::default()), None);
+        tokio::pin!(reset);
+        tokio::select! {
+            biased;
+            _ = &mut reset => panic!("the reset ran inside the play's tick"),
+            () = tokio::task::yield_now() => {}
+        }
+        gated.release.notify_one();
+        reset.await.unwrap();
+        assert_eq!(*gated.events.lock().unwrap(), ["tick", "ticked", "call"]);
+    }
 
     #[tokio::test]
     async fn a_measured_decode_survives_an_unmeasured_wire_and_adds_to_a_measured_one() {

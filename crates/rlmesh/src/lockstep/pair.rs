@@ -1337,7 +1337,7 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
     let open = Arc::new(AtomicBool::new(true));
     Ok(Paired {
         link: Arc::new(HeldLink {
-            link: DirectLink(ready.handler),
+            link: DirectLink::new(ready.handler),
             open: Arc::clone(&open),
         }),
         keep: Some(Box::new(DirectKeep { slot, open })),
