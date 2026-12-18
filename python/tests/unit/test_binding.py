@@ -489,9 +489,41 @@ def test_unchunked_warning_points_at_the_caller() -> None:
     binding.close()
 
 
+class _ShortChunk:
+    def predict(self, observation: object) -> int:
+        return 0
+
+    def predict_chunk(self, observation: object, execution_horizon: int) -> list[int]:
+        return [0]
+
+
+@pytest.mark.parametrize(
+    ("model", "category", "text"),
+    [
+        pytest.param(
+            lambda: rlmesh.Model(lambda obs: 0),
+            UserWarning,
+            "execution_horizon=2 was requested but the model defines no "
+            "predict_chunk(); running un-chunked.",
+            id="unchunked",
+        ),
+        pytest.param(
+            lambda: rlmesh.Model(_ShortChunk()),
+            RuntimeWarning,
+            "the model returned 1 actions for execution_horizon=2; replaying what "
+            "there is and re-planning early. Declare Model.native_chunk so the "
+            "horizon can be validated up front.",
+            id="short-chunk",
+        ),
+    ],
+)
 @pytest.mark.parametrize("fail", [False, True])
-def test_an_unchunked_horizon_warns_once_on_the_calling_thread(
-    fail: bool, monkeypatch: pytest.MonkeyPatch
+def test_a_horizon_warning_is_shown_once_on_the_calling_thread(
+    model: Callable[[], rlmesh.Model],
+    category: type[Warning],
+    text: str,
+    fail: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import threading
     import warnings as warnings_mod
@@ -504,24 +536,16 @@ def test_an_unchunked_horizon_warns_once_on_the_calling_thread(
             raise TypeError("warning abort")
 
     caller = threading.get_ident()
-    model = rlmesh.Model(lambda obs: 0)
     with warnings_mod.catch_warnings():
         warnings_mod.simplefilter("always")
         monkeypatch.setattr(warnings_mod, "showwarning", show)
         if fail:
             with pytest.raises(TypeError) as raised:
-                model.run(_TinyEnv(), execution_horizon=2)
+                model().run(_TinyEnv(), execution_horizon=2)
             assert str(raised.value) == "warning abort"
         else:
-            assert model.run(_TinyEnv(), execution_horizon=2).num_episodes == 1
-    assert shown == [
-        (
-            UserWarning,
-            "execution_horizon=2 was requested but the model defines no "
-            "predict_chunk(); running un-chunked.",
-            True,
-        )
-    ]
+            assert model().run(_TinyEnv(), execution_horizon=2).num_episodes == 1
+    assert shown == [(category, text, True)]
 
 
 def test_tree_set_preserves_tuple_payloads() -> None:
