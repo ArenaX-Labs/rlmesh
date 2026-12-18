@@ -64,6 +64,13 @@ fn pair_handshake_fields_round_trip() {
             .expect("decode"),
         offering
     );
+    let refusal = CtlError::new(CtlStatus::Incompatible, "no common suite");
+    let reply = encode_handshake_refusal_with_suites(&refusal, &[1, 0x8000_0001]);
+    assert_eq!(
+        decode_handshake_reply(g.add("handshake_refusal", &reply)).expect("decode"),
+        Err(refusal)
+    );
+    assert_eq!(decode_handshake_reply_suites(&reply), [1, 0x8000_0001]);
     let session = decode_handshake_request(&encode_channel_handshake(&hello)).expect("decode");
     assert_eq!(session.participant, pid("driver"));
     assert_eq!(session.noise, hello.noise);
