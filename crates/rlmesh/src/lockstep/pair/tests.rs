@@ -186,7 +186,7 @@ mod retry {
             ready: rx,
             admission: Arc::default(),
             describes: AtomicU64::new(0),
-            abandoned: AtomicU64::new(0),
+            abandoned: watch::Sender::new(0),
         });
 
         let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
@@ -320,13 +320,11 @@ mod retry {
 }
 
 mod queued {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use async_trait::async_trait;
     use rlmesh_session::wire::{Epoch, LeaseToken, LockstepReset, LockstepStep};
     use rlmesh_spaces::leaves::encode_leaf_slab;
     use rlmesh_spaces::{EnvContract, SpaceValue};
-    use tokio::sync::Semaphore;
+    use tokio::sync::{Semaphore, watch};
 
     use super::super::*;
     use super::retry::{contract, mapped, space, value};
@@ -335,8 +333,33 @@ mod queued {
 
     /// An env whose steps each wait for a permit.
     struct Gated {
-        entered: AtomicU64,
+        entered: watch::Sender<u64>,
         gate: Semaphore,
+    }
+
+    impl Gated {
+        fn new(permits: usize) -> Self {
+            Self {
+                entered: watch::Sender::new(0),
+                gate: Semaphore::new(permits),
+            }
+        }
+
+        fn entered(&self) -> u64 {
+            *self.entered.borrow()
+        }
+
+        async fn until_entered(&self, count: u64) {
+            let mut entered = self.entered.subscribe();
+            within(entered.wait_for(|n| *n >= count)).await.unwrap();
+        }
+    }
+
+    /// Bounds a wait in a test.
+    async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("the wait ends")
     }
 
     #[async_trait]
@@ -366,7 +389,11 @@ mod queued {
             _lanes: &[u32],
             _actions: Vec<SpaceValue>,
         ) -> Result<Step, crate::EnvironmentError> {
-            let n = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut n = 0;
+            self.entered.send_modify(|entered| {
+                *entered += 1;
+                n = *entered;
+            });
             self.gate.acquire().await.unwrap().forget();
             Ok(Step {
                 observations: vec![value(n as f32)],
@@ -400,10 +427,7 @@ mod queued {
             .unwrap();
         let probe = binding.pair_probe().unwrap();
         let address = binding.address();
-        let env = Arc::new(Gated {
-            entered: AtomicU64::new(0),
-            gate: Semaphore::new(0),
-        });
+        let env = Arc::new(Gated::new(0));
         let shutdown = CancellationToken::new();
         let options = ServeOptions {
             stop_timeout,
@@ -443,14 +467,6 @@ mod queued {
         })
     }
 
-    async fn until(what: &str, done: impl Fn() -> bool) {
-        let started = std::time::Instant::now();
-        while !done() {
-            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    }
-
     /// A driver's link, and its hold, which closes the link once dropped.
     async fn driver(
         address: &str,
@@ -475,22 +491,16 @@ mod queued {
             let link = link.clone();
             async move { link.call(step(1), None).await }
         });
-        until("the first step runs", || {
-            served.env.entered.load(Ordering::SeqCst) == 1
-        })
-        .await;
+        served.env.until_entered(1).await;
 
         let second = link.call(step(2), Some(Duration::from_millis(300))).await;
         assert!(matches!(second, Err(GymError::Timeout(_))), "{second:?}");
-        until("the env drops the second step", || {
-            served.probe.abandoned() == 1
-        })
-        .await;
+        within(served.probe.until_abandoned(1)).await;
         served.env.gate.add_permits(8);
         first.await.unwrap().unwrap();
-        assert_eq!(served.env.entered.load(Ordering::SeqCst), 1);
+        assert_eq!(served.env.entered(), 1);
         link.call(step(3), None).await.unwrap();
-        assert_eq!(served.env.entered.load(Ordering::SeqCst), 2);
+        assert_eq!(served.env.entered(), 2);
         served.shutdown.cancel();
     }
 
@@ -503,27 +513,15 @@ mod queued {
             let old = old.clone();
             async move { old.call(step(1), None).await }
         });
-        until("the old driver's step runs", || {
-            served.env.entered.load(Ordering::SeqCst) == 1
-        })
-        .await;
+        served.env.until_entered(1).await;
         let queued = tokio::spawn({
             let old = old.clone();
             async move { old.call(step(2), None).await }
         });
-        until("the old driver's second step queues", || {
-            served
-                .probe
-                .stats()
-                .is_some_and(|stats| stats.requests >= 5)
-        })
-        .await;
+        within(served.probe.until_calls(2)).await;
 
         let (new, _new_held) = driver(&served.address, Some("evaluator")).await;
-        until("the env drops the old driver's queued step", || {
-            served.probe.abandoned() == 1
-        })
-        .await;
+        within(served.probe.until_abandoned(1)).await;
         let next = tokio::spawn({
             let new = new.clone();
             async move { new.call(step(1), None).await }
@@ -535,7 +533,7 @@ mod queued {
             "the old driver's queued step fails"
         );
         let _ = running.await;
-        assert_eq!(served.env.entered.load(Ordering::SeqCst), 2);
+        assert_eq!(served.env.entered(), 2);
         served.shutdown.cancel();
     }
 
@@ -548,10 +546,7 @@ mod queued {
             let link = link.clone();
             async move { link.call(step(1), None).await }
         });
-        until("the step runs", || {
-            served.env.entered.load(Ordering::SeqCst) == 1
-        })
-        .await;
+        served.env.until_entered(1).await;
         served.shutdown.cancel();
         let stopped = tokio::time::timeout(Duration::from_secs(10), served.serve)
             .await
@@ -575,10 +570,7 @@ mod queued {
             let link = link.clone();
             async move { link.call(step(1), None).await }
         });
-        until("the step runs", || {
-            served.env.entered.load(Ordering::SeqCst) == 1
-        })
-        .await;
+        served.env.until_entered(1).await;
 
         let mut release = Box::pin(paired.keep.unwrap().release());
         assert!(
@@ -591,7 +583,10 @@ mod queued {
             .expect("the hung call ends once the link closes")
             .unwrap();
         assert!(matches!(ended, Err(GymError::Closed(_))), "{ended:?}");
-        until("the env is free", || served.probe.live().is_empty()).await;
+        let _next = reach(&served.address, None, Duration::from_secs(10), false)
+            .await
+            .unwrap()
+            .expect("the env is free for another driver");
         assert!(matches!(
             link.call(reset(), None).await,
             Err(GymError::Closed(_))
@@ -610,10 +605,7 @@ mod queued {
     async fn a_closed_direct_clients_clones_cannot_step_the_next_drivers_env() {
         let address = format!("{}/direct", reserve_in_process());
         let binding = bind_env(&address, false).await.unwrap();
-        let env = Arc::new(Gated {
-            entered: AtomicU64::new(0),
-            gate: Semaphore::new(64),
-        });
+        let env = Arc::new(Gated::new(64));
         let shutdown = CancellationToken::new();
         tokio::spawn(binding.serve(env.clone(), ServeOptions::default(), shutdown.clone()));
 
@@ -632,10 +624,10 @@ mod queued {
             matches!(clone.call(step(1), None).await, Err(GymError::Closed(_))),
             "a clone of a closed client is closed"
         );
-        assert_eq!(env.entered.load(Ordering::SeqCst), 0);
+        assert_eq!(env.entered(), 0);
         second.link.call(reset(), None).await.unwrap();
         second.link.call(step(1), None).await.unwrap();
-        assert_eq!(env.entered.load(Ordering::SeqCst), 1);
+        assert_eq!(env.entered(), 1);
         shutdown.cancel();
     }
 }

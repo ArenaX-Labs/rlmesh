@@ -45,6 +45,8 @@ impl Admission {
         let at = state.next;
         state.next += 1;
         state.unfinished.insert(at, Entry { whole, generation });
+        drop(state);
+        self.changed.notify_waiters();
         Ticket {
             admission: Arc::clone(self),
             at,
@@ -69,11 +71,16 @@ impl Admission {
 
     /// Waits until no call is queued or running.
     pub(super) async fn until_idle(&self) {
+        self.until(|unfinished| unfinished == 0).await;
+    }
+
+    /// Waits until the number of calls queued or running meets `done`.
+    pub(super) async fn until(&self, done: impl Fn(usize) -> bool) {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.idle() {
+            if done(self.lock().unfinished.len()) {
                 return;
             }
             changed.await;

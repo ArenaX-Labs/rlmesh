@@ -337,7 +337,7 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
         ready: rx,
         admission: Arc::default(),
         describes: AtomicU64::new(0),
-        abandoned: AtomicU64::new(0),
+        abandoned: watch::Sender::new(0),
     });
     let handler = PairEnv(shared.clone());
     LISTENS.fetch_add(1, Ordering::Relaxed);
@@ -537,7 +537,7 @@ struct PairShared {
     ready: ReadyRx,
     admission: Arc<admit::Admission>,
     describes: AtomicU64,
-    abandoned: AtomicU64,
+    abandoned: watch::Sender<u64>,
 }
 
 fn failure(err: &GymError) -> LockstepResult {
@@ -642,13 +642,13 @@ impl PairShared {
         tokio::select! {
             () = ticket.turn() => {}
             () = answers.cancelled() => {
-                self.abandoned.fetch_add(1, Ordering::Relaxed);
+                self.abandoned.send_modify(|n| *n += 1);
                 return;
             }
         }
         // A call cancelled or a server stopped while it queued never reaches the env.
         if answers.is_cancelled() {
-            self.abandoned.fetch_add(1, Ordering::Relaxed);
+            self.abandoned.send_modify(|n| *n += 1);
             return;
         }
         let handler = match &*self.ready.borrow() {
@@ -731,7 +731,18 @@ impl PairProbe {
     /// Env calls it dropped unrun because their caller cancelled them or went away while they
     /// queued.
     pub fn abandoned(&self) -> u64 {
-        self.shared.abandoned.load(Ordering::Relaxed)
+        *self.shared.abandoned.borrow()
+    }
+
+    /// Waits until it has dropped `count` env calls unrun.
+    pub async fn until_abandoned(&self, count: u64) {
+        let mut abandoned = self.shared.abandoned.subscribe();
+        let _ = abandoned.wait_for(|n| *n >= count).await;
+    }
+
+    /// Waits until at least `count` env calls are queued or running.
+    pub async fn until_calls(&self, count: usize) {
+        self.shared.admission.until(|n| n >= count).await;
     }
 }
 

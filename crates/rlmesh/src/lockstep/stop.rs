@@ -78,24 +78,42 @@ mod tests {
     async fn a_drain_gives_up_at_its_deadline_while_a_call_holds_on() {
         let order = RwLock::new(());
         let held = order.read().await;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        assert!(!drain_order(&order, deadline).await);
-        assert_eq!(Instant::now(), deadline);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut drained = std::pin::pin!(drain_order(&order, deadline));
+        assert!(futures::poll!(drained.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_millis(1_999)).await;
+        assert!(futures::poll!(drained.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(
+            futures::poll!(drained.as_mut()),
+            std::task::Poll::Ready(false)
+        );
         drop(held);
-        assert!(drain_order(&order, Instant::now() + Duration::from_secs(2)).await);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_drain_waits_for_a_call_that_finishes_in_time_and_for_its_answer_to_leave() {
-        let order = std::sync::Arc::new(RwLock::new(()));
-        let held = order.clone().read_owned().await;
-        let started = Instant::now();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            drop(held);
-        });
-        assert!(drain_order(&order, started + Duration::from_secs(2)).await);
-        assert_eq!(started.elapsed(), Duration::from_millis(300) + REPLY_GRACE);
+        let order = RwLock::new(());
+        let held = order.read().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut drained = std::pin::pin!(drain_order(&order, deadline));
+        assert!(futures::poll!(drained.as_mut()).is_pending());
+        drop(held);
+        assert!(
+            futures::poll!(drained.as_mut()).is_pending(),
+            "the answer is still leaving"
+        );
+        tokio::time::advance(REPLY_GRACE - Duration::from_millis(1)).await;
+        assert!(futures::poll!(drained.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(
+            futures::poll!(drained.as_mut()),
+            std::task::Poll::Ready(true)
+        );
+        assert!(
+            drain_order(&order, deadline).await,
+            "an idle server drains at once"
+        );
     }
 
     #[tokio::test]
