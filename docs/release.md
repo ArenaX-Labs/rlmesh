@@ -120,7 +120,7 @@ crates.io allows trusted publishing only for a crate that already exists. So pub
 
 0.2 publishes the Python wheels to PyPI and, once `RLMESH_PUBLISH_CRATES` is `1`, those Rust crates to crates.io. Every release also gets a GitHub Release, built from its tag and curated changelog, with no assets attached.
 
-0.2 does not publish the C and C++ library, the C# and Unity packages, the Unreal plugin, the ESP32 board library or the npm package. The C/C++ and ESP32 release steps stay in `release.yml` behind `if: false`. CI does not build or test the C#, Unity, Node or browser bindings.
+0.2 does not publish the C and C++ library, the C# and Unity packages, the Unreal plugin, the ESP32 board library or the npm package. CI does not build or test the C#, Unity, ESP32, Node or browser bindings.
 
 `release.py --github-release` marks a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`) with `--prerelease`, so it stays out of "Latest". A final `X.Y.Z` becomes Latest.
 
