@@ -47,6 +47,7 @@ pub(crate) struct Ticker {
     pub(crate) fail_at: Option<u64>,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
+    stepped: tokio::sync::Notify,
     pub(crate) plans: Mutex<Vec<Planned>>,
     pub(crate) renders: AtomicU64,
 }
@@ -61,8 +62,22 @@ impl Ticker {
             fail_at: None,
             state: Mutex::new(vec![(0, 0.0); lanes as usize]),
             steps: AtomicU64::new(0),
+            stepped: tokio::sync::Notify::new(),
             plans: Mutex::default(),
             renders: AtomicU64::new(0),
+        }
+    }
+
+    /// Waits until it has started `count` steps.
+    pub(crate) async fn until_steps(&self, count: u64) {
+        loop {
+            let stepped = self.stepped.notified();
+            tokio::pin!(stepped);
+            stepped.as_mut().enable();
+            if self.steps.load(Ordering::SeqCst) >= count {
+                return;
+            }
+            stepped.await;
         }
     }
 
@@ -123,6 +138,7 @@ impl Served for Ticker {
             tokio::time::sleep(self.pause).await;
         }
         let n = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
+        self.stepped.notify_waiters();
         if self.fail_at == Some(n) {
             return Err(EnvironmentError {
                 code: ErrorCode::Internal,

@@ -842,7 +842,9 @@ mod play {
             "the play stopped between ticks, before the reset ran: {after_reset} steps"
         );
         assert_eq!(env.state.lock().unwrap()[0].0, 0, "the reset came last");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let later =
+            tokio::time::timeout(Duration::from_millis(200), env.until_steps(after_reset + 1));
+        assert!(later.await.is_err(), "no tick after it");
         assert_eq!(
             env.steps.load(Ordering::SeqCst),
             after_reset,
@@ -873,9 +875,7 @@ mod play {
             let mut out = Collect::default();
             link.play(lane0, &mut out).await.map(|_| ())
         });
-        while env.steps.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        env.until_steps(1).await;
         let other = paired.link.render(1, None).await.unwrap().unwrap();
         assert_eq!(&other[..], b"frame 1 0");
         let same = paired.link.render(0, None).await.unwrap().unwrap();
@@ -1087,9 +1087,7 @@ mod play {
                 out
             })
         };
-        while env.steps.load(Ordering::SeqCst) < 3 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        env.until_steps(3).await;
         let now = raw.now();
         let retried = raw.core.retry(sent.request_id, now).unwrap();
         let replies = raw.ask(retried).await;
