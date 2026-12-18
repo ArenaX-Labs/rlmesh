@@ -323,8 +323,14 @@ def test_run_on_an_open_handle_explains_the_lease_conflict() -> None:
 
 
 class _ScriptedViewer:
-    def __init__(self, skip_after: tuple[int, ...] = (), quit_after: int = 0) -> None:
+    def __init__(
+        self,
+        skip_after: tuple[int, ...] = (),
+        quit_after: int = 0,
+        quit_once_fed: int = 1,
+    ) -> None:
         self.skip_after, self.quit_after = skip_after, quit_after
+        self.quit_once_fed = quit_once_fed
         self.steps = 0
         self.feeds: list[tuple[int, int]] = []
         self.held: list[bool] = []
@@ -341,7 +347,8 @@ class _ScriptedViewer:
         return self.steps in self.skip_after
 
     def quit_requested(self) -> bool:
-        return self.steps == self.quit_after
+        fed = {episode for episode, _ in self.feeds}
+        return 0 < self.quit_after <= self.steps and len(fed) >= self.quit_once_fed
 
     def close(self, *, hold: bool = True) -> None:
         self.held.append(hold)
@@ -377,7 +384,7 @@ def test_a_viewer_quit_returns_the_partial_result(
 def test_a_viewer_quit_ends_every_lane_of_a_driver_reset_lane_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    viewer = _ScriptedViewer(quit_after=4)
+    viewer = _ScriptedViewer(quit_after=4, quit_once_fed=2)
     _watch(monkeypatch, viewer)
     lanes = [CountEnv(episode_len=0), CountEnv(episode_len=0)]
     server = rlmesh.EnvServer(cast("Any", lanes), ":0/env")
