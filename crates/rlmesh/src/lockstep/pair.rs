@@ -1282,6 +1282,22 @@ pub(crate) async fn reach(
     }))
 }
 
+/// Whether a driver's pair settings can dial at all: its suites resolve (`RLMESH_PAIR_SUITES`
+/// included) and pass the post-quantum integrity guard beside its least protection. A robot
+/// session never reads them: its handshake is the classical suite whatever they say.
+///
+/// # Errors
+/// The [`GymError`] a pair dial under them would fail with.
+pub(crate) fn pair_policy(
+    options: Option<&crate::lockstep::ConnectOptions>,
+) -> Result<(), GymError> {
+    let suites = channel::allowed_suites(options.and_then(|o| o.suites.as_ref()))?;
+    let min = least(options.and_then(|o| o.min_protection))?;
+    let allow = options.is_some_and(|o| o.post_quantum_integrity);
+    channel::check_suite_policy(&suites, min, allow)?;
+    Ok(())
+}
+
 /// The least protection a driver accepts: `explicit`, else what `RLMESH_PAIR_MIN_PROTECTION`
 /// names, else integrity.
 pub(crate) fn least(

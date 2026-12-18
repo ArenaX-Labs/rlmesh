@@ -1002,6 +1002,23 @@ async fn attach_robot(
     )
     .map_err(|e| GymError::Config(e.to_string()))?;
     let deadline = tokio::time::Instant::now() + options.timeout;
+    let policy = if pair::served_here(address) {
+        Ok(())
+    } else {
+        pair::pair_policy(Some(options))
+    };
+    if let Err(refused) = policy {
+        // Only a robot session's host answering is reason to go on: a pair server is never
+        // dialled under settings that refuse it, and the robot session ignores them.
+        return match attach_driver(address, options, deadline, |s| {
+            s.parts.iter().any(|p| p.owner == robot)
+        })
+        .await
+        {
+            Ok(attached) => Ok((Reached::Session(Box::new(attached)), robot)),
+            Err(_) => Err(refused),
+        };
+    }
     if let Some(paired) = pair::reach(
         address,
         options.id.as_deref(),
