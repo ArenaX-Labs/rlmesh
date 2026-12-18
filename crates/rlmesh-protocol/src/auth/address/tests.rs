@@ -155,3 +155,27 @@ fn an_extensions_debug_output_never_shows_its_value() {
     assert!(!format!("{key:?}").contains(&secret));
     assert!(!format!("{:?}", key.extensions()).contains(&secret));
 }
+
+#[test]
+fn an_address_key_has_one_spelling_and_an_uppercase_one_is_refused() {
+    let text = base();
+    let key: AddressKey = text.parse().expect("lowercase");
+    assert_eq!(key.to_string(), text);
+    let (secret, host) = text.split_once('.').unwrap();
+    for alias in [
+        text.to_uppercase(),
+        format!("{}.{host}", secret.to_uppercase()),
+        format!("{secret}.{}", host.to_uppercase()),
+        format!("{}{}.{host}", &secret[..1].to_uppercase(), &secret[1..]),
+    ] {
+        let err = alias.parse::<AddressKey>().unwrap_err();
+        assert_eq!(err, AddressKeyError::NotAsPrinted, "{alias}");
+        assert!(err.to_string().contains("exactly as printed"));
+    }
+    let padded = format!("{}b.{host}", &secret[..51]);
+    assert_eq!(
+        padded.parse::<AddressKey>(),
+        Err(AddressKeyError::Malformed),
+        "padding bits set"
+    );
+}

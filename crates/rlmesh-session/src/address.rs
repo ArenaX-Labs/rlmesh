@@ -25,6 +25,10 @@
 //! ([`LOCAL_KEY`] in [`daemon_dir`], 0600), so one user's scripts meet by name at the
 //! daemon.
 //!
+//! **One spelling.** The secret and the host key are each 52 characters of lowercase unpadded
+//! base32 (`a-z2-7`, the last character's spare bits zero), exactly as printed; an uppercase or
+//! otherwise different spelling of the same bytes is refused.
+//!
 //! **Key extensions.** After the host key, a key may carry up to eight extension fields,
 //! `#{secret}.{host}.{field}…`, so a later release can add to an address that this one still
 //! reads. A field is `{marker}{tag}{value}`: the marker `c` (critical) or `n` (non-critical),

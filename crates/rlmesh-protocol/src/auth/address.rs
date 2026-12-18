@@ -72,6 +72,10 @@ pub enum AddressKeyError {
     /// Not `{secret}.{host key}`: two 52-character base32 parts.
     #[error("not {{secret}}.{{host key}}")]
     Malformed,
+    /// The secret or host key in a spelling other than the one printed: lowercase unpadded
+    /// base32 is the only spelling of an address key.
+    #[error("not as printed: an address key is lowercase; use the address exactly as printed")]
+    NotAsPrinted,
     /// An extension field that breaks the grammar: its reason, never its value.
     #[error("extension field {field} is not canonical: {why}")]
     Extension {
@@ -206,6 +210,15 @@ fn decode_value(text: &str) -> Option<Vec<u8>> {
     (acc & ((1 << bits) - 1) == 0).then_some(out)
 }
 
+/// The 32 bytes of one base32 part of an address key, only in the spelling [`base32`] prints.
+fn canonical(text: &str) -> Result<[u8; 32], AddressKeyError> {
+    let bytes = unbase32(text).ok_or(AddressKeyError::Malformed)?;
+    if text.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(AddressKeyError::NotAsPrinted);
+    }
+    Ok(bytes)
+}
+
 fn extensions(rest: &str) -> Result<Vec<Extension>, AddressKeyError> {
     let mut out: Vec<Extension> = Vec::new();
     for (at, text) in rest.split('.').enumerate() {
@@ -276,7 +289,10 @@ pub fn link_password(secret: &[u8; 32]) -> Zeroizing<String> {
 impl FromStr for AddressKey {
     type Err = AddressKeyError;
 
-    /// Reads `{secret}.{host key}[.{extension}]…`; see [`Extension`] for a field's grammar.
+    /// Reads `{secret}.{host key}[.{extension}]…`; see [`Extension`] for a field's grammar. The
+    /// secret and the host key are each the 52 characters [`base32`] prints: lowercase, unpadded,
+    /// with the last character's spare bits zero. Any other spelling, uppercase included, is
+    /// refused, so an address key has exactly one text.
     /// Fields are at most [`MAX_EXTENSIONS`], their tags distinct and ascending, and the whole
     /// key at most [`MAX_KEY_TEXT`] characters. An unknown non-critical field is kept (so the
     /// key displays and compares as written) and ignored; an unknown critical one is refused.
@@ -290,8 +306,8 @@ impl FromStr for AddressKey {
             .split_once('.')
             .map_or((rest, None), |(host, rest)| (host, Some(rest)));
         Ok(Self {
-            secret: Zeroizing::new(unbase32(secret).ok_or(AddressKeyError::Malformed)?),
-            host: unbase32(host).ok_or(AddressKeyError::Malformed)?,
+            secret: Zeroizing::new(canonical(secret)?),
+            host: canonical(host)?,
             extensions: rest.map(extensions).transpose()?.unwrap_or_default(),
         })
     }
