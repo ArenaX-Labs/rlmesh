@@ -61,6 +61,8 @@ struct Playing<E> {
     chunk: usize,
     /// A play's tick at this offset never finishes: it waits until the play is cancelled.
     stall_at: Option<usize>,
+    /// A step of a lane that has run this many ticks since its reset fails, either way.
+    fail_at: Option<u64>,
 }
 
 impl<E> Playing<E> {
@@ -71,6 +73,7 @@ impl<E> Playing<E> {
             lane_ticks: Arc::new(Mutex::new(vec![0; lanes])),
             chunk: 1,
             stall_at: None,
+            fail_at: None,
         }
     }
 
@@ -84,6 +87,19 @@ impl<E> Playing<E> {
         for lane in lanes {
             ticks[lane] = if reset { 0 } else { ticks[lane] + 1 };
         }
+    }
+
+    fn fails(&self, env_indices: &[u32]) -> Result<(), RuntimeError> {
+        let ticks = self.lane_ticks.lock().unwrap();
+        let lane = env_indices.first().map_or(0, |&lane| lane as usize);
+        if Some(ticks[lane]) == self.fail_at {
+            return Err(RuntimeError::env_rpc(
+                "step",
+                0,
+                std::io::Error::other(format!("tick {} failed", ticks[lane])),
+            ));
+        }
+        Ok(())
     }
 
     fn frame(&self, lane: u32) -> Bytes {
@@ -100,6 +116,7 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
     }
 
     async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        self.fails(&request.env_indices)?;
         self.asked.steps.fetch_add(1, Ordering::SeqCst);
         self.count(&request.env_indices, false);
         self.inner.step(request).await
@@ -130,6 +147,7 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
             if self.stall_at == Some(offset) {
                 std::future::pending::<()>().await;
             }
+            self.fails(&request.env_indices)?;
             if every > 1 && offset % every == 0 {
                 let block = request.actions[offset..count.min(offset + every)].to_vec();
                 self.plan(request.env_indices.clone(), block).await?;
@@ -294,11 +312,25 @@ async fn run_stalling(
     plays: bool,
     stall_at: Option<usize>,
 ) -> Ran {
+    run_on(shape, pace, hooks, tweak, plays, stall_at, None).await
+}
+
+/// [`run_stalling`], with a lane's step failing once it has run `fail_at` ticks.
+async fn run_on(
+    shape: Shape,
+    pace: Pace,
+    hooks: Arc<dyn RuntimeHooks>,
+    tweak: &Tweak,
+    plays: bool,
+    stall_at: Option<usize>,
+    fail_at: Option<u64>,
+) -> Ran {
     switch(plays);
     let echo = EchoVectorEnv::new(0, shape.lengths.to_vec());
     let mut env = Playing::new(echo.clone(), shape.lengths.len());
     env.chunk = pace.env_chunk as usize;
     env.stall_at = stall_at;
+    env.fail_at = fail_at;
     let asked = Arc::clone(&env.asked);
     let model = EchoModel {
         chunk: pace.every as usize,
@@ -678,6 +710,21 @@ async fn an_observing_hook_gets_every_tick_and_a_hook_ending_an_episode_mid_play
         0,
         "an unseeded run whose hooks may end an episode takes one request per tick"
     );
+    let partly: &Tweak = &|spec| {
+        spec.base_seed = None;
+        spec.episode_seeds = vec![5];
+        spec.max_episodes = Some(3);
+    };
+    let (_, on) = both_ways(shape, pace, watched(Some(2)), partly).await;
+    assert_eq!(
+        on.asked.plays.load(Ordering::SeqCst),
+        0,
+        "one seed for three episodes leaves two unseeded: one request per tick"
+    );
+    assert_eq!(
+        on.report.unwrap().transport.as_deref(),
+        Some("one request per tick: a hook may end an episode and not every episode is seeded")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -753,6 +800,32 @@ async fn a_lane_ended_by_a_hook_with_no_episode_left_to_start_gives_up_its_stall
     .expect("the run ends: the play its idle lane left behind is dropped");
     assert!(ran.outcome.is_ok(), "{:?}", ran.outcome.err());
     assert!(ran.asked.plays.load(Ordering::SeqCst) > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_failing_mid_play_fails_the_run_at_that_step_as_it_does_tick_by_tick() {
+    let _env = lock();
+    let mut why = Vec::new();
+    for plays in [false, true] {
+        let ran = run_on(
+            SINGLE_DRIVER_RESET,
+            PACES[0],
+            noop(),
+            &|_| {},
+            plays,
+            None,
+            Some(2),
+        )
+        .await;
+        assert_eq!(
+            ran.asked.plays.load(Ordering::SeqCst) > 0,
+            plays,
+            "plays {plays}"
+        );
+        why.push(ran.outcome.unwrap_err());
+    }
+    assert!(why[0].contains("tick 2 failed"), "{}", why[0]);
+    assert_eq!(why[1], why[0], "the same step either way");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

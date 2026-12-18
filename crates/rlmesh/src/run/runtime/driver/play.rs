@@ -147,6 +147,8 @@ pub(super) struct Play {
     request_bytes: u64,
     received_bytes: u64,
     applied: u32,
+    /// The step of the tick the loop awaits: a failure of the play is that step's.
+    awaited: i64,
 }
 
 impl Play {
@@ -411,6 +413,7 @@ where
                 RuntimeError::Protocol("a play's next tick is already awaited".into())
             })?;
             play.pending += 1;
+            play.awaited = dispatched.step;
             let generation = play.generation;
             groups[gid].phase = EnvPhase::Stepping;
             spawn_tick_wait(env_ops, gid, generation, rx, timeout, timeout_error);
@@ -629,6 +632,7 @@ where
             request_bytes,
             received_bytes: 0,
             applied: 0,
+            awaited: dispatched.step,
         });
         let mut env = group
             .env
@@ -679,7 +683,7 @@ where
             Ok(None) => {
                 play.drained = true;
                 return match play.done.take() {
-                    Some(done) => Err(early_end(done, play.applied)),
+                    Some(done) => Err(early_end(done, play.applied, play.awaited)),
                     None => Ok(()),
                 };
             }
@@ -757,7 +761,7 @@ where
             .filter(|play| play.generation == generation && !play.dropped)
         {
             if play.drained {
-                failed = Some(early_end(result, play.applied));
+                failed = Some(early_end(result, play.applied, play.awaited));
             } else {
                 play.done = Some(result);
             }
@@ -808,9 +812,9 @@ where
 }
 
 /// Why a play's stream ended before the tick the driver waited for.
-fn early_end(done: Result<PlayEnded, RuntimeError>, applied: u32) -> RuntimeError {
+fn early_end(done: Result<PlayEnded, RuntimeError>, applied: u32, awaited: i64) -> RuntimeError {
     match done {
-        Err(err) => err,
+        Err(err) => err.at_step(awaited),
         Ok(end) => RuntimeError::Protocol(format!(
             "the env ended a play after {} ticks ({}), and the driver applied {applied} and \
              waited for another",
