@@ -327,6 +327,10 @@ impl ModelHandler for ServedModel {
                 encode_ns: timing.encode_ns.unwrap_or(0),
                 queue_ns: timing.queue_ns.unwrap_or(0),
                 in_flight: timing.in_flight.unwrap_or(0),
+                prepare_ns: timing.prepare_ns.unwrap_or(0),
+                lock_wait_ns: timing.lock_wait_ns.unwrap_or(0),
+                forward_ns: timing.forward_ns.unwrap_or(0),
+                rows: timing.rows.map_or(0, u64::from),
                 ..crate::timing::EndpointPhases::default()
             },
         ))

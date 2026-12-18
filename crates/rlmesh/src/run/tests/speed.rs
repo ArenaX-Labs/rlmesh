@@ -196,6 +196,7 @@ fn walk(actions: &Actions) -> crate::adapters::Tagged<Walk> {
 type Episode = (Option<i64>, Option<i64>, i64, u64, bool);
 
 struct Outcome {
+    telemetry: std::collections::BTreeSet<(String, String)>,
     episodes: Vec<Episode>,
     actions: BTreeMap<i64, Vec<u64>>,
     widest: usize,
@@ -260,6 +261,11 @@ fn evaluate(served: Option<usize>, knobs: Knobs) -> Outcome {
             results
         }
     };
+    let telemetry = results
+        .iter()
+        .flat_map(|r| &r.as_ref().unwrap().telemetry)
+        .map(|row| (row.op.clone(), row.metric.clone()))
+        .collect();
     let merged = merge_results(results.iter().map(|r| r.as_ref().unwrap()));
     let mut episodes: Vec<Episode> = merged
         .episodes
@@ -269,6 +275,7 @@ fn evaluate(served: Option<usize>, knobs: Knobs) -> Outcome {
     episodes.sort();
     let actions = actions.lock().unwrap().clone();
     Outcome {
+        telemetry,
         episodes,
         actions,
         widest: knobs.widest.load(Ordering::Relaxed),
@@ -311,6 +318,20 @@ fn a_stepped_runs_results_do_not_depend_on_batching_the_prepare_stage_or_delays(
         assert_eq!(outcome.episodes, reference.episodes, "{name}: episodes");
         assert_eq!(outcome.actions, reference.actions, "{name}: actions");
         assert_eq!(prepare, outcome.prepared > 0, "{name}: prepare ran");
+        let has = |op: &str, metric: &str| {
+            outcome
+                .telemetry
+                .contains(&(op.to_string(), metric.to_string()))
+        };
+        for metric in ["predict.forward", "predict.lock_wait", "predict.rows"] {
+            assert!(has("model.predict", metric), "{name}: {metric}");
+        }
+        assert_eq!(has("model.predict", "predict.prepare"), prepare, "{name}");
+        for op in ["model.predict", "env.step", "env.reset"] {
+            for metric in ["request.bytes", "response.bytes"] {
+                assert!(has(op, metric), "{name}: {op} {metric}");
+            }
+        }
         match served {
             Some(1) | None => assert_eq!(outcome.widest, 1, "{name}: rows per forward"),
             Some(_) => widest_full_batch = widest_full_batch.max(outcome.widest),
