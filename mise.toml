@@ -173,7 +173,7 @@ env = { NEXTEST_PROFILE = "mutants" }
 run = "python tools/dev/mutants.py"
 
 [tasks."test:ci"]
-description = "Everything CI tests: test (with the conformance run), API surface, examples, tool and system-harness tests, slow Rust tests, and the installed-wheel system profile against a freshly built local wheel"
+description = "Everything CI tests: test (with the conformance run), API surface, examples, tool and system-harness tests, slow Rust tests, this tree against the last release from PyPI, and the installed-wheel system profile against a freshly built local wheel"
 run = [
   "mise run test",
   "mise run test:python:api-surface",
@@ -181,6 +181,7 @@ run = [
   "mise run test:python:examples",
   "mise run test:system:harness",
   "mise run test:tools",
+  "mise run test:python:wire-previous",
   "mise run build:python",
   "mise run test:system",
 ]
@@ -379,7 +380,6 @@ run = [
   "mise run test:system:heavy",
   "mise run test:python:floors",
   "mise run test:python:mujoco",
-  "mise run test:python:wire-previous",
   "mise run test:sandbox:docker --require",
 ]
 

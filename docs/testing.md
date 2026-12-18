@@ -100,7 +100,7 @@ Each crate's `[mutants.*]` entry lists the nextest arguments its mutants run und
 
 ## What CI runs
 
-`test:ci` is the one test entry point CI runs after `check`. It runs `test` (which includes the conformance run), the API surface tests, the slow Rust tests, the example programs, and the tool and system harness tests. Then it builds a local wheel and runs the installed-artifact system profile against it.
+`test:ci` is the one test entry point CI runs after `check`. It runs `test` (which includes the conformance run), the API surface tests, the slow Rust tests, the example programs, the tool and system harness tests, and [the previous-release test](#the-previous-release-test). Then it builds a local wheel and runs the installed-artifact system profile against it.
 
 `mise run ci` runs the pull request job's three tasks in order: `check`, `test:ci` and `test:cpp:package`.
 
@@ -210,7 +210,11 @@ A runner relies on these rules:
 
 ## The release check
 
-`mise run release:check` is the local release gate. It includes the sandbox Docker gate with `--require`, so the release machine needs a Docker daemon. It also runs `test:python:wire-previous`, which installs the last release from PyPI and serves an env on each side for the other to drive. When the session wire revision has changed since, both refuse each other by name over a robot session; on the env path, each side that can tell names both revisions (a release from before the pair channel cannot, so the env server it dials logs them). When the pair revision has changed, both refuse each other by name on the env path, and when only the session wire revision has, the env path connects. It skips when neither revision has changed.
+`mise run release:check` is the local release gate. It runs `test:ci`, so it includes the previous-release test, and it includes the sandbox Docker gate with `--require`, so the release machine needs a Docker daemon.
+
+## The previous-release test
+
+`test:python:wire-previous` installs the last release from PyPI and serves an env on each side for the other to drive. `test:ci` runs it, so every pull request checks it; `test` does not, so the inner loop stays offline. It needs network access to PyPI and fails, quoting uv's error, when it cannot install the release. When the session wire revision has changed since, both refuse each other by name over a robot session; on the env path, each side that can tell names both revisions (a release from before the pair channel cannot, so the env server it dials logs them). When the pair revision has changed, both refuse each other by name on the env path, and when only the session wire revision has, the env path connects. It skips when neither revision has changed.
 
 ## When check:parity or conformance fails
 
