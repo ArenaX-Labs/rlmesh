@@ -1080,8 +1080,8 @@ pub async fn connect_model(
             reached.close().await;
             return Err(GymError::Config(format!(
                 "robot {robot} keeps wall-clock time: a model runs a robot that keeps lockstep \
-                 time (realtime.Robot(..., clock=Clock.LOCKSTEP)), and a realtime.Controller \
-                 drives a wall-clock one"
+                 time (rlmesh.realtime.Robot(..., clock=rlmesh.realtime.Clock.LOCKSTEP)), and \
+                 rlmesh.realtime.Controller drives a wall-clock one"
             )));
         }
         let view = view_of(reached, &address, robot.clone(), None, options).await?;

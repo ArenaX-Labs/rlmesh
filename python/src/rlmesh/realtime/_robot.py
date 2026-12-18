@@ -152,7 +152,10 @@ class Robot(Generic[ArrayT]):
         try:
             self._clock = Clock(clock)
         except ValueError:
-            raise ValueError(f"clock={clock!r}: Clock.WALL or Clock.LOCKSTEP") from None
+            raise ValueError(
+                f"clock={clock!r}: rlmesh.realtime.Clock.WALL or "
+                "rlmesh.realtime.Clock.LOCKSTEP"
+            ) from None
         self._name = name
         self._address = _address(session)
         self._timeout = timeout
@@ -303,7 +306,8 @@ class Robot(Generic[ArrayT]):
         """
         if self._clock is not Clock.LOCKSTEP:
             raise RuntimeError(
-                f"{self.name} runs on the wall clock: Robot(..., clock=Clock.LOCKSTEP)"
+                f"{self.name} runs on the wall clock: "
+                "rlmesh.realtime.Robot(..., clock=rlmesh.realtime.Clock.LOCKSTEP)"
             )
         lockstep = cast("V2LockstepRobot", self._live)
 
