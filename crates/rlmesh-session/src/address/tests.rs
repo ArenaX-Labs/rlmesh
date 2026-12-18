@@ -955,3 +955,28 @@ fn an_http2_servers_first_frame_reads_as_one() {
     assert_eq!(foreign(&[0, 0, 0, 4]), Foreign::Other);
     assert_eq!(foreign(&[0, 0, 0, 4, 0, 0, 0, 0, 1]), Foreign::Other);
 }
+
+#[test]
+#[allow(unsafe_code)]
+fn a_daemon_key_with_an_unknown_critical_extension_is_refused_never_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, key) = launch_identity().unwrap();
+    std::fs::create_dir_all(dir.path()).unwrap();
+    std::fs::write(dir.path().join(LOCAL_KEY), format!("{key}.crl")).unwrap();
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var(STATE_DIR_VAR, dir.path()) };
+    let base: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let Err(err) = credential(base, None) else {
+        panic!("a critical extension the daemon's key carries was passed over")
+    };
+    let text = err.to_string();
+    assert!(text.contains("\"rl\""), "{text}");
+    assert!(!text.contains(&key.to_string()[..20]), "{text}");
+    std::fs::write(dir.path().join(LOCAL_KEY), format!("{key}.naa")).unwrap();
+    assert_eq!(
+        credential(base, None).unwrap().device_public(),
+        key.credential().device_public()
+    );
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(STATE_DIR_VAR) };
+}

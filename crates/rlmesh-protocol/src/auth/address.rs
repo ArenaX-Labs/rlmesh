@@ -256,6 +256,12 @@ impl AddressKey {
         }
     }
 
+    /// The local secret, from which a holder derives the `local` device's key: a credential,
+    /// never to be shown.
+    pub fn local_secret(&self) -> &[u8; 32] {
+        &self.secret
+    }
+
     /// Whether `other` names the same credential (secret and host key), whatever extensions
     /// either carries: what reaching a server depends on, as against [`PartialEq`], which also
     /// compares their extensions' text.

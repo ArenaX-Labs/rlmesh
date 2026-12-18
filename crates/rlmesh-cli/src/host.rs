@@ -66,6 +66,19 @@ fn read_pair(path: &Path) -> Result<Option<Zeroizing<[[u8; 32]; 2]>>> {
     Ok(Some(Zeroizing::new(pair)))
 }
 
+/// The address key `local.key` holds (`{secret}.{host}` and any extensions), read with the one
+/// address parser: `None` when there is none, an error naming the file and why otherwise.
+fn read_local(path: &Path) -> Result<Option<AddressKey>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => Zeroizing::new(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| path.display().to_string()),
+    };
+    text.parse::<AddressKey>()
+        .map(Some)
+        .with_context(|| format!("{} is not an address key", path.display()))
+}
+
 /// The host identity in `dir`, made on first start (`host.key` and `local.key`,
 /// 0600).
 pub fn identity(dir: &Path) -> Result<HostIdentity> {
@@ -91,17 +104,15 @@ pub fn identity(dir: &Path) -> Result<HostIdentity> {
         }
     }
     let local_path = dir.join(LOCAL_KEY);
-    let mut local = match read_pair(&local_path)? {
-        Some(pair) => Zeroizing::new(pair[0]),
+    let held = read_local(&local_path)?;
+    let mut local = match &held {
+        Some(key) => Zeroizing::new(*key.local_secret()),
         None => Zeroizing::new(*fresh()?.local_secret()),
     };
     let identity = HostIdentity::from_secrets(&mut noise, &mut sign, &mut local);
     let key = AddressKey::of(&identity);
-    let held = std::fs::read_to_string(&local_path)
-        .ok()
-        .map(Zeroizing::new)
-        .and_then(|text| text.parse::<AddressKey>().ok());
-    if held.as_ref() != Some(&key) {
+    // Rewritten only when it names another credential, so extensions written there are kept.
+    if !held.as_ref().is_some_and(|held| held.same_credential(&key)) {
         let text = Zeroizing::new(key.to_string());
         write_private(&local_path, text.as_bytes())
             .with_context(|| local_path.display().to_string())?;
@@ -360,4 +371,32 @@ pub(crate) async fn shutdown_signal() -> std::io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) async fn shutdown_signal() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_daemon_keeps_a_local_key_with_an_unknown_non_critical_extension_and_refuses_a_critical_one()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let first = identity(dir.path()).unwrap();
+        let path = dir.path().join(LOCAL_KEY);
+        let plain = std::fs::read_to_string(&path).unwrap();
+        let extended = format!("{}.naa", plain.trim());
+        std::fs::write(&path, &extended).unwrap();
+        let again = identity(dir.path()).unwrap();
+        assert_eq!(again.local_public(), first.local_public());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            extended,
+            "kept as written"
+        );
+
+        std::fs::write(&path, format!("{}.crl", plain.trim())).unwrap();
+        let err = format!("{:#}", identity(dir.path()).unwrap_err());
+        assert!(err.contains("\"rl\""), "{err}");
+        assert!(!err.contains(plain.trim()), "never the key");
+    }
 }
