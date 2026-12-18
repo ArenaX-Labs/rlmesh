@@ -120,6 +120,7 @@ run = [
   "uv run pytest tools/rlmesh_api_surface/tests -q",
   "uv run python -m rlmesh_api_surface.parity",
   "uv run pytest tests/parity/test_defaults_generator.py -q",
+  "uv run python tests/parity/generate_defaults.py --check",
 ]
 
 [tasks."check:capabilities"]
@@ -153,8 +154,12 @@ description = "Generate internal C# P/Invoke declarations from rlmesh.h (accepts
 run = "python csharp/tools/run.py generate"
 
 [tasks.test]
-description = "Run Rust tests, Python unit/integration tests, and the C/C++ binding smoke + e2e"
-depends = ["test:rust", "test:python", "test:cpp"]
+description = "Run Rust tests, Python unit/integration tests, the Python and Rust conformance run, and the C/C++ binding smoke + e2e"
+depends = ["test:rust", "test:python", "conformance", "test:cpp"]
+
+[tasks.conformance]
+description = "Run the conformance scenarios for every measured binding, check each binding file, and print the table; --help lists the replay, random-seed, fix and write options"
+run = "uv run python -m conformance.driver"
 
 [tasks."test:affected"]
 description = "Run the tests a change can affect since its base (--base, RLMESH_AFFECTED_BASE, the upstream, else origin/main); pass --dry-run to see the selection"
@@ -166,8 +171,7 @@ env = { NEXTEST_PROFILE = "mutants" }
 run = "python tools/dev/mutants.py"
 
 [tasks."test:ci"]
-description = "Everything CI tests: test, parity fixtures, API surface, examples, tool and system-harness tests, perf budgets, slow Rust tests, and the installed-wheel system profile against a freshly built local wheel"
-depends = ["test:parity"]
+description = "Everything CI tests: test (with the conformance run), API surface, examples, tool and system-harness tests, perf budgets, slow Rust tests, and the installed-wheel system profile against a freshly built local wheel"
 run = [
   "mise run test",
   "mise run test:python:api-surface",
@@ -189,7 +193,7 @@ description = "Run Rust workspace tests and doctests"
 wait_for = ["setup:python"]
 run = """
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" &&
-  cargo nextest run --workspace --all-targets -E 'not (binary(parity_fixtures) | binary(parity_defaults))' &&
+  cargo nextest run --workspace --all-targets &&
   cargo nextest run $(python tools/registry.py get fenced.gateway.crates --flag=-p) --all-targets --features $(python tools/registry.py get fenced.gateway.features --sep ,) --no-tests=fail -E "$(python tools/registry.py get fenced.gateway.filter)" &&
   cargo test --workspace --doc
 """

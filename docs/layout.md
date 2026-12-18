@@ -13,7 +13,8 @@ RLMesh is one Rust core with a binding per language. This page says where each p
 | `cpp/`                           | The C++ wrapper `rlmesh.hpp`, its CMake package and its tests                                      |
 | `integrations/`                  | Hosts that embed a binding: Unity, Unreal and ESP32                                                |
 | `examples/<language>/`           | Example programs                                                                                   |
-| `tests/parity/`, `tests/system/` | Tests that span languages: the shared behaviour fixtures and the installed-wheel harness           |
+| `conformance/`                   | The conformance catalogue, driver, Python program and binding files                                |
+| `tests/parity/`, `tests/system/` | Tests that span languages: the generated defaults check and the installed-wheel harness            |
 | `tools/`                         | Scripts that serve the whole repo: `dev/`, `release/`, `policy/` and `registry.py`                 |
 | `docs/`                          | Maintainer docs, specs and editions                                                                |
 
@@ -49,7 +50,7 @@ A Rust crate under a language directory is a member of the root Cargo workspace,
 | `[suites.*]`       | A test suite for paths no crate or binding owns                |
 | `[checks.*]`       | A CI check that runs only when its crates or inputs change     |
 | `[fenced.*]`       | Features that are linted and tested apart from the default set |
-| `[conformance]`    | The conformance capability catalogue                           |
+| `[conformance]`    | The conformance catalogue and each measured binding's program  |
 | `[affected]`       | Paths whose change affects everything                          |
 
 A binding is affected by a change when a file under its `path` or `inputs` changes, or when one of its `crates` or a crate that one depends on changes. `mise run test:affected -- --dry-run` prints the result.
@@ -73,5 +74,5 @@ python tools/registry.py crate-dirs
 1. Create the directory with the shape above. Put the Rust glue crate in `native/` and add its path to `members` in `Cargo.toml`.
 2. Add a `[bindings.<name>]` table to `registry.toml` with `path`, `crates`, `test` and `version_files`.
 3. Add its tasks to `mise.toml` under the verbs it supports. Scope its tools in `<name>/mise.toml`.
-4. Add a runner for the shared fixtures in `tests/parity/`, and examples in `examples/<name>/`.
+4. Add a conformance program that speaks `conformance/protocol.md`, its `[conformance.programs.<name>]` table and its binding file in `conformance/bindings/`, and examples in `examples/<name>/`.
 5. Run `mise run check:policy`. It names any crate, path or task the new table gets wrong.

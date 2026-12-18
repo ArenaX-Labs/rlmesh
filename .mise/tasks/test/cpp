@@ -149,9 +149,6 @@ if [ "$windows_host" = 1 ]; then
 else
   link=(-L "$target" -lrlmesh_capi -Wl,-rpath,"$repo_root/$target" -lpthread -ldl -lm)
 fi
-mkdir -p "$tmp/parity"
-$CC -std=c11 "${warn[@]}" "${cc_quiet[@]}" -I "$inc" \
-  tests/parity/c_runner.c "${link[@]}" -o "$tmp/parity/c"
 for example in c_model c_env; do
   $CC -std=c11 "${warn[@]}" "${cc_quiet[@]}" -I "$inc" \
     "examples/c/$example.c" "${link[@]}" -o "$target/${example}_smoke"
@@ -280,7 +277,6 @@ for compiler in "${compilers[@]}"; do
     for example in cpp_model cpp_env cpp_dict_model; do
       bg $compiler "${flags[@]}" "examples/cpp/$example.cpp" "${link[@]}" -o "$tmp/$example"
     done
-    bg $compiler "${flags[@]}" tests/parity/cpp_runner.cpp "${link[@]}" -o "$tmp/parity/cpp"
     payload() {
       $compiler "${flags[@]}" -fPIC -shared cpp/tests/cpp_payload_plugin.cpp \
         "${link[@]}" -o "$tmp/libcpp_payload_plugin.so"
@@ -301,7 +297,6 @@ for compiler in "${compilers[@]}"; do
     for example in "${examples[@]}"; do
       "$tmp/$example"
     done
-    RLMESH_PARITY_BIN="$tmp/parity" python tests/parity/run.py --native-only --no-build
     "$tmp/cpp_payload"
     "$tmp/unreal_game_thread_env"
     "$tmp/cpp_env" --describe | python cpp/tools/check-native-runtime.py c++ "$standard"

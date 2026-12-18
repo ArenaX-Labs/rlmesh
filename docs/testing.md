@@ -97,7 +97,7 @@ Each crate's `[mutants.*]` entry lists the nextest arguments its mutants run und
 
 ## What CI runs
 
-`test:ci` is the one test entry point CI runs after `check`. It runs `test`, the parity fixtures, the API surface tests, the perf budgets, the slow Rust tests, the example programs, and the tool and system harness tests. Then it builds a local wheel and runs the installed-artifact system profile against it.
+`test:ci` is the one test entry point CI runs after `check`. It runs `test` (which includes the conformance run), the API surface tests, the perf budgets, the slow Rust tests, the example programs, and the tool and system harness tests. Then it builds a local wheel and runs the installed-artifact system profile against it.
 
 `mise run ci` runs the pull request job's three tasks in order: `check`, `test:ci` and `test:cpp:package`.
 
@@ -212,9 +212,9 @@ A runner relies on these rules:
 
 `mise run release:check` is the local release gate. It includes the sandbox Docker gate with `--require`, so the release machine needs a Docker daemon. It also runs `test:python:wire-previous`, which installs the last release from PyPI and checks that it and this tree refuse each other by name when the session wire revision has changed since. It skips when the revision has not changed.
 
-## When check:parity or test:parity fails
+## When check:parity or conformance fails
 
-`mise run check:parity` compares the Stable Python snapshot with the live Rust, C and C++ APIs. `mise run test:parity` runs shared behavioural scenarios in all four languages.
+`mise run check:parity` compares the Stable Python snapshot with the live Rust, C and C++ APIs. `mise run conformance` runs each capability's scenarios against every measured binding's program (`conformance/protocol.md`), compares each binding with Python, checks the binding files and prints the table; `test:python:conformance` is the Gymnasium and adapter-vector gates, which measure Python alone.
 
 The reviewed source of mappings is [`docs/specs/language-parity/manifest.toml`](specs/language-parity/manifest.toml), and no check regenerates it. Before you change a mapping to silence a failure, read the cited [parity rule](specs/language-parity/rules.md) and inspect the implementation.
 
@@ -233,6 +233,6 @@ Each `["module:Symbol.member"]` table records the Python `parameters`, including
 
 `translations` are per-parameter decision citations, independent of the row's `rule`. A naming rule cannot authorize a rename. Rust default assertions cover mapped fields on every `Default` type. Types with required constructor inputs use an explicit `default_constructor`. `default_serializers` records a typed representation when a Python literal needs translation. A callable default that has no data field needs `default_skip.<parameter>` with a concrete reason. Keep behavioural coverage for those defaults, since a skip is reviewable source, not an inferred naming exception.
 
-Fixture failures print the scenario, the observed key and the expected value. Find the scenario under `tests/parity/fixtures/`, then inspect its operation in `python_runner.py`, `c_runner.c`, `cpp_runner.cpp` and `crates/rlmesh/tests/parity_fixtures.rs`. Expectations must come from library behaviour, and runners must not manufacture expected results. A restricted `languages` list needs a `why`. Check warning counts as well as categories and text, and keep authored error text the same across local and remote calls. Repeat a repaired gate under load with `mise run test:parity -- --repeat 5 --load`. `run.py` honours `CARGO_TARGET_DIR` and supports `--no-build` when it reuses native consumers.
+A conformance failure prints the binding, scenario, seed, step and a replay command (`mise run conformance -- --binding <name> --scenario <id> --seed <n> --trace`, which prints every request and reply). Fix the binding, or, for a binding that is not Python, record a legitimate difference as a quirk in `conformance/bindings/<name>.toml` with its reason, or an expected failure with `mise run conformance -- --binding <name> --fix <scenario>`; a crash, a timeout, a malformed reply or a failure in Python is never accepted. `--random N` adds N random seeds; `--write` rewrites the committed results in `conformance/results/`.
 
 The header checks parse `rlmesh.h` and `rlmesh.hpp` with the pinned libclang (LLVM 18) against the host compiler's system headers. Those headers can be newer than libclang can read, such as GCC 16's libstdc++ or a newer libc++. When every error is inside them and none is in the RLMesh headers, the check parses again against zig 0.13's headers (also LLVM 18) and prints a `note:` saying so. An error in the RLMesh headers fails either way. To choose the driver yourself, set `RLMESH_PARITY_HEADER_CC` or `RLMESH_PARITY_HEADER_CXX`, for example to `"mise exec zig@0.13.0 -- zig c++"`. They apply only to parity header extraction.

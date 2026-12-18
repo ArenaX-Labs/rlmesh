@@ -62,7 +62,7 @@ version_files = [
 [bindings.cpp]
 path = "cpp"
 crates = ["rlmesh-capi"]
-inputs = ["examples/c", "examples/cpp", "tests/parity", ".mise/tasks/test/cpp"]
+inputs = ["examples/c", "examples/cpp", ".mise/tasks/test/cpp"]
 test = "test:cpp"
 
 [bindings.csharp]
@@ -237,7 +237,7 @@ filter = "test(/gateway/) | binary_id(rlmesh-session::handshake) | binary_id(rlm
 [mutants.rlmesh-managed]
 
 [mutants.rlmesh]
-exclude = ["binary(parity_fixtures)", "binary(parity_defaults)"]
+exclude = ["binary(parity_defaults)"]
 
 [mutants.rlmesh-session]
 args = ["--lib"]

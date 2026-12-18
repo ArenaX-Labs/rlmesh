@@ -33,10 +33,11 @@ repo tasks over ad hoc commands.
    mutant (`docs/testing.md`). For one test, run
    `cargo nextest run -p <crate> -E 'test(<name>)'` or
    `uv run pytest <file>::<test>`.
-2. Before handing off, run `mise run check` and `mise run test`. `mise run ci`
-   is the whole pull request gate (it adds a wheel build and the
-   installed-wheel system tests); CI runs it on the pull request, so run it or
-   a release wheel build locally only when asked.
+2. Before handing off, run `mise run check` and `mise run test`, which
+   includes `mise run conformance` (a failing scenario prints the command that
+   replays it). `mise run ci` is the whole pull request gate (it adds a wheel
+   build and the installed-wheel system tests); CI runs it on the pull
+   request, so run it or a release wheel build locally only when asked.
 
 The editable Python install loads the in-tree extension; after Rust changes or
 a commit, `mise run setup:python` refreshes it (`test` and `test:affected` do
