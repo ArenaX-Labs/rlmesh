@@ -364,6 +364,7 @@ fn connect_error(err: channel::Error, model: &ParticipantId, waited: Option<Dura
              no session and runs no env request"
         )),
         Error::Channel(ChannelError::Closed | ChannelError::NotOpen) => gone(model),
+        Error::Channel(ChannelError::TimedOut { after, .. }) => GymError::Timeout(after),
         Error::Channel(other) => GymError::Session(SessionError::Key(other.to_string())),
         Error::Silent { idle, .. } => GymError::Timeout(waited.unwrap_or(idle)),
         other => call_error(other, model),
@@ -398,9 +399,10 @@ impl ModelLink {
         timeout: Option<Duration>,
     ) -> Result<(ModelReply, Option<EndpointTiming>), GymError> {
         let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
-        let called = tokio::time::timeout(timeout, self.connection.call(Operation::Model(request)))
-            .await
-            .map_err(|_| GymError::Timeout(timeout))?;
+        let called = self
+            .connection
+            .call_within(Operation::Model(request), timeout)
+            .await;
         match called.map_err(|err| call_error(err, &self.model))? {
             Answer::Model(reply, timing) => Ok((*reply, timing)),
             other => Err(GymError::Malformed(format!(
