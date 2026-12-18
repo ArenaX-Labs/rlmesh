@@ -5,7 +5,7 @@ use tokio::task::JoinSet;
 
 use super::env_ops::drop_lane_replays;
 use super::lifecycle::CompletedEpisode;
-use super::{EnvOutcome, EnvPhase, Group, PredictState, RuntimeDriver, RuntimeEnv};
+use super::{EnvOutcome, Group, PredictState, RuntimeDriver, RuntimeEnv};
 use crate::model::handler::ModelHandler;
 use crate::run::Flow;
 use crate::run::runtime::state::RouteState;
@@ -100,9 +100,7 @@ where
         }
         self.queue_evictions(gid, &groups[gid], state, lanes.into_iter());
         if ended.stop || self.stop_asked() {
-            groups[gid].phase = EnvPhase::Idle;
-            groups[gid].predict = PredictState::None;
-            Self::drop_play(&mut groups[gid]);
+            Self::go_idle(&mut groups[gid]);
         } else {
             self.begin_reset(gid, groups, state, env_ops, false);
         }

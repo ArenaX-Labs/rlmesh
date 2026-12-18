@@ -47,8 +47,7 @@ where
             state.claim_slots_upto(width)
         };
         if slots.is_empty() {
-            groups[gid].phase = EnvPhase::Idle;
-            groups[gid].predict = PredictState::None;
+            Self::go_idle(&mut groups[gid]);
             return;
         }
         let seeds = self.seeds_for(&groups[gid], &slots);
@@ -351,8 +350,7 @@ where
                 if self.stop_asked() {
                     let group = &mut groups[gid];
                     group.pending_start = None;
-                    group.phase = EnvPhase::Idle;
-                    group.predict = PredictState::None;
+                    Self::go_idle(group);
                     return Ok(());
                 }
                 record_op(
@@ -660,9 +658,7 @@ where
             self.fan_out_completions(completions).await;
             let pending_roll = std::mem::take(&mut groups[gid].pending_roll);
             self.queue_evictions(gid, &groups[gid], state, pending_roll.iter().copied());
-            groups[gid].phase = EnvPhase::Idle;
-            groups[gid].predict = PredictState::None;
-            Self::drop_play(&mut groups[gid]);
+            Self::go_idle(&mut groups[gid]);
             return Ok(());
         }
 

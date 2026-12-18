@@ -356,6 +356,13 @@ where
             .is_some_and(|play| play.sent.is_empty() && !play.returned)
     }
 
+    /// Parks the group with nothing left to run: no predict, and no play left holding the env.
+    pub(super) fn go_idle(group: &mut Group<E>) {
+        group.phase = EnvPhase::Idle;
+        group.predict = super::PredictState::None;
+        Self::drop_play(group);
+    }
+
     /// Gives up on the group's play: the env stops it between two ticks, its later ticks are
     /// void, and the env comes back when the play task returns.
     pub(super) fn drop_play(group: &mut Group<E>) {

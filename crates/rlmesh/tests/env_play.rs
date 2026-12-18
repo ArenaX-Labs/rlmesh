@@ -13,6 +13,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -58,6 +59,8 @@ struct Playing<E> {
     asked: Arc<Asked>,
     lane_ticks: Arc<Mutex<Vec<u64>>>,
     chunk: usize,
+    /// A play's tick at this offset never finishes: it waits until the play is cancelled.
+    stall_at: Option<usize>,
 }
 
 impl<E> Playing<E> {
@@ -67,6 +70,7 @@ impl<E> Playing<E> {
             asked: Arc::default(),
             lane_ticks: Arc::new(Mutex::new(vec![0; lanes])),
             chunk: 1,
+            stall_at: None,
         }
     }
 
@@ -123,6 +127,9 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
         let count = request.actions.len();
         let every = self.chunk.max(1);
         for (offset, action) in request.actions.iter().enumerate() {
+            if self.stall_at == Some(offset) {
+                std::future::pending::<()>().await;
+            }
             if every > 1 && offset % every == 0 {
                 let block = request.actions[offset..count.min(offset + every)].to_vec();
                 self.plan(request.env_indices.clone(), block).await?;
@@ -275,10 +282,23 @@ async fn run(
     tweak: &Tweak,
     plays: bool,
 ) -> Ran {
+    run_stalling(shape, pace, hooks, tweak, plays, None).await
+}
+
+/// [`run`], with every play stalling at tick `stall_at` until it is cancelled.
+async fn run_stalling(
+    shape: Shape,
+    pace: Pace,
+    hooks: Arc<dyn RuntimeHooks>,
+    tweak: &Tweak,
+    plays: bool,
+    stall_at: Option<usize>,
+) -> Ran {
     switch(plays);
     let echo = EchoVectorEnv::new(0, shape.lengths.to_vec());
     let mut env = Playing::new(echo.clone(), shape.lengths.len());
     env.chunk = pace.env_chunk as usize;
+    env.stall_at = stall_at;
     let asked = Arc::clone(&env.asked);
     let model = EchoModel {
         chunk: pace.every as usize,
@@ -712,6 +732,27 @@ async fn a_chunk_safe_action_transform_runs_ahead_with_the_same_results() {
     let hooks: Arc<dyn RuntimeHooks> = Arc::new(hooks);
     let (_, on) = both_ways(SINGLE_DRIVER_RESET, PACES[1], hooks, &|_| {}).await;
     assert!(on.asked.plays.load(Ordering::SeqCst) > 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lane_ended_by_a_hook_with_no_episode_left_to_start_gives_up_its_stalled_play() {
+    let _env = lock();
+    let budget: &Tweak = &|spec| spec.max_episodes = Some(2);
+    let ran = tokio::time::timeout(
+        Duration::from_secs(3600),
+        run_stalling(
+            LANES,
+            PACES[0],
+            Arc::new(Watching::new(Some(1))),
+            budget,
+            true,
+            Some(1),
+        ),
+    )
+    .await
+    .expect("the run ends: the play its idle lane left behind is dropped");
+    assert!(ran.outcome.is_ok(), "{:?}", ran.outcome.err());
+    assert!(ran.asked.plays.load(Ordering::SeqCst) > 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
