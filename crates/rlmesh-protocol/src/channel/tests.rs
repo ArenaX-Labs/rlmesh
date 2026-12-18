@@ -1,4 +1,5 @@
 mod client;
+mod decode;
 mod join;
 mod liveness;
 mod order;

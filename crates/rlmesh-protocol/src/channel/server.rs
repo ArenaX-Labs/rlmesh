@@ -20,8 +20,11 @@ use crate::wire::channel::{
     Operation, Profile, ServerKind,
 };
 use crate::wire::codec;
+use crate::wire::error::WireError;
 use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
-use crate::wire::{CtlError, CtlStatus, ModelRequest, ParticipantId};
+use crate::wire::{
+    CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ModelRequest, ParticipantId,
+};
 
 /// The transport's handle on one received query, which the server answers through
 /// [`ServerEvent::Send`] and ends through `Send { last: true }` or [`ServerEvent::Finish`].
@@ -327,8 +330,19 @@ fn refused(status: CtlStatus, message: impl core::fmt::Display) -> CtlError {
 }
 
 enum Opened {
-    Request { request: ChannelRequest, seq: u64 },
-    Oversized { request_id: u64, len: usize },
+    Request {
+        request: ChannelRequest,
+        seq: u64,
+    },
+    Oversized {
+        request_id: u64,
+        len: usize,
+    },
+    /// Authenticated, but not a request this build reads (a newer operation, say).
+    Undecodable {
+        request_id: u64,
+        why: WireError,
+    },
 }
 
 /// Authenticates `msg`, then decodes it only if its body is within `max_body` bytes.
@@ -354,7 +368,15 @@ fn open(
         };
     }
     let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
-    let request = codec::decode_channel_request(body).map_err(|_| Dropped::Malformed)?;
+    let request = match codec::decode_channel_request(body.clone()) {
+        Ok(request) => request,
+        Err(why) => {
+            return match codec::peek_channel_request_id(&body) {
+                Some(request_id) if request_id != 0 => Ok(Opened::Undecodable { request_id, why }),
+                _ => Err(Dropped::Malformed),
+            };
+        }
+    };
     if request_kind(request.op.is_call()) != header.kind {
         return Err(Dropped::Malformed);
     }
@@ -362,6 +384,31 @@ fn open(
         request,
         seq: header.seq,
     })
+}
+
+fn undecodable(why: &WireError) -> CtlError {
+    refused(
+        CtlStatus::Unsupported,
+        format!("a request this server does not read: {why}"),
+    )
+}
+
+/// Zeroes the session authority fields a pair ignores, so a handler cannot act on them.
+fn strip_authority(operation: &mut Operation) {
+    if let Operation::Env(env) = operation {
+        env.request_id = 0;
+        match &mut env.op {
+            LockstepOp::Step(step) => {
+                step.epoch = Epoch(0);
+                step.lease_token = LeaseToken(0);
+            }
+            LockstepOp::Reset(reset) => {
+                reset.epoch = Epoch(0);
+                reset.lease_token = LeaseToken(0);
+            }
+            LockstepOp::Render(_) | LockstepOp::Probe => {}
+        }
+    }
 }
 
 fn oversized(len: usize, max: u32) -> CtlError {
@@ -766,6 +813,13 @@ impl ChannelServer {
                 self.candidates.remove(at);
                 return;
             }
+            Ok(Opened::Undecodable { request_id, why }) => {
+                self.counters.malformed += 1;
+                let reply = stored(&final_reply(request_id, Err(undecodable(&why)), now_ns));
+                send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
+                self.candidates.remove(at);
+                return;
+            }
             Err(dropped) => {
                 self.count(dropped);
                 out.push(ServerEvent::Finish { query });
@@ -942,6 +996,11 @@ impl ChannelServer {
                 let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
                 return send(&mut connection.down, key, query, &reply, true, out);
             }
+            Ok(Opened::Undecodable { request_id, why }) => {
+                self.counters.malformed += 1;
+                let reply = stored(&final_reply(request_id, Err(undecodable(&why)), now_ns));
+                return send(&mut self.live[at].down, key, query, &reply, true, out);
+            }
             Err(dropped) => {
                 self.count(dropped);
                 out.push(ServerEvent::Finish { query });
@@ -1071,9 +1130,10 @@ impl ChannelServer {
                 },
             }
         };
-        let (Some(operation), None) = (operation, &refusal) else {
+        let (Some(mut operation), None) = (operation, &refusal) else {
             return refusal.is_none_or(|err| refuse(connection, err, true, out));
         };
+        strip_authority(&mut operation);
         connection.running.insert(
             id,
             Running {
