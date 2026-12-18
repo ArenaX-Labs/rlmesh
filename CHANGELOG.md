@@ -65,6 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ### Fixed
 
+- A MultiBinary element other than 0 or 1 is refused, in Python and Rust values and in a received wire value, naming its position (`element 2 is 2; an element is 0 or 1`), and `MultiBinary.contains` is false for it. It was read as `true`, so only the length was checked.
 - A controller binds again after the host refuses its rebind for a grant that raced a change (`StaleEpoch`, `Expired`) or for a full pending-grant slot (`LeaseBusy`). It recorded the refusal as final and stopped binding. It retries for its bind timeout. Then the run ends with `RunError::Rebind` (`BindingRefused` in Python): `controller driver could not bind again within 10s (its bind timeout), so its run stopped.`
 - Rust: `SessionHost::pin` keeps a robot that is pinned again to the same device, or unpinned when it had no pin. It marked the robot lost (`ROBOT_LOST`), which only a moved or removed pin should.
 - A pending lease grant is refused at once (`NotAttached`) when its holder or robot attaches again and the host cannot draw its keys. The requester got no answer and waited for its timeout.

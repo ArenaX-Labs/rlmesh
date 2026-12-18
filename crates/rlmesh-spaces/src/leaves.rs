@@ -257,7 +257,8 @@ fn decode_leaf(bytes: &[u8], spec: &SpaceSpec) -> Result<SpaceValue, LeafError> 
             let numel = numel(spec)?;
             exact_len(bytes.len(), numel, "multibinary")?;
             Ok(SpaceValue::MultiBinary(
-                bytes.iter().map(|b| *b != 0).collect(),
+                crate::spaces::multi_binary_bits(bytes.iter().map(|b| i64::from(*b)))
+                    .map_err(|err| LeafError::Decode(err.to_string()))?,
             ))
         }
         Some(SpaceKind::MultiDiscrete(_)) => {

@@ -356,3 +356,12 @@ def test_an_unbounded_integer_box_converts_to_its_dtype_range(dtype: str) -> Non
     info = np.iinfo(dtype)
     assert box.low.tolist() == [info.min] * 2
     assert box.high.tolist() == [info.max] * 2
+
+
+def test_a_multi_binary_space_holds_only_zeros_and_ones() -> None:
+    from rlmesh import spaces
+
+    space = spaces.MultiBinary(4)
+    assert space.contains([1, 0, 1, 1])
+    assert not space.contains([1, 0, 2, 1])
+    assert not space.contains([1, 0, -1, 1])

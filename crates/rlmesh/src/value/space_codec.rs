@@ -162,10 +162,10 @@ fn value_to_space_unchecked(spec: &WireSpec, value: &Value) -> Result<SpaceValue
             let dtype = resolved(spec.dtype, CoreDType::Int8);
             let bytes = array_bytes(value, spec, dtype)?;
             SpaceValue::MultiBinary(
-                scalars(&bytes, dtype)?
-                    .into_iter()
-                    .map(|scalar| scalar.as_i64() != 0)
-                    .collect(),
+                rlmesh_spaces::spaces::multi_binary_bits(
+                    scalars(&bytes, dtype)?.into_iter().map(|s| s.as_i64()),
+                )
+                .map_err(|err| Error::invalid_argument(err.to_string()))?,
             )
         }
         Some(WireKind::MultiDiscrete(_)) => {
@@ -477,6 +477,12 @@ mod tests {
         assert_eq!(tensor.tobytes(), [1, 0, 0, 1]);
         assert!(space_contains(&bits, &value));
         assert!(!space_contains(&bits, &Value::List(vec![Value::Int(1)])));
+        let two = Value::List([1, 0, 2, 1].map(Value::Int).to_vec());
+        assert!(!space_contains(&bits, &two));
+        assert_eq!(
+            value_to_space(&bits, &two).unwrap_err().to_string(),
+            "$: [MultiBinary] element 2 is 2; an element is 0 or 1"
+        );
 
         let counts = spec(
             &[2],

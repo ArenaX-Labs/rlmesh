@@ -179,7 +179,13 @@ pub(super) fn py_any_to_space_value_unchecked(
         }
         Some(SpaceKind::MultiBinary(_)) => {
             let bytes = encode_array_like_value_with_backend(py, value, space, backend)?;
-            SpaceValue::MultiBinary(bytes.into_iter().map(|value| value != 0).collect())
+            SpaceValue::MultiBinary(
+                rlmesh_spaces::spaces::multi_binary_bits(decode_i64_sequence_bytes(
+                    &bytes,
+                    space.dtype,
+                )?)
+                .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?,
+            )
         }
         Some(SpaceKind::MultiDiscrete(_)) => {
             let bytes = encode_array_like_value_with_backend(py, value, space, backend)?;

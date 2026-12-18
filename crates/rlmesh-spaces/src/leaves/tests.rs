@@ -171,6 +171,10 @@ fn decode_rejects_wrong_leaf_length() {
         ..Default::default()
     };
     assert!(decode_leaves(&[Bytes::from_static(&[1u8, 0, 1, 1])], &mb).is_err());
+    assert!(matches!(
+        decode_leaves(&[Bytes::from_static(&[1u8, 2, 0])], &mb),
+        Err(LeafError::Decode(_))
+    ));
 
     let md = multidiscrete(DType::Int16);
     assert!(matches!(

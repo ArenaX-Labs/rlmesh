@@ -64,7 +64,9 @@ def _outside(space: dict[str, Any], inside: Any) -> Any:
         value.flat[0] = float(desc["high"]) + 1
         return value
     if kind == "multi_binary":
-        return np.append(np.asarray(inside).reshape(-1), 0)
+        value = np.array(inside, copy=True)
+        value.flat[0] = 2
+        return value
     if kind == "multi_discrete":
         value = np.array(inside, copy=True)
         value.flat[0] = desc["nvec"][0]
