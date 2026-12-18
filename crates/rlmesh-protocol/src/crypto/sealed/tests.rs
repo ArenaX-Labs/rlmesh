@@ -437,3 +437,17 @@ fn segments_that_are_short_or_another_message_are_refused() {
         Err(OpenError::Auth)
     ));
 }
+
+#[test]
+fn every_kind_byte_round_trips_and_every_set_holds_only_kinds() {
+    for byte in 0..=u8::MAX {
+        match Kind::from_u8(byte) {
+            Some(kind) => {
+                assert_eq!(kind.as_u8(), byte);
+                assert!(KindSet::ALL.contains(kind));
+                assert_eq!(KindSet::of_const(&[byte]), KindSet::of(&[kind]));
+            }
+            None => assert_eq!(KindSet::of_const(&[byte]), KindSet::of(&[])),
+        }
+    }
+}

@@ -16,7 +16,7 @@
 //! plaintext empty.
 //!
 //! Whether a message is encrypted is never chosen per message: it is the kind's level, or for
-//! kinds 7–9, 11, 12 and 14 the key's [`Security`]. A message whose flag doesn't match is
+//! kinds 7–9, 11, 12, 24 and 25 the key's [`Security`]. A message whose flag doesn't match is
 //! rejected. Keys go into one [`SealSender`] or [`SealReceiver`] by value, and a sender's
 //! counters start at 1 and never restart, so a (key, kind, seq) nonce is never reused.
 
@@ -89,6 +89,14 @@ pub enum Kind {
     /// A robot's probe on the host's datagram path, under its `k_up`: the host sends a robot's
     /// datagrams only to an address it opened one from.
     DatagramProbe = 21,
+    /// A pair request carrying an env or model operation, at the connection's level.
+    ChannelRequest = 24,
+    /// A pair reply carrying an env or model answer, at the connection's level.
+    ChannelReply = 25,
+    /// Any other pair request (hello, keep-alive, close, cancel): always encrypted.
+    ChannelControl = 26,
+    /// Any other pair reply (welcome, working notice, a refusal, an empty OK): always encrypted.
+    ChannelNotice = 27,
 }
 
 /// A kind's level.
@@ -142,6 +150,10 @@ impl Kind {
             19 => PairWait,
             20 => DeviceView,
             21 => DatagramProbe,
+            24 => ChannelRequest,
+            25 => ChannelReply,
+            26 => ChannelControl,
+            27 => ChannelNotice,
             _ => return None,
         })
     }
@@ -151,19 +163,18 @@ impl Kind {
         self as u8
     }
 
-    /// The kind's level: kinds under `k_up`/`k_down` (1–6, 10, 15, 20, 21) and pairing (16–19)
-    /// are always encrypted, e-stop signals (13) never, and 7, 8, 9, 11 and 12 follow their
-    /// key's [`Security`].
+    /// The kind's level: kinds under `k_up`/`k_down` (1–6, 10, 15, 20, 21), pairing (16–19) and
+    /// a pair channel's control (26, 27) are always encrypted, e-stop signals (13) never, and 7,
+    /// 8, 9, 11, 12, 24 and 25 follow their key's [`Security`].
     pub fn protection(self) -> Protection {
         use Kind::*;
         match self {
             CtlRequest | CtlReply | Heartbeat | HeartbeatEcho | ParticipantReport | KeyDelivery
             | HistoryPage | HistoryQuery | PairCommit | PairNonce | PairReveal | PairWait
-            | DeviceView | DatagramProbe => Protection::Encrypted,
+            | DeviceView | DatagramProbe | ChannelControl | ChannelNotice => Protection::Encrypted,
             EstopSignal => Protection::IntegrityOnly,
-            ActionChunk | Sample | Applied | LockstepRequest | LockstepReply => {
-                Protection::Configured
-            }
+            ActionChunk | Sample | Applied | LockstepRequest | LockstepReply | ChannelRequest
+            | ChannelReply => Protection::Configured,
         }
     }
 
@@ -181,7 +192,11 @@ impl Kind {
     }
 }
 
-const KINDS: usize = 21;
+const KINDS: usize = 27;
+
+const fn names_kind(byte: u8) -> bool {
+    matches!(byte, 1..=13 | 15..=21 | 24..=27)
+}
 
 /// The kinds a key may carry (its purpose and scope).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +204,9 @@ pub struct KindSet(u32);
 
 impl KindSet {
     /// Every kind.
-    pub const ALL: Self = Self(((1 << KINDS) - 1) << 1);
+    pub const ALL: Self = Self::of_const(&[
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
+    ]);
     #[cfg(test)]
     pub(crate) const PAIRING: Self = Self::of_const(&[16, 17, 18, 19]);
 
@@ -203,7 +220,7 @@ impl KindSet {
         let mut set = 0u32;
         let mut i = 0;
         while i < kinds.len() {
-            if kinds[i] >= 1 && kinds[i] as usize <= KINDS {
+            if names_kind(kinds[i]) {
                 set |= 1 << kinds[i];
             }
             i += 1;

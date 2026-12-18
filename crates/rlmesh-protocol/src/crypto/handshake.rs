@@ -1,5 +1,6 @@
 //! The participant's handshake: `Noise_IK_25519_ChaChaPoly_BLAKE2s`, participant as
-//! initiator, host as responder.
+//! initiator, host as responder. A pair channel's client and server run the same handshake under
+//! their own prologue ([`pair_prologue`]) and kinds ([`PAIR_UP`], [`PAIR_DOWN`]).
 
 use super::lp::{LpTooLong, push_lp};
 use super::noise::{self, Ephemeral};
@@ -33,6 +34,30 @@ pub fn prologue(
     push_lp(&mut out, session.as_bytes())?;
     out.extend_from_slice(&host_instance.to_le_bytes());
     push_lp(&mut out, participant.as_bytes())?;
+    Ok(out)
+}
+
+/// The profile field of a pair channel's prologue.
+pub const PAIR_PROFILE: &[u8] = b"pair";
+
+/// A pair channel's prologue: `lp("rlmesh/v2 handshake") ‖ lp(tenant) ‖ lp(session) ‖
+/// lp("pair") ‖ lp(server) ‖ lp(client)`.
+///
+/// # Errors
+/// [`LpTooLong`] if a field is over 65,535 bytes.
+pub fn pair_prologue(
+    tenant: &str,
+    session: &str,
+    server: &str,
+    client: &str,
+) -> Result<Vec<u8>, LpTooLong> {
+    let mut out = Vec::new();
+    push_lp(&mut out, PROLOGUE_LABEL)?;
+    push_lp(&mut out, tenant.as_bytes())?;
+    push_lp(&mut out, session.as_bytes())?;
+    push_lp(&mut out, PAIR_PROFILE)?;
+    push_lp(&mut out, server.as_bytes())?;
+    push_lp(&mut out, client.as_bytes())?;
     Ok(out)
 }
 
@@ -70,6 +95,10 @@ pub const UP: KindSet = KindSet::of_const(&[1, 3, 5, 15, 21]);
 /// The kinds the host sends under `k_down`: ctl replies, heartbeat echoes, key deliveries,
 /// history pages and sealed device views.
 pub const DOWN: KindSet = KindSet::of_const(&[2, 4, 6, 10, 20]);
+/// The kinds a pair client sends under its up key: requests and control requests.
+pub const PAIR_UP: KindSet = KindSet::of_const(&[24, 26]);
+/// The kinds a pair server sends under its down key: replies and notices.
+pub const PAIR_DOWN: KindSet = KindSet::of_const(&[25, 27]);
 
 /// The participant's result of an IK handshake ([`IkInitiator::finish`]): `k_up`, `k_down`
 /// and `h`.
@@ -103,6 +132,20 @@ impl ParticipantKeys {
             SealReceiver::new(down_key_id, self.down, DOWN, Security::Seal),
         )
     }
+
+    /// A pair client's sender under the up key and receiver under the down key, with the ids
+    /// and the payload level from the server's accept.
+    pub fn into_pair_client(
+        self,
+        up_key_id: u32,
+        down_key_id: u32,
+        security: Security,
+    ) -> (SealSender, SealReceiver) {
+        (
+            SealSender::new(up_key_id, self.up, PAIR_UP, security),
+            SealReceiver::new(down_key_id, self.down, PAIR_DOWN, security),
+        )
+    }
 }
 
 /// The host's result of an IK handshake ([`IkResponder::accept`]): the keys leave only as
@@ -131,6 +174,20 @@ impl HostKeys {
         (
             SealSender::new(down_key_id, self.down, DOWN, Security::Seal),
             SealReceiver::new(up_key_id, self.up, UP, Security::Seal),
+        )
+    }
+
+    /// A pair server's sender under the down key and receiver under the up key, with the ids
+    /// and the payload level it put in its accept.
+    pub fn into_pair_server(
+        self,
+        up_key_id: u32,
+        down_key_id: u32,
+        security: Security,
+    ) -> (SealSender, SealReceiver) {
+        (
+            SealSender::new(down_key_id, self.down, PAIR_DOWN, security),
+            SealReceiver::new(up_key_id, self.up, PAIR_UP, security),
         )
     }
 }

@@ -214,3 +214,51 @@ fn handshake_state_never_prints_a_static_secret() {
     crate::crypto::assert_redacted(&init, &[1; 32]);
     crate::crypto::assert_redacted(&resp, &[2; 32]);
 }
+
+#[test]
+fn the_pair_prologue_is_the_exact_bytes() {
+    let p = pair_prologue("t", "ss", "env", "d").unwrap();
+    let mut want = vec![19, 0];
+    want.extend_from_slice(b"rlmesh/v2 handshake");
+    want.extend_from_slice(&[1, 0, b't', 2, 0, b's', b's']);
+    want.extend_from_slice(&[4, 0, b'p', b'a', b'i', b'r']);
+    want.extend_from_slice(&[3, 0, b'e', b'n', b'v', 1, 0, b'd']);
+    assert_eq!(p, want);
+    assert_eq!(
+        pair_prologue("t", "s", &"x".repeat(65_536), "d"),
+        Err(LpTooLong)
+    );
+}
+
+#[test]
+fn pair_keys_carry_only_the_pair_kinds_at_the_accepted_level() {
+    let (client, server) = keys();
+    let p = pair_prologue("acme", "demo", "env", "driver").unwrap();
+    let (init, msg1) =
+        IkInitiator::start(&mut TestRng::new(1), &client, server.public(), &p).unwrap();
+    let resp = IkResponder::read_request(&mut TestRng::new(2), &server, &p, &msg1).unwrap();
+    let (msg2, server_keys) = resp.accept(b"").unwrap();
+    let (_, client_keys) = init.finish(&msg2).unwrap();
+    let (mut c_tx, mut c_rx) = client_keys.into_pair_client(3, 4, Security::Mac);
+    let (mut s_tx, mut s_rx) = server_keys.into_pair_server(3, 4, Security::Mac);
+    let key = "rlmesh/v2/acme/s/demo/l/env";
+    let mut up = c_tx.seal(Kind::ChannelRequest, key, b"step").unwrap();
+    let opened = s_rx.open(key, &mut up).unwrap();
+    assert!(!opened.encrypted());
+    let mut control = c_tx.seal(Kind::ChannelControl, key, b"hello").unwrap();
+    assert!(s_rx.open(key, &mut control).unwrap().encrypted());
+    let mut down = s_tx.seal(Kind::ChannelNotice, key, b"welcome").unwrap();
+    assert!(c_rx.open(key, &mut down).unwrap().encrypted());
+    assert_eq!(
+        c_tx.seal(Kind::ChannelReply, key, b""),
+        Err(SealError::WrongKind(Kind::ChannelReply))
+    );
+    assert_eq!(
+        c_tx.seal(Kind::CtlRequest, key, b""),
+        Err(SealError::WrongKind(Kind::CtlRequest))
+    );
+    assert_eq!(
+        s_tx.seal(Kind::ChannelRequest, key, b""),
+        Err(SealError::WrongKind(Kind::ChannelRequest))
+    );
+}
