@@ -118,8 +118,12 @@ where
         group: &mut Group<E>,
         telemetry: &Arc<Mutex<Aggregator>>,
     ) -> Result<bool, RuntimeError> {
+        let in_phase = self.in_phase(group);
         let due: Vec<usize> = (0..group.width())
-            .filter(|&lane| group.per_lane[lane].chunks.due())
+            .filter(|&lane| {
+                group.per_lane[lane].chunks.due()
+                    && !(in_phase && group.pending_roll.contains(&group.lanes[lane]))
+            })
             .collect();
         if due.is_empty() {
             return Ok(false);

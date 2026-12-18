@@ -197,8 +197,70 @@ fn played_delayed_alone(lane: u8, length: usize, chunk: usize, delay: usize) -> 
     played
 }
 
+/// What lane `lane` plays in an episode of `length` steps that reset on group tick `reset`, in a
+/// vector whose lanes keep in phase: its first chunk is cut to end on the group's next replan
+/// tick, and every later one runs `chunk` actions.
+fn played_in_phase(
+    lane: u8,
+    length: usize,
+    (chunk, frames): (usize, usize),
+    delay: usize,
+    reset: u64,
+) -> Vec<u8> {
+    let schedule =
+        rlmesh::binding::runtime::ChunkSchedule::new(chunk as u32, delay as u32, 1, None).unwrap();
+    let mut runs = (schedule.first_chunk_end(reset, false, frames as u64) - reset) as usize;
+    let mut played: Vec<u8> = Vec::new();
+    let (mut start, mut previous) = (0, 0);
+    while start < length {
+        let step = if start == 0 {
+            0
+        } else {
+            start.saturating_sub(delay).max(previous)
+        };
+        let last = step.checked_sub(1).map_or(0, |before| played[before]);
+        let observed = lane
+            .wrapping_mul(50)
+            .wrapping_add((step as u8).wrapping_mul(7))
+            .wrapping_add(last);
+        for offset in 0..runs.min(length - start) {
+            played.push(observed.wrapping_add(offset as u8));
+        }
+        previous = start;
+        start += runs;
+        runs = chunk;
+    }
+    played
+}
+
+/// Asserts every complete episode of every lane of `env` played its in-phase schedule; a lane's
+/// episode of `length` steps resets one roll tick after the one before it ended.
+fn assert_lanes_play_in_phase(
+    env: &EchoVectorEnv,
+    lengths: &[usize],
+    chunk: (usize, usize),
+    delay: usize,
+) {
+    for (lane, &length) in lengths.iter().enumerate() {
+        let mut complete = 0;
+        for (index, episode) in env.lane_played(lane).into_iter().enumerate() {
+            if episode.len() != length {
+                continue;
+            }
+            complete += 1;
+            let reset = (index * (length + 1)) as u64;
+            assert_eq!(
+                episode,
+                played_in_phase(lane as u8, length, chunk, delay, reset),
+                "lane {lane}, episode {index}, delay {delay}"
+            );
+        }
+        assert!(complete >= 2, "lane {lane} rolled at least once");
+    }
+}
+
 #[tokio::test]
-async fn a_lockstep_vector_lane_plays_what_it_would_play_alone() {
+async fn a_lockstep_vectors_lanes_replan_together_and_a_reset_lane_joins_at_the_next_replan() {
     let lengths = [4, 7, 5];
     let chunk = 3;
     let env = EchoVectorEnv::new(0, lengths.to_vec());
@@ -207,23 +269,12 @@ async fn a_lockstep_vector_lane_plays_what_it_would_play_alone() {
         ..Default::default()
     };
     echo_run(env.clone(), model.clone(), 12).await;
-
-    for (lane, &length) in lengths.iter().enumerate() {
-        let complete: Vec<Vec<u8>> = env
-            .lane_played(lane)
-            .into_iter()
-            .filter(|episode| episode.len() == length)
-            .collect();
-        assert!(complete.len() >= 2, "lane {lane} rolled at least once");
-        let alone = played_alone(lane as u8, length, chunk);
-        for episode in complete {
-            assert_eq!(episode, alone, "lane {lane}");
-        }
-    }
+    assert_lanes_play_in_phase(&env, &lengths, (chunk, chunk), 0);
     let rows = model.rows.lock().unwrap().clone();
+    let together = rows.iter().filter(|&&rows| rows == lengths.len()).count();
     assert!(
-        rows.iter().any(|&rows| rows < lengths.len()),
-        "lanes that drift apart predict on their own: {rows:?}"
+        together >= 4,
+        "the lanes still replan together long after their episodes drift apart: {rows:?}"
     );
 }
 
@@ -317,7 +368,7 @@ async fn a_lockstep_vector_shows_each_episode_every_step_once_in_order() {
 }
 
 #[tokio::test]
-async fn a_delayed_lockstep_vector_lane_plays_what_it_would_play_alone() {
+async fn a_delayed_lockstep_vectors_lanes_replan_together() {
     let lengths = [4, 7, 5];
     let chunk = 3;
     for delay in 1..=3 {
@@ -327,26 +378,11 @@ async fn a_delayed_lockstep_vector_lane_plays_what_it_would_play_alone() {
             ..Default::default()
         };
         echo_run_delayed(env.clone(), model.clone(), 12, false, delay as u32).await;
-        for (lane, &length) in lengths.iter().enumerate() {
-            let complete: Vec<Vec<u8>> = env
-                .lane_played(lane)
-                .into_iter()
-                .filter(|episode| episode.len() == length)
-                .collect();
-            assert!(complete.len() >= 2, "lane {lane} rolled at least once");
-            let alone = played_delayed_alone(lane as u8, length, chunk, delay);
-            for episode in complete {
-                assert_eq!(
-                    episode, alone,
-                    "lane {lane}, delay {delay}: one lane's episode ending leaves the other \
-                     lanes' chunks in place"
-                );
-            }
-        }
+        assert_lanes_play_in_phase(&env, &lengths, (chunk, chunk), delay);
         let rows = model.rows.lock().unwrap().clone();
         assert!(
-            rows.iter().any(|&rows| rows < lengths.len()),
-            "delay {delay}: lanes that drift apart predict on their own: {rows:?}"
+            rows.iter().filter(|&&rows| rows == lengths.len()).count() >= 4,
+            "delay {delay}: the lanes replan together: {rows:?}"
         );
     }
 }
@@ -744,6 +780,10 @@ async fn every_lane_runs_only_the_cadence_of_a_longer_chunk() {
             ..Default::default()
         };
         echo_run_delayed(env.clone(), model, 12, subset_step, delay as u32).await;
+        if !subset_step {
+            assert_lanes_play_in_phase(&env, &lengths, (chunk, chunk + 2), delay);
+            continue;
+        }
         for (lane, &length) in lengths.iter().enumerate() {
             let complete: Vec<Vec<u8>> = env
                 .lane_played(lane)

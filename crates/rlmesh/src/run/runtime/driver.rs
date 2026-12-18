@@ -256,6 +256,11 @@ struct Lane {
     replay: VecDeque<LaneAction>,
     history: Vec<Arc<HistoryFrame>>,
     chunks: LaneChunks,
+    /// The group tick of the lane's last reset observation.
+    reset_tick: u64,
+    /// The lane's last action played, which fills its row on a roll tick when lanes keep in
+    /// phase.
+    last: Option<LaneAction>,
 }
 
 enum PredictState {
@@ -418,6 +423,12 @@ where
         self
     }
 
+    /// Whether the lanes of `group`, which one call steps together, replan together: each
+    /// lane's first chunk after a reset is cut to end on the group's next replan tick.
+    fn in_phase(&self, group: &Group<E>) -> bool {
+        self.scheduled && self.schedule.replan_every() > 1 && !group.per_lane.is_empty()
+    }
+
     fn autoreset_mode(&self) -> AutoresetMode {
         self.spec.env_contract.autoreset_mode
     }
@@ -448,6 +459,8 @@ where
                             replay: VecDeque::new(),
                             history: Vec::new(),
                             chunks: chunks.clone(),
+                            reset_tick: 0,
+                            last: None,
                         })
                         .collect()
                 } else {

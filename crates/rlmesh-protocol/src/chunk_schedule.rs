@@ -334,19 +334,26 @@ impl ChunkSchedule {
     /// replans on the multiples of `replan_every`; the first chunk is cut so the lane joins the
     /// group's next replan whose observation is the lane's own (strictly after its reset for a
     /// route that reads history, which may not read the reset observation twice). When that
-    /// replan is beyond the model's chunk, the chunk ends on the last replan tick within it.
-    pub fn first_chunk_end(&self, reset: u64, reads_history: bool) -> u64 {
+    /// replan is beyond the chunk, `frames` actions or the model's declared chunk if shorter, the
+    /// chunk ends on the last replan tick within it whose observation is the lane's own, or runs
+    /// whole when none is.
+    pub fn first_chunk_end(&self, reset: u64, reads_history: bool, frames: u64) -> u64 {
         let every = u64::from(self.replan_every);
         let latency = u64::from(self.latency);
-        let earliest = reset + latency + u64::from(latency > 0 && reads_history);
+        let rereads = latency > 0 && reads_history;
+        let earliest = reset + latency + u64::from(rereads);
         let mut end = (earliest / every + 1) * every;
         if earliest.is_multiple_of(every) && earliest > reset {
             end = earliest;
         }
-        if let Some(chunk) = self.model_chunk {
-            let limit = reset + u64::from(chunk);
-            if end > limit {
-                end = (limit / every) * every;
+        let chunk = self
+            .model_chunk
+            .map_or(frames, |declared| frames.min(u64::from(declared)));
+        let limit = reset + chunk;
+        if end > limit {
+            end = (limit / every) * every;
+            if end <= reset || (rereads && end - latency <= reset) {
+                end = limit;
             }
         }
         end

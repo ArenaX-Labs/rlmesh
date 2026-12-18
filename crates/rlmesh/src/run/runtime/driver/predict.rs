@@ -174,7 +174,8 @@ where
             }
             group.predict = PredictState::None;
             let mut frames = prediction.frames;
-            if self.scheduled {
+            let in_phase = self.in_phase(group);
+            if self.scheduled && !in_phase {
                 frames.truncate(self.schedule.replan_every() as usize);
             }
             let executed = frames.len() as u64;
@@ -186,20 +187,36 @@ where
                 }
             } else {
                 let lanes = std::mem::take(&mut group.predict_lanes);
-                let live: Vec<(usize, usize)> = lanes
+                let every = u64::from(self.schedule.replan_every());
+                let live: Vec<(usize, usize, usize)> = lanes
                     .iter()
                     .enumerate()
                     .filter_map(|(row, &lane)| {
-                        let plan = group.per_lane[lane].chunks.receive(executed)?;
+                        let state = &mut group.per_lane[lane];
+                        let length = match state.chunks.in_flight() {
+                            Some(first) if in_phase && first.start == 0 => {
+                                let end = self.schedule.first_chunk_end(
+                                    state.reset_tick,
+                                    self.deliver_history,
+                                    executed,
+                                );
+                                end - state.reset_tick
+                            }
+                            _ if in_phase => every,
+                            _ => executed,
+                        }
+                        .min(executed);
+                        let plan = state.chunks.receive(length)?;
                         delays.push(plan.delay());
-                        Some((row, lane))
+                        Some((row, lane, length as usize))
                     })
                     .collect();
-                for frame in frames {
-                    let frame = Arc::new(frame);
-                    for &(row, lane) in &live {
+                let frames: Vec<Arc<Vec<bytes::Bytes>>> =
+                    frames.into_iter().map(Arc::new).collect();
+                for &(row, lane, length) in &live {
+                    for frame in frames.iter().take(length) {
                         group.per_lane[lane].replay.push_back(LaneAction {
-                            frame: Arc::clone(&frame),
+                            frame: Arc::clone(frame),
                             rows: lanes.len(),
                             row,
                         });

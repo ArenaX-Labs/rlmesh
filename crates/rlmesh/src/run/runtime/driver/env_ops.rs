@@ -243,16 +243,40 @@ where
     }
 
     fn lane_action(&self, group: &mut Group<E>) -> Result<Option<Vec<Bytes>>, RuntimeError> {
-        if group.per_lane.iter().any(|lane| lane.replay.is_empty()) {
+        let in_phase = self.in_phase(group);
+        let rolling: Vec<bool> = group
+            .lanes
+            .iter()
+            .zip(&group.per_lane)
+            .map(|(lane, state)| {
+                in_phase
+                    && group.pending_roll.contains(lane)
+                    && state.replay.is_empty()
+                    && state.last.is_some()
+            })
+            .collect();
+        if group
+            .per_lane
+            .iter()
+            .zip(&rolling)
+            .any(|(lane, &rolling)| lane.replay.is_empty() && !rolling)
+        {
             return Ok(None);
         }
         let next: Vec<LaneAction> = group
             .per_lane
             .iter_mut()
-            .map(|lane| {
-                lane.replay
+            .zip(&rolling)
+            .map(|(lane, &rolling)| {
+                if rolling {
+                    return lane.last.clone().expect("a rolling lane played an action");
+                }
+                let action = lane
+                    .replay
                     .pop_front()
-                    .expect("every lane has a queued action")
+                    .expect("every lane has a queued action");
+                lane.last = Some(action.clone());
+                action
             })
             .collect();
         let aligned = next.iter().enumerate().all(|(lane, action)| {
@@ -638,6 +662,7 @@ pub(super) fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Itera
         } else if let Some(lane) = group.per_lane.get_mut(index) {
             lane.replay.clear();
             lane.chunks.restart();
+            lane.reset_tick = u64::try_from(group.steps).unwrap_or(0);
         }
     }
 }
