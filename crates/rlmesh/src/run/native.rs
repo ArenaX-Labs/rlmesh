@@ -1131,6 +1131,17 @@ impl RuntimeHooks for HookRelay {
                 |hooks, episode, step, value| hooks.transform_action(episode, step, value),
             )
             .await?;
+        let declared = lock(&self.facts)
+            .as_ref()
+            .is_none_or(|facts| facts.transformer.is_some());
+        if !declared && out.as_ref().is_some_and(|(_, leaves)| leaves.is_some()) {
+            return Err(HookError::Message(
+                "a hook's transform_action replaced an action, but the hook did not declare that \
+                 it transforms actions (RunHooks::transforms_actions), so the run may have \
+                 handed the env actions ahead of it: declare it"
+                    .into(),
+            ));
+        }
         Ok(out.and_then(|(actions, leaves)| {
             lock(&self.state)
                 .acted

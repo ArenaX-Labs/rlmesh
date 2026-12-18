@@ -1395,3 +1395,49 @@ fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served(
     assert_eq!(*served.lock().unwrap(), *plans.lock().unwrap());
     assert_eq!(remote.0.rows, local.0.rows);
 }
+
+/// A hook that replaces every action through the binding-only transform without declaring it.
+struct Undeclared;
+
+impl rlmesh::RunHooks for Undeclared {
+    fn transform_action(
+        &mut self,
+        _episode: i64,
+        _step: i64,
+        _action: &rlmesh::Value,
+    ) -> rlmesh::Result<Option<rlmesh::Value>> {
+        Ok(Some(rlmesh::Value::Int(0)))
+    }
+}
+
+#[test]
+fn an_action_transform_a_hook_did_not_declare_fails_the_run() {
+    use rlmesh::{EnvServer, EnvServerOptions, Model, ModelOptions, RunOptions};
+    let _env = lock();
+    switch(true);
+    let server = EnvServer::new(
+        toy::Toy::new(),
+        EnvServerOptions {
+            address: Some("127.0.0.1:0/undeclared".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    server.start().unwrap();
+    let model = Model::new(Chunked, ModelOptions::default()).unwrap();
+    let mut hooks = Undeclared;
+    let failed = model.run(
+        server.address(),
+        RunOptions {
+            seeds: Some(vec![3]),
+            clock: rlmesh::Clock::stepped().replan_every(4).into(),
+            hooks: Some(&mut hooks as &mut dyn rlmesh::RunHooks),
+            ..Default::default()
+        },
+    );
+    server.shutdown().unwrap();
+    let why = failed
+        .expect_err("an undeclared transform is refused")
+        .to_string();
+    assert!(why.contains("did not declare"), "{why}");
+}
