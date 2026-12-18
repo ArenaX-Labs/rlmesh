@@ -495,6 +495,13 @@ async fn a_single_env_takes_one_request_per_replan_and_carries_only_the_observat
         !ops.contains(&("env.step".to_string(), "rpc.total".to_string())),
         "a tick of a play has no round trip of its own"
     );
+    let recorded = report
+        .telemetry
+        .rows
+        .iter()
+        .find(|row| row.source.op == "env.play" && row.metric.name == "rpc.total")
+        .map(|row| row.count);
+    assert_eq!(recorded, Some(6), "every play's round trip, once");
 
     let delayed = Pace { latency: 3, ..pace };
     let (_, on) = both_ways(shape, delayed, noop(), &|spec| spec.max_episodes = Some(3)).await;
