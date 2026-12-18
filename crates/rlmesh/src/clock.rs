@@ -77,11 +77,17 @@ impl std::str::FromStr for Span {
             "us" | "µs" => 1e-6,
             _ => f64::NAN,
         };
-        number
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|value| value * scale)
+        let seconds = number.trim().parse::<f64>().ok().map(|value| value * scale);
+        if let Some(seconds) = seconds
+            && seconds > 0.0
+            && Duration::try_from_secs_f64(seconds).is_ok_and(|time| time.is_zero())
+        {
+            return Err(Error::invalid_argument(format!(
+                "{text:?} is finer than a nanosecond, the finest time a run resolves; give 0 \
+                 or at least 1 ns (\"0.001us\")"
+            )));
+        }
+        seconds
             .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
             .map(Self::Time)
             .ok_or_else(|| {
@@ -97,6 +103,9 @@ impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ticks(ticks) => f.write_str(&ticks_text(*ticks)),
+            Self::Time(time) if !time.is_zero() && *time < Duration::from_micros(1) => {
+                write!(f, "{} us", number(time.as_secs_f64() * 1e6))
+            }
             Self::Time(time) => write!(f, "{} ms", number(time.as_secs_f64() * 1000.0)),
         }
     }
@@ -838,7 +847,7 @@ fn to_ticks(
         ));
         return None;
     }
-    if (secs - whole / hz).abs() <= TIME_SLACK_SECS {
+    if (secs - whole / hz).abs() <= TIME_SLACK_SECS && (whole >= 1.0 || time.is_zero()) {
         return Some(whole as u32);
     }
     let lowest = if name == "replan_every" { 1.0 } else { 0.0 };

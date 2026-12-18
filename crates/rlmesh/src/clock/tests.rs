@@ -427,6 +427,16 @@ fn merged_clocks_keep_a_shared_clock_and_name_each_one_that_differs() {
              latency 0 ticks at 30 Hz; route 2: no clock"
         )
     );
+    let reversed = merge_clocks([None, Some(&b), Some(&a)]).unwrap();
+    assert_eq!(reversed.replan_every, 3);
+    assert_eq!(
+        reversed.note.as_deref(),
+        Some(
+            "the routes followed different clocks, so this is the first one's: route 0: no \
+             clock; route 1: replan every 3 ticks, latency 0 ticks at 30 Hz; route 2: replan \
+             every 2 ticks, latency 0 ticks at 20 Hz"
+        )
+    );
 }
 
 #[test]
@@ -465,4 +475,65 @@ fn a_described_rate_fills_a_contract_that_declares_none_and_never_overrides_one(
     let mut own = contract_with(crate::ENV_TICK_HZ_KEY, MetaValue::Int(30));
     adopt_tick_hz(&mut own, 20.0);
     assert_eq!(declared_tick_hz(&own), Ok(Some(30.0)));
+}
+
+#[test]
+fn a_positive_time_never_resolves_to_zero_ticks() {
+    let latency = |time: Duration| {
+        Clock::stepped()
+            .replan_every(4)
+            .latency(time)
+            .resolve(&inputs(Some(50.0)))
+            .map(|(schedule, _)| schedule.latency())
+    };
+    assert_eq!(latency(Duration::ZERO).unwrap(), 0);
+    assert_eq!(
+        latency(Duration::from_nanos(10)).unwrap_err().to_string(),
+        "latency=0.01 us is shorter than one tick at 50 Hz; give latency=0 (0 ms) or latency=1 \
+         (20 ms)"
+    );
+    let refused = Clock::stepped()
+        .replan_every(Duration::from_nanos(400))
+        .resolve(&inputs(Some(50.0)))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        refused,
+        "replan_every=0.4 us is shorter than one tick at 50 Hz; give replan_every=1 (20 ms)"
+    );
+    let refused = "0.0001us".parse::<Span>().unwrap_err().to_string();
+    assert!(refused.contains("finer than a nanosecond"), "{refused}");
+}
+
+#[test]
+fn a_time_within_half_a_microsecond_of_a_tick_count_is_accepted_however_it_was_written() {
+    let replan = |text: &str| {
+        Clock::stepped()
+            .replan_every(text.parse::<Span>().unwrap())
+            .resolve(&inputs(Some(50.0)))
+            .map(|(schedule, _)| schedule.replan_every())
+    };
+    assert_eq!(replan("160.0001ms").unwrap(), 8);
+    assert_eq!(replan("159.9996ms").unwrap(), 8);
+    assert!(replan("160.0006ms").is_err());
+}
+
+#[test]
+fn a_whole_tick_count_too_large_for_a_setting_is_refused_as_too_large() {
+    let refused = Clock::stepped()
+        .replan_every(Duration::from_secs(1 << 32))
+        .resolve(&inputs(Some(1.0)))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        refused,
+        "replan_every=4294967296000 ms is 4294967296 ticks at 1 Hz, more than the 4294967295 \
+         ticks a setting holds"
+    );
+    let refused = Clock::stepped()
+        .replan_every(Duration::from_millis(10))
+        .resolve(&inputs(Some(50.0)))
+        .unwrap_err()
+        .to_string();
+    assert!(!refused.contains("replan_every=0"), "{refused}");
 }
