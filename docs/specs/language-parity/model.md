@@ -552,8 +552,8 @@ rules are Python's (`py/_models/base.py`,
 
 - **Options.** `options` is Env's shared `ServeOptions`, validated by `serve`
   (R-6). An unset close timeout means 30 s for a served model, where an env
-  server takes 5 s (ENV-7). The same value bounds joining the session, the
-  serve and the model's close. Python's model serve does the same
+  server takes 5 s (ENV-7). The same value bounds the serve and the model's
+  close. Python's model serve does the same
   (`pyrs/model.rs`), and the facade applies it for every binding
   (`rs/model/facade/serve.rs`).
 - **Edition.** The endpoint declares the resolved workflow edition (COR-6;
@@ -584,8 +584,8 @@ rules are Python's (`py/_models/base.py`,
   waits for the detached close, fires no hook again (Lifetime) and returns
   success, the discarded error included. A future dropped before
   its first poll has done nothing and does nothing (ENV-32).
-- **Batching.** A model served on a session coalesces the predicts it
-  receives from every session it answers in into one grouped predict, one
+- **Batching.** A served model coalesces the predicts it receives from every
+  driver into one grouped predict, one
   fused forward (`BatchOptions`: Python's `batching=`, Rust's
   `ModelServeOptions::batching`; the C ABI takes the defaults for now). It
   still runs one forward at a time, so batching raises fill, not
@@ -594,7 +594,7 @@ rules are Python's (`py/_models/base.py`,
   every route the model has resolved has a request in it; while the model
   is idle it also closes at the latest `batch_window_ms` (5) after its
   first request, and while a forward runs it stays open until that forward
-  ends and then up to `batch_window_ms` more, so the sessions it answered
+  ends and then up to `batch_window_ms` more, so the drivers it answered
   can rejoin.
   `max_in_flight_batches` (2) lets the next batch assemble while one runs.
   `max_batch_size = 1` turns it off; a model that does not fuse is never
@@ -603,11 +603,11 @@ rules are Python's (`py/_models/base.py`,
   `endpoint`, `size`, `maxSize`, `fill`, `inFlightAtDispatch`,
   `queueWaitMs.{p50,max}`, `forwardWallMs`, `endpointTotalMs`, `ok`); here
   `forwardWallMs` is the batch's call to settle and `endpointTotalMs` the
-  handler call, as there is no wire between them. Only a session address
-  batches; `batching` on another is the `ValueError` class.
-- **Session lifecycle.** Model serving accepts only session participant
-  addresses. Endpoint tokens are removed. Session model calls are serialized
-  by the session driver.
+  handler call, as there is no wire between them. Only a participant
+  address batches; `batching` on another is the `ValueError` class.
+- **Reach.** Model serving accepts only participant addresses. A served model
+  listens there on the pair channel, and many drivers dial it at once, each
+  on a connection of its own. Endpoint tokens are removed.
 
 ### Attributes
 

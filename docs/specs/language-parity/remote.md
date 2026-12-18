@@ -3,8 +3,10 @@
 RLMesh 0.2 reaches a served simulated env over the pair channel: one link to the
 env's server, one handshake, then sealed requests from one driver at a time,
 with nothing sent between them but a keep-alive. A run's env in the same process
-is a direct call, with no listener. Served models, and robots, are realtime
-session participants; the robot session is an opt-in preview. The reviewed
+is a direct call, with no listener. A served model is reached over the pair
+channel too, by many drivers at once, each on a connection of its own, and a
+driver process shares one connection to a model across its routes. Robots are
+realtime session participants, and the robot session is an opt-in preview. The reviewed
 member and parameter mappings live in [manifest.toml](manifest.toml).
 The following replaces the 0.1 transport design, including its authentication,
 endpoint helpers, shutdown RPC and wire deadlines.

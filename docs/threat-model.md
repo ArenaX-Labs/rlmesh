@@ -19,7 +19,7 @@ What RLMesh's real-time sessions (`rlmesh.realtime`, protocol `rlmesh-realtime-v
 | Another process of this user | an embedded loopback host's key file (`hosts/<ip>-<port>.key`, 0600)                      | Join, by its address alone, any loopback session or env server a process of the same user on this machine runs (an `EnvServer`, a served model), as `local`: step, reset and close its envs, call its models, take leases and send `safety` messages there. That user's processes could already read the hosting process's memory. Other users can't: the file is 0600 in a 0700 directory, and a join refuses a key file it doesn't own or that others can read. A launched host (`RLMESH_HOST_IDENTITY`) and one bound beyond loopback leave no file.                                                                                                                                                                                                                                                                                                                                                                                 |
 | Any member                   | its session keys                                                                          | Send an e-stop. Refusing one is never safer, so every member may stop every robot.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
-## Served simulated envs: the pair channel
+## Served simulated envs and models: the pair channel
 
 An `EnvServer` is no session host. It answers two keys, the handshake and its request key, under
 the same address, key, link gate and IK handshake as a session, and admits only `local` (every
@@ -29,6 +29,11 @@ It serves one driver at a time. A driver's name comes from the route, the machin
 so a driver process of the same user on the same machine takes the connection over; any other
 driver is refused as busy. A run's env in the
 caller's process is a direct call and opens nothing.
+
+A served model is a pair server too, with the same keys, gate and protection. It serves many
+drivers at once, each on a connection of its own with its own keys. Its requests and answers are
+MAC'd by default, so treat observations and actions sent to a served model as visible to the LAN.
+A model never joins an env's session, so no session key is ever sent to it.
 
 ## Streams: a MAC is not authenticated per sender
 
