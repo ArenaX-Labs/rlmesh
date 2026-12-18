@@ -11,9 +11,6 @@ SECRETS = (
     "APPLE_DEVELOPER_ID_P12",
     "APPLE_DEVELOPER_ID_P12_PASSWORD",
     "APPLE_TEAM_ID",
-    "APPLE_NOTARY_KEY",
-    "APPLE_NOTARY_KEY_ID",
-    "APPLE_NOTARY_ISSUER_ID",
 )
 
 
@@ -36,15 +33,13 @@ class SigningTests(unittest.TestCase):
         )
         for secret in SECRETS:
             self.env[secret] = ""
-        for command in ("codesign", "security", "ditto", "xcrun"):
+        for command in ("codesign", "security"):
             path = self.root / "bin" / command
             path.write_text("""#!/usr/bin/env bash
 printf '%s\\n' "$(basename "$0") $*" >> "$RUNNER_TEMP/commands"
 case "$(basename "$0") $*" in
   "security find-identity"*) echo '1) ABC "Developer ID Application: Fixture (TEAM)"' ;;
   "security list-keychains -d user") echo '    "/Users/runner/Library/Keychains/login.keychain-db"' ;;
-  "xcrun notarytool submit"*) echo '{"id":"fixture-submission","status":"Invalid"}'; exit 1 ;;
-  "xcrun notarytool log"*) echo '{"fixture":"failure log"}' > "${!#}" ;;
 esac
 """)
             path.chmod(0o700)
@@ -73,37 +68,27 @@ esac
             self.assertIn("::error::", result.stderr)
         self.assertFalse((self.root / "commands").exists())
 
-    def test_explicit_override_ad_hoc_signs_and_skips_notary(self):
+    def test_explicit_override_ad_hoc_signs(self):
         self.env["RLMESH_ALLOW_UNSIGNED_MACOS"] = "true"
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("::warning::", result.stdout)
         self.assertIn("codesign --force --sign -", (self.root / "commands").read_text())
-        self.assertEqual(
-            (self.root / "output").read_text(), "signed=false\nnotarize=false\n"
-        )
+        self.assertEqual((self.root / "output").read_text(), "signed=false\n")
 
-    def test_keys_are_exclusive_private_and_invalid_submission_gets_log(self):
+    def test_the_key_file_is_exclusive_private_and_cleaned_up(self):
         self.credentials()
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("rlmesh-signing.p12", "rlmesh-notary.p8"):
-            self.assertEqual((self.root / name).stat().st_mode & 0o777, 0o600)
+        key = self.root / "rlmesh-signing.p12"
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
         self.assertNotEqual(
-            self.invoke().returncode, 0, "existing key files must be refused"
-        )
-        result = self.invoke("notarize")
-        self.assertNotEqual(result.returncode, 0)
-        calls = (self.root / "commands").read_text()
-        self.assertIn("--timeout 15m", calls)
-        self.assertIn("notarytool log fixture-submission", calls)
-        self.assertTrue(
-            (self.root / "target/macos-universal/notarization-log.json").exists()
+            self.invoke().returncode, 0, "an existing key file must be refused"
         )
         self.assertEqual(self.invoke("cleanup").returncode, 0)
-        self.assertFalse((self.root / "rlmesh-notary.p8").exists())
+        self.assertFalse(key.exists())
 
-    def test_named_binaries_sign_with_the_identifier_and_keep_their_evidence(self):
+    def test_named_binaries_sign_with_the_developer_id_and_the_identifier(self):
         self.credentials()
         (self.root / "target/macos-cli").mkdir(parents=True)
         self.env["RLMESH_CODESIGN_IDENTIFIER"] = "dev.rlmesh.cli"
@@ -111,38 +96,11 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = (self.root / "commands").read_text()
         self.assertIn(
-            "--options runtime --timestamp --identifier dev.rlmesh.cli target/macos-cli/rlmesh",
+            "--sign Developer ID Application: Fixture (TEAM) --options runtime"
+            " --timestamp --identifier dev.rlmesh.cli target/macos-cli/rlmesh",
             calls,
         )
-        self.assertEqual(
-            (self.root / "output").read_text(), "signed=true\nnotarize=true\n"
-        )
-        self.assertNotEqual(self.invoke("notarize").returncode, 0)
-        self.assertNotEqual(self.invoke("notarize", "a", "b").returncode, 0)
-        result = self.invoke("notarize", "target/macos-cli/rlmesh")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(
-            "ditto -c -k --keepParent target/macos-cli/rlmesh",
-            (self.root / "commands").read_text(),
-        )
-        self.assertTrue((self.root / "target/macos-cli/notarization-log.json").exists())
-
-    def test_optional_notarization_signs_with_the_certificate_alone(self):
-        self.credentials()
-        for secret in SECRETS[3:]:
-            self.env[secret] = ""
-        self.env["RLMESH_MACOS_NOTARIZE"] = "optional"
-        result = self.invoke("sign", "target/macos-cli/rlmesh")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            (self.root / "output").read_text(), "signed=true\nnotarize=false\n"
-        )
-        self.assertIn(
-            "--sign Developer ID Application: Fixture (TEAM) --options runtime",
-            (self.root / "commands").read_text(),
-        )
-        self.assertTrue((self.root / "rlmesh-signing.p12").exists())
-        self.assertFalse((self.root / "rlmesh-notary.p8").exists())
+        self.assertEqual((self.root / "output").read_text(), "signed=true\n")
 
     def test_the_intermediate_is_imported_and_searched_before_the_identity_lookup(self):
         self.credentials()
@@ -189,25 +147,3 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("pinned SHA-256", result.stderr)
         self.assertNotIn("security find-identity", (self.root / "commands").read_text())
-
-    def test_optional_notarization_refuses_a_partial_notary_key(self):
-        self.env["RLMESH_MACOS_NOTARIZE"] = "optional"
-        for secret in SECRETS[3:]:
-            self.credentials()
-            self.env[secret] = ""
-            result = self.invoke("sign", "target/macos-cli/rlmesh")
-            self.assertNotEqual(result.returncode, 0, secret)
-            self.assertIn("::error::", result.stderr)
-        self.assertFalse((self.root / "commands").exists())
-
-    def test_optional_notarization_still_requires_the_certificate(self):
-        self.env["RLMESH_MACOS_NOTARIZE"] = "optional"
-        for secret in SECRETS[:3]:
-            self.credentials()
-            for notary in SECRETS[3:]:
-                self.env[notary] = ""
-            self.env[secret] = ""
-            result = self.invoke("sign", "target/macos-cli/rlmesh")
-            self.assertNotEqual(result.returncode, 0, secret)
-            self.assertIn("::error::", result.stderr)
-        self.assertFalse((self.root / "commands").exists())

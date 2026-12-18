@@ -134,19 +134,17 @@ On a tag, `wheels-macos` builds a universal `rlmesh` (`mise run release:cli:maco
 
 Signing needs these repository secrets:
 
-| Secret                                          | Contents                                                             |
-| ----------------------------------------------- | -------------------------------------------------------------------- |
-| `APPLE_DEVELOPER_ID_P12`                        | The base64-encoded Developer ID Application `.p12`.                  |
-| `APPLE_DEVELOPER_ID_P12_PASSWORD`               | Its import password.                                                 |
-| `APPLE_TEAM_ID`                                 | The team ID in the `Developer ID Application: … (TEAM_ID)` identity. |
-| `APPLE_NOTARY_KEY`                              | Optional. The App Store Connect `.p8` contents.                      |
-| `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` | Optional. The matching API identifiers.                              |
+| Secret                            | Contents                                                             |
+| --------------------------------- | -------------------------------------------------------------------- |
+| `APPLE_DEVELOPER_ID_P12`          | The base64-encoded Developer ID Application `.p12`.                  |
+| `APPLE_DEVELOPER_ID_P12_PASSWORD` | Its import password.                                                 |
+| `APPLE_TEAM_ID`                   | The team ID in the `Developer ID Application: … (TEAM_ID)` identity. |
 
-Notarization runs when all three `APPLE_NOTARY_*` secrets are set, and a partial set fails the tag. Gatekeeper checks notarization only for quarantined files, pip and uv do not quarantine what they install, and a bare Mach-O cannot carry a stapled ticket. The notarization result is uploaded as the `macos-cli-notarization` artifact.
+The CLI is signed, not notarized. Gatekeeper checks notarization only for quarantined files, pip and uv do not quarantine what they install, and a bare Mach-O cannot carry a stapled ticket.
 
-On a tag, a missing certificate secret fails signing. The repository variable `RLMESH_ALLOW_UNSIGNED_MACOS=true` lets the tag through anyway. The workflow then warns, ad-hoc signs, skips notarization, and ships macOS wheels with no binary. Published versions are immutable, so remove the variable before the next release.
+On a tag, a missing certificate secret fails signing. The repository variable `RLMESH_ALLOW_UNSIGNED_MACOS=true` lets the tag through anyway. The workflow then warns, ad-hoc signs and ships macOS wheels with no binary. Published versions are immutable, so remove the variable before the next release.
 
-The script writes the key files with mode 0600, imports them into a temporary keychain and signs with `codesign --options runtime --timestamp`. A final `always()` step deletes the keychain and the key files. Apple's `security` CLI takes the keychain passwords in argv, which is acceptable only on the ephemeral release runners. Never enable shell tracing, echo a credential, or run this flow on a shared host.
+The script writes the key file with mode 0600, imports it into a temporary keychain and signs with `codesign --options runtime --timestamp`. A final `always()` step deletes the keychain and the key file. Apple's `security` CLI takes the keychain passwords in argv, which is acceptable only on the ephemeral release runners. Never enable shell tracing, echo a credential, or run this flow on a shared host.
 
 ## Post-publish smoke
 
