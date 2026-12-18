@@ -54,16 +54,28 @@ pub enum Suite {
     /// `Noise_IK_25519_ChaChaPoly_BLAKE2s`, ChaCha20-Poly1305 envelopes and Poly1305
     /// integrity tags.
     Classical,
+    /// `Noise_IKhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s`: the classical suite with an ML-KEM-768
+    /// encapsulation mixed into the key schedule, so a recording stays confidential unless both
+    /// X25519 and ML-KEM-768 are broken. Authentication stays X25519. Experimental and never
+    /// frozen; its ML-KEM implementation (RustCrypto `ml-kem`) is not independently audited.
+    #[cfg(feature = "x25519-mlkem768-experimental")]
+    HybridMlKem768Experimental,
 }
 
 impl Suite {
     /// Every suite this build implements, in id order.
-    pub const BUILT: &'static [Suite] = &[Suite::Classical];
+    pub const BUILT: &'static [Suite] = &[
+        Suite::Classical,
+        #[cfg(feature = "x25519-mlkem768-experimental")]
+        Suite::HybridMlKem768Experimental,
+    ];
 
     /// Its wire id.
     pub const fn id(self) -> u32 {
         match self {
             Self::Classical => CLASSICAL_ID,
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => HYBRID_EXPERIMENTAL_ID,
         }
     }
 
@@ -76,6 +88,8 @@ impl Suite {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Classical => "classical",
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => "x25519-mlkem768-hfs-experimental",
         }
     }
 
@@ -83,6 +97,8 @@ impl Suite {
     pub const fn noise(self) -> &'static str {
         match self {
             Self::Classical => "Noise_IK_25519_ChaChaPoly_BLAKE2s",
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => "Noise_IKhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s",
         }
     }
 
@@ -91,6 +107,8 @@ impl Suite {
     pub const fn rank(self) -> u16 {
         match self {
             Self::Classical => 10,
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => 20,
         }
     }
 
@@ -98,6 +116,8 @@ impl Suite {
     pub const fn stability(self) -> Stability {
         match self {
             Self::Classical => Stability::Stable,
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => Stability::Experimental,
         }
     }
 
@@ -106,6 +126,8 @@ impl Suite {
     pub const fn post_quantum(self) -> bool {
         match self {
             Self::Classical => false,
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => true,
         }
     }
 
@@ -113,6 +135,8 @@ impl Suite {
     pub const fn msg1_len(self) -> usize {
         match self {
             Self::Classical => 32 + 48 + 16,
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => 32 + (1184 + 16) + 48 + 16,
         }
     }
 
@@ -120,6 +144,8 @@ impl Suite {
     pub const fn msg2_overhead(self) -> usize {
         match self {
             Self::Classical => 32 + 16,
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => 32 + (1088 + 16) + 16,
         }
     }
 
@@ -127,6 +153,8 @@ impl Suite {
     pub const fn envelope(self) -> Envelope {
         match self {
             Self::Classical => Envelope::ChaCha20Poly1305,
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Self::HybridMlKem768Experimental => Envelope::ChaCha20Poly1305,
         }
     }
 

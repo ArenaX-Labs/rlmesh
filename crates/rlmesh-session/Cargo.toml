@@ -68,6 +68,8 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 
 [features]
 default = ["record"]
+# Experimental, unfrozen: the pair suite `x25519-mlkem768-hfs-experimental`.
+x25519-mlkem768-experimental = ["rlmesh-protocol/x25519-mlkem768-experimental"]
 gateway = [
   "dep:axum",
   "dep:blake3",

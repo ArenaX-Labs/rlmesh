@@ -505,13 +505,19 @@ pub(super) fn accepted_by_hand(
     )
     .expect("start");
     let request = codec::decode_channel_handshake(&msg1).expect("decode");
+    let suite = config.chosen().expect("a chosen suite");
     let prologue = config
         .address
-        .prologue(&config.name, 1, &[1])
+        .prologue(&config.name, suite.id(), &config.suites.ids())
         .expect("prologue");
-    let responder =
-        IkResponder::read_request(&mut TestRng::new(3), &server, &prologue, &request.noise)
-            .expect("msg 1");
+    let responder = IkResponder::read_request_suite(
+        suite,
+        &mut TestRng::new(3),
+        &server,
+        &prologue,
+        &request.noise,
+    )
+    .expect("msg 1");
     let mut accept = ChannelAccept {
         profile: Profile::Pair,
         server_kind: Some(config.address.kind),

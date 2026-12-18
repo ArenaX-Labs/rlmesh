@@ -168,3 +168,53 @@ async fn the_suites_come_from_the_option_else_the_environment_and_an_unknown_nam
     let client = connect(&from_env.invite().unwrap(), ServerKind::Env, dial()).await;
     assert_eq!(client.unwrap().suite(), Suite::Classical);
 }
+
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it() {
+    let _env = ENV.lock().await;
+    let both = Suites::parse("classical,x25519-mlkem768-hfs-experimental").unwrap();
+    let serving = server(ListenOptions {
+        suites: Some(both.clone()),
+        ..ListenOptions::default()
+    })
+    .await
+    .unwrap();
+    let invite = serving.invite().unwrap();
+    for guess in [None, Some(Suite::Classical)] {
+        let client = connect(
+            &invite,
+            ServerKind::Env,
+            DialOptions {
+                suites: Some(both.clone()),
+                suite: guess,
+                ..dial()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            client.suite(),
+            Suite::HybridMlKem768Experimental,
+            "{guess:?}"
+        );
+        client.close().await;
+    }
+    let classical = connect(&invite, ServerKind::Env, dial()).await.unwrap();
+    assert_eq!(
+        classical.suite(),
+        Suite::Classical,
+        "the client allows classical only"
+    );
+    assert_eq!(serving.connections()[0].suite, Suite::Classical);
+    let required = server(ListenOptions {
+        suites: Some(Suites::parse("x25519-mlkem768-hfs-experimental").unwrap()),
+        ..ListenOptions::default()
+    })
+    .await;
+    let Err(err) = required else {
+        panic!("integrity payloads refused")
+    };
+    let err = err.to_string();
+    assert!(err.contains("RLMESH_PAIR_ALLOW_PQ_INTEGRITY"), "{err}");
+}

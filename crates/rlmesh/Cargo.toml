@@ -74,6 +74,9 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 [features]
 default = ["viewer"]
 viewer = ["dep:crossterm", "dep:tiny_http", "image/jpeg"]
+# Experimental, unfrozen: the pair suite `x25519-mlkem768-hfs-experimental` (X25519 and ML-KEM-768
+# under Noise's `hfs` modifier), named in `ServeOptions::suites` or `RLMESH_PAIR_SUITES`.
+x25519-mlkem768-experimental = ["rlmesh-session/x25519-mlkem768-experimental"]
 
 [lints]
 workspace = true

@@ -247,7 +247,7 @@ impl IkInitiator {
         host_static: &[u8; 32],
         prologue: &[u8],
     ) -> Result<(Self, Vec<u8>), HandshakeError> {
-        let coins = Coins::draw(suite, rng)?;
+        let coins = Coins::draw(suite, true, rng)?;
         let mut hs = noise::suite_builder(suite, coins)?
             .local_private_key(local.private())
             .and_then(|b| b.remote_public_key(host_static))
@@ -331,7 +331,7 @@ impl IkResponder {
         prologue: &[u8],
         msg1: &[u8],
     ) -> Result<Self, HandshakeError> {
-        let coins = Coins::draw(suite, rng)?;
+        let coins = Coins::draw(suite, false, rng)?;
         let mut hs = noise::suite_builder(suite, coins)?
             .local_private_key(local.private())
             .and_then(|b| b.prologue(prologue))

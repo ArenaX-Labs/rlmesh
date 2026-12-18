@@ -6,6 +6,8 @@ mod order;
 mod requests;
 mod split;
 mod suites;
+#[cfg(feature = "x25519-mlkem768-experimental")]
+mod suites_hybrid;
 
 use super::*;
 use crate::crypto::StaticKeypair;

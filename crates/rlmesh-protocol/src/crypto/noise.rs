@@ -56,13 +56,32 @@ impl Drop for Once {
 }
 
 struct Resolver {
-    rng: Cell<Option<Box<Once>>>,
+    rng: Cell<Option<Box<dyn Random>>>,
+    #[cfg(feature = "x25519-mlkem768-experimental")]
+    kem: Cell<Option<Box<dyn snow::types::Kem>>>,
+}
+
+impl Resolver {
+    fn new(rng: Box<dyn Random>) -> Self {
+        Self {
+            rng: Cell::new(Some(rng)),
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            kem: Cell::new(None),
+        }
+    }
 }
 
 impl CryptoResolver for Resolver {
     fn resolve_rng(&self) -> Option<Box<dyn Random>> {
         // Taken on the first resolve: a second RNG never repeats the draw.
-        self.rng.take().map(|once| once as Box<dyn Random>)
+        self.rng.take()
+    }
+    #[cfg(feature = "x25519-mlkem768-experimental")]
+    fn resolve_kem(&self, choice: &snow::params::KemChoice) -> Option<Box<dyn snow::types::Kem>> {
+        // snow's only KEM tag is how it asks for the suite's KEM; the name it hashes is ours.
+        matches!(choice, snow::params::KemChoice::Kyber1024)
+            .then(|| self.kem.take())
+            .flatten()
     }
     fn resolve_dh(&self, choice: &DHChoice) -> Option<Box<dyn Dh>> {
         matches!(choice, DHChoice::Curve25519).then(|| Box::new(X25519::default()) as Box<dyn Dh>)
@@ -198,9 +217,7 @@ pub(crate) fn builder(
         live: true,
     });
     once.bytes.copy_from_slice(&ephemeral.0[..]);
-    let resolver = Box::new(Resolver {
-        rng: Cell::new(Some(once)),
-    });
+    let resolver = Box::new(Resolver::new(once));
     Ok(snow::Builder::with_resolver(params, resolver))
 }
 
@@ -208,13 +225,28 @@ pub(crate) fn builder(
 /// the handshake starts, each draw served once.
 pub(crate) struct Coins {
     ephemeral: Ephemeral,
+    #[cfg(feature = "x25519-mlkem768-experimental")]
+    kem: Option<hybrid::KemCoins>,
 }
 
 impl Coins {
-    pub(crate) fn draw(suite: Suite, rng: &mut dyn Rng) -> Result<Self, HandshakeError> {
+    pub(crate) fn draw(
+        suite: Suite,
+        initiator: bool,
+        rng: &mut dyn Rng,
+    ) -> Result<Self, HandshakeError> {
+        let _ = initiator;
+        let ephemeral = Ephemeral::draw(rng)?;
         match suite {
             Suite::Classical => Ok(Self {
-                ephemeral: Ephemeral::draw(rng)?,
+                ephemeral,
+                #[cfg(feature = "x25519-mlkem768-experimental")]
+                kem: None,
+            }),
+            #[cfg(feature = "x25519-mlkem768-experimental")]
+            Suite::HybridMlKem768Experimental => Ok(Self {
+                ephemeral,
+                kem: Some(hybrid::KemCoins::draw(initiator, rng)?),
             }),
         }
     }
@@ -226,8 +258,16 @@ pub(crate) fn suite_builder(
 ) -> Result<snow::Builder<'static>, HandshakeError> {
     match suite {
         Suite::Classical => builder(suite.noise(), &coins.ephemeral),
+        #[cfg(feature = "x25519-mlkem768-experimental")]
+        Suite::HybridMlKem768Experimental => {
+            let kem = coins.kem.ok_or(HandshakeError::Internal)?;
+            hybrid::builder(suite.noise(), coins.ephemeral, kem)
+        }
     }
 }
+
+#[cfg(feature = "x25519-mlkem768-experimental")]
+mod hybrid;
 
 pub(crate) fn write(
     hs: &mut snow::HandshakeState,
@@ -362,9 +402,7 @@ pub(crate) mod testing {
             bytes: ephemeral,
             live: true,
         });
-        let resolver = AttackerResolver(Resolver {
-            rng: Cell::new(Some(once)),
-        });
+        let resolver = AttackerResolver(Resolver::new(once));
         snow::Builder::with_resolver(pattern.parse().unwrap(), Box::new(resolver))
     }
 }
@@ -379,9 +417,7 @@ mod tests {
             bytes: [7; 32],
             live: true,
         });
-        let resolver = Resolver {
-            rng: Cell::new(Some(once)),
-        };
+        let resolver = Resolver::new(once);
         let mut first = resolver.resolve_rng().unwrap();
         assert!(
             resolver.resolve_rng().is_none(),
