@@ -205,6 +205,7 @@ pub enum Answer {
 
 /// What a successful pair reply carries.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ChannelBody {
     /// The answer to a hello: the connection's generation.
     Welcome(u32),
