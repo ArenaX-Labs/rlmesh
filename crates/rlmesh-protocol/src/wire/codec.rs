@@ -80,8 +80,9 @@ mod stream;
 mod view;
 pub(crate) use channel::peek_channel_request_id;
 pub use channel::{
-    decode_channel_accept, decode_channel_handshake, decode_channel_reply, decode_channel_request,
-    encode_channel_accept, encode_channel_handshake, encode_channel_reply, encode_channel_request,
+    ChannelMessage, ChannelWire, decode_channel_accept, decode_channel_handshake,
+    decode_channel_reply, decode_channel_request, encode_channel_accept, encode_channel_handshake,
+    encode_channel_reply, encode_channel_request,
 };
 pub use ctl::{
     decode_estop_signal, decode_reply, decode_request, decode_unauthenticated, decode_view_reply,

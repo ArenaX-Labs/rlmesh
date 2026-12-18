@@ -150,3 +150,113 @@ fn a_client_seals_and_opens_outside_its_state() {
         later.message.seal().expect("seal")
     );
 }
+
+fn frame_of(answer: &Answer) -> &bytes::Bytes {
+    match answer {
+        Answer::Env(LockstepResponse {
+            result: LockstepResult::Frame(frame),
+            ..
+        }) => frame,
+        other => panic!("not a frame: {other:?}"),
+    }
+}
+
+/// Cuts `msg` into pieces of `cut` bytes, as a transport may hand it over.
+fn pieces(msg: &[bytes::Bytes], cut: usize) -> Vec<bytes::Bytes> {
+    let whole = bytes::Bytes::from(msg.concat());
+    (0..whole.len())
+        .step_by(cut)
+        .map(|at| whole.slice(at..(at + cut).min(whole.len())))
+        .collect()
+}
+
+#[test]
+fn a_large_answer_is_sealed_and_resent_sharing_its_frame() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    let answer = big_frame();
+    let shared = frame_of(&answer).as_ptr();
+    let events = rig
+        .server
+        .reply(1, out.request_id, Ok(answer), true, rig.now);
+    let sealed = outgoing(&events, query).seal_segments().expect("seal");
+    assert!(
+        sealed.iter().any(|segment| segment.as_ptr() == shared),
+        "the frame is a segment of the sealed answer, not a copy"
+    );
+    let again = client.retry(out.request_id, rig.now).expect("retry");
+    let resent = QueryId(rig.next_query + 1);
+    let (events, _) = rig.send(&again);
+    let sealed = outgoing(&events, resent).seal_segments().expect("seal");
+    assert!(
+        sealed.iter().any(|segment| segment.as_ptr() == shared),
+        "the window keeps the frame shared"
+    );
+}
+
+#[test]
+fn a_reply_opened_from_its_segments_is_the_reply() {
+    for security in [Security::Mac, Security::Seal] {
+        let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+        config.security = security;
+        let mut rig = Rig::with(config);
+        let mut client = rig.join(2, "driver");
+        let out = client.request(step(1), rig.now).expect("request");
+        let query = QueryId(rig.next_query + 1);
+        rig.send(&out.message);
+        let events = rig
+            .server
+            .reply(1, out.request_id, Ok(big_frame()), true, rig.now);
+        let sealed = outgoing(&events, query).seal_segments().expect("seal");
+        let inbound = client.inbound_received(Box::new(pieces(&sealed, 1000)));
+        assert_eq!(inbound.kind(), Some(crate::crypto::Kind::ChannelReply));
+        let Ok(Incoming::Reply {
+            last: true,
+            result: Ok(answer),
+            ..
+        }) = client.take(inbound.open(), rig.now)
+        else {
+            panic!("{security:?}: not the answer");
+        };
+        assert_eq!(frame_of(&answer), frame_of(&big_frame()), "{security:?}");
+        if security == Security::Mac {
+            assert_eq!(
+                frame_of(&answer).as_ptr() as usize % crate::segments::ALIGN,
+                0,
+                "a large slab lands aligned"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_request_opened_from_its_segments_runs_as_the_request() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let operation = Operation::Env(LockstepRequest {
+        request_id: 0,
+        op: LockstepOp::Step(LockstepStep {
+            step: 1,
+            commands: vec![crate::wire::PartValues {
+                channel: crate::wire::ChannelId(1),
+                payload: bytes::Bytes::from(vec![3; 1 << 20]),
+            }],
+            ..LockstepStep::default()
+        }),
+    });
+    let prepared = client
+        .prepare_request(operation.clone(), rig.now)
+        .expect("request");
+    let sealed = prepared.message.seal_segments().expect("seal");
+    let inbound = rig.server.inbound_received(Box::new(pieces(&sealed, 4096)));
+    let events = rig
+        .server
+        .receive_inbound(QueryId(rig.next_query + 1), inbound.open(), rig.now);
+    let [ServerEvent::Run { operation: ran, .. }] = &events[..] else {
+        panic!("not run: {events:?}");
+    };
+    assert_eq!(ran, &operation);
+}

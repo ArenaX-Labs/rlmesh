@@ -2,16 +2,16 @@
 //! and by bytes, the oldest completed first out.
 
 use alloc::collections::VecDeque;
-use bytes::Bytes;
 
+use super::Plain;
 use crate::crypto::Kind;
 use crate::prelude::*;
 
 /// One reply as sent: its kind and its encoded `ChannelReply`, sealed again for each send.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Stored {
     pub(super) kind: Kind,
-    pub(super) plain: Bytes,
+    pub(super) plain: Plain,
 }
 
 #[derive(Debug)]
@@ -70,9 +70,19 @@ mod tests {
     use super::*;
 
     fn reply(len: usize) -> Vec<Stored> {
+        let mut plain = Plain::new(crate::wire::codec::ChannelMessage::reply(
+            &crate::wire::channel::ChannelReply {
+                request_id: 1,
+                result: Ok(None),
+                index: 0,
+                last: true,
+                sent_ns: 0,
+            },
+        ));
+        plain.len = len;
         vec![Stored {
             kind: Kind::ChannelReply,
-            plain: Bytes::from(vec![0; len]),
+            plain,
         }]
     }
 

@@ -4,7 +4,7 @@
 //! Every reply goes to one receiver per connection in the order it came off the link, and is
 //! admitted in that order per kind; only the pass over a large body runs elsewhere.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use zenoh::Wait;
 use zenoh::bytes::ZBytes;
 use zenoh::cancellation::CancellationToken as Queries;
 use zenoh::handlers::FifoChannelHandler;
+use zenoh::key_expr::KeyExpr;
 use zenoh::qos::{CongestionControl, Priority};
 use zenoh::query::{ConsolidationMode, Reply};
 use zenoh::sample::SourceInfo;
@@ -23,11 +24,11 @@ use super::core::{
     InboundReply, Incoming, Outgoing,
 };
 use super::{
-    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, QUERY_TIMEOUT, Sequencer, bulk,
-    off_thread,
+    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, QUERY_TIMEOUT, Sequencer,
+    bulk, off_thread,
 };
 use crate::auth::Credential;
-use crate::crypto::sealed::{Header, OVERHEAD};
+use crate::crypto::sealed::OVERHEAD;
 use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
@@ -82,12 +83,55 @@ impl Default for DialOptions {
     }
 }
 
-type Sink = mpsc::UnboundedSender<Result<Answer, Error>>;
+/// A request's answers on their way to its [`Replies`], in order; closed once the request is
+/// over. Most requests have one answer, so it holds one without a larger buffer.
+#[derive(Debug, Default)]
+struct Mailbox {
+    state: Mutex<(VecDeque<Result<Answer, Error>>, bool)>,
+    ready: Notify,
+}
+
+/// The sending end of a [`Mailbox`]: dropping it closes the mailbox.
+struct Sink(Arc<Mailbox>);
+
+/// Finished mailboxes a connection keeps for its next requests.
+const MAILBOXES: usize = 16;
+
+impl Mailbox {
+    fn empty() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new((VecDeque::with_capacity(1), false)),
+            ready: Notify::new(),
+        })
+    }
+}
+
+impl Sink {
+    fn send(&self, answer: Result<Answer, Error>) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .push_back(answer);
+        self.0.ready.notify_one();
+    }
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1 = true;
+        self.0.ready.notify_one();
+    }
+}
 
 struct Request {
     sink: Sink,
     attempt: u32,
-    queries: Queries,
     within: Option<Duration>,
     deadline: Option<tokio::time::Instant>,
 }
@@ -95,6 +139,7 @@ struct Request {
 struct State {
     core: ChannelClient,
     requests: HashMap<u64, Request>,
+    mailboxes: Vec<Arc<Mailbox>>,
 }
 
 /// What a query's callback hands the receiver, in the order Zenoh delivers it.
@@ -128,11 +173,10 @@ fn deliver(events: &mpsc::UnboundedSender<Event>, call: Option<u64>, reply: &Rep
     }
 }
 
-/// A call's query: its id, the attempt, and what cancels it.
+/// A call's query: its id and the attempt.
 struct Asked {
     request_id: u64,
     attempt: u32,
-    queries: Queries,
 }
 
 struct Inner {
@@ -141,17 +185,23 @@ struct Inner {
     /// in request-id order.
     calls: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<Event>,
+    /// Cancels every call query of the connection at once, when it ends.
+    queries: Queries,
     wake: Arc<Notify>,
     transport: Transport,
     owned: bool,
     key: String,
+    /// The request key as Zenoh holds it, shared by every query.
+    query_key: KeyExpr<'static>,
     clock: Clock,
     idle: Duration,
     max_len: usize,
     retries: u32,
 }
 
-/// Stops waiting on a request's queries: Zenoh drops their callbacks.
+/// Releases every call query of a connection that ended: Zenoh drops their callbacks. A
+/// request given up on alone is released by the server, which ends its query on the cancel,
+/// or by its query's timeout.
 fn release(queries: Queries) {
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn(async move {
@@ -181,7 +231,8 @@ impl Inner {
         timeout: Duration,
     ) -> Result<(), Error> {
         let session = self.session().clone();
-        let key = self.key.clone();
+        let key = self.query_key.clone();
+        let queries = self.queries.clone();
         let events = self.events.clone();
         let send = move || {
             let get = session
@@ -196,7 +247,6 @@ impl Inner {
                 Some(Asked {
                     request_id,
                     attempt,
-                    queries,
                 }) => {
                     let ends = Ends {
                         events,
@@ -239,8 +289,8 @@ impl Inner {
         self.lock().requests.contains_key(&request_id)
     }
 
-    /// Ends request `request_id` with `error`: it leaves the flight, its queries are released,
-    /// and a cancel goes to the server, best effort.
+    /// Ends request `request_id` with `error`: it leaves the flight, and a cancel goes to the
+    /// server, best effort, which ends its query.
     fn give_up(self: &Arc<Self>, request_id: u64, error: Error) {
         let now = self.clock.now_ns();
         let (request, cancel) = {
@@ -251,8 +301,7 @@ impl Inner {
             (request, cancel)
         };
         if let Some(request) = request {
-            let _ = request.sink.send(Err(error));
-            release(request.queries);
+            request.sink.send(Err(error));
         }
         if let Some(cancel) = cancel {
             let inner = self.clone();
@@ -279,7 +328,7 @@ impl Inner {
                     None
                 };
                 if let Some(request) = request.as_ref().or(state.requests.get(&request_id)) {
-                    let _ = request.sink.send(answer);
+                    request.sink.send(answer);
                 }
             }
             Ok(_) | Err(ChannelError::Closed) => {}
@@ -324,7 +373,7 @@ impl Inner {
     async fn tick(self: &Arc<Self>) {
         let now = self.clock.now_ns();
         let mut sends = Vec::new();
-        let mut released = Vec::new();
+        let mut silent = false;
         {
             let mut state = self.lock();
             let poll = match state.core.poll(now) {
@@ -336,30 +385,29 @@ impl Inner {
             };
             if poll.silent {
                 for (request_id, request) in state.requests.drain() {
-                    let _ = request.sink.send(Err(Error::Silent {
+                    request.sink.send(Err(Error::Silent {
                         request_id,
                         idle: self.idle,
                     }));
-                    released.push(request.queries);
                 }
+                silent = true;
                 sends.extend(poll.close.map(|out| out.message));
             }
             for expired in poll.expired {
                 if let Some(request) = state.requests.remove(&expired.request_id) {
-                    let _ = request
+                    request
                         .sink
                         .send(Err(Error::Channel(ChannelError::TimedOut {
                             request_id: expired.request_id,
                             after: request.within.unwrap_or_default(),
                         })));
-                    released.push(request.queries);
                 }
                 sends.extend(expired.cancel.map(|out| out.message));
             }
             sends.extend(poll.keep_alive.map(|out| out.message));
         }
-        for queries in released {
-            release(queries);
+        if silent {
+            release(self.queries.clone());
         }
         for message in sends {
             self.control(message).await;
@@ -372,8 +420,8 @@ impl Inner {
         within: Option<Duration>,
     ) -> Result<Replies, Error> {
         let order = self.calls.lock().await;
-        let (tx, rx) = mpsc::unbounded_channel();
-        let queries = Queries::default();
+        let rx = self.lock().mailboxes.pop().unwrap_or_else(Mailbox::empty);
+        let tx = Sink(rx.clone());
         let deadline = within.map(|within| tokio::time::Instant::now() + within);
         let prepared = {
             let now = self.clock.now_ns();
@@ -403,7 +451,6 @@ impl Inner {
                 Request {
                     sink: tx,
                     attempt: 1,
-                    queries: queries.clone(),
                     within,
                     deadline,
                 },
@@ -426,7 +473,6 @@ impl Inner {
         let asked = Asked {
             request_id,
             attempt: 1,
-            queries,
         };
         if let Err(err) = self
             .ask(
@@ -459,11 +505,26 @@ impl Inner {
             (out.message, state.requests.remove(&request_id))
         };
         if let Some(request) = request {
-            let _ = request.sink.send(Err(Error::Cancelled(request_id)));
-            release(request.queries);
+            request.sink.send(Err(Error::Cancelled(request_id)));
         }
         self.control(message).await;
         Ok(())
+    }
+
+    /// Keeps a finished request's mailbox for a later request, once nothing else holds it.
+    fn recycle(&self, mailbox: &Arc<Mailbox>) {
+        if Arc::strong_count(mailbox) != 1 {
+            return;
+        }
+        {
+            let mut answers = mailbox.state.lock().unwrap_or_else(PoisonError::into_inner);
+            answers.0.clear();
+            answers.1 = false;
+        }
+        let mut state = self.lock();
+        if state.mailboxes.len() < MAILBOXES {
+            state.mailboxes.push(mailbox.clone());
+        }
     }
 
     /// The close to send, best effort, after failing every request in flight.
@@ -471,9 +532,9 @@ impl Inner {
         let now = self.clock.now_ns();
         let mut state = self.lock();
         for (_, request) in state.requests.drain() {
-            let _ = request.sink.send(Err(Error::Closed));
-            release(request.queries);
+            request.sink.send(Err(Error::Closed));
         }
+        release(self.queries.clone());
         state.core.close(now).ok().map(|out| out.message)
     }
 
@@ -523,14 +584,9 @@ impl Drop for Unsent<'_> {
                 .give_up(self.request_id, Error::Cancelled(self.request_id));
             return;
         }
-        let request = {
-            let mut state = self.inner.lock();
-            state.core.forget(self.request_id);
-            state.requests.remove(&self.request_id)
-        };
-        if let Some(request) = request {
-            release(request.queries);
-        }
+        let mut state = self.inner.lock();
+        state.core.forget(self.request_id);
+        state.requests.remove(&self.request_id);
     }
 }
 
@@ -560,7 +616,6 @@ async fn retry(inner: Arc<Inner>, request_id: u64, attempt: u32) {
         let asked = Asked {
             request_id,
             attempt: attempt + 1,
-            queries: request.queries.clone(),
         };
         let deadline = request.deadline;
         state
@@ -604,18 +659,18 @@ async fn retry(inner: Arc<Inner>, request_id: u64, attempt: u32) {
 /// and acts on each call query's end after every reply it carried.
 async fn receive(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<Event>) {
     let mut order: Sequencer<Kind, Event, InboundReply> = Sequencer::new();
+    let mut ready = Vec::new();
     loop {
         tokio::select! {
             event = events.recv() => match event {
                 None => return,
                 Some(Event::Reply { call, payload }) => {
                     let Some(inner) = inner.upgrade() else { return };
-                    let msg = payload.to_bytes().into_owned();
-                    let Ok(header) = Header::parse(&msg) else { continue };
-                    let len = msg.len();
-                    let inbound = inner.lock().core.inbound(msg);
+                    let len = payload.len();
+                    let inbound = inner.lock().core.inbound_received(Box::new(Payload(payload)));
+                    let Some(kind) = inbound.kind() else { continue };
                     order.push(
-                        header.kind,
+                        kind,
                         Event::Reply { call, payload: ZBytes::new() },
                         len,
                         move || inbound.open(),
@@ -625,14 +680,14 @@ async fn receive(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<Event>)
             },
             () = order.passed() => {}
         }
-        let ready = order.ready();
+        order.ready(&mut ready);
         if ready.is_empty() {
             continue;
         }
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        for (event, opened) in ready {
+        for (event, opened) in ready.drain(..) {
             match (event, opened) {
                 (Event::Reply { call, .. }, Some(inbound)) => inner.take(call, inbound),
                 (
@@ -829,14 +884,19 @@ impl Connection {
         let accept = core.accept().clone();
         let limits = core.limits();
         let (events, arrivals) = mpsc::unbounded_channel();
+        let query_key =
+            KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
         let inner = Arc::new(Inner {
             key: core.request_key().to_string(),
+            query_key,
             state: Mutex::new(State {
                 core,
                 requests: HashMap::new(),
+                mailboxes: Vec::new(),
             }),
             calls: tokio::sync::Mutex::new(()),
             events,
+            queries: Queries::default(),
             wake: Arc::new(Notify::new()),
             transport,
             owned,
@@ -982,7 +1042,7 @@ impl Drop for Connection {
 #[derive(Debug)]
 pub struct Replies {
     request_id: u64,
-    answers: mpsc::UnboundedReceiver<Result<Answer, Error>>,
+    answers: Arc<Mailbox>,
     inner: Weak<Inner>,
     ended: bool,
 }
@@ -995,23 +1055,33 @@ impl Replies {
 
     /// The next answer, or `None` after the last one (or the request's failure).
     pub async fn next(&mut self) -> Option<Result<Answer, Error>> {
-        let next = self.answers.recv().await;
-        if next.is_none() {
-            self.ended = true;
+        loop {
+            {
+                let mut state = self
+                    .answers
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(answer) = state.0.pop_front() {
+                    return Some(answer);
+                }
+                if state.1 {
+                    self.ended = true;
+                    return None;
+                }
+            }
+            self.answers.ready.notified().await;
         }
-        next
     }
 }
 
 impl Drop for Replies {
     fn drop(&mut self) {
-        if self.ended {
-            return;
-        }
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        if !inner.wants(self.request_id) {
+        if self.ended || !inner.wants(self.request_id) {
+            inner.recycle(&self.answers);
             return;
         }
         let request_id = self.request_id;

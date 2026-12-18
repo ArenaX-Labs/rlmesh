@@ -17,6 +17,9 @@ use crate::prelude::*;
 use bytes::{Buf, Bytes};
 use prost::Message as _;
 
+use crate::segments::{SHARED_MIN, Segments};
+use alloc::sync::Arc;
+
 use crate::crypto::Security;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
@@ -203,6 +206,65 @@ pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
 
 /// Encodes a pair request.
 pub fn encode_channel_request(request: &ChannelRequest) -> Vec<u8> {
+    channel_request_to_pb(request).encode_to_vec()
+}
+
+/// A pair request or reply in its wire form, encoded on demand as often as it is sent: each
+/// large slab in it stays shared with whoever built it, and a clone shares all of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelMessage(Message);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Message {
+    Request(Arc<pb::ChannelRequest>),
+    Reply(Arc<pb::ChannelReply>),
+}
+
+/// A pair message to keep: encoded, in a buffer of exactly its size, or in its wire form.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChannelWire {
+    /// The encoded message.
+    Encoded(Vec<u8>),
+    /// The message in its wire form.
+    Message(ChannelMessage),
+}
+
+impl ChannelMessage {
+    /// `request` in its wire form.
+    pub fn request(request: &ChannelRequest) -> ChannelWire {
+        ChannelWire::Message(Self(Message::Request(Arc::new(channel_request_to_pb(
+            request,
+        )))))
+    }
+
+    /// `reply`, encoded when under [`SHARED_MIN`] bytes (it can share no slab), else in its
+    /// wire form.
+    pub fn reply(reply: &ChannelReply) -> ChannelWire {
+        let pb = channel_reply_to_pb(reply);
+        if pb.encoded_len() < SHARED_MIN {
+            return ChannelWire::Encoded(pb.encode_to_vec());
+        }
+        ChannelWire::Message(Self(Message::Reply(Arc::new(pb))))
+    }
+
+    /// Its encoded length.
+    pub fn encoded_len(&self) -> usize {
+        match &self.0 {
+            Message::Request(request) => request.encoded_len(),
+            Message::Reply(reply) => reply.encoded_len(),
+        }
+    }
+
+    /// Encodes it into `out`, each large slab shared rather than copied.
+    pub fn encode_into(&self, out: &mut Segments) {
+        match &self.0 {
+            Message::Request(request) => request.encode_raw(out),
+            Message::Reply(reply) => reply.encode_raw(out),
+        }
+    }
+}
+
+fn channel_request_to_pb(request: &ChannelRequest) -> pb::ChannelRequest {
     use pb::channel_request::Op;
     let op = match &request.op {
         ChannelOp::Hello(hello) => Op::Hello(pb::ChannelHello {
@@ -231,7 +293,6 @@ pub fn encode_channel_request(request: &ChannelRequest) -> Vec<u8> {
         tick: request.tick,
         op: Some(op),
     }
-    .encode_to_vec()
 }
 
 /// A pair request's `request_id` (field 1), read without decoding anything else: for a
@@ -300,6 +361,10 @@ pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError
 
 /// Encodes one reply to a pair request.
 pub fn encode_channel_reply(reply: &ChannelReply) -> Vec<u8> {
+    channel_reply_to_pb(reply).encode_to_vec()
+}
+
+fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
     use pb::channel_reply::Body;
     let (status, message, body) = match &reply.result {
         Ok(body) => (
@@ -336,7 +401,6 @@ pub fn encode_channel_reply(reply: &ChannelReply) -> Vec<u8> {
         tick: 0,
         body,
     }
-    .encode_to_vec()
 }
 
 /// Decodes one reply to a pair request. Slabs and frames slice a `buf` that is [`Bytes`] (no

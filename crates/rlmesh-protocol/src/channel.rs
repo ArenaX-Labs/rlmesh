@@ -30,12 +30,15 @@ use crate::crypto::lp::LpTooLong;
 use crate::crypto::sealed::{OVERHEAD, Sealing};
 use crate::crypto::{Kind, OpenError, SealError, Security};
 use crate::prelude::*;
+use crate::segments::{SegmentBuf, Segments};
 use crate::wire::CtlError;
 use crate::wire::channel::{ChannelLimits, ServerKind};
+use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::ids::{ParticipantId, SessionId, TenantId};
 use crate::wire::keys::SessionKeys;
-use bytes::Bytes;
+use alloc::sync::Arc;
+use bytes::{BufMut, Bytes};
 
 mod client;
 mod server;
@@ -181,20 +184,92 @@ impl Address {
     }
 }
 
+/// A received message held in the buffers it arrived in
+/// ([`ChannelClient::inbound_received`], [`ChannelServer::inbound_received`]).
+pub trait Received: Send + 'static {
+    /// Calls `with` once with its bytes, in order.
+    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]]));
+}
+
+impl Received for Vec<u8> {
+    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
+        with(&[self]);
+    }
+}
+
+impl Received for Vec<Bytes> {
+    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
+        with(&self.iter().map(Bytes::as_ref).collect::<Vec<_>>());
+    }
+}
+
+/// Reads `msg` through `f`: `None` if it never handed over its bytes.
+pub(crate) fn read<R>(msg: &dyn Received, f: impl FnOnce(&SegmentBuf<'_>) -> R) -> Option<R> {
+    let mut f = Some(f);
+    let mut out = None;
+    msg.with_segments(&mut |segments| {
+        if let Some(f) = f.take() {
+            out = Some(f(&SegmentBuf::new(segments)));
+        }
+    });
+    out
+}
+
+/// A message to seal: a small one encoded once, a larger one in its wire form, whose large
+/// slabs stay shared with whoever built it and which is encoded straight into each seal. Keeping
+/// or resending it copies no large slab.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Plain {
+    body: PlainBody,
+    len: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PlainBody {
+    Encoded(Bytes),
+    Message(codec::ChannelMessage),
+}
+
+impl Plain {
+    pub(crate) fn new(wire: codec::ChannelWire) -> Self {
+        match wire {
+            codec::ChannelWire::Encoded(bytes) => Self {
+                len: bytes.len(),
+                body: PlainBody::Encoded(Bytes::from(bytes)),
+            },
+            codec::ChannelWire::Message(message) => Self {
+                len: message.encoded_len(),
+                body: PlainBody::Message(message),
+            },
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    fn write(&self, out: &mut Segments) {
+        match &self.body {
+            PlainBody::Encoded(bytes) => out.put(bytes.clone()),
+            PlainBody::Message(message) => message.encode_into(out),
+        }
+    }
+}
+
 /// A message whose sequence number is taken but which is not sealed yet: seal it outside the
 /// lock its server or client is held under, so a large body holds up no other message. Sealing
 /// it again gives the same bytes.
 pub struct Outgoing {
     sealing: Sealing,
-    keyexpr: String,
-    plain: Bytes,
+    keyexpr: Arc<str>,
+    plain: Plain,
 }
 
 impl Outgoing {
-    pub(crate) fn new(sealing: Sealing, keyexpr: &str, plain: Bytes) -> Self {
+    pub(crate) fn new(sealing: Sealing, keyexpr: &Arc<str>, plain: Plain) -> Self {
         Self {
             sealing,
-            keyexpr: keyexpr.to_string(),
+            keyexpr: keyexpr.clone(),
             plain,
         }
     }
@@ -219,22 +294,18 @@ impl Outgoing {
     /// # Errors
     /// [`SealError`] for a body too long to seal.
     pub fn seal(&self) -> Result<Vec<u8>, SealError> {
-        let mut out = Vec::with_capacity(self.sealed_len());
-        self.sealing
-            .duplicate()
-            .finish_to(&self.keyexpr, &self.plain, &mut out)?;
-        Ok(out)
+        Ok(self.seal_segments()?.concat())
     }
 
-    /// Seals it into the buffers it lies in: an integrity-only body is not copied.
+    /// Seals it into the buffers it lies in: an integrity-only body, and each large slab in it,
+    /// is not copied.
     ///
     /// # Errors
     /// [`SealError`] for a body too long to seal.
     pub fn seal_segments(&self) -> Result<Vec<Bytes>, SealError> {
-        let plain = self.plain.clone();
         self.sealing
             .duplicate()
-            .finish_segments(&self.keyexpr, |out| out.push(plain))
+            .finish_segments(&self.keyexpr, |out| self.plain.write(out))
     }
 }
 

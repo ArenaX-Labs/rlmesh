@@ -1,19 +1,20 @@
 //! The server's side: handshakes, candidates, live connections and their requests.
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::sync::Arc;
 use bytes::Bytes;
 
 use super::window::{ReplyWindow, Stored};
 use super::{
     Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
     DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS,
-    Outgoing, reply_kind, request_kind,
+    Outgoing, Plain, Received, read, reply_kind, request_kind,
 };
 use crate::crypto::handshake::IkResponder;
 use crate::crypto::handshake::MSG1_LEN;
 use crate::crypto::replay::ReplayWindow;
-use crate::crypto::sealed::{HEADER_LEN, Header, Opening, TAG_LEN};
-use crate::crypto::{Rng, SealReceiver, SealSender, Security, StaticKeypair};
+use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::{Kind, Rng, SealReceiver, SealSender, Security, StaticKeypair};
 use crate::prelude::*;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelLimits, ChannelOp, ChannelReply, ChannelRequest,
@@ -377,6 +378,42 @@ fn decode(header: Header, msg: Vec<u8>, max_body: u32) -> Result<Decoded, Droppe
     })
 }
 
+/// Decodes an authenticated body held where it arrived, as [`decode`] does.
+fn decode_received<B: bytes::Buf + Clone>(
+    header: Header,
+    body: B,
+    max_body: u32,
+) -> Result<Decoded, Dropped> {
+    let len = body.remaining();
+    let peek = |body: B| {
+        let mut whole = vec![0; body.remaining()];
+        body.clone().copy_to_slice(&mut whole);
+        codec::peek_channel_request_id(&whole)
+    };
+    if u64::try_from(len).map_or(true, |n| n > u64::from(max_body)) {
+        return match peek(body) {
+            Some(request_id) if request_id != 0 => Ok(Decoded::Oversized { request_id, len }),
+            _ => Err(Dropped::Malformed),
+        };
+    }
+    let request = match codec::decode_channel_request(body.clone()) {
+        Ok(request) => request,
+        Err(why) => {
+            return match peek(body) {
+                Some(request_id) if request_id != 0 => Ok(Decoded::Undecodable { request_id, why }),
+                _ => Err(Dropped::Malformed),
+            };
+        }
+    };
+    if request_kind(request.op.is_call()) != header.kind {
+        return Err(Dropped::Malformed);
+    }
+    Ok(Decoded::Request {
+        request,
+        seq: header.seq,
+    })
+}
+
 /// A sealed request on its way in ([`ChannelServer::inbound`]): [`open`](Self::open) it
 /// without the server's lock, then hand it to [`ChannelServer::receive_inbound`].
 pub struct Inbound {
@@ -390,7 +427,13 @@ enum Step {
     Opening {
         msg: Vec<u8>,
         opening: Opening,
-        keyexpr: String,
+        keyexpr: Arc<str>,
+        max_body: u32,
+    },
+    OpeningReceived {
+        msg: Box<dyn Received>,
+        opening: Opening,
+        keyexpr: Arc<str>,
         max_body: u32,
     },
     Opened {
@@ -405,7 +448,7 @@ impl core::fmt::Debug for Inbound {
             Step::Malformed => "malformed",
             Step::UnknownKey => "unknown key",
             Step::Unauthenticated => "unauthenticated",
-            Step::Opening { .. } => "opening",
+            Step::Opening { .. } | Step::OpeningReceived { .. } => "opening",
             Step::Opened { .. } => "opened",
         };
         f.debug_struct("Inbound").field("step", &step).finish()
@@ -413,18 +456,53 @@ impl core::fmt::Debug for Inbound {
 }
 
 impl Inbound {
+    /// The key and kind it came under, once its header was read: each pair is admitted in its
+    /// own order.
+    pub fn lane(&self) -> Option<(u32, Kind)> {
+        match &self.step {
+            Step::Opening { opening, .. } | Step::OpeningReceived { opening, .. } => {
+                Some((opening.header().key_id, opening.header().kind))
+            }
+            Step::Opened { header, .. } => Some((header.key_id, header.kind)),
+            Step::Malformed | Step::UnknownKey | Step::Unauthenticated => None,
+        }
+    }
+
     /// Verifies (and decrypts) the message and decodes it: the pass over its whole body,
     /// which needs no access to the server.
     #[must_use]
     pub fn open(self) -> Self {
-        let Step::Opening {
-            mut msg,
-            opening,
-            keyexpr,
-            max_body,
-        } = self.step
-        else {
-            return self;
+        let (mut msg, opening, keyexpr, max_body) = match self.step {
+            Step::Opening {
+                msg,
+                opening,
+                keyexpr,
+                max_body,
+            } => (msg, opening, keyexpr, max_body),
+            Step::OpeningReceived {
+                msg,
+                opening,
+                keyexpr,
+                max_body,
+            } => {
+                let header = *opening.header();
+                let step = read(msg.as_ref(), |msg| {
+                    match opening.finish_segments(&keyexpr, msg) {
+                        Ok(Body::Clear(body)) => Step::Opened {
+                            header,
+                            decoded: decode_received(header, body, max_body),
+                        },
+                        Ok(Body::Decrypted(body)) => Step::Opened {
+                            header,
+                            decoded: decode_received(header, body, max_body),
+                        },
+                        Err(_) => Step::Unauthenticated,
+                    }
+                })
+                .unwrap_or(Step::Malformed);
+                return Self { step };
+            }
+            step => return Self { step },
         };
         let step = match opening.finish(&keyexpr, &mut msg) {
             Ok(opened) => {
@@ -475,7 +553,7 @@ fn oversized(len: usize, max: u32) -> CtlError {
 fn stored(reply: &ChannelReply) -> Stored {
     Stored {
         kind: reply_kind(reply.is_answer()),
-        plain: Bytes::from(codec::encode_channel_reply(reply)),
+        plain: Plain::new(codec::ChannelMessage::reply(reply)),
     }
 }
 
@@ -498,7 +576,7 @@ fn final_reply(
 #[must_use]
 fn send(
     down: &mut SealSender,
-    keyexpr: &str,
+    keyexpr: &Arc<str>,
     query: QueryId,
     reply: &Stored,
     last: bool,
@@ -518,7 +596,7 @@ fn send(
 /// [`send`] for a query no running request owns: it is finished if the seal fails.
 fn send_or_finish(
     down: &mut SealSender,
-    keyexpr: &str,
+    keyexpr: &Arc<str>,
     query: QueryId,
     reply: &Stored,
     out: &mut Vec<ServerEvent>,
@@ -531,7 +609,7 @@ fn send_or_finish(
 #[must_use]
 fn resend(
     down: &mut SealSender,
-    keyexpr: &str,
+    keyexpr: &Arc<str>,
     query: QueryId,
     replies: &[Stored],
     complete: bool,
@@ -547,7 +625,7 @@ fn resend(
 pub struct ChannelServer {
     identity: StaticKeypair,
     config: ServerConfig,
-    request_key: String,
+    request_key: Arc<str>,
     last_generation: u32,
     last_key_id: u32,
     candidates: VecDeque<Candidate>,
@@ -573,7 +651,7 @@ impl ChannelServer {
     pub fn new(identity: StaticKeypair, mut config: ServerConfig) -> Self {
         config.limits.idle_timeout_ms = config.limits.idle_timeout_ms.max(MIN_IDLE_TIMEOUT_MS);
         config.candidates = config.candidates.max(1);
-        let request_key = config.address.request_key();
+        let request_key = Arc::from(config.address.request_key());
         Self {
             identity,
             config,
@@ -872,6 +950,38 @@ impl ChannelServer {
         Inbound { step }
     }
 
+    /// [`inbound`](Self::inbound) for a request held in the buffers it arrived in: an
+    /// integrity-only one is verified there and never joined into one buffer.
+    pub fn inbound_received(&self, msg: Box<dyn Received>) -> Inbound {
+        let Some(Ok(header)) = read(msg.as_ref(), Header::parse_segments) else {
+            return Inbound {
+                step: Step::Malformed,
+            };
+        };
+        let up = self
+            .live
+            .iter()
+            .find(|c| c.up_key_id == header.key_id)
+            .map(|c| &c.up)
+            .or_else(|| {
+                self.candidates
+                    .iter()
+                    .find(|c| c.up_key_id == header.key_id)
+                    .map(|c| &c.up)
+            });
+        let step = match up.map(|up| up.begin_parsed(header)) {
+            None => Step::UnknownKey,
+            Some(Err(_)) => Step::Unauthenticated,
+            Some(Ok(opening)) => Step::OpeningReceived {
+                msg,
+                opening,
+                keyexpr: self.request_key.clone(),
+                max_body: self.config.limits.max_message_bytes,
+            },
+        };
+        Inbound { step }
+    }
+
     /// Takes a request [`inbound`](Self::inbound) gave as `query` at `now_ns` (opening it
     /// first if it was not), as [`receive`](Self::receive) does. A connection that ended
     /// meanwhile drops it, counted as an unknown key.
@@ -881,13 +991,34 @@ impl ChannelServer {
         inbound: Inbound,
         now_ns: u64,
     ) -> Vec<ServerEvent> {
-        let mut out = Vec::new();
+        self.receive_into(query, inbound, now_ns, Vec::with_capacity(1))
+    }
+
+    /// [`receive_inbound`](Self::receive_inbound), its events appended to `out`, so a caller
+    /// that keeps `out` allocates nothing for them.
+    pub fn receive_inbound_into(
+        &mut self,
+        query: QueryId,
+        inbound: Inbound,
+        now_ns: u64,
+        out: &mut Vec<ServerEvent>,
+    ) {
+        *out = self.receive_into(query, inbound, now_ns, core::mem::take(out));
+    }
+
+    fn receive_into(
+        &mut self,
+        query: QueryId,
+        inbound: Inbound,
+        now_ns: u64,
+        mut out: Vec<ServerEvent>,
+    ) -> Vec<ServerEvent> {
         self.expire(now_ns);
         self.expire_idle(now_ns, &mut out);
         let (header, decoded) = match inbound.open().step {
             Step::Opened { header, decoded } => (header, decoded),
             Step::Malformed => return self.drop_query(Dropped::Malformed, query, out),
-            Step::Unauthenticated | Step::Opening { .. } => {
+            Step::Unauthenticated | Step::Opening { .. } | Step::OpeningReceived { .. } => {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
             Step::UnknownKey => {
@@ -1284,7 +1415,7 @@ impl ChannelServer {
             Running {
                 query,
                 seq,
-                answers: Vec::new(),
+                answers: Vec::with_capacity(1),
                 bytes: 0,
                 replayable: true,
                 next_index: 0,
@@ -1313,7 +1444,40 @@ impl ChannelServer {
         last: bool,
         now_ns: u64,
     ) -> Vec<ServerEvent> {
-        let mut out = Vec::new();
+        self.reply_to(
+            generation,
+            request_id,
+            result,
+            last,
+            now_ns,
+            Vec::with_capacity(1),
+        )
+    }
+
+    /// [`reply`](Self::reply), its events appended to `out`, so a caller that keeps `out`
+    /// allocates nothing for them.
+    pub fn reply_into(
+        &mut self,
+        generation: u32,
+        request_id: u64,
+        result: Result<Answer, CtlError>,
+        last: bool,
+        now_ns: u64,
+        out: &mut Vec<ServerEvent>,
+    ) {
+        let events = core::mem::take(out);
+        *out = self.reply_to(generation, request_id, result, last, now_ns, events);
+    }
+
+    fn reply_to(
+        &mut self,
+        generation: u32,
+        request_id: u64,
+        result: Result<Answer, CtlError>,
+        last: bool,
+        now_ns: u64,
+        mut out: Vec<ServerEvent>,
+    ) -> Vec<ServerEvent> {
         self.expire_idle(now_ns, &mut out);
         let key = &self.request_key;
         let budget = self.config.reply_window_bytes;
@@ -1379,7 +1543,7 @@ impl ChannelServer {
     /// Advances to `now_ns`: drops expired candidates, closes idle connections and sends a
     /// working notice for each request that has had no reply for a quarter of the idle timeout.
     pub fn tick(&mut self, now_ns: u64) -> Vec<ServerEvent> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(1);
         self.expire(now_ns);
         self.expire_idle(now_ns, &mut out);
         let period = self.working_ns();
@@ -1439,7 +1603,7 @@ impl ChannelServer {
 
     /// The transport reports connection `generation`'s client gone: the connection ends.
     pub fn peer_lost(&mut self, generation: u32) -> Vec<ServerEvent> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(1);
         if let Some(at) = self.live.iter().position(|c| c.generation == generation) {
             self.end(at, EndReason::PeerLost, &mut out);
         }

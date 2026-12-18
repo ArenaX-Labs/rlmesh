@@ -2,14 +2,16 @@
 //! and the keep-alive schedule.
 
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use bytes::Bytes;
 
 use super::{
     Address, ChannelError, DEFAULT_SECURITY, MAX_HANDSHAKE_REPLY_BYTES, MIN_IDLE_TIMEOUT_MS,
-    Outgoing, at_least, level_name, reply_kind, request_kind,
+    Outgoing, Plain, at_least, level_name, reply_kind, request_kind,
 };
+use super::{Received, read};
 use crate::crypto::handshake::IkInitiator;
-use crate::crypto::sealed::{HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening, TAG_LEN};
 use crate::crypto::{
     Kind, OpenError, Rng, SealError, SealReceiver, SealSender, Security, StaticKeypair,
 };
@@ -129,7 +131,12 @@ enum ReplyStep {
     Opening {
         msg: Vec<u8>,
         opening: Opening,
-        keyexpr: String,
+        keyexpr: Arc<str>,
+    },
+    OpeningReceived {
+        msg: Box<dyn Received>,
+        opening: Opening,
+        keyexpr: Arc<str>,
     },
     Opened {
         header: Header,
@@ -141,7 +148,7 @@ impl core::fmt::Debug for InboundReply {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let step = match &self.step {
             ReplyStep::Failed(_) => "failed",
-            ReplyStep::Opening { .. } => "opening",
+            ReplyStep::Opening { .. } | ReplyStep::OpeningReceived { .. } => "opening",
             ReplyStep::Opened { .. } => "opened",
         };
         f.debug_struct("InboundReply").field("step", &step).finish()
@@ -149,17 +156,33 @@ impl core::fmt::Debug for InboundReply {
 }
 
 impl InboundReply {
+    /// Its kind, once its header was read: each kind is admitted in its own order.
+    pub fn kind(&self) -> Option<Kind> {
+        match &self.step {
+            ReplyStep::Opening { opening, .. } | ReplyStep::OpeningReceived { opening, .. } => {
+                Some(opening.header().kind)
+            }
+            ReplyStep::Opened { header, .. } => Some(header.kind),
+            ReplyStep::Failed(_) => None,
+        }
+    }
+
     /// Verifies (and decrypts) the reply and decodes it: the pass over its whole body, which
     /// needs no access to the client.
     #[must_use]
     pub fn open(self) -> Self {
-        let ReplyStep::Opening {
-            mut msg,
-            opening,
-            keyexpr,
-        } = self.step
-        else {
-            return self;
+        let (mut msg, opening, keyexpr) = match self.step {
+            ReplyStep::Opening {
+                msg,
+                opening,
+                keyexpr,
+            } => (msg, opening, keyexpr),
+            ReplyStep::OpeningReceived {
+                msg,
+                opening,
+                keyexpr,
+            } => return Self::open_received(msg.as_ref(), &opening, &keyexpr),
+            step => return Self { step },
         };
         let step = match opening.finish(&keyexpr, &mut msg) {
             Ok(opened) => {
@@ -173,6 +196,23 @@ impl InboundReply {
             }
             Err(err) => ReplyStep::Failed(err.into()),
         };
+        Self { step }
+    }
+
+    fn open_received(msg: &dyn Received, opening: &Opening, keyexpr: &str) -> Self {
+        let header = *opening.header();
+        let step = read(msg, |msg| match opening.finish_segments(keyexpr, msg) {
+            Ok(Body::Clear(body)) => ReplyStep::Opened {
+                header,
+                reply: codec::decode_channel_reply(body),
+            },
+            Ok(Body::Decrypted(body)) => ReplyStep::Opened {
+                header,
+                reply: codec::decode_channel_reply(body),
+            },
+            Err(err) => ReplyStep::Failed(err.into()),
+        })
+        .unwrap_or(ReplyStep::Failed(OpenError::Truncated.into()));
         Self { step }
     }
 }
@@ -265,7 +305,7 @@ impl ClientHandshake {
         let (security, limits) = check(&self.config, &accept)?;
         let (up, down) = keys.into_pair_client(accept.up_key_id, accept.down_key_id, security);
         Ok(ChannelClient {
-            keyexpr: self.config.address.request_key(),
+            keyexpr: Arc::from(self.config.address.request_key()),
             hello: ChannelHello {
                 supports: self.config.supports.clone(),
                 requires: self.config.requires.clone(),
@@ -367,7 +407,7 @@ enum What {
 struct Pending {
     what: What,
     kind: Kind,
-    plain: Bytes,
+    plain: Plain,
     next_index: u32,
     deadline_ns: Option<u64>,
 }
@@ -377,7 +417,7 @@ pub struct ChannelClient {
     config: ClientConfig,
     accept: ChannelAccept,
     limits: ChannelLimits,
-    keyexpr: String,
+    keyexpr: Arc<str>,
     hello: ChannelHello,
     up: SealSender,
     down: SealReceiver,
@@ -471,9 +511,8 @@ impl ChannelClient {
         if request_id == u64::MAX {
             return Err(SealError::SeqExhausted(kind).into());
         }
-        let plain = Bytes::from(codec::encode_channel_request(&ChannelRequest::new(
-            request_id, now_ns, op,
-        )));
+        let request = ChannelRequest::new(request_id, now_ns, op);
+        let plain = Plain::new(codec::ChannelMessage::request(&request));
         let sealing = self.up.begin(kind)?;
         let message = Outgoing::new(sealing, &self.keyexpr, plain.clone());
         self.next_id += 1;
@@ -697,6 +736,23 @@ impl ChannelClient {
         InboundReply { step }
     }
 
+    /// [`inbound`](Self::inbound) for a reply held in the buffers it arrived in: an
+    /// integrity-only one is verified there, and each large slab in it is copied once, into an
+    /// aligned buffer of its own, as it is decoded.
+    pub fn inbound_received(&self, msg: Box<dyn Received>) -> InboundReply {
+        let header =
+            read(msg.as_ref(), Header::parse_segments).unwrap_or(Err(OpenError::Truncated));
+        let step = match header.and_then(|header| self.down.begin_parsed(header)) {
+            Ok(opening) => ReplyStep::OpeningReceived {
+                msg,
+                opening,
+                keyexpr: self.keyexpr.clone(),
+            },
+            Err(err) => ReplyStep::Failed(err.into()),
+        };
+        InboundReply { step }
+    }
+
     /// Takes a reply [`inbound`](Self::inbound) gave at `now_ns` (opening it first if it was
     /// not), as [`open`](Self::open) does.
     ///
@@ -709,7 +765,9 @@ impl ChannelClient {
         let (header, reply) = match inbound.open().step {
             ReplyStep::Opened { header, reply } => (header, reply),
             ReplyStep::Failed(err) => return Err(err),
-            ReplyStep::Opening { .. } => return Err(OpenError::Auth.into()),
+            ReplyStep::Opening { .. } | ReplyStep::OpeningReceived { .. } => {
+                return Err(OpenError::Auth.into());
+            }
         };
         self.down.commit(&header)?;
         self.heard_ns = self.heard_ns.max(now_ns);

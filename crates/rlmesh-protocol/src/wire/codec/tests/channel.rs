@@ -311,3 +311,49 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         "a description answers a pair request"
     ));
 }
+
+#[test]
+fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
+    use crate::segments::Segments;
+    use crate::wire::codec::{ChannelMessage, ChannelWire};
+    let encoded = |wire: ChannelWire| match wire {
+        ChannelWire::Encoded(bytes) => bytes,
+        ChannelWire::Message(message) => {
+            let mut out = Segments::new();
+            message.encode_into(&mut out);
+            assert_eq!(out.len(), message.encoded_len());
+            out.finish().concat()
+        }
+    };
+    let frame = |len: usize| {
+        Answer::Env(LockstepResponse {
+            request_id: 0,
+            result: LockstepResult::Frame(Bytes::from(vec![5; len])),
+        })
+    };
+    for len in [8, 1 << 20] {
+        let reply = ChannelReply {
+            request_id: 3,
+            result: Ok(Some(ChannelBody::Answer(frame(len)))),
+            index: 1,
+            last: true,
+            sent_ns: 9,
+        };
+        assert_eq!(
+            encoded(ChannelMessage::reply(&reply)),
+            encode_channel_reply(&reply)
+        );
+        let request = ChannelRequest::new(
+            4,
+            7,
+            ChannelOp::Call(Operation::Env(LockstepRequest {
+                request_id: 0,
+                op: LockstepOp::Render(len as u32),
+            })),
+        );
+        assert_eq!(
+            encoded(ChannelMessage::request(&request)),
+            encode_channel_request(&request)
+        );
+    }
+}

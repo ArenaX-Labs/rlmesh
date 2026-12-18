@@ -183,6 +183,31 @@ impl Clock {
 /// connection's end, not by Zenoh.
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// A message as Zenoh delivered it, read where it lies.
+pub(crate) struct Payload(pub(crate) zenoh::bytes::ZBytes);
+
+/// Slices of a [`Payload`] handed over without a heap list.
+const STACK_SLICES: usize = 32;
+
+impl core::Received for Payload {
+    fn with_segments(&self, with: &mut dyn FnMut(&[&[u8]])) {
+        let mut stack: [&[u8]; STACK_SLICES] = [&[]; STACK_SLICES];
+        let mut slices = self.0.slices();
+        let mut n = 0;
+        for slice in slices.by_ref() {
+            if n == STACK_SLICES {
+                let mut all = stack.to_vec();
+                all.push(slice);
+                all.extend(slices);
+                return with(&all);
+            }
+            stack[n] = slice;
+            n += 1;
+        }
+        with(&stack[..n]);
+    }
+}
+
 /// A message at least this large is sealed, opened or sent on a blocking thread.
 pub(crate) const BULK_INLINE: usize = 256 << 10;
 
@@ -218,6 +243,9 @@ pub(crate) async fn bulk<T: Send + 'static>(
 ) -> Option<T> {
     off_thread(len >= BULK_INLINE, work).await
 }
+
+/// Empty lanes a [`Sequencer`] keeps, so a steady flow allocates no queue per arrival.
+const KEPT_LANES: usize = 8;
 
 struct Slot<C, T> {
     at: u64,
@@ -296,10 +324,9 @@ where
         }
     }
 
-    /// What may leave now, in order: each arrival with its pass's result (`None` if it
-    /// panicked), and each barrier with `None`.
-    pub(crate) fn ready(&mut self) -> Vec<(C, Option<T>)> {
-        let mut out = Vec::new();
+    /// What may leave now, in order, appended to `out`: each arrival with its pass's result
+    /// (`None` if it panicked), and each barrier with `None`.
+    pub(crate) fn ready(&mut self, out: &mut Vec<(C, Option<T>)>) {
         loop {
             let oldest = self
                 .lanes
@@ -337,8 +364,9 @@ where
                 _ => break,
             }
         }
-        self.lanes.retain(|_, q| !q.is_empty());
-        out
+        if self.lanes.len() > KEPT_LANES {
+            self.lanes.retain(|_, q| !q.is_empty());
+        }
     }
 }
 
@@ -372,6 +400,12 @@ mod tests {
         assert_eq!(u64::try_from(back.as_nanos()).expect("small"), now);
     }
 
+    fn ready(order: &mut Sequencer<u8, u32, u32>) -> Vec<(u32, Option<u32>)> {
+        let mut out = Vec::new();
+        order.ready(&mut out);
+        out
+    }
+
     #[tokio::test]
     async fn a_sequencer_releases_each_lane_in_arrival_order_and_barriers_after_all_before() {
         let mut order: Sequencer<u8, u32, u32> = Sequencer::new();
@@ -386,17 +420,17 @@ mod tests {
         order.barrier(30);
         order.push(2, 21, 0, || 210);
         assert_eq!(
-            order.ready(),
+            ready(&mut order),
             vec![(20, Some(200)), (21, Some(210))],
             "lane 2 passes lane 1's large one; the barrier waits for what came before it"
         );
         gate.wait();
         order.passed().await;
         assert_eq!(
-            order.ready(),
+            ready(&mut order),
             vec![(10, Some(100)), (11, Some(110)), (30, None)]
         );
-        assert!(order.ready().is_empty());
+        assert!(ready(&mut order).is_empty());
     }
 
     #[tokio::test]
@@ -405,8 +439,8 @@ mod tests {
         order.push(1, 1, 0, || panic!("small"));
         order.push(1, 2, BULK_INLINE, || panic!("large"));
         order.push(1, 3, 0, || 30);
-        assert_eq!(order.ready(), vec![(1, None)]);
+        assert_eq!(ready(&mut order), vec![(1, None)]);
         order.passed().await;
-        assert_eq!(order.ready(), vec![(2, None), (3, Some(30))]);
+        assert_eq!(ready(&mut order), vec![(2, None), (3, Some(30))]);
     }
 }

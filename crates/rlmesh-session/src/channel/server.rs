@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
+use zenoh::key_expr::KeyExpr;
 use zenoh::query::{Query, Queryable};
 use zenoh::sample::SampleKind;
 use zenoh::session::{TransportEventsListener, ZenohId};
@@ -25,8 +26,8 @@ use super::core::{
     ChannelServer, Inbound, Outgoing, QueryId, ServerConfig, ServerCounters, ServerEvent,
 };
 use super::listen::Listening;
-use super::{BULK_INLINE, Clock, Error, Sequencer, off_thread};
-use crate::crypto::sealed::{Header, OVERHEAD};
+use super::{BULK_INLINE, Clock, Error, Payload, Sequencer, off_thread};
+use crate::crypto::sealed::OVERHEAD;
 use crate::crypto::{Kind, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
@@ -317,6 +318,8 @@ struct State {
     links: Links,
     keys: HashMap<u32, u32>,
     lanes: HashMap<LaneKey, mpsc::UnboundedSender<Out>>,
+    /// The core's events, kept so a steady flow allocates no list per message.
+    events: Vec<ServerEvent>,
     jobs: mpsc::UnboundedSender<Job>,
     stats: ServingStats,
 }
@@ -325,6 +328,8 @@ pub(super) struct Shared {
     state: Mutex<State>,
     clock: Clock,
     request_key: String,
+    /// The request key as Zenoh holds it, shared by every reply.
+    reply_key: KeyExpr<'static>,
     shed: AtomicU64,
     oversized: AtomicU64,
 }
@@ -350,30 +355,31 @@ impl Shared {
     ) {
         let now = self.clock.now_ns();
         let mut state = self.lock();
-        let events = state.core.reply(generation, request_id, result, last, now);
+        let mut events = std::mem::take(&mut state.events);
+        state
+            .core
+            .reply_into(generation, request_id, result, last, now, &mut events);
         if last {
             state.running.remove(&(generation, request_id));
         }
-        route(self, &mut state, events, None);
+        route(self, &mut state, &mut events, None);
+        state.events = events;
     }
 
     /// Takes one request query in arrival order: its header and replay check now, the pass
     /// over its body in `order`.
     fn arrive(&self, order: &mut Sequencer<(u32, Kind), Arrival, Inbound>, query: Query) {
-        let Some(payload) = query.payload() else {
+        let Some(payload) = query.payload().cloned() else {
             return;
         };
-        let msg = payload.to_bytes().into_owned();
-        let len = msg.len();
+        let len = payload.len();
         let source = query.source_info().map(|info| info.source_id().zid());
-        let (lane, call) = match Header::parse(&msg) {
-            Ok(header) => (
-                (header.key_id, header.kind),
-                header.kind == Kind::ChannelRequest,
-            ),
-            Err(_) => ((0, Kind::ChannelControl), false),
-        };
-        let inbound = self.lock().core.inbound(msg);
+        let inbound = self
+            .lock()
+            .core
+            .inbound_received(Box::new(Payload(payload)));
+        let lane = inbound.lane().unwrap_or((0, Kind::ChannelControl));
+        let call = lane.1 == Kind::ChannelRequest;
         order.push(
             lane,
             Arrival {
@@ -404,8 +410,12 @@ impl Shared {
             },
         );
         state.stats.requests += 1;
-        let events = state.core.receive_inbound(id, inbound, now);
-        route(self, &mut state, events, arrival.source);
+        let mut events = std::mem::take(&mut state.events);
+        state
+            .core
+            .receive_inbound_into(id, inbound, now, &mut events);
+        route(self, &mut state, &mut events, arrival.source);
+        state.events = events;
     }
 
     /// Answers a handshake query; the reply is sent from a blocking thread, so a peer that
@@ -436,8 +446,8 @@ impl Shared {
     fn tick(self: &Arc<Self>) {
         let now = self.clock.now_ns();
         let mut state = self.lock();
-        let events = state.core.tick(now);
-        route(self, &mut state, events, None);
+        let mut events = state.core.tick(now);
+        route(self, &mut state, &mut events, None);
     }
 
     fn transport(self: &Arc<Self>, zid: ZenohId, open: bool) {
@@ -448,8 +458,8 @@ impl Shared {
         }
         for generation in state.links.closed(zid) {
             state.stats.links_lost += 1;
-            let events = state.core.peer_lost(generation);
-            route(self, &mut state, events, None);
+            let mut events = state.core.peer_lost(generation);
+            route(self, &mut state, &mut events, None);
         }
     }
 
@@ -480,11 +490,11 @@ struct Arrival {
 fn route(
     shared: &Arc<Shared>,
     state: &mut State,
-    events: Vec<ServerEvent>,
+    events: &mut Vec<ServerEvent>,
     source: Option<ZenohId>,
 ) {
     let mut lost = Vec::new();
-    for event in events {
+    for event in events.drain(..) {
         match event {
             ServerEvent::Send {
                 query,
@@ -566,8 +576,8 @@ fn route(
     }
     for generation in lost {
         state.stats.links_lost += 1;
-        let events = state.core.peer_lost(generation);
-        route(shared, state, events, None);
+        let mut events = state.core.peer_lost(generation);
+        route(shared, state, &mut events, None);
     }
 }
 
@@ -604,7 +614,7 @@ async fn lane(shared: Arc<Shared>, mut replies: mpsc::UnboundedReceiver<Out>, bl
 
 async fn deliver(shared: &Arc<Shared>, out: Out, blocking: bool) {
     let Out { query, message } = out;
-    let key = shared.request_key.clone();
+    let key = shared.reply_key.clone();
     let large = message.sealed_len() >= BULK_INLINE;
     #[cfg(test)]
     if large {
@@ -643,10 +653,14 @@ async fn dispatch<H: Handler>(
         if answers.done {
             continue;
         }
-        let handler = handler.clone();
-        let running = tokio::spawn(async move { handler.handle(call, answers).await });
-        if !concurrent && let Err(err) = running.await {
-            error!(%err, "a pair handler panicked");
+        if concurrent {
+            let handler = handler.clone();
+            tokio::spawn(async move { handler.handle(call, answers).await });
+        } else if CatchUnwind(std::pin::pin!(handler.handle(call, answers)))
+            .await
+            .is_err()
+        {
+            error!("a pair handler panicked");
         }
     }
 }
@@ -666,6 +680,7 @@ async fn serve(
 ) {
     let mut rng = OsRng;
     let mut order = Sequencer::new();
+    let mut ready = Vec::new();
     loop {
         let deadline = shared.deadline();
         let due = async {
@@ -688,7 +703,8 @@ async fn serve(
             }
             () = order.passed() => {}
         }
-        for (arrival, inbound) in order.ready() {
+        order.ready(&mut ready);
+        for (arrival, inbound) in ready.drain(..) {
             shared.admit(arrival, inbound);
         }
     }
@@ -721,13 +737,17 @@ async fn supervise(
     status.send_replace(Some(why));
 }
 
-struct CatchUnwind<F>(Pin<Box<F>>);
+/// Polls a future, turning a panic in it into an error.
+struct CatchUnwind<P>(P);
 
-impl<F: Future> Future for CatchUnwind<F> {
-    type Output = Result<F::Output, Box<dyn std::any::Any + Send>>;
+impl<P> Future for CatchUnwind<Pin<P>>
+where
+    P: std::ops::DerefMut<Target: Future> + Unpin,
+{
+    type Output = Result<<P::Target as Future>::Output, Box<dyn std::any::Any + Send>>;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let task = self.0.as_mut();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let task = self.get_mut().0.as_mut();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.poll(cx))) {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(done)) => Poll::Ready(Ok(done)),
@@ -838,11 +858,13 @@ impl Serving {
                 links: Links::default(),
                 keys: HashMap::new(),
                 lanes: HashMap::new(),
+                events: Vec::new(),
                 jobs,
                 stats: ServingStats::default(),
             }),
             clock: Clock::new(),
             request_key: request_key.clone(),
+            reply_key: KeyExpr::try_from(request_key.clone()).map_err(SessionError::from)?,
             shed: AtomicU64::new(0),
             oversized: AtomicU64::new(0),
         });
