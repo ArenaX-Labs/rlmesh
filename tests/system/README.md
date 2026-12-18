@@ -61,11 +61,11 @@ env = { gym = "Pendulum-v1" }
 The `perf` profile times the tensor conversion paths (NumPy/Torch/JAX views, encode/import copies) at 1 KiB / 1 MiB / 8 MiB in clean installed-wheel venvs:
 
 ```bash
-mise run perf:baseline   # run the perf profile and store the local baseline
-mise run perf:check      # re-run and fail on drift against that baseline
+uv run rlmesh-system run --profile perf --kind artifact   # writes target/python-validation/reports/validation-*.json
+uv run rlmesh-system run --profile perf --kind artifact --baseline <an earlier report> --fail-on-regression
 ```
 
-Baselines are machine-specific and live untracked at `target/python-validation/perf-baseline.json`. Capture a fresh baseline on a quiet machine before a refactor; run `perf:check` after. Thresholds are warn-first (see `thresholds_for` in `rlmesh_system.support.reports`): views gate at ~15-25% relative drift with small absolute floors, and copy paths also watch MiB/s throughput.
+Baselines are machine-specific reports, untracked under `target/python-validation/reports/`. Run the profile on a quiet machine before a refactor, then run it again against that report after. Thresholds are warn-first (see `thresholds_for` in `rlmesh_system.support.reports`): views gate at ~15-25% relative drift with small absolute floors, and copy paths also watch MiB/s throughput.
 
 Expected shape of results (what "healthy" looks like):
 
