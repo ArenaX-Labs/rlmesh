@@ -1677,7 +1677,8 @@ message TickRender {
   // Its offset in the play.
   uint32 tick = 1;
   uint32 lane = 2;
-  // PNG bytes; empty when the env rendered nothing.
+  // PNG bytes. A lane the env rendered nothing for has no TickRender; a reader takes an empty
+  // one as no frame.
   bytes png = 3;
 }
 

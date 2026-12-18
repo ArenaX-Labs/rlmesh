@@ -1409,6 +1409,72 @@ mod play {
         }
     }
 
+    #[tokio::test]
+    async fn an_empty_render_in_a_play_reply_reads_as_no_frame() {
+        use rlmesh_session::wire::{PlayEnd, TickLanes, TickParts, TickRender};
+        use rlmesh_spaces::leaves::encode_leaf_slab;
+
+        use crate::lockstep::served::tests::{space, value};
+        let gym = served(Arc::new(Ticker::new(1, 100)));
+        let map = gym.map().clone();
+        let reply = LockstepTicks {
+            first: 0,
+            count: 2,
+            reward: Bytes::from(vec![0_u8; 16]),
+            terminated: Bytes::from(vec![0_u8; 2]),
+            truncated: Bytes::from(vec![0_u8; 2]),
+            info_json: vec![String::new(); 2],
+            timing: vec![Default::default(); 2],
+            observations: vec![TickParts {
+                tick: 1,
+                parts: crate::lockstep::served::tagged(
+                    &map.observation,
+                    crate::lockstep::map::pack(
+                        &map.observation,
+                        &encode_leaf_slab(&[value(0.0, 0.0)], &space()).unwrap(),
+                        1,
+                    )
+                    .unwrap(),
+                ),
+            }],
+            renders: vec![TickRender {
+                tick: 1,
+                lane: 0,
+                png: Bytes::new(),
+            }],
+            end: Some(PlayEnd {
+                played: 2,
+                stop: PlayStop::Count,
+            }),
+        };
+        let handler: Arc<dyn LockstepHandler> = Arc::new(Lying(gym, reply));
+        let client = crate::lockstep::LockstepClient::new(
+            Arc::new(DirectLink::new(Arc::downgrade(&handler))),
+            map,
+            rlmesh_session::wire::Epoch(0),
+            rlmesh_session::wire::LeaseToken(0),
+        );
+        let actions: Vec<Vec<Bytes>> = (0..2)
+            .map(|_| encode_leaf_slab(&[value(1.0, 0.0)], &space()).unwrap())
+            .collect();
+        let asks = crate::lockstep::PlayAsks {
+            renders: vec![TickLanes {
+                tick: 1,
+                lanes: vec![0],
+            }],
+            ..crate::lockstep::PlayAsks::default()
+        };
+        let mut frames = Vec::new();
+        client
+            .play_leaves(&[], 0, &actions, asks, &mut |tick| {
+                frames.push(tick.renders.len());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(frames, [0, 0], "an empty PNG is no frame");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_driver_applies_no_tick_of_a_final_reply_that_does_not_check() {
         use rlmesh_session::wire::{PlayEnd, TickParts};

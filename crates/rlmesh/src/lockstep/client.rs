@@ -466,7 +466,9 @@ impl LockstepClient {
             };
             let mut tick_renders = Vec::new();
             while let Some(render) = renders.next_if(|r| r.tick == offset) {
-                tick_renders.push((render.lane, render.png));
+                if !render.png.is_empty() {
+                    tick_renders.push((render.lane, render.png));
+                }
             }
             out.push(LeafTick {
                 offset,
