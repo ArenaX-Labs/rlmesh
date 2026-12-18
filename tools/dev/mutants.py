@@ -93,7 +93,7 @@ def command(
     selection = ["cargo", "mutants", "-p", crate.name]
     if diff is not None:
         selection += ["--in-diff", diff.as_posix()]
-    for path in files:
+    for path in files or crate.files:
         selection += ["-f", path]
     if list_only:
         return [*selection, "--list"]

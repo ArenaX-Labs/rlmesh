@@ -144,6 +144,21 @@ def test_listing_and_whole_files_select_without_running() -> None:
     ]
 
 
+def test_a_scoped_crate_mutates_only_its_files_unless_files_are_given() -> None:
+    scoped = MutantsCrate(
+        "rlmesh-python", files=("python/native/src/session/array.rs",)
+    )
+    argv = command(scoped, diff=DIFF, list_only=True)
+    assert argv[argv.index("-f") :] == [
+        "-f",
+        "python/native/src/session/array.rs",
+        "--list",
+    ]
+    given = ["python/native/src/spaces/tensor.rs"]
+    argv = command(scoped, files=given, list_only=True)
+    assert argv[argv.index("-f") :] == ["-f", given[0], "--list"]
+
+
 def test_survivors_print_as_file_line_and_mutation() -> None:
     name = "crates/rlmesh-spaces/src/dtype.rs:42:9: replace DType::size -> usize with 0"
     assert (

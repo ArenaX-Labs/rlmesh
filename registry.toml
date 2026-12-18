@@ -198,7 +198,8 @@ filter = "test(/gateway/) | binary_id(rlmesh-session::handshake) | binary_id(rlm
 # The crates `test:mutants` mutates: those whose own nextest tests are a fair oracle for their
 # code. `args` go to `cargo nextest run` for each mutant; `exclude` names nextest filter terms
 # whose tests stay out (they run under another task, are red on purpose, or depend on sockets
-# and wall-clock time, so they pass or fail whatever the mutant does).
+# and wall-clock time, so they pass or fail whatever the mutant does). `files` limits a crate to
+# the source its own tests cover: the rest of it is tested from another language.
 [mutants.rlmesh-protocol]
 [mutants.rlmesh-adapters]
 [mutants.rlmesh-spaces]
@@ -214,6 +215,10 @@ exclude = ["test(a_slow_link_to_a_host_is_no_refusal)"]
 
 [mutants.rlmesh-cli]
 exclude = ["binary(host_process)"]
+
+[mutants.rlmesh-python]
+args = ["--lib", "-E", "test(/^session::array::/)"]
+files = ["python/native/src/session/array.rs"]
 
 # Paths whose change affects every crate and binding; with --ci, every check as well.
 [affected]

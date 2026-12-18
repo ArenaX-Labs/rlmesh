@@ -90,11 +90,12 @@ class Component:
 
 @dataclass(frozen=True)
 class MutantsCrate:
-    """A crate `test:mutants` mutates, with its nextest arguments and excluded tests."""
+    """A crate `test:mutants` mutates, with its nextest arguments, excluded tests and file scope."""
 
     name: str
     args: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,7 @@ class Registry:
                 name=name,
                 args=tuple(raw.get("args", ())),
                 exclude=tuple(raw.get("exclude", ())),
+                files=tuple(raw.get("files", ())),
             )
             for name, raw in table.items()
         }

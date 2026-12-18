@@ -93,7 +93,7 @@ A survivor is a change to the code that no test noticed. There are three honest 
 - Show that the mutant is equivalent, behaving exactly as the original does, and leave it.
 - Decide that the code is not worth a test.
 
-Each crate's `[mutants.*]` entry lists the nextest arguments its mutants run under, and the tests it leaves out: tests another task runs, tests that are red on purpose, and tests that depend on sockets and wall-clock time. The options common to every crate are in `.cargo/mutants.toml`.
+Each crate's `[mutants.*]` entry lists the nextest arguments its mutants run under, and the tests it leaves out: tests another task runs, tests that are red on purpose, and tests that depend on sockets and wall-clock time. Its `files` limit a crate to the source its own tests cover: `rlmesh-python` mutates only its array conversion, since Python tests cover the rest of the extension. The options common to every crate are in `.cargo/mutants.toml`.
 
 ## What CI runs
 

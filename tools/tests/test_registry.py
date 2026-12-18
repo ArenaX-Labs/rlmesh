@@ -28,6 +28,15 @@ def test_every_mutants_crate_is_a_workspace_crate() -> None:
     assert REGISTRY.mutants.keys() <= REGISTRY.crates.keys()
 
 
+def test_a_mutants_crate_reads_its_file_scope() -> None:
+    manifest = {
+        **REGISTRY.manifest,
+        "mutants": {"rlmesh-spaces": {"files": ["crates/rlmesh-spaces/src/dtype.rs"]}},
+    }
+    crate = replace(REGISTRY, manifest=manifest).mutants["rlmesh-spaces"]
+    assert crate.files == ("crates/rlmesh-spaces/src/dtype.rs",)
+
+
 def test_a_mutants_crate_outside_the_workspace_fails() -> None:
     manifest = {**REGISTRY.manifest, "mutants": {"rlmesh-gone": {}}}
     with pytest.raises(ValueError, match="rlmesh-gone, not a workspace crate"):
