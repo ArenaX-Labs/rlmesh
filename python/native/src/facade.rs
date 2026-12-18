@@ -300,6 +300,18 @@ impl PyFacadeHooks {
 }
 
 impl RunHooks for PyFacadeHooks {
+    fn observes(&self) -> bool {
+        self.relay.as_ref().is_none_or(|relay| {
+            Python::attach(|py| {
+                relay
+                    .bind(py)
+                    .call_method0("observes")
+                    .and_then(|observes| observes.extract::<bool>())
+                    .unwrap_or(true)
+            })
+        })
+    }
+
     fn chunk_safe(&self) -> bool {
         self.relay.as_ref().is_some_and(|relay| {
             Python::attach(|py| {

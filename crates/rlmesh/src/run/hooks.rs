@@ -166,6 +166,13 @@ pub trait RunHooks: Send {
     fn chunk_safe(&self) -> bool {
         false
     }
+
+    /// Whether the hook reads anything of the run or may end an episode: a binding's hook
+    /// object that wraps no hook and no viewer does neither.
+    #[doc(hidden)]
+    fn observes(&self) -> bool {
+        true
+    }
 }
 
 /// What a run exposes to its hooks.

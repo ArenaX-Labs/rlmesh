@@ -936,6 +936,7 @@ def check(
                                 "rlmesh::Error::Attached",
                                 "rlmesh::RunHooks::artifacts",
                                 "rlmesh::RunHooks::chunk_safe",
+                                "rlmesh::RunHooks::observes",
                                 "rlmesh::RunHooks::take_flow",
                                 "rlmesh::RunHooks::transform_action",
                                 "rlmesh::RunHooks::transform_observation",

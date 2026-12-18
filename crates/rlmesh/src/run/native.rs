@@ -352,7 +352,9 @@ async fn run_body(
     if plan.budget == 0 {
         return Ok(RunResult::default());
     }
-    let chunk_safe = hooks.as_deref().is_some_and(|hooks| hooks.chunk_safe());
+    let chunk_safe = hooks.as_deref().map_or((false, true), |hooks| {
+        (hooks.chunk_safe(), hooks.observes())
+    });
     let (port, mut queue) = caller_channel();
     let mut env = env.0;
     let mut adapted = None;
@@ -644,6 +646,7 @@ pub(crate) struct HookRelay {
     artifacts: Mutex<Option<ArtifactTap>>,
     chunk_safe: std::sync::atomic::AtomicBool,
     env_local: std::sync::atomic::AtomicBool,
+    observes: std::sync::atomic::AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -690,14 +693,16 @@ impl HookRelay {
             artifacts: Mutex::default(),
             chunk_safe: std::sync::atomic::AtomicBool::new(false),
             env_local: std::sync::atomic::AtomicBool::new(true),
+            observes: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
     /// Takes what the run's hooks declare, and whether the run's env is an object in this
     /// process, for [`RuntimeHooks::stream_needs`].
-    fn declare(&self, chunk_safe: bool, env_local: bool) {
+    fn declare(&self, (chunk_safe, observes): (bool, bool), env_local: bool) {
         use std::sync::atomic::Ordering;
         self.chunk_safe.store(chunk_safe, Ordering::Relaxed);
+        self.observes.store(observes, Ordering::Relaxed);
         self.env_local.store(env_local, Ordering::Relaxed);
     }
 
@@ -870,6 +875,9 @@ impl HookRelay {
 impl RuntimeHooks for HookRelay {
     fn stream_needs(&self) -> crate::run::runtime::StreamNeeds {
         use std::sync::atomic::Ordering;
+        if !self.observes.load(Ordering::Relaxed) {
+            return crate::run::runtime::StreamNeeds::none();
+        }
         let mut needs = crate::run::runtime::StreamNeeds::unknown();
         needs.chunk_safe =
             self.chunk_safe.load(Ordering::Relaxed) && !self.env_local.load(Ordering::Relaxed);

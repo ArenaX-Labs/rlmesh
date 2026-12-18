@@ -92,6 +92,10 @@ class FacadeHookRelay:
     def wants_transforms(self) -> bool:
         return self.hooks is not None and overrides_transforms(self.hooks)
 
+    def observes(self) -> bool:
+        """Whether a hook or the viewer reads the run: neither means nothing observes it."""
+        return self.hooks is not None or self._viewer() is not None
+
     def chunk_safe(self) -> bool:
         """Whether the hooks and the viewer transform nothing, so a remote env may play chunks."""
         return not self.wants_transforms()
