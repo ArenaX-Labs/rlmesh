@@ -130,6 +130,7 @@ fn defaults_match_python_literals() {
     assert!(value.telemetry.is_empty(), "rlmesh:RunResult.telemetry");
     assert!(value.advisories.is_empty(), "rlmesh:RunResult.advisories");
     assert!(value.stop_reason.is_none(), "rlmesh:RunResult.stop_reason");
+    assert!(value.clock.is_none(), "rlmesh:RunResult.clock");
     let value = rlmesh::RunResultSaveOptions::default();
     assert_eq!(
         value.model.to_string(),

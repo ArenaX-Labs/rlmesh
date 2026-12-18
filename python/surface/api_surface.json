@@ -183,18 +183,18 @@
             "signature": "wall(*, replan_every: int | str | datetime.timedelta | None = None) -> Clock"
           }
         },
-        "stability": "Experimental"
+        "stability": "Stable"
       },
       "ClockSummary": {
         "kind": "class",
         "members": {
-          "clock": {
-            "kind": "property",
-            "signature": "property clock: str"
-          },
           "env_chunk": {
             "kind": "property",
             "signature": "property env_chunk: int"
+          },
+          "kind": {
+            "kind": "property",
+            "signature": "property kind: str"
           },
           "latency": {
             "kind": "property",
@@ -213,7 +213,7 @@
             "signature": "property tick_hz: Optional[float]"
           }
         },
-        "stability": "Experimental"
+        "stability": "Stable"
       },
       "DESCRIBE_METADATA_KEY": {
         "kind": "type alias",

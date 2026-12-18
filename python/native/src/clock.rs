@@ -154,9 +154,9 @@ pub struct PyClockSummary {
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[pymethods]
 impl PyClockSummary {
-    /// ``"stepped"`` or ``"wall"``.
+    /// Which clock the run followed: ``"stepped"`` or ``"wall"``.
     #[getter]
-    fn clock(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self.summary.kind {
             ClockKind::Stepped => "stepped",
             ClockKind::Wall => "wall",
@@ -200,9 +200,9 @@ impl PyClockSummary {
 
     fn __repr__(&self) -> String {
         format!(
-            "ClockSummary(clock={:?}, tick_hz={}, replan_every={}, model_chunk={}, \
+            "ClockSummary(kind={:?}, tick_hz={}, replan_every={}, model_chunk={}, \
              env_chunk={}, latency={})",
-            self.clock(),
+            self.kind(),
             self.summary
                 .tick_hz
                 .map_or_else(|| "None".to_string(), |hz| format!("{hz:?}")),

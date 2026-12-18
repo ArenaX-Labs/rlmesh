@@ -435,9 +435,9 @@ class ClockSummary:
     what lateness costs.
     """
     @property
-    def clock(self) -> builtins.str:
+    def kind(self) -> builtins.str:
         r"""
-        ``"stepped"`` or ``"wall"``.
+        Which clock the run followed: ``"stepped"`` or ``"wall"``.
         """
     @property
     def tick_hz(self) -> typing.Optional[builtins.float]:

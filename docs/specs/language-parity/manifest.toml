@@ -559,6 +559,467 @@ params = { "action" = "rlmesh::Binding::step#action" }
 returns = "StepResult"
 result_tuple = ["Value", "double", "bool", "bool", "InfoDict"]
 
+["rlmesh:Clock"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:Clock".rust]
+status = "present"
+path = "rlmesh::Clock"
+params = {}
+also = [
+  "rlmesh::clock::Stepped",
+  "rlmesh::clock::Stepped::replan_every",
+  "rlmesh::clock::Stepped::latency",
+  "rlmesh::clock::Stepped::replan_every_span",
+  "rlmesh::clock::Stepped::latency_span",
+  "rlmesh::clock::Stepped::TrivialClone",
+  "rlmesh::clock::Stepped::Clone",
+  "rlmesh::clock::Stepped::Copy",
+  "rlmesh::clock::Stepped::Debug",
+  "rlmesh::clock::Stepped::Default",
+  "rlmesh::clock::Stepped::StructuralPartialEq",
+  "rlmesh::clock::Stepped::PartialEq",
+  "rlmesh::clock::Stepped::Eq",
+  "rlmesh::clock::Stepped::Hash",
+  "rlmesh::clock::Stepped::From<Stepped>",
+  "rlmesh::clock::Stepped::Display",
+  "rlmesh::clock::Wall",
+  "rlmesh::clock::Wall::replan_every",
+  "rlmesh::clock::Wall::replan_every_span",
+  "rlmesh::clock::Wall::TrivialClone",
+  "rlmesh::clock::Wall::Clone",
+  "rlmesh::clock::Wall::Copy",
+  "rlmesh::clock::Wall::Debug",
+  "rlmesh::clock::Wall::Default",
+  "rlmesh::clock::Wall::StructuralPartialEq",
+  "rlmesh::clock::Wall::PartialEq",
+  "rlmesh::clock::Wall::Eq",
+  "rlmesh::clock::Wall::Hash",
+  "rlmesh::clock::Wall::From<Wall>",
+  "rlmesh::clock::Wall::Display",
+  "rlmesh::clock::Clock",
+  "rlmesh::clock::Clock::Stepped",
+  "rlmesh::clock::Clock::Wall",
+  "rlmesh::clock::Clock::stepped",
+  "rlmesh::clock::Clock::wall",
+  "rlmesh::clock::Clock::name",
+  "rlmesh::clock::Clock::TrivialClone",
+  "rlmesh::clock::Clock::Clone",
+  "rlmesh::clock::Clock::Copy",
+  "rlmesh::clock::Clock::Debug",
+  "rlmesh::clock::Clock::StructuralPartialEq",
+  "rlmesh::clock::Clock::PartialEq",
+  "rlmesh::clock::Clock::Eq",
+  "rlmesh::clock::Clock::Hash",
+  "rlmesh::clock::Clock::Default",
+  "rlmesh::clock::Clock::Display",
+  "rlmesh::clock::Clock::From<Stepped>",
+  "rlmesh::clock::Clock::From<Wall>",
+  "rlmesh::clock::ClockKind",
+  "rlmesh::clock::ClockKind::Stepped",
+  "rlmesh::clock::ClockKind::Wall",
+  "rlmesh::clock::ClockKind::TrivialClone",
+  "rlmesh::clock::ClockKind::Clone",
+  "rlmesh::clock::ClockKind::Copy",
+  "rlmesh::clock::ClockKind::Debug",
+  "rlmesh::clock::ClockKind::StructuralPartialEq",
+  "rlmesh::clock::ClockKind::PartialEq",
+  "rlmesh::clock::ClockKind::Eq",
+  "rlmesh::clock::ClockKind::Hash",
+  "rlmesh::clock::Span",
+  "rlmesh::clock::Span::Ticks",
+  "rlmesh::clock::Span::Time",
+  "rlmesh::clock::Span::TrivialClone",
+  "rlmesh::clock::Span::Clone",
+  "rlmesh::clock::Span::Copy",
+  "rlmesh::clock::Span::Debug",
+  "rlmesh::clock::Span::StructuralPartialEq",
+  "rlmesh::clock::Span::PartialEq",
+  "rlmesh::clock::Span::Eq",
+  "rlmesh::clock::Span::Hash",
+  "rlmesh::clock::Span::From<u32>",
+  "rlmesh::clock::Span::From<Duration>",
+  "rlmesh::clock::Span::FromStr",
+  "rlmesh::clock::Span::Display",
+  "rlmesh::clock::TICK_RATE_KEY",
+]
+rule = ["R-3"]
+
+also_rules = { "rlmesh::clock::Stepped" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::replan_every" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::latency" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::replan_every_span" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::latency_span" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::Clone" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::Copy" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::Debug" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::Default" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::PartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::Eq" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::Hash" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::From<Stepped>" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::Display" = [
+  "RUN-38",
+], "rlmesh::clock::Wall" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::replan_every" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::replan_every_span" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::Clone" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::Copy" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::Debug" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::Default" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::PartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::Eq" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::Hash" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::From<Wall>" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::Display" = [
+  "RUN-38",
+], "rlmesh::clock::Clock" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Stepped" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Wall" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::stepped" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::wall" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::name" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Clone" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Copy" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Debug" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::PartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Eq" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Hash" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Default" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::Display" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::From<Stepped>" = [
+  "RUN-38",
+], "rlmesh::clock::Clock::From<Wall>" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::Stepped" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::Wall" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::Clone" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::Copy" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::Debug" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::PartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::Eq" = [
+  "RUN-38",
+], "rlmesh::clock::ClockKind::Hash" = [
+  "RUN-38",
+], "rlmesh::clock::Span" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Ticks" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Time" = [
+  "RUN-38",
+], "rlmesh::clock::Span::TrivialClone" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Clone" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Copy" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Debug" = [
+  "RUN-38",
+], "rlmesh::clock::Span::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Span::PartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Eq" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Hash" = [
+  "RUN-38",
+], "rlmesh::clock::Span::From<u32>" = [
+  "RUN-38",
+], "rlmesh::clock::Span::From<Duration>" = [
+  "RUN-38",
+], "rlmesh::clock::Span::FromStr" = [
+  "RUN-38",
+], "rlmesh::clock::Span::Display" = [
+  "RUN-38",
+], "rlmesh::clock::TICK_RATE_KEY" = [
+  "RUN-38",
+] }
+
+["rlmesh:Clock".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:Clock".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:Clock.name"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:Clock.name".rust]
+status = "present"
+path = "rlmesh::clock::Clock::name"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:Clock.name".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:Clock.name".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:Clock.stepped"]
+area = "running"
+rule = ["R-4"]
+parameters = { "replan_every" = { "default" = "None" }, "latency" = { "default" = "None" } }
+
+["rlmesh:Clock.stepped".rust]
+status = "present"
+path = "rlmesh::clock::Clock::stepped"
+params = { "replan_every" = "rlmesh::clock::Stepped::replan_every#replan_every", "latency" = "rlmesh::clock::Stepped::latency#latency" }
+default_skip = { "replan_every" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38).", "latency" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38)." }
+translations = { "replan_every" = ["RUN-38"], "latency" = ["RUN-38"] }
+rule = ["R-3"]
+
+["rlmesh:Clock.stepped".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:Clock.stepped".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:Clock.wall"]
+area = "running"
+rule = ["R-4"]
+parameters = { "replan_every" = { "default" = "None" } }
+
+["rlmesh:Clock.wall".rust]
+status = "present"
+path = "rlmesh::clock::Clock::wall"
+params = { "replan_every" = "rlmesh::clock::Wall::replan_every#replan_every" }
+default_skip = { "replan_every" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38)." }
+translations = { "replan_every" = ["RUN-38"] }
+rule = ["R-3"]
+
+["rlmesh:Clock.wall".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:Clock.wall".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary"
+params = {}
+also = [
+  "rlmesh::clock::ClockSummary::Clone",
+  "rlmesh::clock::ClockSummary::Debug",
+  "rlmesh::clock::ClockSummary::StructuralPartialEq",
+  "rlmesh::clock::ClockSummary::PartialEq",
+  "rlmesh::clock::ClockSummary::Display",
+]
+rule = ["R-3"]
+
+also_rules = { "rlmesh::clock::ClockSummary::Clone" = [
+  "RUN-38",
+], "rlmesh::clock::ClockSummary::Debug" = [
+  "RUN-38",
+], "rlmesh::clock::ClockSummary::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::ClockSummary::PartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::ClockSummary::Display" = [
+  "RUN-38",
+] }
+
+["rlmesh:ClockSummary".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.env_chunk"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.env_chunk".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::env_chunk"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.env_chunk".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.env_chunk".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.kind"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.kind".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::kind"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.kind".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.kind".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.latency"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.latency".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::latency"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.latency".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.latency".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.model_chunk"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.model_chunk".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::model_chunk"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.model_chunk".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.model_chunk".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.replan_every"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.replan_every".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::replan_every"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.replan_every".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.replan_every".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.tick_hz"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.tick_hz".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::tick_hz"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.tick_hz".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.tick_hz".cpp]
+status = "missing"
+gap = "G-35"
+
 ["rlmesh:BuildInfo"]
 area = "core"
 rule = ["R-4"]
@@ -2519,8 +2980,10 @@ also_rules = { "rlmesh::bind" = ["D-4"] }
 ["rlmesh:Model.bind".c]
 status = "present"
 path = "rlmesh_model_bind"
-params = { "target" = "rlmesh_model_bind#target", "replan_every" = "RLMeshBindOptions#execution_horizon", "close_env" = "RLMeshBindOptions#close_env", hooks = "RLMeshBindOptions#hooks", view = "RLMeshBindOptions#view" }
+params = { "target" = "rlmesh_model_bind#target", "close_env" = "RLMeshBindOptions#close_env", hooks = "RLMeshBindOptions#hooks", view = "RLMeshBindOptions#view" }
+gaps = { "replan_every" = "G-35" }
 also = [
+  "RLMeshBindOptions::execution_horizon",
   "RLMeshBindOptions::has_execution_horizon",
   "RLMESH_BIND_OPTIONS_INIT",
   "RLMESH_BIND_OPTIONS_MIN_SIZE",
@@ -2530,13 +2993,21 @@ also = [
 ]
 rule = ["R-3"]
 
-also_rules = { "rlmesh_bind" = ["D-4"] }
+also_rules = { "RLMeshBindOptions::execution_horizon" = [
+  "R-4",
+], "RLMeshBindOptions::has_execution_horizon" = [
+  "R-4",
+], "rlmesh_bind" = [
+  "D-4",
+] }
 
 ["rlmesh:Model.bind".cpp]
 status = "present"
 path = "rlmesh::Model::bind"
-params = { "target" = "rlmesh::Model::bind#target", "replan_every" = "rlmesh::BindOptions#execution_horizon", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
+params = { "target" = "rlmesh::Model::bind#target", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
+gaps = { "replan_every" = "G-35" }
 also = [
+  "rlmesh::BindOptions::execution_horizon",
   "rlmesh::BindOptions::with_view",
   "rlmesh::BindOptions",
   "rlmesh::BindOptions::with_close_env",
@@ -2546,7 +3017,15 @@ also = [
 ]
 rule = ["R-3"]
 
-also_rules = { "rlmesh::BindOptions::with_view" = ["R-3"], "rlmesh::bind" = ["D-4"] }
+also_rules = { "rlmesh::BindOptions::execution_horizon" = [
+  "R-4",
+], "rlmesh::BindOptions::with_execution_horizon" = [
+  "R-4",
+], "rlmesh::BindOptions::with_view" = [
+  "R-3",
+], "rlmesh::bind" = [
+  "D-4",
+] }
 
 ["rlmesh:Model.close"]
 area = "model"
@@ -2920,6 +3399,8 @@ also = [
 ]
 rule = ["R-3"]
 
+also_rules = { "RLMeshRunOptions::has_execution_horizon" = ["R-4"] }
+
 ["rlmesh:Model.run".cpp]
 status = "present"
 path = "rlmesh::Model::run"
@@ -2942,7 +3423,11 @@ also = [
 ]
 rule = ["R-3"]
 
-also_rules = { "rlmesh::RunOptions::with_prefetch_lead" = ["R-4"] }
+also_rules = { "rlmesh::RunOptions::with_execution_horizon" = [
+  "R-4",
+], "rlmesh::RunOptions::with_prefetch_lead" = [
+  "R-4",
+] }
 
 ["rlmesh:Model.serve"]
 area = "model"
@@ -5051,12 +5536,12 @@ params = { "event" = "rlmesh::RunHooks::on_step#event" }
 ["rlmesh:RunResult"]
 area = "running"
 rule = ["R-4"]
-parameters = { "episodes" = { "default" = "()" }, "telemetry" = { "default" = "()" }, "advisories" = { "default" = "()" }, "stop_reason" = { "default" = "None" } }
+parameters = { "episodes" = { "default" = "()" }, "telemetry" = { "default" = "()" }, "advisories" = { "default" = "()" }, "stop_reason" = { "default" = "None" }, "clock" = { "default" = "None" } }
 
 ["rlmesh:RunResult".rust]
 status = "present"
 path = "rlmesh::RunResult"
-params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories", "stop_reason" = "rlmesh::RunResult#stop_reason" }
+params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories", "stop_reason" = "rlmesh::RunResult#stop_reason", "clock" = "rlmesh::RunResult#clock" }
 also = [
   "rlmesh::RunResult::Clone",
   "rlmesh::RunResult::Debug",
@@ -5071,7 +5556,7 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshRunResult"
 params = { "episodes" = "RLMeshRunResultOptions#episodes", "telemetry" = "RLMeshRunResultOptions#telemetry", "advisories" = "RLMeshRunResultOptions#advisories" }
-gaps = { "stop_reason" = "G-34" }
+gaps = { "stop_reason" = "G-34", "clock" = "G-35" }
 also = [
   "RLMESH_RUN_RESULT_OPTIONS_INIT",
   "RLMESH_RUN_RESULT_OPTIONS_MIN_SIZE",
@@ -5116,7 +5601,7 @@ also_rules = { "rlmesh_run_result_advisories_len" = [
 status = "present"
 path = "rlmesh::RunResult"
 params = { "episodes" = "rlmesh::RunResult#episodes", "telemetry" = "rlmesh::RunResult#telemetry", "advisories" = "rlmesh::RunResult#advisories" }
-gaps = { "stop_reason" = "G-34" }
+gaps = { "stop_reason" = "G-34", "clock" = "G-35" }
 also = ["rlmesh::RunResult::from_raw", "rlmesh::RunResult::raw", "rlmesh::RunResult::take"]
 rule = ["R-3"]
 
@@ -5292,6 +5777,24 @@ also = [
   "rlmesh::RunResultSaveOptions::with_model",
 ]
 rule = ["R-3"]
+
+["rlmesh:RunResult.clock"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:RunResult.clock".rust]
+status = "present"
+path = "rlmesh::RunResult::clock"
+params = {}
+
+["rlmesh:RunResult.clock".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:RunResult.clock".cpp]
+status = "missing"
+gap = "G-35"
 
 ["rlmesh:RunResult.stop_reason"]
 area = "running"
@@ -7978,7 +8481,9 @@ also = [
 ]
 rule = ["R-3"]
 
-also_rules = { "RLMeshRunOptions::prefetch_lead" = [
+also_rules = { "RLMeshRunOptions::execution_horizon" = [
+  "R-4",
+], "RLMeshRunOptions::prefetch_lead" = [
   "R-4",
 ], "RLMeshEnvTarget::address" = [
   "R-3",
@@ -8031,7 +8536,9 @@ also = [
 ]
 rule = ["R-3"]
 
-also_rules = { "rlmesh::RunOptions::prefetch_lead" = [
+also_rules = { "rlmesh::RunOptions::execution_horizon" = [
+  "R-4",
+], "rlmesh::RunOptions::prefetch_lead" = [
   "R-4",
 ], "rlmesh::EnvTarget::EnvTarget" = [
   "R-3",

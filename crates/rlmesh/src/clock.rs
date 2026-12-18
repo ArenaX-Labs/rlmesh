@@ -163,8 +163,8 @@ impl Stepped {
     /// model's own cadence (the one its `load()` chose, else its spec's `timing.execution`),
     /// else 1.
     #[must_use]
-    pub fn replan_every(mut self, every: impl Into<Span>) -> Self {
-        self.replan_every = Some(every.into());
+    pub fn replan_every(mut self, replan_every: impl Into<Span>) -> Self {
+        self.replan_every = Some(replan_every.into());
         self
     }
 
@@ -252,8 +252,8 @@ pub struct Wall {
 impl Wall {
     /// Start a chunk every this many ticks, or this often.
     #[must_use]
-    pub fn replan_every(mut self, every: impl Into<Span>) -> Self {
-        self.replan_every = Some(every.into());
+    pub fn replan_every(mut self, replan_every: impl Into<Span>) -> Self {
+        self.replan_every = Some(replan_every.into());
         self
     }
 
