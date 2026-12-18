@@ -34,8 +34,14 @@ use crate::host::OsRng;
 use crate::transport::{Transport, segmented_payload};
 use crate::wire::{Answer, CtlError, CtlStatus, Operation, ParticipantId};
 
-/// The most bytes a handshake request may have; a larger one is dropped unread.
-const MAX_HANDSHAKE_BYTES: usize = 64 << 10;
+/// The most bytes a handshake request may have; a larger one is dropped unread. The core reads
+/// at most `MAX_HANDSHAKE_REQUEST_BYTES` and refuses a larger one readably.
+const MAX_HANDSHAKE_BYTES: usize = 4 << 10;
+/// Handshake bytes queued before the server; more are dropped.
+const HANDSHAKE_QUEUE_BYTES: usize = 64 << 10;
+/// Clear replies (handshake answers and hints) on their way out at once; more are dropped
+/// unanswered, so a peer that stops reading cannot fill the blocking pool with them.
+const MAX_CLEAR_REPLIES: usize = 16;
 
 /// Transport closes remembered for a hello that arrives after its link is gone.
 const CLOSED_REMEMBERED: usize = 64;
@@ -44,7 +50,8 @@ const CLOSED_REMEMBERED: usize = 64;
 const HANDSHAKE_QUEUE: usize = 64;
 /// Request queries queued before the server; more are dropped.
 const REQUEST_QUEUE: usize = 1024;
-/// Request bytes queued before the server, in largest requests; more are dropped.
+/// Request bytes held before the core admits them (queued, or waiting on their pass), in
+/// largest requests; more are dropped.
 const REQUEST_QUEUE_LARGEST: usize = 4;
 
 /// One operation a [`Handler`] runs.
@@ -332,6 +339,7 @@ pub(super) struct Shared {
     reply_key: KeyExpr<'static>,
     shed: AtomicU64,
     oversized: AtomicU64,
+    replying: Arc<AtomicUsize>,
 }
 
 impl Shared {
@@ -367,8 +375,14 @@ impl Shared {
     }
 
     /// Takes one request query in arrival order: its header and replay check now, the pass
-    /// over its body in `order`.
-    fn arrive(&self, order: &mut Sequencer<(u32, Kind), Arrival, Inbound>, query: Query) {
+    /// over its body in `order`. One under a key it holds no keys for, or with no header, has
+    /// nothing to pass over and is admitted at once, so it never waits on a blocking thread.
+    fn arrive(
+        self: &Arc<Self>,
+        order: &mut Sequencer<(u32, Kind), Arrival, Inbound>,
+        query: Query,
+        permit: Permit,
+    ) {
         let Some(payload) = query.payload().cloned() else {
             return;
         };
@@ -378,7 +392,16 @@ impl Shared {
             .lock()
             .core
             .inbound_received(Box::new(Payload(payload)));
-        let lane = inbound.lane().unwrap_or((0, Kind::ChannelControl));
+        let Some(lane) = inbound.lane() else {
+            let arrival = Arrival {
+                query,
+                source,
+                call: false,
+                _permit: permit,
+            };
+            self.admit(arrival, Some(inbound));
+            return;
+        };
         let call = lane.1 == Kind::ChannelRequest;
         order.push(
             lane,
@@ -386,6 +409,7 @@ impl Shared {
                 query,
                 source,
                 call,
+                _permit: permit,
             },
             len,
             move || inbound.open(),
@@ -418,8 +442,7 @@ impl Shared {
         state.events = events;
     }
 
-    /// Answers a handshake query; the reply is sent from a blocking thread, so a peer that
-    /// stops reading never holds the serve loop.
+    /// Answers a handshake query, the reply sent as [`reply_clear`](Self::reply_clear) does.
     fn handshake(&self, rng: &mut OsRng, query: Query, key: &str) {
         let Some(payload) = query.payload() else {
             return;
@@ -435,7 +458,27 @@ impl Shared {
             }
             answer.reply
         };
-        reply_clear(query, key.to_string(), reply);
+        self.reply_clear(query, key.to_string(), reply);
+    }
+
+    /// Answers `query` with the clear `reply` under `key` from a blocking thread, so a peer
+    /// that stops reading never holds the serve loop; past [`MAX_CLEAR_REPLIES`] on their way
+    /// out, it drops the query unanswered and counts it shed.
+    fn reply_clear<K>(&self, query: Query, key: K, reply: Vec<u8>)
+    where
+        K: TryInto<KeyExpr<'static>> + Send + 'static,
+        <K as TryInto<KeyExpr<'static>>>::Error: Into<zenoh::Error>,
+    {
+        let Some(slot) = ClearSlot::take(&self.replying) else {
+            self.shed.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if let Err(err) = query.reply(key, ZBytes::from(reply)).express(true).wait() {
+                debug!(%err, "pair clear reply not sent");
+            }
+        });
     }
 
     fn tick(self: &Arc<Self>) {
@@ -475,18 +518,36 @@ impl Shared {
     }
 }
 
-/// Answers `query` with the clear `reply` under `key` from a blocking thread, so a peer that
-/// stops reading never holds the serve loop.
-fn reply_clear<K>(query: Query, key: K, reply: Vec<u8>)
-where
-    K: TryInto<KeyExpr<'static>> + Send + 'static,
-    <K as TryInto<KeyExpr<'static>>>::Error: Into<zenoh::Error>,
-{
-    tokio::task::spawn_blocking(move || {
-        if let Err(err) = query.reply(key, ZBytes::from(reply)).express(true).wait() {
-            debug!(%err, "pair clear reply not sent");
+/// One of [`MAX_CLEAR_REPLIES`], held while its reply goes out.
+struct ClearSlot(Arc<AtomicUsize>);
+
+impl ClearSlot {
+    fn take(replying: &Arc<AtomicUsize>) -> Option<Self> {
+        if replying.fetch_add(1, Ordering::AcqRel) >= MAX_CLEAR_REPLIES {
+            replying.fetch_sub(1, Ordering::AcqRel);
+            return None;
         }
-    });
+        Some(Self(replying.clone()))
+    }
+}
+
+impl Drop for ClearSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A queued query's bytes, counted against its intake budget until the permit is dropped: for
+/// a request, once the core has admitted it.
+pub(super) struct Permit {
+    bytes: usize,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.queued.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// A request query on its way to the core.
@@ -494,6 +555,7 @@ struct Arrival {
     query: Query,
     source: Option<ZenohId>,
     call: bool,
+    _permit: Permit,
 }
 
 fn route(
@@ -522,7 +584,7 @@ fn route(
             }
             ServerEvent::Hint { query, reply } => {
                 if let Some(held) = state.queries.remove(&query) {
-                    reply_clear(held.query, shared.reply_key.clone(), reply);
+                    shared.reply_clear(held.query, shared.reply_key.clone(), reply);
                 }
             }
             ServerEvent::Finish { query } => {
@@ -680,9 +742,8 @@ async fn dispatch<H: Handler>(
 }
 
 struct Queues {
-    handshakes: mpsc::Receiver<Query>,
-    requests: mpsc::Receiver<Query>,
-    queued: Arc<AtomicUsize>,
+    handshakes: mpsc::Receiver<(Query, Permit)>,
+    requests: mpsc::Receiver<(Query, Permit)>,
     transports: mpsc::UnboundedReceiver<(ZenohId, bool)>,
 }
 
@@ -708,12 +769,11 @@ async fn serve(
             () = cancel.cancelled() => break,
             Some((zid, open)) = queues.transports.recv() => shared.transport(zid, open),
             () = due => shared.tick(),
-            Some(query) = queues.handshakes.recv() => {
+            Some((query, _permit)) = queues.handshakes.recv() => {
                 shared.handshake(&mut rng, query, &handshake_key);
             }
-            Some(query) = queues.requests.recv() => {
-                queues.queued.fetch_sub(payload_len(&query), Ordering::Relaxed);
-                shared.arrive(&mut order, query);
+            Some((query, permit)) = queues.requests.recv() => {
+                shared.arrive(&mut order, query, permit);
             }
             () = order.passed() => {}
         }
@@ -802,31 +862,31 @@ struct Dropped<'a> {
     shed: &'a AtomicU64,
 }
 
-/// Queues `item` (`len` bytes) for the serve loop unless it is over `limit`, or the queue, or
-/// its byte budget (`queued` against a budget), is full; counts what it drops.
+/// Queues `item` (`len` bytes) for the serve loop with its [`Permit`] unless it is over
+/// `limit`, or the queue, or its byte budget (`queued` against `budget`), is full; counts what
+/// it drops.
 fn intake<T>(
-    queue: &mpsc::Sender<T>,
+    queue: &mpsc::Sender<(T, Permit)>,
     item: T,
     len: usize,
     limit: usize,
-    queued: Option<(&AtomicUsize, usize)>,
+    (queued, budget): (&Arc<AtomicUsize>, usize),
     dropped: &Dropped<'_>,
 ) {
     if len > limit {
         dropped.oversized.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    if let Some((queued, budget)) = queued
-        && queued.fetch_add(len, Ordering::Relaxed) + len > budget
-    {
+    if queued.fetch_add(len, Ordering::Relaxed) + len > budget {
         queued.fetch_sub(len, Ordering::Relaxed);
         dropped.shed.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    if queue.try_send(item).is_err() {
-        if let Some((queued, _)) = queued {
-            queued.fetch_sub(len, Ordering::Relaxed);
-        }
+    let permit = Permit {
+        bytes: len,
+        queued: queued.clone(),
+    };
+    if queue.try_send((item, permit)).is_err() {
         dropped.shed.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -881,6 +941,7 @@ impl Serving {
             reply_key: KeyExpr::try_from(request_key.clone()).map_err(SessionError::from)?,
             shed: AtomicU64::new(0),
             oversized: AtomicU64::new(0),
+            replying: Arc::new(AtomicUsize::new(0)),
         });
         let (transports_tx, transports) = mpsc::unbounded_channel();
         let watched = session
@@ -894,33 +955,33 @@ impl Serving {
             .await
             .map_err(SessionError::from)?;
         let (hs_tx, handshakes) = mpsc::channel(HANDSHAKE_QUEUE);
-        let gate = shared.clone();
+        let (gate, handshake_bytes) = (shared.clone(), Arc::new(AtomicUsize::new(0)));
         let handshake_queryable = session
             .declare_queryable(&handshake_key)
             .complete(true)
             .callback(move |query| {
                 let len = payload_len(&query);
+                let queued = (&handshake_bytes, HANDSHAKE_QUEUE_BYTES);
                 intake(
                     &hs_tx,
                     query,
                     len,
                     MAX_HANDSHAKE_BYTES,
-                    None,
+                    queued,
                     &gate.dropped(),
                 );
             })
             .await
             .map_err(SessionError::from)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_QUEUE);
-        let queued = Arc::new(AtomicUsize::new(0));
         let budget = limit.saturating_mul(REQUEST_QUEUE_LARGEST);
-        let (gate, counted) = (shared.clone(), queued.clone());
+        let (gate, request_bytes) = (shared.clone(), Arc::new(AtomicUsize::new(0)));
         let request_queryable = session
             .declare_queryable(&request_key)
             .complete(true)
             .callback(move |query| {
                 let len = payload_len(&query);
-                let queued = Some((counted.as_ref(), budget));
+                let queued = (&request_bytes, budget);
                 intake(&request_tx, query, len, limit, queued, &gate.dropped());
             })
             .await
@@ -930,7 +991,6 @@ impl Serving {
         let queues = Queues {
             handshakes,
             requests,
-            queued,
             transports,
         };
         let tasks = vec![

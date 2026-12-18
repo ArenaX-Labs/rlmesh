@@ -174,8 +174,8 @@ fn intake_drops_an_oversized_query_and_sheds_past_its_queue_or_byte_budget() {
         shed: &shed,
     };
     let (queue, mut queued_items) = mpsc::channel(2);
-    let queued = AtomicUsize::new(0);
-    let budget = Some((&queued, 100));
+    let queued = Arc::new(AtomicUsize::new(0));
+    let budget = (&queued, 100);
     intake(&queue, 1, 101, 100, budget, &dropped);
     assert_eq!(oversized.load(Ordering::Relaxed), 1);
     intake(&queue, 2, 60, 100, budget, &dropped);
@@ -185,9 +185,40 @@ fn intake_drops_an_oversized_query_and_sheds_past_its_queue_or_byte_budget() {
     intake(&queue, 5, 5, 100, budget, &dropped);
     assert_eq!(shed.load(Ordering::Relaxed), 2, "over the queue's length");
     assert_eq!(queued.load(Ordering::Relaxed), 90);
-    assert_eq!(queued_items.try_recv().ok(), Some(2));
-    assert_eq!(queued_items.try_recv().ok(), Some(4));
+    let (two, two_permit) = queued_items.try_recv().unwrap();
+    let (four, four_permit) = queued_items.try_recv().unwrap();
+    assert_eq!((two, four), (2, 4));
     assert!(queued_items.try_recv().is_err());
+    assert_eq!(
+        queued.load(Ordering::Relaxed),
+        90,
+        "taken off the queue, still held until admitted"
+    );
+    intake(&queue, 6, 20, 100, budget, &dropped);
+    assert_eq!(
+        shed.load(Ordering::Relaxed),
+        3,
+        "the held bytes still count"
+    );
+    drop(two_permit);
+    intake(&queue, 7, 20, 100, budget, &dropped);
+    assert_eq!(shed.load(Ordering::Relaxed), 3);
+    drop(four_permit);
+    drop(queued_items.try_recv().unwrap());
+    assert_eq!(queued.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn clear_replies_take_one_of_a_bounded_number_of_slots_until_they_go_out() {
+    let replying = Arc::new(AtomicUsize::new(0));
+    let slots: Vec<ClearSlot> = (0..MAX_CLEAR_REPLIES)
+        .map(|_| ClearSlot::take(&replying).unwrap())
+        .collect();
+    assert!(ClearSlot::take(&replying).is_none());
+    assert_eq!(replying.load(Ordering::Relaxed), MAX_CLEAR_REPLIES);
+    drop(slots);
+    assert_eq!(replying.load(Ordering::Relaxed), 0);
+    assert!(ClearSlot::take(&replying).is_some());
 }
 
 #[tokio::test]

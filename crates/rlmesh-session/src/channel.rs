@@ -247,6 +247,13 @@ pub(crate) async fn bulk<T: Send + 'static>(
 /// Empty lanes a [`Sequencer`] keeps, so a steady flow allocates no queue per arrival.
 const KEPT_LANES: usize = 8;
 
+/// Passes over large messages a [`Sequencer`] runs on blocking threads at once; the rest wait
+/// in arrival order. Passes run before a message authenticates, so this bounds what a peer
+/// sending unauthenticated messages can take of the blocking pool.
+pub(crate) const MAX_BULK_PASSES: usize = 4;
+
+type Pass<T> = Box<dyn FnOnce() -> T + Send>;
+
 struct Slot<C, T> {
     at: u64,
     context: C,
@@ -255,13 +262,14 @@ struct Slot<C, T> {
 
 /// Arrivals that must be admitted in the order they came on each lane (a key and a kind, whose
 /// replay window would refuse a message overtaken by 64 others), after a pass over each that
-/// runs on a blocking thread when it is large. A barrier leaves once everything that came
-/// before it, on any lane, has.
+/// runs on a blocking thread when it is large, at most [`MAX_BULK_PASSES`] at once. A barrier
+/// leaves once everything that came before it, on any lane, has.
 pub(crate) struct Sequencer<L, C, T> {
     next: u64,
     lanes: HashMap<L, VecDeque<Slot<C, T>>>,
     barriers: VecDeque<(u64, C)>,
     passes: tokio::task::JoinSet<(L, u64, Option<T>)>,
+    waiting: VecDeque<(L, u64, Pass<T>)>,
 }
 
 impl<L, C, T> Sequencer<L, C, T>
@@ -275,6 +283,16 @@ where
             lanes: HashMap::new(),
             barriers: VecDeque::new(),
             passes: tokio::task::JoinSet::new(),
+            waiting: VecDeque::new(),
+        }
+    }
+
+    fn start(&mut self, lane: L, at: u64, pass: Pass<T>) {
+        if self.passes.len() < MAX_BULK_PASSES {
+            self.passes
+                .spawn_blocking(move || (lane, at, guarded(pass)));
+        } else {
+            self.waiting.push_back((lane, at, pass));
         }
     }
 
@@ -291,8 +309,7 @@ where
         let done = if len < BULK_INLINE {
             Some(guarded(pass))
         } else {
-            self.passes
-                .spawn_blocking(move || (lane, at, guarded(pass)));
+            self.start(lane, at, Box::new(pass));
             None
         };
         self.lanes
@@ -309,7 +326,11 @@ where
 
     /// Waits for one pass on a blocking thread to finish; pending while none runs.
     pub(crate) async fn passed(&mut self) {
-        match self.passes.join_next().await {
+        let joined = self.passes.join_next().await;
+        if let Some((lane, at, pass)) = self.waiting.pop_front() {
+            self.start(lane, at, pass);
+        }
+        match joined {
             Some(Ok((lane, at, out))) => {
                 if let Some(slot) = self
                     .lanes
@@ -404,6 +425,43 @@ mod tests {
         let mut out = Vec::new();
         order.ready(&mut out);
         out
+    }
+
+    #[tokio::test]
+    async fn a_sequencer_runs_at_most_its_bound_of_large_passes_at_once_and_keeps_order() {
+        let mut order: Sequencer<u8, u32, u32> = Sequencer::new();
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let total = 3 * MAX_BULK_PASSES as u32;
+        for n in 0..total {
+            let gate = gate.clone();
+            order.push((n % 2) as u8, n, BULK_INLINE, move || {
+                let (open, opened) = &*gate;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = opened.wait(open).unwrap();
+                }
+                n
+            });
+        }
+        assert_eq!(order.passes.len(), MAX_BULK_PASSES);
+        assert_eq!(order.waiting.len(), total as usize - MAX_BULK_PASSES);
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        let mut out = Vec::new();
+        while out.len() < total as usize {
+            order.passed().await;
+            assert!(order.passes.len() <= MAX_BULK_PASSES);
+            order.ready(&mut out);
+        }
+        for lane in 0..2 {
+            let got: Vec<(u32, Option<u32>)> =
+                out.iter().copied().filter(|(n, _)| n % 2 == lane).collect();
+            let expected: Vec<(u32, Option<u32>)> = (0..total)
+                .filter(|n| n % 2 == lane)
+                .map(|n| (n, Some(n)))
+                .collect();
+            assert_eq!(got, expected, "lane {lane} in arrival order");
+        }
     }
 
     #[tokio::test]
