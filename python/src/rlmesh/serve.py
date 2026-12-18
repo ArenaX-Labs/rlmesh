@@ -614,7 +614,9 @@ def serve_model(
     binding: dict[str, Any] | None = None,
     batching: BatchOptions | None = None,
 ) -> None:
-    """Serve a model in the session at ``address`` as ``name`` (blocking).
+    """Serve a model at the local address ``address`` as ``name`` (blocking).
+
+    Drivers dial ``<address>/<name>``; see :meth:`rlmesh.Model.serve`.
 
     Resolves the source to a serveable ``Model``: a ``Model`` subclass class is
     instantiated, an existing ``Model`` instance is used directly, and a bare predict

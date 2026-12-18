@@ -1657,16 +1657,18 @@ class ModelBase(Generic[ObsT, ActT]):
         options: ServeOptions | None = None,
         batching: BatchOptions | None = None,
     ) -> None:
-        """Serve this model on a session (blocking).
+        """Serve this model at a local address (blocking).
 
-        The model joins the session at ``address`` (``"lab:7447"``, ``":0"``,
-        ``"bench"``) as the participant ``name`` and answers whoever drives
-        it, until closed or interrupted: ``Model("lab:7447/openpi")`` reaches
-        it. A run invites it into the session its env is in.
+        The model listens on this machine at ``address`` (``"127.0.0.1:7447"``,
+        ``":7447"``, ``":0"`` for a port the system picks) under ``name``, and
+        answers every driver that dials it, each on a connection of its own,
+        until closed or interrupted. A driver on this machine reaches it as
+        ``Model("127.0.0.1:7447/policy")``, which finds the server's key; a
+        driver elsewhere needs the full address the server prints, key
+        included. A model is never invited into an env's session.
 
-        Predicts from every session it answers in are coalesced into one
-        grouped predict as ``batching`` says (:class:`BatchOptions`' defaults
-        when ``None``).
+        Predicts from every driver are coalesced into one grouped predict as
+        ``batching`` says (:class:`BatchOptions`' defaults when ``None``).
 
         A spec'd model resolves its adapter per env from the env contract each
         route's resolve delivers, then applies it around predict; a spec-less /
@@ -1675,11 +1677,11 @@ class ModelBase(Generic[ObsT, ActT]):
         With ``RLMESH_READY_FILE`` set, the model writes that file once it can
         answer and removes it when it stops.
 
-        A session checks no endpoint token, and ``RLMESH_MODEL_ENDPOINT_TOKEN``
-        is not read. Keep the session on a private network.
+        Drivers authenticate with the address's key; no endpoint token is
+        checked, and ``RLMESH_MODEL_ENDPOINT_TOKEN`` is not read.
 
-        The model declares its workflow edition in the session's roster:
-        :attr:`edition`, else the oldest edition this build knows.
+        The model's workflow edition (:attr:`edition`, else the oldest edition
+        this build knows) reaches drivers in its describe answer.
         """
         self._calls.check_open("serve()")
         self._require_device_support()
@@ -1690,7 +1692,7 @@ class ModelBase(Generic[ObsT, ActT]):
             shown = redact_address(address)
             removed(
                 f"Model.serve({shown!r}) without a name",
-                "a model serves on a session as a named participant: "
+                "a model serves under a name: "
                 f"model.serve({shown!r}, name='policy') is reached at "
                 "'<host:port>/policy'",
             )
