@@ -260,15 +260,18 @@ async fn a_served_model_runs_no_invitation_into_a_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_served_model_declares_its_workflow_edition_in_its_describe_envelope() {
+async fn a_served_models_declared_edition_reaches_its_driver_through_describe() {
     use rlmesh::lockstep::ServedModel;
 
     let binding = ModelBinding::bind(":0/echo").await.unwrap();
     let address = binding.address();
     let cancel = tokio_util::sync::CancellationToken::new();
     let declared = rlmesh::current_workflow_edition();
-    let envelope = serde_json::json!({"runtime": {"workflow_edition": declared}}).to_string();
-    let service = Arc::new(ModelService::new(Echo, envelope).declaring(Some(declared)));
+    let service = Arc::new(
+        ModelService::new(Echo, String::new())
+            .declaring(Some(declared))
+            .unwrap(),
+    );
     let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
     let mut model = ServedModel::new(address, Duration::from_secs(10));
 
@@ -280,6 +283,23 @@ async fn a_served_model_declares_its_workflow_edition_in_its_describe_envelope()
     model.on_close().await.unwrap();
     cancel.cancel();
     served.await.unwrap().unwrap();
+}
+
+#[test]
+fn a_served_model_whose_declaration_and_envelope_disagree_is_refused() {
+    let declared = rlmesh::current_workflow_edition();
+    let envelope = serde_json::json!({"runtime": {"workflow_edition": "2025.01"}}).to_string();
+    let refused = ModelService::new(Echo, envelope.clone()).declaring(Some(declared));
+    let Err(err) = refused else {
+        panic!("a conflicting declaration is refused");
+    };
+    assert!(err.to_string().contains("2025.01"), "{err}");
+    assert!(
+        ModelService::new(Echo, envelope)
+            .declaring(Some("2025.01"))
+            .is_ok(),
+        "an envelope that agrees is kept"
+    );
 }
 
 fn reserve_session_port() -> (u16, tokio::net::TcpSocket) {

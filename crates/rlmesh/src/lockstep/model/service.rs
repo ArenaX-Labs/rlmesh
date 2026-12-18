@@ -74,14 +74,54 @@ impl<H: ModelHandler + 'static> ModelService<H> {
     }
 
     /// Declares the workflow edition the model runs at, already resolved
-    /// (`None`: [`crate::editions::Edition::undeclared`]).
-    pub fn declaring(mut self, workflow_edition: Option<&str>) -> Self {
-        self.workflow_edition = workflow_edition
+    /// (`None`: [`crate::editions::Edition::undeclared`]). A declared edition
+    /// reaches drivers in the describe envelope's `runtime.workflow_edition`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidArgument`] when the describe envelope is not JSON, or
+    /// already names another edition.
+    pub fn declaring(mut self, workflow_edition: Option<&str>) -> Result<Self, Error> {
+        let declared = workflow_edition
             .map(str::trim)
-            .filter(|edition| !edition.is_empty())
+            .filter(|edition| !edition.is_empty());
+        self.workflow_edition = declared
             .unwrap_or(crate::editions::Edition::undeclared().name())
             .to_string();
-        self
+        let Some(declared) = declared else {
+            return Ok(self);
+        };
+        let mut envelope = match self.describe.trim() {
+            "" => serde_json::json!({}),
+            text => serde_json::from_str::<serde_json::Value>(text).map_err(|e| {
+                Error::invalid_argument(format!("the model's describe envelope: {e}"))
+            })?,
+        };
+        let Some(fields) = envelope.as_object_mut() else {
+            return Err(Error::invalid_argument(
+                "the model's describe envelope is not a JSON object",
+            ));
+        };
+        let runtime = fields
+            .entry("runtime")
+            .or_insert_with(|| serde_json::json!({}));
+        let Some(runtime) = runtime.as_object_mut() else {
+            return Err(Error::invalid_argument(
+                "the model's describe envelope has a runtime that is not an object",
+            ));
+        };
+        match runtime.get("workflow_edition").and_then(|e| e.as_str()) {
+            Some(enveloped) if !enveloped.is_empty() && enveloped != declared => {
+                return Err(Error::invalid_argument(format!(
+                    "the model declares workflow edition {declared:?} but its describe \
+                     envelope says {enveloped:?}"
+                )));
+            }
+            _ => {
+                runtime.insert("workflow_edition".into(), declared.into());
+            }
+        }
+        self.describe = envelope.to_string();
+        Ok(self)
     }
 
     /// Answers one request, with what answering it measured. An accepted

@@ -197,7 +197,7 @@ impl PyModel {
         let service = Arc::new(
             rlmesh::lockstep::ModelService::new(self.build_handler(), describe)
                 .declaring(workflow_edition)
-                .batching(batching)
+                .and_then(|service| service.batching(batching))
                 .map_err(to_py_err)?,
         );
         let serving = Arc::clone(&self.serving);

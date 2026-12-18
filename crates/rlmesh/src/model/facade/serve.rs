@@ -70,7 +70,7 @@ fn serve_session(
     )?;
     let service = Arc::new(
         crate::lockstep::ModelService::new(handler, describe)
-            .declaring(Some(&edition))
+            .declaring(Some(&edition))?
             .batching(batching)?,
     );
     let binding = crate::drive::block_on_library(crate::lockstep::ModelBinding::bind(address))
