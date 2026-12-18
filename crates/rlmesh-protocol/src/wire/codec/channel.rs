@@ -100,8 +100,10 @@ pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
 /// [`WireError`] for bytes that are not one, an invalid client name or an unknown profile.
 pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireError> {
     let request = pb::HandshakeRequest::decode(buf)?;
+    let client = ParticipantId::new(request.participant)
+        .map_err(|_| WireError::malformed("handshake request", "the client name is not an id"))?;
     Ok(ChannelHandshake {
-        client: ParticipantId::new(request.participant)?,
+        client,
         noise: request.noise.to_vec(),
         profile: profile_from_pb("handshake request", request.profile)?,
         pair_revision: request.pair_revision,
@@ -183,6 +185,30 @@ pub fn encode_channel_request(request: &ChannelRequest) -> Vec<u8> {
         op: Some(op),
     }
     .encode_to_vec()
+}
+
+/// A pair request's `request_id` (field 1), read without decoding anything else: for a
+/// refusal of a body too large to decode.
+pub(crate) fn peek_channel_request_id(mut body: &[u8]) -> Option<u64> {
+    use prost::encoding::decode_varint;
+    while !body.is_empty() {
+        let key = decode_varint(&mut body).ok()?;
+        let skip = match key & 7 {
+            0 => {
+                let value = decode_varint(&mut body).ok()?;
+                if key >> 3 == 1 {
+                    return Some(value);
+                }
+                0
+            }
+            1 => 8,
+            2 => usize::try_from(decode_varint(&mut body).ok()?).ok()?,
+            5 => 4,
+            _ => return None,
+        };
+        body = body.get(skip..)?;
+    }
+    None
 }
 
 /// Decodes a pair request. Slabs slice a `buf` that is [`Bytes`] (no copy).

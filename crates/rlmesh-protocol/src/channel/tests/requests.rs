@@ -1,4 +1,5 @@
 use super::*;
+use crate::crypto::Kind;
 use crate::wire::ModelRequest;
 use crate::wire::channel::{ChannelOp, ChannelRequest};
 
@@ -342,4 +343,104 @@ fn a_client_sends_nothing_before_the_welcome_and_takes_answers_in_order() {
             ..
         })
     ));
+}
+
+fn small_limit() -> Rig {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.limits.max_message_bytes = 64;
+    Rig::with(config)
+}
+
+fn big_step() -> Operation {
+    Operation::Env(LockstepRequest {
+        request_id: 0,
+        op: LockstepOp::Step(LockstepStep {
+            commands: vec![crate::wire::PartValues {
+                channel: crate::wire::ChannelId(1),
+                payload: bytes::Bytes::from(vec![0; 100]),
+            }],
+            ..LockstepStep::default()
+        }),
+    })
+}
+
+#[test]
+fn an_oversized_request_is_refused_by_its_id_without_decoding_the_rest() {
+    let mut rig = small_limit();
+    let mut client = rig.join(2, "driver");
+    let mut body = vec![0x08, 5, 0xa2, 0x01, 100];
+    body.extend([0xff; 100]);
+    let msg = client.seal_bytes(Kind::ChannelRequest, &body);
+    let (events, got) = rig.send(&msg);
+    assert!(runs(&events).is_empty());
+    assert_eq!(got.messages.len(), 1, "answered, not dropped: {events:?}");
+    let reply = client.open_raw(got.messages[0].clone());
+    assert_eq!(reply.request_id, 5);
+    assert_eq!(
+        reply.result.expect_err("refused").status,
+        CtlStatus::InvalidRequest
+    );
+    assert_eq!(rig.server.counters().malformed, 0);
+}
+
+#[test]
+fn an_oversized_retry_leaves_the_running_request_its_query() {
+    let mut rig = small_limit();
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let first = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    let msg = client.seal_raw(&ChannelRequest::new(
+        out.request_id,
+        rig.now,
+        ChannelOp::Call(big_step()),
+    ));
+    let (events, got) = rig.send(&msg);
+    assert!(
+        !answered(&events, first).finished,
+        "the running query is kept"
+    );
+    let refused = client.open_raw(got.messages[0].clone());
+    assert_eq!(
+        refused.result.expect_err("refused").status,
+        CtlStatus::InvalidRequest
+    );
+    let events = rig
+        .server
+        .reply(1, out.request_id, Ok(frame(1)), true, rig.now);
+    assert!(answered(&events, first).finished, "{events:?}");
+}
+
+#[test]
+fn an_oversized_hello_is_refused_before_it_supersedes_anything() {
+    let mut rig = small_limit();
+    rig.join(2, "driver");
+    let mut config = rig.client_config("driver");
+    config.build = "x".repeat(100);
+    let mut again = rig.dial(2, config).0.expect("handshake");
+    let hello = again.hello(rig.now).expect("hello");
+    let (events, got) = rig.send(&hello.message);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ServerEvent::Ended { .. } | ServerEvent::Opened { .. })),
+        "{events:?}"
+    );
+    match again.open(got.messages[0].clone(), rig.now) {
+        Err(ChannelError::Refused(err)) => assert_eq!(err.status, CtlStatus::InvalidRequest),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rig.server.live(), vec![1]);
+    assert_eq!(rig.server.candidates(), 0);
+}
+
+#[test]
+fn the_largest_limit_takes_requests() {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.limits.max_message_bytes = u32::MAX;
+    let mut rig = Rig::with(config);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(big_step(), rig.now).expect("request");
+    let (events, _) = rig.send(&out.message);
+    assert_eq!(runs(&events), vec![(1, out.request_id)]);
 }

@@ -418,3 +418,64 @@ fn a_session_handshake_and_a_pair_handshake_never_authenticate_with_each_other()
         "the same keys join under the session's prologue"
     );
 }
+
+fn handshake_bytes(participant: &[u8], noise: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (tag, field) in [(0x0a, participant), (0x12, noise)] {
+        out.push(tag);
+        let mut len = field.len();
+        while len >= 0x80 {
+            out.push((len as u8) | 0x80);
+            len >>= 7;
+        }
+        out.push(len as u8);
+        out.extend_from_slice(field);
+    }
+    out.extend([0x20, 2, 0x28, PAIR_REVISION as u8]);
+    out
+}
+
+#[test]
+fn a_server_bounds_a_handshake_before_decoding_it_and_reflects_none_of_it() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut refused = |request: Vec<u8>| {
+        let answer = rig.server.handshake(&mut rig.rng, &request, rig.now);
+        answer.result.expect_err("refused")
+    };
+    let err = refused(handshake_bytes(b"driver", &[7; 4096]));
+    assert_eq!(err.status, CtlStatus::InvalidRequest);
+    assert!(err.message.contains("512"), "{}", err.message);
+
+    let err = refused(handshake_bytes(b"driver", &[7; 97]));
+    assert_eq!(err.status, CtlStatus::InvalidRequest);
+    assert!(err.message.contains("97"), "{}", err.message);
+
+    let err = refused(handshake_bytes(&[b'!'; 300], &[7; 96]));
+    assert_eq!(err.status, CtlStatus::InvalidRequest);
+    assert!(
+        !err.message.contains("!!") && err.message.len() < 100,
+        "{}",
+        err.message
+    );
+    assert_eq!(rig.server.candidates(), 0);
+}
+
+#[test]
+fn a_client_bounds_the_handshake_reply_before_decoding_it() {
+    let rig = Rig::new(ServerKind::Env);
+    let (handshake, _) = ClientHandshake::start(
+        &mut TestRng::new(2),
+        &keypair(2),
+        keypair(1).public(),
+        rig.client_config("driver"),
+    )
+    .expect("start");
+    let reply = codec::encode_handshake_reply(&Err(CtlError::new(
+        CtlStatus::Busy,
+        "x".repeat(MAX_HANDSHAKE_REPLY_BYTES),
+    )));
+    assert!(matches!(
+        handshake.finish(&reply, 0),
+        Err(ChannelError::Wire(_))
+    ));
+}

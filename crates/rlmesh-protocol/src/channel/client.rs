@@ -5,8 +5,8 @@ use alloc::collections::BTreeMap;
 use bytes::Bytes;
 
 use super::{
-    Address, ChannelError, DEFAULT_SECURITY, MIN_IDLE_TIMEOUT_MS, at_least, level_name, reply_kind,
-    request_kind,
+    Address, ChannelError, DEFAULT_SECURITY, MAX_HANDSHAKE_REPLY_BYTES, MIN_IDLE_TIMEOUT_MS,
+    at_least, level_name, reply_kind, request_kind,
 };
 use crate::crypto::handshake::IkInitiator;
 use crate::crypto::sealed::{HEADER_LEN, TAG_LEN};
@@ -161,8 +161,17 @@ impl ClientHandshake {
     /// # Errors
     /// [`ChannelError::Refused`] for the server's (unauthenticated) refusal,
     /// [`ChannelError::Handshake`] for a msg 2 that fails to authenticate,
-    /// [`ChannelError::Incompatible`] for an accept that fails a check, naming both values.
+    /// [`ChannelError::Incompatible`] for an accept that fails a check, naming both values,
+    /// [`ChannelError::Wire`] for a reply over [`MAX_HANDSHAKE_REPLY_BYTES`] or one that does
+    /// not decode.
     pub fn finish(self, reply: &[u8], now_ns: u64) -> Result<ChannelClient, ChannelError> {
+        if reply.len() > MAX_HANDSHAKE_REPLY_BYTES {
+            return Err(WireError::malformed(
+                "handshake reply",
+                format!("over {MAX_HANDSHAKE_REPLY_BYTES} bytes"),
+            )
+            .into());
+        }
         let msg2 = codec::decode_handshake_reply(reply)?.map_err(ChannelError::Refused)?;
         let (accept, keys) = self.initiator.finish(&msg2)?;
         let accept = codec::decode_channel_accept(&accept)?;
@@ -413,8 +422,13 @@ impl ChannelClient {
     #[cfg(test)]
     pub(super) fn seal_raw(&mut self, request: &ChannelRequest) -> Vec<u8> {
         let kind = request_kind(request.op.is_call());
-        let plain = codec::encode_channel_request(request);
-        self.up.seal(kind, &self.keyexpr, &plain).expect("seal")
+        self.seal_bytes(kind, &codec::encode_channel_request(request))
+    }
+
+    /// Seals `body` under `kind` as it is.
+    #[cfg(test)]
+    pub(super) fn seal_bytes(&mut self, kind: Kind, body: &[u8]) -> Vec<u8> {
+        self.up.seal(kind, &self.keyexpr, body).expect("seal")
     }
 
     /// Opens and decodes a reply without looking at what is in flight.

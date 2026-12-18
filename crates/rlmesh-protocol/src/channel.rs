@@ -59,6 +59,10 @@ pub const DEFAULT_REPLY_WINDOW: u32 = 8;
 pub const DEFAULT_REPLY_WINDOW_BYTES: usize = 64 << 20;
 /// The largest request a server takes.
 pub const DEFAULT_MAX_MESSAGE_BYTES: u32 = 64 << 20;
+/// The largest `HandshakeRequest` a server reads: msg 1 and a client name, with room to spare.
+pub const MAX_HANDSHAKE_REQUEST_BYTES: usize = 512;
+/// The largest `HandshakeReply` a client reads: the largest Noise message and its framing.
+pub const MAX_HANDSHAKE_REPLY_BYTES: usize = 65_535 + 1_024;
 /// The most live connections a shared server holds.
 pub const DEFAULT_MAX_SHARED: usize = 64;
 /// The payload level a server offers and a client requires by default: integrity only, as the

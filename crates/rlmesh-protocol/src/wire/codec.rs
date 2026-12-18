@@ -78,6 +78,7 @@ mod reader;
 mod state;
 mod stream;
 mod view;
+pub(crate) use channel::peek_channel_request_id;
 pub use channel::{
     decode_channel_accept, decode_channel_handshake, decode_channel_reply, decode_channel_request,
     encode_channel_accept, encode_channel_handshake, encode_channel_reply, encode_channel_request,

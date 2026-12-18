@@ -6,11 +6,13 @@ use bytes::Bytes;
 use super::window::{ReplyWindow, Stored};
 use super::{
     Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
-    DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, MIN_IDLE_TIMEOUT_MS, reply_kind, request_kind,
+    DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS,
+    reply_kind, request_kind,
 };
 use crate::crypto::handshake::IkResponder;
+use crate::crypto::handshake::MSG1_LEN;
 use crate::crypto::replay::ReplayWindow;
-use crate::crypto::sealed::{HEADER_LEN, Header, OVERHEAD, TAG_LEN};
+use crate::crypto::sealed::{HEADER_LEN, Header, TAG_LEN};
 use crate::crypto::{Rng, SealReceiver, SealSender, Security, StaticKeypair};
 use crate::prelude::*;
 use crate::wire::channel::{
@@ -241,23 +243,46 @@ fn refused(status: CtlStatus, message: impl core::fmt::Display) -> CtlError {
     CtlError::new(status, message)
 }
 
+enum Opened {
+    Request(ChannelRequest),
+    Oversized { request_id: u64, len: usize },
+}
+
+/// Authenticates `msg`, then decodes it only if its body is within `max_body` bytes.
 fn open(
     up: &mut SealReceiver,
     keyexpr: &str,
     mut msg: Vec<u8>,
-) -> Result<(ChannelRequest, usize), Dropped> {
+    max_body: u32,
+) -> Result<Opened, Dropped> {
     let len = msg.len();
-    let kind = up
+    let header = up
         .open(keyexpr, &mut msg)
         .map_err(|_| Dropped::Unauthenticated)?
-        .header
-        .kind;
+        .header;
+    let body = &msg[HEADER_LEN..len - TAG_LEN];
+    if u64::try_from(body.len()).map_or(true, |n| n > u64::from(max_body)) {
+        return match codec::peek_channel_request_id(body) {
+            Some(request_id) if request_id != 0 => Ok(Opened::Oversized {
+                request_id,
+                len: body.len(),
+            }),
+            _ => Err(Dropped::Malformed),
+        };
+    }
     let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
     let request = codec::decode_channel_request(body).map_err(|_| Dropped::Malformed)?;
-    if request_kind(request.op.is_call()) != kind {
+    if request_kind(request.op.is_call()) != header.kind {
         return Err(Dropped::Malformed);
     }
-    Ok((request, len))
+    Ok(Opened::Request(request))
+}
+
+fn oversized(len: usize, max: u32) -> CtlError {
+    refused(
+        CtlStatus::InvalidRequest,
+        format!("a request of {len} bytes, over the limit of {max}"),
+    )
 }
 
 fn stored(reply: &ChannelReply) -> Stored {
@@ -432,6 +457,12 @@ impl ChannelServer {
         now_ns: u64,
     ) -> Result<(Vec<u8>, u32), CtlError> {
         let address = &self.config.address;
+        if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
+            return Err(refused(
+                CtlStatus::InvalidRequest,
+                format!("a handshake over {MAX_HANDSHAKE_REQUEST_BYTES} bytes"),
+            ));
+        }
         let request = codec::decode_channel_handshake(request)
             .map_err(|err| refused(CtlStatus::InvalidRequest, err))?;
         if request.profile != Profile::Pair {
@@ -450,6 +481,15 @@ impl ChannelServer {
                     "client {} speaks pair revision {}; server {} speaks pair revision \
                      {PAIR_REVISION}; rebuild both from the same release",
                     request.client, request.pair_revision, address.server
+                ),
+            ));
+        }
+        if request.noise.len() != MSG1_LEN {
+            return Err(refused(
+                CtlStatus::InvalidRequest,
+                format!(
+                    "msg 1 is {} bytes; an IK msg 1 is {MSG1_LEN}",
+                    request.noise.len()
                 ),
             ));
         }
@@ -567,9 +607,23 @@ impl ChannelServer {
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
+        let max = self.config.limits.max_message_bytes;
         let candidate = &mut self.candidates[at];
-        let request = match open(&mut candidate.up, &self.request_key, msg) {
-            Ok((request, _)) => request,
+        let request = match open(&mut candidate.up, &self.request_key, msg, max) {
+            Ok(Opened::Request(request)) => request,
+            Ok(Opened::Oversized { request_id, len }) => {
+                let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
+                send(
+                    &mut candidate.down,
+                    &self.request_key,
+                    query,
+                    &reply,
+                    true,
+                    out,
+                );
+                self.candidates.remove(at);
+                return;
+            }
             Err(dropped) => {
                 self.count(dropped);
                 out.push(ServerEvent::Finish { query });
@@ -694,17 +748,25 @@ impl ChannelServer {
     ) {
         let key = &self.request_key;
         let kind = self.config.address.kind;
-        let max_len = self.config.limits.max_message_bytes as usize + OVERHEAD;
+        let max = self.config.limits.max_message_bytes;
         let connection = &mut self.live[at];
-        let (request, len) = match open(&mut connection.up, key, msg) {
-            Ok(opened) => opened,
+        let opened = open(&mut connection.up, key, msg, max);
+        if opened.is_ok() {
+            connection.last_heard_ns = now_ns;
+        }
+        let request = match opened {
+            Ok(Opened::Request(request)) => request,
+            Ok(Opened::Oversized { request_id, len }) => {
+                let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
+                send(&mut connection.down, key, query, &reply, true, out);
+                return;
+            }
             Err(dropped) => {
                 self.count(dropped);
                 out.push(ServerEvent::Finish { query });
                 return;
             }
         };
-        connection.last_heard_ns = now_ns;
         let id = request.request_id;
         let refuse = |connection: &mut Connection, err: CtlError, keep: bool, out: &mut _| {
             let reply = stored(&final_reply(id, Err(err), now_ns));
@@ -753,14 +815,6 @@ impl ChannelServer {
                 false,
                 out,
             );
-            return;
-        }
-        if len > max_len {
-            let err = refused(
-                CtlStatus::InvalidRequest,
-                format!("{len} bytes, over the limit of {max_len}"),
-            );
-            refuse(connection, err, true, out);
             return;
         }
         let generation = connection.generation;
