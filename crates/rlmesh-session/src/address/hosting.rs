@@ -133,10 +133,12 @@ pub(super) fn local_host_keyed(base: SocketAddr, key: &AddressKey) -> Option<Tra
             .map(|(_, host)| host)
     });
     match listening {
-        Some((transport, hosted)) => (hosted == key).then(|| Transport::ridden(transport)),
+        Some((transport, hosted)) => hosted
+            .same_credential(key)
+            .then(|| Transport::ridden(transport)),
         None => hosts
             .values()
-            .find(|(_, hosted)| hosted == key)
+            .find(|(_, hosted)| hosted.same_credential(key))
             .map(|(transport, _)| Transport::ridden(transport)),
     }
 }

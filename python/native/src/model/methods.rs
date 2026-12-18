@@ -71,11 +71,22 @@ impl PyModel {
     }
 
     /// A worker that drives the model served at the participant address
-    /// `address`, waiting up to `timeout_s` seconds to reach it.
+    /// `address`, waiting up to `timeout_s` seconds to reach it, dialling under `suites`
+    /// (`None`: `RLMESH_PAIR_SUITES`, else classical) and `post_quantum_integrity`.
     #[staticmethod]
-    #[pyo3(signature = (address, timeout_s=30.0))]
-    fn served(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<Self> {
+    #[pyo3(signature = (address, timeout_s=30.0, suites=None, post_quantum_integrity=None))]
+    fn served(
+        py: Python<'_>,
+        address: &str,
+        timeout_s: f64,
+        suites: Option<Vec<String>>,
+        post_quantum_integrity: Option<bool>,
+    ) -> PyResult<Self> {
         init_tracing("model_worker");
+        let pair = (
+            crate::lifecycle::parse_suites(suites)?,
+            post_quantum_integrity.unwrap_or(false),
+        );
         Ok(Self {
             predict_fn: py.None(),
             predict_chunk_fn: None,
@@ -92,7 +103,11 @@ impl PyModel {
             profiler: ProfileCollector::new("model_worker"),
             last_error: LastPyError::default(),
             serving: Arc::default(),
-            served: Some((address.to_string(), crate::session::timeout(timeout_s)?)),
+            served: Some((
+                address.to_string(),
+                crate::session::timeout(timeout_s)?,
+                pair,
+            )),
             reset_options_fn: None,
             inners: Default::default(),
             random: false,
@@ -365,13 +380,18 @@ impl PyModel {
     /// on its episodes.
     /// Read this served model's default through its describe envelope.
     fn default_execution_horizon(&self, py: Python<'_>) -> PyResult<Option<u32>> {
-        let Some((address, timeout)) = &self.served else {
+        let Some((address, timeout, (suites, post_quantum_integrity))) = &self.served else {
             return Ok(None);
         };
         py.detach(|| {
-            model_runtime().block_on(rlmesh::lockstep::ServedModel::default_execution_horizon(
-                address, *timeout,
-            ))
+            model_runtime().block_on(async {
+                use rlmesh::binding::model::ModelHandler as _;
+                let mut probe = rlmesh::lockstep::ServedModel::new(address.clone(), *timeout)
+                    .with_suites(suites.clone(), *post_quantum_integrity);
+                let horizon = probe.execution_horizon().await;
+                let _ = probe.on_close().await;
+                horizon
+            })
         })
         .map_err(to_py_err)
     }
@@ -576,7 +596,7 @@ import typing
 class PyModel:
     def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None) -> None: ...
     @staticmethod
-    def served(address: str, timeout_s: float = 30.0) -> PyModel: ...
+    def served(address: str, timeout_s: float = 30.0, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyModel: ...
     def default_execution_horizon(self) -> int | None: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod

@@ -641,7 +641,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "ModelException": {
@@ -847,7 +847,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "RemoteVectorEnv": {
@@ -926,7 +926,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "RunContext": {
@@ -3026,7 +3026,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteEnv": {
@@ -3089,7 +3089,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteModel": {
@@ -3173,7 +3173,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "SandboxBuild": {
@@ -4372,7 +4372,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "NumpyValue": {
@@ -4443,7 +4443,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "RemoteModel": {
@@ -4527,7 +4527,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "SandboxBuild": {
@@ -9118,7 +9118,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteEnv": {
@@ -9181,7 +9181,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteModel": {
@@ -9265,7 +9265,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "SandboxBuild": {

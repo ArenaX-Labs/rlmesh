@@ -428,3 +428,48 @@ fn one_seeded_evaluation_is_the_same_with_the_model_served_on_the_pair_or_called
         assert_eq!(direct.rows, other.rows, "steps with {name}");
     }
 }
+
+/// Drivers in one process share a connection to a served model only under the same pair
+/// policy, and an address spelled with an ignored extension shares it with the plain one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored_extension() {
+    let _wire = wired().await;
+    let (address, probe, cancel) = serve("shared", Slow::default()).await;
+    let extended = address.replacen("/shared", ".naa/shared", 1);
+    assert_ne!(extended, address);
+    let dials = model_dials();
+    let classical = rlmesh::PairSuites::parse("classical").unwrap();
+    let mut models = Vec::new();
+    let mut dial = |address: &String, suites: Option<rlmesh::PairSuites>, override_: bool| {
+        ServedModel::new(address.clone(), Duration::from_secs(10)).with_suites(suites, override_)
+    };
+    for model in [
+        dial(&address, None, false),
+        dial(&extended, None, false),
+        dial(&address, Some(classical.clone()), false),
+    ] {
+        models.push(resolved(model, &format!("r{}", models.len())).await);
+    }
+    assert_eq!(
+        model_dials(),
+        dials + 1,
+        "one server, one policy: an ignored extension and an explicit classical list that \
+         resolves as the default share the connection"
+    );
+    for model in [
+        dial(&address, Some(classical.clone()), true),
+        dial(&extended, Some(classical), true),
+    ] {
+        models.push(resolved(model, &format!("r{}", models.len())).await);
+    }
+    assert_eq!(
+        model_dials(),
+        dials + 2,
+        "another override, another connection"
+    );
+    assert_eq!(probe.live().len(), 2);
+    for mut model in models {
+        model.on_close().await.unwrap();
+    }
+    cancel.cancel();
+}

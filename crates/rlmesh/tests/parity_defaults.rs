@@ -38,6 +38,8 @@ fn defaults_match_python_literals() {
     );
     assert!(value.on_close.is_none(), "rlmesh:Model.on_close");
     assert!(!value.trust_entrypoints, "rlmesh:Model.trust_entrypoints");
+    let value = rlmesh::RemoteModelOptions::default();
+    assert!(value.suites.is_none(), "rlmesh:Model.suites");
     let value = rlmesh::BindOptions::default();
     assert!(value.hooks.is_none(), "rlmesh:Model.bind.hooks");
     assert!(value.view.is_none(), "rlmesh:Model.bind.view");
@@ -125,6 +127,7 @@ fn defaults_match_python_literals() {
         value.request_timeout.is_none(),
         "rlmesh:RemoteEnv.request_timeout_seconds"
     );
+    assert!(value.suites.is_none(), "rlmesh:RemoteEnv.suites");
     let value = rlmesh::RunResult::default();
     assert!(value.episodes.is_empty(), "rlmesh:RunResult.episodes");
     assert!(value.telemetry.is_empty(), "rlmesh:RunResult.telemetry");

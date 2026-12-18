@@ -116,3 +116,29 @@ def test_a_served_envs_default_level_follows_the_address_it_listens_on(
                 rlmesh.RemoteEnv(server.address)
     finally:
         server.shutdown()
+
+
+def test_a_remote_env_takes_its_suites_from_the_argument_over_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = rlmesh.EnvServer(Env(), "127.0.0.1:0")
+    server.start()
+    try:
+        monkeypatch.setenv("RLMESH_PAIR_SUITES", "quantum")
+        with pytest.raises(Exception, match="RLMESH_PAIR_SUITES") as refused:
+            rlmesh.RemoteEnv(server.address)
+        assert "quantum" in str(refused.value)
+        with rlmesh.RemoteEnv(server.address, suites=["classical"]) as remote:
+            remote.reset(seed=0)
+            assert remote.step(0)[1] == 1.0
+        with pytest.raises(ValueError, match="suites"):
+            rlmesh.RemoteEnv(server.address, suites=["nope"])
+    finally:
+        server.shutdown()
+
+
+def test_suites_on_a_model_are_for_one_served_elsewhere() -> None:
+    with pytest.raises(TypeError, match="served elsewhere"):
+        rlmesh.Model(lambda observation: 0, suites=["classical"])
+    model = rlmesh.Model("127.0.0.1:1/policy", suites=["classical"])
+    assert model is not None

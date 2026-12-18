@@ -328,7 +328,9 @@ pub async fn connect(
     }
     let deadline = tokio::time::Instant::now() + options.timeout;
     let ridden = here
-        .filter(|(_, key)| options.ride && session.key.as_ref() == Some(key))
+        .filter(|(_, key)| {
+            options.ride && session.key.as_ref().is_some_and(|k| k.same_credential(key))
+        })
         .map(|(transport, _)| transport);
     let (transport, owned) = match ridden {
         Some(transport) => (transport, false),

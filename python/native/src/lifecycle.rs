@@ -46,10 +46,7 @@ impl PyServeOptions {
             .map(str::parse::<rlmesh::Protection>)
             .transpose()
             .map_err(|err| pyo3::exceptions::PyValueError::new_err(format!("protection: {err}")))?;
-        let suites = suites
-            .map(|names| rlmesh::PairSuites::parse(&names.join(",")))
-            .transpose()
-            .map_err(|err| pyo3::exceptions::PyValueError::new_err(format!("suites: {err}")))?;
+        let suites = parse_suites(suites)?;
         Ok(PyServeOptions {
             options: ServeOptions {
                 close_timeout: optional_duration("close_timeout_seconds", close_timeout_seconds)?,
@@ -85,6 +82,21 @@ impl PyServeOptions {
     fn post_quantum_integrity(&self) -> bool {
         self.options.post_quantum_integrity
     }
+}
+
+/// The suites `names` lists (`None`: none given), refused with `ValueError` naming the argument
+/// for an unknown name or an empty or oversized list.
+pub(crate) fn parse_suites(names: Option<Vec<String>>) -> PyResult<Option<rlmesh::PairSuites>> {
+    names
+        .map(|names| {
+            let suites = names
+                .iter()
+                .map(|name| rlmesh::PairSuite::parse(name))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(rlmesh::PairSuites::new);
+            suites.map_err(|err| pyo3::exceptions::PyValueError::new_err(format!("suites: {err}")))
+        })
+        .transpose()
 }
 
 /// The names of the crypto suites a server in this process allows when its options name none:

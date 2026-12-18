@@ -159,6 +159,13 @@ class ModelBase(Generic[ObsT, ActT]):
             served behave the same.
         trust_entrypoints: Allow ``module:callable`` custom-input entrypoints in a
             spec to be imported during adapter resolution.
+        suites / post_quantum_integrity: For a model served elsewhere
+            (``Model("lab:7447/openpi")``): the crypto suites its connection's
+            handshake may run (``None`` follows ``RLMESH_PAIR_SUITES``, else classical
+            only), and ``True`` to dial even when every one has a post-quantum key
+            exchange while integrity-only payloads are accepted. A connection this
+            process already holds to the model is shared only by models with the same
+            suites, least protection and override. Refused for any other source.
 
     Example::
 
@@ -423,6 +430,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None: ...
     @overload
     def __init__(
@@ -434,6 +443,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None: ...
     @overload
     def __init__(
@@ -445,6 +456,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None: ...
     def __init__(
         self,
@@ -455,6 +468,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None:
         """Build the model from ``source`` (see the class docstring for the modes).
 
@@ -489,6 +504,14 @@ class ModelBase(Generic[ObsT, ActT]):
             source = _random_only
         if isinstance(source, str):
             source = self._served(source)
+        elif suites is not None or post_quantum_integrity is not None:
+            raise TypeError(
+                "suites and post_quantum_integrity choose how a model served elsewhere "
+                "is dialled: pass them with the model's address, Model('host:port/name', ...)"
+            )
+        #: The pair policy a served model is dialled under.
+        self._served_suites = None if suites is None else list(suites)
+        self._served_post_quantum_integrity = post_quantum_integrity
         #: Whether this subclass loads in ``__init__``; the served path suppresses it.
         autoload = False
 
@@ -1043,7 +1066,11 @@ class ModelBase(Generic[ObsT, ActT]):
         from ._eval import resolve_adapter
 
         if self._served_address is not None:
-            served: PyModel = load_native("PyModel").served(self._served_address)
+            served: PyModel = load_native("PyModel").served(
+                self._served_address,
+                suites=self._served_suites,
+                post_quantum_integrity=self._served_post_quantum_integrity,
+            )
             self._worker = served
             return served
         if self._random:

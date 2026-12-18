@@ -90,8 +90,12 @@ impl ClientCore {
         connect_timeout_seconds: Option<f64>,
         request_timeout_seconds: Option<f64>,
         runtime_info: bool,
+        suites: Option<Vec<String>>,
+        post_quantum_integrity: Option<bool>,
     ) -> PyResult<Self> {
         init_tracing(role);
+        let suites = crate::lifecycle::parse_suites(suites)?;
+        let post_quantum_integrity = post_quantum_integrity.unwrap_or(false);
         let profiler = ProfileCollector::new(role);
 
         let connect_span = profiling_enabled().then(|| {
@@ -123,6 +127,8 @@ impl ClientCore {
                     CoreConnect {
                         connect_timeout,
                         request_timeout,
+                        suites: suites.clone(),
+                        post_quantum_integrity,
                     },
                 ))
             })
@@ -275,13 +281,15 @@ macro_rules! client_class {
         #[pymethods]
         impl $Class {
             #[new]
-            #[pyo3(signature = (address, *, connect_timeout_seconds=None, request_timeout_seconds=None, runtime_info=true))]
+            #[pyo3(signature = (address, *, connect_timeout_seconds=None, request_timeout_seconds=None, runtime_info=true, suites=None, post_quantum_integrity=None))]
             #[allow(clippy::too_many_arguments)]
             fn new(
                 address: &str,
                 connect_timeout_seconds: Option<f64>,
                 request_timeout_seconds: Option<f64>,
                 runtime_info: bool,
+                suites: Option<Vec<String>>,
+                post_quantum_integrity: Option<bool>,
             ) -> PyResult<Self> {
                 Ok(Self {
                     core: ClientCore::connect(
@@ -291,6 +299,8 @@ macro_rules! client_class {
                         connect_timeout_seconds,
                         request_timeout_seconds,
                         runtime_info,
+                        suites,
+                        post_quantum_integrity,
                     )?,
                 })
             }

@@ -256,6 +256,20 @@ impl AddressKey {
         }
     }
 
+    /// Whether `other` names the same credential (secret and host key), whatever extensions
+    /// either carries: what reaching a server depends on, as against [`PartialEq`], which also
+    /// compares their extensions' text.
+    pub fn same_credential(&self, other: &AddressKey) -> bool {
+        self.secret == other.secret && self.host == other.host
+    }
+
+    /// What identifies the server this key reaches, with nothing secret in it: the host's
+    /// static key and the public key of the `local` device the secret derives. Ignored
+    /// extensions take no part.
+    pub fn identity(&self) -> ([u8; 32], [u8; 32]) {
+        (self.host, *self.credential().device_public())
+    }
+
     /// Its extension fields, in tag order: none a build refuses, each critical one known.
     pub fn extensions(&self) -> &[Extension] {
         &self.extensions

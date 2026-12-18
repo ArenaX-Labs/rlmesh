@@ -31,6 +31,12 @@ pub struct CoreConnect {
     pub connect_timeout: Option<Duration>,
     /// Default bound on each request; also `close`'s bound.
     pub request_timeout: Option<Duration>,
+    /// The crypto suites the dial's handshake may run (`None`: as `RLMESH_PAIR_SUITES` names,
+    /// else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and integrity-only
+    /// payloads are accepted, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 fn join_error(error: crate::lockstep::GymError) -> Error {
@@ -95,7 +101,12 @@ impl EnvClientCore {
         let address = parsed.as_str();
         let address = address.as_str();
         let connect_timeout = normalize_timeout(options.connect_timeout);
-        let dial = Self::dial(parsed, connect_timeout.map(join_bound));
+        let dial = Self::dial(
+            parsed,
+            connect_timeout.map(join_bound),
+            options.suites.clone(),
+            options.post_quantum_integrity,
+        );
         let mut core = match connect_timeout {
             Some(timeout) => {
                 let waiting = || {
@@ -119,10 +130,19 @@ impl EnvClientCore {
         Ok(core)
     }
 
-    async fn dial(address: ConnectAddress, join_within: Option<Duration>) -> Result<Self> {
+    async fn dial(
+        address: ConnectAddress,
+        join_within: Option<Duration>,
+        suites: Option<crate::PairSuites>,
+        post_quantum_integrity: bool,
+    ) -> Result<Self> {
         let (inner, env_contract, spaces, num_envs, workflow_edition) = match address {
             ConnectAddress::Lockstep(address) => {
-                let mut options = crate::lockstep::ConnectOptions::default();
+                let mut options = crate::lockstep::ConnectOptions {
+                    suites,
+                    post_quantum_integrity,
+                    ..crate::lockstep::ConnectOptions::default()
+                };
                 if let Some(within) = join_within {
                     options.timeout = within;
                 }
@@ -590,6 +610,8 @@ pub(super) async fn connect_core(options: RemoteEnvOptions) -> Result<EnvClientC
         CoreConnect {
             connect_timeout: options.connect_timeout,
             request_timeout: options.request_timeout,
+            suites: options.suites,
+            post_quantum_integrity: options.post_quantum_integrity,
         },
     )
     .await
