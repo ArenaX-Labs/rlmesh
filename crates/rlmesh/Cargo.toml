@@ -13,6 +13,7 @@ license = { workspace = true }
 categories = { workspace = true }
 keywords = { workspace = true }
 publish = { workspace = true }
+exclude = ["conformance/program.rs", "conformance/program/"]
 
 # Example scraping is nightly-only; docs.rs builds nightly, the stable local/CI `cargo doc` does not.
 [package.metadata.docs.rs]
@@ -71,6 +72,10 @@ viewer = ["dep:crossterm", "dep:tiny_http", "image/jpeg"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "conformance_program"
+path = "conformance/program.rs"
 
 [[example]]
 name = "lockstep_bench"
