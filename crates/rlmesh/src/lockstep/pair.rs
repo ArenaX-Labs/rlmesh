@@ -865,9 +865,11 @@ impl PairLink {
                 () = self.closing.cancelled() => Err(closed_client()),
             }
         };
-        let answer = tokio::time::timeout_at(deadline, asked)
-            .await
-            .map_err(|_| GymError::Timeout(within))??;
+        let answer = match tokio::time::timeout_at(deadline, asked).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(GymError::Timeout(_))) | Err(_) => return Err(GymError::Timeout(within)),
+            Ok(Err(err)) => return Err(err),
+        };
         match answer {
             Answer::Env(LockstepResponse {
                 result: LockstepResult::Failure(json),
