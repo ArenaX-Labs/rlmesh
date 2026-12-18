@@ -615,15 +615,18 @@ async fn run_env_server<E>(
 where
     E: rlmesh::lockstep::Served,
 {
-    let close_timeout = Some(options.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE));
+    let grace = options.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE);
     let env = Arc::new(env);
+    let stopping = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
     let serve_result = match listener {
         BoundListener::Lockstep(binding) => {
             let cancel = tokio_util::sync::CancellationToken::new();
             let stop = {
                 let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
+                let stopping = Arc::clone(&stopping);
                 tokio::spawn(async move {
                     shutdown.cancelled().await;
+                    let _ = stopping.set(std::time::Instant::now());
                     cancel.cancel();
                 })
             };
@@ -637,6 +640,7 @@ where
                             .filter(|path| !path.is_empty())
                             .map(Into::into),
                         announce,
+                        stop_timeout: Some(grace),
                     },
                     cancel,
                 )
@@ -650,6 +654,12 @@ where
         }
     };
 
+    // One budget from the shutdown on: the serve's stop spent part of it.
+    let close_timeout = Some(
+        stopping
+            .get()
+            .map_or(grace, |at| grace.saturating_sub(at.elapsed())),
+    );
     let close_result = if close_env_on_shutdown {
         close_env(env, close_timeout).await
     } else {

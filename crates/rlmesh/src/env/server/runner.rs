@@ -200,13 +200,16 @@ fn drive<E: Driven + Send + Sync + 'static>(
     let serve = move || -> Result<()> {
         runtime.block_on(async move {
             let environment = Arc::new(environment);
+            let stopping = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
             let serve_result = match listener {
                 Listener::Lockstep(binding) => {
                     let cancel = tokio_util::sync::CancellationToken::new();
                     let stop = {
                         let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
+                        let stopping = Arc::clone(&stopping);
                         tokio::spawn(async move {
                             shutdown.cancelled().await;
+                            let _ = stopping.set(std::time::Instant::now());
                             cancel.cancel();
                         })
                     };
@@ -217,6 +220,7 @@ fn drive<E: Driven + Send + Sync + 'static>(
                             .filter(|path| !path.is_empty())
                             .map(Into::into),
                         announce,
+                        stop_timeout: Some(close_timeout),
                     };
                     let served = binding
                         .serve(Arc::clone(&environment) as _, options, cancel)
@@ -230,7 +234,11 @@ fn drive<E: Driven + Send + Sync + 'static>(
             shutdown.trigger("serve ended");
             let close_result = if close_env_on_shutdown {
                 let close = async { crate::lockstep::Served::close(&*environment).await };
-                match await_close_with_timeout(close, Some(close_timeout)).await {
+                // One budget from the shutdown on: the serve's stop spent part of it.
+                let left = stopping.get().map_or(close_timeout, |at| {
+                    close_timeout.saturating_sub(at.elapsed())
+                });
+                match await_close_with_timeout(close, Some(left)).await {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(err)) => Err(Error::Internal(err.message)),
                     Err(timeout) => Err(Error::Internal(format!(

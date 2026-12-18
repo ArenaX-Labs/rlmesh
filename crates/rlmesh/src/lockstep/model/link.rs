@@ -243,7 +243,7 @@ impl ModelBinding {
         let closed = service
             .close(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await;
-        let drained = stop::drain(&model.order, deadline).await;
+        let drained = stop::drain_order(&model.order, deadline).await;
         match Arc::try_unwrap(serving) {
             Ok(serving) => stop::by(deadline + CLOSE_GRACE, serving.close()).await,
             Err(serving) => drop(serving),

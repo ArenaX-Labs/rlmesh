@@ -57,7 +57,7 @@ mod retry {
     use crate::lockstep::map::{self, GymEnvInfo};
     use crate::lockstep::served::{Reset, Step, tagged};
 
-    fn space() -> SpaceSpec {
+    pub(super) fn space() -> SpaceSpec {
         SpaceSpec {
             shape: vec![2],
             dtype: DType::Float32,
@@ -70,12 +70,12 @@ mod retry {
         }
     }
 
-    fn value(v: f32) -> SpaceValue {
+    pub(super) fn value(v: f32) -> SpaceValue {
         let bytes = [v, -v].iter().flat_map(|x| x.to_le_bytes()).collect();
         SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap())
     }
 
-    fn contract() -> EnvContract {
+    pub(super) fn contract() -> EnvContract {
         EnvContract {
             id: "Counting-v0".into(),
             action_space: Some(space()),
@@ -138,7 +138,7 @@ mod retry {
         }
     }
 
-    fn mapped(robot: &ParticipantId) -> (GymMap, LockstepDescription) {
+    pub(super) fn mapped(robot: &ParticipantId) -> (GymMap, LockstepDescription) {
         let info = GymEnvInfo {
             contract: contract(),
             workflow_edition: String::new(),
@@ -184,8 +184,9 @@ mod retry {
         }));
         let shared = Arc::new(PairShared {
             ready: rx,
-            order: tokio::sync::RwLock::new(()),
+            admission: Arc::default(),
             describes: AtomicU64::new(0),
+            abandoned: AtomicU64::new(0),
         });
 
         let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
@@ -315,5 +316,242 @@ mod retry {
         };
         let mut map = GymMap::new(info, GYM_HZ).unwrap();
         assert_eq!(describe(&robot, &mut map).unwrap().tick_hz, 20.0);
+    }
+}
+
+mod queued {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use async_trait::async_trait;
+    use rlmesh_session::wire::{Epoch, LeaseToken, LockstepReset, LockstepStep};
+    use rlmesh_spaces::leaves::encode_leaf_slab;
+    use rlmesh_spaces::{EnvContract, SpaceValue};
+    use tokio::sync::Semaphore;
+
+    use super::super::*;
+    use super::retry::{contract, mapped, space, value};
+    use crate::lockstep::map;
+    use crate::lockstep::served::{Reset, Step, tagged};
+
+    /// An env whose steps each wait for a permit.
+    struct Gated {
+        entered: AtomicU64,
+        gate: Semaphore,
+    }
+
+    #[async_trait]
+    impl Served for Gated {
+        fn contract(&self) -> EnvContract {
+            contract()
+        }
+
+        fn subset_step(&self) -> bool {
+            false
+        }
+
+        async fn reset(
+            &self,
+            _lanes: &[u32],
+            _seeds: Vec<i64>,
+            _options: Option<rlmesh_spaces::MetaMap>,
+        ) -> Result<Reset, crate::EnvironmentError> {
+            Ok(Reset {
+                observations: vec![value(0.0)],
+                info: None,
+            })
+        }
+
+        async fn step(
+            &self,
+            _lanes: &[u32],
+            _actions: Vec<SpaceValue>,
+        ) -> Result<Step, crate::EnvironmentError> {
+            let n = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
+            self.gate.acquire().await.unwrap().forget();
+            Ok(Step {
+                observations: vec![value(n as f32)],
+                rewards: vec![n as f64],
+                terminated: vec![false],
+                truncated: vec![false],
+                info: None,
+            })
+        }
+
+        async fn render(&self, _lane: u32) -> Result<Option<Vec<u8>>, crate::EnvironmentError> {
+            Ok(None)
+        }
+
+        async fn close(&self) -> Result<(), crate::EnvironmentError> {
+            Ok(())
+        }
+    }
+
+    struct Serving_ {
+        address: String,
+        probe: PairProbe,
+        env: Arc<Gated>,
+        shutdown: CancellationToken,
+        serve: tokio::task::JoinHandle<Result<(), GymError>>,
+    }
+
+    async fn serve(name: &str, stop_timeout: Option<Duration>) -> Serving_ {
+        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
+            .await
+            .unwrap();
+        let probe = binding.pair_probe().unwrap();
+        let address = binding.address();
+        let env = Arc::new(Gated {
+            entered: AtomicU64::new(0),
+            gate: Semaphore::new(0),
+        });
+        let shutdown = CancellationToken::new();
+        let options = ServeOptions {
+            stop_timeout,
+            ..ServeOptions::default()
+        };
+        let serve = tokio::spawn(binding.serve(env.clone(), options, shutdown.clone()));
+        Serving_ {
+            address,
+            probe,
+            env,
+            shutdown,
+            serve,
+        }
+    }
+
+    fn reset() -> Request {
+        Request::Reset(LockstepReset {
+            epoch: Epoch(0),
+            lanes: Vec::new(),
+            seeds: vec![1],
+            options_json: String::new(),
+            episode_ids: vec![1],
+            lease_token: LeaseToken(0),
+        })
+    }
+
+    fn step(n: u64) -> Request {
+        let robot = ParticipantId::new("gated").unwrap();
+        let (map, _) = mapped(&robot);
+        let leaves = encode_leaf_slab(&[value(0.5)], &space()).unwrap();
+        Request::Step(LockstepStep {
+            epoch: Epoch(0),
+            step: n,
+            lease_token: LeaseToken(0),
+            lanes: Vec::new(),
+            commands: tagged(&map.action, map::pack(&map.action, &leaves, 1).unwrap()),
+        })
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn driver(address: &str, id: Option<&str>) -> Arc<dyn LockstepLink> {
+        reach(address, id, Duration::from_secs(10), false)
+            .await
+            .unwrap()
+            .expect("a pair server")
+            .link
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_step_its_caller_gave_up_on_while_it_queued_never_reaches_the_env() {
+        let served = serve("gave-up", None).await;
+        let link = driver(&served.address, None).await;
+        link.call(reset(), None).await.unwrap();
+        let first = tokio::spawn({
+            let link = link.clone();
+            async move { link.call(step(1), None).await }
+        });
+        until("the first step runs", || {
+            served.env.entered.load(Ordering::SeqCst) == 1
+        })
+        .await;
+
+        let second = link.call(step(2), Some(Duration::from_millis(300))).await;
+        assert!(matches!(second, Err(GymError::Timeout(_))), "{second:?}");
+        until("the env drops the second step", || {
+            served.probe.abandoned() == 1
+        })
+        .await;
+        served.env.gate.add_permits(8);
+        first.await.unwrap().unwrap();
+        assert_eq!(served.env.entered.load(Ordering::SeqCst), 1);
+        link.call(step(3), None).await.unwrap();
+        assert_eq!(served.env.entered.load(Ordering::SeqCst), 2);
+        served.shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_superseded_drivers_queued_step_never_reaches_the_env() {
+        let served = serve("superseded", None).await;
+        let old = driver(&served.address, Some("evaluator")).await;
+        old.call(reset(), None).await.unwrap();
+        let running = tokio::spawn({
+            let old = old.clone();
+            async move { old.call(step(1), None).await }
+        });
+        until("the old driver's step runs", || {
+            served.env.entered.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        let queued = tokio::spawn({
+            let old = old.clone();
+            async move { old.call(step(2), None).await }
+        });
+        until("the old driver's second step queues", || {
+            served
+                .probe
+                .stats()
+                .is_some_and(|stats| stats.requests >= 5)
+        })
+        .await;
+
+        let new = driver(&served.address, Some("evaluator")).await;
+        until("the env drops the old driver's queued step", || {
+            served.probe.abandoned() == 1
+        })
+        .await;
+        let next = tokio::spawn({
+            let new = new.clone();
+            async move { new.call(step(1), None).await }
+        });
+        served.env.gate.add_permits(8);
+        next.await.unwrap().expect("the new driver steps");
+        assert!(
+            queued.await.unwrap().is_err(),
+            "the old driver's queued step fails"
+        );
+        let _ = running.await;
+        assert_eq!(served.env.entered.load(Ordering::SeqCst), 2);
+        served.shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_env_server_with_a_step_that_never_ends_stops_within_its_timeout() {
+        let served = serve("hung", Some(Duration::from_millis(300))).await;
+        let link = driver(&served.address, None).await;
+        link.call(reset(), None).await.unwrap();
+        let hung = tokio::spawn({
+            let link = link.clone();
+            async move { link.call(step(1), None).await }
+        });
+        until("the step runs", || {
+            served.env.entered.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        served.shutdown.cancel();
+        let stopped = tokio::time::timeout(Duration::from_secs(10), served.serve)
+            .await
+            .expect("the serve returns though its step never ends")
+            .unwrap();
+        assert!(matches!(stopped, Err(GymError::Timeout(_))), "{stopped:?}");
+        assert!(served.probe.port().is_none(), "it no longer listens");
+        hung.abort();
     }
 }

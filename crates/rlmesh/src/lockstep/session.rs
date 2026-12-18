@@ -313,6 +313,9 @@ pub struct ServeOptions {
     /// Announce the robot once it answers (`None` for a run's own server). A server that
     /// announces and joined another process's session stops when that session's host is lost.
     pub announce: Option<crate::binding::Announce>,
+    /// How long a stopping pair server waits for the env calls in flight to answer before it
+    /// stops listening and fails with [`GymError::Timeout`] (`None`: 5 s).
+    pub stop_timeout: Option<Duration>,
 }
 
 /// Checks that an env with `contract` maps to a robot before

@@ -38,6 +38,9 @@ use crate::lockstep::exchange::{
 use crate::lockstep::map::GymMap;
 use crate::lockstep::served::{GymEnv, Served};
 use crate::lockstep::session::{GYM_HZ, LockstepBinding, ServeOptions, env_info, uuid_suffix};
+use crate::lockstep::stop;
+
+mod admit;
 
 /// Set to `1` to serve a simulated env over the robot session rather than the pair channel, and
 /// a run's in-process env through a session host: the path before the pair, kept so the two can
@@ -112,6 +115,12 @@ enum Phase {
 
 type ReadyRx = watch::Receiver<Phase>;
 type ReadyTx = watch::Sender<Phase>;
+
+/// How long a stopping env server waits for its calls in flight when its options name no bound.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long past its deadline a stopping server waits for its transport to close.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 /// The in-process host part of a run's local env address: never dialled.
 const IN_PROCESS_HOST: &str = "127.0.0.1:0";
@@ -287,8 +296,9 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
     let (ready, rx) = watch::channel(Phase::Binding);
     let shared = Arc::new(PairShared {
         ready: rx,
-        order: tokio::sync::RwLock::new(()),
+        admission: Arc::default(),
         describes: AtomicU64::new(0),
+        abandoned: AtomicU64::new(0),
     });
     let handler = PairEnv(shared.clone());
     LISTENS.fetch_add(1, Ordering::Relaxed);
@@ -365,13 +375,22 @@ impl EnvBinding {
                 let announced = options
                     .announce
                     .map(|announce| announce.ready("env", robot.as_str(), &invite));
-                shutdown.cancelled().await;
-                ready.send_replace(Phase::Stopped);
-                shared.drain().await;
-                close_serving(serving).await;
-                handler.flush().await;
+                let ended = stop::until_stopped(&shutdown, stop::failure_of(&serving)).await;
+                let within = options.stop_timeout.unwrap_or(STOP_TIMEOUT);
+                let deadline = tokio::time::Instant::now() + within;
                 drop(announced);
-                Ok(())
+                ready.send_replace(Phase::Stopped);
+                let busy = !shared.admission.idle();
+                let drained = stop::drain(shared.admission.until_idle(), busy, deadline).await;
+                stop::by(deadline + CLOSE_GRACE, close_serving(serving)).await;
+                if drained {
+                    stop::by(deadline, handler.flush()).await;
+                }
+                match ended {
+                    stop::Ended::Failed(why) => Err(GymError::Closed(why)),
+                    stop::Ended::Shutdown if !drained => Err(GymError::Timeout(within)),
+                    stop::Ended::Shutdown => Ok(()),
+                }
             }
             Self::InProcess(server) => {
                 let handler = match serve_ready(&server.ready, &server.robot, env, &options).await {
@@ -465,28 +484,15 @@ pub(crate) fn describe(
     })
 }
 
-/// The pair handler of an env: lane-scoped requests of a lane endpoint run side by side,
-/// everything else one at a time.
+/// The pair handler of an env. Its calls run in the order they arrive ([`admit`]): lane-scoped
+/// requests of a lane endpoint side by side, everything else one at a time.
 struct PairEnv(Arc<PairShared>);
 
 struct PairShared {
     ready: ReadyRx,
-    order: tokio::sync::RwLock<()>,
+    admission: Arc<admit::Admission>,
     describes: AtomicU64,
-}
-
-/// How long a stopping server waits for the answers its last calls gave to leave.
-const REPLY_GRACE: Duration = Duration::from_millis(50);
-
-impl PairShared {
-    /// Waits for the env calls in flight to be answered, so a stop never drops an answer.
-    async fn drain(&self) {
-        if self.order.try_write().is_ok() {
-            return;
-        }
-        drop(self.order.write().await);
-        tokio::time::sleep(REPLY_GRACE).await;
-    }
+    abandoned: AtomicU64,
 }
 
 fn failure(err: &GymError) -> LockstepResult {
@@ -495,8 +501,11 @@ fn failure(err: &GymError) -> LockstepResult {
     )
 }
 
-async fn run(handler: &dyn LockstepHandler, op: LockstepOp) -> LockstepResult {
-    let arrived = std::time::Instant::now();
+async fn run(
+    handler: &dyn LockstepHandler,
+    op: LockstepOp,
+    arrived: std::time::Instant,
+) -> LockstepResult {
     let request = match op {
         LockstepOp::Probe => return LockstepResult::Probe,
         LockstepOp::Render(lane) => {
@@ -514,11 +523,6 @@ async fn run(handler: &dyn LockstepHandler, op: LockstepOp) -> LockstepResult {
     }
 }
 
-enum Order<'a> {
-    Shared(#[allow(dead_code)] tokio::sync::RwLockReadGuard<'a, ()>),
-    Alone(#[allow(dead_code)] tokio::sync::RwLockWriteGuard<'a, ()>),
-}
-
 async fn until_ready(mut ready: ReadyRx) -> Option<Ready> {
     let phase = ready
         .wait_for(|phase| !matches!(phase, Phase::Binding))
@@ -531,21 +535,47 @@ async fn until_ready(mut ready: ReadyRx) -> Option<Ready> {
     }
 }
 
-impl channel::Handler for PairEnv {
-    async fn handle(&self, call: Call, answers: Answers) {
-        let shared = &self.0;
+fn stopped() -> CtlError {
+    CtlError::new(CtlStatus::NotReady, "the env stopped serving")
+}
+
+impl PairShared {
+    /// Whether `op` runs alone: anything but a lane-scoped request of a lane endpoint, and
+    /// anything that arrives before the env serves.
+    fn whole(&self, op: &LockstepOp) -> bool {
+        let lane_scoped = match op {
+            LockstepOp::Step(step) => !step.lanes.is_empty(),
+            LockstepOp::Reset(reset) => !reset.lanes.is_empty(),
+            LockstepOp::Render(_) | LockstepOp::Probe => true,
+        };
+        let concurrent = match &*self.ready.borrow() {
+            Phase::Serving(ready) => ready
+                .handler
+                .upgrade()
+                .is_some_and(|handler| handler.concurrent()),
+            Phase::Binding | Phase::Stopped => false,
+        };
+        !(lane_scoped && concurrent)
+    }
+
+    async fn answer(
+        &self,
+        call: Call,
+        answers: Answers,
+        ticket: Option<admit::Ticket>,
+        arrived: std::time::Instant,
+    ) {
         let ready = tokio::select! {
-            ready = until_ready(shared.ready.clone()) => ready,
+            ready = until_ready(self.ready.clone()) => ready,
             () = answers.cancelled() => return,
         };
-        let stopped = || CtlError::new(CtlStatus::NotReady, "the env stopped serving");
         let Some(ready) = ready else {
             answers.finish(Err(stopped()));
             return;
         };
         let op = match call.operation {
             Operation::EnvDescribe => {
-                shared.describes.fetch_add(1, Ordering::Relaxed);
+                self.describes.fetch_add(1, Ordering::Relaxed);
                 answers.finish(Ok(Answer::EnvDescription(Box::new(
                     (*ready.description).clone(),
                 ))));
@@ -560,31 +590,55 @@ impl channel::Handler for PairEnv {
             }
             Operation::Env(LockstepRequest { op, .. }) => op,
         };
-        let Some(handler) = ready.handler.upgrade() else {
+        let Some(ticket) = ticket else {
             answers.finish(Err(stopped()));
             return;
         };
-        let lane_scoped = match &op {
-            LockstepOp::Step(step) => !step.lanes.is_empty(),
-            LockstepOp::Reset(reset) => !reset.lanes.is_empty(),
-            LockstepOp::Render(_) | LockstepOp::Probe => true,
+        tokio::select! {
+            () = ticket.turn() => {}
+            () = answers.cancelled() => {
+                self.abandoned.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        }
+        // A call cancelled or a server stopped while it queued never reaches the env.
+        if answers.is_cancelled() {
+            self.abandoned.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let handler = match &*self.ready.borrow() {
+            Phase::Serving(ready) => ready.handler.upgrade(),
+            Phase::Binding | Phase::Stopped => None,
         };
-        // The answer goes out under the guard, so a stopping server that took the write lock has
-        // every answer of its last calls.
-        let _order = if lane_scoped && handler.concurrent() {
-            Order::Shared(shared.order.read().await)
-        } else {
-            Order::Alone(shared.order.write().await)
+        let Some(handler) = handler else {
+            answers.finish(Err(stopped()));
+            return;
         };
-        let result = run(handler.as_ref(), op).await;
+        let result = run(handler.as_ref(), op, arrived).await;
+        // The answer goes out before the ticket ends, so a stopping server that waits for an
+        // idle queue has every answer of its last calls.
         answers.finish(Ok(Answer::Env(LockstepResponse {
             request_id: 0,
             result,
         })));
+        drop(ticket);
     }
+}
 
-    fn concurrent(&self) -> bool {
-        true
+impl channel::Handler for PairEnv {
+    /// Runs in the server's dispatch, one call at a time in the order they arrive: it takes the
+    /// call's ticket there and runs the call in a task of its own.
+    fn handle(&self, call: Call, answers: Answers) -> impl Future<Output = ()> + Send {
+        let arrived = std::time::Instant::now();
+        let shared = Arc::clone(&self.0);
+        let ticket = match &call.operation {
+            Operation::Env(LockstepRequest { op, .. }) => {
+                Some(shared.admission.admit(shared.whole(op), call.generation))
+            }
+            Operation::EnvDescribe | Operation::Model(_) => None,
+        };
+        tokio::spawn(async move { shared.answer(call, answers, ticket, arrived).await });
+        std::future::ready(())
     }
 }
 
@@ -627,6 +681,12 @@ impl PairProbe {
     /// Describes it answered.
     pub fn describes(&self) -> u64 {
         self.shared.describes.load(Ordering::Relaxed)
+    }
+
+    /// Env calls it dropped unrun because their caller cancelled them or went away while they
+    /// queued.
+    pub fn abandoned(&self) -> u64 {
+        self.shared.abandoned.load(Ordering::Relaxed)
     }
 }
 

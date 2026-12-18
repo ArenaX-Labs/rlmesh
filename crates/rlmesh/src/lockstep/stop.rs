@@ -46,18 +46,23 @@ pub(crate) async fn until_stopped(
     }
 }
 
-/// Waits, until `deadline`, for the calls holding `order` to finish and their answers to leave:
-/// whether every one finished. A handler holds `order` until it has handed its answer over.
-pub(crate) async fn drain(order: &RwLock<()>, deadline: Instant) -> bool {
-    if order.try_write().is_ok() {
+/// Waits, until `deadline`, for the calls in flight to finish (`idle`) and their answers to
+/// leave, when any is `busy`: whether every one finished.
+pub(crate) async fn drain(idle: impl Future<Output = ()>, busy: bool, deadline: Instant) -> bool {
+    if !busy {
         return true;
     }
-    match tokio::time::timeout_at(deadline, order.write()).await {
-        Ok(idle) => drop(idle),
-        Err(_) => return false,
+    if tokio::time::timeout_at(deadline, idle).await.is_err() {
+        return false;
     }
     tokio::time::sleep_until(deadline.min(Instant::now() + REPLY_GRACE)).await;
     true
+}
+
+/// [`drain`] for calls that hold `order` for reading until they have handed their answer over.
+pub(crate) async fn drain_order(order: &RwLock<()>, deadline: Instant) -> bool {
+    let busy = order.try_write().is_err();
+    drain(async { drop(order.write().await) }, busy, deadline).await
 }
 
 /// Runs `closing`, giving up at `deadline`.
@@ -74,10 +79,10 @@ mod tests {
         let order = RwLock::new(());
         let held = order.read().await;
         let deadline = Instant::now() + Duration::from_secs(2);
-        assert!(!drain(&order, deadline).await);
+        assert!(!drain_order(&order, deadline).await);
         assert_eq!(Instant::now(), deadline);
         drop(held);
-        assert!(drain(&order, Instant::now() + Duration::from_secs(2)).await);
+        assert!(drain_order(&order, Instant::now() + Duration::from_secs(2)).await);
     }
 
     #[tokio::test(start_paused = true)]
@@ -89,7 +94,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
             drop(held);
         });
-        assert!(drain(&order, started + Duration::from_secs(2)).await);
+        assert!(drain_order(&order, started + Duration::from_secs(2)).await);
         assert_eq!(started.elapsed(), Duration::from_millis(300) + REPLY_GRACE);
     }
 
