@@ -46,6 +46,9 @@ pub struct ClientConfig {
     /// The suite it chooses from `suites`, the best it believes the server allows (`None`: the
     /// best of `suites`).
     pub suite: Option<Suite>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and `min_security`
+    /// accepts integrity-only payloads, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 impl ClientConfig {
@@ -60,14 +63,23 @@ impl ClientConfig {
             build: String::new(),
             suites: Suites::default(),
             suite: None,
+            post_quantum_integrity: false,
         }
     }
 
     /// The suite it chooses.
     ///
     /// # Errors
-    /// [`ChannelError::Incompatible`] for a chosen suite outside its allow-list.
+    /// [`ChannelError::Incompatible`] for a chosen suite outside its allow-list, or for an
+    /// allow-list of post-quantum suites only beside an integrity-only minimum without
+    /// `post_quantum_integrity`.
     pub fn chosen(&self) -> Result<Suite, ChannelError> {
+        suite::check_policy(
+            &self.suites,
+            self.min_security == Security::Seal,
+            self.post_quantum_integrity,
+        )
+        .map_err(ChannelError::Incompatible)?;
         match self.suite {
             Some(suite) if self.suites.contains(suite) => Ok(suite),
             Some(suite) => Err(ChannelError::Incompatible(format!(

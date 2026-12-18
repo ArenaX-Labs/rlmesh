@@ -946,6 +946,11 @@ impl Serving {
         config: ServerConfig,
         handler: H,
     ) -> Result<Self, Error> {
+        let mut config = config;
+        config.post_quantum_integrity |= super::pq_integrity_from_env();
+        config.check().map_err(|why| {
+            SessionError::Config(format!("{why} ({}=1 allows it)", super::PQ_INTEGRITY_VAR))
+        })?;
         let session = transport.control();
         let handshake_key = config.address.handshake_key();
         let limit = config.limits.max_message_bytes as usize + OVERHEAD;

@@ -270,11 +270,7 @@ pub async fn listen<H: Handler>(
     config.supports.clone_from(&options.supports);
     config.requires.clone_from(&options.requires);
     config.suites = super::allowed_suites(options.suites.as_ref())?;
-    super::check_suite_policy(
-        &config.suites,
-        config.security,
-        options.post_quantum_integrity,
-    )?;
+    config.post_quantum_integrity = options.post_quantum_integrity;
     let server_name = config.address.server.to_string();
     let mut serving = Serving::start(
         &transport,
@@ -318,9 +314,7 @@ pub async fn connect(
 ) -> Result<Connection, Error> {
     let mut options = options;
     options.suites = Some(super::allowed_suites(options.suites.as_ref())?);
-    if let Some(suites) = &options.suites {
-        super::check_suite_policy(suites, options.min_security, options.post_quantum_integrity)?;
-    }
+    super::client::check_dial_policy(&options)?;
     let parsed = Address::participant(address)?;
     let channel = channel_address(address, &parsed, kind)?;
     let mut session = parsed.joining()?;

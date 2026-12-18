@@ -107,6 +107,9 @@ pub struct ServerConfig {
     pub requires: Vec<String>,
     /// The crypto suites it allows; each handshake reads this list once.
     pub suites: Suites,
+    /// Serve even though every allowed suite has a post-quantum key exchange and `security` is
+    /// integrity-only, which such a key exchange does not protect ([`ServerConfig::check`]).
+    pub post_quantum_integrity: bool,
 }
 
 impl ServerConfig {
@@ -132,7 +135,22 @@ impl ServerConfig {
             supports: Vec::new(),
             requires: Vec::new(),
             suites: Suites::default(),
+            post_quantum_integrity: false,
         }
+    }
+
+    /// Whether its suites and payload level may run together: a list whose every suite has a
+    /// post-quantum key exchange protects nothing integrity-only payloads carry, so it needs
+    /// `post_quantum_integrity`. A server whose configuration fails refuses every handshake.
+    ///
+    /// # Errors
+    /// The reason, for an operator.
+    pub fn check(&self) -> Result<(), String> {
+        suite::check_policy(
+            &self.suites,
+            self.security == Security::Seal,
+            self.post_quantum_integrity,
+        )
     }
 }
 
@@ -917,6 +935,9 @@ impl ChannelServer {
         now_ns: u64,
     ) -> Result<(Vec<u8>, u32), Refusal> {
         self.expire(now_ns);
+        if let Err(why) = self.config.check() {
+            return Err(refused(CtlStatus::Unsupported, why).into());
+        }
         let address = &self.config.address;
         if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
             return Err(refused(

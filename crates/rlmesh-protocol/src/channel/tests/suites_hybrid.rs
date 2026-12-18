@@ -16,6 +16,7 @@ fn only(suite: Suite) -> Suites {
 fn rig(allowed: Suites) -> Rig {
     let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
     config.suites = allowed;
+    config.security = crate::crypto::Security::Seal;
     Rig::with(config)
 }
 
@@ -23,6 +24,7 @@ fn client(rig: &Rig, allowed: Suites, guess: Option<Suite>) -> ClientConfig {
     let mut config = rig.client_config("driver");
     config.suites = allowed;
     config.suite = guess;
+    config.min_security = crate::crypto::Security::Seal;
     config
 }
 
@@ -189,6 +191,7 @@ fn a_hybrid_client_refuses_an_accept_that_shows_classical_was_steered() {
     let config = client(&rig, both(), Some(Suite::Classical));
     let joined = super::join::accepted_by_hand(config, |accept: &mut ChannelAccept| {
         accept.suites = vec![CLASSICAL_ID, HYBRID_EXPERIMENTAL_ID];
+        accept.security = Some(crate::crypto::Security::Seal);
     });
     match joined {
         Err(ChannelError::Incompatible(why)) => {
@@ -249,4 +252,37 @@ fn an_experimental_hybrid_suite_is_never_in_a_default_list() {
         Suites::parse("classical, x25519-mlkem768-hfs-experimental").expect("named"),
         both()
     );
+}
+
+#[test]
+fn hybrid_only_cores_refuse_integrity_payloads_without_the_override() {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.suites = only(HYBRID);
+    config.security = crate::crypto::Security::Mac;
+    assert!(config.check().is_err());
+    let mut server_rig = Rig::with(config.clone());
+    let client_config = client(&server_rig, both(), Some(HYBRID));
+    let (_, msg1) = ClientHandshake::start(
+        &mut TestRng::new(2),
+        &keypair(2),
+        keypair(1).public(),
+        client_config,
+    )
+    .expect("start");
+    let answer = server_rig
+        .server
+        .handshake(&mut server_rig.rng, &msg1, server_rig.now);
+    assert_eq!(
+        answer.result.expect_err("refused").status,
+        CtlStatus::Unsupported
+    );
+    config.post_quantum_integrity = true;
+    assert_eq!(config.check(), Ok(()));
+
+    let rig = rig(both());
+    let mut dial = client(&rig, only(HYBRID), None);
+    dial.min_security = crate::crypto::Security::Mac;
+    assert!(matches!(dial.chosen(), Err(ChannelError::Incompatible(_))));
+    dial.post_quantum_integrity = true;
+    assert_eq!(dial.chosen().expect("allowed"), HYBRID);
 }

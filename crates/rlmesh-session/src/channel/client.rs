@@ -856,6 +856,16 @@ async fn hello(
     Ok(Hello::Unanswered)
 }
 
+/// Refuses, before anything is sent, a dial whose suites all have a post-quantum key exchange
+/// while it accepts integrity-only payloads, unless its option or the environment allows it;
+/// otherwise whether it is allowed so.
+pub(super) fn check_dial_policy(options: &DialOptions) -> Result<bool, Error> {
+    let suites = super::allowed_suites(options.suites.as_ref())?;
+    let allow = options.post_quantum_integrity || super::pq_integrity_from_env();
+    super::check_suite_policy(&suites, options.min_security, allow)?;
+    Ok(allow)
+}
+
 /// How long a client waits to dial again on the hint: a random 20 to 100 ms, times the redials
 /// so far up to four, so clients dropped together spread out.
 fn redial_pause(redials: u32) -> Duration {
@@ -904,6 +914,7 @@ impl Connection {
         config.requires.clone_from(&options.requires);
         config.build.clone_from(&options.build);
         config.suites = super::allowed_suites(options.suites.as_ref())?;
+        config.post_quantum_integrity = check_dial_policy(&options)?;
         config.suite = options.suite.filter(|suite| config.suites.contains(*suite));
         let mut suite_redialled = false;
         let handshake_key = address.handshake_key();

@@ -486,3 +486,81 @@ async fn two_servers_in_one_namespace_each_accept_only_their_own_handshake() {
         started.elapsed()
     );
 }
+
+/// The guard on post-quantum suites with integrity-only payloads holds at the lowest public
+/// entry points, `Serving::start` and `Connection::open`, against a peer allowing both suites.
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_only_side_started_directly_refuses_integrity_payloads_without_the_override() {
+    use rlmesh_session::crypto::Security;
+    use rlmesh_session::crypto::suite::{Suite, Suites};
+    let hybrid = Suites::new([Suite::HybridMlKem768Experimental]).unwrap();
+    let both = Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap();
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let client = StaticKeypair::generate(&mut OsRng).unwrap();
+    let handler = || handler_fn(|_call: Call| async { Ok(answer(1)) });
+    let mut config = ServerConfig::new(address(), Clients::Only(vec![*client.public()]));
+    config.security = Security::Mac;
+    config.suites = hybrid.clone();
+    let refused = Serving::start(&transport, identity.clone(), config.clone(), handler()).await;
+    let Err(err) = refused else {
+        panic!("a hybrid-only integrity server started")
+    };
+    assert!(
+        err.to_string().contains("RLMESH_PAIR_ALLOW_PQ_INTEGRITY"),
+        "{err}"
+    );
+    config.suites = both;
+    let _serving = Serving::start(&transport, identity.clone(), config, handler())
+        .await
+        .unwrap();
+
+    let raw = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let dial = |suites: Suites, post_quantum_integrity: bool| DialOptions {
+        suites: Some(suites),
+        post_quantum_integrity,
+        ..DialOptions::default()
+    };
+    let credential = Credential::new(client.clone(), *identity.public());
+    let deadline = || tokio::time::Instant::now() + Duration::from_secs(10);
+    let refused = Connection::open(
+        raw.clone(),
+        false,
+        address(),
+        &credential,
+        &endpoint,
+        deadline(),
+        dial(hybrid.clone(), false),
+    )
+    .await;
+    let Err(err) = refused else {
+        panic!("a hybrid-only client accepting integrity dialled")
+    };
+    assert!(
+        err.to_string().contains("RLMESH_PAIR_ALLOW_PQ_INTEGRITY"),
+        "{err}"
+    );
+    let joined = Connection::open(
+        raw,
+        false,
+        address(),
+        &credential,
+        &endpoint,
+        deadline(),
+        dial(hybrid, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined.suite(), Suite::HybridMlKem768Experimental);
+}
