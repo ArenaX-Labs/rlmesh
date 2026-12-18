@@ -38,11 +38,17 @@ def test_serve_options_name_the_allowed_suites() -> None:
         rlmesh.ServeOptions(suites=["classical", "quantum"])
 
 
-def test_a_served_env_allowing_classical_serves_a_driver() -> None:
+def test_a_served_env_takes_its_suites_from_its_options_over_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RLMESH_PAIR_SUITES", "quantum")
+    with pytest.raises(Exception, match="RLMESH_PAIR_SUITES"):
+        rlmesh.EnvServer(Env(), "127.0.0.1:0").start()
     server = rlmesh.EnvServer(
         Env(), "127.0.0.1:0", options=rlmesh.ServeOptions(suites=["classical"])
     )
     server.start()
+    monkeypatch.delenv("RLMESH_PAIR_SUITES")
     try:
         with rlmesh.RemoteEnv(server.address) as remote:
             remote.reset(seed=0)

@@ -152,8 +152,6 @@ async fn the_suites_come_from_the_option_else_the_environment_and_an_unknown_nam
     // SAFETY: as above.
     unsafe { std::env::set_var(SUITES_VAR, "Classical") };
     let from_env = server(ListenOptions::default()).await;
-    // SAFETY: as above.
-    unsafe { std::env::remove_var(SUITES_VAR) };
     for err in [refused.err().unwrap(), dialled.err().unwrap()] {
         let text = err.to_string();
         assert!(
@@ -166,6 +164,8 @@ async fn the_suites_come_from_the_option_else_the_environment_and_an_unknown_nam
     let from_env = from_env.unwrap();
     assert_eq!(from_env.config().suites, Suites::default());
     let client = connect(&from_env.invite().unwrap(), ServerKind::Env, dial()).await;
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(SUITES_VAR) };
     assert_eq!(client.unwrap().suite(), Suite::Classical);
 }
 
@@ -181,7 +181,8 @@ async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it
     .await
     .unwrap();
     let invite = serving.invite().unwrap();
-    for guess in [None, Some(Suite::Classical)] {
+    for (guess, handshakes) in [(None, 1), (Some(Suite::Classical), 2)] {
+        let before = serving.stats().handshakes;
         let client = connect(
             &invite,
             ServerKind::Env,
@@ -197,6 +198,11 @@ async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it
             client.suite(),
             Suite::HybridMlKem768Experimental,
             "{guess:?}"
+        );
+        assert_eq!(
+            serving.stats().handshakes - before,
+            handshakes,
+            "{guess:?}: a classical guess is refused, then redialled onto hybrid"
         );
         client.close().await;
     }

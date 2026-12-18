@@ -146,7 +146,7 @@ fn a_rewritten_choice_is_refused_or_fails_the_handshake() {
 }
 
 #[test]
-fn an_unknown_suite_from_a_newer_client_is_refused_readably_and_its_redial_joins() {
+fn an_unknown_suite_from_a_newer_client_is_refused_readably_and_classical_from_its_offer_joins() {
     let mut rig = Rig::new(ServerKind::Env);
     let request = crafted(&rig, (NEWER, &[1, NEWER]), (NEWER, &[1, NEWER]), Some(1300));
     let (err, named) = refusal(&mut rig, &request);
@@ -239,7 +239,7 @@ fn a_request_up_to_the_bound_is_read_and_one_byte_more_is_refused_unread() {
 }
 
 #[test]
-fn a_client_redials_on_a_refusal_only_with_a_better_suite_of_its_own_offer() {
+fn a_classical_only_client_takes_no_hint_outside_or_equal_to_its_one_suite() {
     let rig = Rig::new(ServerKind::Env);
     let (handshake, _) = ClientHandshake::start(
         &mut TestRng::new(2),
@@ -290,7 +290,7 @@ fn a_client_refuses_an_accept_whose_suites_show_its_choice_was_steered() {
 }
 
 #[test]
-fn a_client_choosing_a_suite_outside_its_list_never_starts() {
+fn a_client_choosing_a_suite_in_its_list_starts_with_it() {
     let rig = Rig::new(ServerKind::Env);
     let mut config = rig.client_config("driver");
     config.suites = Suites::default();

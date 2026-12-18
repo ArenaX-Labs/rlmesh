@@ -286,3 +286,48 @@ fn hybrid_only_cores_refuse_integrity_payloads_without_the_override() {
     dial.post_quantum_integrity = true;
     assert_eq!(dial.chosen().expect("allowed"), HYBRID);
 }
+
+#[test]
+fn a_hybrid_guess_outside_the_clients_own_list_never_starts() {
+    let rig = rig(both());
+    let config = client(&rig, Suites::default(), Some(HYBRID));
+    assert!(
+        matches!(config.chosen(), Err(ChannelError::Incompatible(why)) if why.contains("leave out"))
+    );
+    assert!(matches!(
+        ClientHandshake::start(
+            &mut TestRng::new(2),
+            &keypair(2),
+            keypair(1).public(),
+            config
+        ),
+        Err(ChannelError::Incompatible(_))
+    ));
+}
+
+#[test]
+fn only_a_refusal_over_suites_points_a_redial_at_another_suite() {
+    let rig = rig(both());
+    let config = client(&rig, both(), Some(HYBRID));
+    let (handshake, _) = ClientHandshake::start(
+        &mut TestRng::new(2),
+        &keypair(2),
+        keypair(1).public(),
+        config,
+    )
+    .expect("start");
+    let naming = |status: CtlStatus| {
+        codec::encode_handshake_refusal_with_suites(&CtlError::new(status, "no"), &[CLASSICAL_ID])
+    };
+    assert_eq!(
+        handshake.redial_suite(&naming(CtlStatus::Incompatible)),
+        Some(Suite::Classical)
+    );
+    for status in [
+        CtlStatus::Busy,
+        CtlStatus::Unauthenticated,
+        CtlStatus::Expired,
+    ] {
+        assert_eq!(handshake.redial_suite(&naming(status)), None, "{status:?}");
+    }
+}
