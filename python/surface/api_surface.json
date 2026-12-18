@@ -276,9 +276,6 @@
         "kind": "class",
         "members": {
           "chunk": {
-            "capability": [
-              "env.factory.params"
-            ],
             "kind": "attribute",
             "signature": "chunk: int | None",
             "stability": "Experimental"
@@ -4185,9 +4182,6 @@
         "kind": "class",
         "members": {
           "chunk": {
-            "capability": [
-              "env.factory.params"
-            ],
             "kind": "attribute",
             "signature": "chunk: int | None",
             "stability": "Experimental"

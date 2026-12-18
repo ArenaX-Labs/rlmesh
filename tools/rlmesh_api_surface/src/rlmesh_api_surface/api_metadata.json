@@ -797,8 +797,7 @@
           "capability": "env.factory.params"
         },
         "chunk": {
-          "stability": "Experimental",
-          "capability": "env.factory.params"
+          "stability": "Experimental"
         },
         "tag_params": {
           "capability": "env.factory.variants",
@@ -859,8 +858,7 @@
           "capability": "env.factory.params"
         },
         "chunk": {
-          "stability": "Experimental",
-          "capability": "env.factory.params"
+          "stability": "Experimental"
         },
         "tag_params": {
           "capability": "env.factory.variants",
