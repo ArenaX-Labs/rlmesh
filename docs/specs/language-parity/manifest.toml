@@ -107,6 +107,34 @@ gap = "G-33"
 status = "missing"
 gap = "G-33"
 
+["rlmesh.numpy:Model.prepare"]
+area = "model"
+rule = ["R-24"]
+parameters = { "observation" = {} }
+
+["rlmesh.numpy:Model.prepare".rust]
+status = "bridge"
+
+["rlmesh.numpy:Model.prepare".c]
+status = "bridge"
+
+["rlmesh.numpy:Model.prepare".cpp]
+status = "bridge"
+
+["rlmesh.numpy:Model.prepare_batch"]
+area = "model"
+rule = ["R-24"]
+parameters = { "observations" = {} }
+
+["rlmesh.numpy:Model.prepare_batch".rust]
+status = "bridge"
+
+["rlmesh.numpy:Model.prepare_batch".c]
+status = "bridge"
+
+["rlmesh.numpy:Model.prepare_batch".cpp]
+status = "bridge"
+
 ["rlmesh.numpy:Model.reset_options"]
 area = "model"
 rule = ["R-24"]
@@ -3341,6 +3369,44 @@ path = "rlmesh::Policy"
 params = { "observations" = "rlmesh::Policy#observations" }
 rule = ["R-12"]
 protocol = "predict_chunk_batch"
+
+["rlmesh:Model.prepare"]
+area = "model"
+rule = ["R-4"]
+parameters = { "observation" = {} }
+
+["rlmesh:Model.prepare".rust]
+status = "present"
+path = "rlmesh::Prepare::prepare"
+params = { "observation" = "rlmesh::Prepare::prepare#observation" }
+also = ["rlmesh::Policy::preparer", "rlmesh::Prepare"]
+also_rules = { "rlmesh::Policy::preparer" = ["R-12"], "rlmesh::Prepare" = ["R-12"] }
+
+["rlmesh:Model.prepare".c]
+status = "missing"
+gap = "G-36"
+
+["rlmesh:Model.prepare".cpp]
+status = "missing"
+gap = "G-36"
+
+["rlmesh:Model.prepare_batch"]
+area = "model"
+rule = ["R-4"]
+parameters = { "observations" = {} }
+
+["rlmesh:Model.prepare_batch".rust]
+status = "present"
+path = "rlmesh::Prepare::prepare_batch"
+params = { "observations" = "rlmesh::Prepare::prepare_batch#observations" }
+
+["rlmesh:Model.prepare_batch".c]
+status = "missing"
+gap = "G-36"
+
+["rlmesh:Model.prepare_batch".cpp]
+status = "missing"
+gap = "G-36"
 
 ["rlmesh:Model.reset_options"]
 area = "model"

@@ -580,6 +580,14 @@
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
           },
+          "prepare": {
+            "kind": "function",
+            "signature": "prepare(observation: ObsT) -> object"
+          },
+          "prepare_batch": {
+            "kind": "function",
+            "signature": "prepare_batch(observations: ObsT) -> object"
+          },
           "reset_options": {
             "kind": "function",
             "signature": "reset_options(episode: Mapping[str, Any]) -> Mapping[str, Any] | None"
@@ -2942,6 +2950,14 @@
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
           },
+          "prepare": {
+            "kind": "function",
+            "signature": "prepare(observation: ObsT) -> object"
+          },
+          "prepare_batch": {
+            "kind": "function",
+            "signature": "prepare_batch(observations: ObsT) -> object"
+          },
           "reset_options": {
             "kind": "function",
             "signature": "reset_options(episode: Mapping[str, Any]) -> Mapping[str, Any] | None"
@@ -4270,6 +4286,14 @@
           "predict_chunk_batch": {
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
+          },
+          "prepare": {
+            "kind": "function",
+            "signature": "prepare(observation: ObsT) -> object"
+          },
+          "prepare_batch": {
+            "kind": "function",
+            "signature": "prepare_batch(observations: ObsT) -> object"
           },
           "reset_options": {
             "kind": "function",
@@ -9005,6 +9029,14 @@
           "predict_chunk_batch": {
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
+          },
+          "prepare": {
+            "kind": "function",
+            "signature": "prepare(observation: ObsT) -> object"
+          },
+          "prepare_batch": {
+            "kind": "function",
+            "signature": "prepare_batch(observations: ObsT) -> object"
           },
           "reset_options": {
             "kind": "function",
