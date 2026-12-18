@@ -19,13 +19,15 @@ use rlmesh_session::wire::{
     Answer, ChannelHandshake, CtlStatus, LockstepResponse, LockstepResult, ParticipantId, Profile,
     ServerKind, codec,
 };
+use tokio::sync::Notify;
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<(Mutex<Vec<u8>>, Notify)>);
 
 impl Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.0.lock().unwrap().extend_from_slice(buf);
+        self.0.1.notify_one();
         Ok(buf.len())
     }
 
@@ -36,7 +38,18 @@ impl Write for Captured {
 
 impl Captured {
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        String::from_utf8_lossy(&self.0.0.lock().unwrap()).into_owned()
+    }
+
+    async fn until_contains(&self, expected: &str) {
+        let wait = async {
+            while !self.text().contains(expected) {
+                self.0.1.notified().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .unwrap_or_else(|_| panic!("no {expected:?} within 5 s: {:?}", self.text()));
     }
 }
 
@@ -124,7 +137,8 @@ async fn a_driver_waiting_for_a_session_host_at_a_pair_server_is_warned_of_once_
         .init();
     let serving = server().await;
     let transport = link_to(&serving).await;
-    let token = format!("{}/p/driver-old", session_prefix(&serving));
+    let prefix = session_prefix(&serving);
+    let token = format!("{prefix}/p/driver-old");
     let first = transport
         .control()
         .liveliness()
@@ -132,15 +146,7 @@ async fn a_driver_waiting_for_a_session_host_at_a_pair_server_is_warned_of_once_
         .await
         .unwrap();
     let expected = session_participant_at_pair("driver-old", "cartpole", ServerKind::Env);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !captured.text().contains(&expected) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "no warning within 5 s: {:?}",
-            captured.text()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    captured.until_contains(&expected).await;
     for named in [
         format!("session wire revision {}", PAIR_SINCE_WIRE_REVISION - 1),
         format!("session wire revision {WIRE_REVISION}"),
@@ -156,7 +162,20 @@ async fn a_driver_waiting_for_a_session_host_at_a_pair_server_is_warned_of_once_
         .declare_token(&token)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // One link delivers the tokens in order: once the later one is warned of, the earlier is seen.
+    let other = transport
+        .control()
+        .liveliness()
+        .declare_token(format!("{prefix}/p/driver-other"))
+        .await
+        .unwrap();
+    captured
+        .until_contains(&session_participant_at_pair(
+            "driver-other",
+            "cartpole",
+            ServerKind::Env,
+        ))
+        .await;
     assert_eq!(captured.text().matches(&expected).count(), 1);
-    drop(again);
+    drop((again, other));
 }
