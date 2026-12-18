@@ -16,15 +16,16 @@ use rlmesh_session::channel::core::{
     Address, ChannelError, ChannelServer, Clients, DEFAULT_LIMITS, QueryId, ServerConfig,
     ServerEvent,
 };
-use rlmesh_session::channel::{Connection, DialOptions, Error};
+use rlmesh_session::channel::{Call, Connection, DialOptions, Error, Serving, handler_fn};
 use rlmesh_session::crypto::StaticKeypair;
 use rlmesh_session::host::OsRng;
 use rlmesh_session::transport::{
     Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
 };
+use rlmesh_session::wire::codec;
 use rlmesh_session::wire::{
-    Answer, ChannelLimits, LockstepOp, LockstepRequest, LockstepResponse, LockstepResult,
-    LockstepStep, Operation, ParticipantId, ServerKind, SessionId, TenantId,
+    Answer, ChannelLimits, CtlError, CtlStatus, LockstepOp, LockstepRequest, LockstepResponse,
+    LockstepResult, LockstepStep, Operation, ParticipantId, ServerKind, SessionId, TenantId,
 };
 use zenoh::bytes::ZBytes;
 use zenoh::query::Query;
@@ -292,4 +293,60 @@ async fn a_call_a_live_server_never_answers_ends_at_its_deadline_and_is_cancelle
         client.is_open(),
         "the server is alive: its connection stays open"
     );
+}
+
+/// Another answerer on the server's link refuses the handshake in the clear, before the server
+/// answers: the server's authentic answer still joins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clear_refusal_from_another_answerer_does_not_discard_the_servers_handshake() {
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let server = *identity.public();
+    let client = StaticKeypair::generate(&mut OsRng).unwrap();
+    let config = ServerConfig::new(address(), Clients::Only(vec![*client.public()]));
+    let _serving = Serving::start(
+        &transport,
+        identity,
+        config,
+        handler_fn(|_call: Call| async { Ok(answer(1)) }),
+    )
+    .await
+    .unwrap();
+    let refusal = codec::encode_handshake_reply(&Err(CtlError::new(
+        CtlStatus::Unauthenticated,
+        "not this server",
+    )));
+    let _competing = transport
+        .control()
+        .declare_queryable(address().handshake_key())
+        .complete(true)
+        .callback(move |query| {
+            let reply = query.reply(query.key_expr().clone(), ZBytes::from(refusal.clone()));
+            let _ = zenoh::Wait::wait(reply);
+        })
+        .await
+        .unwrap();
+    let raw_transport = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let connection = Connection::open(
+        raw_transport,
+        true,
+        address(),
+        &Credential::new(client, server),
+        &endpoint,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        DialOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(connection.call(step(1)).await.unwrap(), answer(1));
 }

@@ -754,13 +754,24 @@ fn client_name(options: &DialOptions) -> Result<ParticipantId, Error> {
     Ok(ParticipantId::new(format!("driver-{suffix}")).map_err(SessionError::from)?)
 }
 
-async fn first_reply(replies: FifoChannelHandler<Reply>) -> Option<Vec<u8>> {
+/// The handshake's answer: the first that carries msg 2, else, once the query ends, the first
+/// refusal. A refusal is clear and unauthenticated, so another answerer's cannot displace the
+/// server's msg 2.
+async fn handshake_reply(replies: FifoChannelHandler<Reply>) -> Option<Vec<u8>> {
+    let mut refusal = None;
     while let Ok(reply) = replies.recv_async().await {
-        if let Ok(sample) = reply.result() {
-            return Some(sample.payload().to_bytes().into_owned());
+        let Ok(sample) = reply.result() else {
+            continue;
+        };
+        let bytes = sample.payload().to_bytes().into_owned();
+        let bounded = bytes.len() <= super::core::MAX_HANDSHAKE_REPLY_BYTES;
+        match bounded.then(|| crate::wire::codec::decode_handshake_reply(&bytes)) {
+            Some(Ok(Ok(_))) => return Some(bytes),
+            _ if refusal.is_none() => refusal = Some(bytes),
+            _ => {}
         }
     }
-    None
+    refusal
 }
 
 /// How a hello ended.
@@ -893,7 +904,7 @@ impl Connection {
                     .timeout(left.min(HANDSHAKE_ASK))
                     .await
                     .map_err(SessionError::from)?;
-                if let Some(reply) = first_reply(replies).await {
+                if let Some(reply) = handshake_reply(replies).await {
                     break reply;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
