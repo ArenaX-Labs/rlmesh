@@ -1133,6 +1133,124 @@ mod play {
         assert!(why.contains("16 at a time"), "{why}");
         let this = version::pair_server_features(ServerKind::Env);
         assert!(runnable(&description, &robot, &this).is_ok());
+        let plays_only = vec![version::PAIR_ENV_PLAY.to_string()];
+        assert!(runnable(&description, &robot, &plays_only).is_err());
+        let plans_only = vec![version::PAIR_ENV_CHUNK.to_string()];
+        assert!(
+            runnable(&description, &robot, &plans_only).is_ok(),
+            "a server that takes plans runs a chunking env one tick per request"
+        );
+    }
+
+    /// An env handler whose plays answer with `ticks` as the last reply.
+    struct Lying(GymEnv, LockstepTicks);
+
+    #[async_trait::async_trait]
+    impl LockstepHandler for Lying {
+        async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
+            self.0.handle(request).await
+        }
+
+        fn plays(&self) -> bool {
+            true
+        }
+
+        async fn play(
+            &self,
+            _play: LockstepPlay,
+            _out: &mut (dyn TickOut + '_),
+            _cancel: &CancellationToken,
+        ) -> Result<LockstepTicks, GymError> {
+            Ok(self.1.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_refuses_a_reply_that_skips_a_tick_drops_a_needed_observation_or_lies_about_its_end()
+     {
+        use rlmesh_session::wire::{PlayEnd, TickParts};
+        use rlmesh_spaces::leaves::encode_leaf_slab;
+
+        use crate::lockstep::served::tests::{space, value};
+        let gym = served(Arc::new(Ticker::new(1, 100)));
+        let map = gym.map().clone();
+        let observation = |tick: u32| TickParts {
+            tick,
+            parts: crate::lockstep::served::tagged(
+                &map.observation,
+                crate::lockstep::map::pack(
+                    &map.observation,
+                    &encode_leaf_slab(&[value(0.0, 0.0)], &space()).unwrap(),
+                    1,
+                )
+                .unwrap(),
+            ),
+        };
+        let ticks =
+            |first: u32, count: u32, observed: Vec<TickParts>, end: PlayEnd| LockstepTicks {
+                first,
+                count,
+                reward: Bytes::from(vec![0_u8; 8 * count as usize]),
+                terminated: Bytes::from(vec![0_u8; count as usize]),
+                truncated: Bytes::from(vec![0_u8; count as usize]),
+                info_json: vec![String::new(); count as usize],
+                timing: vec![Default::default(); count as usize],
+                observations: observed,
+                renders: Vec::new(),
+                end: Some(end),
+            };
+        let count_end = |played| PlayEnd {
+            played,
+            stop: PlayStop::Count,
+        };
+        let cases = [
+            (
+                "a skipped tick",
+                ticks(1, 2, vec![observation(2)], count_end(2)),
+                "tick 1 where tick 0",
+            ),
+            (
+                "no stop observation",
+                ticks(0, 2, Vec::new(), count_end(2)),
+                "the one it stopped at",
+            ),
+            (
+                "a short count",
+                ticks(0, 1, vec![observation(0)], count_end(1)),
+                "Count after 1 of 2",
+            ),
+            (
+                "a needed observation",
+                ticks(0, 2, vec![observation(1)], count_end(2)),
+                "tick 0, which the driver asked for",
+            ),
+        ];
+        let actions: Vec<Vec<Bytes>> = (0..2)
+            .map(|_| encode_leaf_slab(&[value(1.0, 0.0)], &space()).unwrap())
+            .collect();
+        for (name, reply, why) in cases {
+            let handler: Arc<dyn LockstepHandler> =
+                Arc::new(Lying(served(Arc::new(Ticker::new(1, 100))), reply));
+            let client = crate::lockstep::LockstepClient::new(
+                Arc::new(DirectLink(Arc::downgrade(&handler))),
+                map.clone(),
+                rlmesh_session::wire::Epoch(0),
+                rlmesh_session::wire::LeaseToken(0),
+            );
+            let asks = crate::lockstep::PlayAsks {
+                observe_at: if name == "a needed observation" {
+                    vec![0]
+                } else {
+                    Vec::new()
+                },
+                ..crate::lockstep::PlayAsks::default()
+            };
+            let refused = client
+                .play_leaves(&[], 0, &actions, asks, &mut |_| Ok(()))
+                .await;
+            let err = refused.expect_err(name).to_string();
+            assert!(err.contains(why), "{name}: {err}");
+        }
     }
 
     async fn client(
