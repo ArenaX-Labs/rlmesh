@@ -15,6 +15,7 @@ mod bindings;
 mod envs;
 mod flows;
 mod runs;
+mod speed;
 
 type Reset = (Option<i64>, Option<InfoDict>);
 
