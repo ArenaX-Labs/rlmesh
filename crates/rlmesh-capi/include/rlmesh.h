@@ -2176,7 +2176,7 @@ typedef struct RLMeshRunOptions {
   uint64_t episodes;
   uint64_t max_episode_steps;
   double max_episode_seconds;
-  uint64_t prefetch_lead;
+  uint64_t prefetch_lead; /* n > 0: each chunk after an episode's first is charged n + 1 ticks */
   uint64_t trial_index_base;
   uint32_t execution_horizon; /* with has_execution_horizon; unset: the model's own, else 1 */
   bool has_episodes;
