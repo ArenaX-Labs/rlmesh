@@ -656,7 +656,10 @@ fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
     match err {
         Error::Gone { .. } | Error::Closed | Error::Cancelled(_) => gone(robot),
         Error::Refused { refusal, .. } if refusal.status == CtlStatus::NotReady => gone(robot),
-        Error::Silent { idle, .. } => GymError::Timeout(idle),
+        Error::Silent { idle, .. } => GymError::Closed(format!(
+            "the served env '{robot}' went silent: nothing from its server for {idle:?}, so its \
+             machine or the link to it is down"
+        )),
         Error::Refused { refusal, .. } | Error::Overloaded { refusal, .. } => {
             GymError::Refused(refusal.message)
         }
@@ -700,6 +703,24 @@ pub(crate) fn connect_error(err: channel::Error) -> GymError {
     }
 }
 
+/// Runs `operation` on `connection`, bounded by the caller's `timeout`: the only bound on an env
+/// step that hangs while its server stays alive. Past it the call is dropped, which cancels it on
+/// the server, and fails with [`GymError::Timeout`].
+async fn call_within(
+    connection: &Connection,
+    operation: Operation,
+    timeout: Option<Duration>,
+    robot: &ParticipantId,
+) -> Result<Answer, GymError> {
+    within(timeout, async {
+        connection
+            .call(operation)
+            .await
+            .map_err(|err| call_error(err, robot))
+    })
+    .await
+}
+
 impl PairLink {
     async fn ask(
         &self,
@@ -711,14 +732,7 @@ impl PairLink {
             return Err(GymError::Closed("the env client is closed".into()));
         };
         let operation = Operation::Env(LockstepRequest { request_id: 0, op });
-        let answer = within(timeout, async {
-            connection
-                .call(operation)
-                .await
-                .map_err(|err| call_error(err, &self.robot))
-        })
-        .await?;
-        match answer {
+        match call_within(connection, operation, timeout, &self.robot).await? {
             Answer::Env(LockstepResponse {
                 result: LockstepResult::Failure(json),
                 ..
