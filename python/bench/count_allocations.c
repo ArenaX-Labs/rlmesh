@@ -1,6 +1,7 @@
 /* Counts every heap allocation of the process it is preloaded into (LD_PRELOAD,
  * Linux and glibc): Python, NumPy and native extensions alike. Read the totals
- * with ctypes.CDLL(None).rlmesh_allocated_bytes(). */
+ * with ctypes.CDLL(None).rlmesh_allocated_bytes(). valloc, pvalloc and
+ * reallocarray are not counted. */
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
