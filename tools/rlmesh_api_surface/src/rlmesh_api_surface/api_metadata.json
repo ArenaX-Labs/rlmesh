@@ -326,6 +326,9 @@
       "members": {
         "close_timeout_seconds": {
           "conformance_exempt": "A getter of the value the constructor takes; close_runs_once passes it to the constructor."
+        },
+        "protection": {
+          "conformance_exempt": "A getter of the value the constructor takes; python/tests/integration/test_pair_protection.py serves an env and a model at each level against a driver's minimum."
         }
       }
     },
