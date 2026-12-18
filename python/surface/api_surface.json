@@ -222,6 +222,10 @@
           "tick_hz_given": {
             "kind": "property",
             "signature": "property tick_hz_given: bool"
+          },
+          "transport": {
+            "kind": "property",
+            "signature": "property transport: Optional[str]"
           }
         },
         "stability": "Stable"

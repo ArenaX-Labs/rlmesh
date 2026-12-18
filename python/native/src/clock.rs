@@ -258,6 +258,14 @@ impl PyClockSummary {
         self.summary.latency
     }
 
+    /// How the env took the run's ticks: ``"plays chunks: ..."`` when it
+    /// played chunks of them, one request per replan, or ``"one request per
+    /// tick: <why>"``; ``None`` when the run never reached its first reset.
+    #[getter]
+    fn transport(&self) -> Option<String> {
+        self.summary.transport.clone()
+    }
+
     fn __str__(&self) -> String {
         self.summary.to_string()
     }

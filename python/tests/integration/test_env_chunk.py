@@ -115,3 +115,107 @@ def test_a_cadence_that_does_not_divide_the_env_chunk_is_refused_before_a_reset(
             clock=rlmesh.Clock.stepped(replan_every=8),
         )
     assert env.calls == [] and env.steps == 0
+
+
+class _Viewer:
+    def __init__(self) -> None:
+        self.fed = 0
+
+    def feed(self, **_frame: Any) -> None:
+        self.fed += 1
+
+    def pace(self) -> float:
+        return 0.0
+
+    def consume_skip(self) -> bool:
+        return False
+
+    def quit_requested(self) -> bool:
+        return False
+
+    def close(self, *, hold: bool = True) -> None:
+        pass
+
+
+class _ObservationsOnly(rlmesh.RunHooks):
+    def __init__(self) -> None:
+        self.seen = 0
+
+    def transform_observation(
+        self, observation: Any, *, episode: int, step: int
+    ) -> Any | None:
+        self.seen += 1
+        return None
+
+
+class _Nudges(rlmesh.RunHooks):
+    def transform_action(self, action: Any, *, episode: int, step: int) -> Any | None:
+        return np.asarray(action) * 0.5
+
+
+def _plays(result: Any) -> bool:
+    return any(
+        row.op == "env.play" and row.metric == "rpc.total" for row in result.telemetry
+    )
+
+
+@pytest.mark.parametrize("served", [False, True])
+@pytest.mark.parametrize("observer", ["recorder", "viewer", "observations"])
+def test_a_chunking_env_runs_with_a_recorder_a_viewer_or_an_observation_transform(
+    observer: str, served: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rlmesh._models._view as view_mod
+
+    monkeypatch.setenv("RLMESH_ENV_PLAY", "1")
+    viewer = _Viewer()
+    monkeypatch.setattr(view_mod, "ViewerDriver", lambda _view: viewer)
+    observations = _ObservationsOnly()
+    hooks: Any = {
+        "recorder": rlmesh.Recorder().capture(model="chunked", env="world-model"),
+        "viewer": None,
+        "observations": observations,
+    }[observer]
+    env = WorldModel()
+    server = rlmesh.EnvServer(env, ":0/world-model") if served else None
+    if server is not None:
+        server.start()
+    try:
+        result = Chunked().run(
+            server.address if server is not None else env,
+            seeds=[1, 2],
+            max_episode_steps=CAP,
+            hooks=hooks,
+            view=observer == "viewer",
+        )
+    finally:
+        if server is not None:
+            server.shutdown()
+    assert env.hand_stepped == 0
+    assert [count for _, count in env.calls] == ([CHUNK] * 32 + [8]) * 2
+    assert _plays(result) == served, "only an env object in this process steps per tick"
+    if observer == "viewer":
+        assert viewer.fed >= 2 * CAP
+    if observer == "observations":
+        assert observations.seen >= 2 * CAP
+
+
+@pytest.mark.parametrize("served", [False, True])
+def test_a_per_tick_action_transform_on_a_chunking_env_is_refused_naming_the_hook(
+    served: bool,
+) -> None:
+    env = WorldModel()
+    server = rlmesh.EnvServer(env, ":0/world-model") if served else None
+    if server is not None:
+        server.start()
+    try:
+        with pytest.raises(ValueError, match="_Nudges transforms actions"):
+            Chunked().run(
+                server.address if server is not None else env,
+                seeds=[1],
+                max_episode_steps=CAP,
+                hooks=_Nudges(),
+            )
+    finally:
+        if server is not None:
+            server.shutdown()
+    assert env.calls == [] and env.steps == 0

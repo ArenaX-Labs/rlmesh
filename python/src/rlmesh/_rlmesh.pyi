@@ -492,6 +492,13 @@ class ClockSummary:
         Ticks each chunk after an episode's first was charged, as the run
         followed them.
         """
+    @property
+    def transport(self) -> typing.Optional[builtins.str]:
+        r"""
+        How the env took the run's ticks: ``"plays chunks: ..."`` when it
+        played chunks of them, one request per replan, or ``"one request per
+        tick: <why>"``; ``None`` when the run never reached its first reset.
+        """
     def __str__(self) -> builtins.str: ...
     def __repr__(self) -> builtins.str: ...
     def __eq__(self, other: typing.Any) -> builtins.bool: ...

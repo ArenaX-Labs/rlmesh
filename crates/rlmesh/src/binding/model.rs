@@ -194,6 +194,9 @@ pub trait EnvAdapter: Send {
 pub struct AdaptedEnv {
     pub address: String,
     pub close_over_wire: bool,
+    /// The env is an object in the caller's process, served on a loopback address: hooks and
+    /// viewers can reach it other than through the run's events.
+    pub local: bool,
 }
 
 /// An owned target conversion; the core, rather than the host, decides when

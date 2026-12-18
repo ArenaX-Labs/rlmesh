@@ -71,9 +71,55 @@ fn switched_on() -> bool {
     std::env::var(PLAY_SWITCH).map_or(true, |value| value.trim() != "0")
 }
 
+/// Why a route steps one request per tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoPlay {
+    Switch,
+    Env,
+    Cadence,
+    ReachesEnv,
+    Transform,
+    TimeCap,
+    Unseeded,
+}
+
+impl std::fmt::Display for NoPlay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Switch => "RLMESH_ENV_PLAY=0",
+            Self::Env => "the env does not play chunks",
+            Self::Cadence => "the run replans every tick",
+            Self::ReachesEnv => {
+                "a hook, viewer or recorder can reach the env object in this process"
+            }
+            Self::Transform => "a hook transforms actions one tick at a time",
+            Self::TimeCap => "max_episode_seconds is set",
+            Self::Unseeded => "a hook may end an episode and not every episode is seeded",
+        })
+    }
+}
+
+/// How a route takes its ticks, decided once before its first reset.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Transport {
+    /// It plays chunks.
+    Plays(StreamPlan),
+    /// It steps one request per tick, and why.
+    PerTick(NoPlay),
+}
+
+impl std::fmt::Display for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plays(_) => f.write_str("plays chunks: one request per replan"),
+            Self::PerTick(why) => write!(f, "one request per tick: {why}"),
+        }
+    }
+}
+
 /// How a route plays, decided once before its first reset.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct StreamPlan {
+pub(crate) struct StreamPlan {
     observe_every: bool,
     budget: u64,
 }
@@ -117,11 +163,12 @@ where
     M: ModelHandler,
 {
     /// Whether and how the route plays, or the refusal of a run that cannot hand an env that
-    /// chunks itself its actions ahead.
-    pub(super) fn stream_plan(&self) -> Result<Option<StreamPlan>, RuntimeError> {
-        let needs = self.hooks.stream_needs();
+    /// chunks itself its actions ahead. The one place that decides; [`Transport`] says why.
+    pub(super) fn stream_plan(&self) -> Result<Transport, RuntimeError> {
+        let needs = &self.needs;
         let whole_vector = self.spec.num_envs > 1 && !self.spec.subset_step;
         let env_chunk = self.schedule.env_chunk();
+        let per_tick_transform = needs.transforms_actions && !needs.transforms_ahead;
         if env_chunk > 1 {
             let refused = |why: String| Err(RuntimeError::InvalidSpec(why));
             if whole_vector {
@@ -139,33 +186,46 @@ where
                      link cannot hand them over: serve it on the pair with a build of this release"
                 ));
             }
-            if needs.transforms_actions && !needs.chunk_safe {
+            if per_tick_transform {
+                let hook = needs.transformer.as_deref().unwrap_or("a hook");
                 return refused(format!(
-                    "a hook transforms actions one tick at a time, and the env plays \
-                     {env_chunk} ticks per chunk, which it needs before the first is stepped: \
-                     drop the transform_action hook or make it chunk-safe"
+                    "{hook} transforms actions one tick at a time, and the env plays {env_chunk} \
+                     ticks per chunk, which it needs before the first is stepped: drop its \
+                     transform_action"
                 ));
             }
         }
-        let seeded = !self.spec.episode_seeds.is_empty() || self.spec.base_seed.is_some();
-        let plays = switched_on()
-            && self.env.plays()
-            && (env_chunk == 1 || self.env.plans())
-            && self.scheduled
-            && self.schedule.replan_every() > 1
-            && needs.chunk_safe
-            && !(whole_vector && needs.transforms_actions)
-            && self.spec.max_episode_seconds.is_none()
-            && (seeded || !needs.ends_episodes);
-        if !plays {
-            return Ok(None);
+        let seeded = self.spec.base_seed.is_some()
+            || self
+                .spec
+                .max_episodes
+                .is_some_and(|episodes| self.spec.episode_seeds.len() as u64 >= episodes);
+        let why = if !switched_on() {
+            Some(NoPlay::Switch)
+        } else if !self.env.plays() || (env_chunk > 1 && !self.env.plans()) {
+            Some(NoPlay::Env)
+        } else if !self.scheduled || self.schedule.replan_every() <= 1 {
+            Some(NoPlay::Cadence)
+        } else if needs.reaches_env {
+            Some(NoPlay::ReachesEnv)
+        } else if per_tick_transform || (whole_vector && needs.transforms_actions) {
+            Some(NoPlay::Transform)
+        } else if self.spec.max_episode_seconds.is_some() {
+            Some(NoPlay::TimeCap)
+        } else if needs.ends_episodes && !seeded {
+            Some(NoPlay::Unseeded)
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Ok(Transport::PerTick(why));
         }
         let groups = if self.spec.subset_step {
             self.spec.num_envs.max(1) as u64
         } else {
             1
         };
-        Ok(Some(StreamPlan {
+        Ok(Transport::Plays(StreamPlan {
             observe_every: needs.every_tick || self.deliver_history,
             budget: PLAY_REPLY_BUDGET.min(REPLY_WINDOW / groups),
         }))
@@ -362,7 +422,7 @@ where
         let plan = if block_start {
             let cap = views.first().and_then(|view| view.cap).unwrap_or(u64::MAX);
             let count = u64::from(env_chunk).min(cap.saturating_sub(lane_step)) as usize;
-            if self.hooks.stream_needs().transforms_actions {
+            if self.needs.transforms_actions {
                 self.transform_ahead(&mut groups[gid], event, count.saturating_sub(1))
                     .await?;
             }
@@ -484,7 +544,7 @@ where
                 })
             })
             .collect();
-        if groups[gid].per_lane.is_empty() && self.hooks.stream_needs().transforms_actions {
+        if groups[gid].per_lane.is_empty() && self.needs.transforms_actions {
             self.transform_ahead(&mut groups[gid], event, more).await?;
         }
         let mut actions = vec![dispatched.action];

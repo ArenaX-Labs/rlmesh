@@ -935,7 +935,7 @@ def check(
                                 "rlmesh::BatchOptions",
                                 "rlmesh::Error::Attached",
                                 "rlmesh::RunHooks::artifacts",
-                                "rlmesh::RunHooks::chunk_safe",
+                                "rlmesh::RunHooks::transforms_actions",
                                 "rlmesh::RunHooks::observes",
                                 "rlmesh::RunHooks::take_flow",
                                 "rlmesh::RunHooks::transform_action",

@@ -399,7 +399,9 @@ async fn both_ways(
     hooks: Arc<dyn RuntimeHooks>,
     tweak: &Tweak,
 ) -> (Ran, Ran) {
-    let voids = hooks.stream_needs().ends_episodes;
+    let voids = hooks
+        .stream_needs(&rlmesh::binding::runtime::RuntimeEnvContext::default())
+        .ends_episodes;
     let off = run(shape, pace, Arc::clone(&hooks), tweak, false).await;
     let on = run(shape, pace, hooks, tweak, true).await;
     let common = common_episodes([&on.outcome, &off.outcome]);
@@ -592,11 +594,12 @@ impl RuntimeHooks for Watching {
         }
     }
 
-    fn stream_needs(&self) -> StreamNeeds {
+    fn stream_needs(&self, _route: &rlmesh::binding::runtime::RuntimeEnvContext) -> StreamNeeds {
         let mut needs = StreamNeeds::none();
         needs.every_tick = true;
         needs.ends_episodes = self.end_at.is_some();
         needs.transforms_actions = self.transforms;
+        needs.transforms_ahead = self.transforms;
         needs.renders = self
             .renders
             .map(rlmesh::binding::runtime::RenderNeeds::every);
@@ -829,18 +832,13 @@ impl rlmesh::Policy for Chunked {
     }
 }
 
-/// The toy's step recorder, declared safe for plays: it transforms nothing and never reaches the
-/// env.
+/// The toy's step recorder: a Rust hook that overrides nothing but `on_step`.
 #[derive(Default)]
 struct SafeSteps(toy::Steps);
 
 impl rlmesh::RunHooks for SafeSteps {
     fn on_step(&mut self, event: &rlmesh::StepEvent) -> rlmesh::Result<Flow> {
         self.0.on_step(event)
-    }
-
-    fn chunk_safe(&self) -> bool {
-        true
     }
 }
 
@@ -900,4 +898,100 @@ fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
         assert_eq!(off.0.len(), 5);
     }
     server.shutdown().unwrap();
+}
+
+/// The toy, declaring a chunk of 2 and recording the length of every plan it is handed.
+struct PlannedToy {
+    toy: toy::Toy,
+    plans: Arc<Mutex<Vec<usize>>>,
+}
+
+impl rlmesh::Env for PlannedToy {
+    fn observation_space(&self) -> rlmesh::spaces::Space {
+        self.toy.observation_space()
+    }
+
+    fn action_space(&self) -> rlmesh::spaces::Space {
+        self.toy.action_space()
+    }
+
+    fn metadata(&self) -> Option<rlmesh::Metadata> {
+        let mut metadata = rlmesh::Metadata::new();
+        metadata.insert(rlmesh::ENV_CHUNK_KEY, rlmesh::Value::Int(2));
+        Some(metadata)
+    }
+
+    fn reset(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&rlmesh::InfoDict>,
+    ) -> rlmesh::Result<(rlmesh::Value, rlmesh::InfoDict)> {
+        self.toy.reset(seed, options)
+    }
+
+    fn step(
+        &mut self,
+        action: Option<rlmesh::Value>,
+    ) -> rlmesh::Result<(rlmesh::Value, f64, bool, bool, rlmesh::InfoDict)> {
+        self.toy.step(action)
+    }
+
+    fn plan(&mut self, actions: &[rlmesh::Value]) -> rlmesh::Result<()> {
+        self.plans.lock().unwrap().push(actions.len());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served() {
+    use rlmesh::{EnvServer, EnvServerOptions, Model, ModelOptions, RunOptions};
+    let _env = lock();
+    switch(true);
+    let model = Model::new(Chunked, ModelOptions::default()).unwrap();
+    fn options(steps: &mut SafeSteps) -> RunOptions<'_> {
+        RunOptions {
+            seeds: Some(vec![3, 11, 4]),
+            hooks: Some(steps as &mut dyn rlmesh::RunHooks),
+            ..Default::default()
+        }
+    }
+    let plans = Arc::new(Mutex::new(Vec::new()));
+    let mut env = PlannedToy {
+        toy: toy::Toy::new(),
+        plans: Arc::clone(&plans),
+    };
+    let mut local = SafeSteps::default();
+    let ran = model.run(&mut env, options(&mut local)).unwrap();
+    assert_eq!(ran.episodes.len(), 3);
+    assert!(!plans.lock().unwrap().is_empty());
+    assert!(
+        !ran.telemetry.iter().any(|row| row.op == "env.play"),
+        "an env object in this process steps one request per tick"
+    );
+
+    let served = Arc::new(Mutex::new(Vec::new()));
+    let server = EnvServer::new(
+        PlannedToy {
+            toy: toy::Toy::new(),
+            plans: Arc::clone(&served),
+        },
+        EnvServerOptions {
+            address: Some("127.0.0.1:0/planned".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    server.start().unwrap();
+    let mut remote = SafeSteps::default();
+    let over_wire = model.run(server.address(), options(&mut remote)).unwrap();
+    server.shutdown().unwrap();
+    assert!(
+        over_wire
+            .telemetry
+            .iter()
+            .any(|row| row.op == "env.play" && row.metric == "rpc.total"),
+        "a served env plays its chunks"
+    );
+    assert_eq!(*served.lock().unwrap(), *plans.lock().unwrap());
+    assert_eq!(remote.0.rows, local.0.rows);
 }

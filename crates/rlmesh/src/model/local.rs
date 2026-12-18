@@ -199,7 +199,10 @@ where
     }
     Ok(RuntimeReport {
         advisories,
-        clock: Some(clock),
+        clock: Some(crate::clock::ClockSummary {
+            transport: report.transport.clone(),
+            ..clock
+        }),
         ..report
     })
 }
@@ -720,6 +723,7 @@ pub(crate) fn empty_report() -> RuntimeReport {
         },
         advisories: Vec::new(),
         clock: None,
+        transport: None,
     }
 }
 

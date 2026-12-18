@@ -245,6 +245,8 @@ pub struct RuntimeDriver<E, M> {
     instruction_leaf: Option<(usize, rlmesh_spaces::SpaceSpec)>,
     stream: Option<play::StreamPlan>,
     renders: Option<crate::run::runtime::hooks::RenderNeeds>,
+    needs: crate::run::runtime::hooks::StreamNeeds,
+    transport: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,6 +413,8 @@ where
             instruction_leaf: None,
             stream: None,
             renders: None,
+            needs: crate::run::runtime::hooks::StreamNeeds::unknown(),
+            transport: None,
         }
     }
 

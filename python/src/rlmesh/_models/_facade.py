@@ -15,6 +15,7 @@ from ._eval import (
     StepEvent,
     StopRun,
     TelemetryRow,
+    action_transformer,
     artifact_tap,
     overrides_transforms,
 )
@@ -96,9 +97,9 @@ class FacadeHookRelay:
         """Whether a hook or the viewer reads the run: neither means nothing observes it."""
         return self.hooks is not None or self._viewer() is not None
 
-    def chunk_safe(self) -> bool:
-        """Whether the hooks and the viewer transform nothing, so a remote env may play chunks."""
-        return not self.wants_transforms()
+    def transforms_actions(self) -> str | None:
+        """The name of the hook that transforms actions, if one does."""
+        return action_transformer(self.hooks) if self.hooks is not None else None
 
     def artifacts(self) -> Any:
         return artifact_tap(self.hooks)
@@ -233,7 +234,7 @@ class EnvTarget:
         self._lent = contextlib.ExitStack()
         self._previous: tuple[Any, Any, Any] | None = None
 
-    def open(self) -> tuple[str, bool]:
+    def open(self) -> tuple[str, bool, bool]:
         from .._sandbox.session import SandboxLifecycle
         from ._connect import factory_env, local_edition
 
@@ -246,13 +247,13 @@ class EnvTarget:
         kind, payload = self.kind, self.payload
         self.env = None if self.owned else payload
         if kind == "address":
-            return cast(str, payload), True
+            return cast(str, payload), True, False
         if kind == "handle":
             if isinstance(payload, SandboxLifecycle):
                 if self.context is not None:
                     self.context.bind_client(payload, local=False)
                 address = self._lent.enter_context(payload._lent())  # pyright: ignore[reportPrivateUsage]
-                return address, False
+                return address, False, False
             if self.binding:
                 from .._upgrade import removed
 
@@ -277,7 +278,7 @@ class EnvTarget:
                 )
             if self.context is not None:
                 self.context.bind_client(payload, local=False)
-            return address, False
+            return address, False, False
         edition = local_edition(payload)
         if kind == "factory":
             self.env = factory_env(payload)
@@ -286,7 +287,7 @@ class EnvTarget:
         if self.context is not None:
             self.context.bind_client(self.env)
             self.context.contract = self.server.env_contract
-        return self.server.address, False
+        return self.server.address, False, True
 
     def release(self, close_env: bool) -> None:
         try:

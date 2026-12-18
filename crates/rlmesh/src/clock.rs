@@ -273,6 +273,7 @@ impl Stepped {
             env_chunk: schedule.env_chunk(),
             latency: schedule.latency(),
             note: None,
+            transport: None,
         };
         Ok((schedule, summary))
     }
@@ -435,6 +436,9 @@ pub struct ClockSummary {
     /// Why the run followed other settings than the clock asked for, or how merged runs'
     /// clocks differ.
     pub note: Option<String>,
+    /// How the env took the run's ticks: it played chunks of them, one request per replan, or
+    /// took one request per tick, and why; `None` when the run never reached its first reset.
+    pub transport: Option<String>,
 }
 
 impl ClockSummary {
@@ -443,8 +447,13 @@ impl ClockSummary {
             .tick_hz
             .map(|hz| format!(" at {} Hz", number(hz)))
             .unwrap_or_default();
+        let transport = self
+            .transport
+            .as_ref()
+            .map(|transport| format!(", env {transport}"))
+            .unwrap_or_default();
         format!(
-            "replan every {}, latency {}{rate}",
+            "replan every {}, latency {}{rate}{transport}",
             ticks_text(self.replan_every),
             ticks_text(self.latency)
         )
@@ -488,6 +497,9 @@ impl fmt::Display for ClockSummary {
                 millis(self.latency)
             )?,
             ClockKind::Wall => writeln!(f, "latency   real, measured per chunk")?,
+        }
+        if let Some(transport) = &self.transport {
+            writeln!(f, "env       {transport}")?;
         }
         write!(f, "late      {late}")?;
         if let Some(note) = &self.note {

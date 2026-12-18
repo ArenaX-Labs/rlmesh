@@ -333,6 +333,9 @@ pub struct RuntimeReport {
     /// The clock the run followed, resolved against its env and model; `None` for a driver
     /// built directly, which is handed its schedule.
     pub clock: Option<crate::clock::ClockSummary>,
+    /// How the env took the route's ticks, as [`ClockSummary::transport`](crate::clock::ClockSummary::transport)
+    /// reports it; `None` when the route never reached its first reset.
+    pub transport: Option<String>,
 }
 
 /// Per-op timeouts and the telemetry window for one session. Serialized with

@@ -159,12 +159,11 @@ pub trait RunHooks: Send {
         None
     }
 
-    /// Whether the hook transforms nothing and reaches the env only through its callbacks, so
-    /// a run against a remote env may play chunks of ticks on the env's side: every callback
-    /// still comes in tick order with every tick's observation.
+    /// The hook's name when it transforms actions ([`Self::transform_action`]); a binding's
+    /// hook object says so for the hook it wraps.
     #[doc(hidden)]
-    fn chunk_safe(&self) -> bool {
-        false
+    fn transforms_actions(&self) -> Option<String> {
+        None
     }
 
     /// Whether the hook reads anything of the run or may end an episode: a binding's hook

@@ -1098,6 +1098,25 @@ gap = "G-35"
 status = "missing"
 gap = "G-35"
 
+["rlmesh:ClockSummary.transport"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.transport".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::transport"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.transport".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.transport".cpp]
+status = "missing"
+gap = "G-35"
+
 ["rlmesh:BuildInfo"]
 area = "core"
 rule = ["R-4"]
@@ -19753,7 +19772,7 @@ rust = [
   { path = "rlmesh::serve_options::BatchOptions::max_in_flight_batches", rule = "R-25" },
   { path = "rlmesh::Error::Attached", rule = "R-12" },
   { path = "rlmesh::RunHooks::artifacts", rule = "R-25" },
-  { path = "rlmesh::RunHooks::chunk_safe", rule = "R-25" },
+  { path = "rlmesh::RunHooks::transforms_actions", rule = "R-25" },
   { path = "rlmesh::RunHooks::observes", rule = "R-25" },
   { path = "rlmesh::RunHooks::take_flow", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_action", rule = "R-25" },

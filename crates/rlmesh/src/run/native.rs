@@ -356,23 +356,27 @@ async fn run_body(
     if plan.budget == 0 {
         return Ok(RunResult::default());
     }
-    let chunk_safe = hooks.as_deref().map_or((false, true), |hooks| {
-        (hooks.chunk_safe(), hooks.observes())
-    });
     let (port, mut queue) = caller_channel();
     let mut env = env.0;
     let mut adapted = None;
     let mut over_wire = matches!(env, EnvKind::Address(_));
+    let mut adapted_local = false;
     if let EnvKind::Adapted(adapter) = env {
         let mut owned = crate::binding::model::OwnedTarget::new(adapter, plan.close_env);
         let target = mode.call(|| owned.open(crate::binding::model::caller_port(port.clone())))?;
         over_wire = target.close_over_wire;
+        adapted_local = target.local;
         env = EnvKind::Address(target.address);
         adapted = Some(owned);
     }
     if let EnvKind::Address(address) = &env {
         super::options::check_address_close(address, plan.close_env && over_wire)?;
     }
+    let facts = hooks.as_deref().map(|hooks| HookFacts {
+        observes: hooks.observes(),
+        transformer: hooks.transforms_actions(),
+        env_local: false,
+    });
     let remote = match &env {
         EnvKind::Address(address) => Some(Dial {
             address: address.clone(),
@@ -444,7 +448,7 @@ async fn run_body(
         }
         (None, None) => return Err(Error::Internal("env target without an env".to_string())),
     };
-    let is_local = local.is_some();
+    let is_local = local.is_some() || adapted_local;
     let run = LocalRun {
         address: dial.address.clone(),
         episodes: plan.budget,
@@ -462,7 +466,12 @@ async fn run_body(
     let runtime_hooks: Arc<dyn RuntimeHooks> = match &relay {
         Some(relay) => {
             relay.attach(port.clone());
-            relay.declare(chunk_safe, is_local);
+            if let Some(facts) = facts {
+                relay.declare(HookFacts {
+                    env_local: is_local,
+                    ..facts
+                });
+            }
             Arc::clone(relay) as Arc<dyn RuntimeHooks>
         }
         None => Arc::new(crate::run::runtime::NoopRuntimeHooks),
@@ -649,9 +658,15 @@ pub(crate) struct HookRelay {
     context: Arc<LibraryContext>,
     flows: Mutex<Flows>,
     artifacts: Mutex<Option<ArtifactTap>>,
-    chunk_safe: std::sync::atomic::AtomicBool,
-    env_local: std::sync::atomic::AtomicBool,
-    observes: std::sync::atomic::AtomicBool,
+    facts: Mutex<Option<HookFacts>>,
+}
+
+/// What a run's hooks do with it, as they declared before its first reset.
+#[derive(Clone, Debug)]
+struct HookFacts {
+    observes: bool,
+    transformer: Option<String>,
+    env_local: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -696,19 +711,14 @@ impl HookRelay {
             context,
             flows: Mutex::default(),
             artifacts: Mutex::default(),
-            chunk_safe: std::sync::atomic::AtomicBool::new(false),
-            env_local: std::sync::atomic::AtomicBool::new(true),
-            observes: std::sync::atomic::AtomicBool::new(true),
+            facts: Mutex::default(),
         }
     }
 
     /// Takes what the run's hooks declare, and whether the run's env is an object in this
     /// process, for [`RuntimeHooks::stream_needs`].
-    fn declare(&self, (chunk_safe, observes): (bool, bool), env_local: bool) {
-        use std::sync::atomic::Ordering;
-        self.chunk_safe.store(chunk_safe, Ordering::Relaxed);
-        self.observes.store(observes, Ordering::Relaxed);
-        self.env_local.store(env_local, Ordering::Relaxed);
+    fn declare(&self, facts: HookFacts) {
+        *lock(&self.facts) = Some(facts);
     }
 
     async fn record(
@@ -878,15 +888,23 @@ impl HookRelay {
 
 #[async_trait]
 impl RuntimeHooks for HookRelay {
-    fn stream_needs(&self) -> crate::run::runtime::StreamNeeds {
-        use std::sync::atomic::Ordering;
-        if !self.observes.load(Ordering::Relaxed) {
-            return crate::run::runtime::StreamNeeds::none();
+    fn stream_needs(
+        &self,
+        _route: &crate::run::runtime::RuntimeEnvContext,
+    ) -> crate::run::runtime::StreamNeeds {
+        use crate::run::runtime::StreamNeeds;
+        let Some(facts) = lock(&self.facts).clone() else {
+            return StreamNeeds::unknown();
+        };
+        if !facts.observes {
+            return StreamNeeds::none();
         }
-        let mut needs = crate::run::runtime::StreamNeeds::unknown();
-        needs.chunk_safe =
-            self.chunk_safe.load(Ordering::Relaxed) && !self.env_local.load(Ordering::Relaxed);
-        needs.transforms_actions = !needs.chunk_safe;
+        let mut needs = StreamNeeds::none();
+        needs.every_tick = true;
+        needs.ends_episodes = true;
+        needs.transforms_actions = facts.transformer.is_some();
+        needs.transformer = facts.transformer;
+        needs.reaches_env = facts.env_local;
         needs
     }
 

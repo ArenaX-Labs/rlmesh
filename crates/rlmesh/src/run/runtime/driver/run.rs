@@ -139,6 +139,7 @@ where
                     telemetry: final_snapshot,
                     advisories: Vec::new(),
                     clock: None,
+                    transport: self.transport.clone(),
                 })
             }
             Err(error) => {
@@ -183,8 +184,25 @@ where
             }
         );
 
-        self.stream = self.stream_plan()?;
-        self.renders = self.hooks.stream_needs().renders;
+        self.needs = self.hooks.stream_needs(&state.env_context());
+        self.renders = self.needs.renders;
+        let transport = self.stream_plan()?;
+        self.stream = match transport {
+            super::play::Transport::Plays(stream) => Some(stream),
+            super::play::Transport::PerTick(_) => None,
+        };
+        self.transport = Some(transport.to_string());
+        fan_out_event!(
+            self,
+            log,
+            crate::run::runtime::hooks::LogEvent {
+                session_id: state.session_id().to_string(),
+                route: state.env_context(),
+                level: crate::run::runtime::hooks::LogLevel::Info,
+                message: format!("env transport: {transport}"),
+                source: Some("runtime".to_string()),
+            }
+        );
         let mut groups = self.groups();
         let group_count = groups.len();
         for gid in 0..group_count {

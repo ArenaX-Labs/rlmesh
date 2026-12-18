@@ -606,6 +606,23 @@ def overrides_transforms(hooks: RunHooks) -> bool:
     )
 
 
+def action_transformer(hooks: RunHooks) -> str | None:
+    """The class name of the first hook that overrides ``transform_action``, if any."""
+    if isinstance(hooks, _HookList):
+        return next(
+            (
+                name
+                for hook in hooks.hooks
+                if (name := action_transformer(hook)) is not None
+            ),
+            None,
+        )
+    kind = type(hooks)
+    if kind.transform_action is RunHooks.transform_action:
+        return None
+    return kind.__qualname__
+
+
 def artifact_tap(hooks: RunHooks | None) -> Any:
     """The first hook's artifact-tree writer (``Recorder.record``), if any."""
     listed = hooks.hooks if isinstance(hooks, _HookList) else (hooks,)

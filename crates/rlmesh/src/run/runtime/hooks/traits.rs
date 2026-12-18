@@ -7,8 +7,8 @@ use crate::run::Flow;
 
 use super::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, LogEvent,
-    ObservationEmittedEvent, SessionEndedEvent, SessionFailedEvent, SessionStartedEvent,
-    StepCompletedEvent, TelemetrySnapshotEvent,
+    ObservationEmittedEvent, RuntimeEnvContext, SessionEndedEvent, SessionFailedEvent,
+    SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent,
 };
 
 /// Error returned by a [`RuntimeHooks`] callback.
@@ -26,31 +26,36 @@ pub struct NoopRuntimeHooks;
 
 #[async_trait]
 impl RuntimeHooks for NoopRuntimeHooks {
-    fn stream_needs(&self) -> StreamNeeds {
+    fn stream_needs(&self, _route: &RuntimeEnvContext) -> StreamNeeds {
         StreamNeeds::none()
     }
 }
 
-/// What an observer needs of a route whose env plays a chunk of ticks per request and streams
-/// them back: the driver plays chunks only for an observer that declares itself safe for it,
-/// and asks the env for what the observer reads.
+/// What an observer does with a route, as separate facts, for a route whose env may play a
+/// chunk of ticks per request: the driver plays chunks only where none of them can tell, and asks
+/// the env for what the observer reads. Each fact defaults to the careful value
+/// ([`StreamNeeds::unknown`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamNeeds {
-    /// It reaches the env only through its events, so it cannot see the env ahead of the tick
-    /// an event is for; and its [`RuntimeHooks::transform_action`] may run for every tick of a
-    /// chunk, in tick order, before the first of them is played.
-    pub chunk_safe: bool,
-    /// It transforms actions.
-    pub transforms_actions: bool,
     /// It reads every tick's observation.
     pub every_tick: bool,
+    /// It transforms actions ([`RuntimeHooks::transform_action`]).
+    pub transforms_actions: bool,
+    /// Its action transform may run for every tick of a chunk, in tick order, before the first
+    /// of them is played: it depends on nothing those ticks change.
+    pub transforms_ahead: bool,
     /// It may end an episode or stop the route ([`RuntimeHooks::directive`]).
     pub ends_episodes: bool,
+    /// It may reach the env other than through its events: a live env object in this process,
+    /// or its render, which a played tick would show ahead of the tick an event is for.
+    pub reaches_env: bool,
     /// The renders it reads, on [`StepCompletedEvent::renders`](super::StepCompletedEvent):
     /// each lane's frame right after every `n`th step of its episode. The driver takes them
     /// in the env's stream, or right after each step, so the frame is always the step's.
     pub renders: Option<RenderNeeds>,
+    /// The hook a refusal names when it transforms actions one tick at a time.
+    pub transformer: Option<String>,
 }
 
 /// Which renders an observer reads.
@@ -72,26 +77,31 @@ impl RenderNeeds {
 }
 
 impl StreamNeeds {
-    /// An observer that has not declared what it needs: the driver steps the env one request
-    /// per tick, as for every observer before chunks were played.
+    /// An observer that has not said what it does: the driver steps the env one request per
+    /// tick.
     pub fn unknown() -> Self {
         Self {
-            chunk_safe: false,
-            transforms_actions: true,
             every_tick: true,
+            transforms_actions: true,
+            transforms_ahead: false,
             ends_episodes: true,
+            reaches_env: true,
             renders: None,
+            transformer: None,
         }
     }
 
-    /// An observer that needs nothing: it reads no tick, transforms nothing and ends nothing.
+    /// An observer that does nothing with the route: it reads no tick, transforms nothing, ends
+    /// nothing and never reaches the env.
     pub fn none() -> Self {
         Self {
-            chunk_safe: true,
-            transforms_actions: false,
             every_tick: false,
+            transforms_actions: false,
+            transforms_ahead: false,
             ends_episodes: false,
+            reaches_env: false,
             renders: None,
+            transformer: None,
         }
     }
 }
@@ -183,10 +193,10 @@ pub trait RuntimeHooks: Send + Sync {
         Flow::Continue
     }
 
-    /// What the observer needs of a route whose env plays chunks of ticks; by default
-    /// [`StreamNeeds::unknown`], which keeps the route on one request per tick. Asked once per
-    /// route, before its first reset.
-    fn stream_needs(&self) -> StreamNeeds {
+    /// What the observer does with `route`, a route whose env may play chunks of ticks; by
+    /// default [`StreamNeeds::unknown`], which keeps the route on one request per tick. Asked
+    /// once per route, before its first reset.
+    fn stream_needs(&self, _route: &RuntimeEnvContext) -> StreamNeeds {
         StreamNeeds::unknown()
     }
 }

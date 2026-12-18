@@ -312,14 +312,14 @@ impl RunHooks for PyFacadeHooks {
         })
     }
 
-    fn chunk_safe(&self) -> bool {
-        self.relay.as_ref().is_some_and(|relay| {
+    fn transforms_actions(&self) -> Option<String> {
+        self.relay.as_ref().and_then(|relay| {
             Python::attach(|py| {
                 relay
                     .bind(py)
-                    .call_method0("chunk_safe")
-                    .and_then(|safe| safe.extract::<bool>())
-                    .unwrap_or(false)
+                    .call_method0("transforms_actions")
+                    .and_then(|name| name.extract::<Option<String>>())
+                    .unwrap_or_else(|_| Some("a hook".into()))
             })
         })
     }
@@ -486,10 +486,11 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
         crate::server::py_environment::with_facade_caller(caller, self.error.clone(), || {
             Python::attach(|py| {
                 let out = self.target.bind(py).call_method0("open")?;
-                let (address, close_over_wire) = out.extract()?;
+                let (address, close_over_wire, local) = out.extract()?;
                 Ok(rlmesh::binding::model::AdaptedEnv {
                     address,
                     close_over_wire,
+                    local,
                 })
             })
         })
@@ -534,6 +535,7 @@ impl rlmesh::binding::model::EnvAdapter for AddressTarget {
         Ok(rlmesh::binding::model::AdaptedEnv {
             address: self.address.clone(),
             close_over_wire: true,
+            local: false,
         })
     }
     fn release(&mut self, _: bool) -> rlmesh::Result<()> {

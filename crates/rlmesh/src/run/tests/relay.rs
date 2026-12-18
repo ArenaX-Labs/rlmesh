@@ -52,9 +52,10 @@ fn an_observer_needs_every_tick_and_no_stream_unless_it_says_otherwise() {
     struct Silent;
     #[async_trait::async_trait]
     impl RuntimeHooks for Silent {}
-    assert_eq!(Silent.stream_needs(), StreamNeeds::unknown());
-    assert!(!StreamNeeds::unknown().chunk_safe);
+    let route = RuntimeEnvContext::default();
+    assert_eq!(Silent.stream_needs(&route), StreamNeeds::unknown());
+    assert!(StreamNeeds::unknown().reaches_env);
     assert!(StreamNeeds::unknown().every_tick);
-    assert_eq!(NoopRuntimeHooks.stream_needs(), StreamNeeds::none());
+    assert_eq!(NoopRuntimeHooks.stream_needs(&route), StreamNeeds::none());
     assert!(!StreamNeeds::none().every_tick);
 }
