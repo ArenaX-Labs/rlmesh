@@ -565,7 +565,7 @@ pub(crate) fn describe(
     Ok(LockstepDescription {
         parts,
         spec_version: SPEC_VERSION,
-        clocks: vec![ClockMode::Virtual],
+        clocks: vec![ClockMode::Stepped],
         chunk_ticks: 0,
         tick_hz: crate::clock::declared_tick_hz(&map.info.contract)
             .ok()
@@ -1215,6 +1215,10 @@ pub(crate) async fn reach(
             )));
         }
     };
+    if let Err(why) = runnable(&description, &robot) {
+        connection.close().await;
+        return Err(GymError::Config(why));
+    }
     let link = Arc::new(PairLink {
         open: tokio::sync::RwLock::new(Some(connection)),
         closing: CancellationToken::new(),
@@ -1225,6 +1229,28 @@ pub(crate) async fn reach(
         link,
         description,
     }))
+}
+
+/// Why a driver of this build cannot run the env `description` describes: it steps an env, so
+/// the env must list the stepped clock.
+fn runnable(description: &LockstepDescription, robot: &ParticipantId) -> Result<(), String> {
+    if !description.clocks.contains(&ClockMode::Stepped) {
+        let listed: Vec<&str> = description.clocks.iter().map(|c| clock_name(*c)).collect();
+        return Err(format!(
+            "env {robot:?} runs under the clocks [{}]; this driver steps an env, which needs the \
+             stepped clock: serve it with a build of this release",
+            listed.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn clock_name(clock: ClockMode) -> &'static str {
+    match clock {
+        ClockMode::Wall => "wall",
+        ClockMode::Virtual => "virtual",
+        ClockMode::Stepped => "stepped",
+    }
 }
 
 /// Whether this machine has the key of a keyless address ([`keyed_by`]).

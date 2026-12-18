@@ -23,8 +23,8 @@ use rlmesh_session::spec::{Kind, RunOptions};
 use rlmesh_session::transport::{Endpoints, TransportTuning, zenoh_config};
 use rlmesh_session::wire::version::CLOCK_LOCKSTEP;
 use rlmesh_session::wire::{
-    AuthoritySnapshot, ChannelId, CtlStatus, Epoch, Fingerprint, LeaseToken, Mode, PartSpec,
-    ParticipantId, PriorityClass, RobotClock, Role, SessionKeys,
+    AuthoritySnapshot, ChannelId, ClockMode, CtlStatus, Epoch, Fingerprint, LeaseToken, Mode,
+    PartSpec, ParticipantId, PriorityClass, RobotClock, Role, SessionKeys,
 };
 use rlmesh_session::{Participant, SessionError, Transport};
 use tokio_util::sync::CancellationToken;
@@ -1062,11 +1062,7 @@ pub async fn connect_model(
                 .map(ModelTarget::Gym);
         }
         let wall = match &reached {
-            Reached::Pair(paired) => !paired
-                .description
-                .participant
-                .as_ref()
-                .is_some_and(|p| p.supports.iter().any(|s| s == CLOCK_LOCKSTEP)),
+            Reached::Pair(paired) => !paired.description.clocks.contains(&ClockMode::Stepped),
             Reached::Session(attached) => {
                 attached.participant.authority().is_some_and(|snapshot| {
                     snapshot

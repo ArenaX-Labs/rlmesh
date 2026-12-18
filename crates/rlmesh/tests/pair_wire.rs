@@ -1,0 +1,103 @@
+//! What a served env and model state on the pair channel, and what a driver refuses there.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::sync::Arc;
+
+use common::CatalogEnv;
+use rlmesh::lockstep::{ConnectOptions, GymError, ServeOptions};
+use rlmesh_session::channel::{self, Call, DialOptions, ListenOptions, Serving, handler_fn};
+use rlmesh_session::wire::{Answer, ClockMode, LockstepDescription, Operation, ServerKind};
+use rlmesh_spaces::AutoresetMode;
+use tokio_util::sync::CancellationToken;
+
+async fn serve_env(name: &str) -> (String, CancellationToken) {
+    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"), false)
+        .await
+        .unwrap();
+    assert!(!binding.is_session());
+    let address = binding.address();
+    let cancel = CancellationToken::new();
+    tokio::spawn(binding.serve(
+        Arc::new(CatalogEnv::new(1, AutoresetMode::Disabled, false)),
+        ServeOptions::default(),
+        cancel.clone(),
+    ));
+    (address, cancel)
+}
+
+fn over_the_wire() -> ConnectOptions {
+    ConnectOptions {
+        direct: false,
+        ..ConnectOptions::default()
+    }
+}
+
+fn dial() -> DialOptions {
+    DialOptions {
+        ride: false,
+        ..DialOptions::default()
+    }
+}
+
+/// A pair server that answers a describe with `description` and nothing else.
+async fn describing(description: LockstepDescription) -> Serving {
+    let description = Arc::new(description);
+    channel::listen(
+        "127.0.0.1:0/eval/odd",
+        ServerKind::Env,
+        handler_fn(move |call: Call| {
+            let description = description.clone();
+            async move {
+                match call.operation {
+                    Operation::EnvDescribe => {
+                        Ok(Answer::EnvDescription(Box::new((*description).clone())))
+                    }
+                    _ => Err(rlmesh_session::wire::CtlError::new(
+                        rlmesh_session::wire::CtlStatus::Unsupported,
+                        "a describe only",
+                    )),
+                }
+            }
+        }),
+        ListenOptions::default(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_served_env_describes_itself_as_stepped() {
+    let (address, cancel) = serve_env("stepped").await;
+    let connection = channel::connect(&address, ServerKind::Env, dial())
+        .await
+        .unwrap();
+    let Answer::EnvDescription(description) =
+        connection.call(Operation::EnvDescribe).await.unwrap()
+    else {
+        panic!("not a description");
+    };
+    assert_eq!(description.clocks, vec![ClockMode::Stepped]);
+    connection.close().await;
+    cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_refuses_an_env_without_the_stepped_clock_naming_both() {
+    let serving = describing(LockstepDescription {
+        clocks: vec![ClockMode::Wall],
+        lanes: 1,
+        ..LockstepDescription::default()
+    })
+    .await;
+    let err = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire())
+        .await
+        .err()
+        .expect("refused");
+    let why = err.to_string();
+    assert!(matches!(err, GymError::Config(_)), "{err:?}");
+    assert!(why.contains("[wall]") && why.contains("stepped"), "{why}");
+    serving.close().await;
+}
