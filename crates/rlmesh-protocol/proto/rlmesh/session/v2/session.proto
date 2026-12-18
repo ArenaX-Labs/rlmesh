@@ -1628,13 +1628,12 @@ message LockstepPlay {
   // once. Every lane must be one of the play's lanes. A lane the env renders nothing for is left
   // out of the reply.
   repeated TickLanes renders = 7;
-  reserved 8, 9, 11;
   // The longest the env may hold a played tick before sending it, in microseconds (0: the env's
   // own bound, at most 10 ms). The env may pack ticks that are ready together, and sends at once
   // a tick in observe_at or renders and the tick it stops at.
-  uint32 max_hold_us = 10;
+  uint32 max_hold_us = 8;
   // The most bytes one reply may hold before it is sent (0: the env's own bound, at most 4 MiB).
-  uint32 max_reply_bytes = 12;
+  uint32 max_reply_bytes = 9;
 }
 
 // The lanes to render after one tick of a play.
