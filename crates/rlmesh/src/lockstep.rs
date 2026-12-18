@@ -54,13 +54,16 @@ pub use client::{Keep, LeafStep, LockstepClient};
 pub use error::GymError;
 pub use exchange::{DirectLink, Gate, Limited, LockstepHandler, LockstepLink, Request, ZenohLink};
 pub use map::{GymEnvInfo, GymMap};
-pub use model::{ModelBinding, ModelConnection, ModelLink, ModelService, ServedModel};
+pub use model::{
+    ModelBinding, ModelConnection, ModelLink, ModelServerCounts, ModelServerProbe, ModelService,
+    ServedModel, model_dials,
+};
 pub use pair::{EnvBinding, PairLink, bind_env};
 pub use rlmesh_session::address::is_v2_address;
 pub use served::{GymEnv, Reset, Served, Step};
 pub use session::{
     ConnectOptions, Declared, Driven, LockstepAddress, LockstepBinding, ModelTarget, ServeOptions,
     bind, check, connect, connect_driver, connect_model, connect_view, local_run_session,
-    lockstep_robot_map, run_session, run_session_beside,
+    lockstep_robot_map,
 };
 pub use view::{Frame, GymView};

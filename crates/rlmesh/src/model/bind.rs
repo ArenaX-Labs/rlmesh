@@ -53,13 +53,11 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// Binds `handler` to the env at the session address `address`: the
-    /// model joins the env's session (at `invite_at` when set, as a run's
-    /// does) and resolves its route there.
+    /// Binds `handler` to the env at the session address `address` and
+    /// resolves its route.
     pub async fn connect(
-        mut handler: Box<dyn ModelHandler>,
+        handler: Box<dyn ModelHandler>,
         address: &str,
-        invite_at: Option<&str>,
         execution_horizon: u32,
     ) -> Result<Self> {
         let address = &crate::address::env_address(address);
@@ -86,9 +84,6 @@ impl Binding {
             )));
         }
         let client = connected.env.client().clone();
-        if let Some(session) = invite_at.or(connected.session.as_deref()) {
-            handler.join(session).await?;
-        }
         let driver_defaults = connected.driver_defaults().clone();
         let env_id = crate::mint_id();
         let setup = handler.route_setup();

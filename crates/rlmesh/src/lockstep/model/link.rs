@@ -1,338 +1,494 @@
-//! The driver side's way to a served model ([`ModelLink`]), a served model's
-//! placed address ([`ModelBinding`]), and a driver's connection to it.
+//! A served model on the pair channel: its server ([`ModelBinding`]), a driver's connection to
+//! it ([`ModelConnection`]) and the link its requests go over ([`ModelLink`]).
+//!
+//! A model server is a pair server of kind model with the shared policy: each driver dials it
+//! over one link, runs one handshake and sends sealed requests, pairwise with its own keys.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use rlmesh_session::address::{Address, LEASE_GRACE, Placed, SessionAddress, place};
-use rlmesh_session::segments::Segments;
-use rlmesh_session::transport::{Transport, payload_bytes, segmented_payload};
-use rlmesh_session::wire::codec::{decode_model_reply, encode_model_request_into};
-use rlmesh_session::wire::{
-    EndpointTiming, ModelReply, ModelRequest, ParticipantId, PriorityClass, Role,
+use futures::future::BoxFuture;
+use rlmesh_session::SessionError;
+use rlmesh_session::address::Address;
+use rlmesh_session::channel::{
+    self, Answers, Call, Connection, DialOptions, ListenOptions, Serving,
 };
-use rlmesh_session::{Participant, SessionError};
+use rlmesh_session::wire::timing::ns;
+use rlmesh_session::wire::{
+    Answer, CtlError, CtlStatus, EndpointTiming, ModelReply, ModelRequest, Operation,
+    ParticipantId, ServerKind,
+};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use zenoh::qos::{CongestionControl, Priority};
-use zenoh::query::ConsolidationMode;
+use tracing::info;
 
-use super::joins::{Joins, answer_in};
-use super::{ModelService, PROBE};
+use super::ModelService;
 use crate::lockstep::error::GymError;
-use crate::lockstep::session::{lockstep_transport, serve_while_hosted};
 use crate::model::handler::ModelHandler;
 
 /// How long a model query waits when the request sets no deadline.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The driver side's way to a served model: queries on `m/{model}`.
+/// How long a stopping server waits for the answers its last calls gave to leave.
+const REPLY_GRACE: Duration = Duration::from_millis(50);
+
+/// How long a driver redials a model that is at its limit of drivers or ended the dial.
+const BUSY_GRACE: Duration = Duration::from_secs(1);
+const REDIAL_EVERY: Duration = Duration::from_millis(20);
+
+type Answering =
+    Arc<dyn Fn(ModelRequest) -> BoxFuture<'static, (ModelReply, EndpointTiming)> + Send + Sync>;
+
 #[derive(Clone)]
-pub struct ModelLink {
-    session: Transport,
-    key: String,
+enum Phase {
+    Binding,
+    Serving(Answering),
+    Stopped,
 }
 
-impl ModelLink {
-    /// Waits until the model answers, probing every 20 ms for up to
-    /// `timeout`.
-    pub async fn wait_ready(&self, timeout: Duration) -> Result<(), GymError> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        let selector = format!("{}?{PROBE}", self.key);
-        loop {
-            let replies = self
-                .session
-                .control()
-                .get(&selector)
-                .consolidation(ConsolidationMode::None)
-                .timeout(Duration::from_millis(500))
-                .await
-                .map_err(|e| GymError::Closed(e.to_string()))?;
-            if let Ok(reply) = replies.recv_async().await
-                && reply.result().is_ok()
-            {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(GymError::Timeout(timeout));
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+/// What a model server's transport has seen, for tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelServerCounts {
+    /// Model requests its handler ran.
+    pub requests: u64,
+}
+
+struct PairModel {
+    ready: watch::Receiver<Phase>,
+    order: tokio::sync::RwLock<()>,
+    requests: AtomicU64,
+}
+
+impl PairModel {
+    async fn until_ready(&self) -> Option<Answering> {
+        let mut ready = self.ready.clone();
+        let phase = ready
+            .wait_for(|phase| !matches!(phase, Phase::Binding))
+            .await
+            .ok()?
+            .clone();
+        match phase {
+            Phase::Serving(answering) => Some(answering),
+            Phase::Binding | Phase::Stopped => None,
         }
     }
 
-    /// Sends one request and waits for its reply and what the model
-    /// measured answering it.
-    pub async fn call(
-        &self,
-        request: &ModelRequest,
-        timeout: Option<Duration>,
-    ) -> Result<(ModelReply, Option<EndpointTiming>), GymError> {
-        let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
-        let started = tokio::time::Instant::now();
-        let mut encoded = Segments::new();
-        encode_model_request_into(request, &mut encoded);
-        let replies = self
-            .session
-            .control()
-            .get(&self.key)
-            .payload(segmented_payload(encoded.finish()))
-            .consolidation(ConsolidationMode::None)
-            .priority(Priority::RealTime)
-            .congestion_control(CongestionControl::Block)
-            .express(true)
-            .timeout(timeout)
-            .await
-            .map_err(|e| GymError::Closed(e.to_string()))?;
-        // Replies ending before the timeout mean the server went away mid-request; at the timeout Zenoh answers its own error.
-        let ended = || {
-            if started.elapsed() + crate::lockstep::exchange::ENDED_EARLY < timeout {
-                GymError::Closed(
-                    "the served model went away before it answered: its server exited, left \
-                     the session, or the link to it was lost"
-                        .to_owned(),
-                )
-            } else {
-                GymError::Timeout(timeout)
+    /// Waits for the calls in flight to be answered, so a stop never drops an answer.
+    async fn drain(&self) {
+        if self.order.try_write().is_ok() {
+            return;
+        }
+        drop(self.order.write().await);
+        tokio::time::sleep(REPLY_GRACE).await;
+    }
+}
+
+struct PairHandler(Arc<PairModel>);
+
+impl channel::Handler for PairHandler {
+    async fn handle(&self, call: Call, answers: Answers) {
+        let arrived = std::time::Instant::now();
+        let model = &self.0;
+        let answering = tokio::select! {
+            ready = model.until_ready() => ready,
+            () = answers.cancelled() => return,
+        };
+        let Some(answering) = answering else {
+            answers.finish(Err(CtlError::new(
+                CtlStatus::NotReady,
+                "the model stopped serving",
+            )));
+            return;
+        };
+        let request = match call.operation {
+            Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }) => {
+                answers.finish(Err(CtlError::new(
+                    CtlStatus::Unsupported,
+                    "a model on the pair channel joins no session",
+                )));
+                return;
+            }
+            Operation::Model(request) => request,
+            Operation::Env(_) | Operation::EnvDescribe => {
+                answers.finish(Err(CtlError::new(
+                    CtlStatus::Unsupported,
+                    "a model server does not run env requests",
+                )));
+                return;
             }
         };
-        let reply = replies.recv_async().await.map_err(|_| ended())?;
-        match reply.result() {
-            Ok(sample) => Ok(decode_model_reply(payload_bytes(sample.payload()))?),
-            Err(_) => Err(ended()),
-        }
+        // The answer goes out under the guard, so a stopping server that took the write lock has
+        // every answer of its last calls.
+        let _order = model.order.read().await;
+        model.requests.fetch_add(1, Ordering::Relaxed);
+        let (reply, mut timing) = answering(request).await;
+        timing.total_ns = ns(arrived.elapsed());
+        answers.finish(Ok(Answer::Model(Box::new(reply), Some(timing))));
+    }
+
+    fn concurrent(&self) -> bool {
+        true
     }
 }
 
-/// A served model's participant address, its session placed.
+/// A served model's pair server, listening from [`bind`](Self::bind) on; it answers once
+/// [`serve`](Self::serve) gives it its service.
 pub struct ModelBinding {
-    session: SessionAddress,
+    serving: Arc<Serving>,
+    model: Arc<PairModel>,
+    ready: watch::Sender<Phase>,
     name: ParticipantId,
-    placed: Placed,
+    invite: String,
     requested: String,
 }
 
 impl std::fmt::Display for ModelBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.session, self.name)
+        f.write_str(&rlmesh_session::address::redact(&self.invite))
     }
 }
 
+fn config(why: impl std::fmt::Display) -> GymError {
+    GymError::Config(why.to_string())
+}
+
 impl ModelBinding {
-    /// Places the session of the participant address `address` (the
-    /// model's name is its participant) by the hosting rule.
+    /// Listens at the participant address `address` (the model's name is its last part) as a
+    /// pair server of kind model, which many drivers reach at once.
+    ///
+    /// # Errors
+    /// [`GymError::Config`] for an address that does not parse, names another machine or a
+    /// key, or cannot be listened at.
     pub async fn bind(address: &str) -> Result<Self, GymError> {
-        let parsed = Address::participant(address).map_err(|e| GymError::Config(e.to_string()))?;
-        let name = ParticipantId::new(parsed.participant.clone().unwrap_or_default())
-            .map_err(|e| GymError::Config(e.to_string()))?;
-        let placed = place(&parsed, LEASE_GRACE).await?;
+        let parsed = Address::participant(address).map_err(config)?;
+        let name =
+            ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
+        let (ready, rx) = watch::channel(Phase::Binding);
+        let model = Arc::new(PairModel {
+            ready: rx,
+            order: tokio::sync::RwLock::new(()),
+            requests: AtomicU64::new(0),
+        });
+        let (owned, handler) = (address.to_owned(), PairHandler(Arc::clone(&model)));
+        let listening = async move {
+            channel::listen(&owned, ServerKind::Model, handler, ListenOptions::default()).await
+        };
+        // Zenoh opens its listener only on a multi-thread runtime, which a caller's may not be.
+        let serving = crate::lockstep::session::off_caller(listening)
+            .await?
+            .map_err(|err| serve_error(err, &name))?;
+        let invite = serving
+            .invite()
+            .ok_or_else(|| GymError::Closed("the model server has no address".into()))?;
         Ok(Self {
-            session: placed.address.clone(),
+            serving: Arc::new(serving),
+            model,
+            ready,
             name,
-            placed,
+            invite,
             requested: address.to_owned(),
         })
     }
 
-    /// The full address drivers reach the model at: an invite, key
-    /// included ([`SessionAddress::invite`]).
+    /// The full address drivers reach the model at: an invite, key included.
     pub fn address(&self) -> String {
-        self.session.participant_invite(self.name.as_str())
+        self.invite.clone()
     }
 
-    /// Joins the session as the model and answers `service` until
-    /// `shutdown` fires, then closes it, waiting up to `timeout` (also the
-    /// join's) for its accepted requests. The session's host stops either
-    /// way.
+    /// What its server has seen, for tests.
+    #[doc(hidden)]
+    pub fn probe(&self) -> ModelServerProbe {
+        ModelServerProbe {
+            serving: Arc::downgrade(&self.serving),
+            model: Arc::clone(&self.model),
+        }
+    }
+
+    /// Answers `service` until `shutdown` fires, then refuses new requests, closes it waiting
+    /// up to `timeout` for its accepted requests, and stops listening.
+    ///
+    /// # Errors
+    /// [`GymError::Config`] when the service's close fails.
     pub async fn serve<H: ModelHandler + 'static>(
         self,
         service: Arc<ModelService<H>>,
         timeout: Duration,
         shutdown: CancellationToken,
     ) -> Result<(), GymError> {
-        let result = self.serve_inner(&service, timeout, shutdown).await;
+        let Self {
+            serving,
+            model,
+            ready,
+            name,
+            invite,
+            requested,
+        } = self;
+        service.serving_as(name.as_str(), invite.clone());
+        let answering: Answering = {
+            let service = Arc::clone(&service);
+            Arc::new(move |request| {
+                let service = Arc::clone(&service);
+                Box::pin(async move { service.answer(request).await })
+            })
+        };
+        ready.send_replace(Phase::Serving(answering));
+        info!(
+            model = %name,
+            key = serving.request_key(),
+            edition = %service.workflow_edition,
+            "model serving on the pair channel"
+        );
+        let announced =
+            crate::binding::Announce::from_env(&requested).ready("model", name.as_str(), &invite);
+        shutdown.cancelled().await;
+        ready.send_replace(Phase::Stopped);
         let closed = service.close(timeout).await;
-        let mut placed = self.placed;
-        let _ = placed.close().await;
-        result?;
+        model.drain().await;
+        match Arc::try_unwrap(serving) {
+            Ok(serving) => serving.close().await,
+            Err(serving) => drop(serving),
+        }
+        drop(announced);
         closed.map_err(|e| GymError::Config(e.to_string()))
-    }
-
-    async fn serve_inner<H: ModelHandler + 'static>(
-        &self,
-        service: &Arc<ModelService<H>>,
-        timeout: Duration,
-        shutdown: CancellationToken,
-    ) -> Result<(), GymError> {
-        let participant: Participant = self
-            .session
-            .join_declaring(
-                self.name.as_str(),
-                vec![Role::Controller],
-                PriorityClass::Model,
-                timeout,
-                service.workflow_edition.clone(),
-            )
-            .await?;
-        service.serving_as(self.name.as_str(), self.address());
-        let ready = crate::binding::Announce::from_env(&self.requested);
-        let host = (!self.placed.hosts()).then(|| (participant.host_present(), self.session.base));
-        serve_while_hosted(host, &shutdown, |stop| {
-            let joins = Arc::new(Joins {
-                name: self.name.clone(),
-                service: Arc::clone(service),
-                timeout,
-                shutdown: stop.clone(),
-                sessions: std::sync::Mutex::default(),
-            });
-            answer_in(joins, participant, self.session.clone(), stop, Some(ready))
-        })
-        .await
     }
 }
 
-/// A driver's connection to a served model: its participant in the
-/// model's session (or the session it invited the model into), and the
-/// link.
+/// What a model's pair server has seen, for tests.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ModelServerProbe {
+    serving: Weak<Serving>,
+    model: Arc<PairModel>,
+}
+
+impl ModelServerProbe {
+    /// What its transport received and sent, while it serves.
+    pub fn stats(&self) -> Option<channel::ServingStats> {
+        self.serving.upgrade().map(|serving| serving.stats())
+    }
+
+    /// Its live connections' generations, while it serves.
+    pub fn live(&self) -> Vec<u32> {
+        self.serving
+            .upgrade()
+            .map(|serving| serving.live())
+            .unwrap_or_default()
+    }
+
+    /// The port it listens on.
+    pub fn port(&self) -> Option<u16> {
+        self.serving
+            .upgrade()
+            .and_then(|serving| serving.address().map(|address| address.base.port()))
+    }
+
+    /// What its handler ran.
+    pub fn counts(&self) -> ModelServerCounts {
+        ModelServerCounts {
+            requests: self.model.requests.load(Ordering::Relaxed),
+        }
+    }
+}
+
+fn gone(model: &ParticipantId) -> GymError {
+    GymError::Closed(format!(
+        "the served model '{model}' went away before it answered: its server exited or ended \
+         this connection (it was idle past its timeout, or the link to it was lost)"
+    ))
+}
+
+/// A pair channel failure of a model call, as the driver reports it.
+fn call_error(err: channel::Error, model: &ParticipantId) -> GymError {
+    use channel::Error;
+    match err {
+        Error::Gone { .. } | Error::Closed | Error::Cancelled(_) => gone(model),
+        Error::Refused { refusal, .. } if refusal.status == CtlStatus::NotReady => gone(model),
+        Error::Silent { idle, .. } => GymError::Closed(format!(
+            "the served model '{model}' went silent: nothing from its server for {idle:?}, so its \
+             machine or the link to it is down"
+        )),
+        Error::Overloaded { refusal, .. } => {
+            GymError::Session(SessionError::Rejected(CtlError::new(
+                CtlStatus::GroupBusy,
+                format!(
+                    "the served model '{model}' holds as many of this driver's requests as it \
+                     runs at once: {}",
+                    refusal.message
+                ),
+            )))
+        }
+        Error::TooLarge { len, limit } => GymError::Value(format!(
+            "a request to the served model '{model}' is {len} bytes sealed, over its server's \
+             limit of {limit}"
+        )),
+        Error::Refused { refusal, .. } => GymError::Refused(format!(
+            "the served model '{model}' refused the request: {}",
+            refusal.message
+        )),
+        other => connect_error(other, model, None),
+    }
+}
+
+/// A pair channel failure of a dial to a model.
+fn connect_error(err: channel::Error, model: &ParticipantId, waited: Option<Duration>) -> GymError {
+    use channel::Error;
+    use channel::core::ChannelError;
+    match err {
+        Error::Session(err) => GymError::Session(err),
+        Error::Busy(refusal) => GymError::Session(SessionError::Rejected(CtlError::new(
+            CtlStatus::GroupBusy,
+            format!(
+                "the served model '{model}' serves as many drivers as it takes: {}",
+                refusal.message
+            ),
+        ))),
+        Error::NoServer { what, waited } => GymError::Session(SessionError::Timeout(
+            waited,
+            format!(
+                "model {model} to answer at {}",
+                what.split('#').next().unwrap_or(&what)
+            ),
+        )),
+        Error::Channel(ChannelError::Refused(refusal)) => GymError::Config(format!(
+            "the model server refused a dial for model '{model}': {}",
+            refusal.message
+        )),
+        Error::Channel(ChannelError::Incompatible(why)) | Error::NotChannel(why) => {
+            GymError::Config(why)
+        }
+        Error::Channel(ChannelError::WrongServer(_)) => GymError::Refused(format!(
+            "the served model '{model}' refused the request: a model on the pair channel joins \
+             no session and runs no env request"
+        )),
+        Error::Channel(ChannelError::Closed | ChannelError::NotOpen) => gone(model),
+        Error::Channel(other) => GymError::Session(SessionError::Key(other.to_string())),
+        Error::Silent { idle, .. } => GymError::Timeout(waited.unwrap_or(idle)),
+        other => call_error(other, model),
+    }
+}
+
+fn serve_error(err: channel::Error, model: &ParticipantId) -> GymError {
+    match err {
+        channel::Error::Session(SessionError::Config(why)) => GymError::Config(why),
+        other => connect_error(other, model, None),
+    }
+}
+
+/// The driver side's way to a served model: sealed requests on its pair connection.
+#[derive(Clone)]
+pub struct ModelLink {
+    connection: Arc<Connection>,
+    model: ParticipantId,
+}
+
+impl ModelLink {
+    /// Sends one request and waits for its reply and what the model measured answering it, up
+    /// to `timeout` ([`DEFAULT_TIMEOUT`] when `None`). Past it the request is cancelled on the
+    /// server and this fails with [`GymError::Timeout`].
+    ///
+    /// # Errors
+    /// [`GymError::Timeout`] past the deadline, [`GymError::Closed`] when the model went away
+    /// or went silent, and a refusal when its server refused the request.
+    pub async fn call(
+        &self,
+        request: ModelRequest,
+        timeout: Option<Duration>,
+    ) -> Result<(ModelReply, Option<EndpointTiming>), GymError> {
+        let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
+        let called = tokio::time::timeout(timeout, self.connection.call(Operation::Model(request)))
+            .await
+            .map_err(|_| GymError::Timeout(timeout))?;
+        match called.map_err(|err| call_error(err, &self.model))? {
+            Answer::Model(reply, timing) => Ok((*reply, timing)),
+            other => Err(GymError::Malformed(format!(
+                "{other:?} answers a model request"
+            ))),
+        }
+    }
+
+    /// Whether the connection is still open, as far as this driver knows.
+    pub fn is_open(&self) -> bool {
+        self.connection.is_open()
+    }
+}
+
+/// A driver's connection to a served model.
 pub struct ModelConnection {
     /// The link to the model.
     pub link: ModelLink,
-    model: ParticipantId,
-    participant: Participant,
-    lockstep: Option<Transport>,
-    own: Option<SessionAddress>,
-    invited: Option<String>,
 }
 
 impl ModelConnection {
-    /// Connects to the model at the participant address `address`: joins
-    /// its session as `id` (never hosting it: the model's process does)
+    /// Dials the model at the participant address `address` as `id`, waiting up to `timeout`
+    /// for it to start listening and to welcome the dial. A driver in the model's process uses
+    /// its server's transport, with no link of its own, unless
+    /// [`IN_PROCESS_WIRE_VAR`](crate::lockstep::pair::IN_PROCESS_WIRE_VAR) is set.
+    ///
+    /// # Errors
+    /// [`GymError::Session`] when no model answers in time or the address or its key is
+    /// refused, and [`GymError::Config`] when a robot session's host answers there.
     pub async fn connect(address: &str, id: &str, timeout: Duration) -> Result<Self, GymError> {
-        let parsed = Address::participant(address).map_err(|e| GymError::Config(e.to_string()))?;
-        let model = ParticipantId::new(parsed.participant.clone().unwrap_or_default())
-            .map_err(|e| GymError::Config(e.to_string()))?;
-        let own = parsed.joining()?;
-        let mut connection = Self::join(&own, &model, id, timeout).await?;
-        connection.own = Some(own);
-        Ok(connection)
-    }
-
-    /// Invites the model this connects to into `session` (a session
-    /// address, which this driver runs in) and connects to it there,
-    /// leaving the model's own session, so predicts stay in `session`. It is
-    /// refused when the model can't reach `session`.
-    pub async fn invite(
-        self,
-        session: &str,
-        id: &str,
-        timeout: Duration,
-    ) -> Result<Self, GymError> {
-        let model = self.model.clone();
-        let request = ModelRequest::Join {
-            session: session.to_string(),
-        };
-        let invited = self.link.call(&request, Some(timeout)).await;
-        self.close().await;
-        match invited? {
-            (ModelReply::Done, _) => {}
-            (ModelReply::Fault(fault), _) if fault.code == "UNAVAILABLE" => {
-                return Err(GymError::Unreachable(fault.message));
-            }
-            (ModelReply::Fault(fault), _) => return Err(GymError::Config(fault.message)),
-            (other, _) => {
-                return Err(GymError::Malformed(format!(
-                    "a model answered an invitation with {other:?}"
-                )));
-            }
+        let parsed = Address::participant(address).map_err(config)?;
+        let model =
+            ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
+        let name = ParticipantId::new(id).map_err(config)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        if parsed.key.is_none()
+            && let Ok(session) = parsed.joining()
+        {
+            crate::lockstep::pair::keyed_by(&session, deadline).await;
         }
-        let address: SessionAddress = session.parse()?;
-        let mut connection = Self::join(&address, &model, id, timeout).await?;
-        connection.invited = Some(session.to_string());
-        Ok(connection)
-    }
-
-    async fn join(
-        session: &SessionAddress,
-        model: &ParticipantId,
-        id: &str,
-        timeout: Duration,
-    ) -> Result<Self, GymError> {
-        let participant = session
-            .join(id, vec![Role::Controller], PriorityClass::Model, timeout)
-            .await?;
-        let link = ModelLink {
-            session: lockstep_transport(participant.transport(), session).await?,
-            key: participant.keys().model(model),
+        let busy_until = tokio::time::Instant::now() + BUSY_GRACE.min(timeout);
+        let connection = loop {
+            let options = DialOptions {
+                name: Some(name.clone()),
+                timeout: deadline.saturating_duration_since(tokio::time::Instant::now()),
+                ride: !crate::lockstep::pair::in_process_wire(),
+                build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
+                ..DialOptions::default()
+            };
+            MODEL_DIALS.fetch_add(1, Ordering::Relaxed);
+            match channel::connect(address, ServerKind::Model, options).await {
+                Ok(connection) => break connection,
+                Err(channel::Error::NotChannel(why)) => {
+                    return Err(GymError::Config(format!(
+                        "no model server at {}: {why}",
+                        rlmesh_session::address::redact(address)
+                    )));
+                }
+                Err(channel::Error::Busy(_) | channel::Error::Gone { .. })
+                    if tokio::time::Instant::now() < busy_until =>
+                {
+                    tokio::time::sleep(REDIAL_EVERY).await;
+                }
+                Err(err) => return Err(connect_error(err, &model, Some(timeout))),
+            }
         };
-        link.wait_ready(timeout).await.map_err(|err| match err {
-            GymError::Timeout(_) => GymError::Session(SessionError::Timeout(
-                timeout,
-                format!("model {model} to answer at {session}/{model}"),
-            )),
-            other => other,
-        })?;
-        let mut roster = participant.watch();
-        tokio::time::timeout(
-            timeout,
-            roster.wait_for(|snapshot| {
-                snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.roster.iter().any(|p| p.id == *model))
-            }),
-        )
-        .await
-        .map_err(|_| {
-            GymError::Session(SessionError::Timeout(
-                timeout,
-                format!("model {model} to appear in the roster at {session}"),
-            ))
-        })?
-        .map_err(|_| GymError::Closed("the session closed before the model appeared".into()))?;
-        drop(roster);
-        let lockstep = crate::lockstep::session::owns_links(participant.transport())
-            .then(|| link.session.clone());
         Ok(Self {
-            link,
-            model: model.clone(),
-            participant,
-            lockstep,
-            own: None,
-            invited: None,
+            link: ModelLink {
+                connection: Arc::new(connection),
+                model,
+            },
         })
     }
 
-    /// Whether the model answers in `session` (a session address): its own
-    /// session, which it needs no invitation into.
-    pub fn answers_in(&self, session: &str) -> bool {
-        let Some(own) = &self.own else {
-            return false;
-        };
-        session
-            .parse::<SessionAddress>()
-            .is_ok_and(|session| session.base == own.base && session.session == own.session)
-    }
-
-    /// The workflow edition the model declared in its session, from the
-    /// roster; `None` when it declared none.
-    pub fn workflow_edition(&self) -> Option<String> {
-        let snapshot = self.participant.watch().borrow().clone()?;
-        let model = snapshot.roster.into_iter().find(|p| p.id == self.model)?;
-        Some(model.workflow_edition).filter(|edition| !edition.is_empty())
-    }
-
-    /// Leaves the model's session (asking an invited model to leave it).
+    /// Closes the connection; the model frees it at once.
     pub async fn close(self) {
-        if let Some(session) = &self.invited {
-            let leave = ModelRequest::Leave {
-                session: session.clone(),
-            };
-            if let Err(err) = self.link.call(&leave, Some(Duration::from_secs(5))).await {
-                tracing::debug!(%err, "model client: leave");
-            }
-        }
-        if let Err(err) = self.participant.detach().await {
-            tracing::debug!(%err, "model client: detach");
-        }
-        if let Some(lockstep) = self.lockstep {
-            let _ = lockstep.close().await;
+        if let Ok(connection) = Arc::try_unwrap(self.link.connection) {
+            connection.close().await;
         }
     }
 }
+
+static MODEL_DIALS: AtomicU64 = AtomicU64::new(0);
+
+/// How many model dials this process started, for tests.
+#[doc(hidden)]
+pub fn model_dials() -> u64 {
+    MODEL_DIALS.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests;

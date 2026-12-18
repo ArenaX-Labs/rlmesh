@@ -239,32 +239,6 @@ def _exited_during_startup(
     return f"{exited} ({source!r}, container {short_id}); {shown}"
 
 
-def peer_session(sandbox: SandboxInfo) -> str:
-    """The sandbox's session as another sandbox container reaches it.
-
-    Its ports publish on the host's loopback, which no other container
-    reaches, so a container joins at this one's address on their shared
-    Docker network, on the same port numbers (they match inside).
-    """
-    proc = run_docker(
-        [
-            "docker",
-            "inspect",
-            "-f",
-            "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
-            sandbox.container_id,
-        ]
-    )
-    ips = proc.stdout.split() if proc.returncode == 0 else []
-    if not ips:
-        raise RuntimeError(
-            f"sandbox container {sandbox.container_id[:12]} has no network "
-            f"address another container can reach: {proc.stderr.strip()}"
-        )
-    key = sandbox.address.split("/", 1)[0].partition("#")[2]
-    return f"{ips[0]}:{_base(sandbox.address)[1]}" + (f"#{key}" if key else "")
-
-
 @dataclass(frozen=True)
 class ContainerState:
     """A container's run state, as ``docker inspect`` reports it."""

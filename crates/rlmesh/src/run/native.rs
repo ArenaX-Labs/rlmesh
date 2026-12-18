@@ -171,10 +171,6 @@ pub(crate) async fn run_route(
         model_chunk: native_chunk,
     };
     clock.check_known()?;
-    let beside = match &model {
-        Driven::Served(model) => Some(model.address().to_string()),
-        _ => None,
-    };
     let make_handler: MakeHandler = match model {
         Driven::Prepared(model) => Box::new(move |_| model.handler),
         Driven::Local(model) => {
@@ -229,7 +225,6 @@ pub(crate) async fn run_route(
         let plan = Plan {
             ended: ended.clone(),
             make_handler,
-            beside,
             budget,
             seeds: seeds.unwrap_or_default(),
             caps,
@@ -330,7 +325,6 @@ impl Drop for OwnedMadeEnv {
 struct Plan {
     ended: Arc<std::sync::atomic::AtomicBool>,
     make_handler: MakeHandler,
-    beside: Option<String>,
     budget: u64,
     seeds: Vec<i64>,
     caps: super::options::Caps,
@@ -371,15 +365,10 @@ async fn run_body(
     let (port, mut queue) = caller_channel();
     let mut env = env.0;
     let mut adapted = None;
-    let mut invite_at = None;
     let mut over_wire = matches!(env, EnvKind::Address(_));
     if let EnvKind::Adapted(adapter) = env {
         let mut owned = crate::binding::model::OwnedTarget::new(adapter, plan.close_env);
         let target = mode.call(|| owned.open(crate::binding::model::caller_port(port.clone())))?;
-        // A served model joins only an env on a session; a pair env has none.
-        invite_at = target
-            .invite_at
-            .filter(|_| crate::lockstep::pair::env_over_session());
         over_wire = target.close_over_wire;
         env = EnvKind::Address(target.address);
         adapted = Some(owned);
@@ -448,7 +437,7 @@ async fn run_body(
                     LoopbackEnv::Vector(Box::new(LentVectorEnv::new(&**env, port.clone())))
                 }
             };
-            let server = EnvServer::loopback(lent, loopback_edition, plan.beside.as_deref())?;
+            let server = EnvServer::loopback(lent, loopback_edition)?;
             server.start()?;
             Dial {
                 address: server.address().to_string(),
@@ -471,7 +460,6 @@ async fn run_body(
         max_episode_seconds: plan.caps.max_episode_seconds,
         close_env: plan.close_env && over_wire,
         clock: plan.clock,
-        invite_at,
     };
     let runtime_hooks: Arc<dyn RuntimeHooks> = match &relay {
         Some(relay) => {

@@ -418,9 +418,10 @@ impl Env for StandIn {
     }
 }
 
-pub(super) fn serve_beside(model_address: &str, env: StandIn) -> Result<rlmesh::EnvServer> {
-    let session = rlmesh::lockstep::run_session_beside(model_address)
-        .map_err(|err| rlmesh::Error::Connection(err.to_string()))?;
+/// Serves `env` in this process for the probe's driver, which calls it directly.
+pub(super) fn serve_stand_in(env: StandIn) -> Result<rlmesh::EnvServer> {
+    let session = rlmesh::lockstep::local_run_session()
+        .map_err(|err| rlmesh::Error::Internal(err.to_string()))?;
     let server = rlmesh::EnvServer::new(
         env,
         rlmesh::EnvServerOptions {

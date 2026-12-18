@@ -295,10 +295,7 @@ async fn a_runner_drives_a_served_env_with_a_served_model() {
     let connected = LockstepEnv::connect(&env_address, ConnectOptions::default())
         .await
         .unwrap();
-    let mut handler = ServedModel::new(model_address, Duration::from_secs(10));
-    if let Some(session) = connected.session.as_deref() {
-        handler.join(session).await.unwrap();
-    }
+    let handler = ServedModel::new(model_address, Duration::from_secs(10));
     let spec = session(
         &connected.contract,
         connected.num_envs,

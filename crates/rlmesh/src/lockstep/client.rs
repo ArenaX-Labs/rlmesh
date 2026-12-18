@@ -94,7 +94,6 @@ impl Drop for Driver {
 #[derive(Clone)]
 pub struct LockstepClient {
     inner: Arc<Driver>,
-    session: Option<String>,
 }
 
 impl LockstepClient {
@@ -126,18 +125,7 @@ impl LockstepClient {
                 keep: tokio::sync::Mutex::new(keep),
                 last: std::sync::Mutex::default(),
             }),
-            session: None,
         }
-    }
-
-    pub(crate) fn in_session(mut self, session: String) -> Self {
-        self.session = Some(session);
-        self
-    }
-
-    /// The session the env is in (its address), when connected through one.
-    pub fn session(&self) -> Option<&str> {
-        self.session.as_deref()
     }
 
     /// The env's contract and handshake.

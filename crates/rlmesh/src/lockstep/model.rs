@@ -1,10 +1,10 @@
-//! A model served on a session: one request, one reply, on `m/{model}`.
+//! A served model on the pair channel: one sealed request, one reply, on `m/{model}`.
 //!
 //! A [`ModelHandler`] is answered by [`ModelService`]: routes resolve off the predict lock,
 //! every forward runs under it, and each group of a predict gets its own outcome.
-//! [`ModelBinding::serve`] joins a session and answers there; the driver side is a
-//! [`ModelLink`]. A model coalesces predicts from every session it answers in into one
-//! handler call ([`BatchOptions`]).
+//! [`ModelBinding`] listens as a pair server that many drivers dial at once, each pairwise with
+//! its own keys; the driver side is a [`ModelLink`]. A model coalesces predicts from every
+//! driver into one handler call ([`BatchOptions`]).
 //!
 //! The first [`ModelService::close`] refuses new requests and waits for every accepted one to
 //! land, then releases the routes and runs `on_close`; every close waits for that, up to its
@@ -25,18 +25,18 @@ use crate::{model::handler::ModelHandler, serve_options::BatchOptions};
 
 mod batcher;
 mod closer;
-mod joins;
 mod link;
 mod served;
 mod service;
 
-pub use link::{DEFAULT_TIMEOUT, ModelBinding, ModelConnection, ModelLink};
+pub use link::{
+    DEFAULT_TIMEOUT, ModelBinding, ModelConnection, ModelLink, ModelServerCounts, ModelServerProbe,
+    model_dials,
+};
 pub use served::ServedModel;
 
 use batcher::Batching;
 use closer::Flights;
-
-const PROBE: &str = "probe";
 
 fn fault(code: &str, message: impl Into<String>, recoverable: bool) -> ModelFault {
     ModelFault {

@@ -396,29 +396,20 @@ def test_a_run_or_binding_borrows_a_sandbox_env_and_hands_it_back(
         assert env.step(0)[1] == 1.0
 
 
-def test_a_sandboxed_model_drives_a_sandbox_env_its_container_may_not_reach(
+def test_a_served_model_drives_a_sandbox_env_it_never_reaches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import rlmesh
-    from rlmesh._sandbox import session as sandbox
 
     with (
         served_model(rlmesh.Model(lambda obs: 0)) as address,
         _sandbox_env(monkeypatch) as env,
     ):
         model = rlmesh.Model(address)
-        model._env_session = address.rsplit("/", 1)[0]  # pyright: ignore[reportPrivateUsage]
-        monkeypatch.setattr(
-            sandbox, "peer_session", lambda info: info.address.rsplit("/", 1)[0]
-        )
         assert model.run(env, seeds=[0, 1]).total_steps == 6
         with model.bind(env) as binding:
             binding.reset(seed=0)
             assert [binding.step()[2] for _ in range(3)] == [False, False, True]
-        monkeypatch.setattr(
-            sandbox, "peer_session", lambda _info: "nowhere.invalid:7447"
-        )
-        assert model.run(env, seeds=[0]).total_steps == 3
         model.close()
 
 

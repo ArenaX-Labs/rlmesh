@@ -1,5 +1,5 @@
 //! A served model as a [`ModelHandler`] ([`ServedModel`]): drives a model at
-//! a participant address, connecting on first use.
+//! a participant address over the pair channel, connecting on first use.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,8 +19,8 @@ use crate::model::handler::{
 use crate::model::types::{EpisodeInfo, ModelObservation};
 
 /// A served model as a [`ModelHandler`]: drives the model at a participant
-/// address through `m/{model}`, connecting on first use. Runs and bindings
-/// drive a `Model(address)` through it.
+/// address over one pair connection, dialled on first use and shared by its
+/// routes. Runs and bindings drive a `Model(address)` through it.
 pub struct ServedModel {
     remote: Arc<Remote>,
 }
@@ -29,7 +29,6 @@ struct Remote {
     address: String,
     timeout: Duration,
     deadline: std::sync::Mutex<Duration>,
-    target: std::sync::Mutex<Option<String>>,
     connection: Mutex<Option<ModelConnection>>,
     spaces: std::sync::Mutex<HashMap<String, SpaceSpec>>,
     last: std::sync::Mutex<EndpointTiming>,
@@ -41,20 +40,9 @@ impl Remote {
         let mut connection = self.connection.lock().await;
         if connection.is_none() {
             let id = format!("driver-{}", crate::lockstep::session::uuid_suffix());
-            let mut connected = ModelConnection::connect(&self.address, &id, self.timeout)
+            let connected = ModelConnection::connect(&self.address, &id, self.timeout)
                 .await
                 .map_err(link_error)?;
-            let target = self
-                .target
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(session) = target.filter(|session| !connected.answers_in(session)) {
-                connected = connected
-                    .invite(&session, &id, self.timeout)
-                    .await
-                    .map_err(link_error)?;
-            }
             *connection = Some(connected);
         }
         Ok(connection
@@ -64,13 +52,10 @@ impl Remote {
     }
 
     async fn workflow_edition(&self) -> Result<Option<String>, Error> {
-        self.link().await?;
-        Ok(self
-            .connection
-            .lock()
-            .await
-            .as_ref()
-            .and_then(ModelConnection::workflow_edition))
+        let ModelReply::Described(envelope) = self.call(ModelRequest::Describe).await? else {
+            return Err(Error::Protocol("a describe answered otherwise".into()));
+        };
+        envelope_workflow_edition(&envelope)
     }
 
     async fn call(&self, request: ModelRequest) -> Result<ModelReply, Error> {
@@ -79,7 +64,7 @@ impl Remote {
             .deadline
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let called = self.link().await?.call(&request, Some(deadline)).await;
+        let called = self.link().await?.call(request, Some(deadline)).await;
         if let Err(GymError::Closed(_)) = &called {
             self.connection.lock().await.take();
         }
@@ -104,9 +89,8 @@ impl Remote {
 }
 
 impl ServedModel {
-    /// The model at the participant address `address`; connecting (joining
-    /// its session and waiting for it to answer) waits up to `timeout` for
-    /// it. Each request after that waits up to
+    /// The model at the participant address `address`; connecting (dialling
+    /// it and waiting for it to answer) waits up to `timeout` for it. Each request after that waits up to
     /// [`DEFAULT_TIMEOUT`](super::DEFAULT_TIMEOUT) for its answer, unless
     /// [`with_request_timeout`](Self::with_request_timeout) sets another bound.
     pub fn new(address: impl Into<String>, timeout: Duration) -> Self {
@@ -115,7 +99,6 @@ impl ServedModel {
                 address: address.into(),
                 timeout,
                 deadline: std::sync::Mutex::new(super::DEFAULT_TIMEOUT),
-                target: std::sync::Mutex::default(),
                 connection: Mutex::default(),
                 spaces: std::sync::Mutex::default(),
                 last: std::sync::Mutex::default(),
@@ -124,9 +107,9 @@ impl ServedModel {
         }
     }
 
-    /// Bounds each request to the model once joined (a predict, a route's
+    /// Bounds each request to the model once connected (a predict, a route's
     /// resolve, reset or release, a describe) by `deadline`, apart from the
-    /// join's timeout: a model that has not answered by then fails the request
+    /// connect's timeout: a model that has not answered by then fails the request
     /// with [`Error::Timeout`], which a retry may get past. A model or link that
     /// goes away fails it at once, with [`Error::Connection`].
     #[must_use]
@@ -160,6 +143,20 @@ impl ServedModel {
         probe.remote.close().await;
         envelope_execution_horizon(&described?)
     }
+}
+
+/// The workflow edition a describe envelope's runtime declares (`None`: it declares none).
+pub(crate) fn envelope_workflow_edition(envelope: &str) -> Result<Option<String>, Error> {
+    if envelope.trim().is_empty() {
+        return Ok(None);
+    }
+    let envelope: serde_json::Value = serde_json::from_str(envelope)
+        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    Ok(envelope
+        .pointer("/runtime/workflow_edition")
+        .and_then(serde_json::Value::as_str)
+        .filter(|edition| !edition.is_empty())
+        .map(str::to_owned))
 }
 
 pub(crate) fn envelope_execution_horizon(envelope: &str) -> Result<Option<u32>, Error> {
@@ -341,16 +338,6 @@ impl ModelHandler for ServedModel {
     }
 
     async fn on_close(&mut self) -> crate::Result<()> {
-        self.remote.close().await;
-        Ok(())
-    }
-
-    async fn join(&mut self, session: &str) -> crate::Result<()> {
-        *self
-            .remote
-            .target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.to_string());
         self.remote.close().await;
         Ok(())
     }

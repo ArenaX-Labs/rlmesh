@@ -194,7 +194,6 @@ pub trait EnvAdapter: Send {
 
 pub struct AdaptedEnv {
     pub address: String,
-    pub invite_at: Option<String>,
     pub close_over_wire: bool,
 }
 

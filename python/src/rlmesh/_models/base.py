@@ -477,9 +477,6 @@ class ModelBase(Generic[ObsT, ActT]):
         corners = {name: _overridden(name) for name in _CORNERS}
         #: A served model's participant address (``Model("lab:7447/openpi")``).
         self._served_address: str | None = None
-        #: Set for a model served in a sandbox container: a ``SandboxEnv`` it runs against joins
-        #: that container's address on their shared Docker network.
-        self._env_session: str | None = None
         #: The random baseline (``Model(RANDOM_SAMPLE)``): samples the env's action space.
         self._random = False
         from ._coerce import RANDOM_SAMPLE
@@ -1558,9 +1555,8 @@ class ModelBase(Generic[ObsT, ActT]):
     def _serve_here(self, env_obj: object, workflow_edition: str) -> EnvServer:
         """Serve the local env ``env_obj`` in this process for one run or binding.
 
-        In a session of its own, on a served model's host (which the model
-        reaches, wherever it runs), else on this process's shared host;
-        the driver calls the env directly either way. A local single env's spec/tags pairing is pre-flighted
+        Served in this process and called directly by the run's driver, which
+        reaches a served model on a connection of its own. A local single env's spec/tags pairing is pre-flighted
         here, so a mismatch surfaces as the typed ``AdapterResolutionError``
         (a vector env's local spaces are batched while tags describe one lane,
         so its check stays at the route resolve).
@@ -1583,7 +1579,7 @@ class ModelBase(Generic[ObsT, ActT]):
             )
         return serve_local(
             env_obj,
-            f"{load_native('run_session')(self._served_address)}/env",
+            f"{load_native('run_session')()}/env",
             workflow_edition,
         )
 
@@ -1754,7 +1750,6 @@ class ModelBase(Generic[ObsT, ActT]):
         trial_index_base: int = 0,
         inference_delay: int = 0,
         hooks: object | None = None,
-        invite_at: str | None = None,
     ) -> dict[str, Any]:
         """Native worker loop against a remote env for a fixed episode count.
 
@@ -1774,7 +1769,6 @@ class ModelBase(Generic[ObsT, ActT]):
             trial_index_base,
             inference_delay,
             hooks,
-            invite_at,
         )
 
     def _workflow_edition(self) -> str:

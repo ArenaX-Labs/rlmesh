@@ -415,7 +415,6 @@ impl PyModel {
             None,
             inference_delay,
             None,
-            None,
         )
     }
 
@@ -425,10 +424,8 @@ impl PyModel {
     /// `step(env_index, rewards, terminated, truncated, autoreset_roll, info)`,
     /// and `episode_completed(episode_id, index, env_index, seed, trial, steps,
     /// reward, terminated, truncated, success, duration_s)`. An exception it
-    /// raises aborts the run and is re-raised as-is. `invite_at` is the env's
-    /// session as a model served elsewhere reaches it, when that differs from
-    /// `env_address`'s.
-    #[pyo3(signature = (env_address, episodes, execution_horizon=1, seeds=None, max_episode_steps=None, max_episode_seconds=None, close_env=false, trial_index_base=None, inference_delay=0, hooks=None, invite_at=None))]
+    /// raises aborts the run and is re-raised as-is.
+    #[pyo3(signature = (env_address, episodes, execution_horizon=1, seeds=None, max_episode_steps=None, max_episode_seconds=None, close_env=false, trial_index_base=None, inference_delay=0, hooks=None))]
     #[allow(clippy::too_many_arguments)]
     fn run_local_for_episodes(
         &self,
@@ -443,7 +440,6 @@ impl PyModel {
         trial_index_base: Option<u64>,
         inference_delay: u32,
         hooks: Option<Py<PyAny>>,
-        invite_at: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         let lease = rlmesh::binding::model::claim_run(self.run_gate.clone()).map_err(to_py_err)?;
         let mut hooks = crate::facade::PyFacadeHooks::optional(hooks, self.last_error.clone());
@@ -486,7 +482,6 @@ impl PyModel {
         };
         let target = crate::facade::AddressTarget {
             address: env_address.to_owned(),
-            invite_at,
         };
         let poll = crate::facade::signal_poll(self.last_error.clone(), move || signal.cancel());
         self.last_error
@@ -596,7 +591,7 @@ class PyModel:
     def bind_facade(self, target: object, replan_every: int = 1, close_env: bool = False) -> PyBinding: ...
     def stop_serving(self) -> None: ...
     def run_local(self, env_address: str, execution_horizon: int = 1, inference_delay: int = 0) -> dict[str, typing.Any]: ...
-    def run_local_for_episodes(self, env_address: str, episodes: int, execution_horizon: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, inference_delay: int = 0, hooks: object | None = None, invite_at: str | None = None) -> dict[str, typing.Any]: ...
+    def run_local_for_episodes(self, env_address: str, episodes: int, execution_horizon: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, inference_delay: int = 0, hooks: object | None = None) -> dict[str, typing.Any]: ...
     def serve(self, address: str, name: str, options: ServeOptions | None = None, envelope: str | None = None, max_batch_size: int | None = None, batch_window_ms: int | None = None, batch_byte_budget: int | None = None, max_in_flight_batches: int | None = None, batch_records: str | os.PathLike[str] | None = None, workflow_edition: str | None = None) -> None: ...
 "#
     }

@@ -234,8 +234,12 @@ async fn a_predict_waits_its_own_deadline_and_fails_at_once_when_the_model_is_go
         )
         .await
         .expect_err("no such model");
-    assert!(err.is_transient(), "{err}");
-    assert!(err.to_string().contains("model absent to answer"), "{err}");
+    assert!(!err.is_transient(), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("refused a dial for model 'absent'") && text.contains("another server"),
+        "{text}"
+    );
 
     let mut driver = resolved(&model.address(), "b").await;
     let predict = tokio::spawn(async move { driver.predict(observation("b")).await });

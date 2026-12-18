@@ -74,9 +74,9 @@ pub(super) fn env_address(text: &str) -> String {
     rlmesh_session::address::defaulting_participant(text, rlmesh_session::address::DEFAULT_ENV)
 }
 
-/// A fresh session for a run's local env: on the host of the served model
-/// at `model` when given, which the model reaches; else on this process's
-/// shared in-process host.
+/// A fresh session for a run's local env, served in this process and called
+/// directly by the run's driver. `model` changes nothing: a served model is
+/// reached on a connection of its own.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -89,5 +89,6 @@ def run_session(model: str | None = None) -> str: ...
 #[pyfunction]
 #[pyo3(signature = (model = None))]
 pub(super) fn run_session(model: Option<&str>) -> PyResult<String> {
-    rlmesh::lockstep::run_session(model).map_err(crate::lockstep::gym_err)
+    let _ = model;
+    rlmesh::lockstep::local_run_session().map_err(crate::lockstep::gym_err)
 }

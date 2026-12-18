@@ -289,7 +289,7 @@ fn contained(
 }
 
 #[test]
-fn a_model_that_cannot_reach_its_driver_drives_a_local_env() {
+fn a_model_that_cannot_reach_its_driver_drives_a_local_env_and_one_served_elsewhere() {
     let scratch = Scratch::new();
     let relay = scratch.relay();
     let Some((_model, address, _published)) = contained(&scratch, &relay) else {
@@ -297,15 +297,5 @@ fn a_model_that_cannot_reach_its_driver_drives_a_local_env() {
         return;
     };
     assert_eq!(drive(&scratch, &address, false), "STEPS=6");
-
-    let refused = drive(&scratch, &address, true);
-    assert!(
-        refused.contains("could not reach the env's session at 127.0.0.1:"),
-        "{refused}"
-    );
-    let ms: u64 = refused
-        .rsplit_once("AFTER=")
-        .and_then(|(_, ms)| ms.trim().parse().ok())
-        .unwrap_or(u64::MAX);
-    assert!(ms < 10_000, "{refused}");
+    assert_eq!(drive(&scratch, &address, true), "STEPS=6");
 }

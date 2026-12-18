@@ -462,10 +462,9 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
         crate::server::py_environment::with_facade_caller(caller, self.error.clone(), || {
             Python::attach(|py| {
                 let out = self.target.bind(py).call_method0("open")?;
-                let (address, invite_at, close_over_wire) = out.extract()?;
+                let (address, close_over_wire) = out.extract()?;
                 Ok(rlmesh::binding::model::AdaptedEnv {
                     address,
-                    invite_at,
                     close_over_wire,
                 })
             })
@@ -499,7 +498,6 @@ pub(crate) fn signal_poll(
 
 pub(crate) struct AddressTarget {
     pub address: String,
-    pub invite_at: Option<String>,
 }
 impl rlmesh::binding::model::EnvAdapter for AddressTarget {
     fn owns_env(&self) -> bool {
@@ -511,7 +509,6 @@ impl rlmesh::binding::model::EnvAdapter for AddressTarget {
     ) -> rlmesh::Result<rlmesh::binding::model::AdaptedEnv> {
         Ok(rlmesh::binding::model::AdaptedEnv {
             address: self.address.clone(),
-            invite_at: self.invite_at.clone(),
             close_over_wire: true,
         })
     }

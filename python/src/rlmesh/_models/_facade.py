@@ -225,8 +225,8 @@ class EnvTarget:
         self._lent = contextlib.ExitStack()
         self._previous: tuple[Any, Any, Any] | None = None
 
-    def open(self) -> tuple[str, str | None, bool]:
-        from .._sandbox.session import SandboxLifecycle, peer_session
+    def open(self) -> tuple[str, bool]:
+        from .._sandbox.session import SandboxLifecycle
         from ._connect import factory_env, local_edition
 
         model = self.model
@@ -237,17 +237,14 @@ class EnvTarget:
         model._native_run = self.context
         kind, payload = self.kind, self.payload
         self.env = None if self.owned else payload
-        invite = None
         if kind == "address":
-            return cast(str, payload), None, True
+            return cast(str, payload), True
         if kind == "handle":
             if isinstance(payload, SandboxLifecycle):
                 if self.context is not None:
                     self.context.bind_client(payload, local=False)
                 address = self._lent.enter_context(payload._lent())  # pyright: ignore[reportPrivateUsage]
-                if model._env_session is not None:
-                    invite = peer_session(payload.sandbox)
-                return address, invite, False
+                return address, False
             if self.binding:
                 from .._upgrade import removed
 
@@ -272,7 +269,7 @@ class EnvTarget:
                 )
             if self.context is not None:
                 self.context.bind_client(payload, local=False)
-            return address, None, False
+            return address, False
         edition = local_edition(payload)
         if kind == "factory":
             self.env = factory_env(payload)
@@ -281,7 +278,7 @@ class EnvTarget:
         if self.context is not None:
             self.context.bind_client(self.env)
             self.context.contract = self.server.env_contract
-        return self.server.address, None, False
+        return self.server.address, False
 
     def release(self, close_env: bool) -> None:
         try:

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::model::{ModelProbeOptions, OBS_SEED_A};
 use super::report::{BaselinePoint, CheckStatus, ProbeCheck, ProbeReport, ProbeSubject};
-use super::synth::{Script, StandIn, SynthesizedEnv, serve_beside};
+use super::synth::{Script, StandIn, SynthesizedEnv, serve_stand_in};
 use super::{Probe, percentile};
 use rlmesh::binding::routes::{Route, merge_results, run_routes};
 use rlmesh::{RemoteModel, RemoteModelOptions, RunHooks, RunOptions, StepEvent, TelemetryRow};
@@ -185,10 +185,7 @@ fn point(
                 observations: vec![OBS_SEED_A],
                 actions: Vec::new(),
             };
-            serve_beside(
-                model.address(),
-                StandIn::new(synthesized, Arc::new(Mutex::new(script))),
-            )
+            serve_stand_in(StandIn::new(synthesized, Arc::new(Mutex::new(script))))
         })
         .collect::<rlmesh::Result<Vec<_>>>()
         .map_err(|error| format!("serve the stand-in envs beside the model: {error}"))?;

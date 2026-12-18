@@ -61,10 +61,6 @@ pub struct RunLocalOptions {
     /// The run's clock: stepped, replanning every tick with no latency unless it says
     /// otherwise. A wall clock is refused.
     pub clock: crate::Clock,
-    /// The env's session as a model served elsewhere reaches it, when that differs from the
-    /// address this driver dials (a model container joins an env container's session over
-    /// their shared network).
-    pub invite_at: Option<String>,
 }
 
 impl RunLocalOptions {
@@ -81,7 +77,6 @@ impl RunLocalOptions {
             close_env: false,
             close_model: false,
             clock: crate::Clock::default(),
-            invite_at: None,
         }
     }
 

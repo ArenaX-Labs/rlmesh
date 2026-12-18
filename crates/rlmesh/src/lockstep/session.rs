@@ -11,7 +11,7 @@
 //! when lockstep is used. A driver and an env in one process skip it: the
 //! driver calls the env's handler directly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -24,7 +24,7 @@ use rlmesh_session::transport::{Endpoints, TransportTuning, zenoh_config};
 use rlmesh_session::wire::version::CLOCK_LOCKSTEP;
 use rlmesh_session::wire::{
     AuthoritySnapshot, ChannelId, CtlStatus, Epoch, Fingerprint, LeaseToken, Mode, PartSpec,
-    ParticipantId, PriorityClass, RobotClock, Role, SessionId, SessionKeys,
+    ParticipantId, PriorityClass, RobotClock, Role, SessionKeys,
 };
 use rlmesh_session::{Participant, SessionError, Transport};
 use tokio_util::sync::CancellationToken;
@@ -102,8 +102,6 @@ impl LockstepAddress {
             .map_err(|e| GymError::Config(e.to_string()))?;
         let placed = if driver && address.key.is_some() {
             Placed::joined(address.joining()?)
-        } else if let Some(joining) = take_beside(&address)? {
-            Placed::joined(joining)
         } else {
             place(&address, LEASE_GRACE).await?
         };
@@ -201,52 +199,6 @@ fn session_run_host() -> Result<String, GymError> {
         .clone()
         .map_err(GymError::Config)?;
     Ok(format!("{base}/run-{}", uuid_suffix()))
-}
-
-/// A fresh session for a run's local env driven with the served model at `model` (a
-/// participant address). The driver talks to both, so this is [`local_run_session`]. With
-/// [`ENV_OVER_SESSION_VAR`](crate::lockstep::pair::ENV_OVER_SESSION_VAR) set it is a session on
-/// the model's host, under the key it carries, which the model joins.
-pub fn run_session_beside(model: &str) -> Result<String, GymError> {
-    if !crate::lockstep::pair::env_over_session() {
-        return local_run_session();
-    }
-    let own = participant_address(model)?.joining()?;
-    let session = SessionAddress {
-        key: own.key,
-        ..SessionAddress::new(own.base, &format!("run-{}", uuid_suffix()))?
-    };
-    beside()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert((session.base, session.session));
-    Ok(session.invite())
-}
-
-fn beside() -> &'static Mutex<HashSet<(SocketAddr, SessionId)>> {
-    static BESIDE: OnceLock<Mutex<HashSet<(SocketAddr, SessionId)>>> = OnceLock::new();
-    BESIDE.get_or_init(Mutex::default)
-}
-
-fn take_beside(address: &Address) -> Result<Option<SessionAddress>, GymError> {
-    if address.session.is_none() {
-        return Ok(None);
-    }
-    let joining = address.joining()?;
-    let made = beside()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&(joining.base, joining.session));
-    Ok(made.then_some(joining))
-}
-
-/// Where a run serves its local env: [`run_session_beside`] the served model at `model`, else
-/// [`local_run_session`].
-pub fn run_session(model: Option<&str>) -> Result<String, GymError> {
-    match model {
-        Some(model) => run_session_beside(model),
-        None => local_run_session(),
-    }
 }
 
 async fn join(
@@ -1074,8 +1026,6 @@ pub enum ModelTarget {
         view: Box<GymView>,
         /// The robot.
         robot: ParticipantId,
-        /// Its session's invite, where a model served elsewhere joins.
-        session: String,
     },
 }
 
@@ -1120,15 +1070,10 @@ pub async fn connect_model(
                  drives a wall-clock one"
             )));
         }
-        let session = match &reached {
-            Reached::Pair(_) => address.clone(),
-            Reached::Session(attached) => attached.address.session.invite(),
-        };
         let view = view_of(reached, &address, robot.clone(), None, options).await?;
         Ok(ModelTarget::Robot {
             view: Box::new(view),
             robot,
-            session,
         })
     })
     .await?
@@ -1147,7 +1092,7 @@ pub async fn connect(address: &str, options: ConnectOptions) -> Result<LockstepC
     .await?
 }
 
-async fn off_caller<T: Send + 'static>(
+pub(crate) async fn off_caller<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, GymError> {
     match crate::drive::runtime().spawn(work).await {
@@ -1194,14 +1139,16 @@ async fn gym_client(
     };
     let channels: Vec<ChannelId> = map.action.parts.iter().map(|p| p.spec.channel).collect();
     let table = format!("{{\"lockstep\":{:?}}}", robot.to_string());
-    let session = attached.address.session.invite();
     let (link, epoch, token, held) = attached
         .lease(table, None, channels, options.direct, options.timeout)
         .await?;
-    Ok(
-        LockstepClient::with_keep(link, map, epoch, token, Some(Box::new(held)))
-            .in_session(session),
-    )
+    Ok(LockstepClient::with_keep(
+        link,
+        map,
+        epoch,
+        token,
+        Some(Box::new(held)),
+    ))
 }
 
 /// Connects a Gym view to the lockstep robot at `address`, through `spec` (a v2 controller

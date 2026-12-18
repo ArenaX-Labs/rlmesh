@@ -27,7 +27,6 @@ pub(crate) struct LocalRun {
     pub(crate) max_episode_seconds: Option<f64>,
     pub(crate) close_env: bool,
     pub(crate) clock: crate::clock::ClockPlan,
-    pub(crate) invite_at: Option<String>,
 }
 
 pub(super) async fn run_local<H>(
@@ -65,7 +64,6 @@ where
         max_episode_seconds: options.max_episode_seconds,
         close_env: options.close_env,
         clock,
-        invite_at: options.invite_at,
     };
     drive_local(handler, run, cancellation, hooks, &|_| {}).await
 }
@@ -87,7 +85,6 @@ where
         num_envs,
         subset_step,
         defaults,
-        session,
     } = match &start {
         Some(start) => {
             crate::run::routes::connect_with_retry(start.connect_timeout, &cancellation, || {
@@ -107,10 +104,6 @@ where
     let (schedule, clock) = options.clock.resolve(&env_contract)?;
     let env_id = crate::mint_id();
     let session_id = format!("local-{}", std::process::id());
-
-    if let Some(session) = options.invite_at.as_ref().or(session.as_ref()) {
-        handler.join(session).await?;
-    }
 
     let mut wants_history = false;
     let mut advisories = Vec::new();
@@ -188,9 +181,6 @@ pub struct ConnectedEnv {
     /// Its lanes reset and step individually:
     /// [`RuntimeSessionSpec::subset_step`].
     pub subset_step: bool,
-    /// The session the env is in, with its key (a credential): where a
-    /// model served elsewhere is invited ([`ModelHandler::join`]).
-    pub session: Option<String>,
     driver_defaults: DriverDefaults,
 }
 
@@ -209,7 +199,6 @@ struct Route {
     num_envs: usize,
     subset_step: bool,
     defaults: DriverDefaults,
-    session: Option<String>,
 }
 
 async fn connect_env(options: &LocalRun) -> Result<Route> {
@@ -250,14 +239,9 @@ async fn connect_env(options: &LocalRun) -> Result<Route> {
                     num_envs: connected.num_envs,
                     subset_step: connected.subset_step,
                     defaults: connected.driver_defaults,
-                    session: connected.session,
                 })
             }
-            crate::lockstep::ModelTarget::Robot {
-                view,
-                robot,
-                session,
-            } => {
+            crate::lockstep::ModelTarget::Robot { view, robot } => {
                 let robot = RobotEnv::new(robot.as_str(), *view)?;
                 Ok(Route {
                     contract: robot.contract.contract.clone(),
@@ -265,7 +249,6 @@ async fn connect_env(options: &LocalRun) -> Result<Route> {
                     num_envs: 1,
                     subset_step: false,
                     defaults: DriverDefaults::unpublished(),
-                    session: Some(session),
                 })
             }
         }
@@ -359,7 +342,6 @@ impl LockstepEnv {
             num_envs: (info.contract.num_envs as usize).max(1),
             subset_step: info.subset_step(),
             driver_defaults: info.driver_defaults(),
-            session: client.session().map(str::to_string),
             env: Self::new(client),
         })
     }

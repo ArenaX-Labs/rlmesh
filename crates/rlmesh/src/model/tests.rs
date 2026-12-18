@@ -536,10 +536,10 @@ fn a_chunk_of_the_wrong_length_is_a_value_error() {
     drop(server);
 }
 
-fn session_host() -> (EnvServer, String) {
-    let (host, address) = served_env();
-    let policy = format!("{}/policy", address.rsplit_once('/').unwrap().0);
-    (host, policy)
+fn model_address() -> String {
+    let base =
+        rlmesh_session::transport::free_local_base(std::net::Ipv4Addr::LOCALHOST.into()).unwrap();
+    format!("{base}/policy")
 }
 
 type ReadyWaiters = Mutex<Vec<(Option<u16>, std::sync::mpsc::Sender<()>)>>;
@@ -587,7 +587,7 @@ fn a_cancelled_serve_closes_the_model_and_fails_with_the_cancellation_class() {
     .unwrap();
     let cancel = crate::ext::CancelToken::new();
     cancel.cancel();
-    let (_host, address) = session_host();
+    let address = model_address();
     let error = model
         .serve(&address, quick_serve(Some(cancel.clone())))
         .unwrap_err();
@@ -606,13 +606,13 @@ fn a_cancelled_serve_closes_the_model_and_fails_with_the_cancellation_class() {
     assert_eq!(result.unwrap_err(), crate::Error::Cancelled);
     assert_eq!(log.lock().unwrap().closes, 1, "the serve-stop close ran");
     let error = model
-        .serve(&session_host().1, quick_serve(None))
+        .serve(&model_address(), quick_serve(None))
         .unwrap_err();
     assert_eq!(error.class(), ErrorClass::RuntimeError);
 }
 
-fn serving(model: Model) -> (EnvServer, crate::RemoteModel, impl FnOnce()) {
-    let (host, address) = session_host();
+fn serving(model: Model) -> (crate::RemoteModel, impl FnOnce()) {
+    let address = model_address();
     let ready = model_ready_at(&address);
     let cancel = crate::ext::CancelToken::new();
     let thread = {
@@ -628,7 +628,7 @@ fn serving(model: Model) -> (EnvServer, crate::RemoteModel, impl FnOnce()) {
         cancel.cancel();
         assert_eq!(thread.join().unwrap(), Err(crate::Error::Cancelled));
     };
-    (host, remote, stop)
+    (remote, stop)
 }
 
 #[test]
@@ -643,7 +643,7 @@ fn a_served_models_authored_error_text_reaches_its_driver() {
         ModelOptions::default(),
     )
     .unwrap();
-    let (_host, remote, stop) = serving(model);
+    let (remote, stop) = serving(model);
     let error = crate::run(
         &remote,
         &mut crate::run::tests::Steps::new(),
@@ -660,7 +660,7 @@ fn a_served_models_authored_error_text_reaches_its_driver() {
 
 #[test]
 fn a_policy_drives_a_served_model_through_the_sync_facade() {
-    let (_host, remote, stop) =
+    let (remote, stop) =
         serving(Model::new(|_: Value| Ok(Value::Int(1)), ModelOptions::default()).unwrap());
     let (server, _) = served_env();
     let callback = Model::new(
@@ -694,7 +694,7 @@ fn close_stops_a_running_serve_which_then_returns_ok() {
     )
     .unwrap();
     let serving = model.clone();
-    let (_host, address) = session_host();
+    let address = model_address();
     let ready = model_ready_at(&address);
     let thread = std::thread::spawn(move || serving.serve(&address, quick_serve(None)));
     ready
@@ -746,7 +746,7 @@ async fn dropping_a_polled_serve_async_future_closes_the_model() {
         },
     )
     .unwrap();
-    let (_host, address) = session_host();
+    let address = model_address();
     let serve = model.serve_async(&address, quick_serve(None));
     let _ = tokio::time::timeout(Duration::from_millis(300), serve).await;
     model.close_async().await.unwrap();
@@ -792,7 +792,7 @@ fn serving_from_a_callers_runtime_root_does_not_nest_runtimes() {
         .enable_all()
         .build()
         .unwrap();
-    let (_host, address) = session_host();
+    let address = model_address();
     let out = runtime.block_on(async { model.serve(&address, quick_serve(Some(cancel))) });
     stop.join().unwrap();
     assert_eq!(out.unwrap_err(), crate::Error::Cancelled);

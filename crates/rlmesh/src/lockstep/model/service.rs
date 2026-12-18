@@ -139,9 +139,9 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                 .options(route, episode, trial_index)
                 .await
                 .map(ModelReply::Options),
-            ModelRequest::Join { .. } | ModelRequest::Leave { .. } => Err(Error::invalid_argument(
-                "an invitation reaches a model through its session",
-            )),
+            ModelRequest::Join { .. } | ModelRequest::Leave { .. } => {
+                Err(Error::invalid_argument("a served model joins no session"))
+            }
         };
         let reply = result.unwrap_or_else(|error| ModelReply::Fault(fault_of(&error)));
         (reply, timing)

@@ -150,10 +150,6 @@ impl<'a> Binding<'a> {
             ));
         }
         let context = LibraryContext::new();
-        let beside = match &model.0 {
-            ModelKind::Remote(model) => Some(model.address().to_string()),
-            _ => None,
-        };
         let (handler, execution_horizon): (Box<dyn ModelHandler>, _) = match model.0 {
             ModelKind::Model(model) => {
                 let shared = model.shared();
@@ -256,7 +252,6 @@ impl<'a> Binding<'a> {
             track: None,
             adapted: None,
         };
-        let mut invite_at = None;
         let address = match env.0 {
             EnvKind::Address(address) => {
                 super::options::check_address_close(&address, close_env)?;
@@ -273,10 +268,6 @@ impl<'a> Binding<'a> {
                     &target.address,
                     close_env && target.close_over_wire,
                 )?;
-                // A served model joins only an env on a session; a pair env has none.
-                invite_at = target
-                    .invite_at
-                    .filter(|_| crate::lockstep::pair::env_over_session());
                 target.address
             }
 
@@ -293,22 +284,19 @@ impl<'a> Binding<'a> {
                         .into(),
                 ));
             }
-            EnvKind::Env(env) => {
-                binding.serve(Local::Borrowed(LocalEnv::Env(env)), &port, None, &beside)?
-            }
+            EnvKind::Env(env) => binding.serve(Local::Borrowed(LocalEnv::Env(env)), &port, None)?,
             EnvKind::Vector(env) => {
-                binding.serve(Local::Borrowed(LocalEnv::Vector(env)), &port, None, &beside)?
+                binding.serve(Local::Borrowed(LocalEnv::Vector(env)), &port, None)?
             }
             EnvKind::Factory(mut factory) => {
                 let own = factory.local_edition()?;
                 let made = OwnedMadeEnv(Some(factory.make()?), false);
-                binding.serve(Local::Made(made), &port, Some(own), &beside)?
+                binding.serve(Local::Made(made), &port, Some(own))?
             }
         };
         let inner = binding.drive(crate::model::bind::Binding::connect(
             handler,
             &address,
-            invite_at.as_deref(),
             execution_horizon,
         ))?;
         let contract = EnvContract::from_wire(inner.contract())?;
@@ -365,7 +353,6 @@ impl<'a> Binding<'a> {
         local: Local<'a>,
         port: &CallerPort,
         edition: Option<String>,
-        beside: &Option<String>,
     ) -> Result<String> {
         self.local = Some(local);
         let lent = match self.side().env {
@@ -377,7 +364,7 @@ impl<'a> Binding<'a> {
             }
             None => return Err(Error::Internal("no local env to serve".into())),
         };
-        let server = EnvServer::loopback(lent, edition, beside.as_deref())?;
+        let server = EnvServer::loopback(lent, edition)?;
         server.start()?;
         let address = server.address().to_string();
         self.loopback = Some(server);

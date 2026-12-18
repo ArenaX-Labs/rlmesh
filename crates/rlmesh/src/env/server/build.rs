@@ -112,17 +112,12 @@ impl EnvServer {
     pub(crate) fn loopback(
         env: crate::run::LoopbackEnv,
         declared: Option<String>,
-        beside: Option<&str>,
     ) -> Result<EnvServer> {
         let options = EnvServerOptions {
             address: Some(format!(
                 "{}/env",
-                match beside {
-                    Some(model) => crate::lockstep::run_session_beside(model)
-                        .map_err(|err| Error::Connection(err.to_string()))?,
-                    None => crate::lockstep::local_run_session()
-                        .map_err(|err| Error::Internal(err.to_string()))?,
-                }
+                crate::lockstep::local_run_session()
+                    .map_err(|err| Error::Internal(err.to_string()))?
             )),
             close_env_on_shutdown: false,
             ..Default::default()

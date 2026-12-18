@@ -234,14 +234,7 @@ pub trait ModelHandler: Send {
         Ok(())
     }
 
-    /// The session a run drives in (a session address), before its route resolves: a model
-    /// served elsewhere is invited into it, so its predicts stay there.
-    async fn join(&mut self, _session: &str) -> Result<()> {
-        Ok(())
-    }
-
-    /// The workflow edition a model served elsewhere declared in its session, after
-    /// [`join`](Self::join).
+    /// The workflow edition a model served elsewhere declares in its describe envelope.
     async fn workflow_edition(&mut self) -> Result<Option<String>> {
         Ok(None)
     }
@@ -388,10 +381,6 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
 
     async fn on_close(&mut self) -> Result<()> {
         (**self).on_close().await
-    }
-
-    async fn join(&mut self, session: &str) -> Result<()> {
-        (**self).join(session).await
     }
 
     async fn workflow_edition(&mut self) -> Result<Option<String>> {

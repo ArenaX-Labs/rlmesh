@@ -520,14 +520,3 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
         sandbox.wait_serving(info, 30.0, never)
     thread.join(timeout=5)
     listener.close()
-
-
-def test_another_container_joins_a_sandbox_at_its_network_address(
-    fake_docker: FakeDocker,
-) -> None:
-    info = sandbox.SandboxInfo(**_start_result())
-    fake_docker.reply("docker", "inspect", stdout="172.17.0.3 \n")
-    assert sandbox.peer_session(info) == "172.17.0.3:40000"
-    fake_docker.reply("docker", "inspect", returncode=1, stderr="no such container")
-    with pytest.raises(RuntimeError, match="no such container"):
-        sandbox.peer_session(info)

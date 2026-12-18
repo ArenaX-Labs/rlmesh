@@ -239,10 +239,7 @@ fn reference_env(address: &str, timeout: Duration) -> Result<SynthesizedEnv, Str
 fn run_checks(probe: &mut Probe, model: &RemoteModel, synthesized: &SynthesizedEnv) {
     let script = Arc::new(Mutex::new(Script::default()));
     let started = Instant::now();
-    let server = match synth::serve_beside(
-        model.address(),
-        StandIn::new(synthesized, Arc::clone(&script)),
-    ) {
+    let server = match synth::serve_stand_in(StandIn::new(synthesized, Arc::clone(&script))) {
         Ok(server) => server,
         Err(error) => {
             probe.record(ProbeCheck::new(
@@ -389,12 +386,7 @@ impl ModelChecks<'_, '_> {
             .collect();
         let servers = scripts
             .iter()
-            .map(|script| {
-                synth::serve_beside(
-                    model.address(),
-                    StandIn::new(synthesized, Arc::clone(script)),
-                )
-            })
+            .map(|script| synth::serve_stand_in(StandIn::new(synthesized, Arc::clone(script))))
             .collect::<rlmesh::Result<Vec<_>>>();
         let servers = match servers {
             Ok(servers) => servers,

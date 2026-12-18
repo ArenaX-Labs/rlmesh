@@ -937,7 +937,7 @@ const KEY_FILE_GRACE: Duration = Duration::from_millis(500);
 /// Whether this machine has the key of the keyless address `session`: now, or once a server on
 /// loopback that is not listening yet starts and writes its key file. `false` hands the dial to
 /// the session path, which says what answers there and why.
-async fn keyed_by(
+pub(crate) async fn keyed_by(
     session: &rlmesh_session::SessionAddress,
     deadline: tokio::time::Instant,
 ) -> bool {

@@ -225,9 +225,7 @@ class SandboxModel:
         if self._model is None:
             from .._native import Model
 
-            model = Model(self.address)
-            model._env_session = self.address.rsplit("/", 1)[0]  # pyright: ignore[reportPrivateUsage]
-            self._model = model
+            self._model = Model(self.address)
         return self._model
 
     def session(self, *args: object, **kwargs: object) -> NoReturn:
