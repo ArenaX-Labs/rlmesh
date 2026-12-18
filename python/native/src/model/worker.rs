@@ -183,7 +183,7 @@ impl PyModel {
         batching: rlmesh::BatchOptions,
         close: Duration,
         envelope: Option<&str>,
-        protection: Option<rlmesh::Protection>,
+        serve: rlmesh::ServeOptions,
     ) -> PyResult<()> {
         let participant = if address.trim().is_empty() {
             name.to_string()
@@ -206,7 +206,7 @@ impl PyModel {
         let _sigterm = rlmesh::binding::foreground_sigterm_scope(shutdown.clone());
         py.detach(|| {
             model_runtime().block_on(async move {
-                let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, protection)
+                let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, &serve)
                     .await
                     .map_err(crate::lockstep::gym_err)?;
                 {

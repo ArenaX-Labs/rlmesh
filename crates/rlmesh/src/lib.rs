@@ -226,7 +226,9 @@ pub use run::{
     RunResultSaveOptions, StepEvent, TelemetryRow, run, run_async,
 };
 pub use run::{Binding, bind};
-pub use serve_options::{BatchOptions, Protection, ServeOptions};
+pub use serve_options::{
+    BatchOptions, PairSuite, PairSuites, Protection, ServeOptions, pair_suites,
+};
 pub use specs::EnvContract;
 pub use tensor::{Tensor, ToDlpackOptions};
 pub use value::{InfoDict, Kwargs, Metadata, MetadataIter, Value, ValueKind};

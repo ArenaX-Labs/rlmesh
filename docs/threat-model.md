@@ -34,6 +34,24 @@ takes its level from `ServeOptions(protection=...)` (Rust `ServeOptions::protect
 `python -m rlmesh.serve --protection`, or else `RLMESH_PAIR_PROTECTION`. A driver refuses a
 server offering less than its minimum, naming both levels: `ConnectOptions::min_protection` in
 Rust, else `RLMESH_PAIR_MIN_PROTECTION`, else `integrity`.
+
+The handshake runs one crypto suite, chosen per connection. Each side has an allow-list: a server
+takes `ServeOptions(suites=[...])` (Rust `ServeOptions::suites`), `python -m rlmesh.serve
+--suites`, or else `RLMESH_PAIR_SUITES`; a driver takes `ConnectOptions::suites` in Rust, or else
+`RLMESH_PAIR_SUITES`. Unset, both allow `classical` (`Noise_IK_25519_ChaChaPoly_BLAKE2s`) only.
+The driver sends its choice and its whole list, and both are bound into the handshake, so a
+change on the network fails the handshake. The server accepts only the best suite, by a fixed
+ranking, that both lists hold, and states its own list inside the authenticated reply, where the
+driver checks the choice again. An attacker can make a connection fail; it cannot make two peers
+settle on a weaker suite than both allow. A server's refusal names its list in the clear, which
+tells anyone who reaches the handshake key which suites it allows. Requiring a post-quantum key
+exchange means a list with no classical suite, on either side; a peer that cannot meet it is
+refused by name. Such a key exchange protects only what is encrypted, so a side whose list is all
+post-quantum and whose payloads are `integrity` refuses to start unless
+`RLMESH_PAIR_ALLOW_PQ_INTEGRITY=1` (Rust `post_quantum_integrity`) says otherwise. No suite here
+authenticates against a quantum attacker: every suite authenticates with X25519 keys. Each
+connection's suite and level are in the `pair connection opened` log line on both sides, on the
+driver's connection and in the server's list of connections.
 It serves one driver at a time. A driver dials under a fresh random name unless its caller gives
 an id, and another driver is refused as busy. A driver that gives the id of the live connection
 takes it over: the id is a name, not a credential, so any holder of the address that gives it can

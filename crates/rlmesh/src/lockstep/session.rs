@@ -734,6 +734,13 @@ pub struct ConnectOptions {
     /// The least protection a pair env server must offer; one offering less is refused, naming
     /// both levels (`None`: as `RLMESH_PAIR_MIN_PROTECTION` names, else integrity).
     pub min_protection: Option<crate::Protection>,
+    /// The crypto suites a pair env server's handshake may run (`None`: as
+    /// `RLMESH_PAIR_SUITES` names, else classical only); a server sharing none is refused,
+    /// naming both lists.
+    pub suites: Option<crate::PairSuites>,
+    /// Connect even though every allowed suite has a post-quantum key exchange and integrity-only
+    /// payloads are accepted, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 impl Default for ConnectOptions {
@@ -743,6 +750,8 @@ impl Default for ConnectOptions {
             timeout: Duration::from_secs(10),
             direct: true,
             min_protection: None,
+            suites: None,
+            post_quantum_integrity: false,
         }
     }
 }
@@ -998,7 +1007,7 @@ async fn attach_robot(
         options.id.as_deref(),
         options.timeout,
         options.direct,
-        options.min_protection,
+        Some(&options),
     )
     .await?
     {

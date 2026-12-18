@@ -1312,12 +1312,20 @@
             "kind": "property",
             "signature": "property close_timeout_seconds: Optional[float]"
           },
+          "post_quantum_integrity": {
+            "kind": "property",
+            "signature": "property post_quantum_integrity: bool"
+          },
           "protection": {
             "kind": "property",
             "signature": "property protection: Optional[str]"
+          },
+          "suites": {
+            "kind": "property",
+            "signature": "property suites: Optional[list[str]]"
           }
         },
-        "signature": "ServeOptions(*, close_timeout_seconds: Optional[float] = None, protection: Optional[str] = None) -> ServeOptions",
+        "signature": "ServeOptions(*, close_timeout_seconds: Optional[float] = None, protection: Optional[str] = None, suites: Optional[Sequence[str]] = None, post_quantum_integrity: Optional[bool] = None) -> ServeOptions",
         "stability": "Stable"
       },
       "StepEvent": {

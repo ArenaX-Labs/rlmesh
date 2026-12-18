@@ -96,7 +96,7 @@ impl Listener {
         address: &str,
         runtime: &tokio::runtime::Runtime,
         contract: &crate::EnvContract,
-        protection: Option<crate::Protection>,
+        serve: &crate::ServeOptions,
     ) -> Result<(Self, String)> {
         if !crate::address::is_v2(address) {
             return Err(crate::address::refusal(address));
@@ -109,7 +109,7 @@ impl Listener {
                     runtime.block_on(crate::lockstep::pair::bind_env_with(
                         address,
                         recording(),
-                        protection,
+                        serve,
                     ))
                 })
                 .join()

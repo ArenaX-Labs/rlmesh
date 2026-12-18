@@ -478,6 +478,7 @@ def _wire_identity(obj: object) -> dict[str, Any]:
     return {
         "protocol_generation": str(info.protocol_generation),
         "session_wire_revision": int(load_native("SESSION_WIRE_REVISION")),
+        "pair_suites": list(load_native("pair_suites")()),
         "workflow_edition": edition,
     }
 

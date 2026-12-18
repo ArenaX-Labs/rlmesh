@@ -258,7 +258,7 @@ impl EnvServer {
             .thread_name("rlmesh-env-server")
             .build()
             .map_err(|err| Error::Internal(format!("failed to create tokio runtime: {err}")))?;
-        let (listener, address) = Listener::bind(&address, &runtime, &contract, serve.protection)?;
+        let (listener, address) = Listener::bind(&address, &runtime, &contract, &serve)?;
 
         let close_timeout = serve.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE);
         let close_env_on_shutdown = options.close_env_on_shutdown;

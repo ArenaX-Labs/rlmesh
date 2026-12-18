@@ -276,6 +276,13 @@ fn resolve_carrying(marker: &[u8]) -> Operation {
     }))
 }
 
+fn protected(protection: Option<rlmesh::Protection>) -> rlmesh::ServeOptions {
+    rlmesh::ServeOptions {
+        protection,
+        ..rlmesh::ServeOptions::default()
+    }
+}
+
 async fn served(
     kind: ServerKind,
     protection: Option<rlmesh::Protection>,
@@ -294,7 +301,7 @@ async fn served_at(
             let binding = rlmesh::lockstep::pair::bind_env_with(
                 &format!("{host}:0/tapped"),
                 false,
-                protection,
+                &protected(protection),
             )
             .await
             .unwrap();
@@ -307,10 +314,12 @@ async fn served_at(
             address
         }
         ServerKind::Model => {
-            let binding =
-                rlmesh::lockstep::ModelBinding::bind_with(&format!("{host}:0/tapped"), protection)
-                    .await
-                    .unwrap();
+            let binding = rlmesh::lockstep::ModelBinding::bind_with(
+                &format!("{host}:0/tapped"),
+                &protected(protection),
+            )
+            .await
+            .unwrap();
             let address = binding.address();
             let service = Arc::new(rlmesh::lockstep::ModelService::new(Echo, String::new()));
             tokio::spawn(binding.serve(
@@ -414,7 +423,8 @@ async fn a_server_takes_its_default_level_from_the_environment() {
     let (explicit, stop_explicit) =
         served(ServerKind::Env, Some(rlmesh::Protection::Integrity)).await;
     unsafe { std::env::set_var("RLMESH_PAIR_PROTECTION", "sealed") };
-    let refused = rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/bad", false, None).await;
+    let refused =
+        rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/bad", false, &protected(None)).await;
     unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") };
     assert!(
         matches!(&refused, Err(err) if err.to_string().contains("RLMESH_PAIR_PROTECTION")),

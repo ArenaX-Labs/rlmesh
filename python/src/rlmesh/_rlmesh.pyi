@@ -119,6 +119,7 @@ __all__ = [
     "multi_discrete_space_spec",
     "nested_predict",
     "normalize_connect_address",
+    "pair_suites",
     "parse_address",
     "predict_seed",
     "redact_secrets",
@@ -767,13 +768,31 @@ class ServeOptions:
         r"""
         `"integrity"`, `"encrypted"`, or `None` for the default.
         """
-    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None, protection: typing.Optional[builtins.str] = None) -> ServeOptions:
+    @property
+    def suites(self) -> typing.Optional[builtins.list[builtins.str]]:
+        r"""
+        The allowed suites' names, or `None` for the default.
+        """
+    @property
+    def post_quantum_integrity(self) -> builtins.bool:
+        r"""
+        Whether it serves post-quantum suites with integrity-only payloads.
+        """
+    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None, protection: typing.Optional[builtins.str] = None, suites: typing.Optional[typing.Sequence[builtins.str]] = None, post_quantum_integrity: typing.Optional[builtins.bool] = None) -> ServeOptions:
         r"""
         `protection` is how a served env or model protects its drivers' requests and its
         answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
         network can read observations and actions either, at about twice the cost on payloads
         of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
         the server listens on loopback and encrypted on any other address.
+        
+        `suites` names the crypto suites its drivers' handshakes may run (`["classical"]`); a
+        driver is accepted only on the best suite both sides allow. `None` follows
+        `RLMESH_PAIR_SUITES`, else classical only. An experimental suite runs only when named.
+        
+        `post_quantum_integrity=True` lets it serve when every allowed suite has a post-quantum
+        key exchange yet payloads are integrity-only, which such a key exchange does not protect
+        (`None`: it refuses to start then, unless `RLMESH_PAIR_ALLOW_PQ_INTEGRITY=1`).
         """
 
 @typing.final
@@ -1511,6 +1530,13 @@ def normalize_connect_address(address: typing.Optional[builtins.str] = None) -> 
     Python's `normalize_connect_address` over the facade's one
     implementation (every language shares its rules and texts); the caller
     has checked `port`'s type and range and `transport`'s spelling.
+    """
+
+def pair_suites() -> builtins.list[builtins.str]:
+    r"""
+    The names of the crypto suites a server in this process allows when its options name none:
+    as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable names an unknown
+    suite.
     """
 
 def parse_address(text: str, session: bool = False) -> dict[str, typing.Any]: ...

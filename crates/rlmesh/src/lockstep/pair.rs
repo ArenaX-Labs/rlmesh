@@ -360,21 +360,23 @@ async fn joins_running(address: &Address) -> Result<bool, GymError> {
 /// [`GymError::Config`] for an address that does not parse or cannot be listened at, and what
 /// [`crate::lockstep::bind`] returns on the session path.
 pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymError> {
-    bind_env_with(address, record, None).await
+    bind_env_with(address, record, &crate::ServeOptions::default()).await
 }
 
-/// [`bind_env`], a pair server offering `protection` to its driver (`None`: as
-/// `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address and encrypted on any
-/// other). An env bound in this process or served over the robot session has no pair connection
-/// to protect.
+/// [`bind_env`], a pair server protecting its driver's connection as `serve` says: its
+/// `protection` (`None`: as `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address
+/// and encrypted on any other) and its `suites` (`None`: as `RLMESH_PAIR_SUITES` names, else
+/// classical only). An env bound in this process or served over the robot session has no pair
+/// connection to protect.
 ///
 /// # Errors
-/// As [`bind_env`], and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` that names no
-/// level.
+/// As [`bind_env`], and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` or
+/// `RLMESH_PAIR_SUITES` that names no level or an unknown suite, or post-quantum suites only with
+/// integrity-only payloads.
 pub async fn bind_env_with(
     address: &str,
     record: bool,
-    protection: Option<crate::Protection>,
+    serve: &crate::ServeOptions,
 ) -> Result<EnvBinding, GymError> {
     let parsed = Address::participant(address).map_err(config)?;
     let robot =
@@ -417,7 +419,9 @@ pub async fn bind_env_with(
     LISTENS.fetch_add(1, Ordering::Relaxed);
     let options = ListenOptions {
         supports: version::pair_server_features(ServerKind::Env),
-        security: protection.map(crate::Protection::security),
+        security: serve.protection.map(crate::Protection::security),
+        suites: serve.suites.clone(),
+        post_quantum_integrity: serve.post_quantum_integrity,
         ..ListenOptions::default()
     };
     let serving = channel::listen(address, ServerKind::Env, handler, options)
@@ -1159,15 +1163,18 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
 ///
 /// The driver dials as `id`, or under a fresh random name: a dial under the name of a live
 /// connection supersedes it, so only a caller that names itself takes an env over. A server
-/// offering less protection than `min_protection` ([`least`]) is refused.
+/// offering less protection than `options`' minimum ([`least`]) is refused, and the handshake
+/// runs one of `options`' suites (`None`: the environment's or classical).
 pub(crate) async fn reach(
     address: &str,
     id: Option<&str>,
     timeout: Duration,
     ride: bool,
-    min_protection: Option<crate::Protection>,
+    options: Option<&crate::lockstep::ConnectOptions>,
 ) -> Result<Option<Paired>, GymError> {
-    let min_security = least(min_protection)?;
+    let min_security = least(options.and_then(|o| o.min_protection))?;
+    let suites = options.and_then(|o| o.suites.clone());
+    let post_quantum_integrity = options.is_some_and(|o| o.post_quantum_integrity);
     if let Some(slot) = in_process_slot(address) {
         return reach_in_process(slot, timeout).await.map(Some);
     }
@@ -1209,6 +1216,8 @@ pub(crate) async fn reach(
             supports: version::pair_client_features(),
             requires: vec![version::PAIR_ENV_DESCRIBE.to_string()],
             min_security,
+            suites: suites.clone(),
+            post_quantum_integrity,
             ..DialOptions::default()
         };
         DIALS.fetch_add(1, Ordering::Relaxed);

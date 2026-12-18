@@ -206,20 +206,24 @@ impl ModelBinding {
     /// [`GymError::Config`] for an address that does not parse, names another machine or a
     /// key, or cannot be listened at.
     pub async fn bind(address: &str) -> Result<Self, GymError> {
-        Self::bind_with(address, None).await
+        Self::bind_with(address, &crate::ServeOptions::default()).await
     }
 
-    /// [`bind`](Self::bind), offering `protection` to its drivers (`None`: as
-    /// `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address and encrypted on
-    /// any other).
+    /// [`bind`](Self::bind), protecting its drivers' connections as `serve` says: its
+    /// `protection` (`None`: as `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback
+    /// address and encrypted on any other) and its `suites` (`None`: as `RLMESH_PAIR_SUITES`
+    /// names, else classical only).
     ///
     /// # Errors
-    /// As [`bind`](Self::bind), and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` that
-    /// names no level.
-    pub async fn bind_with(
-        address: &str,
-        protection: Option<crate::Protection>,
-    ) -> Result<Self, GymError> {
+    /// As [`bind`](Self::bind), and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` or
+    /// `RLMESH_PAIR_SUITES` that names no level or an unknown suite, or post-quantum suites only
+    /// with integrity-only payloads.
+    pub async fn bind_with(address: &str, serve: &crate::ServeOptions) -> Result<Self, GymError> {
+        let (protection, suites, post_quantum_integrity) = (
+            serve.protection,
+            serve.suites.clone(),
+            serve.post_quantum_integrity,
+        );
         let parsed = Address::participant(address).map_err(config)?;
         let name =
             ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
@@ -237,6 +241,8 @@ impl ModelBinding {
             let options = ListenOptions {
                 supports: pair_server_features(ServerKind::Model),
                 security: protection.map(crate::Protection::security),
+                suites,
+                post_quantum_integrity,
                 ..ListenOptions::default()
             };
             channel::listen(&owned, ServerKind::Model, handler, options).await

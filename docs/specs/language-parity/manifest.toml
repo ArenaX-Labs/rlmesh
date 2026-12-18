@@ -6012,12 +6012,12 @@ params = {}
 ["rlmesh:ServeOptions"]
 area = "env"
 rule = ["R-4"]
-parameters = { "close_timeout_seconds" = { "default" = "None" }, "protection" = { "default" = "None" } }
+parameters = { "close_timeout_seconds" = { "default" = "None" }, "protection" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:ServeOptions".rust]
 status = "present"
 path = "rlmesh::serve_options::ServeOptions"
-params = { "close_timeout_seconds" = "rlmesh::serve_options::ServeOptions#close_timeout", "protection" = "rlmesh::serve_options::ServeOptions#protection" }
+params = { "close_timeout_seconds" = "rlmesh::serve_options::ServeOptions#close_timeout", "protection" = "rlmesh::serve_options::ServeOptions#protection", "suites" = "rlmesh::serve_options::ServeOptions#suites", "post_quantum_integrity" = "rlmesh::serve_options::ServeOptions#post_quantum_integrity" }
 also = [
   "rlmesh::ServeOptions",
   "rlmesh::serve_options::ServeOptions::Clone",
@@ -6037,14 +6037,79 @@ also = [
   "rlmesh::serve_options::Protection::Eq",
   "rlmesh::serve_options::Protection::FromStr",
   "rlmesh::serve_options::Protection::Display",
+  "rlmesh::serve_options::PairSuites",
+  "rlmesh::PairSuites",
+  "rlmesh::serve_options::PairSuites::new",
+  "rlmesh::serve_options::PairSuites::parse",
+  "rlmesh::serve_options::PairSuites::suites",
+  "rlmesh::serve_options::PairSuites::ids",
+  "rlmesh::serve_options::PairSuites::contains",
+  "rlmesh::serve_options::PairSuites::best",
+  "rlmesh::serve_options::PairSuites::requires_post_quantum",
+  "rlmesh::serve_options::PairSuites::names",
+  "rlmesh::serve_options::PairSuites::Clone",
+  "rlmesh::serve_options::PairSuites::Debug",
+  "rlmesh::serve_options::PairSuites::StructuralPartialEq",
+  "rlmesh::serve_options::PairSuites::PartialEq",
+  "rlmesh::serve_options::PairSuites::Eq",
+  "rlmesh::serve_options::PairSuites::Hash",
+  "rlmesh::serve_options::PairSuites::Default",
+  "rlmesh::serve_options::PairSuites::Display",
+  "rlmesh::serve_options::PairSuite",
+  "rlmesh::PairSuite",
+  "rlmesh::serve_options::PairSuite::Classical",
+  "rlmesh::serve_options::PairSuite::BUILT",
+  "rlmesh::serve_options::PairSuite::id",
+  "rlmesh::serve_options::PairSuite::from_id",
+  "rlmesh::serve_options::PairSuite::name",
+  "rlmesh::serve_options::PairSuite::noise",
+  "rlmesh::serve_options::PairSuite::rank",
+  "rlmesh::serve_options::PairSuite::stability",
+  "rlmesh::serve_options::PairSuite::post_quantum",
+  "rlmesh::serve_options::PairSuite::msg1_len",
+  "rlmesh::serve_options::PairSuite::msg2_overhead",
+  "rlmesh::serve_options::PairSuite::envelope",
+  "rlmesh::serve_options::PairSuite::parse",
+  "rlmesh::serve_options::PairSuite::TrivialClone",
+  "rlmesh::serve_options::PairSuite::Clone",
+  "rlmesh::serve_options::PairSuite::Copy",
+  "rlmesh::serve_options::PairSuite::Debug",
+  "rlmesh::serve_options::PairSuite::StructuralPartialEq",
+  "rlmesh::serve_options::PairSuite::PartialEq",
+  "rlmesh::serve_options::PairSuite::Eq",
+  "rlmesh::serve_options::PairSuite::Hash",
+  "rlmesh::serve_options::PairSuite::PartialOrd",
+  "rlmesh::serve_options::PairSuite::Ord",
+  "rlmesh::serve_options::PairSuite::Display",
+  "rlmesh::serve_options::pair_suites",
+  "rlmesh::pair_suites",
 ]
 rule = ["R-3"]
+also_rules = { "rlmesh::serve_options::PairSuites::new" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::parse" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::suites" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::ids" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::contains" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::best" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::requires_post_quantum" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::names" = [
+  "R-25",
+], "rlmesh::serve_options::pair_suites" = [
+  "R-25",
+] }
 
 ["rlmesh:ServeOptions".c]
 status = "present"
 path = "RLMeshServeOptions"
 params = { "close_timeout_seconds" = "RLMeshServeOptions#close_timeout_seconds" }
-gaps = { "protection" = "G-37" }
+gaps = { "protection" = "G-37", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMESH_SERVE_OPTIONS_INIT",
   "RLMESH_SERVE_OPTIONS_MIN_SIZE",
@@ -6058,7 +6123,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::ServeOptions"
 params = { "close_timeout_seconds" = "rlmesh::ServeOptions#close_timeout" }
-gaps = { "protection" = "G-37" }
+gaps = { "protection" = "G-37", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = ["rlmesh::Duration", "rlmesh::ServeOptions::raw", "rlmesh::ServeOptions::with_close_timeout"]
 rule = ["R-3"]
 
@@ -6101,6 +6166,42 @@ gap = "G-37"
 ["rlmesh:ServeOptions.protection".cpp]
 status = "missing"
 gap = "G-37"
+
+["rlmesh:ServeOptions.suites"]
+area = "env"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ServeOptions.suites".rust]
+status = "present"
+path = "rlmesh::serve_options::ServeOptions::suites"
+params = {}
+
+["rlmesh:ServeOptions.suites".c]
+status = "missing"
+gap = "G-38"
+
+["rlmesh:ServeOptions.suites".cpp]
+status = "missing"
+gap = "G-38"
+
+["rlmesh:ServeOptions.post_quantum_integrity"]
+area = "env"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ServeOptions.post_quantum_integrity".rust]
+status = "present"
+path = "rlmesh::serve_options::ServeOptions::post_quantum_integrity"
+params = {}
+
+["rlmesh:ServeOptions.post_quantum_integrity".c]
+status = "missing"
+gap = "G-38"
+
+["rlmesh:ServeOptions.post_quantum_integrity".cpp]
+status = "missing"
+gap = "G-38"
 
 ["rlmesh:ServeOptions.workflow_edition"]
 area = "env"

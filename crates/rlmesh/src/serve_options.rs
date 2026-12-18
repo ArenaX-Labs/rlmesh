@@ -12,7 +12,31 @@ pub struct ServeOptions {
     /// as `RLMESH_PAIR_PROTECTION` names, else [`Protection::Integrity`] when it listens on
     /// loopback and [`Protection::Encrypted`] on any other address, a wildcard one included.
     pub protection: Option<Protection>,
+    /// The crypto suites a served env or model allows its drivers' handshakes. `None`: as
+    /// `RLMESH_PAIR_SUITES` names (comma-separated suite names), else classical only. A driver
+    /// is accepted only on the best suite both sides allow.
+    pub suites: Option<PairSuites>,
+    /// Serve even though every allowed suite has a post-quantum key exchange and payloads are
+    /// integrity-only, which such a key exchange does not protect (else refused at start-up,
+    /// unless `RLMESH_PAIR_ALLOW_PQ_INTEGRITY=1`).
+    pub post_quantum_integrity: bool,
 }
+
+/// The names of the crypto suites a served env or model in this process allows when its options
+/// name none: as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable
+/// names an unknown suite, since such a server refuses to start. What `describe` reports, so a
+/// platform can choose a suite before it dials.
+pub fn pair_suites() -> Vec<&'static str> {
+    rlmesh_session::channel::allowed_suites(None)
+        .map(|suites| suites.suites().iter().map(|s| s.name()).collect())
+        .unwrap_or_default()
+}
+
+/// A pair channel's crypto suite: what one connection's handshake and envelopes run.
+pub use rlmesh_session::crypto::Suite as PairSuite;
+/// A set of pair channel crypto suites a side allows ([`PairSuites::parse`] reads
+/// `classical,…`).
+pub use rlmesh_session::crypto::Suites as PairSuites;
 
 /// How a pair channel protects requests and answers; control messages are always encrypted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -30,6 +30,27 @@ def test_serve_options_name_a_protection_level() -> None:
         rlmesh.ServeOptions(protection="sealed")
 
 
+def test_serve_options_name_the_allowed_suites() -> None:
+    assert rlmesh.ServeOptions().suites is None
+    assert rlmesh.ServeOptions(suites=["Classical"]).suites == ["classical"]
+    assert rlmesh.ServeOptions().post_quantum_integrity is False
+    with pytest.raises(ValueError, match="quantum"):
+        rlmesh.ServeOptions(suites=["classical", "quantum"])
+
+
+def test_a_served_env_allowing_classical_serves_a_driver() -> None:
+    server = rlmesh.EnvServer(
+        Env(), "127.0.0.1:0", options=rlmesh.ServeOptions(suites=["classical"])
+    )
+    server.start()
+    try:
+        with rlmesh.RemoteEnv(server.address) as remote:
+            remote.reset(seed=0)
+            assert remote.step(0)[1] == 1.0
+    finally:
+        server.shutdown()
+
+
 @pytest.mark.parametrize("protection", ["integrity", "encrypted"])
 def test_a_served_env_offers_its_level_and_a_driver_refuses_less_than_its_minimum(
     protection: str, monkeypatch: pytest.MonkeyPatch
