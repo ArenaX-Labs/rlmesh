@@ -64,6 +64,12 @@ impl Env for LentEnv {
             .call_blocking(move |side| side.env()?.step(action))
     }
 
+    fn plan(&mut self, actions: &[Value]) -> Result<()> {
+        let actions = actions.to_vec();
+        self.port
+            .call_blocking(move |side| side.env()?.plan(&actions))
+    }
+
     fn render(&mut self) -> Result<Option<Value>> {
         self.port.call_blocking(|side| side.env()?.render())
     }

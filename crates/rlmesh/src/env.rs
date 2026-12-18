@@ -54,6 +54,17 @@ pub trait Env {
     /// Apply one action. The action is `None` when the request carries none.
     fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)>;
 
+    /// Take the next actions of the env's chunk before the first of them is stepped, for an env
+    /// that declares one (`rlmesh.env.v1.chunk` in its metadata). A run calls it once per chunk,
+    /// counted from the episode's reset, with `chunk` actions, or fewer only when it truncates
+    /// the episode after the last of them; the next steps of the episode then play exactly
+    /// those actions, unless the episode ends first. A reset discards what a plan prepared. The
+    /// env must still step without a plan, as when stepped by hand. The default ignores it.
+    fn plan(&mut self, actions: &[Value]) -> Result<()> {
+        let _ = actions;
+        Ok(())
+    }
+
     /// The current frame as an image value (cast to uint8; `[H, W, 3]`,
     /// `[H, W, 4]`, `[3, H, W]`, `[4, H, W]` or `[H, W]` are encoded, any other
     /// shape gives no frame). `None` (the default) is no frame.
@@ -193,6 +204,9 @@ impl<E: Env + ?Sized> Env for Box<E> {
     fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
         (**self).step(action)
     }
+    fn plan(&mut self, actions: &[Value]) -> Result<()> {
+        (**self).plan(actions)
+    }
     fn render(&mut self) -> Result<Option<Value>> {
         (**self).render()
     }
@@ -230,6 +244,9 @@ impl<E: Env> Env for Arc<Mutex<E>> {
     }
     fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
         locked(self).step(action)
+    }
+    fn plan(&mut self, actions: &[Value]) -> Result<()> {
+        locked(self).plan(actions)
     }
     fn render(&mut self) -> Result<Option<Value>> {
         locked(self).render()

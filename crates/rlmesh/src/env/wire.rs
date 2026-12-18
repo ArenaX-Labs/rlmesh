@@ -523,6 +523,30 @@ impl WireLaneAdapter {
         ))
     }
 
+    async fn plan_native(
+        &self,
+        lanes: &[u32],
+        actions: Vec<Vec<spaces::SpaceValue>>,
+    ) -> Result<(), EnvError> {
+        let lanes = self.lanes_for(lanes);
+        let mut per_lane: Vec<Vec<spaces::SpaceValue>> = vec![Vec::new(); lanes.len()];
+        for tick in actions {
+            for (row, action) in tick.into_iter().enumerate() {
+                if let Some(lane) = per_lane.get_mut(row) {
+                    lane.push(action);
+                }
+            }
+        }
+        let results = futures::future::join_all(
+            lanes
+                .iter()
+                .zip(per_lane)
+                .map(|(&lane, actions)| self.lanes.plan(lane, actions)),
+        )
+        .await;
+        gather_lane_results(results, &lanes, "plan").map(|_| ())
+    }
+
     async fn render_native(
         &self,
         lane: usize,
@@ -686,6 +710,14 @@ mod served {
                 .await
                 .map_err(failure)?;
             Ok(frame(result))
+        }
+
+        async fn plan(
+            &self,
+            lanes: &[u32],
+            actions: Vec<Vec<spaces::SpaceValue>>,
+        ) -> Result<(), EnvironmentError> {
+            self.plan_native(lanes, actions).await.map_err(failure)
         }
 
         async fn close(&self) -> Result<(), EnvironmentError> {

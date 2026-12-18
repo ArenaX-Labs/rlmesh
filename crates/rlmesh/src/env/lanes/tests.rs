@@ -11,6 +11,7 @@ struct SleepyEnv {
     drop_block: Duration,
     blocks_in_place: bool,
     blocks_on_a_runtime: bool,
+    planned: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
 }
 
 impl Drop for SleepyEnv {
@@ -50,6 +51,7 @@ impl SleepyEnv {
             drop_block: Duration::ZERO,
             blocks_in_place: false,
             blocks_on_a_runtime: false,
+            planned: std::sync::Arc::default(),
         }
     }
 
@@ -115,6 +117,18 @@ impl Env for SleepyEnv {
             truncated: false,
             info: None,
         })
+    }
+
+    async fn plan(
+        &mut self,
+        actions: Vec<spaces::SpaceValue>,
+    ) -> std::result::Result<(), spaces::EnvRuntimeError> {
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        self.planned.lock().unwrap().push(actions.len());
+        Ok(())
     }
 
     async fn render(
@@ -215,4 +229,30 @@ async fn a_lane_call_may_run_a_runtime_of_its_own() {
         .await
         .expect("step");
     assert_eq!(result.reward, 1.0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lanes_plan_runs_on_its_thread_in_order_with_its_steps() {
+    let threads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let env = SleepyEnv::new(Duration::ZERO, std::sync::Arc::clone(&threads));
+    let planned = std::sync::Arc::clone(&env.planned);
+    let lanes = LaneEnv::new(vec![env]).unwrap();
+    lanes
+        .plan(0, vec![SleepyEnv::obs(), SleepyEnv::obs()])
+        .await
+        .unwrap();
+    lanes
+        .step(
+            0,
+            spaces::request::StepRequest {
+                action: Some(SleepyEnv::obs()),
+                timeout_ms: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(*planned.lock().unwrap(), vec![2]);
+    let seen = threads.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], seen[1]);
 }

@@ -823,6 +823,48 @@ impl PyEnvironment {
         })
     }
 
+    /// Calls the env's `plan(actions)` when it has one, found through Gymnasium wrappers.
+    async fn plan_single(&mut self, actions: Vec<SpaceValue>) -> Result<(), EnvError> {
+        self.ensure_single_env("plan")?;
+        let env = Python::attach(|py| self.env.clone_ref(py));
+        let action_space = self.action_space.clone();
+        let value_backend = self.value_backend;
+        spawn_py(
+            self.dispatch.clone(),
+            self.server_id,
+            "plan",
+            move |py| {
+                let env_ref = env.bind(py);
+                let plan = if env_ref.hasattr("get_wrapper_attr")? {
+                    match env_ref.call_method1("get_wrapper_attr", ("plan",)) {
+                        Ok(plan) => Some(plan),
+                        Err(err)
+                            if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) =>
+                        {
+                            None
+                        }
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    env_ref.getattr("plan").ok()
+                };
+                let Some(plan) = plan.filter(|plan| plan.is_callable()) else {
+                    return Ok(());
+                };
+                let actions = actions
+                    .iter()
+                    .map(|action| {
+                        space_value_to_py_with_backend(py, action, &action_space, value_backend)
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                plan.call1((pyo3::types::PyList::new(py, actions)?,))?;
+                Ok(())
+            },
+            internal_env_err,
+        )
+        .await
+    }
+
     #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
     async fn render_single(
         &mut self,
@@ -1242,6 +1284,13 @@ impl RLMeshEnv for PySingleEnv {
     async fn step(&mut self, req: SingleStepRequest) -> Result<SingleStepResult, EnvRuntimeError> {
         self.0
             .step_single(req)
+            .await
+            .map_err(env_error_to_runtime_error)
+    }
+
+    async fn plan(&mut self, actions: Vec<SpaceValue>) -> Result<(), EnvRuntimeError> {
+        self.0
+            .plan_single(actions)
             .await
             .map_err(env_error_to_runtime_error)
     }

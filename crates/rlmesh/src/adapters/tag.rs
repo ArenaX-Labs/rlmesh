@@ -173,6 +173,9 @@ impl<E: Env> Env for Tagged<E> {
     fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
         self.inner.step(action)
     }
+    fn plan(&mut self, actions: &[Value]) -> Result<()> {
+        self.inner.plan(actions)
+    }
     fn render(&mut self) -> Result<Option<Value>> {
         self.inner.render()
     }

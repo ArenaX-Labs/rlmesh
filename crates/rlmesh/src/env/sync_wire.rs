@@ -307,6 +307,23 @@ impl traits::Env for SyncLane {
         .await
     }
 
+    async fn plan(
+        &mut self,
+        actions: Vec<spaces::SpaceValue>,
+    ) -> std::result::Result<(), EnvRuntimeError> {
+        let action_space = self.shape.action.clone();
+        self.run("plan", move |env| {
+            let actions = actions
+                .into_iter()
+                .map(|action| space_codec::value_from_space(&action_space, action))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|err| EnvRuntimeError::InvalidValue(err.to_string()))?;
+            env.plan(&actions)
+                .map_err(|err| authored_failure("plan", &err))
+        })
+        .await
+    }
+
     async fn step(&mut self, req: StepRequest) -> std::result::Result<StepResult, EnvRuntimeError> {
         let observation_space = self.shape.observation.clone();
         let action_space = self.shape.action.clone();

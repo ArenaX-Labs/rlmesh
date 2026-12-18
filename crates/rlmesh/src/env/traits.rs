@@ -39,6 +39,16 @@ pub trait Env: Send {
         req: StepRequest,
     ) -> std::result::Result<StepResult, spaces::EnvRuntimeError>;
 
+    /// Take the next actions of the env's chunk before the first is stepped
+    /// ([`crate::Env::plan`]); by default the env ignores them.
+    async fn plan(
+        &mut self,
+        actions: Vec<spaces::SpaceValue>,
+    ) -> std::result::Result<(), spaces::EnvRuntimeError> {
+        let _ = actions;
+        Ok(())
+    }
+
     /// Produce a render frame for the current state.
     async fn render(
         &mut self,

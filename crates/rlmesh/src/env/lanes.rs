@@ -27,6 +27,7 @@ enum Job {
         oneshot::Sender<LaneReply<spaces::request::StepResult>>,
     ),
     Render(RenderRequest, oneshot::Sender<LaneReply<RenderResult>>),
+    Plan(Vec<spaces::SpaceValue>, oneshot::Sender<LaneReply<()>>),
     Close(
         CloseRequest,
         oneshot::Sender<LaneReply<spaces::request::CloseResult>>,
@@ -160,6 +161,13 @@ impl LaneEnv {
         await_reply(rx, lane).await
     }
 
+    /// Hand one lane the next actions of its chunk.
+    pub async fn plan(&self, lane: usize, actions: Vec<spaces::SpaceValue>) -> LaneReply<()> {
+        let (tx, rx) = oneshot::channel();
+        self.lane(lane)?.send(Job::Plan(actions, tx), lane)?;
+        await_reply(rx, lane).await
+    }
+
     /// Render one lane.
     pub async fn render(&self, lane: usize, req: RenderRequest) -> LaneReply<RenderResult> {
         let (tx, rx) = oneshot::channel();
@@ -242,6 +250,11 @@ impl LaneActor {
                         }
                         Job::Render(req, reply) => {
                             let result = futures::executor::block_on(env.render(req));
+                            let phases = stamp(&mut env);
+                            let _ = reply.send(result.map(|ok| (ok, phases)));
+                        }
+                        Job::Plan(actions, reply) => {
+                            let result = futures::executor::block_on(env.plan(actions));
                             let phases = stamp(&mut env);
                             let _ = reply.send(result.map(|ok| (ok, phases)));
                         }
