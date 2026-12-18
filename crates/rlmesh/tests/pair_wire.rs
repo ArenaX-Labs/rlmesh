@@ -45,6 +45,15 @@ fn dial() -> DialOptions {
 
 /// A pair server that answers a describe with `description` and nothing else.
 async fn describing(description: LockstepDescription) -> Serving {
+    describing_with(
+        description,
+        rlmesh_session::wire::version::pair_server_features(ServerKind::Env),
+    )
+    .await
+}
+
+/// [`describing`], stating `supports` in its accept.
+async fn describing_with(description: LockstepDescription, supports: Vec<String>) -> Serving {
     let description = Arc::new(description);
     channel::listen(
         "127.0.0.1:0/eval/odd",
@@ -64,7 +73,7 @@ async fn describing(description: LockstepDescription) -> Serving {
             }
         }),
         ListenOptions {
-            supports: rlmesh_session::wire::version::pair_server_features(ServerKind::Env),
+            supports,
             ..ListenOptions::default()
         },
     )
@@ -108,13 +117,19 @@ async fn a_driver_refuses_an_env_without_the_stepped_clock_naming_both() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_driver_refuses_an_env_whose_chunk_it_cannot_run() {
-    let serving = describing(LockstepDescription {
-        clocks: vec![ClockMode::Stepped],
-        chunk_ticks: 16,
-        lanes: 1,
-        ..LockstepDescription::default()
-    })
+async fn a_driver_refuses_an_env_whose_chunk_its_server_cannot_hand_over() {
+    let earlier_build = ["env.describe", "replies.several"]
+        .map(String::from)
+        .to_vec();
+    let serving = describing_with(
+        LockstepDescription {
+            clocks: vec![ClockMode::Stepped],
+            chunk_ticks: 16,
+            lanes: 1,
+            ..LockstepDescription::default()
+        },
+        earlier_build,
+    )
     .await;
     let err = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire())
         .await
@@ -123,7 +138,7 @@ async fn a_driver_refuses_an_env_whose_chunk_it_cannot_run() {
     let why = err.to_string();
     assert!(matches!(err, GymError::Config(_)), "{err:?}");
     assert!(
-        why.contains("16 ticks") && why.contains("one tick per request"),
+        why.contains("16 at a time") && why.contains("cannot hand them over"),
         "{why}"
     );
     serving.close().await;
