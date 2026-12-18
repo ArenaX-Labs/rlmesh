@@ -560,17 +560,25 @@ impl ChannelServer {
     /// check, as another implementation might.
     #[cfg(test)]
     pub(super) fn seal_raw(&mut self, generation: u32, reply: &ChannelReply) -> Vec<u8> {
+        self.seal_as(generation, stored(reply).kind, reply)
+    }
+
+    /// [`seal_raw`](Self::seal_raw) under `kind`, whatever the reply is.
+    #[cfg(test)]
+    pub(super) fn seal_as(
+        &mut self,
+        generation: u32,
+        kind: crate::crypto::Kind,
+        reply: &ChannelReply,
+    ) -> Vec<u8> {
         let key = &self.request_key;
         let connection = self
             .live
             .iter_mut()
             .find(|c| c.generation == generation)
             .expect("live");
-        let reply = stored(reply);
-        connection
-            .down
-            .seal(reply.kind, key, &reply.plain)
-            .expect("seal")
+        let plain = codec::encode_channel_reply(reply);
+        connection.down.seal(kind, key, &plain).expect("seal")
     }
 
     #[cfg(test)]
