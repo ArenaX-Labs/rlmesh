@@ -104,6 +104,8 @@ pub mod metrics {
     /// Steps between the observation a chunk was computed from and the step it started on, for
     /// a run with a latency: one sample per lane per chunk, zero for an episode's first.
     pub const CHUNK_DELAY: Metric = Metric::count("chunk.delay");
+    /// Ticks one play carried: one sample per play.
+    pub const PLAY_TICKS: Metric = Metric::count("play.ticks");
 
     /// The cardinality allowlist — derived from the catalog, not a second table.
     pub const ALL: &[Metric] = &[
@@ -127,6 +129,7 @@ pub mod metrics {
         LANE_SKEW,
         HISTORY_ROWS,
         CHUNK_DELAY,
+        PLAY_TICKS,
     ];
 }
 

@@ -35,6 +35,9 @@ where
     ) -> Result<(), RuntimeError> {
         let positions = groups[gid].positions.clone();
         let context = state.group_context(&positions, groups[gid].lane_group);
+        if let Some(leaves) = &observation {
+            groups[gid].obs_bytes = super::telemetry::leaf_bytes(leaves);
+        }
         let mut event = self.observation_event(
             state,
             context,

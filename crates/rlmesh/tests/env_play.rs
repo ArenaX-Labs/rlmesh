@@ -1,0 +1,808 @@
+//! A route run with plays on (`RLMESH_ENV_PLAY=1`) and off gives the same episodes, actions and
+//! predicts, across a single env, RLMesh's lanes and vector envs, at several schedules; and every
+//! case the driver cannot reproduce exactly takes one request per tick. These tests set a process
+//! environment variable, so they take one lock.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::await_holding_lock,
+    unsafe_code,
+    dead_code
+)]
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use rlmesh::Flow;
+use rlmesh::binding::runtime::{
+    ChunkSchedule, EnvPlayRequest, EnvResetRequest, EnvStepRequest, NoopRuntimeHooks, PlayEnded,
+    RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep, RuntimeEnvTick, RuntimeError,
+    RuntimeHooks, RuntimeReport, RuntimeSessionSpec, StreamNeeds,
+};
+use rlmesh_spaces::AutoresetMode;
+
+#[path = "runtime_common/mod.rs"]
+mod common;
+
+use common::{EchoModel, EchoVectorEnv, RecordingHooks, contract, vector_spec};
+
+static ENV: Mutex<()> = Mutex::new(());
+
+fn switch(on: bool) {
+    // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+    unsafe { std::env::set_var("RLMESH_ENV_PLAY", if on { "1" } else { "0" }) }
+}
+
+/// A plan's lanes and actions, one per tick.
+type Plan = (Vec<u32>, Vec<Vec<Bytes>>);
+
+/// What the wrapped env was asked: plays, steps, ticks played, observations carried, plans.
+#[derive(Default)]
+struct Asked {
+    plays: AtomicU64,
+    steps: AtomicU64,
+    ticks: AtomicU64,
+    observed: AtomicU64,
+    plans: Mutex<Vec<Plan>>,
+}
+
+/// An env that plays chunks the way a served env does: each tick is one step of the env it
+/// wraps, it stops after the tick on which a lane's episode ends, and it carries the observation
+/// only of the ticks asked for and the last.
+#[derive(Clone)]
+struct Playing<E> {
+    inner: E,
+    asked: Arc<Asked>,
+}
+
+impl<E> Playing<E> {
+    fn new(inner: E) -> Self {
+        Self {
+            inner,
+            asked: Arc::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
+    async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        self.inner.reset(request).await
+    }
+
+    async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        self.asked.steps.fetch_add(1, Ordering::SeqCst);
+        self.inner.step(request).await
+    }
+
+    fn plays(&self) -> bool {
+        true
+    }
+
+    async fn play(
+        &mut self,
+        request: EnvPlayRequest,
+        ticks: tokio::sync::mpsc::UnboundedSender<RuntimeEnvTick>,
+    ) -> Result<PlayEnded, RuntimeError> {
+        use rlmesh_protocol::wire::PlayStop;
+        self.asked.plays.fetch_add(1, Ordering::SeqCst);
+        let count = request.actions.len();
+        let every = (request.plan_every as usize).max(1);
+        for (offset, action) in request.actions.iter().enumerate() {
+            if request.plan_every > 1 && offset % every == 0 {
+                let block = request.actions[offset..count.min(offset + every)].to_vec();
+                self.plan(request.env_indices.clone(), block).await?;
+            }
+            let mut step = self
+                .inner
+                .step(EnvStepRequest {
+                    env_indices: request.env_indices.clone(),
+                    action: action.clone(),
+                })
+                .await?;
+            self.asked.ticks.fetch_add(1, Ordering::SeqCst);
+            let ended = step.terminated.iter().chain(&step.truncated).any(|&d| d);
+            let last = ended || offset + 1 == count;
+            let observed =
+                request.observe_every || last || request.observe_at.contains(&(offset as u32));
+            if observed {
+                self.asked.observed.fetch_add(1, Ordering::SeqCst);
+            } else {
+                step.observation = Vec::new();
+            }
+            let tick = RuntimeEnvTick {
+                offset: offset as u32,
+                step,
+                observed,
+                renders: Vec::new(),
+            };
+            if ticks.send(tick).is_err() {
+                return Err(RuntimeError::Protocol("nobody reads the play".into()));
+            }
+            if ended {
+                return Ok(PlayEnded {
+                    played: offset as u32 + 1,
+                    stop: PlayStop::EpisodeEnd,
+                });
+            }
+        }
+        Ok(PlayEnded {
+            played: count as u32,
+            stop: PlayStop::Count,
+        })
+    }
+
+    async fn plan(
+        &mut self,
+        env_indices: Vec<u32>,
+        actions: Vec<Vec<Bytes>>,
+    ) -> Result<(), RuntimeError> {
+        self.asked
+            .plans
+            .lock()
+            .unwrap()
+            .push((env_indices, actions));
+        Ok(())
+    }
+}
+
+/// A route's shape: lane episode lengths, RLMesh's lanes or one vector, and how the env resets.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    lengths: &'static [usize],
+    lanes: bool,
+    autoreset: AutoresetMode,
+}
+
+const SINGLE_NEXT_STEP: Shape = Shape {
+    lengths: &[5],
+    lanes: false,
+    autoreset: AutoresetMode::NextStep,
+};
+const SINGLE_DRIVER_RESET: Shape = Shape {
+    lengths: &[6],
+    lanes: false,
+    autoreset: AutoresetMode::Disabled,
+};
+const LANES: Shape = Shape {
+    lengths: &[4, 7, 5],
+    lanes: true,
+    autoreset: AutoresetMode::Disabled,
+};
+const VECTOR: Shape = Shape {
+    lengths: &[4, 7, 5],
+    lanes: false,
+    autoreset: AutoresetMode::NextStep,
+};
+const VECTOR_WIDE: Shape = Shape {
+    lengths: &[3, 6, 9, 5],
+    lanes: false,
+    autoreset: AutoresetMode::NextStep,
+};
+
+/// A schedule: replan cadence, latency, whether the model reads history, the env's chunk.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    every: u32,
+    latency: u32,
+    history: bool,
+    env_chunk: u32,
+}
+
+const PACES: [Pace; 3] = [
+    Pace {
+        every: 4,
+        latency: 0,
+        history: false,
+        env_chunk: 1,
+    },
+    Pace {
+        every: 4,
+        latency: 2,
+        history: false,
+        env_chunk: 1,
+    },
+    Pace {
+        every: 8,
+        latency: 0,
+        history: true,
+        env_chunk: 1,
+    },
+];
+
+/// What a run did, for comparing two runs of one route.
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    played: Vec<Vec<Vec<u8>>>,
+    rows: Vec<usize>,
+    shown: Vec<(i64, u8)>,
+    episodes: Vec<(i32, i64, u64, bool, bool)>,
+}
+
+struct Ran {
+    outcome: Result<Outcome, String>,
+    asked: Arc<Asked>,
+    report: Option<RuntimeReport>,
+}
+
+type Tweak = dyn Fn(&mut RuntimeSessionSpec);
+
+async fn run(
+    shape: Shape,
+    pace: Pace,
+    hooks: Arc<dyn RuntimeHooks>,
+    tweak: &Tweak,
+    plays: bool,
+) -> Ran {
+    switch(plays);
+    let echo = EchoVectorEnv::new(0, shape.lengths.to_vec());
+    let env = Playing::new(echo.clone());
+    let asked = Arc::clone(&env.asked);
+    let model = EchoModel {
+        chunk: pace.every as usize,
+        surplus: 2,
+        wants_history: pace.history,
+        ..Default::default()
+    };
+    let mut spec = RuntimeSessionSpec {
+        subset_step: shape.lanes,
+        ..vector_spec(shape.lengths.len(), 9)
+    };
+    spec.env_contract.autoreset_mode = shape.autoreset;
+    spec.base_seed = Some(7);
+    tweak(&mut spec);
+    let contract = contract(&spec);
+    let report = RuntimeDriver::new(spec, env, model.clone(), contract, hooks)
+        .with_history(pace.history)
+        .with_schedule(ChunkSchedule::new(pace.every, pace.latency, pace.env_chunk, None).unwrap())
+        .run()
+        .await;
+    let outcome = report.as_ref().map_err(ToString::to_string).map(|report| {
+        let mut episodes: Vec<_> = report
+            .episodes
+            .iter()
+            .map(|e| {
+                (
+                    e.env_index,
+                    e.step_count,
+                    e.cumulative_reward.to_bits(),
+                    e.terminated,
+                    e.truncated,
+                )
+            })
+            .collect();
+        episodes.sort_unstable();
+        let mut shown: Vec<(i64, u8)> = model
+            .shown
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, step, byte)| (*step, *byte))
+            .collect();
+        shown.sort_unstable();
+        Outcome {
+            played: echo.played.lock().unwrap().clone(),
+            rows: model.rows.lock().unwrap().clone(),
+            shown,
+            episodes,
+        }
+    });
+    Ran {
+        outcome,
+        asked,
+        report: report.ok(),
+    }
+}
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn noop() -> Arc<dyn RuntimeHooks> {
+    Arc::new(NoopRuntimeHooks)
+}
+
+/// The parts of two runs of one route that must be identical: everything, except what the env
+/// itself played past a hook's end (void ticks) and, for RLMesh's lanes, which lane took which of
+/// the run's last episodes (lanes claim the episode budget as they finish, whatever the path).
+fn compared(
+    outcome: &Result<Outcome, String>,
+    shape: Shape,
+    voids: bool,
+    episodes_per_lane: usize,
+) -> Result<Outcome, String> {
+    let outcome = outcome.as_ref().map_err(Clone::clone)?;
+    let mut played = outcome.played.clone();
+    if voids {
+        played.clear();
+    }
+    if shape.lanes {
+        for lane in &mut played {
+            lane.truncate(episodes_per_lane);
+        }
+        return Ok(Outcome {
+            played,
+            rows: Vec::new(),
+            shown: Vec::new(),
+            episodes: Vec::new(),
+        });
+    }
+    Ok(Outcome {
+        played,
+        rows: outcome.rows.clone(),
+        shown: outcome.shown.clone(),
+        episodes: outcome.episodes.clone(),
+    })
+}
+
+/// The complete episodes every lane played in both runs.
+fn common_episodes(runs: [&Result<Outcome, String>; 2]) -> usize {
+    runs.iter()
+        .filter_map(|outcome| outcome.as_ref().ok())
+        .flat_map(|outcome| {
+            outcome
+                .played
+                .iter()
+                .map(|lane| lane.len().saturating_sub(1))
+        })
+        .min()
+        .unwrap_or(0)
+}
+
+/// Runs `shape` at `pace` both ways and asserts the results are identical, returning both.
+async fn both_ways(
+    shape: Shape,
+    pace: Pace,
+    hooks: Arc<dyn RuntimeHooks>,
+    tweak: &Tweak,
+) -> (Ran, Ran) {
+    let voids = hooks.stream_needs().ends_episodes;
+    let off = run(shape, pace, Arc::clone(&hooks), tweak, false).await;
+    let on = run(shape, pace, hooks, tweak, true).await;
+    let common = common_episodes([&on.outcome, &off.outcome]);
+    assert!(
+        !shape.lanes || common >= 1,
+        "{shape:?}: every lane finished an episode"
+    );
+    assert_eq!(
+        compared(&on.outcome, shape, voids, common),
+        compared(&off.outcome, shape, voids, common),
+        "{shape:?} at {pace:?}: plays on and off differ"
+    );
+    assert_eq!(
+        off.asked.plays.load(Ordering::SeqCst),
+        0,
+        "{shape:?}: off plays nothing"
+    );
+    (off, on)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_is_the_same_with_plays_on_and_off_for_every_env_shape_and_schedule() {
+    let _env = lock();
+    for shape in [
+        SINGLE_NEXT_STEP,
+        SINGLE_DRIVER_RESET,
+        LANES,
+        VECTOR,
+        VECTOR_WIDE,
+    ] {
+        for pace in PACES {
+            let (off, on) = both_ways(shape, pace, noop(), &|_| {}).await;
+            let outcome = off.outcome.as_ref().expect("the run completes");
+            assert!(outcome.episodes.len() >= 9, "{shape:?}: {outcome:?}");
+            let plays = on.asked.plays.load(Ordering::SeqCst);
+            assert!(plays > 0, "{shape:?} at {pace:?}: plays are used");
+            let (steps_off, steps_on) = (
+                off.asked.steps.load(Ordering::SeqCst),
+                on.asked.steps.load(Ordering::SeqCst) + plays,
+            );
+            assert!(
+                steps_on < steps_off,
+                "{shape:?} at {pace:?}: {steps_on} requests with plays, {steps_off} without"
+            );
+            if !shape.lanes {
+                assert_eq!(
+                    on.asked.ticks.load(Ordering::SeqCst) + on.asked.steps.load(Ordering::SeqCst),
+                    off.asked.steps.load(Ordering::SeqCst),
+                    "{shape:?} at {pace:?}: the env played every tick once and no more"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_env_takes_one_request_per_replan_and_carries_only_the_observations_read() {
+    let _env = lock();
+    let shape = Shape {
+        lengths: &[16],
+        lanes: false,
+        autoreset: AutoresetMode::Disabled,
+    };
+    let pace = Pace {
+        every: 8,
+        latency: 0,
+        history: false,
+        env_chunk: 1,
+    };
+    let (off, on) = both_ways(shape, pace, noop(), &|spec| spec.max_episodes = Some(3)).await;
+    assert_eq!(off.asked.steps.load(Ordering::SeqCst), 48);
+    assert_eq!(
+        on.asked.plays.load(Ordering::SeqCst),
+        6,
+        "two plays per 16-step episode"
+    );
+    assert_eq!(on.asked.steps.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        on.asked.observed.load(Ordering::SeqCst),
+        6,
+        "one observation per play: the tick the next predict reads, its last"
+    );
+    let report = on.report.expect("a report");
+    let ops: Vec<(String, String)> = report
+        .telemetry
+        .rows
+        .iter()
+        .map(|row| (row.source.op.to_string(), row.metric.name.to_string()))
+        .collect();
+    for metric in ["rpc.total", "request.bytes", "response.bytes", "play.ticks"] {
+        assert!(
+            ops.contains(&("env.play".to_string(), metric.to_string())),
+            "env.play {metric}: {ops:?}"
+        );
+    }
+    assert!(
+        !ops.contains(&("env.step".to_string(), "rpc.total".to_string())),
+        "a tick of a play has no round trip of its own"
+    );
+
+    let delayed = Pace { latency: 3, ..pace };
+    let (_, on) = both_ways(shape, delayed, noop(), &|spec| spec.max_episodes = Some(3)).await;
+    assert_eq!(
+        on.asked.observed.load(Ordering::SeqCst),
+        12,
+        "under latency each play also carries the tick the next chunk reads, mid-play"
+    );
+}
+
+/// Chunk-safe hooks that read every tick and end the episode running at `end_at` steps.
+struct Watching {
+    end_at: Option<i64>,
+    transforms: bool,
+    steps: Mutex<Vec<(String, i64)>>,
+    ended: Mutex<Vec<String>>,
+}
+
+impl Watching {
+    fn new(end_at: Option<i64>) -> Self {
+        Self {
+            end_at,
+            transforms: false,
+            steps: Mutex::default(),
+            ended: Mutex::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl RuntimeHooks for Watching {
+    async fn step_completed(
+        &self,
+        event: rlmesh::binding::runtime::StepCompletedEvent,
+    ) -> Result<(), rlmesh::binding::runtime::HookError> {
+        assert!(
+            event.observation.is_some(),
+            "an observing hook sees every tick's observation"
+        );
+        self.steps
+            .lock()
+            .unwrap()
+            .push((event.episode_id.clone(), event.step));
+        if self.end_at == Some(event.step) {
+            self.ended.lock().unwrap().push(event.episode_id);
+        }
+        Ok(())
+    }
+
+    async fn transform_action(
+        &self,
+        event: &rlmesh::binding::runtime::ActionReceivedEvent,
+    ) -> Result<Option<Vec<Bytes>>, rlmesh::binding::runtime::HookError> {
+        if !self.transforms {
+            return Ok(None);
+        }
+        Ok(event.action.as_ref().map(|leaves| {
+            leaves
+                .iter()
+                .map(|leaf| leaf.iter().map(|byte| byte.wrapping_add(1)).collect())
+                .collect()
+        }))
+    }
+
+    fn directive(&self, episode_id: Option<&str>) -> Flow {
+        match episode_id {
+            Some(id) if self.ended.lock().unwrap().iter().any(|e| e == id) => {
+                Flow::EndEpisode(None)
+            }
+            _ => Flow::Continue,
+        }
+    }
+
+    fn stream_needs(&self) -> StreamNeeds {
+        let mut needs = StreamNeeds::none();
+        needs.every_tick = true;
+        needs.ends_episodes = self.end_at.is_some();
+        needs.transforms_actions = self.transforms;
+        needs
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observing_hook_gets_every_tick_and_a_hook_ending_an_episode_mid_play_voids_the_rest() {
+    let _env = lock();
+    let shape = SINGLE_DRIVER_RESET;
+    let pace = Pace {
+        every: 4,
+        latency: 0,
+        history: false,
+        env_chunk: 1,
+    };
+    let watched = |end_at| -> Arc<dyn RuntimeHooks> { Arc::new(Watching::new(end_at)) };
+    let (_, on) = both_ways(shape, pace, watched(None), &|_| {}).await;
+    assert!(on.asked.plays.load(Ordering::SeqCst) > 0);
+    assert_eq!(
+        on.asked.observed.load(Ordering::SeqCst),
+        on.asked.ticks.load(Ordering::SeqCst),
+        "every tick carried its observation"
+    );
+
+    let (off, on) = both_ways(shape, pace, watched(Some(2)), &|_| {}).await;
+    assert!(
+        on.asked.plays.load(Ordering::SeqCst) > 0,
+        "a seeded run plays"
+    );
+    let episodes = &off.outcome.as_ref().unwrap().episodes;
+    assert!(
+        episodes
+            .iter()
+            .all(|&(_, steps, _, _, truncated)| steps == 2 && truncated),
+        "the hook truncated every episode at its second step: {episodes:?}"
+    );
+    assert!(
+        on.asked.ticks.load(Ordering::SeqCst) >= off.asked.steps.load(Ordering::SeqCst),
+        "the env may play void ticks past the end"
+    );
+
+    let unseeded = |spec: &mut RuntimeSessionSpec| spec.base_seed = None;
+    let (_, on) = both_ways(shape, pace, watched(Some(2)), &unseeded).await;
+    assert_eq!(
+        on.asked.plays.load(Ordering::SeqCst),
+        0,
+        "an unseeded run whose hooks may end an episode takes one request per tick"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_case_the_driver_cannot_reproduce_takes_one_request_per_tick() {
+    let _env = lock();
+    let pace = PACES[0];
+    let none: &Tweak = &|_| {};
+    let undeclared: Arc<dyn RuntimeHooks> = Arc::new(RecordingHooks::default());
+    let mut transforming = Watching::new(None);
+    transforming.transforms = true;
+    let transforming: Arc<dyn RuntimeHooks> = Arc::new(transforming);
+    let timed: &Tweak = &|spec| spec.max_episode_seconds = Some(3600.0);
+    type Case<'a> = (&'a str, Shape, Pace, Arc<dyn RuntimeHooks>, &'a Tweak);
+    let cases: [Case<'_>; 4] = [
+        (
+            "an observer that declares nothing",
+            SINGLE_DRIVER_RESET,
+            pace,
+            undeclared,
+            none,
+        ),
+        (
+            "a vector with an action transform",
+            VECTOR,
+            pace,
+            transforming,
+            none,
+        ),
+        ("a time cap", SINGLE_DRIVER_RESET, pace, noop(), timed),
+        (
+            "one tick per replan",
+            SINGLE_DRIVER_RESET,
+            Pace { every: 1, ..pace },
+            noop(),
+            none,
+        ),
+    ];
+    for (name, shape, pace, hooks, tweak) in cases {
+        let (_, on) = both_ways(shape, pace, hooks, tweak).await;
+        assert_eq!(on.asked.plays.load(Ordering::SeqCst), 0, "{name}");
+    }
+    switch(false);
+    let off = run(SINGLE_DRIVER_RESET, pace, noop(), none, false).await;
+    assert_eq!(off.asked.plays.load(Ordering::SeqCst), 0, "the switch at 0");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chunk_safe_action_transform_runs_ahead_with_the_same_results() {
+    let _env = lock();
+    let mut hooks = Watching::new(None);
+    hooks.transforms = true;
+    let hooks: Arc<dyn RuntimeHooks> = Arc::new(hooks);
+    let (_, on) = both_ways(SINGLE_DRIVER_RESET, PACES[1], hooks, &|_| {}).await;
+    assert!(on.asked.plays.load(Ordering::SeqCst) > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_env_that_chunks_itself_gets_the_same_plans_both_ways_whole_and_from_its_reset() {
+    let _env = lock();
+    let shape = Shape {
+        lengths: &[30],
+        lanes: false,
+        autoreset: AutoresetMode::Disabled,
+    };
+    for every in [4, 8] {
+        let pace = Pace {
+            every,
+            latency: 0,
+            history: false,
+            env_chunk: 4,
+        };
+        let capped: &Tweak = &|spec| {
+            spec.max_episode_steps = Some(10);
+            spec.max_episodes = Some(3);
+        };
+        let (off, on) = both_ways(shape, pace, noop(), capped).await;
+        let plans = |ran: &Ran| ran.asked.plans.lock().unwrap().clone();
+        assert_eq!(
+            plans(&on),
+            plans(&off),
+            "R {every}: the same plans both ways"
+        );
+        let lengths: Vec<usize> = plans(&off)
+            .iter()
+            .map(|(_, actions)| actions.len())
+            .collect();
+        assert_eq!(
+            lengths,
+            [4, 4, 2].repeat(3),
+            "R {every}: whole chunks, short at the cap"
+        );
+        if every == 8 {
+            assert!(on.asked.plays.load(Ordering::SeqCst) > 0);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_cannot_hand_a_chunking_env_its_chunks_ahead_is_refused_before_its_first_reset()
+{
+    let _env = lock();
+    let pace = Pace {
+        every: 4,
+        latency: 0,
+        history: false,
+        env_chunk: 4,
+    };
+    let vector = run(VECTOR, pace, noop(), &|_| {}, true).await;
+    let why = vector.outcome.unwrap_err();
+    assert!(why.contains("RLMesh lanes"), "{why}");
+    let undeclared: Arc<dyn RuntimeHooks> = Arc::new(RecordingHooks::default());
+    let hooked = run(SINGLE_DRIVER_RESET, pace, undeclared, &|_| {}, true).await;
+    let why = hooked.outcome.unwrap_err();
+    assert!(why.contains("transform_action"), "{why}");
+    assert_eq!(hooked.asked.steps.load(Ordering::SeqCst), 0);
+}
+
+#[path = "common/toy.rs"]
+mod toy;
+
+/// The toy model with a chunked predict: each frame acts on the observation it was computed from.
+struct Chunked;
+
+impl rlmesh::Policy for Chunked {
+    const CORNERS: rlmesh::Corners = rlmesh::Corners::PREDICT.union(rlmesh::Corners::PREDICT_CHUNK);
+
+    fn predict(&mut self, observation: rlmesh::Value) -> rlmesh::Result<rlmesh::Value> {
+        match observation {
+            rlmesh::Value::Int(seen) => Ok(rlmesh::Value::Int(seen % 3)),
+            other => Err(rlmesh::Error::invalid_argument(format!("{other:?}"))),
+        }
+    }
+
+    fn predict_chunk(
+        &mut self,
+        observation: rlmesh::Value,
+        horizon: u32,
+    ) -> rlmesh::Result<rlmesh::Value> {
+        let rlmesh::Value::Int(seen) = observation else {
+            return Err(rlmesh::Error::invalid_argument("an Int observation"));
+        };
+        Ok(rlmesh::Value::List(
+            (0..i64::from(horizon))
+                .map(|k| rlmesh::Value::Int((seen + k) % 3))
+                .collect(),
+        ))
+    }
+}
+
+/// The toy's step recorder, declared safe for plays: it transforms nothing and never reaches the
+/// env.
+#[derive(Default)]
+struct SafeSteps(toy::Steps);
+
+impl rlmesh::RunHooks for SafeSteps {
+    fn on_step(&mut self, event: &rlmesh::StepEvent) -> rlmesh::Result<Flow> {
+        self.0.on_step(event)
+    }
+
+    fn chunk_safe(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
+    use rlmesh::{Clock, EnvServer, EnvServerOptions, Model, ModelOptions, RunOptions};
+    let _env = lock();
+    let server = EnvServer::new(
+        toy::Toy::new(),
+        EnvServerOptions {
+            address: Some("127.0.0.1:0/toy".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    server.start().unwrap();
+    let model = Model::new(Chunked, ModelOptions::default()).unwrap();
+    let run = |plays: bool, hooked: bool| {
+        switch(plays);
+        let mut steps = SafeSteps::default();
+        let result = model
+            .run(
+                server.address(),
+                RunOptions {
+                    seeds: Some(vec![3, 11, 4, 8, 6]),
+                    clock: Clock::stepped().replan_every(4).latency(1).into(),
+                    hooks: hooked.then_some(&mut steps as &mut dyn rlmesh::RunHooks),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let played = result
+            .telemetry
+            .iter()
+            .any(|row| row.op == "env.play" && row.metric == "rpc.total");
+        let episodes: Vec<String> = result
+            .episodes
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} {:?} {} {} {}",
+                    e.index, e.seed, e.steps, e.reward, e.terminated
+                )
+            })
+            .collect();
+        (episodes, steps.0.rows, played)
+    };
+    for hooked in [false, true] {
+        let off = run(false, hooked);
+        let on = run(true, hooked);
+        assert!(
+            !off.2 && on.2,
+            "hooked {hooked}: plays only when switched on"
+        );
+        assert_eq!(on.0, off.0, "hooked {hooked}: episodes");
+        assert_eq!(on.1, off.1, "hooked {hooked}: every step event");
+        assert_eq!(off.0.len(), 5);
+    }
+    server.shutdown().unwrap();
+}

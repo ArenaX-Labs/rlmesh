@@ -509,6 +509,7 @@ impl RuntimeEnv for LockstepEnv {
             ticks
                 .send(RuntimeEnvTick {
                     offset: tick.offset,
+                    observed: tick.observation.is_some(),
                     step: RuntimeEnvStep {
                         observation: tick.observation.unwrap_or_default(),
                         rewards: tick.rewards,

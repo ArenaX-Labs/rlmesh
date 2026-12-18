@@ -1,0 +1,666 @@
+//! Plays: a group's queued actions sent to the env in one request, whose ticks the per-tick loop
+//! applies one at a time exactly as it applies a step's answer.
+//!
+//! The loop is unchanged: every tick still runs `dispatch_steps` then `on_step`. Only where a
+//! tick's answer comes from changes. At a play's first tick the driver sends the actions already
+//! queued that no later event can change before they are played; each following tick takes the
+//! next tick of the play's stream instead of sending a step, after checking that the action the
+//! loop popped is the one the play carried. A route plays only where that gives the same results
+//! as one request per tick ([`RuntimeDriver::stream_plan`]); otherwise every tick is a step.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use rlmesh_protocol::chunk_schedule::play::{LaneView, PlayPlan, plan_play, ticks_within};
+use rlmesh_protocol::wire::PlayStop;
+use rlmesh_protocol::wire::codec::MAX_PLAY_TICKS;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::telemetry::{SRC_PLAY, SRC_STEP, leaf_bytes, record_op, record_peer};
+use super::{
+    EnvOutcome, EnvPhase, EnvPlayRequest, EnvStepRequest, Group, LaneAction, PeerReport, PlayEnded,
+    RuntimeDriver, RuntimeEnv, RuntimeEnvTick, RuntimeError,
+};
+use crate::model::handler::ModelHandler;
+use crate::run::runtime::hooks::ActionReceivedEvent;
+use crate::run::runtime::state::RouteState;
+use crate::run::runtime::telemetry::Aggregator;
+
+/// The variable that turns plays off (`0`) or on (`1`).
+pub(crate) const PLAY_SWITCH: &str = "RLMESH_ENV_PLAY";
+
+/// The most reply bytes one play may leave for a retry: a quarter of the pair's 64 MiB reply
+/// window, divided between the route's groups, which share one connection.
+const PLAY_REPLY_BUDGET: u64 = 16 << 20;
+const REPLY_WINDOW: u64 = 64 << 20;
+/// Ticks the env holds back are sent once they reach this many bytes.
+const PACK_BYTES: u32 = 256 << 10;
+/// The bytes a tick carries besides its observation: rewards, flags, an info and a timing.
+const TICK_OVERHEAD: u64 = 96;
+
+/// Whether plays are on: off unless the switch says `1`.
+fn switched_on() -> bool {
+    std::env::var(PLAY_SWITCH)
+        .map(|value| value.trim() == "1")
+        .unwrap_or(false)
+}
+
+/// How a route plays, decided once before its first reset.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StreamPlan {
+    observe_every: bool,
+    budget: u64,
+}
+
+/// A play in flight.
+pub(super) struct Play {
+    generation: u64,
+    rx: Option<mpsc::UnboundedReceiver<RuntimeEnvTick>>,
+    /// The actions the play carried for its ticks the loop has not dispatched yet.
+    sent: VecDeque<Vec<Bytes>>,
+    /// Ticks dispatched whose answer has not been applied yet.
+    pending: u32,
+    done: Option<Result<PlayEnded, RuntimeError>>,
+    drained: bool,
+    dropped: bool,
+    cancel: CancellationToken,
+    started: Instant,
+    request_bytes: u64,
+    received_bytes: u64,
+    applied: u32,
+}
+
+impl Play {
+    fn over(&self) -> bool {
+        (self.dropped || self.sent.is_empty()) && self.pending == 0
+    }
+}
+
+/// The action dispatched for a tick, as the loop built it.
+pub(super) struct Dispatched {
+    pub(super) action: Vec<Bytes>,
+    pub(super) step: i64,
+    pub(super) request_bytes: u64,
+}
+
+impl<E, M> RuntimeDriver<E, M>
+where
+    E: RuntimeEnv + Clone + 'static,
+    M: ModelHandler,
+{
+    /// Whether and how the route plays, or the refusal of a run that cannot hand an env that
+    /// chunks itself its actions ahead.
+    pub(super) fn stream_plan(&self) -> Result<Option<StreamPlan>, RuntimeError> {
+        let needs = self.hooks.stream_needs();
+        let whole_vector = self.spec.num_envs > 1 && !self.spec.subset_step;
+        let env_chunk = self.schedule.env_chunk();
+        if env_chunk > 1 {
+            let refused = |why: String| Err(RuntimeError::InvalidSpec(why));
+            if whole_vector {
+                return refused(format!(
+                    "the env steps all {} of its lanes in one call and plays {env_chunk} ticks \
+                     per chunk; a lane that resets mid-chunk would need its new episode's actions \
+                     before they exist: serve it as RLMesh lanes (each lane its own env) or as \
+                     one env",
+                    self.spec.num_envs
+                ));
+            }
+            if !self.env.plays() {
+                return refused(format!(
+                    "the env plays {env_chunk} ticks per chunk and needs them ahead, and this \
+                     link cannot hand them over: serve it on the pair with a build of this release"
+                ));
+            }
+            if needs.transforms_actions && !needs.chunk_safe {
+                return refused(format!(
+                    "a hook transforms actions one tick at a time, and the env plays \
+                     {env_chunk} ticks per chunk, which it needs before the first is stepped: \
+                     drop the transform_action hook or make it chunk-safe"
+                ));
+            }
+        }
+        let seeded = !self.spec.episode_seeds.is_empty() || self.spec.base_seed.is_some();
+        let plays = switched_on()
+            && self.env.plays()
+            && self.scheduled
+            && self.schedule.replan_every() > 1
+            && needs.chunk_safe
+            && !(whole_vector && needs.transforms_actions)
+            && self.spec.max_episode_seconds.is_none()
+            && (seeded || !needs.ends_episodes);
+        if !plays {
+            return Ok(None);
+        }
+        let groups = if self.spec.subset_step {
+            self.spec.num_envs.max(1) as u64
+        } else {
+            1
+        };
+        Ok(Some(StreamPlan {
+            observe_every: needs.every_tick || self.deliver_history,
+            budget: PLAY_REPLY_BUDGET.min(REPLY_WINDOW / groups),
+        }))
+    }
+
+    /// The tick a run caps lane episodes at, on the driver's count: `max_episode_steps`, and the
+    /// bound past which an episode fails or is truncated.
+    fn step_cap(&self) -> u64 {
+        let bound = self.spec.driver_defaults.default_max_episode_steps;
+        let cap = self
+            .spec
+            .max_episode_steps
+            .map_or(bound, |cap| cap.min(bound));
+        u64::try_from(cap).unwrap_or(0)
+    }
+
+    fn lane_views(&self, group: &Group<E>, state: &RouteState) -> Vec<LaneView> {
+        let cap = self.step_cap();
+        let slots = state.slots_at(&group.positions);
+        let left = |lane: usize| {
+            let step = slots
+                .get(lane)
+                .map_or(0, |slot| u64::try_from(slot.step).unwrap_or(0));
+            cap.saturating_sub(step)
+        };
+        if group.per_lane.is_empty() {
+            let chunks = &group.chunks;
+            return vec![LaneView {
+                queued: u32::try_from(group.replay.len() + 1).unwrap_or(u32::MAX),
+                step: chunks.step(),
+                next_observed: chunks.in_flight().is_none().then(|| chunks.next().observed),
+                rolling: !group.pending_roll.is_empty(),
+                cap: Some(chunks.step() + left(0)),
+            }];
+        }
+        group
+            .per_lane
+            .iter()
+            .zip(&group.lanes)
+            .enumerate()
+            .map(|(row, (lane, env_index))| LaneView {
+                queued: u32::try_from(lane.replay.len() + 1).unwrap_or(u32::MAX),
+                step: lane.chunks.step(),
+                next_observed: lane
+                    .chunks
+                    .in_flight()
+                    .is_none()
+                    .then(|| lane.chunks.next().observed),
+                rolling: group.pending_roll.contains(env_index),
+                cap: Some(lane.chunks.step() + left(row)),
+            })
+            .collect()
+    }
+
+    /// The next `count` actions queued after the one just popped, assembled as the loop will pop
+    /// them, without popping.
+    fn peek(&self, group: &Group<E>, count: usize) -> Result<Vec<Vec<Bytes>>, RuntimeError> {
+        if group.per_lane.is_empty() {
+            return Ok(group.replay.iter().take(count).cloned().collect());
+        }
+        (0..count)
+            .map(|offset| {
+                let next: Vec<LaneAction> = group
+                    .per_lane
+                    .iter()
+                    .map(|lane| lane.replay[offset].clone())
+                    .collect();
+                self.assemble(next)
+            })
+            .collect()
+    }
+
+    /// Runs `transform_action` for the `count` ticks queued after the one dispatched at `step`,
+    /// in tick order, keeping each answer for its tick.
+    async fn transform_ahead(
+        &self,
+        group: &mut Group<E>,
+        event: &ActionReceivedEvent,
+        count: usize,
+    ) -> Result<(), RuntimeError> {
+        let queued: Vec<Vec<Bytes>> = group.replay.iter().take(count).cloned().collect();
+        for (offset, action) in queued.into_iter().enumerate() {
+            if offset < group.ahead.len() {
+                continue;
+            }
+            let ahead = ActionReceivedEvent {
+                step: event.step + 1 + offset as i64,
+                action: Some(action),
+                raw_action: None,
+                ..event.clone()
+            };
+            let transformed = self
+                .hooks
+                .transform_action(&ahead)
+                .await
+                .map_err(|err| super::observe::transform_failed("transform_action", err))?;
+            group.ahead.push_back(transformed);
+        }
+        Ok(())
+    }
+
+    /// The transform kept for the tick about to be dispatched, if one ran ahead.
+    pub(super) fn take_ahead(group: &mut Group<E>) -> Option<Option<Vec<Bytes>>> {
+        group.ahead.pop_front()
+    }
+
+    /// Whether the group must wait for its last play to hand the env back before dispatching.
+    pub(super) fn awaits_play(group: &Group<E>) -> bool {
+        group
+            .play
+            .as_ref()
+            .is_some_and(|play| play.sent.is_empty() && group.env.is_none())
+    }
+
+    /// Gives up on the group's play: the env stops it between two ticks, its later ticks are
+    /// void, and the env comes back when the play task returns.
+    pub(super) fn drop_play(group: &mut Group<E>) {
+        group.ahead.clear();
+        if let Some(play) = group.play.as_mut() {
+            play.dropped = true;
+            play.sent.clear();
+            play.cancel.cancel();
+        }
+    }
+
+    /// Puts the tick dispatched with `dispatched` in flight: the next tick of the group's play,
+    /// a new play, or a step (preceded by the env's plan when a chunk of an env that chunks
+    /// itself starts here).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_tick(
+        &mut self,
+        gid: usize,
+        groups: &mut [Group<E>],
+        state: &RouteState,
+        env_ops: &mut JoinSet<EnvOutcome<E>>,
+        event: &ActionReceivedEvent,
+        dispatched: Dispatched,
+    ) -> Result<(), RuntimeError> {
+        let timeout = self.spec.limits.env_step_timeout;
+        let timeout_error = RuntimeError::operation_timeout(
+            state.env_id(),
+            state.env_component_id(),
+            "env.step",
+            dispatched.step,
+            timeout,
+        );
+        if let Some(play) = groups[gid].play.as_mut().filter(|play| !play.dropped)
+            && let Some(carried) = play.sent.pop_front()
+        {
+            if carried != dispatched.action {
+                return Err(RuntimeError::Protocol(format!(
+                    "step {}: the action dispatched is not the one the play carried for it",
+                    dispatched.step
+                )));
+            }
+            let rx = play.rx.take().ok_or_else(|| {
+                RuntimeError::Protocol("a play's next tick is already awaited".into())
+            })?;
+            play.pending += 1;
+            let generation = play.generation;
+            groups[gid].phase = EnvPhase::Stepping;
+            spawn_tick_wait(env_ops, gid, generation, rx, timeout, timeout_error);
+            return Ok(());
+        }
+        let env_chunk = self.schedule.env_chunk();
+        let views = self.lane_views(&groups[gid], state);
+        let lane_step = views.first().map_or(0, |view| view.step);
+        let block_start = env_chunk > 1
+            && lane_step.is_multiple_of(u64::from(env_chunk))
+            && !views.iter().any(|view| view.rolling);
+        if let Some(stream) = self.stream {
+            let tick_bytes = TICK_OVERHEAD
+                + if stream.observe_every {
+                    groups[gid].obs_bytes
+                } else {
+                    0
+                };
+            let max_ticks = MAX_PLAY_TICKS.min(ticks_within(stream.budget, tick_bytes));
+            if let Some(plan) = plan_play(&views, max_ticks, env_chunk).filter(|p| p.count > 1) {
+                return self
+                    .start_play(
+                        gid,
+                        groups,
+                        env_ops,
+                        event,
+                        (dispatched, timeout_error),
+                        plan,
+                        stream,
+                    )
+                    .await;
+            }
+        }
+        let plan = if block_start {
+            let cap = views.first().and_then(|view| view.cap).unwrap_or(u64::MAX);
+            let count = u64::from(env_chunk).min(cap.saturating_sub(lane_step)) as usize;
+            if self.hooks.stream_needs().transforms_actions {
+                self.transform_ahead(&mut groups[gid], event, count.saturating_sub(1))
+                    .await?;
+            }
+            let mut actions = vec![dispatched.action.clone()];
+            actions.extend(self.upcoming(&groups[gid], count.saturating_sub(1))?);
+            if actions.len() != count {
+                return Err(RuntimeError::Protocol(format!(
+                    "step {}: the env's chunk of {count} actions starts here and only {} are \
+                     known",
+                    dispatched.step,
+                    actions.len()
+                )));
+            }
+            Some(actions)
+        } else {
+            None
+        };
+        let group = &mut groups[gid];
+        let env_indices = if group.whole {
+            Vec::new()
+        } else {
+            group.lanes.clone()
+        };
+        let request = EnvStepRequest {
+            action: dispatched.action,
+            env_indices: env_indices.clone(),
+        };
+        let mut env = group
+            .env
+            .take()
+            .expect("group env handle present while ready");
+        group.phase = EnvPhase::Stepping;
+        let action_step = dispatched.step;
+        let request_bytes = dispatched.request_bytes;
+        env_ops.spawn(async move {
+            let started = Instant::now();
+            let stepped = async {
+                if let Some(actions) = plan {
+                    env.plan(env_indices, actions).await?;
+                }
+                env.step(request).await
+            };
+            let result = match tokio::time::timeout(timeout, stepped).await {
+                Ok(result) => result.map_err(|err| err.at_step(action_step)),
+                Err(_) => Err(timeout_error),
+            };
+            EnvOutcome::Step {
+                group: gid,
+                env,
+                request_bytes,
+                rpc: started.elapsed(),
+                result,
+            }
+        });
+        Ok(())
+    }
+
+    /// The `count` actions queued after the one just dispatched, transformed when a transform ran
+    /// ahead for them.
+    fn upcoming(&self, group: &Group<E>, count: usize) -> Result<Vec<Vec<Bytes>>, RuntimeError> {
+        let raw = self.peek(group, count)?;
+        Ok(raw
+            .into_iter()
+            .enumerate()
+            .map(|(offset, action)| match group.ahead.get(offset) {
+                Some(Some(transformed)) => transformed.clone(),
+                _ => action,
+            })
+            .collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_play(
+        &mut self,
+        gid: usize,
+        groups: &mut [Group<E>],
+        env_ops: &mut JoinSet<EnvOutcome<E>>,
+        event: &ActionReceivedEvent,
+        (dispatched, timeout_error): (Dispatched, RuntimeError),
+        plan: PlayPlan,
+        stream: StreamPlan,
+    ) -> Result<(), RuntimeError> {
+        let more = plan.count as usize - 1;
+        if groups[gid].per_lane.is_empty() && self.hooks.stream_needs().transforms_actions {
+            self.transform_ahead(&mut groups[gid], event, more).await?;
+        }
+        let mut actions = vec![dispatched.action];
+        actions.extend(self.upcoming(&groups[gid], more)?);
+        let request_bytes = actions.iter().map(|action| leaf_bytes(action)).sum();
+        let group = &mut groups[gid];
+        let env_indices = if group.whole {
+            Vec::new()
+        } else {
+            group.lanes.clone()
+        };
+        let request = EnvPlayRequest {
+            env_indices,
+            start: group.since_reset,
+            actions: actions.clone(),
+            observe_every: stream.observe_every,
+            observe_at: plan.observe_at,
+            render_every: false,
+            render_at: Vec::new(),
+            render_lanes: Vec::new(),
+            pack_bytes: PACK_BYTES,
+            plan_every: plan.plan_every,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        group.play_generation += 1;
+        let generation = group.play_generation;
+        let cancel = CancellationToken::new();
+        group.play = Some(Play {
+            generation,
+            rx: None,
+            sent: actions.into_iter().skip(1).collect(),
+            pending: 1,
+            done: None,
+            drained: false,
+            dropped: false,
+            cancel: cancel.clone(),
+            started: Instant::now(),
+            request_bytes,
+            received_bytes: 0,
+            applied: 0,
+        });
+        let mut env = group
+            .env
+            .take()
+            .expect("group env handle present while ready");
+        group.phase = EnvPhase::Stepping;
+        env_ops.spawn(async move {
+            let result = tokio::select! {
+                result = env.play(request, tx) => result,
+                () = cancel.cancelled() => Err(RuntimeError::Protocol("the play was cancelled".into())),
+            };
+            EnvOutcome::PlayEnd {
+                group: gid,
+                generation,
+                env,
+                result,
+            }
+        });
+        let timeout = self.spec.limits.env_step_timeout;
+        spawn_tick_wait(env_ops, gid, generation, rx, timeout, timeout_error);
+        Ok(())
+    }
+
+    /// Applies a tick that arrived for group `gid`'s play.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn on_tick(
+        &mut self,
+        gid: usize,
+        generation: u64,
+        rx: mpsc::UnboundedReceiver<RuntimeEnvTick>,
+        tick: Result<Option<RuntimeEnvTick>, RuntimeError>,
+        groups: &mut [Group<E>],
+        state: &mut RouteState,
+        env_ops: &mut JoinSet<EnvOutcome<E>>,
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<(), RuntimeError> {
+        let Some(play) = groups[gid]
+            .play
+            .as_mut()
+            .filter(|play| play.generation == generation && !play.dropped)
+        else {
+            return Ok(());
+        };
+        play.rx = Some(rx);
+        play.pending = play.pending.saturating_sub(1);
+        let tick = match tick {
+            Ok(Some(tick)) => tick,
+            Ok(None) => {
+                play.drained = true;
+                return match play.done.take() {
+                    Some(done) => Err(early_end(done, play.applied)),
+                    None => Ok(()),
+                };
+            }
+            Err(err) => return Err(err),
+        };
+        play.applied += 1;
+        play.received_bytes += leaf_bytes(&tick.step.observation)
+            + tick.step.rewards.len() as u64 * 10
+            + tick
+                .renders
+                .iter()
+                .map(|(_, png)| png.len() as u64)
+                .sum::<u64>();
+        let ended = tick
+            .step
+            .terminated
+            .iter()
+            .chain(&tick.step.truncated)
+            .any(|&done| done);
+        if ended {
+            play.sent.clear();
+        }
+        record_peer(
+            telemetry,
+            SRC_STEP,
+            PeerReport {
+                endpoint_total_ns: tick.step.endpoint_total_ns,
+                phases: tick.step.phases,
+                group_size: None,
+            },
+        );
+        let took = Duration::from_nanos(tick.step.endpoint_total_ns.unwrap_or(0));
+        let observed = tick.observed;
+        let result = self
+            .apply(
+                gid, groups, state, env_ops, telemetry, tick.step, took, observed,
+            )
+            .await;
+        self.retire_play(gid, groups, telemetry);
+        result
+    }
+
+    /// Takes back the env a play held, and starts the reset that waited for it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_play_end(
+        &mut self,
+        gid: usize,
+        generation: u64,
+        env: E,
+        result: Result<PlayEnded, RuntimeError>,
+        groups: &mut [Group<E>],
+        env_ops: &mut JoinSet<EnvOutcome<E>>,
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) -> Result<(), RuntimeError> {
+        let group = &mut groups[gid];
+        group.env = Some(env);
+        let mut failed = None;
+        if let Some(play) = group
+            .play
+            .as_mut()
+            .filter(|play| play.generation == generation && !play.dropped)
+        {
+            if play.drained {
+                failed = Some(early_end(result, play.applied));
+            } else {
+                play.done = Some(result);
+            }
+        }
+        self.retire_play(gid, groups, telemetry);
+        if let Some(err) = failed {
+            return Err(err);
+        }
+        if let Some(reset) = groups[gid].deferred_reset.take() {
+            self.spawn_reset(gid, groups, env_ops, reset);
+        }
+        Ok(())
+    }
+
+    /// Forgets the group's play once the env is back and no tick of it is awaited, recording
+    /// the play's round trip and bytes.
+    fn retire_play(&self, gid: usize, groups: &mut [Group<E>], telemetry: &Arc<Mutex<Aggregator>>) {
+        let group = &mut groups[gid];
+        let finished = group.env.is_some()
+            && group.play.as_ref().is_some_and(|play| {
+                play.over() && (play.done.is_some() || play.dropped || play.drained)
+            });
+        if !finished {
+            return;
+        }
+        let Some(play) = group.play.take() else {
+            return;
+        };
+        if let Some(Err(err)) = &play.done
+            && !play.dropped
+        {
+            tracing::debug!(%err, "a play ended with an error after its last tick was applied");
+        }
+        record_op(
+            telemetry,
+            SRC_PLAY,
+            play.started.elapsed(),
+            PeerReport {
+                endpoint_total_ns: None,
+                phases: crate::timing::EndpointPhases::default(),
+                group_size: None,
+            },
+            play.request_bytes,
+            play.received_bytes,
+        );
+        super::telemetry::record_play_ticks(telemetry, u64::from(play.applied));
+    }
+}
+
+/// Why a play's stream ended before the tick the driver waited for.
+fn early_end(done: Result<PlayEnded, RuntimeError>, applied: u32) -> RuntimeError {
+    match done {
+        Err(err) => err,
+        Ok(end) => RuntimeError::Protocol(format!(
+            "the env ended a play after {} ticks ({}), and the driver applied {applied} and \
+             waited for another",
+            end.played,
+            match end.stop {
+                PlayStop::NotContinuous =>
+                    "its start was not where the env's lanes were".to_string(),
+                stop => format!("{stop:?}"),
+            }
+        )),
+    }
+}
+
+fn spawn_tick_wait<E: Send + 'static>(
+    env_ops: &mut JoinSet<EnvOutcome<E>>,
+    gid: usize,
+    generation: u64,
+    mut rx: mpsc::UnboundedReceiver<RuntimeEnvTick>,
+    timeout: Duration,
+    timeout_error: RuntimeError,
+) {
+    env_ops.spawn(async move {
+        let tick = match tokio::time::timeout(timeout, rx.recv()).await {
+            Ok(tick) => Ok(tick),
+            Err(_) => Err(timeout_error),
+        };
+        EnvOutcome::Tick {
+            group: gid,
+            generation,
+            rx,
+            tick,
+        }
+    });
+}

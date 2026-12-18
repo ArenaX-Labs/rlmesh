@@ -51,6 +51,7 @@ mod env_ops;
 mod lifecycle;
 mod model_calls;
 mod observe;
+mod play;
 mod predict;
 mod run;
 mod telemetry;
@@ -122,6 +123,8 @@ pub struct EnvPlayRequest {
 pub struct RuntimeEnvTick {
     pub offset: u32,
     pub step: RuntimeEnvStep,
+    /// The play carried the tick's observation.
+    pub observed: bool,
     pub renders: Vec<(u32, Bytes)>,
 }
 
@@ -231,6 +234,7 @@ pub struct RuntimeDriver<E, M> {
     trial_options_warned: AtomicBool,
     reset_options: Option<Arc<dyn ModelResetOptions>>,
     instruction_leaf: Option<(usize, rlmesh_spaces::SpaceSpec)>,
+    stream: Option<play::StreamPlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,6 +295,28 @@ struct Group<E> {
     per_lane: Vec<Lane>,
     predict_lanes: Vec<usize>,
     chunks: LaneChunks,
+    /// The play in flight, which holds the env until it returns.
+    play: Option<play::Play>,
+    play_generation: u64,
+    /// Ticks played since the group's last reset request, as the env counts them.
+    since_reset: u64,
+    /// A reset staged while a play still held the env.
+    deferred_reset: Option<DeferredReset>,
+    /// `transform_action`'s answers computed ahead for the ticks queued next.
+    ahead: VecDeque<Option<Vec<Bytes>>>,
+    /// The bytes of the group's last observation.
+    obs_bytes: u64,
+}
+
+/// A reset whose episodes are staged and which waits for the env.
+struct DeferredReset {
+    request: EnvResetRequest,
+    starts: Vec<crate::model::types::EpisodeInfo>,
+    trials: Vec<u64>,
+    initial: bool,
+    request_bytes: u64,
+    timeout: Duration,
+    timeout_error: RuntimeError,
 }
 
 impl<E> Group<E> {
@@ -318,6 +344,18 @@ enum EnvOutcome<E> {
         request_bytes: u64,
         rpc: Duration,
         result: Result<RuntimeEnvStep, RuntimeError>,
+    },
+    Tick {
+        group: usize,
+        generation: u64,
+        rx: tokio::sync::mpsc::UnboundedReceiver<RuntimeEnvTick>,
+        tick: Result<Option<RuntimeEnvTick>, RuntimeError>,
+    },
+    PlayEnd {
+        group: usize,
+        generation: u64,
+        env: E,
+        result: Result<PlayEnded, RuntimeError>,
     },
 }
 
@@ -361,6 +399,7 @@ where
             held_evictions: Vec::new(),
             trial_options_warned: AtomicBool::new(false),
             instruction_leaf: None,
+            stream: None,
         }
     }
 
@@ -486,6 +525,12 @@ where
                 round_started: Instant::now(),
                 pending_predict: Duration::ZERO,
                 instruction_starts: Vec::new(),
+                play: None,
+                play_generation: 0,
+                since_reset: 0,
+                deferred_reset: None,
+                ahead: VecDeque::new(),
+                obs_bytes: 0,
             })
             .collect()
     }

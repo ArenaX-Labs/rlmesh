@@ -23,6 +23,10 @@ pub(super) const SRC_STEP: Source = Source {
     op: "env.step",
     component: "env",
 };
+pub(super) const SRC_PLAY: Source = Source {
+    op: "env.play",
+    component: "env",
+};
 pub(super) const SRC_RESET: Source = Source {
     op: "env.reset",
     component: "env",
@@ -90,6 +94,23 @@ pub(super) fn record_op(
 ) {
     let mut agg = lock_agg(telemetry);
     agg.record(Sample::dur(src, metrics::RPC_TOTAL, rpc));
+    record_peer_into(&mut agg, src, peer);
+    agg.record(Sample::bytes(src, metrics::REQUEST_BYTES, request_bytes));
+    agg.record(Sample::bytes(src, metrics::RESPONSE_BYTES, response_bytes));
+}
+
+/// Records what the peer measured answering, with no round trip or bytes of the driver's own:
+/// a tick of a play had none.
+pub(super) fn record_peer(telemetry: &Mutex<Aggregator>, src: Source, peer: PeerReport) {
+    record_peer_into(&mut lock_agg(telemetry), src, peer);
+}
+
+/// Records how many ticks a play carried.
+pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, ticks: u64) {
+    lock_agg(telemetry).record(Sample::count(SRC_PLAY, metrics::PLAY_TICKS, ticks));
+}
+
+fn record_peer_into(agg: &mut Aggregator, src: Source, peer: PeerReport) {
     if let Some(ns) = peer.endpoint_total_ns {
         agg.record(Sample::dur(
             src,
@@ -138,8 +159,6 @@ pub(super) fn record_op(
     if let Some(bytes) = peer.phases.held_state_bytes {
         agg.record(Sample::bytes(src, metrics::HELD_BYTES, bytes));
     }
-    agg.record(Sample::bytes(src, metrics::REQUEST_BYTES, request_bytes));
-    agg.record(Sample::bytes(src, metrics::RESPONSE_BYTES, response_bytes));
     if let Some(group) = peer.group_size {
         agg.record(Sample::count(src, metrics::GROUP_SIZE, group));
     }

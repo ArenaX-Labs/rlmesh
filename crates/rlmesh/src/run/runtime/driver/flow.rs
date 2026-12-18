@@ -102,6 +102,7 @@ where
         if ended.stop || self.stop_asked() {
             groups[gid].phase = EnvPhase::Idle;
             groups[gid].predict = PredictState::None;
+            Self::drop_play(&mut groups[gid]);
         } else {
             self.begin_reset(gid, groups, state, env_ops, false);
         }

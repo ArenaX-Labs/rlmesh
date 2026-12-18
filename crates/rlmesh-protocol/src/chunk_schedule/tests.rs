@@ -283,7 +283,8 @@ fn a_chunk_beyond_the_last_tick_is_none_and_a_late_head_loses_at_most_the_chunk(
 #[test]
 fn a_lanes_first_chunk_is_cut_to_join_the_groups_next_replan() {
     let schedule = |every, latency, chunk| ChunkSchedule::new(every, latency, 1, chunk).unwrap();
-    let table: &[(u32, u32, Option<u32>, u64, bool, u64, u64)] = &[
+    type Row = (u32, u32, Option<u32>, u64, bool, u64, u64);
+    let table: &[Row] = &[
         (4, 0, None, 7, false, 8, 8),
         (4, 0, None, 8, false, 8, 12),
         (4, 0, None, 0, true, 8, 4),

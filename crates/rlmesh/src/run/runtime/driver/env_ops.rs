@@ -12,12 +12,13 @@ use tokio::time::Instant;
 use super::lifecycle::{CompletedEpisode, episode_ids_with_roll, mint_episode_ids};
 use super::model_calls::{merge_options, model_reset_options};
 use super::observe::transform_failed;
+use super::play::Dispatched;
 use super::telemetry::{
     SRC_RESET, SRC_ROUND, SRC_STEP, SRC_TRANSFORM_ACTION, leaf_bytes, lock_agg, record_op,
     record_transform,
 };
 use super::{
-    EnvOutcome, EnvPhase, EnvResetRequest, EnvStepRequest, Group, LaneAction, PeerReport,
+    DeferredReset, EnvOutcome, EnvPhase, EnvResetRequest, Group, LaneAction, PeerReport,
     PredictState, RuntimeDriver, RuntimeEnv, RuntimeEnvStep, RuntimeError,
 };
 use crate::model::handler::ModelHandler;
@@ -77,13 +78,14 @@ where
         group.pending_roll.clear();
         group.predict_lanes.clear();
         group.chunks.restart();
+        group.since_reset = 0;
+        Self::drop_play(group);
         for lane in &mut group.per_lane {
             lane.replay.clear();
             lane.history.clear();
             lane.chunks.restart();
         }
-        let reset_options = self.reset_options.clone();
-        let mut request = EnvResetRequest {
+        let request = EnvResetRequest {
             seeds,
             options: self.trial_options(&trials),
             env_indices: if group.whole {
@@ -101,11 +103,45 @@ where
             0,
             timeout,
         );
-        let mut env = group
+        let reset = DeferredReset {
+            request,
+            starts,
+            trials,
+            initial,
+            request_bytes,
+            timeout,
+            timeout_error,
+        };
+        group.phase = EnvPhase::Resetting;
+        if group.env.is_none() {
+            // The play still holds the env: the reset goes out once the play has stopped.
+            group.deferred_reset = Some(reset);
+            return;
+        }
+        self.spawn_reset(gid, groups, env_ops, reset);
+    }
+
+    pub(super) fn spawn_reset(
+        &self,
+        gid: usize,
+        groups: &mut [Group<E>],
+        env_ops: &mut JoinSet<EnvOutcome<E>>,
+        reset: DeferredReset,
+    ) {
+        let DeferredReset {
+            mut request,
+            starts,
+            trials,
+            initial,
+            request_bytes,
+            timeout,
+            timeout_error,
+        } = reset;
+        let reset_options = self.reset_options.clone();
+        let mut env = groups[gid]
             .env
             .take()
             .expect("group env handle present while ready");
-        group.phase = EnvPhase::Resetting;
         env_ops.spawn(async move {
             let started = Instant::now();
             let result = match model_reset_options(reset_options, &starts, &trials).await {
@@ -138,7 +174,7 @@ where
         telemetry: &Arc<Mutex<Aggregator>>,
     ) -> Result<(), RuntimeError> {
         for gid in 0..groups.len() {
-            if groups[gid].phase != EnvPhase::Ready {
+            if groups[gid].phase != EnvPhase::Ready || Self::awaits_play(&groups[gid]) {
                 continue;
             }
             if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
@@ -180,11 +216,14 @@ where
                 raw_action: None,
             };
             let started = Instant::now();
-            let transformed = self
-                .hooks
-                .transform_action(&action_event)
-                .await
-                .map_err(|err| transform_failed("transform_action", err))?;
+            let transformed = match Self::take_ahead(group) {
+                Some(ahead) => ahead,
+                None => self
+                    .hooks
+                    .transform_action(&action_event)
+                    .await
+                    .map_err(|err| transform_failed("transform_action", err))?,
+            };
             if let Some(action) = transformed {
                 record_transform(
                     &mut lock_agg(telemetry),
@@ -199,45 +238,15 @@ where
                 continue;
             }
             let action = action_event.action.clone().unwrap_or_default();
+            let event = action_event.clone();
             fan_out_event!(self, action_received, action_event);
-
-            let group = &mut groups[gid];
-            let request_bytes = leaf_bytes(&action);
-            let request = EnvStepRequest {
+            let dispatched = Dispatched {
+                request_bytes: leaf_bytes(&action),
                 action,
-                env_indices: if group.whole {
-                    Vec::new()
-                } else {
-                    group.lanes.clone()
-                },
+                step: action_step,
             };
-            let timeout = self.spec.limits.env_step_timeout;
-            let timeout_error = RuntimeError::operation_timeout(
-                state.env_id(),
-                state.env_component_id(),
-                "env.step",
-                action_step,
-                timeout,
-            );
-            let mut env = group
-                .env
-                .take()
-                .expect("group env handle present while ready");
-            group.phase = EnvPhase::Stepping;
-            env_ops.spawn(async move {
-                let started = Instant::now();
-                let result = match tokio::time::timeout(timeout, env.step(request)).await {
-                    Ok(result) => result.map_err(|err| err.at_step(action_step)),
-                    Err(_) => Err(timeout_error),
-                };
-                EnvOutcome::Step {
-                    group: gid,
-                    env,
-                    request_bytes,
-                    rpc: started.elapsed(),
-                    result,
-                }
-            });
+            self.send_tick(gid, groups, state, env_ops, &event, dispatched)
+                .await?;
         }
         Ok(())
     }
@@ -279,13 +288,19 @@ where
                 action
             })
             .collect();
+        self.assemble(next).map(Some)
+    }
+
+    /// One action for the whole group from one queued action per lane: shared without a copy
+    /// when every lane's row is the same frame's, otherwise rebuilt row by row.
+    pub(super) fn assemble(&self, next: Vec<LaneAction>) -> Result<Vec<Bytes>, RuntimeError> {
         let aligned = next.iter().enumerate().all(|(lane, action)| {
             action.row == lane
                 && action.rows == next.len()
                 && Arc::ptr_eq(&action.frame, &next[0].frame)
         });
         if aligned {
-            return Ok(Some(next[0].frame.as_ref().clone()));
+            return Ok(next[0].frame.as_ref().clone());
         }
         let space = self.contract.action_space.as_ref().ok_or_else(|| {
             RuntimeError::Protocol("the env contract has no action space".to_string())
@@ -311,9 +326,7 @@ where
             };
             values.push(decoded[index].1[action.row].clone());
         }
-        rlmesh_spaces::leaves::encode_leaf_slab(&values, space)
-            .map(Some)
-            .map_err(slab_error)
+        rlmesh_spaces::leaves::encode_leaf_slab(&values, space).map_err(slab_error)
     }
 
     pub(super) async fn on_env_outcome(
@@ -415,14 +428,33 @@ where
                     request_bytes,
                     leaf_bytes(&step.observation),
                 );
-                self.on_step(gid, groups, state, env_ops, telemetry, step, rpc)
+                self.apply(gid, groups, state, env_ops, telemetry, step, rpc, true)
                     .await
             }
+            EnvOutcome::Tick {
+                group,
+                generation,
+                rx,
+                tick,
+            } => {
+                self.on_tick(
+                    group, generation, rx, tick, groups, state, env_ops, telemetry,
+                )
+                .await
+            }
+            EnvOutcome::PlayEnd {
+                group,
+                generation,
+                env,
+                result,
+            } => self.on_play_end(group, generation, env, result, groups, env_ops, telemetry),
         }
     }
 
+    /// Applies one tick's answer, from a step or a play; `observed` is false for a tick of a play
+    /// that did not carry its observation, which nothing reads.
     #[allow(clippy::too_many_arguments)]
-    async fn on_step(
+    pub(super) async fn apply(
         &mut self,
         gid: usize,
         groups: &mut [Group<E>],
@@ -431,6 +463,7 @@ where
         telemetry: &Arc<Mutex<Aggregator>>,
         response: RuntimeEnvStep,
         rpc: Duration,
+        observed: bool,
     ) -> Result<(), RuntimeError> {
         let positions = groups[gid].positions.clone();
         let lane_group = groups[gid].lane_group;
@@ -443,6 +476,7 @@ where
         groups[gid].round_started = Instant::now();
         groups[gid].phase = EnvPhase::Ready;
         groups[gid].steps += 1;
+        groups[gid].since_reset += 1;
         groups[gid].chunks.advance();
         for lane in &mut groups[gid].per_lane {
             lane.chunks.advance();
@@ -618,6 +652,7 @@ where
             self.queue_evictions(gid, &groups[gid], state, pending_roll.iter().copied());
             groups[gid].phase = EnvPhase::Idle;
             groups[gid].predict = PredictState::None;
+            Self::drop_play(&mut groups[gid]);
             return Ok(());
         }
 
@@ -632,6 +667,9 @@ where
             }
         }
 
+        if !observed {
+            return Ok(());
+        }
         self.observe(
             gid,
             groups,
@@ -655,6 +693,7 @@ pub(super) fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Itera
         };
         if group.per_lane.is_empty() {
             group.replay.clear();
+            group.ahead.clear();
             group.chunks.restart();
             if matches!(group.predict, PredictState::Wanted(_)) {
                 group.predict = PredictState::None;

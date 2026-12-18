@@ -34,6 +34,9 @@ pub(crate) fn first(value: &SpaceValue) -> f32 {
     f32::from_le_bytes(tensor.to_contiguous_bytes()[..4].try_into().unwrap())
 }
 
+/// The lanes a plan named and the first value of each of its actions, by tick and lane.
+pub(crate) type Planned = (Vec<u32>, Vec<Vec<f32>>);
+
 /// A toy env: lane `l`'s observation is `[ticks since its reset, sum of its actions' first
 /// values]`, its reward the action's first value, and its episode ends after `ends_at` ticks.
 pub(crate) struct Ticker {
@@ -44,7 +47,7 @@ pub(crate) struct Ticker {
     pub(crate) fail_at: Option<u64>,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
-    pub(crate) plans: Mutex<Vec<(Vec<u32>, Vec<Vec<f32>>)>>,
+    pub(crate) plans: Mutex<Vec<Planned>>,
     pub(crate) renders: AtomicU64,
 }
 
@@ -240,7 +243,7 @@ async fn a_play_runs_its_ticks_and_sends_the_last_tick_s_observation() {
             stop: PlayStop::Count
         })
     );
-    assert_eq!(observed(&[last.clone()]), vec![3]);
+    assert_eq!(observed(std::slice::from_ref(&last)), vec![3]);
     let rewards: Vec<f64> = last
         .reward
         .as_chunks::<8>()

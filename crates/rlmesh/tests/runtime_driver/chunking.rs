@@ -208,7 +208,8 @@ fn played_in_phase(
     reset: u64,
 ) -> Vec<u8> {
     let schedule =
-        rlmesh::binding::runtime::ChunkSchedule::new(chunk as u32, delay as u32, 1, None).unwrap();
+        rlmesh::binding::runtime::ChunkSchedule::new(chunk as u32, delay as u32, 1, None)
+            .expect("a valid schedule");
     let mut runs = (schedule.first_chunk_end(reset, false, frames as u64) - reset) as usize;
     let mut played: Vec<u8> = Vec::new();
     let (mut start, mut previous) = (0, 0);
