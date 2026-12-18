@@ -31,7 +31,7 @@ use crate::run::runtime::hooks::ActionReceivedEvent;
 use crate::run::runtime::state::RouteState;
 use crate::run::runtime::telemetry::Aggregator;
 
-/// The variable that turns plays off (`0`) or on (`1`).
+/// The variable that turns plays off (`0`).
 pub(crate) const PLAY_SWITCH: &str = "RLMESH_ENV_PLAY";
 
 /// The most reply bytes one play may leave for a retry: a quarter of the pair's 64 MiB reply
@@ -43,11 +43,9 @@ const PACK_BYTES: u32 = 256 << 10;
 /// The bytes a tick carries besides its observation: rewards, flags, an info and a timing.
 const TICK_OVERHEAD: u64 = 96;
 
-/// Whether plays are on: off unless the switch says `1`.
+/// Whether plays are on: unless the switch says `0`.
 fn switched_on() -> bool {
-    std::env::var(PLAY_SWITCH)
-        .map(|value| value.trim() == "1")
-        .unwrap_or(false)
+    std::env::var(PLAY_SWITCH).map_or(true, |value| value.trim() != "0")
 }
 
 /// How a route plays, decided once before its first reset.
