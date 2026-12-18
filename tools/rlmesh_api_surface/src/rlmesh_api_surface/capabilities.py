@@ -12,7 +12,8 @@ conformance scenario; the snapshot does not carry it. The ids are the
 in registry.toml.
 
 `--write-pending` rewrites `capability_pending` as the untagged exports,
-sorted, and changes nothing else.
+sorted, lowers `capability_pending_max` to their count when it is larger, and
+changes nothing else; raising the maximum stays an edit by hand.
 
 It also fails on a public module with `__all__` that is neither in
 `module_order` nor in `implementation_modules`, the modules whose exports are
@@ -44,8 +45,12 @@ NONE = "none"
 EXEMPT = "conformance_exempt"
 METADATA_FILE = METADATA_PATH.relative_to(REPO_ROOT).as_posix()
 WRITE_PENDING = "uv run python -m rlmesh_api_surface.capabilities --write-pending"
-HINT = f"edit {METADATA_FILE}; `{WRITE_PENDING}` rewrites capability_pending"
+HINT = (
+    f"to fix: edit {METADATA_FILE}; `{WRITE_PENDING}` rewrites capability_pending "
+    "and lowers capability_pending_max to its length"
+)
 _PENDING_LIST = re.compile(r'^([ \t]*)"capability_pending": \[[^\]]*\]', re.M)
+_PENDING_MAX = re.compile(r'^([ \t]*"capability_pending_max": )(\d+)', re.M)
 
 
 @dataclass
@@ -56,6 +61,10 @@ class Report:
 
     def summary(self) -> str:
         return f"capabilities: {self.tagged} tagged, {self.pending} pending"
+
+    def lines(self) -> list[str]:
+        """The failures, the fix hint once if any failed, then the summary."""
+        return [*self.errors, *([HINT] if self.errors else []), self.summary()]
 
 
 def catalogue(directory: Path) -> set[str]:
@@ -184,7 +193,7 @@ def check(
             errors.append(f"capability_pending: {entry} is no export")
         elif found[entry]:
             errors.append(f"capability_pending: {entry} is tagged; remove it")
-    report.errors = [f"{error} ({HINT})" for error in errors]
+    report.errors = errors
     return report
 
 
@@ -234,7 +243,8 @@ def _check_exempt(
 
 
 def write_pending(path: Path, pending: list[str]) -> None:
-    """Replace the `capability_pending` list in the metadata file, keeping the rest as written."""
+    """Replace the `capability_pending` list in the metadata file and lower a larger
+    `capability_pending_max` to its length, keeping the rest as written."""
     text = path.read_text(encoding="utf-8")
     match = _PENDING_LIST.search(text)
     if match is None:
@@ -246,9 +256,11 @@ def write_pending(path: Path, pending: list[str]) -> None:
         if pending
         else f'{indent}"capability_pending": []'
     )
-    path.write_text(
-        text[: match.start()] + replacement + text[match.end() :], encoding="utf-8"
-    )
+    text = text[: match.start()] + replacement + text[match.end() :]
+    limit = _PENDING_MAX.search(text)
+    if limit is not None and int(limit.group(2)) > len(pending):
+        text = f"{text[: limit.start(2)]}{len(pending)}{text[limit.end(2) :]}"
+    path.write_text(text, encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -258,7 +270,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--write-pending",
         action="store_true",
-        help="rewrite capability_pending as the untagged exports, then check",
+        help="rewrite capability_pending as the untagged exports, lower "
+        "capability_pending_max to match, then check",
     )
     args = parser.parse_args(argv)
     loaded = registry.load(REPO_ROOT)
@@ -273,9 +286,8 @@ def main(argv: list[str] | None = None) -> int:
         public_modules(loaded.path("bindings.python.package")),
         catalogue(loaded.path("conformance.path")),
     )
-    for error in report.errors:
-        print(error)
-    print(report.summary())
+    for line in report.lines():
+        print(line)
     return 1 if report.errors else 0
 
 
