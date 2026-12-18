@@ -559,11 +559,13 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
         first = list(world.actions)
         assert seen == [expected] * (6 // expected)
         seen.clear()
-        policy.run(
+        result = policy.run(
             adapt.tag(world, tags),
             episodes=1,
             clock=rlmesh.Clock.stepped(replan_every=expected),
         )
+        assert result.clock is not None
+        assert result.clock.model_chunk == 3
         assert world.actions == first
         assert seen == [expected] * (6 // expected)
         seen.clear()
