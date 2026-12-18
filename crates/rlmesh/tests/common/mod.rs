@@ -1,6 +1,7 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
 pub mod golden;
+pub mod toy;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

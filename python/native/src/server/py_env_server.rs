@@ -18,7 +18,7 @@ use crate::spaces::env_contract_to_py;
 use crate::types::to_py_err;
 
 enum BoundListener {
-    Lockstep(Box<rlmesh::lockstep::LockstepBinding>),
+    Lockstep(Box<rlmesh::lockstep::EnvBinding>),
 }
 
 type ServeResult = Result<(), ServeError>;
@@ -181,14 +181,20 @@ fn construct_server(
     rlmesh::lockstep::check(env_contract.clone())
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
     // Without the GIL: the host it joins may be a Python thread of this process still starting.
-    let binding =
-        Python::attach(|py| py.detach(|| runtime.block_on(rlmesh::lockstep::bind(address))))
-            .map_err(|e| match e {
-                rlmesh::lockstep::GymError::Config(why) => {
-                    PyErr::new::<pyo3::exceptions::PyValueError, _>(why)
-                }
-                other => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(other.to_string()),
-            })?;
+    let binding = Python::attach(|py| {
+        py.detach(|| {
+            runtime.block_on(rlmesh::lockstep::bind_env(
+                address,
+                std::env::var_os("RLMESH_LOCKSTEP_RECORD").is_some_and(|path| !path.is_empty()),
+            ))
+        })
+    })
+    .map_err(|e| match e {
+        rlmesh::lockstep::GymError::Config(why) => {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>(why)
+        }
+        other => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(other.to_string()),
+    })?;
     Ok(PyEnvServer {
         id,
         address: binding.address(),
@@ -627,7 +633,9 @@ where
                     rlmesh::lockstep::ServeOptions {
                         workflow_edition: Some(workflow_edition),
                         driver_defaults: None,
-                        record: std::env::var_os("RLMESH_LOCKSTEP_RECORD").map(Into::into),
+                        record: std::env::var_os("RLMESH_LOCKSTEP_RECORD")
+                            .filter(|path| !path.is_empty())
+                            .map(Into::into),
                         announce,
                     },
                     cancel,

@@ -80,8 +80,15 @@ enum Served {
     Vector(Box<dyn VectorEnv + Send>),
 }
 
+/// The MCAP file the lockstep tee records an env's steps into, when set.
+pub(crate) const RECORD_VAR: &str = "RLMESH_LOCKSTEP_RECORD";
+
+pub(crate) fn recording() -> bool {
+    std::env::var_os(RECORD_VAR).is_some_and(|path| !path.is_empty())
+}
+
 enum Listener {
-    Lockstep(Box<crate::lockstep::LockstepBinding>),
+    Lockstep(Box<crate::lockstep::EnvBinding>),
 }
 
 impl Listener {
@@ -97,10 +104,10 @@ impl Listener {
             .map_err(|err| Error::invalid_argument(err.to_string()))?;
         let binding = std::thread::scope(|scope| {
             scope
-                .spawn(|| runtime.block_on(crate::lockstep::bind(address)))
+                .spawn(|| runtime.block_on(crate::lockstep::bind_env(address, recording())))
                 .join()
         })
-        .map_err(|_| Error::Internal("binding the lockstep env panicked".into()))?
+        .map_err(|_| Error::Internal("binding the env panicked".into()))?
         .map_err(|err| match err {
             crate::lockstep::GymError::Config(why) => Error::invalid_argument(why),
             other => Error::Connection(other.to_string()),

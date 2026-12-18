@@ -419,14 +419,12 @@ impl Env for StandIn {
 }
 
 pub(super) fn serve_beside(model_address: &str, env: StandIn) -> Result<rlmesh::EnvServer> {
-    let base = model_address
-        .rsplit_once('/')
-        .map_or(model_address, |(base, _)| base);
-    let run = uuid::Uuid::new_v4().simple().to_string();
+    let session = rlmesh::lockstep::run_session_beside(model_address)
+        .map_err(|err| rlmesh::Error::Connection(err.to_string()))?;
     let server = rlmesh::EnvServer::new(
         env,
         rlmesh::EnvServerOptions {
-            address: Some(format!("{base}/run-{}/env", &run[..12])),
+            address: Some(format!("{session}/env")),
             ..Default::default()
         },
     )?;

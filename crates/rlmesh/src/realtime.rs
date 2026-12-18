@@ -60,7 +60,7 @@ use rlmesh_session::spec::bind::Binding;
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::wire::RobotClock as Clock;
 use rlmesh_session::wire::{ParticipantId, PriorityClass};
-use rlmesh_session::{RunStats, SessionAddress};
+use rlmesh_session::{RunStats, SessionAddress, SessionError};
 use rlmesh_spaces::MetaValue;
 
 use crate::lockstep::view::ViewStep;
@@ -86,13 +86,31 @@ pub async fn bind(
     priority: PriorityClass,
     timeout: Duration,
 ) -> Result<BoundController, BindError> {
+    let lockstep = async |robot: &ParticipantId| {
+        let address = session.participant_invite(robot.as_str());
+        let bound = LockstepController::bind(&address, name, spec, options, timeout).await?;
+        Ok(BoundController::Lockstep(bound))
+    };
+    if let Some(robot) = &options.robot
+        && crate::lockstep::pair::served_here(&session.participant_invite(robot.as_str()))
+    {
+        return lockstep(robot).await;
+    }
     match sdk::bind_built_controller(session, name, spec, None, options, priority, timeout).await {
         Ok((controller, _)) => Ok(BoundController::Wall(controller)),
         Err(BindControllerError::Controller(ControllerError::Lockstep(robot))) => {
-            let address = session.participant_invite(robot.as_str());
-            let bound = LockstepController::bind(&address, name, spec, options, timeout).await?;
-            Ok(BoundController::Lockstep(bound))
+            lockstep(&robot).await
         }
+        // A simulated env serves the pair channel, not a session: its driver dials it.
+        Err(BindControllerError::Controller(ControllerError::Session(
+            SessionError::NotSession(why),
+        ))) => match &options.robot {
+            Some(robot) => lockstep(robot).await,
+            None => Err(BindControllerError::Controller(ControllerError::Session(
+                SessionError::NotSession(why),
+            ))
+            .into()),
+        },
         Err(err) => Err(err.into()),
     }
 }

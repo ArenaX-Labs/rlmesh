@@ -320,7 +320,7 @@ pub trait LockstepLink: Send + Sync + 'static {
     -> Result<Option<Bytes>, GymError>;
 }
 
-async fn within<T>(
+pub(crate) async fn within<T>(
     timeout: Option<Duration>,
     future: impl std::future::Future<Output = Result<T, GymError>>,
 ) -> Result<T, GymError> {
@@ -492,7 +492,7 @@ pub(crate) fn unanswered(
 
 pub(crate) const ENDED_EARLY: Duration = Duration::from_millis(100);
 
-fn failure(json: &[u8]) -> Option<GymError> {
+pub(crate) fn failure(json: &[u8]) -> Option<GymError> {
     failure_from_json(json)
         .filter(|f| !f.message.is_empty())
         .map(GymError::Env)
@@ -559,7 +559,7 @@ async fn answer(
     }
 }
 
-async fn timed(
+pub(crate) async fn timed(
     handled: impl std::future::Future<Output = Result<LockstepReply, GymError>>,
     arrived: std::time::Instant,
     decode: std::time::Duration,

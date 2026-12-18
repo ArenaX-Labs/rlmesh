@@ -176,7 +176,7 @@ fn immediate_remote_completion_observes_handle_cancellation() {
 }
 
 #[test]
-fn a_host_that_never_answers_is_a_timeout_error_naming_the_session_host() {
+fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = listener.local_addr().unwrap().port();
     let (_, key) = rlmesh_session::address::launch_identity().unwrap();
@@ -193,7 +193,7 @@ fn a_host_that_never_answers_is_a_timeout_error_naming_the_session_host() {
     assert_eq!(err.class(), ErrorClass::TimeoutError, "{err}");
     assert_eq!(
         err.to_string(),
-        format!("operation timed out after 500ms waiting for the session host at 127.0.0.1:{base}")
+        format!("operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}")
     );
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(listener);

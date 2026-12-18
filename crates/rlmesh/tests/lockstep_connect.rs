@@ -17,7 +17,9 @@ async fn connect_child() {
     if std::env::var_os(CHILD).is_none() {
         return;
     }
-    let binding = rlmesh::lockstep::bind("127.0.0.1:0/env").await.unwrap();
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/env", false)
+        .await
+        .unwrap();
     let address = rlmesh_session::address::Address::participant(&binding.address()).unwrap();
     let port = address.host.and_then(|host| host.port).unwrap();
     println!("PORT {port}");
@@ -98,10 +100,10 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
     )
     .await
     .err()
-    .expect("no such robot");
-    assert!(missing.is_transient(), "{missing}");
+    .expect("no such env");
+    assert!(!missing.is_transient(), "{missing}");
     assert!(
-        missing.to_string().contains("robots there: env"),
+        missing.to_string().contains("names another server"),
         "{missing}"
     );
 
@@ -121,7 +123,9 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_it_publishes() {
-    let binding = rlmesh::lockstep::bind(":0/catalog").await.unwrap();
+    let binding = rlmesh::lockstep::bind_env(":0/catalog", false)
+        .await
+        .unwrap();
     let address = binding.address();
     let mut published = rlmesh::binding::runtime::DriverDefaults::unpublished();
     published.default_max_episode_steps = 7;

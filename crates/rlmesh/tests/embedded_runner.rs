@@ -268,7 +268,9 @@ async fn a_runner_drives_its_own_env_and_model() {
 async fn a_runner_drives_a_served_env_with_a_served_model() {
     use common::CatalogEnv;
 
-    let env = rlmesh::lockstep::bind(":0/catalog").await.unwrap();
+    let env = rlmesh::lockstep::bind_env(":0/catalog", false)
+        .await
+        .unwrap();
     let env_address = env.address();
     assert!(is_v2_address(&env_address));
     let cancel = tokio_util::sync::CancellationToken::new();
