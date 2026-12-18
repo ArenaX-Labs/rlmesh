@@ -1,73 +1,326 @@
-//! When each action chunk of one lane is predicted, and from which observation, under a
-//! simulated inference delay. Sans-IO: steps are counted, never timed.
+//! When each action chunk of one lane is requested, from which observation, and on which tick it
+//! takes effect, on the stepped clock. Sans-IO: ticks are counted, never timed.
 //!
-//! Steps count on one lane from its episode's reset observation, step 0; the observation of
-//! step `k` exists once `k` actions have run. With `H` actions executed from each chunk (the
-//! execution horizon) and an inference delay of `d` steps:
+//! Ticks count on one lane from its episode's reset observation, tick 0; the observation of
+//! tick `k` exists once `k` actions have run. A [`ChunkSchedule`] holds the run's replan cadence
+//! `R` (`replan_every`), its latency `L`, the env's chunk and the model's chunk length:
 //!
-//! - A chunk starts when the executed part of the one before it ends.
-//! - It is computed from the newest observation at least `d` steps before its start: the
-//!   predict for the chunk starting at step `s` is issued once the observation of step `s - d`
-//!   exists.
-//! - An episode's first chunk is computed from the reset observation and starts on step 0, a
-//!   delay of 0. Every later chunk gets `d`.
-//! - `d = 0` computes every chunk from the observation of the step it starts on.
-//! - `d` may not exceed `H` ([`check_inference_delay`]): one chunk is in inference at a time.
+//! - A chunk takes effect when the executed part of the one before it ends: chunk `i` on tick
+//!   `i * R` when every chunk runs `R` actions.
+//! - It is computed from the newest observation at least `L` ticks before it takes effect: the
+//!   request for the chunk taking effect on tick `s` goes out once the observation of tick
+//!   `s - L` exists.
+//! - An episode's first chunk is computed from the reset observation and takes effect on tick 0,
+//!   a latency of 0. Every later chunk gets `L`.
+//! - `L` may not exceed `R`: one chunk is in inference at a time.
+//! - The world waits for the model, so a chunk never arrives after it takes effect and its head
+//!   loses nothing ([`ChunkSchedule::head_lost`]).
 //! - An episode that ends mid-chunk drops the lane's chunks, the one in inference included
 //!   ([`LaneChunks::restart`]).
 
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-/// A chunk: the step it starts on and the step of the observation it is computed from.
+/// The most ticks a run may replan after.
+pub const MAX_REPLAN_EVERY: u32 = 1024;
+
+/// A chunk: the tick it takes effect on and the tick of the observation it is computed from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChunkPlan {
-    /// The step of the chunk's first action.
+    /// The tick of the chunk's first action.
     pub start: u64,
-    /// The step of the observation the chunk is computed from.
+    /// The tick of the observation the chunk is computed from.
     pub observed: u64,
 }
 
 impl ChunkPlan {
-    /// How many steps old the observation is when the chunk starts.
+    /// How many ticks old the observation is when the chunk takes effect: its latency.
     pub fn delay(&self) -> u64 {
         self.start - self.observed
     }
 }
 
-/// An inference delay longer than the execution horizon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "inference_delay={inference_delay} exceeds execution_horizon={execution_horizon}: a chunk \
-     would be computed from an observation older than the start of the chunk before it, and only \
-     one chunk is in inference at a time; use an inference_delay of at most {execution_horizon}"
-)]
-pub struct DelayBeyondHorizon {
-    /// The inference delay asked for, in steps.
-    pub inference_delay: u64,
-    /// The execution horizon, in actions.
-    pub execution_horizon: u32,
+/// One chunk of an episode in which every chunk runs `replan_every` actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkTiming {
+    /// The tick the chunk is requested on.
+    pub requested: u64,
+    /// The tick of the observation it reads.
+    pub observed: u64,
+    /// The tick its first action takes effect on.
+    pub effective: u64,
+    /// How many actions at its head are dropped because their ticks passed before it arrived.
+    pub head_lost: u32,
 }
 
-/// Checks `inference_delay` against `execution_horizon` and returns it.
-///
-/// # Errors
-///
-/// [`DelayBeyondHorizon`] when the delay exceeds the horizon.
-pub fn check_inference_delay(
-    inference_delay: u64,
-    execution_horizon: u32,
-) -> Result<u32, DelayBeyondHorizon> {
-    match u32::try_from(inference_delay) {
-        Ok(delay) if delay <= execution_horizon => Ok(delay),
-        _ => Err(DelayBeyondHorizon {
-            inference_delay,
-            execution_horizon,
-        }),
+impl ChunkTiming {
+    /// How many ticks old its observation is when it takes effect.
+    pub fn latency(&self) -> u64 {
+        self.effective - self.observed
     }
 }
 
-/// One lane's chunk schedule: the lane's step, the next chunk to predict, and the chunk in
+/// One rule a [`ChunkSchedule`] breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleProblem {
+    /// `replan_every` is 0.
+    ReplanEveryZero,
+    /// `replan_every` is above [`MAX_REPLAN_EVERY`].
+    ReplanEveryTooLarge {
+        /// The cadence asked for, in ticks.
+        replan_every: u32,
+    },
+    /// The env's chunk is 0.
+    EnvChunkZero,
+    /// The latency exceeds `replan_every`.
+    LatencyBeyondReplan {
+        /// The latency asked for, in ticks.
+        latency: u32,
+        /// The cadence, in ticks.
+        replan_every: u32,
+    },
+    /// `replan_every` is not a multiple of the env's chunk.
+    ReplanNotEnvChunkMultiple {
+        /// The cadence, in ticks.
+        replan_every: u32,
+        /// The env's chunk, in ticks.
+        env_chunk: u32,
+    },
+    /// The model's chunk is shorter than `replan_every`.
+    ModelChunkShort {
+        /// The model's declared chunk length, in actions.
+        model_chunk: u32,
+        /// The cadence, in ticks.
+        replan_every: u32,
+    },
+    /// The latency equals `replan_every` for a model that reads observation history.
+    LatencyRereadsReset {
+        /// The latency, in ticks.
+        latency: u32,
+        /// The cadence, in ticks.
+        replan_every: u32,
+    },
+}
+
+impl core::fmt::Display for ScheduleProblem {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::ReplanEveryZero => f.write_str("replan_every must be at least 1 tick, got 0"),
+            Self::ReplanEveryTooLarge { replan_every } => write!(
+                f,
+                "replan_every={replan_every} ticks is above the most a run replans after, \
+                 {MAX_REPLAN_EVERY}"
+            ),
+            Self::EnvChunkZero => f.write_str("the env's chunk must be at least 1 tick, got 0"),
+            Self::LatencyBeyondReplan {
+                latency,
+                replan_every,
+            } => write!(
+                f,
+                "latency={latency} ticks exceeds replan_every={replan_every} ticks: only one \
+                 chunk is in inference at a time, so a chunk is charged at most the ticks \
+                 between two replans; use a latency of at most {replan_every} ticks, or \
+                 replan_every={latency} or more"
+            ),
+            Self::ReplanNotEnvChunkMultiple {
+                replan_every,
+                env_chunk,
+            } => write!(
+                f,
+                "replan_every={replan_every} ticks is not a multiple of the env's chunk of \
+                 {env_chunk} ticks: the env must be handed its whole chunk ahead; replan every \
+                 {} ticks",
+                (replan_every / env_chunk).max(1) * env_chunk
+            ),
+            Self::ModelChunkShort {
+                model_chunk,
+                replan_every,
+            } => write!(
+                f,
+                "replan_every={replan_every} ticks exceeds the model's chunk of {model_chunk} \
+                 actions: it cannot produce that many actions per predict; replan every \
+                 {model_chunk} ticks or fewer"
+            ),
+            Self::LatencyRereadsReset {
+                latency,
+                replan_every,
+            } => write!(
+                f,
+                "latency={latency} ticks equals replan_every={replan_every} ticks and the model \
+                 reads observation history: an episode's second chunk would be computed from \
+                 the reset observation its first chunk read, which a model that reads history \
+                 cannot take twice; use a latency below {replan_every} ticks"
+            ),
+        }
+    }
+}
+
+/// A schedule the run cannot follow: every rule it breaks, each naming its numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleRefused {
+    /// The rules broken, in the order they are checked.
+    pub problems: Vec<ScheduleProblem>,
+}
+
+impl core::fmt::Display for ScheduleRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (index, problem) in self.problems.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{problem}")?;
+        }
+        Ok(())
+    }
+}
+
+impl core::error::Error for ScheduleRefused {}
+
+/// The chunk schedule of a stepped run: how often a lane replans, how many ticks each chunk's
+/// inference is charged, the env's chunk and the model's chunk length. Checked when built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkSchedule {
+    replan_every: u32,
+    latency: u32,
+    env_chunk: u32,
+    model_chunk: Option<u32>,
+}
+
+impl ChunkSchedule {
+    /// A schedule that replans every `replan_every` ticks and charges each chunk after an
+    /// episode's first `latency` ticks, against an env that steps `env_chunk` ticks per chunk
+    /// and a model whose chunk is `model_chunk` actions long (`None` when it declares none).
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleRefused`] naming every rule broken: `replan_every` from 1 to
+    /// [`MAX_REPLAN_EVERY`] and a multiple of `env_chunk`, `latency` at most `replan_every`, and
+    /// `model_chunk`, when declared, at least `replan_every`.
+    pub fn new(
+        replan_every: u32,
+        latency: u32,
+        env_chunk: u32,
+        model_chunk: Option<u32>,
+    ) -> Result<Self, ScheduleRefused> {
+        let mut problems = Vec::new();
+        if replan_every == 0 {
+            problems.push(ScheduleProblem::ReplanEveryZero);
+        }
+        if replan_every > MAX_REPLAN_EVERY {
+            problems.push(ScheduleProblem::ReplanEveryTooLarge { replan_every });
+        }
+        if env_chunk == 0 {
+            problems.push(ScheduleProblem::EnvChunkZero);
+        } else if replan_every % env_chunk != 0 {
+            problems.push(ScheduleProblem::ReplanNotEnvChunkMultiple {
+                replan_every,
+                env_chunk,
+            });
+        }
+        if latency > replan_every {
+            problems.push(ScheduleProblem::LatencyBeyondReplan {
+                latency,
+                replan_every,
+            });
+        }
+        if let Some(model_chunk) = model_chunk
+            && model_chunk < replan_every
+        {
+            problems.push(ScheduleProblem::ModelChunkShort {
+                model_chunk,
+                replan_every,
+            });
+        }
+        if problems.is_empty() {
+            Ok(Self {
+                replan_every,
+                latency,
+                env_chunk,
+                model_chunk,
+            })
+        } else {
+            Err(ScheduleRefused { problems })
+        }
+    }
+
+    /// One tick per chunk and no latency: every action is predicted from the observation of
+    /// the tick it runs on.
+    pub fn synchronous() -> Self {
+        Self {
+            replan_every: 1,
+            latency: 0,
+            env_chunk: 1,
+            model_chunk: None,
+        }
+    }
+
+    /// This schedule for a route whose model reads observation history.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleRefused`] when `reads_history` and a non-zero latency equals `replan_every`.
+    pub fn for_route(self, reads_history: bool) -> Result<Self, ScheduleRefused> {
+        if reads_history && self.latency > 0 && self.latency >= self.replan_every {
+            return Err(ScheduleRefused {
+                problems: vec![ScheduleProblem::LatencyRereadsReset {
+                    latency: self.latency,
+                    replan_every: self.replan_every,
+                }],
+            });
+        }
+        Ok(self)
+    }
+
+    /// Ticks between replans: the actions run from each chunk.
+    pub fn replan_every(&self) -> u32 {
+        self.replan_every
+    }
+
+    /// Ticks each chunk after an episode's first is charged.
+    pub fn latency(&self) -> u32 {
+        self.latency
+    }
+
+    /// The env's chunk, in ticks.
+    pub fn env_chunk(&self) -> u32 {
+        self.env_chunk
+    }
+
+    /// The model's declared chunk length, in actions.
+    pub fn model_chunk(&self) -> Option<u32> {
+        self.model_chunk
+    }
+
+    /// Chunk `index` of an episode in which every chunk runs `replan_every` actions.
+    pub fn chunk(&self, index: u64) -> ChunkTiming {
+        let effective = index * u64::from(self.replan_every);
+        let latency = if index == 0 {
+            0
+        } else {
+            u64::from(self.latency)
+        };
+        let observed = effective - latency;
+        ChunkTiming {
+            requested: observed,
+            observed,
+            effective,
+            head_lost: self.head_lost(effective, observed),
+        }
+    }
+
+    /// The actions at a chunk's head whose ticks passed before it arrived on tick `arrived`,
+    /// for a chunk that takes effect on tick `effective`: none when it arrived in time.
+    pub fn head_lost(&self, effective: u64, arrived: u64) -> u32 {
+        u32::try_from(arrived.saturating_sub(effective)).unwrap_or(u32::MAX)
+    }
+
+    /// A lane at its episode's reset observation, following this schedule.
+    pub fn lane(&self) -> LaneChunks {
+        LaneChunks::new(self.latency)
+    }
+}
+
+/// One lane's chunk schedule: the lane's tick, the next chunk to request, and the chunk in
 /// inference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneChunks {
@@ -78,11 +331,11 @@ pub struct LaneChunks {
 }
 
 impl LaneChunks {
-    /// A lane at its episode's reset observation, with an inference delay of `inference_delay`
-    /// steps (checked with [`check_inference_delay`]).
-    pub fn new(inference_delay: u32) -> Self {
+    /// A lane at its episode's reset observation, charging each chunk after the first `latency`
+    /// ticks (checked by [`ChunkSchedule::new`]).
+    pub fn new(latency: u32) -> Self {
         Self {
-            delay: inference_delay,
+            delay: latency,
             step: 0,
             next: ChunkPlan {
                 start: 0,
@@ -103,18 +356,18 @@ impl LaneChunks {
         self.step += 1;
     }
 
-    /// The step of the lane's newest observation.
+    /// The tick of the lane's newest observation.
     pub fn step(&self) -> u64 {
         self.step
     }
 
-    /// The next chunk's predict is due: its observation exists and no chunk is in inference.
+    /// The next chunk's request is due: its observation exists and no chunk is in inference.
     pub fn due(&self) -> bool {
         self.in_flight.is_none() && self.step >= self.next.observed
     }
 
-    /// Issues the next chunk's predict, computed from the newest observation, and returns its
-    /// plan. Call when [`due`](Self::due).
+    /// Requests the next chunk, computed from the newest observation, and returns its plan.
+    /// Call when [`due`](Self::due).
     pub fn issue(&mut self) -> ChunkPlan {
         let plan = ChunkPlan {
             start: self.next.start.max(self.step),
@@ -133,7 +386,7 @@ impl LaneChunks {
     /// the one after it. `None` when no chunk is in inference (a restart dropped it), so the
     /// arrival is discarded.
     ///
-    /// A chunk shorter than the delay moves the next one's observation up to its own start.
+    /// A chunk shorter than the latency moves the next one's observation up to its own start.
     pub fn receive(&mut self, executed: u64) -> Option<ChunkPlan> {
         let plan = self.in_flight.take()?;
         let start = plan.start + executed;

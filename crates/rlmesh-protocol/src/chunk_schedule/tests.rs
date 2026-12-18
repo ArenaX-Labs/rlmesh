@@ -5,8 +5,7 @@ type Issued = (u64, u64, u64);
 /// Every predict issued over an episode of `length` steps whose chunks all arrive at once with
 /// `horizon` actions: `(start, observed, issued at step)`.
 fn episode(horizon: u32, delay: u32, length: u64) -> Vec<Issued> {
-    let delay = check_inference_delay(u64::from(delay), horizon).unwrap();
-    let mut lane = LaneChunks::new(delay);
+    let mut lane = ChunkSchedule::new(horizon, delay, 1, None).unwrap().lane();
     let mut issued = Vec::new();
     for step in 0..length {
         assert_eq!(lane.step(), step);
@@ -120,18 +119,129 @@ fn a_chunk_shorter_than_the_delay_plans_the_next_from_its_own_start() {
 }
 
 #[test]
-fn a_delay_up_to_the_horizon_is_accepted_and_one_past_it_is_refused() {
-    assert_eq!(check_inference_delay(0, 1), Ok(0));
-    assert_eq!(check_inference_delay(4, 4), Ok(4));
-    let refused = check_inference_delay(5, 4).unwrap_err();
+fn a_latency_up_to_replan_every_is_accepted_and_one_past_it_is_refused() {
+    assert_eq!(ChunkSchedule::new(1, 0, 1, None).unwrap().latency(), 0);
+    assert_eq!(ChunkSchedule::new(4, 4, 1, None).unwrap().latency(), 4);
+    let refused = ChunkSchedule::new(4, 5, 1, None).unwrap_err();
     assert_eq!(
-        refused,
-        DelayBeyondHorizon {
-            inference_delay: 5,
-            execution_horizon: 4
-        }
+        refused.problems,
+        vec![ScheduleProblem::LatencyBeyondReplan {
+            latency: 5,
+            replan_every: 4
+        }]
+    );
+    assert!(
+        refused
+            .to_string()
+            .starts_with("latency=5 ticks exceeds replan_every=4 ticks")
+    );
+}
+
+#[test]
+fn replan_every_must_be_a_multiple_of_the_env_chunk() {
+    assert!(ChunkSchedule::new(32, 0, 16, None).is_ok());
+    let refused = ChunkSchedule::new(24, 0, 16, None).unwrap_err();
+    assert_eq!(
+        refused.problems,
+        vec![ScheduleProblem::ReplanNotEnvChunkMultiple {
+            replan_every: 24,
+            env_chunk: 16
+        }]
     );
     let message = refused.to_string();
-    assert!(message.starts_with("inference_delay=5 exceeds execution_horizon=4"));
-    assert!(check_inference_delay(u64::MAX, 1024).is_err());
+    assert!(message.contains("replan_every=24") && message.contains("chunk of 16"));
+}
+
+#[test]
+fn the_model_chunk_must_cover_replan_every() {
+    assert!(ChunkSchedule::new(8, 0, 1, Some(8)).is_ok());
+    assert!(ChunkSchedule::new(8, 0, 1, None).is_ok());
+    let refused = ChunkSchedule::new(8, 0, 1, Some(4)).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "replan_every=8 ticks exceeds the model's chunk of 4 actions: it cannot produce that \
+         many actions per predict; replan every 4 ticks or fewer"
+    );
+}
+
+#[test]
+fn every_broken_rule_is_named_at_once() {
+    let refused = ChunkSchedule::new(0, 3, 0, None).unwrap_err();
+    assert_eq!(
+        refused.problems,
+        vec![
+            ScheduleProblem::ReplanEveryZero,
+            ScheduleProblem::EnvChunkZero,
+            ScheduleProblem::LatencyBeyondReplan {
+                latency: 3,
+                replan_every: 0
+            },
+        ]
+    );
+    assert_eq!(
+        ChunkSchedule::new(MAX_REPLAN_EVERY + 1, 0, 1, None)
+            .unwrap_err()
+            .problems,
+        vec![ScheduleProblem::ReplanEveryTooLarge {
+            replan_every: MAX_REPLAN_EVERY + 1
+        }]
+    );
+}
+
+#[test]
+fn a_model_that_reads_history_refuses_a_latency_equal_to_replan_every() {
+    let schedule = ChunkSchedule::new(4, 4, 1, None).unwrap();
+    assert_eq!(schedule.for_route(false), Ok(schedule));
+    assert_eq!(
+        schedule.for_route(true).unwrap_err().problems,
+        vec![ScheduleProblem::LatencyRereadsReset {
+            latency: 4,
+            replan_every: 4
+        }]
+    );
+    let below = ChunkSchedule::new(4, 3, 1, None).unwrap();
+    assert_eq!(below.for_route(true), Ok(below));
+}
+
+#[test]
+fn the_schedule_gives_each_chunk_its_request_observation_and_effect() {
+    let schedule = ChunkSchedule::new(8, 2, 1, Some(16)).unwrap();
+    let timings: Vec<(u64, u64, u64, u32)> = (0..3)
+        .map(|index| {
+            let chunk = schedule.chunk(index);
+            (
+                chunk.requested,
+                chunk.observed,
+                chunk.effective,
+                chunk.head_lost,
+            )
+        })
+        .collect();
+    assert_eq!(timings, vec![(0, 0, 0, 0), (6, 6, 8, 0), (14, 14, 16, 0)]);
+    assert_eq!(schedule.chunk(0).latency(), 0);
+    assert_eq!(schedule.chunk(5).latency(), 2);
+    assert_eq!(schedule.head_lost(8, 11), 3);
+}
+
+#[test]
+fn a_lane_follows_the_schedule_chunk_for_chunk() {
+    for (replan_every, latency) in [(1, 0), (1, 1), (3, 0), (3, 2), (3, 3), (4, 3), (8, 2)] {
+        let schedule = ChunkSchedule::new(replan_every, latency, 1, None).unwrap();
+        let issued = episode(replan_every, latency, 40);
+        for (index, &(start, observed, at)) in issued.iter().enumerate() {
+            let chunk = schedule.chunk(index as u64);
+            assert_eq!(
+                (start, observed, at),
+                (chunk.effective, chunk.observed, chunk.requested),
+                "R={replan_every} L={latency} chunk {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_synchronous_schedule_predicts_every_tick_from_its_own_observation() {
+    let schedule = ChunkSchedule::synchronous();
+    assert_eq!(schedule, ChunkSchedule::new(1, 0, 1, None).unwrap());
+    assert_eq!(episode(1, 0, 3), vec![(0, 0, 0), (1, 1, 1), (2, 2, 2)]);
 }

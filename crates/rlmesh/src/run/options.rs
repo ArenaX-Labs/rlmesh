@@ -182,7 +182,9 @@ pub(crate) fn check_caps(
 }
 
 pub(crate) fn check_inference_delay(inference_delay: u64, execution_horizon: u32) -> Result<u32> {
-    rlmesh_protocol::chunk_schedule::check_inference_delay(inference_delay, execution_horizon)
+    let latency = u32::try_from(inference_delay).unwrap_or(u32::MAX);
+    rlmesh_protocol::chunk_schedule::ChunkSchedule::new(execution_horizon, latency, 1, None)
+        .map(|schedule| schedule.latency())
         .map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
