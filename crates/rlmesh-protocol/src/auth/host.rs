@@ -76,6 +76,12 @@ impl HostIdentity {
         self.noise.public()
     }
 
+    /// The static X25519 key pair, for a server answering handshakes at this identity's
+    /// address other than the session host (a pair channel server).
+    pub fn static_keypair(&self) -> &StaticKeypair {
+        &self.noise
+    }
+
     /// The host id: `rlm-` and 6 hex digits of `BLAKE2s(lp("rlmesh/v2 host id") ‖ static key ‖
     /// signing key)`.
     pub fn host_id(&self) -> String {

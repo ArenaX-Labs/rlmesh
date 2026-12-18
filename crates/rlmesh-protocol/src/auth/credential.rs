@@ -54,6 +54,12 @@ impl Credential {
         self.device.public()
     }
 
+    /// The device's static key pair, for a handshake other than the session's attach (the
+    /// pair channel's).
+    pub fn device(&self) -> &StaticKeypair {
+        &self.device
+    }
+
     /// The host's static public key.
     pub fn host_static(&self) -> &[u8; 32] {
         &self.host_static
