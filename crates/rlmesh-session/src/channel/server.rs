@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error};
 use zenoh::Wait;
@@ -232,6 +232,8 @@ pub struct ServingStats {
     pub replies: u64,
     /// Replies sealed, outside the core's lock, and given to Zenoh.
     pub sealed: u64,
+    /// Replies done with: given to Zenoh, or failed to seal or send.
+    pub delivered: u64,
     /// Queries dropped unread for their size.
     pub oversized: u64,
     /// Connections ended because their client's link closed.
@@ -340,6 +342,8 @@ pub(super) struct Shared {
     shed: AtomicU64,
     oversized: AtomicU64,
     replying: Arc<AtomicUsize>,
+    /// Woken each time a reply is delivered.
+    delivered: Notify,
 }
 
 impl Shared {
@@ -710,6 +714,8 @@ async fn deliver(shared: &Arc<Shared>, out: Out, blocking: bool) {
     if let Some(Err(err)) = sent {
         debug!(%err, "pair reply not sealed or not sent");
     }
+    shared.lock().stats.delivered += 1;
+    shared.delivered.notify_waiters();
 }
 
 async fn dispatch<H: Handler>(
@@ -942,6 +948,7 @@ impl Serving {
             shed: AtomicU64::new(0),
             oversized: AtomicU64::new(0),
             replying: Arc::new(AtomicUsize::new(0)),
+            delivered: Notify::new(),
         });
         let (transports_tx, transports) = mpsc::unbounded_channel();
         let watched = session
@@ -1061,12 +1068,36 @@ impl Serving {
     }
 
     /// Resolves, with why, once it stops answering on its own (a task of it panicked); pending
-    /// while it serves.
-    pub async fn failed(&self) -> String {
+    /// while it serves. The future is `Send`, so a spawned task may hold it.
+    pub fn failed(&self) -> impl Future<Output = String> + Send + 'static {
         let mut status = self.status.clone();
-        match status.wait_for(Option::is_some).await {
-            Ok(why) => why.clone().unwrap_or_default(),
-            Err(_) => std::future::pending().await,
+        async move {
+            let why = status
+                .wait_for(Option::is_some)
+                .await
+                .map(|why| why.clone().unwrap_or_default());
+            match why {
+                Ok(why) => why,
+                Err(_) => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Waits until every reply handed to it so far has been delivered (given to Zenoh, or
+    /// failed), up to `deadline`: whether they all were. Call it after the last answer and
+    /// before [`close`](Self::close), so a stop does not drop a final reply.
+    pub async fn flush(&self, deadline: tokio::time::Instant) -> bool {
+        let handed = self.shared.lock().stats.replies;
+        loop {
+            let woken = self.shared.delivered.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            if self.shared.lock().stats.delivered >= handed {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, woken).await.is_err() {
+                return self.shared.lock().stats.delivered >= handed;
+            }
         }
     }
 

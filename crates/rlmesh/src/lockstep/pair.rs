@@ -500,13 +500,19 @@ impl EnvBinding {
                 let announced = options
                     .announce
                     .map(|announce| announce.ready("env", robot.as_str(), &invite));
-                let ended = stop::until_stopped(&shutdown, stop::failure_of(&serving)).await;
+                let ended = stop::until_stopped(&shutdown, serving.failed()).await;
                 let within = options.stop_timeout.unwrap_or(STOP_TIMEOUT);
                 let deadline = tokio::time::Instant::now() + within;
                 drop(announced);
                 ready.send_replace(Phase::Stopped);
                 let busy = !shared.admission.idle();
-                let drained = stop::drain(shared.admission.until_idle(), busy, deadline).await;
+                let drained = stop::drain(
+                    shared.admission.until_idle(),
+                    busy,
+                    serving.flush(deadline),
+                    deadline,
+                )
+                .await;
                 stop::by(deadline + CLOSE_GRACE, close_serving(serving)).await;
                 drop(listed);
                 if drained {

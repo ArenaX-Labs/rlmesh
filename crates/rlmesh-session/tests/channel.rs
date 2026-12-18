@@ -1109,3 +1109,60 @@ async fn a_client_refuses_a_server_offering_less_than_its_minimum_naming_both_le
     );
     assert!(serving.live().is_empty());
 }
+
+struct AnswersThenSignals(Arc<tokio::sync::Notify>);
+
+impl Handler for AnswersThenSignals {
+    async fn handle(&self, _call: Call, answers: Answers) {
+        answers.finish(Ok(framed(Bytes::from(vec![7_u8; 4 << 20]))));
+        self.0.notify_one();
+    }
+}
+
+/// A server that stops right after its handler hands over a large final answer still delivers
+/// it when it flushes first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_flushes_before_it_stops_delivers_its_last_answer() {
+    let answered = Arc::new(tokio::sync::Notify::new());
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        AnswersThenSignals(answered.clone()),
+        ListenOptions {
+            security: Some(Security::Seal),
+            ..options()
+        },
+    )
+    .await
+    .unwrap();
+    let client = connect(&serving.invite().unwrap(), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    let call = tokio::spawn(async move { client.call(render(1)).await });
+    answered.notified().await;
+    let flushed = serving
+        .flush(tokio::time::Instant::now() + Duration::from_secs(20))
+        .await;
+    let stats = serving.stats();
+    serving.close().await;
+    assert!(flushed, "{stats:?}");
+    assert_eq!(stats.delivered, stats.replies, "{stats:?}");
+    let answer = call.await.unwrap().unwrap();
+    assert_eq!(frame(&answer).len(), 4 << 20);
+}
+
+#[test]
+fn a_servers_failure_can_be_awaited_from_a_spawned_task() {
+    fn spawnable<F: std::future::Future + Send + 'static>(_: &F) {}
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let (serving, _) = env_server(options()).await;
+        let failed = serving.failed();
+        spawnable(&failed);
+        let waiting = tokio::spawn(failed);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiting.is_finished());
+        waiting.abort();
+        serving.close().await;
+    });
+}

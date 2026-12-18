@@ -315,7 +315,7 @@ impl ModelBinding {
         );
         let announced =
             crate::binding::Announce::from_env(&requested).ready("model", name.as_str(), &invite);
-        let ended = stop::until_stopped(&shutdown, stop::failure_of(&serving)).await;
+        let ended = stop::until_stopped(&shutdown, serving.failed()).await;
         sweeping.abort();
         let deadline = tokio::time::Instant::now() + timeout;
         drop(announced);
@@ -323,7 +323,7 @@ impl ModelBinding {
         let closed = service
             .close(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await;
-        let drained = stop::drain_order(&model.order, deadline).await;
+        let drained = stop::drain_order(&model.order, serving.flush(deadline), deadline).await;
         match Arc::try_unwrap(serving) {
             Ok(serving) => stop::by(deadline + CLOSE_GRACE, serving.close()).await,
             Err(serving) => drop(serving),
