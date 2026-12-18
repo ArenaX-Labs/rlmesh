@@ -97,10 +97,11 @@ where
             timeout,
         );
         let model = Arc::clone(&self.model);
+        let stages = Arc::clone(&self.stages);
         let contract = Arc::clone(&self.contract);
         Box::pin(async move {
             let started = Instant::now();
-            let predicted = predict_grouped(&model, &contract, requests);
+            let predicted = predict_grouped(&model, &stages, &contract, requests);
             let result = match tokio::time::timeout(timeout, predicted).await {
                 Ok(results) => Ok(results),
                 Err(_) => Err(timeout_error),

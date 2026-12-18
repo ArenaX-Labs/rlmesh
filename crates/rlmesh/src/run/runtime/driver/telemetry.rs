@@ -103,6 +103,9 @@ pub(super) fn record_op(
         (metrics::ENDPOINT_ENCODE, peer.phases.encode_ns),
         (metrics::ENDPOINT_QUEUE, peer.phases.queue_ns),
         (metrics::PREDICT_ADAPTER, peer.phases.adapter_ns),
+        (metrics::PREDICT_PREPARE, peer.phases.prepare_ns),
+        (metrics::PREDICT_LOCK_WAIT, peer.phases.lock_wait_ns),
+        (metrics::PREDICT_FORWARD, peer.phases.forward_ns),
     ] {
         if ns != 0 {
             agg.record(Sample::dur(src, metric, Duration::from_nanos(ns)));
@@ -128,6 +131,9 @@ pub(super) fn record_op(
             metrics::HELD_EPISODES,
             u64::from(episodes),
         ));
+    }
+    if peer.phases.rows != 0 {
+        agg.record(Sample::count(src, metrics::PREDICT_ROWS, peer.phases.rows));
     }
     if let Some(bytes) = peer.phases.held_state_bytes {
         agg.record(Sample::bytes(src, metrics::HELD_BYTES, bytes));

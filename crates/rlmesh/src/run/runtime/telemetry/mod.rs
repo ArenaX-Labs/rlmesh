@@ -74,6 +74,16 @@ pub mod metrics {
     /// and action apply); a sub-span of `endpoint.user`, so the model's own forward
     /// is `endpoint.user` minus this. Zero for a route without a spec.
     pub const PREDICT_ADAPTER: Metric = Metric::duration("predict.adapter");
+    /// The model's prepare stage, outside its lock: a sub-span of `endpoint.user`.
+    /// Recorded only for a model that has one.
+    pub const PREDICT_PREPARE: Metric = Metric::duration("predict.prepare");
+    /// Wait at the model for its stages: for the prepare stage to be free, then for the
+    /// lock its forward holds. A sub-span of `endpoint.queue`.
+    pub const PREDICT_LOCK_WAIT: Metric = Metric::duration("predict.lock_wait");
+    /// The model's forward, under its lock: a sub-span of `endpoint.user`.
+    pub const PREDICT_FORWARD: Metric = Metric::duration("predict.forward");
+    /// Rows (lanes) in the model call this predict rode in.
+    pub const PREDICT_ROWS: Metric = Metric::count("predict.rows");
     /// Episodes whose frame-stack windows the model endpoint's adapter engine
     /// held when the predict was stamped, across all its routes. A measured zero
     /// is recorded; a handler that keeps no such accounting records nothing.
@@ -104,6 +114,10 @@ pub mod metrics {
         ENDPOINT_QUEUE,
         PREDICT_IN_FLIGHT,
         PREDICT_ADAPTER,
+        PREDICT_PREPARE,
+        PREDICT_LOCK_WAIT,
+        PREDICT_FORWARD,
+        PREDICT_ROWS,
         HELD_EPISODES,
         HELD_BYTES,
         RPC_TOTAL,

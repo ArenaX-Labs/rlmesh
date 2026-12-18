@@ -72,7 +72,7 @@ impl RouteResolver for JsonResolver {
     }
 }
 
-struct EchoModel {
+pub(super) struct EchoModel {
     chunk: bool,
     fail_recoverable: bool,
     has_batch: bool,
@@ -82,10 +82,10 @@ struct EchoModel {
     episodes_seen: std::sync::Mutex<Vec<(String, Option<i64>)>>,
 }
 
-const CHUNK_FRAMES: usize = 6;
+pub(super) const CHUNK_FRAMES: usize = 6;
 
 impl EchoModel {
-    fn new(chunk: bool, fail_recoverable: bool) -> Arc<Self> {
+    pub(super) fn new(chunk: bool, fail_recoverable: bool) -> Arc<Self> {
         Arc::new(Self {
             chunk,
             fail_recoverable,
@@ -97,7 +97,7 @@ impl EchoModel {
         })
     }
 
-    fn new_single_lane() -> Arc<Self> {
+    pub(super) fn new_single_lane() -> Arc<Self> {
         Arc::new(Self {
             chunk: false,
             fail_recoverable: false,
@@ -110,7 +110,7 @@ impl EchoModel {
     }
 }
 
-fn state_number(input: &Value) -> f64 {
+pub(super) fn state_number(input: &Value) -> f64 {
     match input {
         Value::Number(n) => *n,
         Value::List(items) => items.first().map(state_number).unwrap_or(0.0),
@@ -119,7 +119,7 @@ fn state_number(input: &Value) -> f64 {
     }
 }
 
-fn action_value(state: f64) -> Value {
+pub(super) fn action_value(state: f64) -> Value {
     Value::List(vec![Value::Number(state)])
 }
 
@@ -217,13 +217,13 @@ fn contract(env_id: &str, num_envs: u32) -> spaces::EnvContract {
     }
 }
 
-fn box_f32(value: f32) -> SpaceValue {
+pub(super) fn box_f32(value: f32) -> SpaceValue {
     SpaceValue::Box(
         Tensor::from_vec(value.to_le_bytes().to_vec(), vec![1], DType::Float32).unwrap(),
     )
 }
 
-fn grouped_obs(
+pub(super) fn grouped_obs(
     env_id: &str,
     values: &[f32],
     env_contract: &Arc<spaces::EnvContract>,
@@ -259,7 +259,7 @@ fn grouped_obs(
     }
 }
 
-fn single_obs_with_episode(
+pub(super) fn single_obs_with_episode(
     env_id: &str,
     value: f32,
     episode_id: &str,
@@ -286,7 +286,7 @@ fn single_obs_with_episode(
     }
 }
 
-async fn spec_handler(
+pub(super) async fn spec_handler(
     predict: Arc<dyn PredictFn>,
     envs: &[(&str, u32)],
     horizon: u32,

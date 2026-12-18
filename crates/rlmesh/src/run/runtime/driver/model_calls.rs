@@ -9,6 +9,7 @@ use crate::timing::EndpointPhases;
 
 use super::{Prediction, RuntimeError};
 use crate::model::handler::{ModelHandler, ModelResetOptions, PredictFrames};
+use crate::model::stages::Stages;
 use crate::model::types::{EpisodeInfo, ModelObservation};
 
 pub(super) async fn model_reset_options(
@@ -64,6 +65,7 @@ fn elapsed_ns(started: Instant) -> u64 {
 
 pub(super) async fn predict_grouped<M: ModelHandler>(
     model: &tokio::sync::Mutex<M>,
+    stages: &Stages,
     contract: &rlmesh_spaces::EnvContract,
     observations: Vec<ModelObservation>,
 ) -> Vec<Result<Prediction, RuntimeError>> {
@@ -79,10 +81,8 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
             .collect();
     };
     let rows: Vec<usize> = observations.iter().map(|o| o.num_envs).collect();
-    let mut handler = model.lock().await;
-    let call_started = Instant::now();
-    let results = handler.predict_grouped(observations).await;
-    let user_ns = elapsed_ns(call_started);
+    let (mut handler, results, stages) = stages.predict(model, observations).await;
+    let user_ns = stages.user_ns();
     let adapter_ns = handler.take_adapter_ns();
     let held = handler.held_state();
     let (endpoint_total_ns, endpoint) = match handler.take_endpoint_timing() {
@@ -121,6 +121,10 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
             let phases = endpoint.unwrap_or(EndpointPhases {
                 user_ns,
                 encode_ns: elapsed_ns(encode_started),
+                prepare_ns: stages.prepare_ns,
+                lock_wait_ns: stages.lock_wait_ns,
+                forward_ns: stages.forward_ns,
+                rows: stages.rows,
                 ..EndpointPhases::default()
             });
             Ok(Prediction {

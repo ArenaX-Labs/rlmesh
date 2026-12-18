@@ -13,6 +13,7 @@ mod policy;
 pub(crate) mod predict_fn;
 pub(crate) mod random;
 pub(crate) mod remote;
+pub(crate) mod stages;
 pub(crate) mod types;
 pub(crate) mod worker;
 
@@ -27,8 +28,8 @@ pub use types::predict_seed;
 pub(crate) use engine::AdaptedModelHandler;
 #[allow(unused_imports)]
 pub(crate) use handler::{
-    HeldState, HistoryNeeds, ModelHandler, ModelResetOptions, ModelRouteSetup, PredictFrames,
-    ResolveOptions, RouteNeeds,
+    HeldState, HistoryNeeds, ModelHandler, ModelPrepare, ModelResetOptions, ModelRouteSetup,
+    PredictFrames, PreparedBatch, ResolveOptions, RouteNeeds,
 };
 #[allow(unused_imports)]
 pub(crate) use predict_fn::{PredictFn, RouteConfig, RouteResolver};

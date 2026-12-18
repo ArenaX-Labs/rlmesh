@@ -251,6 +251,79 @@ pub trait ModelHandler: Send {
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {
         None
     }
+
+    /// The prepare stage of this handler's predicts, when it splits them: obtained once and
+    /// run outside the predict lock (see [`ModelPrepare`]), its result then forwarded through
+    /// [`predict_prepared`](Self::predict_prepared) under the lock. `None` (the default)
+    /// answers every predict through [`predict_grouped`](Self::predict_grouped).
+    fn prepare_stage(&self) -> Option<Arc<dyn ModelPrepare>> {
+        None
+    }
+
+    /// The forward of a grouped predict whose groups [`ModelPrepare::prepare`] prepared: one
+    /// result per group, in order, as [`predict_grouped`](Self::predict_grouped) answers.
+    async fn predict_prepared(&mut self, prepared: PreparedBatch) -> Vec<Result<PredictFrames>> {
+        (0..prepared.groups())
+            .map(|_| {
+                Err(crate::Error::Internal(
+                    "this model has no prepare stage".to_string(),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// The part of a grouped predict that runs before the model's forward and outside its lock:
+/// one batch at a time, while the batch before it is in its forward.
+#[async_trait]
+pub trait ModelPrepare: Send + Sync {
+    /// Prepare `observations` for one forward through
+    /// [`ModelHandler::predict_prepared`]. A group whose preparation fails carries the error
+    /// to its result there.
+    async fn prepare(&self, observations: Vec<ModelObservation>) -> PreparedBatch;
+}
+
+/// A grouped predict after its prepare stage, opaque to everything but the handler that
+/// prepared it.
+pub struct PreparedBatch {
+    groups: usize,
+    value: Box<dyn std::any::Any + Send>,
+}
+
+impl PreparedBatch {
+    /// `value` prepared for a predict of `groups` groups.
+    pub fn new<T: std::any::Any + Send>(groups: usize, value: T) -> Self {
+        Self {
+            groups,
+            value: Box::new(value),
+        }
+    }
+
+    /// How many groups the predict has.
+    pub fn groups(&self) -> usize {
+        self.groups
+    }
+
+    /// The value, when it is a `T`; else `self` back.
+    ///
+    /// # Errors
+    ///
+    /// Returns `self` when the value is not a `T`.
+    pub fn downcast<T: std::any::Any>(self) -> std::result::Result<T, Self> {
+        let groups = self.groups;
+        self.value
+            .downcast::<T>()
+            .map(|value| *value)
+            .map_err(|value| Self { groups, value })
+    }
+}
+
+impl std::fmt::Debug for PreparedBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedBatch")
+            .field("groups", &self.groups)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The options a model adds to the env reset that starts one of its episodes, merged
@@ -327,6 +400,14 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
 
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {
         (**self).reset_options()
+    }
+
+    fn prepare_stage(&self) -> Option<Arc<dyn ModelPrepare>> {
+        (**self).prepare_stage()
+    }
+
+    async fn predict_prepared(&mut self, prepared: PreparedBatch) -> Vec<Result<PredictFrames>> {
+        (**self).predict_prepared(prepared).await
     }
 }
     )*};

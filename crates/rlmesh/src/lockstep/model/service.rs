@@ -28,6 +28,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         let setup = handler.route_setup();
         let reset_options = handler.reset_options();
         let fuses = handler.fuses_groups();
+        let stages = crate::model::stages::Stages::of(&handler);
         Self {
             handler: Arc::new(Mutex::new(handler)),
             setup,
@@ -41,6 +42,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
             closed: watch::channel(None).0,
             fuses,
             batching: fuses.then(|| Batching::new(BatchOptions::default(), None)),
+            stages,
         }
     }
 
@@ -280,17 +282,10 @@ impl<H: ModelHandler + 'static> ModelService<H> {
             }
         }
         timing.decode_ns = ns(started.elapsed());
-        let waited = Instant::now();
-        let mut handler = self.handler.lock().await;
-        timing.queue_ns = ns(waited.elapsed());
-        let called = Instant::now();
-        let mut frames = if batch.is_empty() {
-            Vec::new()
-        } else {
-            handler.predict_grouped(batch).await
-        }
-        .into_iter();
-        timing.user_ns = ns(called.elapsed());
+        let (mut handler, frames, stages) = self.stages.predict(&self.handler, batch).await;
+        let mut frames = frames.into_iter();
+        timing.queue_ns = Some(stages.lock_wait_ns).filter(|ns| *ns != 0);
+        timing.user_ns = Some(stages.user_ns()).filter(|ns| *ns != 0);
         timing.adapter_ns = Some(handler.take_adapter_ns()).filter(|ns| *ns != 0);
         if let Some(held) = handler.held_state() {
             timing.held_episodes = Some(u32::try_from(held.episodes).unwrap_or(u32::MAX));

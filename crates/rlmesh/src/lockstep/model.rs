@@ -101,6 +101,7 @@ pub struct ModelService<H> {
     closed: watch::Sender<Option<Result<(), Error>>>,
     fuses: bool,
     batching: Option<Batching>,
+    stages: crate::model::stages::Stages,
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -8,12 +8,15 @@ use std::sync::Arc;
 pub use crate::model::bind::{Binding, BoundStep};
 pub use crate::model::engine::AdaptedModelHandler;
 pub use crate::model::handler::{
-    HeldState, HistoryNeeds, ModelHandler, ModelResetOptions, ModelRouteSetup, PredictFrames,
-    ResolveOptions, RouteNeeds,
+    HeldState, HistoryNeeds, ModelHandler, ModelPrepare, ModelResetOptions, ModelRouteSetup,
+    PredictFrames, PreparedBatch, ResolveOptions, RouteNeeds,
 };
 pub use crate::model::local::{ConnectedEnv, LockstepEnv};
-pub use crate::model::predict_fn::{PredictFn, RouteConfig, RouteResolver};
+pub use crate::model::predict_fn::{
+    Corner, PredictFn, Prepared, RouteConfig, RouteResolver, SpecLessGroup,
+};
 pub use crate::model::random::RandomSampleHandler;
+pub use crate::model::stages::StageTimes;
 pub use crate::model::types::{EpisodeInfo, HistoryFrame, ModelObservation, ModelRouteContext};
 pub use crate::model::worker::{ModelWorker, RunLocalOptions};
 pub use crate::model::{DynPolicy, PolicyDecl};

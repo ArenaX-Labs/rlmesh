@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
-use super::handler::{HeldState, ModelHandler, ModelResetOptions, ModelRouteSetup, PredictFrames};
+use super::handler::{
+    HeldState, ModelHandler, ModelPrepare, ModelResetOptions, ModelRouteSetup, PredictFrames,
+    PreparedBatch,
+};
 use super::predict_fn::{PredictFn, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::Result;
@@ -20,6 +23,7 @@ mod corners;
 mod predict;
 mod route;
 mod setup;
+mod staged;
 
 pub(crate) use corners::{ShortChunkWarned, short_chunk_text};
 use predict::{GroupLane, predict_grouped_fused, predict_route};
@@ -158,6 +162,29 @@ impl ModelHandler for AdaptedModelHandler {
 
     fn take_adapter_ns(&mut self) -> u64 {
         self.adapter_ns.swap(0, Ordering::Relaxed)
+    }
+
+    fn prepare_stage(&self) -> Option<Arc<dyn ModelPrepare>> {
+        self.predict.has_prepare().then(|| {
+            Arc::new(staged::EnginePrepare {
+                predict: Arc::clone(&self.predict),
+                routes: Arc::clone(&self.routes),
+                spec_less_horizons: Arc::clone(&self.spec_less_horizons),
+                fuses: self.fuses_groups(),
+            }) as _
+        })
+    }
+
+    async fn predict_prepared(&mut self, prepared: PreparedBatch) -> Vec<Result<PredictFrames>> {
+        let (groups, plan) = staged::take_plan(prepared);
+        let predict = Arc::clone(&self.predict);
+        let adapter_ns = Arc::clone(&self.adapter_ns);
+        let short_chunk_warned = Arc::clone(&self.short_chunk_warned);
+        crate::warnings::blocking(move || {
+            staged::forward(plan, groups, &predict, &adapter_ns, &short_chunk_warned)
+        })
+        .await
+        .unwrap_or_else(|err| (0..groups).map(|_| Err(err.clone())).collect())
     }
 
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {

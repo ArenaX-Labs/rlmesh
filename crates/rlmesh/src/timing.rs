@@ -16,6 +16,15 @@ pub struct EndpointPhases {
     /// a sub-span, not additive: the model's own forward is `user_ns -
     /// adapter_ns`.
     pub adapter_ns: u64,
+    /// A model's prepare stage, outside its lock: a sub-span of `user_ns`.
+    pub prepare_ns: u64,
+    /// Wait for a model's stages (the prepare stage, then its lock): a sub-span of
+    /// `queue_ns`.
+    pub lock_wait_ns: u64,
+    /// A model's forward, under its lock: a sub-span of `user_ns`.
+    pub forward_ns: u64,
+    /// Rows (lanes) in the model call the request rode in.
+    pub rows: u64,
     /// Episodes whose frame-stack windows the endpoint's adapter engine held
     /// when the response was stamped, across all routes.
     pub held_episodes: Option<u32>,
