@@ -325,6 +325,7 @@ where
                     .start_play(
                         gid,
                         groups,
+                        state,
                         env_ops,
                         event,
                         (dispatched, timeout_error),
@@ -372,13 +373,23 @@ where
         group.phase = EnvPhase::Stepping;
         let action_step = dispatched.step;
         let request_bytes = dispatched.request_bytes;
+        let render_rows = self.render_lanes(&views, 0);
+        let lanes = group.lanes.clone();
         env_ops.spawn(async move {
             let started = Instant::now();
             let stepped = async {
                 if let Some(actions) = plan {
                     env.plan(env_indices, actions).await?;
                 }
-                env.step(request).await
+                let step = env.step(request).await?;
+                let mut renders = Vec::new();
+                for row in render_rows {
+                    let lane = lanes[row];
+                    if let Some(png) = env.render(lane).await? {
+                        renders.push((lane, png));
+                    }
+                }
+                Ok::<_, RuntimeError>((step, renders))
             };
             let result = match tokio::time::timeout(timeout, stepped).await {
                 Ok(result) => result.map_err(|err| err.at_step(action_step)),
@@ -393,6 +404,21 @@ where
             }
         });
         Ok(())
+    }
+
+    /// The rows of the group's lanes whose observer reads a render after the tick `offset` ticks
+    /// from the one about to be dispatched.
+    fn render_lanes(&self, views: &[LaneView], offset: u64) -> Vec<usize> {
+        let Some(renders) = self.renders else {
+            return Vec::new();
+        };
+        let every = u64::from(renders.every_nth.max(1));
+        views
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| !view.rolling && (view.step + offset + 1).is_multiple_of(every))
+            .map(|(row, _)| row)
+            .collect()
     }
 
     /// The `count` actions queued after the one just dispatched, transformed when a transform ran
@@ -414,6 +440,7 @@ where
         &mut self,
         gid: usize,
         groups: &mut [Group<E>],
+        state: &RouteState,
         env_ops: &mut JoinSet<EnvOutcome<E>>,
         event: &ActionReceivedEvent,
         (dispatched, timeout_error): (Dispatched, RuntimeError),
@@ -421,6 +448,16 @@ where
         stream: StreamPlan,
     ) -> Result<(), RuntimeError> {
         let more = plan.count as usize - 1;
+        let views = self.lane_views(&groups[gid], state);
+        let mut render_at = Vec::new();
+        let mut render_rows = std::collections::BTreeSet::new();
+        for offset in 0..plan.count {
+            let rows = self.render_lanes(&views, u64::from(offset));
+            if !rows.is_empty() {
+                render_at.push(offset);
+                render_rows.extend(rows);
+            }
+        }
         if groups[gid].per_lane.is_empty() && self.hooks.stream_needs().transforms_actions {
             self.transform_ahead(&mut groups[gid], event, more).await?;
         }
@@ -440,8 +477,8 @@ where
             observe_every: stream.observe_every,
             observe_at: plan.observe_at,
             render_every: false,
-            render_at: Vec::new(),
-            render_lanes: Vec::new(),
+            render_lanes: render_rows.iter().map(|&row| group.lanes[row]).collect(),
+            render_at,
             pack_bytes: PACK_BYTES,
             plan_every: plan.plan_every,
         };
@@ -548,7 +585,14 @@ where
         let observed = tick.observed;
         let result = self
             .apply(
-                gid, groups, state, env_ops, telemetry, tick.step, took, observed,
+                gid,
+                groups,
+                state,
+                env_ops,
+                telemetry,
+                (tick.step, tick.renders),
+                took,
+                observed,
             )
             .await;
         self.retire_play(gid, groups, telemetry);

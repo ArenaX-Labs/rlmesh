@@ -22,8 +22,8 @@ pub use driver::{
 pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 pub use hooks::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, LogEvent, LogLevel,
-    NoopRuntimeHooks, ObservationEmittedEvent, RuntimeEnvContext, RuntimeHooks, SessionEndedEvent,
-    SessionFailedEvent, SessionStartedEvent, StepCompletedEvent, StreamNeeds,
+    NoopRuntimeHooks, ObservationEmittedEvent, RenderNeeds, RuntimeEnvContext, RuntimeHooks,
+    SessionEndedEvent, SessionFailedEvent, SessionStartedEvent, StepCompletedEvent, StreamNeeds,
     TelemetrySnapshotEvent,
 };
 pub use rlmesh_protocol::chunk_schedule::{

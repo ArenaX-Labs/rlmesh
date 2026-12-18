@@ -415,7 +415,7 @@ where
                 result,
             } => {
                 groups[gid].env = Some(env);
-                let step = result?;
+                let (step, renders) = result?;
                 record_op(
                     telemetry,
                     SRC_STEP,
@@ -428,8 +428,17 @@ where
                     request_bytes,
                     leaf_bytes(&step.observation),
                 );
-                self.apply(gid, groups, state, env_ops, telemetry, step, rpc, true)
-                    .await
+                self.apply(
+                    gid,
+                    groups,
+                    state,
+                    env_ops,
+                    telemetry,
+                    (step, renders),
+                    rpc,
+                    true,
+                )
+                .await
             }
             EnvOutcome::Tick {
                 group,
@@ -461,7 +470,7 @@ where
         state: &mut RouteState,
         env_ops: &mut JoinSet<EnvOutcome<E>>,
         telemetry: &Arc<Mutex<Aggregator>>,
-        response: RuntimeEnvStep,
+        (response, renders): (RuntimeEnvStep, Vec<(u32, Bytes)>),
         rpc: Duration,
         observed: bool,
     ) -> Result<(), RuntimeError> {
@@ -533,6 +542,7 @@ where
                 observation_space: Arc::clone(&self.observation_space),
                 observation: (!response.observation.is_empty())
                     .then(|| response.observation.clone()),
+                renders,
             }
         );
         let hook_ended = self.hook_flow(state, &groups[gid], &completed_episodes);

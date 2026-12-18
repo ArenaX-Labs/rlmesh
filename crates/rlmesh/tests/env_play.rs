@@ -56,26 +56,51 @@ struct Asked {
 struct Playing<E> {
     inner: E,
     asked: Arc<Asked>,
+    lane_ticks: Arc<Mutex<Vec<u64>>>,
 }
 
 impl<E> Playing<E> {
-    fn new(inner: E) -> Self {
+    fn new(inner: E, lanes: usize) -> Self {
         Self {
             inner,
             asked: Arc::default(),
+            lane_ticks: Arc::new(Mutex::new(vec![0; lanes])),
         }
+    }
+
+    fn count(&self, env_indices: &[u32], reset: bool) {
+        let mut ticks = self.lane_ticks.lock().unwrap();
+        let lanes: Vec<usize> = if env_indices.is_empty() {
+            (0..ticks.len()).collect()
+        } else {
+            env_indices.iter().map(|&lane| lane as usize).collect()
+        };
+        for lane in lanes {
+            ticks[lane] = if reset { 0 } else { ticks[lane] + 1 };
+        }
+    }
+
+    fn frame(&self, lane: u32) -> Bytes {
+        let ticks = self.lane_ticks.lock().unwrap()[lane as usize];
+        Bytes::from(format!("lane {lane} tick {ticks}"))
     }
 }
 
 #[async_trait]
 impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
     async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        self.count(&request.env_indices, true);
         self.inner.reset(request).await
     }
 
     async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
         self.asked.steps.fetch_add(1, Ordering::SeqCst);
+        self.count(&request.env_indices, false);
         self.inner.step(request).await
+    }
+
+    async fn render(&mut self, lane: u32) -> Result<Option<Bytes>, RuntimeError> {
+        Ok(Some(self.frame(lane)))
     }
 
     fn plays(&self) -> bool {
@@ -103,6 +128,7 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
                     action: action.clone(),
                 })
                 .await?;
+            self.count(&request.env_indices, false);
             self.asked.ticks.fetch_add(1, Ordering::SeqCst);
             let ended = step.terminated.iter().chain(&step.truncated).any(|&d| d);
             let last = ended || offset + 1 == count;
@@ -113,11 +139,20 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
             } else {
                 step.observation = Vec::new();
             }
+            let renders = if request.render_at.contains(&(offset as u32)) {
+                request
+                    .render_lanes
+                    .iter()
+                    .map(|&lane| (lane, self.frame(lane)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let tick = RuntimeEnvTick {
                 offset: offset as u32,
                 step,
                 observed,
-                renders: Vec::new(),
+                renders,
             };
             if ticks.send(tick).is_err() {
                 return Err(RuntimeError::Protocol("nobody reads the play".into()));
@@ -239,7 +274,7 @@ async fn run(
 ) -> Ran {
     switch(plays);
     let echo = EchoVectorEnv::new(0, shape.lengths.to_vec());
-    let env = Playing::new(echo.clone());
+    let env = Playing::new(echo.clone(), shape.lengths.len());
     let asked = Arc::clone(&env.asked);
     let model = EchoModel {
         chunk: pace.every as usize,
@@ -470,10 +505,15 @@ async fn a_single_env_takes_one_request_per_replan_and_carries_only_the_observat
     );
 }
 
+/// The renders a step event carried, by its step.
+type Frames = (i64, Vec<(u32, Bytes)>);
+
 /// Chunk-safe hooks that read every tick and end the episode running at `end_at` steps.
 struct Watching {
     end_at: Option<i64>,
     transforms: bool,
+    renders: Option<u32>,
+    frames: Mutex<Vec<Frames>>,
     steps: Mutex<Vec<(String, i64)>>,
     ended: Mutex<Vec<String>>,
 }
@@ -483,6 +523,8 @@ impl Watching {
         Self {
             end_at,
             transforms: false,
+            renders: None,
+            frames: Mutex::default(),
             steps: Mutex::default(),
             ended: Mutex::default(),
         }
@@ -503,6 +545,12 @@ impl RuntimeHooks for Watching {
             .lock()
             .unwrap()
             .push((event.episode_id.clone(), event.step));
+        if !event.renders.is_empty() {
+            self.frames
+                .lock()
+                .unwrap()
+                .push((event.step, event.renders.clone()));
+        }
         if self.end_at == Some(event.step) {
             self.ended.lock().unwrap().push(event.episode_id);
         }
@@ -538,6 +586,9 @@ impl RuntimeHooks for Watching {
         needs.every_tick = true;
         needs.ends_episodes = self.end_at.is_some();
         needs.transforms_actions = self.transforms;
+        needs.renders = self
+            .renders
+            .map(rlmesh::binding::runtime::RenderNeeds::every);
         needs
     }
 }
@@ -700,6 +751,39 @@ async fn a_run_that_cannot_hand_a_chunking_env_its_chunks_ahead_is_refused_befor
     let why = hooked.outcome.unwrap_err();
     assert!(why.contains("transform_action"), "{why}");
     assert_eq!(hooked.asked.steps.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renders_ride_the_play_and_show_the_frame_of_their_own_tick() {
+    let _env = lock();
+    for shape in [SINGLE_DRIVER_RESET, LANES] {
+        let mut frames = Vec::new();
+        for plays in [false, true] {
+            let mut hooks = Watching::new(None);
+            hooks.renders = Some(3);
+            let hooks = Arc::new(hooks);
+            let ran = run(shape, PACES[0], hooks.clone(), &|_| {}, plays).await;
+            assert!(ran.outcome.is_ok());
+            assert_eq!(
+                ran.asked.plays.load(Ordering::SeqCst) > 0,
+                plays,
+                "{shape:?}"
+            );
+            let mut seen = hooks.frames.lock().unwrap().clone();
+            seen.sort();
+            frames.push(seen);
+        }
+        assert!(!frames[0].is_empty());
+        for (step, renders) in &frames[0] {
+            assert_eq!(step % 3, 0, "{shape:?}: every third step of an episode");
+            for (lane, png) in renders {
+                assert_eq!(png, &Bytes::from(format!("lane {lane} tick {step}")));
+            }
+        }
+        if !shape.lanes {
+            assert_eq!(frames[1], frames[0], "{shape:?}: the same frames both ways");
+        }
+    }
 }
 
 #[path = "common/toy.rs"]

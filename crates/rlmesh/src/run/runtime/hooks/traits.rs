@@ -47,6 +47,28 @@ pub struct StreamNeeds {
     pub every_tick: bool,
     /// It may end an episode or stop the route ([`RuntimeHooks::directive`]).
     pub ends_episodes: bool,
+    /// The renders it reads, on [`StepCompletedEvent::renders`](super::StepCompletedEvent):
+    /// each lane's frame right after every `n`th step of its episode. The driver takes them
+    /// in the env's stream, or right after each step, so the frame is always the step's.
+    pub renders: Option<RenderNeeds>,
+}
+
+/// Which renders an observer reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RenderNeeds {
+    /// Every lane's frame after each step whose count since the episode's reset is a multiple
+    /// of this (1: every step).
+    pub every_nth: u32,
+}
+
+impl RenderNeeds {
+    /// Every lane's frame after every `every_nth`th step of its episode (0 reads as 1).
+    pub fn every(every_nth: u32) -> Self {
+        Self {
+            every_nth: every_nth.max(1),
+        }
+    }
 }
 
 impl StreamNeeds {
@@ -58,6 +80,7 @@ impl StreamNeeds {
             transforms_actions: true,
             every_tick: true,
             ends_episodes: true,
+            renders: None,
         }
     }
 
@@ -68,6 +91,7 @@ impl StreamNeeds {
             transforms_actions: false,
             every_tick: false,
             ends_episodes: false,
+            renders: None,
         }
     }
 }

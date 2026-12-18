@@ -184,6 +184,7 @@ where
         );
 
         self.stream = self.stream_plan()?;
+        self.renders = self.hooks.stream_needs().renders;
         let mut groups = self.groups();
         let group_count = groups.len();
         for gid in 0..group_count {

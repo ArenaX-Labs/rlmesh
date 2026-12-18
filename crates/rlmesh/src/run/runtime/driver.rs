@@ -174,6 +174,11 @@ pub trait RuntimeEnv: Send {
         ))
     }
 
+    /// Lane `lane`'s current frame as PNG bytes, if it has one.
+    async fn render(&mut self, _lane: u32) -> Result<Option<Bytes>, RuntimeError> {
+        Ok(None)
+    }
+
     /// Hands the env the next actions of its chunk, one per tick, before the first is stepped.
     async fn plan(
         &mut self,
@@ -235,6 +240,7 @@ pub struct RuntimeDriver<E, M> {
     reset_options: Option<Arc<dyn ModelResetOptions>>,
     instruction_leaf: Option<(usize, rlmesh_spaces::SpaceSpec)>,
     stream: Option<play::StreamPlan>,
+    renders: Option<crate::run::runtime::hooks::RenderNeeds>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,7 +349,7 @@ enum EnvOutcome<E> {
         env: E,
         request_bytes: u64,
         rpc: Duration,
-        result: Result<RuntimeEnvStep, RuntimeError>,
+        result: Result<(RuntimeEnvStep, Vec<(u32, Bytes)>), RuntimeError>,
     },
     Tick {
         group: usize,
@@ -400,6 +406,7 @@ where
             trial_options_warned: AtomicBool::new(false),
             instruction_leaf: None,
             stream: None,
+            renders: None,
         }
     }
 

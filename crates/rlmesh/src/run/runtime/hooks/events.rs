@@ -168,6 +168,10 @@ pub struct StepCompletedEvent {
     /// resets; for an `autoreset_roll` lane it is the new episode's reset
     /// observation. `None` when the env returned none.
     pub observation: Option<Vec<Bytes>>,
+    /// PNG frames of lanes, `(env_index, png)`, taken right after this step when the
+    /// observer's [`StreamNeeds::renders`](super::StreamNeeds) asked for this step's; empty
+    /// otherwise, and for a lane whose env rendered nothing.
+    pub renders: Vec<(u32, Bytes)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

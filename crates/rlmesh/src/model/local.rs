@@ -341,6 +341,16 @@ impl RuntimeEnv for DrivenEnv {
         }
     }
 
+    async fn render(
+        &mut self,
+        lane: u32,
+    ) -> std::result::Result<Option<bytes::Bytes>, RuntimeError> {
+        match self {
+            Self::Lockstep(env) => env.render(lane).await,
+            Self::Robot(env) => env.render(lane).await,
+        }
+    }
+
     async fn plan(
         &mut self,
         env_indices: Vec<u32>,
@@ -538,6 +548,16 @@ impl RuntimeEnv for LockstepEnv {
             played: end.played,
             stop: end.stop,
         })
+    }
+
+    async fn render(
+        &mut self,
+        lane: u32,
+    ) -> std::result::Result<Option<bytes::Bytes>, RuntimeError> {
+        self.client
+            .render(lane, None)
+            .await
+            .map_err(|e| lockstep_runtime_error("env.render", e))
     }
 
     async fn plan(
