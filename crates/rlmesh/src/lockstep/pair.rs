@@ -441,6 +441,15 @@ pub async fn bind_env_with(
 }
 
 impl EnvBinding {
+    /// The crypto suites its listener enforces: `None` for a binding with no pair connection
+    /// (an env called in this process, or served over the robot session).
+    pub fn pair_suites(&self) -> Option<rlmesh_session::crypto::Suites> {
+        match self {
+            Self::Pair(server) => Some(server.serving.config().suites),
+            Self::InProcess(_) | Self::Session(_) => None,
+        }
+    }
+
     /// The full address drivers connect to: an invite, key included, or an in-process env's own
     /// address.
     pub fn address(&self) -> String {

@@ -19,6 +19,8 @@ pub struct ServeCommand {
     pub target: Option<String>,
     /// The value of a baked `--address`, when one is present.
     pub address: Option<String>,
+    /// The value of a baked `--suites`, when one is present.
+    pub suites: Option<String>,
 }
 
 impl ServeCommand {
@@ -74,6 +76,11 @@ pub fn parse_serve_command(config: &ImageConfig) -> ServeCommand {
         } else if let Some(value) = arg.strip_prefix("--env=") {
             command.env = true;
             command.target = Some(value.to_owned());
+        } else if arg == "--suites" {
+            command.suites = Some(args.get(index + 1).cloned().unwrap_or_default());
+            index += 1;
+        } else if let Some(value) = arg.strip_prefix("--suites=") {
+            command.suites = Some(value.to_owned());
         } else if arg == "--address" {
             command.address = Some(args.get(index + 1).cloned().unwrap_or_default());
             index += 1;

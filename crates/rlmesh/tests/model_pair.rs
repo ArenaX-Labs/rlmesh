@@ -473,3 +473,41 @@ async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored
     }
     cancel.cancel();
 }
+
+/// A served model's describe answer states the suites its listener enforces, from its options,
+/// not what the environment would give a server started without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_served_models_describe_states_the_suites_its_listener_enforces() {
+    let _wire = wired().await;
+    // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+    unsafe { std::env::set_var("RLMESH_PAIR_SUITES", "quantum") };
+    assert_eq!(
+        rlmesh::pair_suites(),
+        Vec::<&str>::new(),
+        "unbound: nothing to serve"
+    );
+    let serve = rlmesh::ServeOptions {
+        suites: Some(rlmesh::PairSuites::parse("classical").unwrap()),
+        ..rlmesh::ServeOptions::default()
+    };
+    let binding = ModelBinding::bind_with("127.0.0.1:0/described", &serve).await;
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("RLMESH_PAIR_SUITES") };
+    let binding = binding.unwrap();
+    let address = binding.address();
+    let cancel = CancellationToken::new();
+    let service = Arc::new(ModelService::new(
+        Slow::default(),
+        r#"{"runtime":{"pair_suites":["stale"]}}"#.into(),
+    ));
+    tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
+    let mut model = ServedModel::new(address, Duration::from_secs(10));
+    let described: serde_json::Value =
+        serde_json::from_str(&model.describe().await.unwrap()).unwrap();
+    assert_eq!(
+        described["runtime"]["pair_suites"],
+        serde_json::json!(["classical"])
+    );
+    model.on_close().await.unwrap();
+    cancel.cancel();
+}

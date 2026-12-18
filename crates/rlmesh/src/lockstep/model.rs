@@ -94,7 +94,7 @@ pub struct ModelService<H> {
     reset_options: Option<Arc<dyn ModelResetOptions>>,
     routes: Mutex<HashMap<String, Arc<Route>>>,
     released: tokio::sync::Notify,
-    describe: String,
+    describe: std::sync::RwLock<String>,
     workflow_edition: String,
     flights: Arc<Flights>,
     closing: std::sync::atomic::AtomicBool,

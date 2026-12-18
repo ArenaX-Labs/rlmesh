@@ -198,6 +198,9 @@ pub(crate) fn describe_run_args(
     if let Some(platform) = platform {
         args.extend(["--platform".to_owned(), platform.to_owned()]);
     }
+    if let Some(suites) = &command.suites {
+        args.extend(["-e".to_owned(), format!("RLMESH_PAIR_SUITES={suites}")]);
+    }
     args.extend(["--entrypoint", python, image, "-m", DESCRIBE_MODULE].map(str::to_owned));
     args.push(if command.env { "--env" } else { "--model" }.to_owned());
     args.push(target);

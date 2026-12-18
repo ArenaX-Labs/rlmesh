@@ -24,12 +24,40 @@ pub struct ServeOptions {
 
 /// The names of the crypto suites a served env or model in this process allows when its options
 /// name none: as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable
-/// names an unknown suite, since such a server refuses to start. What `describe` reports, so a
-/// platform can choose a suite before it dials.
+/// names an unknown suite, since such a server refuses to start. What an unbound `describe`
+/// (`rlmesh describe`, an image's label) reports, so a platform can choose a suite before it
+/// dials; a bound server's own describe answer states its listener's list instead
+/// ([`with_pair_suites`]).
 pub fn pair_suites() -> Vec<&'static str> {
     rlmesh_session::channel::allowed_suites(None)
         .map(|suites| suites.suites().iter().map(|s| s.name()).collect())
         .unwrap_or_default()
+}
+
+/// `envelope` (a describe envelope, JSON) with `runtime.pair_suites` set to what a bound server
+/// enforces: the names of `suites` for a pair listener, and the field left out for a binding
+/// that has no pair connection (an env called in this process or served over a robot session).
+/// An envelope that is not a JSON object with a `runtime` object is returned as it is.
+pub fn with_pair_suites(envelope: &str, suites: Option<&PairSuites>) -> String {
+    let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(envelope) else {
+        return envelope.to_owned();
+    };
+    let Some(runtime) = parsed
+        .get_mut("runtime")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return envelope.to_owned();
+    };
+    match suites {
+        Some(suites) => {
+            let names: Vec<&str> = suites.suites().iter().map(|s| s.name()).collect();
+            runtime.insert("pair_suites".into(), serde_json::json!(names));
+        }
+        None => {
+            runtime.remove("pair_suites");
+        }
+    }
+    parsed.to_string()
 }
 
 /// A pair channel's crypto suite: what one connection's handshake and envelopes run.
@@ -131,5 +159,27 @@ impl Default for BatchOptions {
             max_in_flight_batches: 2,
             batch_records: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bound_envelope_states_its_listeners_suites_and_a_non_pair_one_none() {
+        let envelope = r#"{"kind":"env","runtime":{"pair_suites":["stale"],"os":"linux"}}"#;
+        let classical = PairSuites::parse("classical").unwrap();
+        let bound: serde_json::Value =
+            serde_json::from_str(&with_pair_suites(envelope, Some(&classical))).unwrap();
+        assert_eq!(
+            bound["runtime"]["pair_suites"],
+            serde_json::json!(["classical"])
+        );
+        assert_eq!(bound["runtime"]["os"], "linux");
+        let direct: serde_json::Value =
+            serde_json::from_str(&with_pair_suites(envelope, None)).unwrap();
+        assert!(direct["runtime"].get("pair_suites").is_none());
+        assert_eq!(with_pair_suites("not json", None), "not json");
     }
 }

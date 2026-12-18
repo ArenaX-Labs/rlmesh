@@ -92,6 +92,12 @@ enum Listener {
 }
 
 impl Listener {
+    fn pair_suites(&self) -> Option<rlmesh_session::crypto::Suites> {
+        match self {
+            Self::Lockstep(binding) => binding.pair_suites(),
+        }
+    }
+
     fn bind(
         address: &str,
         runtime: &tokio::runtime::Runtime,
@@ -155,6 +161,7 @@ struct Shared {
     address: String,
     contract: EnvContract,
     binding_description: Mutex<Option<String>>,
+    pair_suites: Option<rlmesh_session::crypto::Suites>,
     shutdown: ShutdownTrigger,
     background_cancel: Mutex<std::sync::Weak<CancelProbe>>,
     state: Mutex<State>,

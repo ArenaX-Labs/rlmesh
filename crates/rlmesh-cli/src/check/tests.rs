@@ -297,3 +297,30 @@ fn render_leaves_an_invite_baked_into_a_command_or_env_out_of_text_and_json() {
         assert!(text.contains("10.0.0.5:7447/eval#…/env"), "{text}");
     }
 }
+
+#[test]
+fn describing_an_image_forwards_the_suites_its_command_bakes() {
+    let config = serving(
+        &[
+            "python",
+            "-m",
+            "rlmesh.serve",
+            "--suites",
+            "classical",
+            "--env",
+            "pkg:Env",
+        ],
+        &[],
+    );
+    let args = describe_run_args("img", &config, None).unwrap();
+    let at = args.iter().position(|a| a == "-e").expect("an -e");
+    assert_eq!(args[at + 1], "RLMESH_PAIR_SUITES=classical");
+    assert!(at < args.iter().position(|a| a == "img").unwrap());
+    let plain = describe_run_args(
+        "img",
+        &serving(&["python", "-m", "rlmesh.serve", "pkg:M"], &[]),
+        None,
+    )
+    .unwrap();
+    assert!(!plain.iter().any(|a| a.starts_with("RLMESH_PAIR_SUITES")));
+}
