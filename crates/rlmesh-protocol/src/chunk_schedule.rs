@@ -78,6 +78,8 @@ pub enum ScheduleProblem {
         latency: u32,
         /// The cadence, in ticks.
         replan_every: u32,
+        /// Whether a cadence of `latency` ticks would itself follow every rule.
+        replan_at_latency_fits: bool,
     },
     /// `replan_every` is not a multiple of the env's chunk.
     ReplanNotEnvChunkMultiple {
@@ -115,13 +117,19 @@ impl core::fmt::Display for ScheduleProblem {
             Self::LatencyBeyondReplan {
                 latency,
                 replan_every,
-            } => write!(
-                f,
-                "latency={latency} ticks exceeds replan_every={replan_every} ticks: only one \
-                 chunk is in inference at a time, so a chunk is charged at most the ticks \
-                 between two replans; use a latency of at most {replan_every} ticks, or \
-                 replan_every={latency} or more"
-            ),
+                replan_at_latency_fits,
+            } => {
+                write!(
+                    f,
+                    "latency={latency} ticks exceeds replan_every={replan_every} ticks: only \
+                     one chunk is in inference at a time, so a chunk is charged at most the \
+                     ticks between two replans; use a latency of at most {replan_every} ticks"
+                )?;
+                if replan_at_latency_fits {
+                    write!(f, ", or replan_every={latency} or more")?;
+                }
+                Ok(())
+            }
             Self::ReplanNotEnvChunkMultiple {
                 replan_every,
                 env_chunk,
@@ -221,6 +229,10 @@ impl ChunkSchedule {
             problems.push(ScheduleProblem::LatencyBeyondReplan {
                 latency,
                 replan_every,
+                replan_at_latency_fits: latency <= MAX_REPLAN_EVERY
+                    && env_chunk != 0
+                    && latency.is_multiple_of(env_chunk)
+                    && model_chunk.is_none_or(|chunk| chunk >= latency),
             });
         }
         if let Some(model_chunk) = model_chunk

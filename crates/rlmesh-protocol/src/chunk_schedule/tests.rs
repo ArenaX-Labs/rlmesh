@@ -127,7 +127,8 @@ fn a_latency_up_to_replan_every_is_accepted_and_one_past_it_is_refused() {
         refused.problems,
         vec![ScheduleProblem::LatencyBeyondReplan {
             latency: 5,
-            replan_every: 4
+            replan_every: 4,
+            replan_at_latency_fits: true,
         }]
     );
     assert!(
@@ -135,6 +136,22 @@ fn a_latency_up_to_replan_every_is_accepted_and_one_past_it_is_refused() {
             .to_string()
             .starts_with("latency=5 ticks exceeds replan_every=4 ticks")
     );
+    assert!(refused.to_string().ends_with("or replan_every=5 or more"));
+}
+
+#[test]
+fn a_latency_refusal_suggests_only_a_cadence_the_schedule_would_accept() {
+    for (env_chunk, model_chunk) in [(1, Some(4)), (2, None)] {
+        let refused = ChunkSchedule::new(4, 5, env_chunk, model_chunk).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .ends_with("use a latency of at most 4 ticks"),
+            "{refused}"
+        );
+    }
+    let refused = ChunkSchedule::new(1, MAX_REPLAN_EVERY + 1, 1, None).unwrap_err();
+    assert!(!refused.to_string().contains("or more"), "{refused}");
 }
 
 #[test]
@@ -174,7 +191,8 @@ fn every_broken_rule_is_named_at_once() {
             ScheduleProblem::EnvChunkZero,
             ScheduleProblem::LatencyBeyondReplan {
                 latency: 3,
-                replan_every: 0
+                replan_every: 0,
+                replan_at_latency_fits: false,
             },
         ]
     );
