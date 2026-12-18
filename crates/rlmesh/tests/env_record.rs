@@ -75,3 +75,15 @@ async fn a_pair_binding_refuses_to_serve_a_recording_it_cannot_make() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_run_whose_env_fails_its_setup_gives_back_its_reserved_address() {
+    // SAFETY: nextest runs each test in a process of its own, and nothing else here reads it.
+    unsafe { std::env::set_var("RLMESH_EXPECTED_ENV_BRANCH", "not json") };
+    let reserved = rlmesh::lockstep::pair::reserved_in_process();
+    for _ in 0..3 {
+        let failed = model().run(&mut Toy::new(), RunOptions::default());
+        assert!(failed.is_err(), "the env's setup fails");
+    }
+    assert_eq!(rlmesh::lockstep::pair::reserved_in_process(), reserved);
+}

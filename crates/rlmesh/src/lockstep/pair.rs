@@ -131,6 +131,7 @@ struct Slot {
 #[derive(Default)]
 struct InProcess {
     reserved: HashSet<String>,
+    order: std::collections::VecDeque<String>,
     bound: HashMap<String, Arc<Slot>>,
 }
 
@@ -143,12 +144,41 @@ fn lock_in_process() -> std::sync::MutexGuard<'static, InProcess> {
     in_process().lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How many reservations a process keeps unbound at most: past it the oldest is dropped, so
+/// runs whose setup failed before binding do not grow the table without end.
+const RESERVED_AT_MOST: usize = 1024;
+
 /// A fresh session name for a run's env served in this process and called directly: an env
 /// bound under it serves no listener, and only a driver in this process reaches it.
 pub(crate) fn reserve_in_process() -> String {
     let session = format!("run-{}", uuid_suffix());
-    lock_in_process().reserved.insert(session.clone());
+    let mut table = lock_in_process();
+    if table.reserved.len() >= RESERVED_AT_MOST
+        && let Some(oldest) = table.order.pop_front()
+    {
+        table.reserved.remove(&oldest);
+    }
+    table.reserved.insert(session.clone());
+    table.order.push_back(session.clone());
     format!("{IN_PROCESS_HOST}/{session}")
+}
+
+/// Gives back the reservation of `address`, a run's address whose env was never bound.
+pub(crate) fn release_reserved(address: &str) {
+    let Ok(parsed) = Address::participant(address) else {
+        return;
+    };
+    if let Some(session) = parsed.session.as_deref() {
+        let mut table = lock_in_process();
+        table.reserved.remove(session);
+        table.order.retain(|reserved| reserved != session);
+    }
+}
+
+/// How many run addresses this process reserved and has not bound yet, for tests.
+#[doc(hidden)]
+pub fn reserved_in_process() -> usize {
+    lock_in_process().reserved.len()
 }
 
 fn in_process_key(address: &Address) -> Option<String> {
@@ -160,7 +190,12 @@ fn in_process_key(address: &Address) -> Option<String> {
 fn take_reserved(address: &Address) -> Option<String> {
     let key = in_process_key(address)?;
     let session = address.session.as_deref()?;
-    lock_in_process().reserved.remove(session).then_some(key)
+    let mut table = lock_in_process();
+    if !table.reserved.remove(session) {
+        return None;
+    }
+    table.order.retain(|reserved| reserved != session);
+    Some(key)
 }
 
 /// Whether the env at `address` is a run's env bound in this process, called directly.

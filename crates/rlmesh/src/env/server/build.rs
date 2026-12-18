@@ -113,12 +113,12 @@ impl EnvServer {
         env: crate::run::LoopbackEnv,
         declared: Option<String>,
     ) -> Result<EnvServer> {
+        let address = format!(
+            "{}/env",
+            crate::lockstep::local_run_session().map_err(|err| Error::Internal(err.to_string()))?
+        );
         let options = EnvServerOptions {
-            address: Some(format!(
-                "{}/env",
-                crate::lockstep::local_run_session()
-                    .map_err(|err| Error::Internal(err.to_string()))?
-            )),
+            address: Some(address.clone()),
             close_env_on_shutdown: false,
             ..Default::default()
         };
@@ -126,7 +126,11 @@ impl EnvServer {
             crate::run::LoopbackEnv::Env(env) => Served::Lanes(vec![env]),
             crate::run::LoopbackEnv::Vector(env) => Served::Vector(env),
         };
-        Self::build_declaring(served, options, None, false, declared.as_deref())
+        let built = Self::build_declaring(served, options, None, false, declared.as_deref());
+        if built.is_err() {
+            crate::lockstep::pair::release_reserved(&address);
+        }
+        built
     }
 
     fn build(
