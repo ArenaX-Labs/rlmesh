@@ -130,13 +130,32 @@ fn a_request_with_no_reply_and_no_notice_for_the_idle_timeout_times_out_once() {
     let later = client.poll(rig.now + 2 * IDLE).expect("poll");
     assert!(!later.timed_out.contains(&out.request_id), "reported once");
     assert!(client.in_flight().contains(&out.request_id));
-    client
-        .retry(out.request_id, rig.now + 2 * IDLE)
-        .expect("retry");
+    let retried = rig.now + 2 * IDLE;
+    client.retry(out.request_id, retried).expect("retry");
     assert_eq!(
         client.next_deadline(),
-        Some(rig.now + 2 * IDLE + QUARTER),
-        "a retry restarts its timeout and counts as traffic"
+        Some(retried + QUARTER),
+        "a retry counts as traffic"
+    );
+    let mut timed_out = Vec::new();
+    for n in 1..=8 {
+        rig.now = retried + n * QUARTER;
+        let poll = client.poll(rig.now).expect("poll");
+        if let Some(keep) = poll.keep_alive {
+            let (_, got) = rig.send(&keep.message);
+            rig.take(&mut client, &got);
+        }
+        timed_out.extend(
+            poll.timed_out
+                .into_iter()
+                .filter(|id| *id == out.request_id)
+                .map(|id| (n, id)),
+        );
+    }
+    assert_eq!(
+        timed_out,
+        vec![(4, out.request_id)],
+        "a retry restarts its timeout: once, a full idle timeout later"
     );
 }
 

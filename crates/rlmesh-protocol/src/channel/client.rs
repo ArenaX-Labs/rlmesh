@@ -19,7 +19,7 @@ use crate::wire::channel::{
 use crate::wire::codec;
 use crate::wire::error::WireError;
 use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
-use crate::wire::{CtlError, ParticipantId};
+use crate::wire::{CtlError, ModelRequest, ParticipantId};
 
 /// A pair client's configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,18 +392,38 @@ impl ChannelClient {
     ///
     /// # Errors
     /// [`ChannelError::NotOpen`] before the welcome, [`ChannelError::Closed`] once closed,
-    /// [`ChannelError::WrongServer`] for an operation the server's kind does not run,
-    /// [`ChannelError::Seal`].
+    /// [`ChannelError::WrongServer`] for an operation the server's kind does not run, and for
+    /// a model `Join` or `Leave` (a pair has no session to join, and the address may carry a
+    /// secret), [`ChannelError::Seal`].
     pub fn request(&mut self, operation: Operation, now_ns: u64) -> Result<Outbound, ChannelError> {
         self.ensure_open()?;
         let kind = self.config.address.kind;
-        if !matches!(
-            (&operation, kind),
-            (Operation::Env(_), ServerKind::Env) | (Operation::Model(_), ServerKind::Model)
-        ) {
+        let runs = match &operation {
+            Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }) => false,
+            Operation::Env(_) => kind == ServerKind::Env,
+            Operation::Model(_) => kind == ServerKind::Model,
+        };
+        if !runs {
             return Err(ChannelError::WrongServer(kind));
         }
         self.send(ChannelOp::Call(operation), now_ns)
+    }
+
+    /// Seals `request` as it is, bypassing every local check, as another implementation might.
+    #[cfg(test)]
+    pub(super) fn seal_raw(&mut self, request: &ChannelRequest) -> Vec<u8> {
+        let kind = request_kind(request.op.is_call());
+        let plain = codec::encode_channel_request(request);
+        self.up.seal(kind, &self.keyexpr, &plain).expect("seal")
+    }
+
+    /// Opens and decodes a reply without looking at what is in flight.
+    #[cfg(test)]
+    pub(super) fn open_raw(&mut self, mut msg: Vec<u8>) -> crate::wire::channel::ChannelReply {
+        let len = msg.len();
+        self.down.open(&self.keyexpr, &mut msg).expect("opens");
+        codec::decode_channel_reply(Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN))
+            .expect("decodes")
     }
 
     fn ensure_open(&self) -> Result<(), ChannelError> {

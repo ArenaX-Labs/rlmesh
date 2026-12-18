@@ -1,5 +1,6 @@
 use super::*;
 use crate::wire::ModelRequest;
+use crate::wire::channel::{ChannelOp, ChannelRequest};
 
 fn answer(rig: &mut Rig, generation: u32, request_id: u64, byte: u8, last: bool) -> Answered {
     let events = rig
@@ -158,32 +159,70 @@ fn the_reply_window_holds_by_bytes_too() {
 }
 
 #[test]
-fn a_server_refuses_an_operation_of_the_other_kind_and_a_join() {
+fn a_client_refuses_a_join_a_leave_or_the_other_kind_before_sealing_anything() {
     let mut rig = Rig::new(ServerKind::Model);
     let mut client = rig.join(2, "driver");
-    assert!(matches!(
-        client.request(step(1), rig.now),
-        Err(ChannelError::WrongServer(ServerKind::Model))
-    ));
-    let join = client
-        .request(
-            Operation::Model(ModelRequest::Join {
-                session: "elsewhere".into(),
-            }),
-            rig.now,
-        )
-        .expect("request");
-    let (events, got) = rig.send(&join.message);
-    assert!(runs(&events).is_empty());
-    assert_eq!(
-        refusal(&rig.take(&mut client, &got)),
-        CtlStatus::Unsupported
-    );
+    let keyed = "rlmesh://acme/eval?key=c2VjcmV0".to_string();
+    for operation in [
+        step(1),
+        Operation::Model(ModelRequest::Join {
+            session: keyed.clone(),
+        }),
+        Operation::Model(ModelRequest::Leave { session: keyed }),
+    ] {
+        assert!(matches!(
+            client.request(operation, rig.now),
+            Err(ChannelError::WrongServer(ServerKind::Model))
+        ));
+    }
+    assert!(client.in_flight().is_empty());
     let describe = client
         .request(Operation::Model(ModelRequest::Describe), rig.now)
         .expect("request");
+    assert_eq!(describe.request_id, 2, "no id was spent on a refusal");
     let (events, _) = rig.send(&describe.message);
     assert_eq!(runs(&events), vec![(1, describe.request_id)]);
+}
+
+fn hand_sealed(rig: &mut Rig, client: &mut ChannelClient, id: u64, op: ChannelOp) -> CtlStatus {
+    let msg = client.seal_raw(&ChannelRequest::new(id, rig.now, op));
+    let (events, got) = rig.send(&msg);
+    assert!(runs(&events).is_empty(), "{events:?}");
+    let reply = client.open_raw(got.messages[0].clone());
+    assert!(reply.last);
+    reply.result.expect_err("refused").status
+}
+
+#[test]
+fn a_server_refuses_a_join_a_leave_and_an_operation_of_the_other_kind_unrun() {
+    let mut rig = Rig::new(ServerKind::Model);
+    let mut client = rig.join(2, "driver");
+    let join = ChannelOp::Call(Operation::Model(ModelRequest::Join {
+        session: "elsewhere".into(),
+    }));
+    assert_eq!(
+        hand_sealed(&mut rig, &mut client, 2, join),
+        CtlStatus::Unsupported
+    );
+    let leave = ChannelOp::Call(Operation::Model(ModelRequest::Leave {
+        session: "elsewhere".into(),
+    }));
+    assert_eq!(
+        hand_sealed(&mut rig, &mut client, 3, leave),
+        CtlStatus::Unsupported
+    );
+    assert_eq!(
+        hand_sealed(&mut rig, &mut client, 4, ChannelOp::Call(step(1))),
+        CtlStatus::Unsupported
+    );
+
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let describe = ChannelOp::Call(Operation::Model(ModelRequest::Describe));
+    assert_eq!(
+        hand_sealed(&mut rig, &mut client, 2, describe),
+        CtlStatus::Unsupported
+    );
 }
 
 #[test]
