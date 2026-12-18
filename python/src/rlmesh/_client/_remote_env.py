@@ -52,9 +52,13 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
             address,
             connect_timeout_seconds=connect_timeout_seconds,
             request_timeout_seconds=request_timeout_seconds,
-            suites=None if suites is None else list(suites),
-            post_quantum_integrity=post_quantum_integrity,
             **({"runtime_info": False} if self._gym_active else {}),
+            **({} if suites is None else {"suites": list(suites)}),
+            **(
+                {}
+                if post_quantum_integrity is None
+                else {"post_quantum_integrity": post_quantum_integrity}
+            ),
         )
 
     @property
