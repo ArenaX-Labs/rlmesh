@@ -172,7 +172,8 @@ public sealed class LifetimeAsyncTests
             var first = new EnvServer(new FoundationTests.Counter()); first.Start(); string address = first.Address;
             first.Dispose();
             Assert.True(first.Record.IsFreed);
-            using var next = new EnvServer(new FoundationTests.Counter(), new() { Address = address });
+            string sameAddress = address[..address.IndexOf('#')] + address[address.LastIndexOf('/')..];
+            using var next = new EnvServer(new FoundationTests.Counter(), new() { Address = sameAddress });
             next.Start();
         }).WaitAsync(Deadline);
     }
