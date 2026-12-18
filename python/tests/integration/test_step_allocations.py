@@ -15,12 +15,13 @@ WARMUP, STEPS, ATTEMPTS = 10, 60, 3
 
 # Bytes a step may allocate in each process: (server, client), each the highest of ten quiet runs
 # plus twice its rise over their median, at least 1 KiB. A ratchet: lower a budget when a change
-# saves bytes; raising one is a decision.
+# saves bytes; raising one is a decision. The cameras and vector budgets carry the pair channel's
+# fixed per-call cost: the request kept for a retry and the call's cancellation registration.
 BUDGETS = {
     "small": (39_228, 62_568),
     "image_640x480": (964_713, 2_797_170),
-    "cameras_2x256x256": (443_818, 1_251_999),
-    "vector_16x64": (129_781, 113_513),
+    "cameras_2x256x256": (445_246, 1_252_237),
+    "vector_16x64": (130_843, 113_850),
 }
 
 pytestmark = pytest.mark.skipif(
