@@ -73,7 +73,7 @@ pub fn encode_model_request_into(request: &ModelRequest, out: &mut Segments) {
     model_request_to_pb(request).encode_raw(out);
 }
 
-fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
+pub(super) fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
     use pb::model_request::Kind;
     let kind = match request {
         ModelRequest::Resolve(r) => Kind::Resolve(pb::ModelResolve {
@@ -133,8 +133,12 @@ fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
 /// Decodes a request to a served model. The slabs slice a `buf` that is [`Bytes`] (no copy),
 /// and are copied once out of any other buffer.
 pub fn decode_model_request(buf: impl Buf) -> Result<ModelRequest, WireError> {
+    model_request_from_pb(pb::ModelRequest::decode(buf)?)
+}
+
+pub(super) fn model_request_from_pb(request: pb::ModelRequest) -> Result<ModelRequest, WireError> {
     use pb::model_request::Kind;
-    let kind = pb::ModelRequest::decode(buf)?
+    let kind = request
         .kind
         .ok_or_else(|| WireError::malformed("model request", "no kind (a newer request?)"))?;
     Ok(match kind {
@@ -185,6 +189,13 @@ pub fn decode_model_request(buf: impl Buf) -> Result<ModelRequest, WireError> {
 
 /// Encodes a served model's reply and what the model measured answering.
 pub fn encode_model_reply(reply: &ModelReply, timing: Option<&EndpointTiming>) -> Vec<u8> {
+    model_reply_to_pb(reply, timing).encode_to_vec()
+}
+
+pub(super) fn model_reply_to_pb(
+    reply: &ModelReply,
+    timing: Option<&EndpointTiming>,
+) -> pb::ModelReply {
     use pb::model_reply::Kind;
     let kind = match reply {
         ModelReply::Resolved(r) => Kind::Resolved(pb::ModelResolved {
@@ -228,14 +239,18 @@ pub fn encode_model_reply(reply: &ModelReply, timing: Option<&EndpointTiming>) -
         kind: Some(kind),
         timing: timing.map(endpoint_timing_to_pb),
     }
-    .encode_to_vec()
 }
 
 /// Decodes a served model's reply and its timing. The slabs slice `buf`
 /// (no copy).
 pub fn decode_model_reply(buf: Bytes) -> Result<(ModelReply, Option<EndpointTiming>), WireError> {
+    model_reply_from_pb(pb::ModelReply::decode(buf)?)
+}
+
+pub(super) fn model_reply_from_pb(
+    reply: pb::ModelReply,
+) -> Result<(ModelReply, Option<EndpointTiming>), WireError> {
     use pb::model_reply::Kind;
-    let reply = pb::ModelReply::decode(buf)?;
     let timing = reply.timing.map(endpoint_timing_from_pb);
     let kind = reply
         .kind

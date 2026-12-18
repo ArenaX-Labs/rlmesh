@@ -10,8 +10,8 @@
 //!   pings ([`heartbeat`]), observer telemetry ([`report`]), parts and payload packing
 //!   ([`part`]), delivery contracts ([`contract`]), samples and history queries ([`sample`]),
 //!   timed action chunks ([`action`]), the lockstep fast path ([`lockstep`]), served models
-//!   ([`model`]), endpoint timing ([`timing`]), machine pairing ([`pair`]) and one robot's
-//!   device view ([`view`]).
+//!   ([`model`]), endpoint timing ([`timing`]), machine pairing ([`pair`]), one robot's
+//!   device view ([`view`]) and the pair channel ([`channel`]).
 //! - [`codec`]: the only module that knows the byte encoding.
 //!
 //! # Encoding
@@ -33,6 +33,7 @@ use crate::prelude::*;
 
 pub mod action;
 pub mod authority;
+pub mod channel;
 pub mod codec;
 pub mod contract;
 pub mod datagram;
@@ -59,6 +60,10 @@ pub use authority::{
     CtlStatus, EstopSignal, FenceError, HandshakeAccept, HandshakeRequest, HeldRobot, LastStop,
     Lease, LeaseEnd, Mode, ParticipantInfo, PriorityClass, Reason, ReasonCode, Request, RobotClock,
     Role,
+};
+pub use channel::{
+    Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
+    ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
 };
 pub use codec::Encoded;
 pub use contract::{ActionGrid, ContractMode, Demand, Plan, StreamContract};

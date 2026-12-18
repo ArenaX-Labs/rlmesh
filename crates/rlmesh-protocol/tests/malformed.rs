@@ -585,6 +585,35 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
             ),
         ),
         target(
+            "decode_channel_handshake",
+            take(&["channel_handshake"]),
+            codec(
+                codec::decode_channel_handshake,
+                codec::encode_channel_handshake,
+            ),
+        ),
+        target(
+            "decode_channel_accept",
+            take(&["channel_accept"]),
+            codec(codec::decode_channel_accept, codec::encode_channel_accept),
+        ),
+        target(
+            "decode_channel_request",
+            take(&["channel_request"]),
+            codec(
+                shared(codec::decode_channel_request),
+                codec::encode_channel_request,
+            ),
+        ),
+        target(
+            "decode_channel_reply",
+            take(&["channel_reply"]),
+            codec(
+                shared(codec::decode_channel_reply),
+                codec::encode_channel_reply,
+            ),
+        ),
+        target(
             "decode_model_request",
             take(&["model_request"]),
             codec(

@@ -854,6 +854,8 @@ pub enum CtlStatus {
     Expired,
     /// The participant a verb names isn't attached.
     NotPresent,
+    /// A pair server that serves one client at a time is serving another.
+    Busy,
 }
 
 /// A refused control verb.

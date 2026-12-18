@@ -19,6 +19,8 @@ pub fn encode_handshake_request(request: &HandshakeRequest) -> Vec<u8> {
         participant: request.participant.to_string(),
         noise: Bytes::copy_from_slice(&request.noise),
         wire_revision: request.wire_revision,
+        profile: 0,
+        pair_revision: 0,
     }
     .encode_to_vec()
 }
@@ -77,6 +79,7 @@ pub fn encode_handshake_accept(accept: &HandshakeAccept) -> Vec<u8> {
             version: u32::from(d.version),
         }),
         wire_revision: accept.wire_revision,
+        ..pb::HandshakeAccept::default()
     }
     .encode_to_vec()
 }

@@ -1021,6 +1021,7 @@ fn status_code(status: CtlStatus) -> u8 {
         CtlStatus::NotAuthorized => 17,
         CtlStatus::Expired => 18,
         CtlStatus::NotPresent => 19,
+        CtlStatus::Busy => 20,
     }
 }
 

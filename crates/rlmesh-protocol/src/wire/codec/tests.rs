@@ -1,3 +1,4 @@
+mod channel;
 mod control;
 mod lockstep;
 mod model;

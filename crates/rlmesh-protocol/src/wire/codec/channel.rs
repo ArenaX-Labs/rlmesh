@@ -1,0 +1,288 @@
+//! The pair channel's handshake fields, requests and replies.
+
+use super::ctl::{status_from_pb, status_to_pb};
+use super::lockstep::{
+    lockstep_request_from_pb, lockstep_request_to_pb, lockstep_response_from_pb,
+    lockstep_response_to_pb,
+};
+use super::model::{
+    model_reply_from_pb, model_reply_to_pb, model_request_from_pb, model_request_to_pb,
+};
+use super::pb;
+use crate::prelude::*;
+
+use bytes::{Buf, Bytes};
+use prost::Message as _;
+
+use crate::crypto::Security;
+use crate::wire::channel::{
+    Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
+    ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
+};
+use crate::wire::error::WireError;
+use crate::wire::ids::ParticipantId;
+
+fn profile_to_pb(profile: Profile) -> pb::Profile {
+    match profile {
+        Profile::Unspecified => pb::Profile::Unspecified,
+        Profile::Session => pb::Profile::Session,
+        Profile::Pair => pb::Profile::Pair,
+    }
+}
+
+fn profile_from_pb(message: &'static str, raw: i32) -> Result<Profile, WireError> {
+    match pb::Profile::try_from(raw) {
+        Ok(pb::Profile::Unspecified) => Ok(Profile::Unspecified),
+        Ok(pb::Profile::Session) => Ok(Profile::Session),
+        Ok(pb::Profile::Pair) => Ok(Profile::Pair),
+        Err(_) => Err(WireError::malformed(
+            message,
+            format!("unknown profile {raw}"),
+        )),
+    }
+}
+
+fn kind_to_pb(kind: Option<ServerKind>) -> pb::ServerKind {
+    match kind {
+        None => pb::ServerKind::Unspecified,
+        Some(ServerKind::Env) => pb::ServerKind::Env,
+        Some(ServerKind::Model) => pb::ServerKind::Model,
+    }
+}
+
+fn kind_from_pb(raw: i32) -> Result<Option<ServerKind>, WireError> {
+    match pb::ServerKind::try_from(raw) {
+        Ok(pb::ServerKind::Unspecified) => Ok(None),
+        Ok(pb::ServerKind::Env) => Ok(Some(ServerKind::Env)),
+        Ok(pb::ServerKind::Model) => Ok(Some(ServerKind::Model)),
+        Err(_) => Err(WireError::malformed(
+            "handshake accept",
+            format!("unknown server kind {raw}"),
+        )),
+    }
+}
+
+fn security_to_pb(security: Option<Security>) -> pb::Security {
+    match security {
+        None => pb::Security::Unspecified,
+        Some(Security::Mac) => pb::Security::Mac,
+        Some(Security::Seal) => pb::Security::Seal,
+    }
+}
+
+fn security_from_pb(raw: i32) -> Result<Option<Security>, WireError> {
+    match pb::Security::try_from(raw) {
+        Ok(pb::Security::Unspecified) => Ok(None),
+        Ok(pb::Security::Mac) => Ok(Some(Security::Mac)),
+        Ok(pb::Security::Seal) => Ok(Some(Security::Seal)),
+        Err(_) => Err(WireError::malformed(
+            "handshake accept",
+            format!("unknown security {raw}"),
+        )),
+    }
+}
+
+/// Encodes msg 1 of a pair handshake.
+pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
+    pb::HandshakeRequest {
+        participant: request.client.to_string(),
+        noise: Bytes::copy_from_slice(&request.noise),
+        wire_revision: request.wire_revision,
+        profile: profile_to_pb(request.profile) as i32,
+        pair_revision: request.pair_revision,
+    }
+    .encode_to_vec()
+}
+
+/// Decodes msg 1 of a pair handshake.
+///
+/// # Errors
+/// [`WireError`] for bytes that are not one, an invalid client name or an unknown profile.
+pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireError> {
+    let request = pb::HandshakeRequest::decode(buf)?;
+    Ok(ChannelHandshake {
+        client: ParticipantId::new(request.participant)?,
+        noise: request.noise.to_vec(),
+        profile: profile_from_pb("handshake request", request.profile)?,
+        pair_revision: request.pair_revision,
+        wire_revision: request.wire_revision,
+    })
+}
+
+/// Encodes a pair server's accept (msg 2's payload).
+pub fn encode_channel_accept(accept: &ChannelAccept) -> Vec<u8> {
+    pb::HandshakeAccept {
+        generation: accept.generation,
+        up_key_id: accept.up_key_id,
+        down_key_id: accept.down_key_id,
+        wire_revision: accept.wire_revision,
+        profile: profile_to_pb(accept.profile) as i32,
+        server_kind: kind_to_pb(accept.server_kind) as i32,
+        security: security_to_pb(accept.security) as i32,
+        limits: accept.limits.map(|l| pb::ChannelLimits {
+            max_message_bytes: l.max_message_bytes,
+            idle_timeout_ms: l.idle_timeout_ms,
+            reply_window: l.reply_window,
+        }),
+        supports: accept.supports.clone(),
+        requires: accept.requires.clone(),
+        pair_revision: accept.pair_revision,
+        ..pb::HandshakeAccept::default()
+    }
+    .encode_to_vec()
+}
+
+/// Decodes a pair server's accept (msg 2's payload). The session's fields are ignored.
+///
+/// # Errors
+/// [`WireError`] for bytes that are not one, or an unknown profile, server kind or level.
+pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
+    let accept = pb::HandshakeAccept::decode(buf)?;
+    Ok(ChannelAccept {
+        profile: profile_from_pb("handshake accept", accept.profile)?,
+        server_kind: kind_from_pb(accept.server_kind)?,
+        generation: accept.generation,
+        up_key_id: accept.up_key_id,
+        down_key_id: accept.down_key_id,
+        security: security_from_pb(accept.security)?,
+        limits: accept.limits.map(|l| ChannelLimits {
+            max_message_bytes: l.max_message_bytes,
+            idle_timeout_ms: l.idle_timeout_ms,
+            reply_window: l.reply_window,
+        }),
+        supports: accept.supports,
+        requires: accept.requires,
+        pair_revision: accept.pair_revision,
+        wire_revision: accept.wire_revision,
+    })
+}
+
+/// Encodes a pair request.
+pub fn encode_channel_request(request: &ChannelRequest) -> Vec<u8> {
+    use pb::channel_request::Op;
+    let op = match &request.op {
+        ChannelOp::Hello(hello) => Op::Hello(pb::ChannelHello {
+            supports: hello.supports.clone(),
+            requires: hello.requires.clone(),
+            build: hello.build.clone(),
+        }),
+        ChannelOp::KeepAlive => Op::KeepAlive(pb::ChannelKeepAlive {}),
+        ChannelOp::Close => Op::Close(pb::ChannelClose {}),
+        ChannelOp::Cancel(request_id) => Op::Cancel(pb::ChannelCancel {
+            request_id: *request_id,
+        }),
+        ChannelOp::Call(Operation::Env(env)) => Op::Env(lockstep_request_to_pb(env)),
+        ChannelOp::Call(Operation::Model(model)) => Op::Model(model_request_to_pb(model)),
+    };
+    pb::ChannelRequest {
+        request_id: request.request_id,
+        epoch: request.epoch,
+        lease_token: request.lease_token,
+        sent_ns: request.sent_ns,
+        tick: request.tick,
+        op: Some(op),
+    }
+    .encode_to_vec()
+}
+
+/// Decodes a pair request. Slabs slice a `buf` that is [`Bytes`] (no copy).
+///
+/// # Errors
+/// [`WireError`] for bytes that are not one, or one with no operation.
+pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError> {
+    use pb::channel_request::Op;
+    let r = pb::ChannelRequest::decode(buf)?;
+    let op = match r.op {
+        Some(Op::Hello(hello)) => ChannelOp::Hello(ChannelHello {
+            supports: hello.supports,
+            requires: hello.requires,
+            build: hello.build,
+        }),
+        Some(Op::KeepAlive(_)) => ChannelOp::KeepAlive,
+        Some(Op::Close(_)) => ChannelOp::Close,
+        Some(Op::Cancel(cancel)) => ChannelOp::Cancel(cancel.request_id),
+        Some(Op::Env(env)) => ChannelOp::Call(Operation::Env(lockstep_request_from_pb(env)?)),
+        Some(Op::Model(model)) => ChannelOp::Call(Operation::Model(model_request_from_pb(model)?)),
+        None => {
+            return Err(WireError::malformed(
+                "channel request",
+                "no operation (a newer request?)",
+            ));
+        }
+    };
+    Ok(ChannelRequest {
+        request_id: r.request_id,
+        epoch: r.epoch,
+        lease_token: r.lease_token,
+        sent_ns: r.sent_ns,
+        tick: r.tick,
+        op,
+    })
+}
+
+/// Encodes one reply to a pair request.
+pub fn encode_channel_reply(reply: &ChannelReply) -> Vec<u8> {
+    use pb::channel_reply::Body;
+    let (status, message, body) = match &reply.result {
+        Ok(body) => (
+            pb::CtlStatus::Ok,
+            String::new(),
+            body.as_ref().map(|body| match body {
+                ChannelBody::Welcome(generation) => Body::Welcome(pb::ChannelWelcome {
+                    generation: *generation,
+                }),
+                ChannelBody::Working => Body::Working(pb::ChannelWorking {}),
+                ChannelBody::Answer(Answer::Env(env)) => Body::Env(lockstep_response_to_pb(env)),
+                ChannelBody::Answer(Answer::Model(model, timing)) => {
+                    Body::Model(model_reply_to_pb(model, timing.as_ref()))
+                }
+            }),
+        ),
+        Err(err) => (status_to_pb(err.status), err.message.clone(), None),
+    };
+    pb::ChannelReply {
+        request_id: reply.request_id,
+        status: status as i32,
+        message,
+        index: reply.index,
+        last: reply.last,
+        sent_ns: reply.sent_ns,
+        body,
+    }
+    .encode_to_vec()
+}
+
+/// Decodes one reply to a pair request. Slabs and frames slice a `buf` that is [`Bytes`] (no
+/// copy). A refusal's body, if any, is ignored.
+///
+/// # Errors
+/// [`WireError`] for bytes that are not one, or one with no status.
+pub fn decode_channel_reply(buf: impl Buf) -> Result<ChannelReply, WireError> {
+    use pb::channel_reply::Body;
+    let r = pb::ChannelReply::decode(buf)?;
+    if r.status == pb::CtlStatus::Unspecified as i32 {
+        return Err(WireError::malformed("channel reply", "no status"));
+    }
+    let result = match status_from_pb(r.status, r.message) {
+        Err(err) => Err(err),
+        Ok(()) => Ok(match r.body {
+            None => None,
+            Some(Body::Welcome(welcome)) => Some(ChannelBody::Welcome(welcome.generation)),
+            Some(Body::Working(_)) => Some(ChannelBody::Working),
+            Some(Body::Env(env)) => Some(ChannelBody::Answer(Answer::Env(
+                lockstep_response_from_pb(env)?,
+            ))),
+            Some(Body::Model(model)) => {
+                let (reply, timing) = model_reply_from_pb(model)?;
+                Some(ChannelBody::Answer(Answer::Model(Box::new(reply), timing)))
+            }
+        }),
+    };
+    Ok(ChannelReply {
+        request_id: r.request_id,
+        result,
+        index: r.index,
+        last: r.last,
+        sent_ns: r.sent_ns,
+    })
+}

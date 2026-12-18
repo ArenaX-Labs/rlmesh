@@ -130,6 +130,10 @@ fn lockstep_reply_from_pb(r: pb::LockstepReply) -> LockstepReply {
 
 /// Encodes a lockstep request.
 pub fn encode_lockstep_request(request: &LockstepRequest) -> Vec<u8> {
+    lockstep_request_to_pb(request).encode_to_vec()
+}
+
+pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepRequest {
     use pb::lockstep_request::Op;
     let op = match &request.op {
         LockstepOp::Step(step) => Op::Step(pb::LockstepStep {
@@ -154,13 +158,17 @@ pub fn encode_lockstep_request(request: &LockstepRequest) -> Vec<u8> {
         request_id: request.request_id,
         op: Some(op),
     }
-    .encode_to_vec()
 }
 
 /// Decodes a lockstep request. A step's slabs slice `buf` (no copy).
 pub fn decode_lockstep_request(buf: Bytes) -> Result<LockstepRequest, WireError> {
+    lockstep_request_from_pb(pb::LockstepRequest::decode(buf)?)
+}
+
+pub(super) fn lockstep_request_from_pb(
+    r: pb::LockstepRequest,
+) -> Result<LockstepRequest, WireError> {
     use pb::lockstep_request::Op;
-    let r = pb::LockstepRequest::decode(buf)?;
     let op = match r.op {
         Some(Op::Step(s)) => LockstepOp::Step(LockstepStep {
             epoch: Epoch(s.epoch),
@@ -207,7 +215,7 @@ pub fn encode_lockstep_response_into(response: &LockstepResponse, out: &mut Segm
     lockstep_response_to_pb(response).encode_raw(out);
 }
 
-fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::LockstepResponse {
+pub(super) fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::LockstepResponse {
     use pb::lockstep_response::Result as R;
     let result = match &response.result {
         LockstepResult::Obs(reply) => R::Obs(lockstep_reply_to_pb(reply)),
@@ -224,8 +232,13 @@ fn lockstep_response_to_pb(response: &LockstepResponse) -> pb::LockstepResponse 
 /// Decodes a lockstep response. Slabs and frames slice a `buf` that is [`Bytes`] (no copy),
 /// and are copied once out of any other buffer.
 pub fn decode_lockstep_response(buf: impl Buf) -> Result<LockstepResponse, WireError> {
+    lockstep_response_from_pb(pb::LockstepResponse::decode(buf)?)
+}
+
+pub(super) fn lockstep_response_from_pb(
+    r: pb::LockstepResponse,
+) -> Result<LockstepResponse, WireError> {
     use pb::lockstep_response::Result as R;
-    let r = pb::LockstepResponse::decode(buf)?;
     let result = match r.result {
         Some(R::Obs(reply)) => LockstepResult::Obs(Box::new(lockstep_reply_from_pb(reply))),
         Some(R::Frame(frame)) => LockstepResult::Frame(frame),

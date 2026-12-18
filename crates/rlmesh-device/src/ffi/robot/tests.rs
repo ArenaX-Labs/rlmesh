@@ -29,6 +29,7 @@ fn a_refused_status_is_the_number_the_host_sends() {
         CtlStatus::NotAuthorized,
         CtlStatus::Expired,
         CtlStatus::NotPresent,
+        CtlStatus::Busy,
     ] {
         let wire = encode_view_reply(&ViewReply {
             result: Err(CtlError::new(status, "")),

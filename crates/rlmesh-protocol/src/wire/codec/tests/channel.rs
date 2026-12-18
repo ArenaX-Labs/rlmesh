@@ -1,0 +1,220 @@
+use super::*;
+use crate::crypto::Security;
+use crate::wire::channel::{
+    Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
+    ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
+};
+use crate::wire::version::PAIR_REVISION;
+
+fn accept() -> ChannelAccept {
+    ChannelAccept {
+        profile: Profile::Pair,
+        server_kind: Some(ServerKind::Env),
+        generation: 3,
+        up_key_id: 5,
+        down_key_id: 6,
+        security: Some(Security::Mac),
+        limits: Some(ChannelLimits {
+            max_message_bytes: 64 << 20,
+            idle_timeout_ms: 30_000,
+            reply_window: 8,
+        }),
+        supports: vec!["stream.chunks".into()],
+        requires: vec!["frame.fixed".into()],
+        pair_revision: PAIR_REVISION,
+        wire_revision: WIRE_REVISION,
+    }
+}
+
+#[test]
+fn pair_handshake_fields_round_trip() {
+    let mut g = Goldens::new("channel");
+    let hello = ChannelHandshake {
+        client: pid("driver"),
+        noise: vec![9; 96],
+        profile: Profile::Pair,
+        pair_revision: PAIR_REVISION,
+        wire_revision: WIRE_REVISION,
+    };
+    assert_eq!(
+        decode_channel_handshake(g.add("channel_handshake", &encode_channel_handshake(&hello)))
+            .expect("decode"),
+        hello
+    );
+    let session = decode_handshake_request(&encode_channel_handshake(&hello)).expect("decode");
+    assert_eq!(session.participant, pid("driver"));
+    assert_eq!(session.noise, hello.noise);
+    assert_eq!(
+        decode_channel_handshake(&encode_handshake_request(&HandshakeRequest {
+            participant: pid("arm"),
+            noise: vec![1],
+            wire_revision: WIRE_REVISION,
+        }))
+        .expect("decode")
+        .profile,
+        Profile::Unspecified
+    );
+
+    let model = ChannelAccept {
+        server_kind: Some(ServerKind::Model),
+        security: Some(Security::Seal),
+        supports: Vec::new(),
+        requires: Vec::new(),
+        ..accept()
+    };
+    for accept in [accept(), model] {
+        assert_eq!(
+            decode_channel_accept(g.add("channel_accept", &encode_channel_accept(&accept)))
+                .expect("decode"),
+            accept
+        );
+    }
+    let unset = ChannelAccept {
+        profile: Profile::Unspecified,
+        server_kind: None,
+        security: None,
+        limits: None,
+        ..accept()
+    };
+    assert_eq!(
+        decode_channel_accept(&encode_channel_accept(&unset)).expect("decode"),
+        unset
+    );
+    for (field, why) in [
+        (
+            pb::HandshakeAccept {
+                profile: 9,
+                ..pb::HandshakeAccept::default()
+            },
+            "unknown profile 9",
+        ),
+        (
+            pb::HandshakeAccept {
+                server_kind: 9,
+                ..pb::HandshakeAccept::default()
+            },
+            "unknown server kind 9",
+        ),
+        (
+            pb::HandshakeAccept {
+                security: 9,
+                ..pb::HandshakeAccept::default()
+            },
+            "unknown security 9",
+        ),
+    ] {
+        assert!(malformed(
+            decode_channel_accept(&field.encode_to_vec()),
+            "handshake accept",
+            why
+        ));
+    }
+    g.check();
+}
+
+#[test]
+fn pair_requests_and_replies_round_trip() {
+    let mut g = Goldens::new("channel_messages");
+    let step = LockstepRequest {
+        request_id: 0,
+        op: LockstepOp::Step(LockstepStep {
+            step: 4,
+            commands: vec![PartValues {
+                channel: ChannelId(1),
+                payload: Bytes::from(vec![1_u8; 8]),
+            }],
+            ..LockstepStep::default()
+        }),
+    };
+    let requests = [
+        ChannelOp::Hello(ChannelHello {
+            supports: vec!["stream.chunks".into()],
+            requires: vec!["frame.fixed".into()],
+            build: "rlmesh 0.2.0".into(),
+        }),
+        ChannelOp::KeepAlive,
+        ChannelOp::Close,
+        ChannelOp::Cancel(7),
+        ChannelOp::Call(Operation::Env(step)),
+        ChannelOp::Call(Operation::Model(ModelRequest::Describe)),
+    ];
+    for (id, op) in (1..).zip(requests) {
+        let request = ChannelRequest::new(id, 1_000 + id, op);
+        let decoded = decode_channel_request(Bytes::copy_from_slice(
+            g.add("channel_request", &encode_channel_request(&request)),
+        ));
+        assert_eq!(decoded.expect("decode"), request);
+    }
+    let session_fields = ChannelRequest {
+        epoch: 2,
+        lease_token: 3,
+        tick: 4,
+        ..ChannelRequest::new(9, 5, ChannelOp::KeepAlive)
+    };
+    assert_eq!(
+        decode_channel_request(Bytes::from(encode_channel_request(&session_fields)))
+            .expect("decode"),
+        session_fields
+    );
+    assert!(malformed(
+        decode_channel_request(Bytes::from(
+            pb::ChannelRequest {
+                request_id: 1,
+                ..pb::ChannelRequest::default()
+            }
+            .encode_to_vec()
+        )),
+        "channel request",
+        "no operation"
+    ));
+
+    let obs = LockstepResponse {
+        request_id: 0,
+        result: LockstepResult::Frame(Bytes::from_static(b"png")),
+    };
+    let reply = |result, index, last| ChannelReply {
+        request_id: 5,
+        result,
+        index,
+        last,
+        sent_ns: 77,
+    };
+    for r in [
+        reply(Ok(Some(ChannelBody::Welcome(3))), 0, true),
+        reply(Ok(Some(ChannelBody::Working)), 1, false),
+        reply(Ok(Some(ChannelBody::Answer(Answer::Env(obs)))), 1, true),
+        reply(
+            Ok(Some(ChannelBody::Answer(Answer::Model(
+                Box::new(ModelReply::Done),
+                Some(EndpointTiming {
+                    user_ns: Some(4),
+                    ..EndpointTiming::default()
+                }),
+            )))),
+            0,
+            true,
+        ),
+        reply(Ok(None), 0, true),
+        reply(
+            Err(CtlError::new(CtlStatus::Busy, "serving another client")),
+            0,
+            true,
+        ),
+        reply(
+            Err(CtlError::new(CtlStatus::Expired, "older than the window")),
+            0,
+            true,
+        ),
+    ] {
+        let decoded = decode_channel_reply(Bytes::copy_from_slice(
+            g.add("channel_reply", &encode_channel_reply(&r)),
+        ));
+        assert_eq!(decoded.expect("decode"), r);
+    }
+    assert!(malformed(
+        decode_channel_reply(Bytes::from(pb::ChannelReply::default().encode_to_vec())),
+        "channel reply",
+        "no status"
+    ));
+    g.check();
+}

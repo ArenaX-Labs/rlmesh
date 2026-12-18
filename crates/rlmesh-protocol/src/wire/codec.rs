@@ -11,7 +11,7 @@
 //!   [`Encoded`] segments, the payload as its own [`Bytes`] segment, so a transport that
 //!   gathers segments sends it without a copy; the concatenation is ordinary protobuf.
 //!   The decoders take the received buffer as [`Bytes`], and the payload slices it.
-//! - The lockstep and served-model messages encode to one buffer.
+//! - The lockstep, served-model and pair channel messages encode to one buffer.
 //!
 //! Payload contents are not validated here; the layout check is
 //! [`StreamSpec::check_payload`] (samples) and the edge's intake (chunks). Lengths are
@@ -64,6 +64,7 @@ pub mod schema {
 }
 
 mod bound;
+mod channel;
 mod convert;
 mod ctl;
 mod handshake;
@@ -77,6 +78,10 @@ mod reader;
 mod state;
 mod stream;
 mod view;
+pub use channel::{
+    decode_channel_accept, decode_channel_handshake, decode_channel_reply, decode_channel_request,
+    encode_channel_accept, encode_channel_handshake, encode_channel_reply, encode_channel_request,
+};
 pub use ctl::{
     decode_estop_signal, decode_reply, decode_request, decode_unauthenticated, decode_view_reply,
     decode_view_reply_into, encode_estop_signal, encode_reply, encode_request, encode_view_reply,

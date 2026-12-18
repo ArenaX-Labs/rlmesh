@@ -8,6 +8,7 @@
 //! | Features | `Attach.supports/requires`, `AuthorityState.supports`, `PartSpec.requires` | Attach fails with `CtlStatus::Incompatible` if the host lacks a feature the participant requires. |
 //! | Kind table | [`SPEC_VERSION`], in `DeclareParts` | Additive. A host accepts a robot on any table from 1 up to its own and refuses a newer one. |
 //! | Wire revision | [`WIRE_REVISION`], in `HandshakeRequest` and `HandshakeAccept` | Pre-release only. Each side refuses a peer on another revision or none (0). Both refuse with `CtlStatus::Incompatible`, naming both revisions. |
+//! | Pair revision | [`PAIR_REVISION`], in a pair's `HandshakeRequest` and `HandshakeAccept` | The pair channel's own revision. A server refuses a request on another with `CtlStatus::Incompatible`; a client refuses such an accept. Both name both revisions. |
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -29,6 +30,12 @@ pub const SPEC_VERSION: u32 = 1;
 /// instead of timing out. Bumped on any wire-breaking change before 0.2.0
 /// freezes the protocol, frozen from then on. 0 on the wire means absent.
 pub const WIRE_REVISION: u32 = 3;
+
+/// This build's pair channel revision: sent in a pair `HandshakeRequest` and
+/// `HandshakeAccept`, separate from [`WIRE_REVISION`] so the session can change
+/// without touching the pair. A client refuses a server on another revision,
+/// naming both. Frozen at 0.2.0.
+pub const PAIR_REVISION: u32 = 1;
 
 /// The workflow editions this build knows, oldest first: the names a participant can declare.
 pub const WORKFLOW_EDITIONS: &[&str] = &["2026.12"];

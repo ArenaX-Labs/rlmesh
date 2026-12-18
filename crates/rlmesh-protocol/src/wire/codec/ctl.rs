@@ -254,6 +254,7 @@ pub(super) fn status_to_pb(status: CtlStatus) -> pb::CtlStatus {
         CtlStatus::NotAuthorized => pb::CtlStatus::NotAuthorized,
         CtlStatus::Expired => pb::CtlStatus::Expired,
         CtlStatus::NotPresent => pb::CtlStatus::NotPresent,
+        CtlStatus::Busy => pb::CtlStatus::Busy,
     }
 }
 
@@ -277,6 +278,7 @@ pub(super) fn status_from_pb(raw: i32, message: String) -> Result<(), CtlError> 
         Ok(pb::CtlStatus::NotAuthorized) => CtlStatus::NotAuthorized,
         Ok(pb::CtlStatus::Expired) => CtlStatus::Expired,
         Ok(pb::CtlStatus::NotPresent) => CtlStatus::NotPresent,
+        Ok(pb::CtlStatus::Busy) => CtlStatus::Busy,
         Ok(pb::CtlStatus::InvalidRequest | pb::CtlStatus::Unspecified) | Err(_) => {
             CtlStatus::InvalidRequest
         }

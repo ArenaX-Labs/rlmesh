@@ -840,6 +840,8 @@ enum CtlStatus {
   CTL_STATUS_EXPIRED = 18;
   // The participant a verb names isn't attached.
   CTL_STATUS_NOT_PRESENT = 19;
+  // A pair server that serves one client at a time is serving another.
+  CTL_STATUS_BUSY = 20;
 }
 
 message CtlReply {
@@ -928,6 +930,11 @@ message HandshakeRequest {
   bytes noise = 2;
   // The participant's session wire revision (unset: a build from before revisions were sent).
   uint32 wire_revision = 3;
+  // The profile the initiator dials: a hint, unauthenticated, so a server can refuse a mismatch
+  // readably. The prologue binds the profile.
+  Profile profile = 4;
+  // The pair channel's revision (`PROFILE_PAIR` only).
+  uint32 pair_revision = 5;
 }
 
 // msg 2, or a refusal (an unauthenticated hint).
@@ -959,6 +966,49 @@ message HandshakeAccept {
   // The host's session wire revision (unset: a build from before revisions were sent, which
   // listened on four ports).
   uint32 wire_revision = 9;
+  // The profile accepted. A pair accept leaves 2 to 5 and 8 unset.
+  Profile profile = 10;
+  // What a pair server serves.
+  ServerKind server_kind = 11;
+  // The payload protection of a pair connection's requests and answers; its control messages
+  // are always encrypted.
+  Security security = 12;
+  ChannelLimits limits = 13;
+  // Features the server implements.
+  repeated string supports = 14;
+  // Features the client must implement.
+  repeated string requires = 15;
+  // The pair channel's revision.
+  uint32 pair_revision = 16;
+}
+
+// What a handshake joins: the multi-party session, or a two-party pair channel.
+enum Profile {
+  // A session handshake from a build that sends no profile.
+  PROFILE_UNSPECIFIED = 0;
+  // The session: a host, participants, leases.
+  PROFILE_SESSION = 1;
+  // A pair channel: one server (an env or a model) and its client.
+  PROFILE_PAIR = 2;
+}
+
+// What a pair server serves.
+enum ServerKind {
+  SERVER_KIND_UNSPECIFIED = 0;
+  // An env: lockstep requests on `l/{name}`.
+  SERVER_KIND_ENV = 1;
+  // A served model: model requests on `m/{name}`.
+  SERVER_KIND_MODEL = 2;
+}
+
+// A pair connection's limits, stated by the server.
+message ChannelLimits {
+  // The largest request the server takes.
+  uint32 max_message_bytes = 1;
+  // A connection with no authenticated message for this long is closed.
+  uint32 idle_timeout_ms = 2;
+  // Completed requests whose replies the server keeps for a retry.
+  uint32 reply_window = 3;
 }
 
 // The host's datagram path.
@@ -1379,3 +1429,83 @@ message ModelReply {
   }
   EndpointTiming timing = 6;
 }
+
+// A pair request on `l/{name}` or `m/{name}`: client to server, sealed under the connection's up
+// key (kind 24 for `env` and `model`, kind 26 for the rest).
+message ChannelRequest {
+  // Chosen by the client, rising per connection; a retry reuses it.
+  uint64 request_id = 1;
+  // The session's epoch; 0 in a pair.
+  uint64 epoch = 2;
+  // The session's lease token; 0 in a pair.
+  uint64 lease_token = 3;
+  // The sender's monotonic clock, informational.
+  uint64 sent_ns = 4;
+  // Unused by a pair.
+  uint64 tick = 5;
+  oneof op {
+    // The first request of a connection: it confirms the handshake.
+    ChannelHello hello = 10;
+    ChannelKeepAlive keep_alive = 11;
+    ChannelClose close = 12;
+    // Cancels a request in flight.
+    ChannelCancel cancel = 13;
+    // Env servers only.
+    LockstepRequest env = 20;
+    // Model servers only.
+    ModelRequest model = 21;
+  }
+}
+
+// One reply to a pair request: server to client, sealed under the connection's down key (kind 25
+// for `env` and `model`, kind 27 for the rest).
+message ChannelReply {
+  uint64 request_id = 1;
+  // OK when a body is set.
+  CtlStatus status = 2;
+  string message = 3;
+  // The answer's place among the request's answers: 0, 1, 2 ... A working notice carries the
+  // index of the answer still to come.
+  uint32 index = 4;
+  // The request's final reply.
+  bool last = 5;
+  // The sender's monotonic clock, informational.
+  uint64 sent_ns = 6;
+  oneof body {
+    ChannelWelcome welcome = 10;
+    // Interim, never the last: the server is still working on the request.
+    ChannelWorking working = 11;
+    LockstepResponse env = 20;
+    ModelReply model = 21;
+  }
+}
+
+// The client's first request on a connection.
+message ChannelHello {
+  // Features the client implements.
+  repeated string supports = 1;
+  // Features the server must implement.
+  repeated string requires = 2;
+  // The client's build, for the server's logs.
+  string build = 3;
+}
+
+// The answer to `ChannelHello`: the connection is live.
+message ChannelWelcome {
+  // The connection's generation, as in the accept.
+  uint32 generation = 1;
+}
+
+// Holds an idle connection open; answered with an empty OK.
+message ChannelKeepAlive {}
+
+// Ends the connection.
+message ChannelClose {}
+
+// Cancels the named request in flight; it gets no further reply.
+message ChannelCancel {
+  uint64 request_id = 1;
+}
+
+// The server is still working on the request.
+message ChannelWorking {}
