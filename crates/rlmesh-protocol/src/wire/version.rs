@@ -8,7 +8,7 @@
 //! | Features | `Attach.supports/requires`, `AuthorityState.supports`, `PartSpec.requires` | Attach fails with `CtlStatus::Incompatible` if the host lacks a feature the participant requires. |
 //! | Kind table | [`SPEC_VERSION`], in `DeclareParts` | Additive. A host accepts a robot on any table from 1 up to its own and refuses a newer one. |
 //! | Wire revision | [`WIRE_REVISION`], in `HandshakeRequest` and `HandshakeAccept` | Pre-release only. Each side refuses a peer on another revision or none (0). Both refuse with `CtlStatus::Incompatible`, naming both revisions. |
-//! | Pair revision | [`PAIR_REVISION`], in a pair's `HandshakeRequest` and `HandshakeAccept` | The pair channel's own revision. A server refuses a request on another with `CtlStatus::Incompatible`; a client refuses such an accept. Both name both revisions. |
+//! | Pair revision | [`PAIR_REVISION`], in a pair's `HandshakeRequest` and `HandshakeAccept` | The pair channel's own revision. A server refuses a request on another with `CtlStatus::Incompatible`; a client refuses such an accept. Both name both revisions. A driver from before the pair ([`PAIR_SINCE_WIRE_REVISION`]) waits for a session host that never answers; the pair server warns of it ([`session_participant_at_pair`]). |
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -36,6 +36,10 @@ pub const WIRE_REVISION: u32 = 3;
 /// without touching the pair. A client refuses a server on another revision,
 /// naming both. Frozen at 0.2.0.
 pub const PAIR_REVISION: u32 = 1;
+
+/// The first session wire revision whose releases serve an env on the pair channel. A driver
+/// on an earlier one dials a served env as a robot session and waits for its host.
+pub const PAIR_SINCE_WIRE_REVISION: u32 = 3;
 
 /// The workflow editions this build knows, oldest first: the names a participant can declare.
 pub const WORKFLOW_EDITIONS: &[&str] = &["2026.12"];
@@ -81,6 +85,25 @@ pub fn participant_revision_mismatch(participant: &str, revision: u32) -> Option
             wire_revision_name(WIRE_REVISION),
         )
     })
+}
+
+/// Why the pair server `server` serving `kind` cannot serve `participant`, which waits at its
+/// address for a robot session's host: such a driver is from before the pair channel, and its
+/// build cannot say so itself.
+pub fn session_participant_at_pair(
+    participant: &str,
+    server: &str,
+    kind: crate::wire::ServerKind,
+) -> String {
+    let before = PAIR_SINCE_WIRE_REVISION - 1;
+    format!(
+        "participant {participant} waits here for a robot session's host, but {server} serves \
+         {kind} on the pair channel, on pair revision {PAIR_REVISION} and session wire revision \
+         {WIRE_REVISION} ({}): a driver on session wire revision {before} ({}) or earlier dials \
+         it as a robot session and times out; rebuild both from the same release",
+        wire_revision_name(WIRE_REVISION),
+        wire_revision_name(before),
+    )
 }
 
 /// A robot's `Attach.supports` asks for its device view, which a host
@@ -198,6 +221,18 @@ mod tests {
                 "participant eye-3 speaks session wire revision 4 (a later pre-release); this \
                  host speaks revision 3 (no lobby); rebuild both from the same release"
             )
+        );
+    }
+
+    #[test]
+    fn a_session_participant_at_a_pair_server_hears_both_revisions() {
+        assert_eq!(
+            session_participant_at_pair("driver-1", "env", crate::wire::ServerKind::Env),
+            "participant driver-1 waits here for a robot session's host, but env serves an env \
+             on the pair channel, on pair revision 1 and session wire revision 3 (no lobby): a \
+             driver on session wire revision 2 (declared editions: 0.2.0-alpha.2 to \
+             0.2.0-alpha.7) or earlier dials it as a robot session and times out; rebuild both \
+             from the same release"
         );
     }
 
