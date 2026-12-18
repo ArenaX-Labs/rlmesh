@@ -664,7 +664,7 @@ async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid
 /// starting over with two handshakes.
 #[cfg(feature = "x25519-mlkem768-experimental")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_busy_dial_keeps_its_suite_redial_across_attempts_of_one_budget() {
+async fn a_busy_hybrid_dial_keeps_its_suite_redial_across_attempts_of_one_budget() {
     use rlmesh_session::channel::DialBudget;
     use rlmesh_session::crypto::Security;
     use rlmesh_session::crypto::suite::{Suite, Suites};
