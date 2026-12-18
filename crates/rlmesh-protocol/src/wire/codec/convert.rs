@@ -89,6 +89,7 @@ pub(super) fn clock_mode_to_pb(mode: ClockMode) -> pb::ClockMode {
     match mode {
         ClockMode::Wall => pb::ClockMode::Wall,
         ClockMode::Virtual => pb::ClockMode::Virtual,
+        ClockMode::Stepped => pb::ClockMode::Stepped,
     }
 }
 
@@ -96,6 +97,7 @@ pub(super) fn clock_mode_from_pb(raw: i32) -> Result<ClockMode, WireError> {
     match pb::ClockMode::try_from(raw) {
         Ok(pb::ClockMode::Wall | pb::ClockMode::Unspecified) => Ok(ClockMode::Wall),
         Ok(pb::ClockMode::Virtual) => Ok(ClockMode::Virtual),
+        Ok(pb::ClockMode::Stepped) => Ok(ClockMode::Stepped),
         Err(_) => Err(bad_enum("clock mode", raw)),
     }
 }

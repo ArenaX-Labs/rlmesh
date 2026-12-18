@@ -245,6 +245,7 @@ pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Resul
     into.clock_mode = match pb::ClockMode::try_from(clock_mode) {
         Ok(pb::ClockMode::Wall | pb::ClockMode::Unspecified) => ClockMode::Wall,
         Ok(pb::ClockMode::Virtual) => ClockMode::Virtual,
+        Ok(pb::ClockMode::Stepped) => ClockMode::Stepped,
         Err(_) => return Err(unread(Unread::Malformed("clock mode"))),
     };
     into.leases.truncate(n_leases);

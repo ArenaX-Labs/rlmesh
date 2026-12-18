@@ -80,8 +80,10 @@ pub enum ClockMode {
     /// The host's monotonic clock plus per-participant mappings.
     #[default]
     Wall,
-    /// `tick × tick_ns`, advanced by the host tick by tick.
+    /// `tick × tick_ns`, advanced by the host tick by tick. Reserved: nothing sends it.
     Virtual,
+    /// Stepped: an env advances one tick per step request and waits between them.
+    Stepped,
 }
 
 /// Why a mode changed, an edge or the host went SAFE, or a lease ended: one

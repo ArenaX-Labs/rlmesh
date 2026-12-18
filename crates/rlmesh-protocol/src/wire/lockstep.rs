@@ -125,9 +125,9 @@ pub struct LockstepDescription {
     pub parts: Vec<PartSpec>,
     /// The kind table version the parts follow.
     pub spec_version: u32,
-    /// The clocks it runs under.
+    /// The clocks it runs under; a decoded description omits values this build does not know.
     pub clocks: Vec<ClockMode>,
-    /// Its own action chunk, in ticks (0 or 1: none).
+    /// The ticks one step request advances (0 or 1: one).
     pub chunk_ticks: u32,
     /// Its tick rate in Hz (0: undeclared).
     pub tick_hz: f64,

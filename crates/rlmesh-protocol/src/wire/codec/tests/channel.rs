@@ -298,7 +298,38 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         decode_channel_reply(Bytes::from(encode_channel_reply(&unset))).expect("decode"),
         unset
     );
+    let stepped = ChannelReply {
+        result: Ok(Some(ChannelBody::Answer(Answer::EnvDescription(Box::new(
+            LockstepDescription {
+                clocks: vec![ClockMode::Stepped],
+                chunk_ticks: 16,
+                lanes: 1,
+                ..LockstepDescription::default()
+            },
+        ))))),
+        ..unset
+    };
+    assert_eq!(
+        decode_channel_reply(Bytes::copy_from_slice(
+            g.add("channel_reply", &encode_channel_reply(&stepped))
+        ))
+        .expect("decode"),
+        stepped
+    );
     g.check();
+
+    let later = pb::LockstepDescription {
+        clocks: vec![
+            pb::ClockMode::Unspecified as i32,
+            99,
+            pb::ClockMode::Stepped as i32,
+            pb::ClockMode::Wall as i32,
+        ],
+        ..pb::LockstepDescription::default()
+    };
+    let decoded =
+        super::super::channel::description_from_pb(later).expect("a later clock is skipped");
+    assert_eq!(decoded.clocks, vec![ClockMode::Stepped, ClockMode::Wall]);
 
     let describe = pb::LockstepRequest {
         request_id: 1,

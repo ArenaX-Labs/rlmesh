@@ -33,11 +33,15 @@ enum PriorityClass {
   PRIORITY_CLASS_SAFETY = 4;
 }
 
-// How session time advances.
+// How time advances.
 enum ClockMode {
   CLOCK_MODE_UNSPECIFIED = 0;
+  // The wall clock: time passes whether or not anyone asks.
   CLOCK_MODE_WALL = 1;
+  // Reserved and unused: nothing sends it.
   CLOCK_MODE_VIRTUAL = 2;
+  // Stepped: an env advances one tick per step request and waits between them.
+  CLOCK_MODE_STEPPED = 3;
 }
 
 message ParticipantInfo {
@@ -1254,9 +1258,10 @@ message LockstepDescription {
   repeated PartSpec parts = 1;
   // The kind table version the parts follow.
   uint32 spec_version = 2;
-  // The clocks it runs under.
+  // The clocks it runs under. A driver refuses an env that lists none a run needs, and skips
+  // values it does not know.
   repeated ClockMode clocks = 3;
-  // Its own action chunk, in ticks (0 or 1: none).
+  // The ticks one step request advances (0 or 1: one). A driver refuses a chunk it cannot run.
   uint32 chunk_ticks = 4;
   // Its tick rate in Hz (0: undeclared).
   double tick_hz = 5;

@@ -105,7 +105,9 @@ fn description_to_pb(d: &LockstepDescription) -> pb::LockstepDescription {
     }
 }
 
-fn description_from_pb(d: pb::LockstepDescription) -> Result<LockstepDescription, WireError> {
+pub(super) fn description_from_pb(
+    d: pb::LockstepDescription,
+) -> Result<LockstepDescription, WireError> {
     Ok(LockstepDescription {
         parts: d
             .parts
@@ -116,8 +118,9 @@ fn description_from_pb(d: pb::LockstepDescription) -> Result<LockstepDescription
         clocks: d
             .clocks
             .into_iter()
-            .map(clock_mode_from_pb)
-            .collect::<Result<_, _>>()?,
+            .filter(|&raw| raw != pb::ClockMode::Unspecified as i32)
+            .filter_map(|raw| clock_mode_from_pb(raw).ok())
+            .collect(),
         chunk_ticks: d.chunk_ticks,
         tick_hz: d.tick_hz,
         lanes: d.lanes,
