@@ -1142,6 +1142,105 @@ mod play {
         );
     }
 
+    /// A model answering every row with a chunk of four of one action.
+    struct Fours;
+
+    #[async_trait::async_trait]
+    impl crate::model::ModelHandler for Fours {
+        async fn predict(
+            &mut self,
+            observation: crate::model::ModelObservation,
+        ) -> crate::Result<Vec<rlmesh_spaces::SpaceValue>> {
+            Ok(self.predict_chunked(observation).await?.actions)
+        }
+
+        async fn predict_chunked(
+            &mut self,
+            observation: crate::model::ModelObservation,
+        ) -> crate::Result<crate::model::PredictFrames> {
+            let rows = vec![crate::lockstep::served::tests::value(1.0, 0.0); observation.num_envs];
+            Ok(crate::model::PredictFrames {
+                actions: rows.clone(),
+                replay: vec![rows; 3],
+            })
+        }
+    }
+
+    /// Hooks that read no tick and count the steps applied.
+    #[derive(Default)]
+    struct Applied(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::run::runtime::RuntimeHooks for Applied {
+        async fn step_completed(
+            &self,
+            _event: crate::run::runtime::hooks::StepCompletedEvent,
+        ) -> Result<(), crate::run::runtime::hooks::HookError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn stream_needs(
+            &self,
+            _route: &crate::run::runtime::hooks::RuntimeEnvContext,
+        ) -> crate::run::runtime::StreamNeeds {
+            crate::run::runtime::StreamNeeds::none()
+        }
+    }
+
+    /// Runs a driver at a cadence of 4 on a one-lane env whose plays answer `reply`, returning
+    /// the run's error, if any, and the steps it applied.
+    async fn drive_lying(reply: LockstepTicks) -> (Result<(), String>, usize) {
+        let gym = served(Arc::new(Ticker::new(1, 100)));
+        let map = gym.map().clone();
+        let contract = map.info.contract.clone();
+        let handler: Arc<dyn LockstepHandler> = Arc::new(Lying(gym, reply));
+        let client = crate::lockstep::LockstepClient::new(
+            Arc::new(DirectLink::new(Arc::downgrade(&handler))),
+            map,
+            rlmesh_session::wire::Epoch(0),
+            rlmesh_session::wire::LeaseToken(0),
+        );
+        let spec = crate::run::runtime::RuntimeSessionSpec {
+            session_id: "lying".into(),
+            env_id: "lying".into(),
+            env_component_id: "env".into(),
+            model_component_id: "model".into(),
+            driver_defaults: crate::editions::DriverDefaults::of(
+                crate::editions::Edition::E2026_12,
+            ),
+            env_contract: contract.clone(),
+            num_envs: 1,
+            episode_seeds: Vec::new(),
+            base_seed: Some(1),
+            seed_key: String::new(),
+            max_episodes: Some(1),
+            trial_index_base: None,
+            max_episode_steps: Some(8),
+            max_episode_seconds: None,
+            close_env_on_end: false,
+            close_model_on_end: false,
+            subset_step: false,
+            limits: Default::default(),
+        };
+        let hooks = Arc::new(Applied::default());
+        let ran = crate::run::runtime::RuntimeDriver::new(
+            spec,
+            crate::model::local::LockstepEnv::new(client),
+            Fours,
+            contract,
+            Arc::clone(&hooks) as Arc<dyn crate::run::runtime::RuntimeHooks>,
+        )
+        .with_schedule(crate::run::runtime::ChunkSchedule::new(4, 0, 1, None).unwrap())
+        .run()
+        .await;
+        drop(handler);
+        (
+            ran.map(drop).map_err(|err| err.to_string()),
+            hooks.0.load(Ordering::SeqCst),
+        )
+    }
+
     /// An env handler whose plays answer with `ticks` as the last reply.
     struct Lying(GymEnv, LockstepTicks);
 
@@ -1162,6 +1261,59 @@ mod play {
             _cancel: &CancellationToken,
         ) -> Result<LockstepTicks, GymError> {
             Ok(self.1.clone())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_driver_applies_no_tick_of_a_final_reply_that_does_not_check() {
+        use rlmesh_session::wire::{PlayEnd, TickParts};
+        use rlmesh_spaces::leaves::encode_leaf_slab;
+
+        use crate::lockstep::served::tests::{space, value};
+        let map = served(Arc::new(Ticker::new(1, 100))).map().clone();
+        let observation = |tick: u32| TickParts {
+            tick,
+            parts: crate::lockstep::served::tagged(
+                &map.observation,
+                crate::lockstep::map::pack(
+                    &map.observation,
+                    &encode_leaf_slab(&[value(0.0, 0.0)], &space()).unwrap(),
+                    1,
+                )
+                .unwrap(),
+            ),
+        };
+        let ticks = |count: u32, observed: Vec<TickParts>, played: u32| LockstepTicks {
+            first: 0,
+            count,
+            reward: Bytes::from(vec![0_u8; 8 * count as usize]),
+            terminated: Bytes::from(vec![0_u8; count as usize]),
+            truncated: Bytes::from(vec![0_u8; count as usize]),
+            info_json: vec![String::new(); count as usize],
+            timing: vec![Default::default(); count as usize],
+            observations: observed,
+            renders: Vec::new(),
+            end: Some(PlayEnd {
+                played,
+                stop: PlayStop::Count,
+            }),
+        };
+        let cases = [
+            (
+                "claims fewer ticks than it carries",
+                ticks(4, vec![observation(3)], 3),
+            ),
+            ("leaves out the stop observation", ticks(4, Vec::new(), 4)),
+            (
+                "carries a tick past the request",
+                ticks(5, vec![observation(4)], 5),
+            ),
+        ];
+        for (name, reply) in cases {
+            let (ran, applied) = drive_lying(reply).await;
+            let err = ran.expect_err(name);
+            assert!(err.contains("a play's reply"), "{name}: {err}");
+            assert_eq!(applied, 0, "{name}: no tick of the reply reached the run");
         }
     }
 

@@ -748,8 +748,22 @@ where
                 observed,
             )
             .await;
+        let failed = groups[gid]
+            .play
+            .as_mut()
+            .filter(|play| play.generation == generation && !play.dropped && play.over())
+            .and_then(|play| match play.done.take() {
+                Some(Err(err)) => Some(err.at_step(play.awaited)),
+                done => {
+                    play.done = done;
+                    None
+                }
+            });
         self.retire_play(gid, groups, telemetry);
-        result
+        match failed {
+            Some(err) => Err(err),
+            None => result,
+        }
     }
 
     /// Takes back the env a play held, and starts the reset that waited for it.
@@ -784,6 +798,10 @@ where
         {
             if play.drained {
                 failed = Some(early_end(result, play.applied, play.awaited));
+            } else if play.over()
+                && let Err(err) = result
+            {
+                failed = Some(err.at_step(play.awaited));
             } else {
                 play.done = Some(result);
             }
@@ -812,11 +830,6 @@ where
         let Some(play) = group.play.take() else {
             return;
         };
-        if let Some(Err(err)) = &play.done
-            && !play.dropped
-        {
-            tracing::debug!(%err, "a play ended with an error after its last tick was applied");
-        }
         record_op(
             telemetry,
             SRC_PLAY,

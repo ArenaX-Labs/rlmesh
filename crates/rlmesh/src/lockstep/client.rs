@@ -423,16 +423,24 @@ impl LockstepClient {
             width,
             out,
             asks,
+            count,
             next: 0,
             ended: false,
             unseen: None,
+            held: Vec::new(),
         };
         let last = self.inner.link.play(play, &mut sink).await?;
         let end = last
             .end
             .ok_or_else(|| GymError::Malformed("a play's last reply has no end".into()))?;
-        sink.send(last)?;
+        for tick in self.ticks(last, width)? {
+            sink.check(&tick)?;
+            sink.held.push(tick);
+        }
         sink.check_end(end, count)?;
+        for tick in std::mem::take(&mut sink.held) {
+            (sink.out)(tick)?;
+        }
         Ok(end)
     }
 
@@ -501,12 +509,17 @@ struct Ticks<'a, 'o> {
     width: usize,
     out: &'o mut (dyn FnMut(LeafTick) -> Result<(), GymError> + Send),
     asks: PlayAsks,
+    /// The ticks the play asked for.
+    count: u32,
     /// The offset the next tick must have.
     next: u32,
     /// A tick so far ended an episode.
     ended: bool,
-    /// The last tick handed on carried no observation.
+    /// The last tick checked carried no observation.
     unseen: Option<u32>,
+    /// Ticks checked and not handed on: the last a play may run and one that ended an episode,
+    /// which wait for the play's end to be checked too.
+    held: Vec<LeafTick>,
 }
 
 impl Ticks<'_, '_> {
@@ -515,6 +528,12 @@ impl Ticks<'_, '_> {
     }
 
     fn check(&mut self, tick: &LeafTick) -> Result<(), GymError> {
+        if tick.offset >= self.count {
+            return Err(Self::bad(format!(
+                "carries tick {} of a play of {} ticks",
+                tick.offset, self.count
+            )));
+        }
         if tick.offset != self.next {
             return Err(Self::bad(format!(
                 "carries tick {} where tick {} comes next",
@@ -587,9 +606,16 @@ impl Ticks<'_, '_> {
 
 impl TickOut for Ticks<'_, '_> {
     fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError> {
+        if ticks.end.is_some() {
+            return Err(Self::bad("ends the play before its last reply".into()));
+        }
         for tick in self.client.ticks(ticks, self.width)? {
             self.check(&tick)?;
-            (self.out)(tick)?;
+            if self.ended || tick.offset + 1 == self.count || !self.held.is_empty() {
+                self.held.push(tick);
+            } else {
+                (self.out)(tick)?;
+            }
         }
         Ok(())
     }
