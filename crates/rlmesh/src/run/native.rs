@@ -1,6 +1,6 @@
 //! `Model::run` on the native runtime loop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use crate::recorder::artifacts::{ArtifactTap, EpisodeArtifacts};
@@ -362,6 +362,7 @@ async fn run_body(
     if plan.budget == 0 {
         return Ok(RunResult::default());
     }
+    let chunk_safe = hooks.as_deref().is_some_and(|hooks| hooks.chunk_safe());
     let (port, mut queue) = caller_channel();
     let mut env = env.0;
     let mut adapted = None;
@@ -464,6 +465,7 @@ async fn run_body(
     let runtime_hooks: Arc<dyn RuntimeHooks> = match &relay {
         Some(relay) => {
             relay.attach(port.clone());
+            relay.declare(chunk_safe, is_local);
             Arc::clone(relay) as Arc<dyn RuntimeHooks>
         }
         None => Arc::new(crate::run::runtime::NoopRuntimeHooks),
@@ -610,13 +612,20 @@ struct Group {
     actions: Option<Vec<Value>>,
 }
 
+/// A transformed action of one env index, waiting for its `action_received`.
+pub(super) struct Acted {
+    pub(super) episode_ids: Vec<String>,
+    pub(super) step: i64,
+    pub(super) actions: Vec<Value>,
+}
+
 #[derive(Default)]
-struct RelayState {
+pub(super) struct RelayState {
     episodes: HashMap<String, Episode>,
     groups: HashMap<i32, Group>,
     results: Vec<EpisodeResult>,
     observed: HashMap<i32, Vec<Value>>,
-    acted: HashMap<i32, Vec<Value>>,
+    pub(super) acted: HashMap<i32, VecDeque<Acted>>,
     success_keys: Vec<String>,
     /// The word for how each env index's last step ended its episode, shown until its next step,
     /// so the first frame of a new episode still shows how the last one ended.
@@ -643,10 +652,27 @@ pub(crate) struct HookRelay {
     context: Arc<LibraryContext>,
     flows: Mutex<Flows>,
     artifacts: Mutex<Option<ArtifactTap>>,
+    chunk_safe: std::sync::atomic::AtomicBool,
+    env_local: std::sync::atomic::AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// The transformed action `event` carries: the oldest one queued for its env index, episodes and
+/// step. Older entries are dropped: their action never reached the env.
+pub(super) fn take_acted(
+    state: &mut RelayState,
+    event: &ActionReceivedEvent,
+) -> Option<Vec<Value>> {
+    let queue = state.acted.get_mut(&event.env_index)?;
+    while let Some(acted) = queue.pop_front() {
+        if acted.step == event.step && acted.episode_ids == event.episode_ids {
+            return Some(acted.actions);
+        }
+    }
+    None
 }
 
 fn decode_lanes(
@@ -672,7 +698,17 @@ impl HookRelay {
             context,
             flows: Mutex::default(),
             artifacts: Mutex::default(),
+            chunk_safe: std::sync::atomic::AtomicBool::new(false),
+            env_local: std::sync::atomic::AtomicBool::new(true),
         }
+    }
+
+    /// Takes what the run's hooks declare, and whether the run's env is an object in this
+    /// process, for [`RuntimeHooks::stream_needs`].
+    fn declare(&self, chunk_safe: bool, env_local: bool) {
+        use std::sync::atomic::Ordering;
+        self.chunk_safe.store(chunk_safe, Ordering::Relaxed);
+        self.env_local.store(env_local, Ordering::Relaxed);
     }
 
     async fn record(
@@ -842,6 +878,15 @@ impl HookRelay {
 
 #[async_trait]
 impl RuntimeHooks for HookRelay {
+    fn stream_needs(&self) -> crate::run::runtime::StreamNeeds {
+        use std::sync::atomic::Ordering;
+        let mut needs = crate::run::runtime::StreamNeeds::unknown();
+        needs.chunk_safe =
+            self.chunk_safe.load(Ordering::Relaxed) && !self.env_local.load(Ordering::Relaxed);
+        needs.transforms_actions = !needs.chunk_safe;
+        needs
+    }
+
     fn directive(&self, episode_id: Option<&str>) -> Flow {
         let mut flows = lock(&self.flows);
         let Some(episode_id) = episode_id else {
@@ -1046,8 +1091,16 @@ impl RuntimeHooks for HookRelay {
                 |hooks, episode, step, value| hooks.transform_action(episode, step, value),
             )
             .await?;
-        Ok(out.and_then(|(values, leaves)| {
-            lock(&self.state).acted.insert(event.env_index, values);
+        Ok(out.and_then(|(actions, leaves)| {
+            lock(&self.state)
+                .acted
+                .entry(event.env_index)
+                .or_default()
+                .push_back(Acted {
+                    episode_ids: event.episode_ids.clone(),
+                    step: event.step,
+                    actions,
+                });
             leaves
         }))
     }
@@ -1061,10 +1114,10 @@ impl RuntimeHooks for HookRelay {
             self.record(move |artifacts| artifacts.action(&recorded))
                 .await;
         }
+        let acted = take_acted(&mut lock(&self.state), &event);
         let Some(leaves) = event.action else {
             return Ok(());
         };
-        let acted = lock(&self.state).acted.remove(&event.env_index);
         let decoded = match acted {
             Some(actions) => Ok(actions),
             None => decode_lanes(leaves, &event.action_space, event.episode_ids.len()),

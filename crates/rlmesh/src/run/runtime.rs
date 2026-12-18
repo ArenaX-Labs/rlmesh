@@ -23,7 +23,8 @@ pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transfor
 pub use hooks::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, LogEvent, LogLevel,
     NoopRuntimeHooks, ObservationEmittedEvent, RuntimeEnvContext, RuntimeHooks, SessionEndedEvent,
-    SessionFailedEvent, SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent,
+    SessionFailedEvent, SessionStartedEvent, StepCompletedEvent, StreamNeeds,
+    TelemetrySnapshotEvent,
 };
 pub use rlmesh_protocol::chunk_schedule::{
     ChunkSchedule, MAX_REPLAN_EVERY, ScheduleProblem, ScheduleRefused,

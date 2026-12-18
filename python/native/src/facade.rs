@@ -300,6 +300,18 @@ impl PyFacadeHooks {
 }
 
 impl RunHooks for PyFacadeHooks {
+    fn chunk_safe(&self) -> bool {
+        self.relay.as_ref().is_some_and(|relay| {
+            Python::attach(|py| {
+                relay
+                    .bind(py)
+                    .call_method0("chunk_safe")
+                    .and_then(|safe| safe.extract::<bool>())
+                    .unwrap_or(false)
+            })
+        })
+    }
+
     fn on_run_start(&mut self, context: Arc<dyn RunContext>) -> rlmesh::Result<()> {
         let flow = self.asked(|py, relay| {
             relay.call_method1("start", (Py::new(py, PyRunContext { inner: context })?,))

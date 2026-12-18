@@ -158,6 +158,14 @@ pub trait RunHooks: Send {
     fn artifacts(&mut self) -> Option<crate::recorder::artifacts::ArtifactTap> {
         None
     }
+
+    /// Whether the hook transforms nothing and reaches the env only through its callbacks, so
+    /// a run against a remote env may play chunks of ticks on the env's side: every callback
+    /// still comes in tick order with every tick's observation.
+    #[doc(hidden)]
+    fn chunk_safe(&self) -> bool {
+        false
+    }
 }
 
 /// What a run exposes to its hooks.
