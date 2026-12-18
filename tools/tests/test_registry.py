@@ -41,3 +41,34 @@ def test_a_mutants_crate_outside_the_workspace_fails() -> None:
     manifest = {**REGISTRY.manifest, "mutants": {"rlmesh-gone": {}}}
     with pytest.raises(ValueError, match="rlmesh-gone, not a workspace crate"):
         _ = replace(REGISTRY, manifest=manifest).mutants
+
+
+def test_a_release_label_comes_from_the_binding_the_integration_or_the_api_table() -> (
+    None
+):
+    registry = load()
+    manifest = {
+        "bindings": {"one": {"label": "stable"}, "two": {}},
+        "integrations": {"three": {"label": "experimental"}},
+        "api": {"two": {"stability": "Preview"}, "four": {"stability": "Experimental"}},
+    }
+    synthetic = replace(registry, manifest=manifest)
+    assert [
+        synthetic.release_label(n) for n in ("one", "two", "three", "four", "five")
+    ] == [
+        "stable",
+        "preview",
+        "experimental",
+        "experimental",
+        "unreleased",
+    ]
+    with pytest.raises(ValueError, match=r"\[bindings.bad\].label is 'beta'"):
+        replace(
+            registry, manifest={"bindings": {"bad": {"label": "beta"}}}
+        ).release_label("bad")
+
+
+def test_every_measured_binding_has_a_release_label() -> None:
+    registry = load()
+    assert registry.release_label("python") == "stable"
+    assert registry.release_label("rust") == "preview"

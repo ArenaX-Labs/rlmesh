@@ -39,6 +39,7 @@ summary = "Early access. The header-only C++17 wrapper over the C ABI is experim
 # workspace crates it is built from: a change to one, or to a crate one depends on, affects it.
 [bindings.python]
 path = "python"
+label = "stable"
 crates = ["rlmesh-python"]
 inputs = ["pyproject.toml", "uv.lock"]
 package = "python/src/rlmesh"
@@ -135,6 +136,11 @@ inputs = ["tools/rlmesh_api_surface", "docs/specs/language-parity"]
 test = "check:parity"
 affected = true
 
+[suites.conformance]
+inputs = ["conformance", "crates/rlmesh/conformance"]
+test = "conformance"
+affected = true
+
 [suites.capabilities]
 inputs = ["tools/rlmesh_api_surface", "conformance"]
 test = "check:capabilities"
@@ -194,6 +200,21 @@ no_io = ["crates/rlmesh-session/src/host/state.rs", "crates/rlmesh-session/src/h
 # The conformance catalogue: every `[capability."<id>"]` a public API tag may name.
 [conformance]
 path = "conformance"
+
+# A measured binding's conformance program: run in this process (`in_process`), or as `command`
+# after `build`. Its results are stale when a file under its crates, their workspace
+# dependencies, `inputs` or the conformance folder changes.
+[conformance.programs.python]
+in_process = "conformance.programs.python:Program"
+command = ["python", "-m", "conformance.programs.python"]
+crates = ["rlmesh-python"]
+inputs = ["python/src", "pyproject.toml", "uv.lock"]
+
+[conformance.programs.rust]
+build = ["cargo", "build", "--quiet", "-p", "rlmesh", "--example", "conformance_program"]
+command = ["target/debug/examples/conformance_program"]
+crates = ["rlmesh"]
+inputs = []
 
 # Features built and tested apart from the default set until they ship.
 [fenced.gateway]

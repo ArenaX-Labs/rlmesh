@@ -253,6 +253,21 @@ class Registry:
             remaining -= set(ready)
         return order
 
+    def release_label(self, name: str) -> str:
+        """The release label of a measured binding or integration.
+
+        `label` in its `[bindings.*]` or `[integrations.*]` table, else the lowercased
+        `stability` of its `[api.*]` table, else `unreleased`.
+        """
+        for table in ("bindings", "integrations"):
+            raw = self.manifest.get(table, {}).get(name)
+            if raw is not None and "label" in raw:
+                return _label(raw["label"], f"[{table}.{name}].label")
+        api = self.manifest.get("api", {}).get(name)
+        if api is not None and "stability" in api:
+            return _label(api["stability"].lower(), f"[api.{name}].stability")
+        return "unreleased"
+
     def version_files(self) -> list[VersionFile]:
         """Every file outside the Cargo manifests that carries the release version."""
         return [
@@ -330,6 +345,17 @@ def pep440(version: str) -> str:
             base, suffix = version.split(tag, 1)
             return f"{base}{short}{suffix}"
     return version
+
+
+RELEASE_LABELS = ("stable", "preview", "experimental", "unreleased")
+
+
+def _label(value: str, where: str) -> str:
+    if value not in RELEASE_LABELS:
+        raise ValueError(
+            f"{where} is {value!r}; a release label is one of {', '.join(RELEASE_LABELS)}"
+        )
+    return value
 
 
 def under(path: str, prefix: str) -> bool:
