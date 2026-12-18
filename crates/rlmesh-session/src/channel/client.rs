@@ -931,7 +931,7 @@ async fn hello(
 /// otherwise whether it is allowed so.
 pub(super) fn check_dial_policy(options: &DialOptions) -> Result<bool, Error> {
     let suites = super::allowed_suites(options.suites.as_ref())?;
-    let allow = options.post_quantum_integrity || super::pq_integrity_from_env();
+    let allow = options.post_quantum_integrity || super::pq_integrity_from_env()?;
     super::check_suite_policy(&suites, options.min_security, allow)?;
     Ok(allow)
 }

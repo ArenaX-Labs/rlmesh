@@ -82,3 +82,18 @@ def test_serving_hands_the_suites_to_the_server(
     )
     assert status == 0
     assert seen == ["classical"]
+
+
+def test_the_suites_variable_empty_or_only_whitespace_is_unset_but_an_empty_flag_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for blank in ("", "  ", "\t"):
+        assert serve._parse(["pkg:Model"], {"RLMESH_PAIR_SUITES": blank}).suites is None
+    assert (
+        serve._parse(["pkg:Model"], {"RLMESH_PAIR_SUITES": " classical, "}).suites
+        == "classical,"
+    )
+    with pytest.raises(SystemExit) as exited:
+        serve._parse(["pkg:Model", "--suites", " , "], {})
+    assert exited.value.code == 2
+    assert "RLMESH_PAIR_SUITES" in capsys.readouterr().err

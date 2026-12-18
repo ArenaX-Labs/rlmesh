@@ -310,3 +310,47 @@ async fn a_hybrid_guess_its_own_list_leaves_out_is_refused_never_replaced() {
     assert!(err.to_string().contains("leave out"), "{err}");
     assert_eq!(serving.stats().handshakes, before, "nothing sent");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(unsafe_code)]
+async fn invalid_pair_variables_are_errors_naming_them_and_blank_ones_are_unset() {
+    use rlmesh_session::channel::{PQ_INTEGRITY_VAR, pq_integrity_from_env, suites_from_env};
+    let _env = ENV.lock().await;
+    let set = |var: &str, value: &std::ffi::OsStr| {
+        // SAFETY: every test in this binary that reads the environment holds `ENV`.
+        unsafe { std::env::set_var(var, value) }
+    };
+    for blank in ["", "   ", "\t"] {
+        set(SUITES_VAR, blank.as_ref());
+        assert_eq!(suites_from_env().unwrap(), None, "{blank:?}");
+        set(PQ_INTEGRITY_VAR, blank.as_ref());
+        assert!(!pq_integrity_from_env().unwrap());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = std::ffi::OsStr::from_bytes(b"classical\xff");
+        set(SUITES_VAR, bytes);
+        let err = suites_from_env().unwrap_err().to_string();
+        assert!(err.contains(SUITES_VAR) && err.contains("Unicode"), "{err}");
+        set(PQ_INTEGRITY_VAR, bytes);
+        assert!(
+            pq_integrity_from_env()
+                .unwrap_err()
+                .to_string()
+                .contains(PQ_INTEGRITY_VAR)
+        );
+    }
+    set(PQ_INTEGRITY_VAR, "maybe".as_ref());
+    let err = pq_integrity_from_env().unwrap_err().to_string();
+    assert!(err.contains(PQ_INTEGRITY_VAR), "{err}");
+    for (value, on) in [("1", true), ("Yes", true), ("0", false), ("no", false)] {
+        set(PQ_INTEGRITY_VAR, value.as_ref());
+        assert_eq!(pq_integrity_from_env().unwrap(), on, "{value}");
+    }
+    // SAFETY: as above.
+    unsafe {
+        std::env::remove_var(SUITES_VAR);
+        std::env::remove_var(PQ_INTEGRITY_VAR);
+    }
+}

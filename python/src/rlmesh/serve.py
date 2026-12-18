@@ -560,12 +560,17 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
         parser.error(
             f"{_PROTECTION_VAR} must be one of {', '.join(_PROTECTIONS)}, got {protection!r}"
         )
-    suites = flag_or_var(args.suites, _SUITES_VAR)
+    # The flag is explicit, so an empty one is refused; the variable empty or only whitespace
+    # is unset, as every other entry point reads it.
+    suites = args.suites
+    if suites is None:
+        suites = environ.get(_SUITES_VAR, "").strip() or None
     if suites is not None:
         from ._rlmesh import ServeOptions
 
+        names = [name for name in suites.split(",") if name.strip()]
         try:
-            ServeOptions(suites=suites.split(","))
+            ServeOptions(suites=names)
         except ValueError as exc:
             parser.error(f"{_SUITES_VAR}: {exc}")
     host_identity = bool(environ.get(_HOST_IDENTITY_VAR))

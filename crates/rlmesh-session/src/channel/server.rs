@@ -947,7 +947,7 @@ impl Serving {
         handler: H,
     ) -> Result<Self, Error> {
         let mut config = config;
-        config.post_quantum_integrity |= super::pq_integrity_from_env();
+        config.post_quantum_integrity |= super::pq_integrity_from_env()?;
         config.check().map_err(|why| {
             SessionError::Config(format!("{why} ({}=1 allows it)", super::PQ_INTEGRITY_VAR))
         })?;

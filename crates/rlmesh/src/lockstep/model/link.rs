@@ -708,7 +708,7 @@ impl PairPolicy {
     ) -> Result<Self, GymError> {
         let suites = channel::allowed_suites(suites)?;
         let min_security = crate::lockstep::pair::least(None)?;
-        let post_quantum_integrity = post_quantum_integrity || channel::pq_integrity_from_env();
+        let post_quantum_integrity = post_quantum_integrity || channel::pq_integrity_from_env()?;
         channel::check_suite_policy(&suites, min_security, post_quantum_integrity)?;
         Ok(Self {
             suites,

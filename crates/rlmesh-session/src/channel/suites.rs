@@ -6,21 +6,39 @@ use crate::error::SessionError;
 
 pub use crate::crypto::suite::SUITES_VAR;
 
-/// Set to `1` (or `true`) to let a side whose allowed suites all have a post-quantum key exchange
-/// run with integrity-only payloads, which such a key exchange does not protect.
+/// Set to `1` (or `true`, `yes`) to let a side whose allowed suites all have a post-quantum key
+/// exchange run with integrity-only payloads, which such a key exchange does not protect; `0`,
+/// `false`, `no`, empty or unset leave the guard on. Any other value is refused.
 pub const PQ_INTEGRITY_VAR: &str = "RLMESH_PAIR_ALLOW_PQ_INTEGRITY";
 
-/// The suites [`SUITES_VAR`] names (`None`: unset or empty).
+/// The value of environment variable `var`, trimmed: `None` when unset, empty or only
+/// whitespace, which every entry point reads as unset.
 ///
 /// # Errors
-/// [`SessionError::Config`] naming the variable for an unknown name or an oversized list.
-pub fn suites_from_env() -> Result<Option<Suites>, SessionError> {
-    match std::env::var(SUITES_VAR) {
-        Ok(text) if !text.trim().is_empty() => Suites::parse(&text)
-            .map(Some)
-            .map_err(|err| SessionError::Config(format!("{SUITES_VAR}: {err}"))),
-        _ => Ok(None),
+/// [`SessionError::Config`] naming the variable for a value that is not Unicode (never echoing
+/// its bytes).
+pub(crate) fn env_text(var: &str) -> Result<Option<String>, SessionError> {
+    match std::env::var(var) {
+        Ok(text) if text.trim().is_empty() => Ok(None),
+        Ok(text) => Ok(Some(text.trim().to_owned())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(SessionError::Config(format!("{var} is not valid Unicode")))
+        }
     }
+}
+
+/// The suites [`SUITES_VAR`] names (`None`: unset, empty or only whitespace).
+///
+/// # Errors
+/// [`SessionError::Config`] naming the variable for an unknown name, an oversized list, an
+/// empty entry list (`,`) or a value that is not Unicode.
+pub fn suites_from_env() -> Result<Option<Suites>, SessionError> {
+    env_text(SUITES_VAR)?
+        .map(|text| {
+            Suites::parse(&text).map_err(|err| SessionError::Config(format!("{SUITES_VAR}: {err}")))
+        })
+        .transpose()
 }
 
 /// The suites a side allows: `given`, else what [`SUITES_VAR`] names, else the default
@@ -36,9 +54,18 @@ pub fn allowed_suites(given: Option<&Suites>) -> Result<Suites, SessionError> {
 }
 
 /// Whether [`PQ_INTEGRITY_VAR`] allows post-quantum suites with integrity-only payloads.
-pub fn pq_integrity_from_env() -> bool {
-    std::env::var(PQ_INTEGRITY_VAR)
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+///
+/// # Errors
+/// [`SessionError::Config`] naming the variable for a value other than those it documents.
+pub fn pq_integrity_from_env() -> Result<bool, SessionError> {
+    match env_text(PQ_INTEGRITY_VAR)?.map(|v| v.to_ascii_lowercase()) {
+        None => Ok(false),
+        Some(v) if matches!(v.as_str(), "1" | "true" | "yes") => Ok(true),
+        Some(v) if matches!(v.as_str(), "0" | "false" | "no") => Ok(false),
+        Some(_) => Err(SessionError::Config(format!(
+            "{PQ_INTEGRITY_VAR} must be 1 or 0 (true/false, yes/no)"
+        ))),
+    }
 }
 
 /// Refuses, at start-up, allowed suites that all need a post-quantum key exchange beside
@@ -51,7 +78,7 @@ pub fn check_suite_policy(
     level: Security,
     allow: bool,
 ) -> Result<(), SessionError> {
-    let allow = allow || pq_integrity_from_env();
+    let allow = allow || pq_integrity_from_env()?;
     suite::check_policy(suites, level == Security::Seal, allow)
         .map_err(|why| SessionError::Config(format!("{why} ({PQ_INTEGRITY_VAR}=1 allows it)")))
 }
