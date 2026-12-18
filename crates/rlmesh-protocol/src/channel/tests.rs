@@ -88,8 +88,18 @@ impl Rig {
         seed: u8,
         config: ClientConfig,
     ) -> (Result<ChannelClient, ChannelError>, Vec<u8>) {
+        self.dial_with(seed, seed, config)
+    }
+
+    /// Dials with static key `seed` and the initiator's randomness from `draw`.
+    fn dial_with(
+        &mut self,
+        draw: u8,
+        seed: u8,
+        config: ClientConfig,
+    ) -> (Result<ChannelClient, ChannelError>, Vec<u8>) {
         let (handshake, msg1) = ClientHandshake::start(
-            &mut TestRng::new(seed),
+            &mut TestRng::new(draw),
             &keypair(seed),
             keypair(1).public(),
             config,

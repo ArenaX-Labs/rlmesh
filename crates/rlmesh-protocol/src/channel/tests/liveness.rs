@@ -190,3 +190,61 @@ fn an_idle_server_and_client_send_nothing_unasked() {
     }
     assert_eq!(sent, 1, "one keep-alive per quarter of the idle timeout");
 }
+
+#[test]
+fn an_idle_connection_ends_before_a_late_call_a_late_answer_or_another_hello() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let running = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&running.message);
+    let late = client.request(step(2), rig.now).expect("request");
+    rig.now += IDLE;
+    let (events, got) = rig.send(&late.message);
+    assert!(runs(&events).is_empty(), "{events:?}");
+    assert!(events.contains(&ServerEvent::Ended {
+        generation: 1,
+        reason: EndReason::Idle,
+        cancelled: vec![running.request_id],
+    }));
+    assert!(answered(&events, query).finished);
+    assert!(got.finished && got.messages.is_empty());
+
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let running = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&running.message);
+    rig.now += IDLE;
+    let events = rig
+        .server
+        .reply(1, running.request_id, Ok(frame(1)), true, rig.now);
+    assert_eq!(
+        events,
+        vec![
+            ServerEvent::Finish { query },
+            ServerEvent::Ended {
+                generation: 1,
+                reason: EndReason::Idle,
+                cancelled: vec![running.request_id],
+            }
+        ]
+    );
+
+    let mut rig = Rig::new(ServerKind::Env);
+    rig.join(2, "driver");
+    rig.now += IDLE;
+    let config = rig.client_config("other");
+    let mut other = rig.dial(3, config).0.expect("handshake");
+    let hello = other.hello(rig.now).expect("hello");
+    let (events, got) = rig.send(&hello.message);
+    assert!(events.contains(&ServerEvent::Ended {
+        generation: 1,
+        reason: EndReason::Idle,
+        cancelled: Vec::new(),
+    }));
+    assert_eq!(
+        rig.take(&mut other, &got),
+        vec![Incoming::Welcome { generation: 2 }]
+    );
+}

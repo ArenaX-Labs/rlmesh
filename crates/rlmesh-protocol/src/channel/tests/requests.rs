@@ -27,9 +27,16 @@ fn a_retried_request_gets_its_first_reply_and_never_runs_twice() {
     let lost = answer(&mut rig, 1, out.request_id, 7, true);
     assert!(lost.finished);
 
-    rig.now += DEFAULT_IDLE_TIMEOUT_MS as u64 * 1_000_000;
-    let poll = client.poll(rig.now).expect("poll");
-    assert_eq!(poll.timed_out, vec![out.request_id]);
+    let mut timed_out = Vec::new();
+    for _ in 0..4 {
+        rig.now += DEFAULT_IDLE_TIMEOUT_MS as u64 * 250_000;
+        let poll = client.poll(rig.now).expect("poll");
+        timed_out.extend(poll.timed_out);
+        let keep = poll.keep_alive.expect("a keep-alive");
+        let (_, got) = rig.send(&keep.message);
+        rig.take(&mut client, &got);
+    }
+    assert_eq!(timed_out, vec![out.request_id]);
     let again = client.retry(out.request_id, rig.now).expect("retry");
     assert_ne!(again, out.message, "a new sequence number");
     let (events, got) = rig.send(&again);

@@ -32,7 +32,8 @@ pub struct QueryId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     /// One live connection (an env). The same client's newer connection supersedes it; another
-    /// client is refused `BUSY`.
+    /// client is refused `BUSY`. A client is a static key and a name: every holder of one
+    /// address derives the same key, so the name tells them apart.
     Exclusive,
     /// Up to `max` live connections, each with its own keys (a model).
     Shared {
@@ -44,7 +45,10 @@ pub enum Policy {
 /// Which clients' static keys a server accepts handshakes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Clients {
-    /// Any key: whoever knows the server's static key.
+    /// Any key at all. The server's static key is public, so this admits anyone who can reach
+    /// the request key: on an exclusive server the first such client holds it `BUSY` for
+    /// everyone else, and with the default payload level (`MAC`) anyone on the path can read
+    /// calls and answers. Use it only where reaching the server is itself the access control.
     Any,
     /// Only these keys.
     Only(Vec<[u8; 32]>),
@@ -208,6 +212,9 @@ struct Candidate {
     generation: u32,
     name: ParticipantId,
     key: [u8; 32],
+    /// Its msg 1 and the msg 2 that answered it, for an exact replay.
+    msg1: Vec<u8>,
+    msg2: Vec<u8>,
     up_key_id: u32,
     up: SealReceiver,
     down: SealSender,
@@ -533,6 +540,7 @@ impl ChannelServer {
         request: &[u8],
         now_ns: u64,
     ) -> Result<(Vec<u8>, u32), CtlError> {
+        self.expire(now_ns);
         let address = &self.config.address;
         if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
             return Err(refused(
@@ -569,6 +577,13 @@ impl ChannelServer {
                     request.noise.len()
                 ),
             ));
+        }
+        if let Some(held) = self
+            .candidates
+            .iter()
+            .find(|c| c.msg1 == request.noise && c.name == request.client)
+        {
+            return Ok((held.msg2.clone(), held.generation));
         }
         let prologue = address
             .prologue(&request.client)
@@ -618,7 +633,6 @@ impl ChannelServer {
         self.last_generation = generation;
         self.last_key_id = down_key_id;
         let (down, up) = keys.into_pair_server(up_key_id, down_key_id, self.config.security);
-        self.expire(now_ns);
         while self.candidates.len() >= self.config.candidates {
             self.candidates.pop_front();
             self.counters.candidates_evicted += 1;
@@ -627,12 +641,26 @@ impl ChannelServer {
             generation,
             name: request.client,
             key,
+            msg1: request.noise,
+            msg2: msg2.clone(),
             up_key_id,
             up,
             down,
             expires_ns: now_ns.saturating_add(self.config.handshake_timeout_ns),
         });
         Ok((msg2, generation))
+    }
+
+    /// Ends every connection idle at `now_ns`, so nothing later in the same call reaches it.
+    fn expire_idle(&mut self, now_ns: u64, out: &mut Vec<ServerEvent>) {
+        let idle = self.idle_ns();
+        while let Some(at) = self
+            .live
+            .iter()
+            .position(|c| now_ns.saturating_sub(c.last_heard_ns) >= idle)
+        {
+            self.end(at, EndReason::Idle, out);
+        }
     }
 
     fn expire(&mut self, now_ns: u64) {
@@ -649,6 +677,7 @@ impl ChannelServer {
     pub fn receive(&mut self, query: QueryId, msg: Vec<u8>, now_ns: u64) -> Vec<ServerEvent> {
         let mut out = Vec::new();
         self.expire(now_ns);
+        self.expire_idle(now_ns, &mut out);
         let Ok(header) = Header::parse(&msg) else {
             self.counters.malformed += 1;
             out.push(ServerEvent::Finish { query });
@@ -713,6 +742,7 @@ impl ChannelServer {
             return;
         };
         let missing = missing_features(&hello.requires, &self.config.supports);
+        let lacking = missing_features(&self.config.requires, &hello.supports);
         let Some(mut candidate) = self.candidates.remove(at) else {
             return;
         };
@@ -724,6 +754,14 @@ impl ChannelServer {
                 CtlStatus::Incompatible,
                 format!(
                     "the client requires {missing:?}, which server {} lacks",
+                    self.config.address.server
+                ),
+            ))
+        } else if !lacking.is_empty() {
+            Some(refused(
+                CtlStatus::Incompatible,
+                format!(
+                    "server {} requires {lacking:?}, which the client lacks",
                     self.config.address.server
                 ),
             ))
@@ -787,28 +825,37 @@ impl ChannelServer {
     }
 
     /// Whether `candidate` may go live under the policy: `None`, after ending the connection
-    /// it supersedes, or the refusal.
+    /// it supersedes and dropping its identity's older candidates, or the refusal. An identity
+    /// is a static key and a client name: every holder of one address derives the same key.
     fn admit(&mut self, candidate: &Candidate, out: &mut Vec<ServerEvent>) -> Option<CtlError> {
         let server = &self.config.address.server;
         match self.config.policy {
             Policy::Exclusive => {
-                let live = self.live.first()?;
-                if live.key != candidate.key {
-                    return Some(refused(
-                        CtlStatus::Busy,
-                        format!("{server} serves another client"),
-                    ));
+                if let Some(live) = self.live.first() {
+                    if live.key != candidate.key || live.name != candidate.name {
+                        return Some(refused(
+                            CtlStatus::Busy,
+                            format!("{server} serves another client"),
+                        ));
+                    }
+                    if live.generation > candidate.generation {
+                        return Some(refused(
+                            CtlStatus::Unauthenticated,
+                            format!(
+                                "generation {} is superseded by generation {}",
+                                candidate.generation, live.generation
+                            ),
+                        ));
+                    }
+                    self.end(0, EndReason::Superseded(candidate.generation), out);
                 }
-                if live.generation > candidate.generation {
-                    return Some(refused(
-                        CtlStatus::Unauthenticated,
-                        format!(
-                            "generation {} is superseded by generation {}",
-                            candidate.generation, live.generation
-                        ),
-                    ));
-                }
-                self.end(0, EndReason::Superseded(candidate.generation), out);
+                let before = self.candidates.len();
+                self.candidates.retain(|c| {
+                    c.key != candidate.key
+                        || c.name != candidate.name
+                        || c.generation > candidate.generation
+                });
+                self.counters.candidates_evicted += (before - self.candidates.len()) as u64;
                 None
             }
             Policy::Shared { max } => (self.live.len() >= max).then(|| {
@@ -1016,6 +1063,7 @@ impl ChannelServer {
         now_ns: u64,
     ) -> Vec<ServerEvent> {
         let mut out = Vec::new();
+        self.expire_idle(now_ns, &mut out);
         let key = &self.request_key;
         let budget = self.config.reply_window_bytes;
         let Some(connection) = self.live.iter_mut().find(|c| c.generation == generation) else {
@@ -1067,14 +1115,7 @@ impl ChannelServer {
     pub fn tick(&mut self, now_ns: u64) -> Vec<ServerEvent> {
         let mut out = Vec::new();
         self.expire(now_ns);
-        let idle = self.idle_ns();
-        while let Some(at) = self
-            .live
-            .iter()
-            .position(|c| now_ns.saturating_sub(c.last_heard_ns) >= idle)
-        {
-            self.end(at, EndReason::Idle, &mut out);
-        }
+        self.expire_idle(now_ns, &mut out);
         let period = self.working_ns();
         let key = &self.request_key;
         for connection in &mut self.live {

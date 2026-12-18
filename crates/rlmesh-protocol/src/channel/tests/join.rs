@@ -160,10 +160,12 @@ fn a_server_refuses_a_key_it_does_not_accept() {
 fn the_server_bounds_its_candidates_and_drops_the_oldest() {
     let mut rig = Rig::new(ServerKind::Env);
     let config = rig.client_config("driver");
-    let (first, _) = rig.dial(2, config.clone());
+    let (first, _) = rig.dial_with(100, 2, config.clone());
     let mut first = first.expect("joined");
-    for _ in 0..DEFAULT_CANDIDATES {
-        rig.dial(2, config.clone()).0.expect("joined");
+    for draw in 0..DEFAULT_CANDIDATES as u8 {
+        rig.dial_with(101 + draw, 2, config.clone())
+            .0
+            .expect("joined");
     }
     assert_eq!(rig.server.candidates(), DEFAULT_CANDIDATES);
     assert_eq!(rig.server.counters().candidates_evicted, 1);
@@ -171,6 +173,174 @@ fn the_server_bounds_its_candidates_and_drops_the_oldest() {
     let (_, got) = rig.send(&hello.message);
     assert!(got.finished && got.messages.is_empty());
     assert_eq!(rig.server.counters().unknown_key, 1);
+}
+
+#[test]
+fn a_replayed_msg1_neither_spends_ids_nor_evicts_a_pending_candidate() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let config = rig.client_config("driver");
+    let mut pending = rig.dial(2, config).0.expect("handshake");
+    let other = rig.client_config("other");
+    let (handshake, msg1) = ClientHandshake::start(
+        &mut TestRng::new(3),
+        &keypair(3),
+        keypair(1).public(),
+        other,
+    )
+    .expect("start");
+    let first = rig.server.handshake(&mut rig.rng, &msg1, rig.now);
+    for _ in 0..2 * DEFAULT_CANDIDATES {
+        rig.now += 1;
+        let again = rig.server.handshake(&mut rig.rng, &msg1, rig.now);
+        assert_eq!(again, first, "the same answer, no new candidate");
+    }
+    assert_eq!(rig.server.candidates(), 2);
+    assert_eq!(rig.server.counters().candidates_evicted, 0);
+    handshake
+        .finish(&first.reply, rig.now)
+        .expect("the answer still joins");
+    let hello = pending.hello(rig.now).expect("hello");
+    let (events, got) = rig.send(&hello.message);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ServerEvent::Opened { .. }))
+    );
+    assert_eq!(
+        rig.take(&mut pending, &got),
+        vec![Incoming::Welcome { generation: 1 }]
+    );
+    let config = rig.client_config("third");
+    assert_eq!(rig.dial(4, config).0.expect("handshake").generation(), 3);
+
+    rig.now += DEFAULT_HANDSHAKE_TIMEOUT_NS - 2 * DEFAULT_CANDIDATES as u64;
+    rig.server.tick(rig.now);
+    assert_eq!(
+        rig.server.candidates(),
+        1,
+        "a replay does not extend its candidate"
+    );
+}
+
+#[test]
+fn an_older_pending_candidate_never_opens_once_a_newer_one_of_the_client_is_live() {
+    for end in [false, true] {
+        let mut rig = Rig::new(ServerKind::Env);
+        let config = rig.client_config("driver");
+        let mut older = rig.dial_with(20, 2, config.clone()).0.expect("handshake");
+        let mut newer = rig.dial_with(21, 2, config).0.expect("handshake");
+        let hello = newer.hello(rig.now).expect("hello");
+        let (_, got) = rig.send(&hello.message);
+        rig.take(&mut newer, &got);
+        assert_eq!(rig.server.live(), vec![2]);
+        assert_eq!(rig.server.candidates(), 0, "the older candidate is dropped");
+        if end {
+            rig.server.peer_lost(2);
+        }
+        let hello = older.hello(rig.now).expect("hello");
+        let (events, got) = rig.send(&hello.message);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ServerEvent::Opened { .. } | ServerEvent::Ended { .. })),
+            "{events:?}"
+        );
+        assert!(got.finished && got.messages.is_empty());
+    }
+
+    let mut rig = Rig::new(ServerKind::Env);
+    let config = rig.client_config("driver");
+    let mut older = rig.dial_with(20, 2, config.clone()).0.expect("handshake");
+    let mut newer = rig.dial_with(21, 2, config).0.expect("handshake");
+    let hello = older.hello(rig.now).expect("hello");
+    let (_, got) = rig.send(&hello.message);
+    rig.take(&mut older, &got);
+    let hello = newer.hello(rig.now).expect("hello");
+    let (events, got) = rig.send(&hello.message);
+    assert_eq!(
+        ended(&events),
+        vec![(1, EndReason::Superseded(2), Vec::new())]
+    );
+    rig.take(&mut newer, &got);
+    assert_eq!(rig.server.live(), vec![2]);
+}
+
+#[test]
+fn an_identity_is_a_key_and_a_name() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let _driver = rig.join(2, "driver");
+    let config = rig.client_config("second-driver");
+    let mut same_key = rig.dial_with(30, 2, config).0.expect("handshake");
+    let hello = same_key.hello(rig.now).expect("hello");
+    let (events, got) = rig.send(&hello.message);
+    assert!(ended(&events).is_empty(), "{events:?}");
+    match same_key.open(got.messages[0].clone(), rig.now) {
+        Err(ChannelError::Refused(err)) => assert_eq!(err.status, CtlStatus::Busy),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rig.server.live(), vec![1]);
+
+    let mut shared = Rig::new(ServerKind::Model);
+    let a = shared.join(2, "driver");
+    let config = shared.client_config("driver");
+    let mut b = shared.dial_with(31, 2, config).0.expect("handshake");
+    let hello = b.hello(shared.now).expect("hello");
+    let (events, got) = shared.send(&hello.message);
+    assert!(ended(&events).is_empty());
+    shared.take(&mut b, &got);
+    assert_eq!(shared.server.live(), vec![a.generation(), b.generation()]);
+}
+
+#[test]
+fn a_server_refuses_a_hello_lacking_a_feature_the_server_requires() {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.requires = vec!["frame.fixed".into()];
+    config.supports = vec!["frame.fixed".into()];
+    let mut rig = Rig::with(config);
+    let mut config = rig.client_config("driver");
+    config.supports = vec!["frame.fixed".into()];
+    let mut client = rig.dial(2, config).0.expect("handshake");
+    let bare = client.seal_raw(&crate::wire::channel::ChannelRequest::new(
+        1,
+        rig.now,
+        crate::wire::channel::ChannelOp::Hello(crate::wire::channel::ChannelHello {
+            supports: Vec::new(),
+            requires: Vec::new(),
+            build: String::new(),
+        }),
+    ));
+    let (_, got) = rig.send(&bare);
+    let reply = client.open_raw(got.messages[0].clone());
+    let err = reply.result.expect_err("refused");
+    assert_eq!(err.status, CtlStatus::Incompatible);
+    assert!(err.message.contains("frame.fixed"), "{}", err.message);
+    assert!(rig.server.live().is_empty());
+}
+
+#[test]
+fn a_pair_ignores_the_session_wire_revision_on_both_sides() {
+    for revision in [0, WIRE_REVISION + 1] {
+        let mut rig = Rig::new(ServerKind::Env);
+        let config = rig.client_config("driver");
+        let (handshake, msg1) = ClientHandshake::start(
+            &mut TestRng::new(2),
+            &keypair(2),
+            keypair(1).public(),
+            config,
+        )
+        .expect("start");
+        let mut request = codec::decode_channel_handshake(&msg1).expect("decode");
+        request.wire_revision = revision;
+        let answer = rig.server.handshake(
+            &mut rig.rng,
+            &codec::encode_channel_handshake(&request),
+            rig.now,
+        );
+        assert_eq!(answer.result, Ok(1), "{revision}");
+        handshake.finish(&answer.reply, rig.now).expect("joins");
+        let config = ClientConfig::new(address(ServerKind::Env), pid("driver"));
+        accepted_by_hand(config, |a| a.wire_revision = revision).expect("accepts");
+    }
 }
 
 fn refused_at_handshake(rig: &mut Rig, request: &ChannelHandshake) -> CtlError {
