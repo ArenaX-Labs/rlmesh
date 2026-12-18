@@ -13,7 +13,8 @@
 //! - [`Connection`]: a client's connection ([`connect`], [`Connection::open`]): requests,
 //!   their answers ([`Replies`]), cancel and close.
 //!
-//! An address is a session address (`host:port[/session]/name#key`): the same grammar, key and
+//! An address is a participant address (`host:port[/session]/name`, keyed as a server's invite
+//! prints it, `host:port/session#key/name`): the same grammar, key and
 //! link gate as a session host's ([`crate::address`]). A server admits the clients the key
 //! admits: the `local` device of the key, as a session host does, and the keys its
 //! [`ListenOptions::admit`] adds.

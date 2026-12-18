@@ -213,7 +213,7 @@ pub async fn listen<H: Handler>(
     Ok(serving)
 }
 
-/// Dials the pair server `address` names (`host:port[/session]/name[#key]`), expecting
+/// Dials the pair server `address` names (`host:port[/session]/name`, or a server's invite), expecting
 /// `kind`: one link, the handshake and the hello. The key comes from the address, else from a
 /// server this process runs there, else as a session's credential does
 /// ([`crate::address::credential`]).
