@@ -845,6 +845,45 @@ async fn an_env_that_chunks_itself_gets_the_same_plans_both_ways_whole_and_from_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_step_cap_above_the_default_bound_plans_to_the_cap_it_truncates_at() {
+    let _env = lock();
+    let shape = Shape {
+        lengths: &[30],
+        lanes: false,
+        autoreset: AutoresetMode::Disabled,
+    };
+    let pace = Pace {
+        every: 4,
+        latency: 0,
+        history: false,
+        env_chunk: 4,
+    };
+    let capped: &Tweak = &|spec| {
+        spec.driver_defaults.default_max_episode_steps = 6;
+        spec.max_episode_steps = Some(10);
+        spec.max_episodes = Some(2);
+    };
+    let (off, _) = both_ways(shape, pace, noop(), capped).await;
+    let lengths: Vec<usize> = off
+        .asked
+        .plans
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, actions)| actions.len())
+        .collect();
+    assert_eq!(lengths, [4, 4, 2].repeat(2));
+    let steps: Vec<i64> = off
+        .report
+        .unwrap()
+        .episodes
+        .iter()
+        .map(|e| e.step_count)
+        .collect();
+    assert_eq!(steps, [10, 10]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_that_cannot_hand_a_chunking_env_its_chunks_ahead_is_refused_before_its_first_reset()
 {
     let _env = lock();

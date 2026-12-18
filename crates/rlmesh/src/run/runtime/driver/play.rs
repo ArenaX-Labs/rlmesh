@@ -232,14 +232,12 @@ where
         }))
     }
 
-    /// The tick a run caps lane episodes at, on the driver's count: `max_episode_steps`, and the
-    /// bound past which an episode fails or is truncated.
+    /// The tick a run caps lane episodes at, on the driver's count: the step the driver
+    /// truncates them at, else the bound past which an env's own episode fails the run.
     fn step_cap(&self) -> u64 {
-        let bound = self.spec.driver_defaults.default_max_episode_steps;
         let cap = self
-            .spec
-            .max_episode_steps
-            .map_or(bound, |cap| cap.min(bound));
+            .episode_step_cap()
+            .unwrap_or(self.spec.driver_defaults.default_max_episode_steps);
         u64::try_from(cap).unwrap_or(0)
     }
 

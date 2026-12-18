@@ -97,6 +97,15 @@ where
             .collect()
     }
 
+    /// The step the driver truncates an episode at: `max_episode_steps`, else the default bound
+    /// when the driver owns resets.
+    pub(super) fn episode_step_cap(&self) -> Option<i64> {
+        self.spec.max_episode_steps.or_else(|| {
+            self.driver_owns_resets()
+                .then_some(self.spec.driver_defaults.default_max_episode_steps)
+        })
+    }
+
     pub(super) fn capped_completions(
         &self,
         state: &RouteState,
@@ -107,13 +116,7 @@ where
     ) -> Vec<CompletedEpisode> {
         let (step_cap, time_cap) = match ended {
             Some(_) => (None, None),
-            None => (
-                self.spec.max_episode_steps.or_else(|| {
-                    self.driver_owns_resets()
-                        .then_some(self.spec.driver_defaults.default_max_episode_steps)
-                }),
-                self.spec.max_episode_seconds,
-            ),
+            None => (self.episode_step_cap(), self.spec.max_episode_seconds),
         };
         if step_cap.is_none() && time_cap.is_none() && ended.is_none() {
             return Vec::new();
