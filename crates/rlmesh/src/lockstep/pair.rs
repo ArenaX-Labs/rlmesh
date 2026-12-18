@@ -1063,7 +1063,9 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
 
 /// Reaches the env at `address` as a pair: in this process by a direct call when a run bound it
 /// here, else over the pair channel (`ride` lets a client in the server's process use its Zenoh
-/// session). `None` when a robot session's host answers there instead.
+/// session). `None` when a robot session's host answers there instead, or something this
+/// machine has no key for, which the session path names. Nothing that listens there by the
+/// deadline is a timeout.
 ///
 /// The driver dials as `id`, or under a fresh random name: a dial under the name of a live
 /// connection supersedes it, so only a caller that names itself takes an env over.
@@ -1080,18 +1082,35 @@ pub(crate) async fn reach(
     let parsed = Address::participant(address).map_err(config)?;
     if parsed.key.is_none()
         && let Ok(session) = parsed.joining()
-        && !keyed_by(&session, deadline).await
     {
-        return Ok(None);
+        match keyed_by(&session, deadline).await {
+            Keyed::Yes => {}
+            Keyed::Missing => return Ok(None),
+            Keyed::Expired => {
+                return Err(GymError::Session(SessionError::Timeout(
+                    timeout,
+                    format!("the env server at {} to start", session.base),
+                )));
+            }
+        }
     }
     let robot =
         ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
     let name = id.map(ParticipantId::new).transpose().map_err(config)?;
-    let busy_until = tokio::time::Instant::now() + BUSY_GRACE.min(timeout);
+    let busy_until = deadline.min(tokio::time::Instant::now() + BUSY_GRACE);
+    let mut busy = None;
     let connection = loop {
+        // Once refused as busy, redials end with the busy grace, and its refusal is the answer.
+        let until = if busy.is_some() { busy_until } else { deadline };
+        let attempt = until.saturating_duration_since(tokio::time::Instant::now());
+        if attempt.is_zero()
+            && let Some(refused) = busy.take()
+        {
+            return Err(connect_error(refused));
+        }
         let options = DialOptions {
             name: name.clone(),
-            timeout: left(deadline),
+            timeout: attempt,
             ride,
             build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
             ..DialOptions::default()
@@ -1100,10 +1119,15 @@ pub(crate) async fn reach(
         match channel::connect(address, ServerKind::Env, options).await {
             Ok(connection) => break connection,
             Err(channel::Error::NotChannel(_)) => return Ok(None),
-            Err(channel::Error::Busy(_) | channel::Error::Gone { .. })
-                if tokio::time::Instant::now() < busy_until =>
-            {
+            Err(err @ (channel::Error::Busy(_) | channel::Error::Gone { .. })) => {
+                if tokio::time::Instant::now() + REDIAL_EVERY >= busy_until {
+                    return Err(connect_error(err));
+                }
+                busy = Some(err);
                 tokio::time::sleep(REDIAL_EVERY).await;
+            }
+            Err(err @ channel::Error::NoServer { .. }) => {
+                return Err(connect_error(busy.take().unwrap_or(err)));
             }
             Err(err) => return Err(connect_error(err)),
         }
@@ -1140,34 +1164,52 @@ pub(crate) async fn reach(
     }))
 }
 
+/// Whether this machine has the key of a keyless address ([`keyed_by`]).
+pub(crate) enum Keyed {
+    /// It has it.
+    Yes,
+    /// It has none: the address names another machine, or what listens there wrote no key
+    /// this user can read within [`KEY_FILE_GRACE`]. The session path says what answers there.
+    Missing,
+    /// Nothing listened there by the deadline.
+    Expired,
+}
+
 /// How long a keyless address's server may listen before its key file is written.
 const KEY_FILE_GRACE: Duration = Duration::from_millis(500);
 
 /// Whether this machine has the key of the keyless address `session`: now, or once a server on
-/// loopback that is not listening yet starts and writes its key file. `false` hands the dial to
-/// the session path, which says what answers there and why.
+/// loopback that is starting writes its key file, up to `deadline`.
 pub(crate) async fn keyed_by(
     session: &rlmesh_session::SessionAddress,
     deadline: tokio::time::Instant,
-) -> bool {
+) -> Keyed {
     let mut listening_since = None;
     loop {
         if session.credential().is_ok() {
-            return true;
+            return Keyed::Yes;
+        }
+        if !session.base.ip().is_loopback() {
+            return Keyed::Missing;
         }
         let now = tokio::time::Instant::now();
-        if !session.base.ip().is_loopback() || now >= deadline {
-            return false;
+        let listening = occupied(session.base).await;
+        if listening && now >= *listening_since.get_or_insert(now) + KEY_FILE_GRACE {
+            return Keyed::Missing;
         }
-        if occupied(session.base).await {
-            let since = *listening_since.get_or_insert(now);
-            if now >= since + KEY_FILE_GRACE {
-                return false;
-            }
+        if now >= deadline {
+            return if listening {
+                Keyed::Missing
+            } else {
+                Keyed::Expired
+            };
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + KEY_POLL)).await;
     }
 }
+
+/// How often a driver looks for the key file of a loopback server that is starting.
+const KEY_POLL: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
 mod tests;

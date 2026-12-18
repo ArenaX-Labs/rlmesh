@@ -485,10 +485,20 @@ impl ModelConnection {
         let model =
             ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
         let name = ParticipantId::new(id).map_err(config)?;
+        MODEL_DIALS.fetch_add(1, Ordering::Relaxed);
         if parsed.key.is_none()
             && let Ok(session) = parsed.joining()
         {
-            crate::lockstep::pair::keyed_by(&session, deadline).await;
+            use crate::lockstep::pair::Keyed;
+            match crate::lockstep::pair::keyed_by(&session, deadline).await {
+                Keyed::Yes | Keyed::Missing => {}
+                Keyed::Expired => {
+                    return Err(GymError::Session(SessionError::Timeout(
+                        timeout,
+                        format!("model {model} to answer at {}", session.base),
+                    )));
+                }
+            }
         }
         let busy_until = deadline.min(tokio::time::Instant::now() + BUSY_GRACE);
         let mut busy = None;
@@ -511,7 +521,6 @@ impl ModelConnection {
                 build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
                 ..DialOptions::default()
             };
-            MODEL_DIALS.fetch_add(1, Ordering::Relaxed);
             let dialled = channel::connect(address, ServerKind::Model, options).await;
             let now = tokio::time::Instant::now();
             match dialled {
@@ -674,7 +683,7 @@ pub(crate) fn forget(address: &str, connection: &Arc<ModelConnection>) {
 
 static MODEL_DIALS: AtomicU64 = AtomicU64::new(0);
 
-/// How many model dials this process started, for tests.
+/// How many model connections this process started dialling, for tests.
 #[doc(hidden)]
 pub fn model_dials() -> u64 {
     MODEL_DIALS.load(Ordering::Relaxed)

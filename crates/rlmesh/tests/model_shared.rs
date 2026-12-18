@@ -205,15 +205,23 @@ async fn callers_waiting_on_one_failed_dial_share_its_failure() {
     let port = squatter.local_addr().unwrap().port();
     let address = format!("127.0.0.1:{port}/absent");
     let dials = model_dials();
-    let callers = (0..4).map(|_| {
+    let first = ServedModel::new(address.clone(), Duration::from_millis(500));
+    let mut dialling = Box::pin(first.describe());
+    assert!(
+        futures::poll!(dialling.as_mut()).is_pending(),
+        "the first caller dials"
+    );
+    let waiters = (0..3).map(|_| {
         let model = ServedModel::new(address.clone(), Duration::from_secs(20));
         tokio::spawn(async move { model.describe().await })
     });
-    for caller in callers.collect::<Vec<_>>() {
-        let failed = caller.await.unwrap();
+    let waiters: Vec<_> = waiters.collect();
+    let _ = dialling.await;
+    for waiter in waiters {
+        let failed = waiter.await.unwrap();
         assert!(
             !matches!(failed, Ok(_) | Err(rlmesh::Error::Timeout(..))),
-            "the dial's own failure: {failed:?}"
+            "the first caller's dial's own failure: {failed:?}"
         );
     }
     assert_eq!(model_dials() - dials, 1, "one dial for the four callers");

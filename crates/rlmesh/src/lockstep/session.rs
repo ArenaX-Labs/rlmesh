@@ -701,7 +701,8 @@ impl Keep for Held {
             lockstep,
             mut placed,
         } = *self;
-        let released = off_caller(async move {
+        // On the library's runtime, so a release that is itself cancelled still completes.
+        let released = crate::drive::runtime().spawn(async move {
             if let Err(err) = participant.detach().await {
                 tracing::debug!(%err, "lockstep driver: detach");
             }
@@ -757,9 +758,9 @@ fn left(deadline: tokio::time::Instant) -> Duration {
 async fn attach_driver(
     address: &str,
     options: &ConnectOptions,
+    deadline: tokio::time::Instant,
     ready: impl FnMut(&AuthoritySnapshot) -> bool,
 ) -> Result<Attached, GymError> {
-    let deadline = tokio::time::Instant::now() + options.timeout;
     let (address, placed) = LockstepAddress::place(address, true).await?;
     let id = match &options.id {
         Some(id) => id.clone(),
@@ -987,6 +988,7 @@ async fn attach_robot(
             .unwrap_or_default(),
     )
     .map_err(|e| GymError::Config(e.to_string()))?;
+    let deadline = tokio::time::Instant::now() + options.timeout;
     if let Some(paired) = pair::reach(
         address,
         options.id.as_deref(),
@@ -997,7 +999,7 @@ async fn attach_robot(
     {
         return Ok((Reached::Pair(Box::new(paired)), robot));
     }
-    let attached = attach_driver(address, options, |s| {
+    let attached = attach_driver(address, options, deadline, |s| {
         s.parts.iter().any(|p| p.owner == robot)
     })
     .await?;
@@ -1104,10 +1106,19 @@ pub async fn connect(address: &str, options: ConnectOptions) -> Result<LockstepC
     .await?
 }
 
+/// Runs `work` on the library's runtime; dropping the returned future stops it.
 pub(crate) async fn off_caller<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, GymError> {
-    match crate::drive::runtime().spawn(work).await {
+    struct Abort(tokio::task::AbortHandle);
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let task = crate::drive::runtime().spawn(work);
+    let _abort = Abort(task.abort_handle());
+    match task.await {
         Ok(result) => Ok(result),
         Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
         Err(err) => Err(GymError::Closed(err.to_string())),
@@ -1337,6 +1348,34 @@ mod tests {
         async fn handle(&self, _: Request) -> Result<LockstepReply, GymError> {
             Err(GymError::Closed("idle".into()))
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_work_run_off_the_caller_stops_it() {
+        struct Dropped(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                if let Some(dropped) = self.0.take() {
+                    let _ = dropped.send(());
+                }
+            }
+        }
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (dropped, stopped) = tokio::sync::oneshot::channel();
+        let mut work = Box::pin(off_caller(async move {
+            let _held = Dropped(Some(dropped));
+            let _ = started.send(());
+            std::future::pending::<()>().await
+        }));
+        tokio::select! {
+            _ = work.as_mut() => unreachable!("the work never ends"),
+            started = running => started.unwrap(),
+        }
+        drop(work);
+        tokio::time::timeout(Duration::from_secs(10), stopped)
+            .await
+            .expect("the work stops once its caller lets go")
+            .unwrap();
     }
 
     #[test]

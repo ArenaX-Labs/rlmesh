@@ -25,6 +25,47 @@ async fn a_pair_bindings_debug_shows_its_address_without_the_key() {
     binding.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_driver_that_finds_no_env_by_its_deadline_times_out_and_hosts_nothing() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let address = format!("127.0.0.1:{port}/absent");
+    let reached = reach(&address, None, Duration::from_millis(300), false).await;
+    let Err(err) = reached else {
+        panic!("nothing serves there");
+    };
+    assert!(
+        matches!(&err, GymError::Session(SessionError::Timeout(..))),
+        "{err:?}"
+    );
+    assert!(err.is_transient(), "{err}");
+    assert!(err.to_string().contains("to start"), "{err}");
+    std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is still free");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_port() {
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = squatter.local_addr().unwrap().port();
+    let address = format!("127.0.0.1:{port}/late");
+    let driving = tokio::spawn({
+        let address = address.clone();
+        async move { reach(&address, None, Duration::from_secs(10), false).await }
+    });
+    drop(squatter);
+    let binding = bind_env(&address, false).await.unwrap();
+    let shutdown = CancellationToken::new();
+    tokio::spawn(binding.serve(
+        Arc::new(retry::Counting::default()),
+        ServeOptions::default(),
+        shutdown.clone(),
+    ));
+    let reached = driving.await.unwrap().expect("the driver reaches the env");
+    assert!(reached.is_some(), "over the pair");
+    shutdown.cancel();
+}
+
 #[test]
 fn the_switches_read_their_variables() {
     assert!(!flag("RLMESH_TEST_UNSET_SWITCH"));
@@ -88,7 +129,7 @@ mod retry {
     }
 
     #[derive(Default)]
-    struct Counting {
+    pub(super) struct Counting {
         steps: AtomicU64,
     }
 
