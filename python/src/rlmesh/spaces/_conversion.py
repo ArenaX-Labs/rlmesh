@@ -203,7 +203,10 @@ def _box_to_gymnasium(gym_spaces: Any, spec: SpaceSpec) -> object:
     bounds_kind = details.get("bounds_kind")
     low: Any
     high: Any
-    if bounds_kind == "unbounded":
+    if bounds_kind == "unbounded" and np.issubdtype(dtype, np.integer):
+        low = np.full(shape, np.iinfo(dtype).min, dtype=dtype)
+        high = np.full(shape, np.iinfo(dtype).max, dtype=dtype)
+    elif bounds_kind == "unbounded":
         low = np.full(shape, -np.inf, dtype=dtype)
         high = np.full(shape, np.inf, dtype=dtype)
     elif bounds_kind == "uniform":

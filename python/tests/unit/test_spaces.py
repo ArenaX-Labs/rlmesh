@@ -342,3 +342,16 @@ def test_a_failed_gymnasium_import_is_the_error_reported(
 
     with pytest.raises(ImportError, match="gymnasium"):
         spec.to_gym_space()
+
+
+@pytest.mark.parametrize("dtype", ["int8", "uint8", "int64", "uint64"])
+def test_an_unbounded_integer_box_converts_to_its_dtype_range(dtype: str) -> None:
+    pytest.importorskip("gymnasium")
+    from rlmesh import spaces
+
+    box: Any = spaces.to_gymnasium_space(
+        spaces.Box(float("-inf"), float("inf"), shape=[2], dtype=dtype)
+    )
+    info = np.iinfo(dtype)
+    assert box.low.tolist() == [info.min] * 2
+    assert box.high.tolist() == [info.max] * 2
