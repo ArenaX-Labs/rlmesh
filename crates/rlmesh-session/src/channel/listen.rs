@@ -17,6 +17,7 @@ use super::client::{Connection, DialOptions};
 use super::core::{
     Address as ChannelAddress, Clients, DEFAULT_MAX_MESSAGE_BYTES, Policy, ServerConfig,
 };
+use super::protection::{PROTECTION_VAR, protection_from_env};
 use super::server::{Handler, Serving};
 use crate::address::{
     Address, AddressKey, HOST_IDENTITY_VAR, KeyFile, Placement, SessionAddress, TENANT, joinable,
@@ -39,7 +40,8 @@ pub struct ListenOptions {
     pub insecure: bool,
     /// Client static keys admitted besides the address's `local` device (paired devices).
     pub admit: Vec<[u8; 32]>,
-    /// The payload level it offers (`None`: the core's default).
+    /// The payload level it offers (`None`: as [`PROTECTION_VAR`](super::PROTECTION_VAR) names,
+    /// else integrity only).
     pub security: Option<Security>,
     /// The limits it states (`None`: the core's defaults).
     pub limits: Option<ChannelLimits>,
@@ -183,7 +185,8 @@ fn channel_address(
 ///
 /// # Errors
 /// [`Error::Session`] for an address that names another machine or a key, a listener that
-/// cannot bind, or a non-loopback address without `insecure` or a launched identity.
+/// cannot bind, a non-loopback address without `insecure` or a launched identity, or a
+/// [`PROTECTION_VAR`] that names no level.
 pub async fn listen<H: Handler>(
     address: &str,
     kind: ServerKind,
@@ -191,6 +194,10 @@ pub async fn listen<H: Handler>(
     options: ListenOptions,
 ) -> Result<Serving, Error> {
     let parsed = Address::participant(address)?;
+    let security = match options.security {
+        Some(security) => Some(security),
+        None => protection_from_env(PROTECTION_VAR)?,
+    };
     if parsed.key.is_some() {
         return Err(config_error(
             address,
@@ -239,7 +246,7 @@ pub async fn listen<H: Handler>(
     let mut admitted = vec![identity.local_public()];
     admitted.extend(options.admit.iter().copied());
     let mut config = ServerConfig::new(channel, Clients::Only(admitted));
-    if let Some(security) = options.security {
+    if let Some(security) = security {
         config.security = security;
     }
     if let Some(limits) = options.limits {

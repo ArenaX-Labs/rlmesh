@@ -1083,3 +1083,29 @@ async fn a_client_requiring_a_feature_the_server_lacks_is_refused_by_name_and_un
         "{refused:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_refuses_a_server_offering_less_than_its_minimum_naming_both_levels() {
+    let (serving, _) = env_server(ListenOptions {
+        security: Some(Security::Mac),
+        ..options()
+    })
+    .await;
+    let invite = serving.invite().unwrap();
+    let refused = connect(
+        &invite,
+        ServerKind::Env,
+        DialOptions {
+            min_security: Security::Seal,
+            ..dial()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Channel(ChannelError::Incompatible(why))
+            if why.contains("integrity") && why.contains("encrypted")),
+        "{refused:?}"
+    );
+    assert!(serving.live().is_empty());
+}

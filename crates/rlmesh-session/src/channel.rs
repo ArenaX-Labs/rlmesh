@@ -50,10 +50,14 @@ pub use rlmesh_protocol::channel as core;
 
 mod client;
 mod listen;
+mod protection;
 mod server;
 
 pub use client::{Connection, DialOptions, Replies};
 pub use listen::{ListenOptions, connect, listen};
+pub use protection::{
+    MIN_PROTECTION_VAR, PROTECTION_VAR, parse_protection, protection_from_env, protection_name,
+};
 pub use server::{Answers, Call, FnHandler, Handler, Serving, ServingStats, handler_fn};
 
 /// The Zenoh priority of control messages and their replies.
