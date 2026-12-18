@@ -80,6 +80,13 @@ impl PyModel {
                     .transpose()?
             };
         }
+        for (old, new) in REMOVED_RUN_SETTINGS {
+            if options.contains(old)? {
+                return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "{old} is gone in rlmesh 0.2: {new}"
+                )));
+            }
+        }
         let nonnegative = |name: &str, v: i128| -> PyResult<u64> {
             u64::try_from(v).map_err(|_| {
                 pyo3::exceptions::PyValueError::new_err(format!(
@@ -244,3 +251,20 @@ impl PyModel {
         })
     }
 }
+
+/// Run settings 0.2 removed, each with what replaces it.
+const REMOVED_RUN_SETTINGS: [(&str, &str); 3] = [
+    (
+        "execution_horizon",
+        "clock=rlmesh.Clock.stepped(replan_every=...), the ticks run from each chunk",
+    ),
+    (
+        "inference_delay",
+        "clock=rlmesh.Clock.stepped(latency=...), the simulated latency in ticks",
+    ),
+    (
+        "prefetch_lead",
+        "clock=rlmesh.Clock.stepped(latency=...), the simulated latency in ticks: \
+         prefetch_lead=n is latency=n + 1",
+    ),
+];

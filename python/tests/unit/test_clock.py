@@ -387,3 +387,68 @@ def test_merged_results_keep_each_route_clock() -> None:
 
 def test_the_wall_clock_is_experimental() -> None:
     assert "Experimental" in (rlmesh.Clock.wall.__doc__ or "")
+
+
+class _Ticks(_Env):
+    """A 16-step episode that records the action played on each tick."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.played: list[int] = []
+
+    def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
+        self.played.append(int(action))
+        return super().step(action)
+
+
+class _Observing(Model):
+    """Chunk ``k`` of an episode is 16 actions of ``k % 2``, computed from tick ``observed[k]``."""
+
+    native_chunk = 16
+
+    def __init__(self, execution_horizon: int | None = None) -> None:
+        super().__init__()
+        self.execution_horizon = execution_horizon
+        self.observed: list[int] = []
+
+    def predict_chunk(self, observation: Any) -> Any:
+        self.observed.append(int(observation[0]))
+        return np.full(16, (len(self.observed) - 1) % 2, np.int64)
+
+
+def test_a_timed_clock_plays_each_chunk_from_the_tick_its_latency_names() -> None:
+    env, model = _Ticks(), _Observing()
+    clock = rlmesh.Clock.stepped(replan_every="160ms", latency="40ms")
+    model.run(env, clock=clock)
+    assert model.observed == [0, 6, 14]
+    assert env.played == [0] * 8 + [1] * 8
+
+
+def test_with_no_clock_a_run_plays_the_model_declared_cadence() -> None:
+    env, model = _Ticks(), _Observing(execution_horizon=4)
+    result = model.run(env)
+    assert result.clock is not None
+    assert result.clock.replan_every == 4
+    assert model.observed == [0, 4, 8, 12]
+    assert env.played == ([0] * 4 + [1] * 4) * 2
+
+
+@pytest.mark.parametrize(
+    "key", ["inference_delay", "execution_horizon", "prefetch_lead"]
+)
+def test_a_removed_setting_in_a_route_dict_is_refused_naming_its_replacement(
+    key: str,
+) -> None:
+    with pytest.raises(
+        TypeError, match=rf"{key} is gone in rlmesh 0\.2: .*Clock\.stepped"
+    ):
+        _Chunks()._run_routes([(_Env(), {"episodes": 1, key: 1})])  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_bind_refuses_a_boolean_cadence_as_the_clock_does(flag: bool) -> None:
+    with pytest.raises(TypeError) as clock_refusal:
+        rlmesh.Clock.stepped(replan_every=flag)
+    with pytest.raises(TypeError) as bind_refusal:
+        _Chunks().bind(_Env(), replan_every=flag)
+    assert str(bind_refusal.value) == str(clock_refusal.value)

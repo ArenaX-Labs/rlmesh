@@ -139,6 +139,29 @@ fn rate(tick_hz: f64) -> PyResult<f64> {
     }
 }
 
+/// `Model.bind`'s `replan_every`: ticks, refused as [`span`] refuses what it is not.
+pub(crate) fn bind_ticks(value: &Bound<'_, PyAny>) -> PyResult<u32> {
+    let out_of_range = |shown: String| {
+        PyValueError::new_err(format!(
+            "replan_every must be between 1 and {} ticks, got {shown}",
+            rlmesh::binding::runtime::MAX_REPLAN_EVERY
+        ))
+    };
+    if !value.is_instance_of::<pyo3::types::PyBool>()
+        && let Ok(ticks) = value.extract::<i128>()
+        && u32::try_from(ticks).is_err()
+    {
+        return Err(out_of_range(ticks.to_string()));
+    }
+    match span("replan_every", value)? {
+        Span::Ticks(ticks) => Ok(ticks),
+        Span::Time(_) => Err(PyTypeError::new_err(
+            "Model.bind takes replan_every in ticks (an int): a binding has no tick rate to \
+             turn a time into ticks",
+        )),
+    }
+}
+
 fn span(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Span> {
     if value.is_instance_of::<pyo3::types::PyBool>() {
         return Err(PyTypeError::new_err(format!(

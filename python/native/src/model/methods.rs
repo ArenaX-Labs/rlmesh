@@ -306,20 +306,15 @@ impl PyModel {
         Ok((outcomes, interrupt))
     }
 
-    #[pyo3(signature = (target, replan_every=1, close_env=false))]
+    #[pyo3(signature = (target, replan_every=None, close_env=false))]
     fn bind_facade(
         &self,
         py: Python<'_>,
         target: Py<PyAny>,
-        replan_every: i128,
+        replan_every: Option<&Bound<'_, PyAny>>,
         close_env: bool,
     ) -> PyResult<crate::bind::PyBinding> {
-        let replan_every = u32::try_from(replan_every).map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err(format!(
-                "replan_every must be between 1 and {} ticks, got {replan_every}",
-                rlmesh::binding::runtime::MAX_REPLAN_EVERY
-            ))
-        })?;
+        let replan_every = replan_every.map_or(Ok(1), crate::clock::bind_ticks)?;
         self.last_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())
