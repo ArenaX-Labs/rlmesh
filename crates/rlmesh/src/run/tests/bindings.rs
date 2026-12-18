@@ -157,18 +157,26 @@ fn a_binding_closes_a_factory_built_env_and_a_local_env_only_under_close_env() {
     binding.reset(None, None).unwrap();
     binding.close().unwrap();
     assert_eq!(closes.load(Ordering::SeqCst), 1);
-    let (model, ends, _) = counting();
-    let mut env = Steps::new();
-    let closes = Arc::clone(&env.closes);
-    let options = BindOptions {
-        close_env: true,
-        ..Default::default()
-    };
-    let mut binding = model.bind(&mut env, options).unwrap();
-    binding.reset(Some(0), None).unwrap();
-    drop(binding);
-    assert_eq!(closes.load(Ordering::SeqCst), 1);
-    assert_eq!(ends.load(Ordering::SeqCst), 1);
+    for reset in [false, true] {
+        let (model, ends, _) = counting();
+        let mut env = Steps::new();
+        let closes = Arc::clone(&env.closes);
+        let options = BindOptions {
+            close_env: true,
+            ..Default::default()
+        };
+        let mut binding = model.bind(&mut env, options).unwrap();
+        if reset {
+            binding.reset(Some(0), None).unwrap();
+        }
+        drop(binding);
+        assert_eq!(closes.load(Ordering::SeqCst), 1, "reset={reset}");
+        assert_eq!(
+            ends.load(Ordering::SeqCst),
+            usize::from(reset),
+            "reset={reset}"
+        );
+    }
 }
 
 #[test]

@@ -90,14 +90,14 @@ fn the_branch_table_is_checked() {
 #[test]
 fn an_already_fired_cancel_runs_no_prepare() {
     #[derive(Default)]
-    struct Prepared(usize);
+    struct Prepared(usize, Arc<Counters>);
     impl EnvFactory for Prepared {
         fn prepare(&mut self) -> Result<()> {
             self.0 += 1;
             Ok(())
         }
         fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
-            Ok(MadeEnv::env(Counter::new(&Arc::new(Counters::default()))))
+            Ok(MadeEnv::env(Counter::new(&self.1)))
         }
     }
     let cancel = crate::ext::CancelToken::new();
@@ -114,6 +114,7 @@ fn an_already_fired_cancel_runs_no_prepare() {
         .unwrap_err();
     assert_eq!(err.class(), ErrorClass::KeyboardInterrupt);
     assert_eq!(factory.0, 0);
+    assert_eq!(factory.1.closes.load(Ordering::SeqCst), 0);
 
     let canceller = cancel.clone();
     let thread = std::thread::spawn(move || {
@@ -132,6 +133,7 @@ fn an_already_fired_cancel_runs_no_prepare() {
     thread.join().unwrap();
     assert_eq!(err.class(), ErrorClass::KeyboardInterrupt);
     assert_eq!(factory.0, 1);
+    assert_eq!(factory.1.closes.load(Ordering::SeqCst), 1);
 }
 
 #[test]
