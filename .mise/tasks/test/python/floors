@@ -2,7 +2,7 @@
 #MISE description="Run framework tests against declared dependency floors (py3.10, numpy 1.22, torch 1.13.1, jax 0.4.24)"
 #MISE dir="{{ config_root }}"
 #USAGE flag "--rebuild" help="Rebuild the cp310 wheel even when one exists in dist/"
-#USAGE flag "--perf" help="Also run the tensor-conversion benchmarks and compare against the local perf baseline (warn-only)"
+#USAGE flag "--perf" help="Also run the tensor-conversion benchmarks and compare against the newest local perf profile report (warn-only)"
 
 set -euo pipefail
 
@@ -80,8 +80,17 @@ if [ "${usage_perf:-false}" = true ]; then
     --artifact tensor-torch-view --artifact tensor-torch-export-copy \
     --artifact tensor-jax-view \
     --samples 5 --warmups 2 --output "$floor_report"
-  baseline="target/python-validation/perf-baseline.json"
-  if [ -f "$baseline" ]; then
+  baseline="$("$py" - target/python-validation/reports <<'PY'
+import json
+import sys
+from pathlib import Path
+
+reports = sorted(Path(sys.argv[1]).glob("validation-*.json"), key=lambda p: p.stat().st_mtime)
+perf = [p for p in reports if "perf" in json.loads(p.read_text()).get("profiles", [])]
+print(perf[-1] if perf else "")
+PY
+)"
+  if [ -n "$baseline" ]; then
     "$py" - "$baseline" "$floor_report" <<'PY'
 import json
 import sys
@@ -108,6 +117,6 @@ for measurement in sorted(floor, key=lambda m: m["name"]):
     )
 PY
   else
-    echo "floors: no perf baseline at $baseline; run 'mise run perf:baseline' first"
+    echo "floors: no perf profile report under target/python-validation/reports; run 'uv run rlmesh-system run --profile perf --kind artifact' first"
   fi
 fi
