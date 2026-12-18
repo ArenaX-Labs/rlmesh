@@ -40,7 +40,10 @@ async fn a_history_route_sees_every_env_step_exactly_once_in_order() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_inference_delay(delay, 4)
+        .with_schedule(
+            rlmesh::binding::runtime::ChunkSchedule::new(4, delay, 1, None)
+                .expect("a valid schedule"),
+        )
         .run()
         .await
         .unwrap();
@@ -90,7 +93,9 @@ async fn a_delayed_chunk_across_a_reset_delivers_the_reset_observation_once() {
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2, 3)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+    )
     .run()
     .await
     .unwrap();
@@ -121,7 +126,9 @@ async fn a_delayed_chunk_across_a_next_step_roll_delivers_the_terminal_step_once
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2, 3)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+    )
     .run()
     .await
     .unwrap();
@@ -416,7 +423,9 @@ async fn an_inference_delay_overlaps_predict_with_replay_and_keeps_the_ledger() 
     let spec = one_episode_spec();
 
     let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_inference_delay(2, 3)
+        .with_schedule(
+            rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+        )
         .run()
         .await
         .unwrap();
@@ -457,7 +466,9 @@ async fn an_inference_delay_discards_the_chunk_in_flight_across_episode_boundari
     spec.max_episodes = Some(2);
 
     let report = new_driver(spec, env.clone(), model.clone(), hooks.clone())
-        .with_inference_delay(2, 3)
+        .with_schedule(
+            rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+        )
         .run()
         .await
         .unwrap();
@@ -589,7 +600,9 @@ async fn a_delay_equal_to_the_horizon_predicts_twice_from_the_reset_observation(
             contract,
             Arc::new(RecordingHooks::default()),
         )
-        .with_inference_delay(3, 3)
+        .with_schedule(
+            rlmesh::binding::runtime::ChunkSchedule::new(3, 3, 1, None).expect("a valid schedule"),
+        )
         .run()
         .await
         .unwrap();
@@ -632,7 +645,9 @@ async fn drive_at_horizon_4(
         model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(delay, 4)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(4, delay, 1, None).expect("a valid schedule"),
+    )
     .run()
     .await;
     (result, model)
@@ -651,10 +666,10 @@ async fn a_history_route_driven_directly_refuses_a_delay_equal_to_the_horizon() 
     );
     assert!(
         refused.to_string().ends_with(
-            "inference_delay=4 equals execution_horizon=4 and the model reads observation \
+            "latency=4 ticks equals replan_every=4 ticks and the model reads observation \
              history: an episode's second chunk would be computed from the reset observation \
-             its first chunk read, which a model that reads history cannot take twice; use an \
-             inference_delay below 4"
+             its first chunk read, which a model that reads history cannot take twice; use a \
+             latency below 4 ticks"
         ),
         "{refused}"
     );

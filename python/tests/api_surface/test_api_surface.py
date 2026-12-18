@@ -13,6 +13,8 @@ def test_root_namespace_is_small() -> None:
         "BatchOptions",
         "Binding",
         "BuildInfo",
+        "Clock",
+        "ClockSummary",
         "EndEpisode",
         "EnvFactory",
         "EnvServer",

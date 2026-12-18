@@ -51,13 +51,17 @@ def test_engine_short_chunk_warning_keeps_category_and_call_site(as_error):
             if as_error:
                 with pytest.raises(RuntimeWarning, match="returned 1 actions"):
                     model._run_local_for_episodes(
-                        server.address, episodes=1, execution_horizon=2
+                        server.address,
+                        episodes=1,
+                        execution_horizon=2,
                     )
             else:
                 frame = inspect.currentframe()
                 line = frame.f_lineno + 1
                 model._run_local_for_episodes(
-                    server.address, episodes=1, execution_horizon=2
+                    server.address,
+                    episodes=1,
+                    execution_horizon=2,
                 )
                 warning = next(
                     w for w in caught if issubclass(w.category, RuntimeWarning)

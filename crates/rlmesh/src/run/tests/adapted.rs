@@ -207,7 +207,7 @@ fn a_run_naming_no_horizon_executes_at_the_loaded_one_then_the_spec_timing_then_
                 target(),
                 &mut env,
                 RunOptions {
-                    execution_horizon: explicit,
+                    clock: explicit.map(|every| Clock::stepped().replan_every(every).into()),
                     ..Default::default()
                 },
             )
@@ -216,7 +216,7 @@ fn a_run_naming_no_horizon_executes_at_the_loaded_one_then_the_spec_timing_then_
                 target(),
                 &mut env,
                 BindOptions {
-                    execution_horizon: explicit,
+                    replan_every: explicit,
                     ..Default::default()
                 },
             )
@@ -374,7 +374,7 @@ fn a_binding_delivers_the_stacked_history_a_native_run_delivers() {
         let mut env = tag(Camera(0), &tags, Default::default()).unwrap();
         if bind {
             let options = BindOptions {
-                execution_horizon: Some(3),
+                replan_every: Some(3),
                 ..Default::default()
             };
             let mut binding = model.bind(&mut env, options).unwrap();
@@ -384,7 +384,7 @@ fn a_binding_delivers_the_stacked_history_a_native_run_delivers() {
             }
         } else {
             let options = RunOptions {
-                execution_horizon: Some(3),
+                clock: Clock::stepped().replan_every(3).into(),
                 ..Default::default()
             };
             model.run(&mut env, options).unwrap();

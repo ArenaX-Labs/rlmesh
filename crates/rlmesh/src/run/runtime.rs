@@ -25,6 +25,9 @@ pub use hooks::{
     NoopRuntimeHooks, ObservationEmittedEvent, RuntimeEnvContext, RuntimeHooks, SessionEndedEvent,
     SessionFailedEvent, SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent,
 };
+pub use rlmesh_protocol::chunk_schedule::{
+    ChunkSchedule, MAX_REPLAN_EVERY, ScheduleProblem, ScheduleRefused,
+};
 pub use seeding::episode_seed;
 pub use spec::{
     ENV_RENDER_PARAMS_KEY, ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY, RuntimeLimits,

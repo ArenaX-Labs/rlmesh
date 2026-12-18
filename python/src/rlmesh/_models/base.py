@@ -47,7 +47,7 @@ from ._serving import (
 )
 
 if TYPE_CHECKING:
-    from rlmesh._rlmesh import PyModel, ServeOptions
+    from rlmesh._rlmesh import Clock, PyModel, ServeOptions
     from rlmesh.params import ParamSpec
 
     from .._server import EnvServer
@@ -1093,8 +1093,7 @@ class ModelBase(Generic[ObsT, ActT]):
         instruction: str | None = None,
         close_env: bool = False,
         trust_entrypoints: bool | None = None,
-        execution_horizon: int | None = None,
-        inference_delay: int = 0,
+        clock: Clock | None = None,
         trial_index_base: int = 0,
         view: ViewArg = None,
     ) -> RunResult:
@@ -1105,16 +1104,21 @@ class ModelBase(Generic[ObsT, ActT]):
         path uses -- the route resolves at connect (adapter, per-episode frame
         buffers), the engine dispatches the most specific predict corner
         (:meth:`predict_batch` / :meth:`predict_chunk_batch` for a vectorized
-        route), and ``execution_horizon`` (> 1) executes that many actions of
-        each predicted chunk before re-planning (needs :meth:`predict_chunk`).
-        ``inference_delay`` (> 0, at most the execution horizon, and below it
-        for a model that reads observation history) simulates the
-        world moving on while the model thinks: each chunk after an episode's
-        first is computed from the observation that many steps before it
-        starts, predicted while the chunk before it still plays, so the result
-        is not comparable to a synchronous run. A lane whose episode ends
-        mid-chunk drops its own buffered actions and the chunk in inference,
-        and no other lane's.
+        route), and the run follows ``clock``, a :class:`~rlmesh.Clock`.
+        ``None`` is ``Clock.stepped()``: the world waits for the model, which
+        replans at its own cadence with no latency.
+        ``Clock.stepped(replan_every=8)`` runs 8 actions of each predicted
+        chunk before replanning (needs :meth:`predict_chunk`), and
+        ``latency=2`` charges each chunk after an episode's first 2 ticks: it
+        is computed from the observation 2 ticks before it takes effect,
+        predicted while the chunk before it still plays, so the result is not
+        comparable to a run without one. Either takes ticks or a time
+        (``"100ms"``) when the env declares its tick rate. A lane whose episode
+        ends mid-chunk drops its own buffered actions and the chunk in
+        inference, and no other lane's. ``Clock.wall()`` is refused: a
+        wall-clock robot runs through :mod:`rlmesh.realtime`, an opt-in
+        preview. :attr:`RunResult.clock <rlmesh.RunResult.clock>` says what
+        the clock resolved to.
 
         ``env_or_address`` is a bare address string the loop dials, an object
         with an ``address`` (:class:`~rlmesh.EnvServer`; an open ``RemoteEnv``
@@ -1231,8 +1235,8 @@ class ModelBase(Generic[ObsT, ActT]):
                     seeds=list(seeds) if seeds is not None else None,
                     max_episode_steps=max_episode_steps,
                     max_episode_seconds=max_episode_seconds,
-                    execution_horizon=self._execution_horizon(execution_horizon),
-                    inference_delay=inference_delay,
+                    clock=clock,
+                    default_horizon=self._execution_horizon(None),
                     trial_index_base=trial_index_base,
                     close_env=close_env,
                 ),
@@ -1258,8 +1262,7 @@ class ModelBase(Generic[ObsT, ActT]):
         seed_key: str | None = None,
         max_episode_steps: int | None = None,
         max_episode_seconds: float | None = None,
-        execution_horizon: int | None = None,
-        inference_delay: int = 0,
+        clock: Clock | None = None,
         trial_index_base: int = 0,
         close_env: bool = False,
     ) -> list[RunResult | Exception]:
@@ -1325,17 +1328,14 @@ class ModelBase(Generic[ObsT, ActT]):
                         seed_key=seed_key,
                         max_episode_steps=max_episode_steps,
                         max_episode_seconds=max_episode_seconds,
-                        inference_delay=inference_delay,
+                        clock=clock,
                         trial_index_base=trial_index_base + first,
                         close_env=close_env,
                     ),
                 )
             )
             first += count
-        results, interrupt = self._run_routes(
-            routes,
-            execution_horizon=execution_horizon,
-        )
+        results, interrupt = self._run_routes(routes)
         if interrupt is not None:
             raise interrupt
         return cast("list[RunResult | Exception]", results)
@@ -1343,14 +1343,12 @@ class ModelBase(Generic[ObsT, ActT]):
     def _run_routes(
         self,
         routes: Sequence[tuple[LocalEnvTarget, dict[str, Any]]],
-        *,
-        execution_horizon: int | None = None,
     ) -> tuple[list[RunResult | BaseException], BaseException | None]:
         """:meth:`run_routes` with each route's own options.
 
         Each option dict holds ``episodes``, ``seeds``, ``base_seed``,
         ``seed_key``, ``max_episode_steps``, ``max_episode_seconds``,
-        ``inference_delay``, ``trial_index_base`` and ``close_env`` for its env;
+        ``clock``, ``trial_index_base`` and ``close_env`` for its env;
         ``rlmesh eval run`` drives a plan's workloads through it. On Ctrl-C a
         route cut short holds the ``KeyboardInterrupt`` in its place, and the
         interrupt comes back beside the results rather than raised, so the
@@ -1361,7 +1359,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
         self._calls.check_open("run_routes()")
         self._require_device_support()
-        horizon = self._execution_horizon(execution_horizon)
+        horizon = self._execution_horizon(None)
         self._workflow_edition()
         native_routes: list[tuple[object, dict[str, Any]]] = [
             (
@@ -1370,7 +1368,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     env,
                     NativeRunContext(trust=bool(self._trust_entrypoints)),
                 ),
-                {**options, "execution_horizon": horizon},
+                {**options, "default_horizon": horizon},
             )
             for env, options in routes
         ]
@@ -1428,7 +1426,7 @@ class ModelBase(Generic[ObsT, ActT]):
         *,
         hooks: HooksArg = None,
         view: ViewArg = None,
-        execution_horizon: int | None = None,
+        replan_every: int | None = None,
         close_env: bool = False,
     ) -> Binding[ObsT, ActT]:
         """Bind this model to one env and return a :class:`Binding` to step by hand.
@@ -1439,8 +1437,9 @@ class ModelBase(Generic[ObsT, ActT]):
         :class:`~rlmesh.EnvFactory`, an :class:`~rlmesh.EnvServer` or a session
         address (see :meth:`run`); a local env is served in this process for the
         binding's life, and a vector env is refused (a binding drives one lane).
-        ``execution_horizon`` (> 1) replays that many actions of each chunk this
-        model predicts. ``hooks`` and ``view`` see each reset and step as a
+        ``replan_every`` (> 1) replays that many actions of each chunk this
+        model predicts before asking it again; ``None`` is the model's own
+        cadence. ``hooks`` and ``view`` see each reset and step as a
         run's would. Closing the binding never closes this model; ``close_env``
         opts a local env into closing with it.
         """
@@ -1453,7 +1452,9 @@ class ModelBase(Generic[ObsT, ActT]):
         self._require_device_support()
         view = resolve_view(view)
         self._workflow_edition()
-        horizon = self._execution_horizon(execution_horizon)
+        horizon = (
+            replan_every if replan_every is not None else self._execution_horizon(None)
+        )
         target_adapter = EnvTarget(self, target, binding=True)
         native = self._install_worker().bind_facade(target_adapter, horizon, close_env)
         try:
@@ -1707,8 +1708,7 @@ def run(
     instruction: str | None = None,
     close_env: bool = False,
     trust_entrypoints: bool | None = None,
-    execution_horizon: int | None = None,
-    inference_delay: int = 0,
+    clock: Clock | None = None,
     view: ViewArg = None,
     trial_index_base: int = 0,
 ) -> RunResult:
@@ -1745,8 +1745,7 @@ def run(
             instruction=instruction,
             close_env=close_env,
             trust_entrypoints=trust_entrypoints,
-            execution_horizon=execution_horizon,
-            inference_delay=inference_delay,
+            clock=clock,
             trial_index_base=trial_index_base,
             view=view,
         )

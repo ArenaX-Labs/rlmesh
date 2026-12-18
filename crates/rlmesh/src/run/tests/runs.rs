@@ -285,17 +285,17 @@ fn options_are_checked_before_anything_dials() {
     );
     assert_eq!(
         refused(RunOptions {
-            execution_horizon: Some(0),
+            clock: Clock::stepped().replan_every(0).into(),
             ..Default::default()
         }),
-        "execution_horizon must be >= 1, got 0"
+        "replan_every must be at least 1 tick, got 0"
     );
     assert_eq!(
         refused(RunOptions {
-            execution_horizon: Some(1025),
+            clock: Clock::stepped().replan_every(1025).into(),
             ..Default::default()
         }),
-        "execution_horizon must be <= 1024, got 1025"
+        "replan_every=1025 ticks is above the most a run replans after, 1024"
     );
     assert_eq!(
         refused(RunOptions {
@@ -320,18 +320,24 @@ fn options_are_checked_before_anything_dials() {
     );
     assert!(
         refused(RunOptions {
-            inference_delay: u64::from(u32::MAX) + 1,
+            clock: Clock::stepped().latency(u32::MAX).into(),
             ..Default::default()
         })
-        .starts_with("inference_delay=4294967296 exceeds execution_horizon=1")
+        .starts_with("latency=4294967295 ticks exceeds replan_every=1 ticks")
     );
     assert!(
         refused(RunOptions {
-            execution_horizon: Some(3),
-            inference_delay: 4,
+            clock: Clock::stepped().replan_every(3).latency(4).into(),
             ..Default::default()
         })
-        .starts_with("inference_delay=4 exceeds execution_horizon=3")
+        .starts_with("latency=4 ticks exceeds replan_every=3 ticks")
+    );
+    assert!(
+        refused(RunOptions {
+            clock: Clock::wall().into(),
+            ..Default::default()
+        })
+        .starts_with("Clock.wall() is not run by Model.run yet")
     );
 }
 
@@ -603,6 +609,7 @@ fn results_print_as_python_does() {
     );
     let result = RunResult {
         advisories: Vec::new(),
+        clock: None,
         episodes: vec![episode],
         telemetry: vec![TelemetryRow {
             op: "env.step".into(),
@@ -707,7 +714,7 @@ fn run_warnings_reach_the_calling_thread_and_a_failing_handler_fails_the_run() {
             let result = model().run(
                 &mut Steps::new(),
                 RunOptions {
-                    execution_horizon: Some(2),
+                    clock: Clock::stepped().replan_every(2).into(),
                     ..Default::default()
                 },
             );

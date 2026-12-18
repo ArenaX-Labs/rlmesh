@@ -1,6 +1,7 @@
 mod adapters;
 mod bind;
 mod client;
+mod clock;
 mod facade;
 mod launch;
 mod lifecycle;
@@ -141,6 +142,8 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     types::register_exceptions(m)?;
     spaces::register_classes(m)?;
     m.add_class::<lifecycle::PyServeOptions>()?;
+    m.add_class::<clock::PyClock>()?;
+    m.add_class::<clock::PyClockSummary>()?;
     m.add_function(wrap_pyfunction!(lifecycle::current_workflow_edition, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::validate_workflow_edition, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::resolve_workflow_edition, m)?)?;

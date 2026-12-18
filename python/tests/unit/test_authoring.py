@@ -121,7 +121,9 @@ def test_duck_policy_predict_chunk_is_picked_up_and_actually_chunks() -> None:
     assert coerced.predict_chunk is not None
 
     result = rlmesh.run(
-        rlmesh.numpy.Model(_ChunkPolicy()), _SixStepEnv(), execution_horizon=3
+        rlmesh.numpy.Model(_ChunkPolicy()),
+        _SixStepEnv(),
+        clock=rlmesh.Clock.stepped(replan_every=3),
     )
     assert result.total_steps == 6
     assert calls["chunk"] == 2

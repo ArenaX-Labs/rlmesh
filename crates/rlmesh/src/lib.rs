@@ -17,8 +17,8 @@
 //!   build a [`Model`] from it, and host it with [`Model::serve`].
 //!
 //! - **Run a model against an env.** [`Model::run`] (or [`run`]) drives
-//!   episodes on the native loop and returns a [`RunResult`]; [`RunHooks`]
-//!   observe it. `Model::bind` binds it to
+//!   episodes on the native loop, on the [`Clock`] its options name, and
+//!   returns a [`RunResult`]; [`RunHooks`] observe it. `Model::bind` binds it to
 //!   one env to step by hand.
 //!
 //! Use [`RemoteEnv`] when you want to step an environment server directly.
@@ -151,6 +151,7 @@ mod address;
 #[doc(hidden)]
 pub mod binding;
 mod build_info;
+pub mod clock;
 mod describe;
 mod dlpack;
 mod drive;
@@ -186,6 +187,7 @@ mod warnings;
 
 pub(crate) use address::ConnectAddress;
 pub use build_info::{BuildInfo, BuildSource, VERSION, build_info};
+pub use clock::Clock;
 pub use describe::{
     Describable, DescribeJsonOptions, DescribeKind, DescribeOptions, describe, describe_json,
 };

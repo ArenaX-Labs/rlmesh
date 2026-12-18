@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from ._rlmesh import Clock
+
 MODEL_CONNECT_TIMEOUT_SECONDS = 900.0
 ENV_CONNECT_TIMEOUT_SECONDS = 300.0
 ENV_STARTS = 8
@@ -128,6 +130,9 @@ def _run_wave(
                 )
         if not envs:
             return
+        clock = Clock.stepped(
+            replan_every=plan["executionHorizon"], latency=plan["inferenceDelay"]
+        )
         results, interrupt = served._served()._run_routes(  # pyright: ignore[reportPrivateUsage]
             [
                 (
@@ -139,14 +144,13 @@ def _run_wave(
                         seed_key=w["seedKey"],
                         max_episode_steps=w["maxEpisodeSteps"],
                         max_episode_seconds=None,
-                        inference_delay=plan["inferenceDelay"] or 0,
+                        clock=clock,
                         trial_index_base=w["trialIndexBase"] or 0,
                         close_env=False,
                     ),
                 )
                 for w, env in envs
-            ],
-            execution_horizon=plan["executionHorizon"],
+            ]
         )
     finally:
         for _, env in envs:

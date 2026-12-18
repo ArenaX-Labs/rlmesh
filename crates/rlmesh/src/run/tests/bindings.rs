@@ -514,7 +514,7 @@ fn hook_transforms_give_a_stepped_binding_the_episodes_of_a_run() {
         if bind {
             let options = BindOptions {
                 hooks: Some(&mut hooks),
-                execution_horizon: Some(2),
+                replan_every: Some(2),
                 ..Default::default()
             };
             let mut binding = model.bind(&mut env, options).unwrap();
@@ -529,7 +529,7 @@ fn hook_transforms_give_a_stepped_binding_the_episodes_of_a_run() {
             let options = RunOptions {
                 seeds: Some(seeds.clone()),
                 hooks: Some(&mut hooks),
-                execution_horizon: Some(2),
+                clock: Clock::stepped().replan_every(2).into(),
                 ..Default::default()
             };
             model.run(&mut env, options).unwrap();

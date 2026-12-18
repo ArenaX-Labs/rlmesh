@@ -42,8 +42,8 @@ fn defaults_match_python_literals() {
     assert!(value.hooks.is_none(), "rlmesh:Model.bind.hooks");
     assert!(value.view.is_none(), "rlmesh:Model.bind.view");
     assert!(
-        value.execution_horizon.is_none(),
-        "rlmesh:Model.bind.execution_horizon"
+        value.replan_every.is_none(),
+        "rlmesh:Model.bind.replan_every"
     );
     assert!(!value.close_env, "rlmesh:Model.bind.close_env");
     let value = rlmesh::RunOptions::default();
@@ -64,11 +64,7 @@ fn defaults_match_python_literals() {
         value.trust_entrypoints.is_none(),
         "rlmesh:Model.run.trust_entrypoints"
     );
-    assert!(
-        value.execution_horizon.is_none(),
-        "rlmesh:Model.run.execution_horizon"
-    );
-    assert_eq!(value.inference_delay, 0, "rlmesh:Model.run.inference_delay");
+    assert!(value.clock.is_none(), "rlmesh:Model.run.clock");
     assert_eq!(
         value.trial_index_base, 0,
         "rlmesh:Model.run.trial_index_base"

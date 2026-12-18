@@ -26,8 +26,7 @@ pub(crate) struct LocalRun {
     pub(crate) max_episode_steps: Option<i64>,
     pub(crate) max_episode_seconds: Option<f64>,
     pub(crate) close_env: bool,
-    pub(crate) execution_horizon: u32,
-    pub(crate) inference_delay: u32,
+    pub(crate) clock: crate::clock::ClockPlan,
     pub(crate) invite_at: Option<String>,
 }
 
@@ -41,10 +40,16 @@ where
     H: ModelHandler + 'static,
 {
     let episodes = options.episode_budget()?;
-    let inference_delay = crate::run::check_inference_delay(
-        options.inference_delay.into(),
-        options.execution_horizon,
-    )?;
+    let stepped = match options.clock {
+        crate::Clock::Stepped(stepped) => stepped,
+        crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
+    };
+    let clock = crate::clock::ClockPlan {
+        stepped,
+        default_replan: 1,
+        model_chunk: None,
+    };
+    clock.check_known()?;
     if episodes == 0 {
         return Ok(empty_report());
     }
@@ -59,8 +64,7 @@ where
         max_episode_steps: options.max_episode_steps,
         max_episode_seconds: options.max_episode_seconds,
         close_env: options.close_env,
-        execution_horizon: options.execution_horizon,
-        inference_delay,
+        clock,
         invite_at: options.invite_at,
     };
     drive_local(handler, run, cancellation, hooks, &|_| {}).await
@@ -100,6 +104,7 @@ where
         ));
     }
     connected(&env_contract);
+    let (schedule, clock) = options.clock.resolve(&env_contract)?;
     let env_id = crate::mint_id();
     let session_id = format!("local-{}", std::process::id());
 
@@ -115,22 +120,18 @@ where
                 &env_id,
                 &env_contract,
                 crate::model::ResolveOptions {
-                    execution_horizon: options.execution_horizon,
+                    execution_horizon: schedule.replan_every(),
                     delivers_history: true,
                 },
             )
             .await?;
         wants_history = needs.history.is_some();
         advisories = needs.advisories;
-        if let Err(refused) = crate::run::check_route_delay(
-            options.inference_delay,
-            options.execution_horizon,
-            wants_history,
-        ) {
+        if let Err(refused) = schedule.for_route(wants_history) {
             if let Err(err) = route_setup.release_adapter(&env_id).await {
                 tracing::debug!("{err}");
             }
-            return Err(refused);
+            return Err(Error::invalid_argument(refused.to_string()));
         }
     }
 
@@ -160,7 +161,7 @@ where
     let mut closing = env.clone();
     let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)
         .with_history(wants_history)
-        .with_inference_delay(options.inference_delay, options.execution_horizon)
+        .with_schedule(schedule)
         .run_with_cancellation_reason(cancellation, "interrupted by the host (signal)")
         .await
         .map_err(run_error)?;
@@ -169,6 +170,7 @@ where
     }
     Ok(RuntimeReport {
         advisories,
+        clock: Some(clock),
         ..report
     })
 }
@@ -560,6 +562,7 @@ pub(crate) fn empty_report() -> RuntimeReport {
             rows: Vec::new(),
         },
         advisories: Vec::new(),
+        clock: None,
     }
 }
 

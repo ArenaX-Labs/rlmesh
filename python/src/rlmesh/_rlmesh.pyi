@@ -3,6 +3,7 @@
 
 import builtins
 import collections.abc
+import datetime
 import os
 import typing
 from typing import TypeAlias, TypedDict
@@ -33,6 +34,8 @@ __all__ = [
     "CHANNEL_ORDERS",
     "COMMAND_BASE_VEL",
     "CROP_MODES",
+    "Clock",
+    "ClockSummary",
     "DESCRIBE_METADATA_KEY",
     "DESCRIBE_SCHEMA_VERSION",
     "EEF_POS",
@@ -373,6 +376,100 @@ class BuildInfo:
     def __repr__(self) -> builtins.str: ...
 
 @typing.final
+class Clock:
+    r"""
+    Who advances a run's ticks, how often the model replans, and what lateness
+    costs. Pass one to :meth:`Model.run` as ``clock=``.
+    
+    ``Clock.stepped()``: the runner advances the ticks and the world waits for
+    the model, so nothing is ever late. ``Clock.wall()``: the world advances the
+    ticks whether or not the model has answered. Each takes only the settings
+    its clock gives a meaning to.
+    
+    ``replan_every`` and ``latency`` take ticks (an ``int``) or a time (a
+    string such as ``"100ms"`` or ``"0.1s"``, or a ``datetime.timedelta``). A
+    time is turned into ticks at the env's tick rate when the run connects,
+    and refused when the env declares none; an env declares its tick rate as
+    ``metadata["render_fps"]``.
+    """
+    @property
+    def name(self) -> builtins.str:
+        r"""
+        ``"stepped"`` or ``"wall"``.
+        """
+    def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
+    def __hash__(self) -> builtins.int: ...
+    @staticmethod
+    def stepped(*, replan_every: int | str | datetime.timedelta | None = None, latency: int | str | datetime.timedelta | None = None) -> Clock:
+        r"""
+        The stepped clock: the runner advances the ticks and the world waits
+        for the model.
+        
+        ``replan_every`` is how many ticks run from each chunk before the
+        model is asked again; unset, the model's own cadence (the one its
+        ``load()`` chose, else its spec's ``timing.execution``), else 1.
+        ``latency`` charges each chunk after an episode's first that many
+        ticks: it is computed from the observation that many ticks before it
+        takes effect, while the chunk before it plays. Unset, 0. It may not
+        exceed ``replan_every``, nor equal it for a model that reads
+        observation history. A run with a latency is not comparable to one
+        without.
+        """
+    @staticmethod
+    def wall(*, replan_every: int | str | datetime.timedelta | None = None) -> Clock:
+        r"""
+        The wall clock: the world advances the ticks whether or not the model
+        has answered, so latency is real and a chunk that arrives late loses
+        its elapsed head. ``replan_every`` is how often a chunk starts.
+        
+        :meth:`Model.run` does not run it yet: a wall-clock robot runs through
+        :class:`rlmesh.realtime.Controller`, an opt-in preview.
+        """
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class ClockSummary:
+    r"""
+    The clock a run followed, resolved against its env and model:
+    ``print(result.clock)`` shows its tick rate, replan cadence, latency and
+    what lateness costs.
+    """
+    @property
+    def clock(self) -> builtins.str:
+        r"""
+        ``"stepped"`` or ``"wall"``.
+        """
+    @property
+    def tick_hz(self) -> typing.Optional[builtins.float]:
+        r"""
+        The env's tick rate in ticks per second, or ``None`` when it declares
+        none.
+        """
+    @property
+    def replan_every(self) -> builtins.int:
+        r"""
+        Ticks between replans: the actions run from each chunk.
+        """
+    @property
+    def model_chunk(self) -> typing.Optional[builtins.int]:
+        r"""
+        The model's declared chunk length, or ``None`` when it declares none.
+        """
+    @property
+    def env_chunk(self) -> builtins.int:
+        r"""
+        The env's chunk, in ticks.
+        """
+    @property
+    def latency(self) -> builtins.int:
+        r"""
+        Ticks each chunk after an episode's first was charged.
+        """
+    def __str__(self) -> builtins.str: ...
+    def __repr__(self) -> builtins.str: ...
+    def __eq__(self, other: typing.Any) -> builtins.bool: ...
+
+@typing.final
 class EnvContract:
     @property
     def id(self) -> builtins.str: ...
@@ -511,10 +608,10 @@ class PyModel:
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
-    def bind(self, env_address: str, execution_horizon: int = 1) -> PyBinding: ...
+    def bind(self, env_address: str, replan_every: int = 1) -> PyBinding: ...
     def run_facade(self, target: object, relay: object, options: dict[str, typing.Any]) -> dict[str, typing.Any]: ...
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
-    def bind_facade(self, target: object, execution_horizon: int = 1, close_env: bool = False) -> PyBinding: ...
+    def bind_facade(self, target: object, replan_every: int = 1, close_env: bool = False) -> PyBinding: ...
     def stop_serving(self) -> None: ...
     def run_local(self, env_address: str, execution_horizon: int = 1, inference_delay: int = 0) -> dict[str, typing.Any]: ...
     def run_local_for_episodes(self, env_address: str, episodes: int, execution_horizon: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, inference_delay: int = 0, hooks: object | None = None, invite_at: str | None = None) -> dict[str, typing.Any]: ...

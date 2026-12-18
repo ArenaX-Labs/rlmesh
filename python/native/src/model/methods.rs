@@ -294,14 +294,20 @@ impl PyModel {
         Ok((outcomes, interrupt))
     }
 
-    #[pyo3(signature = (target, execution_horizon=1, close_env=false))]
+    #[pyo3(signature = (target, replan_every=1, close_env=false))]
     fn bind_facade(
         &self,
         py: Python<'_>,
         target: Py<PyAny>,
-        execution_horizon: u32,
+        replan_every: i128,
         close_env: bool,
     ) -> PyResult<crate::bind::PyBinding> {
+        let replan_every = u32::try_from(replan_every).map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "replan_every must be between 1 and {} ticks, got {replan_every}",
+                rlmesh::binding::runtime::MAX_REPLAN_EVERY
+            ))
+        })?;
         self.last_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -313,7 +319,7 @@ impl PyModel {
                 model,
                 rlmesh::binding::model::adapted_env(Box::new(target)),
                 rlmesh::BindOptions {
-                    execution_horizon: Some(execution_horizon),
+                    replan_every: Some(replan_every),
                     close_env,
                     ..Default::default()
                 },
@@ -331,19 +337,19 @@ impl PyModel {
 
     /// Binds the model to the env at the session address `env_address`, to
     /// step by hand.
-    #[pyo3(signature = (env_address, execution_horizon=1))]
+    #[pyo3(signature = (env_address, replan_every=1))]
     fn bind(
         &self,
         py: Python<'_>,
         env_address: &str,
-        execution_horizon: u32,
+        replan_every: u32,
     ) -> PyResult<crate::bind::PyBinding> {
         crate::bind::PyBinding::connect(
             py,
             self.prepared(true),
             Arc::clone(&self.last_error),
             env_address,
-            execution_horizon,
+            replan_every,
         )
     }
 
@@ -456,8 +462,10 @@ impl PyModel {
             seeds,
             max_episode_steps,
             max_episode,
-            execution_horizon: Some(execution_horizon),
-            inference_delay: inference_delay.into(),
+            clock: rlmesh::Clock::stepped()
+                .replan_every(execution_horizon)
+                .latency(inference_delay)
+                .into(),
             trial_index_base: trial_index_base.unwrap_or(0),
             close_env,
             hooks: Some(&mut hooks),
@@ -570,10 +578,10 @@ class PyModel:
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
-    def bind(self, env_address: str, execution_horizon: int = 1) -> PyBinding: ...
+    def bind(self, env_address: str, replan_every: int = 1) -> PyBinding: ...
     def run_facade(self, target: object, relay: object, options: dict[str, typing.Any]) -> dict[str, typing.Any]: ...
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
-    def bind_facade(self, target: object, execution_horizon: int = 1, close_env: bool = False) -> PyBinding: ...
+    def bind_facade(self, target: object, replan_every: int = 1, close_env: bool = False) -> PyBinding: ...
     def stop_serving(self) -> None: ...
     def run_local(self, env_address: str, execution_horizon: int = 1, inference_delay: int = 0) -> dict[str, typing.Any]: ...
     def run_local_for_episodes(self, env_address: str, episodes: int, execution_horizon: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, inference_delay: int = 0, hooks: object | None = None, invite_at: str | None = None) -> dict[str, typing.Any]: ...

@@ -5,7 +5,7 @@
 //! `reset -> predict -> step` loop, so a slow step or reset in one group never stalls another.
 //! A lockstep vector group replays chunks per lane: each step assembles one action from every
 //! lane's queue. Every lane follows its own [`LaneChunks`] schedule, which says when its next
-//! chunk is predicted and from which observation under the run's inference delay.
+//! chunk is predicted and from which observation under the run's [`ChunkSchedule`].
 //! Groups waiting for a prediction are planned by the [`PredictScheduler`] into one grouped
 //! predict (the handler serves one call at a time); env steps and resets stay concurrent across
 //! groups. Every state change fans out to the session's [`RuntimeHooks`].
@@ -20,7 +20,7 @@ use std::time::Duration;
 use crate::timing::EndpointPhases;
 use async_trait::async_trait;
 use bytes::Bytes;
-use rlmesh_protocol::chunk_schedule::LaneChunks;
+use rlmesh_protocol::chunk_schedule::{ChunkSchedule, LaneChunks};
 use rlmesh_spaces::{AutoresetMode, MetaMap};
 use tokio::time::Instant;
 
@@ -152,8 +152,7 @@ pub struct RuntimeDriver<E, M> {
     env: E,
     model: Arc<tokio::sync::Mutex<M>>,
     contract: Arc<rlmesh_spaces::EnvContract>,
-    inference_delay: u32,
-    execution_horizon: u32,
+    schedule: ChunkSchedule,
     deliver_history: bool,
     scheduler: Box<dyn PredictScheduler>,
     hooks: Arc<dyn RuntimeHooks>,
@@ -275,8 +274,7 @@ where
             reset_options: model.reset_options(),
             model: Arc::new(tokio::sync::Mutex::new(model)),
             contract: Arc::new(contract),
-            inference_delay: 0,
-            execution_horizon: 1,
+            schedule: ChunkSchedule::synchronous(),
             deliver_history: false,
             scheduler: Box::new(EagerScheduler),
             hooks,
@@ -318,19 +316,19 @@ where
         options
     }
 
-    /// Simulate an inference delay of `steps` under the model's `execution_horizon`: each chunk
-    /// after an episode's first is computed from the observation `steps` steps before it starts,
-    /// predicted while the chunk before it still plays.
+    /// Follow `schedule`: replan every [`ChunkSchedule::replan_every`] ticks, and compute each
+    /// chunk after an episode's first from the observation [`ChunkSchedule::latency`] ticks
+    /// before it takes effect, predicted while the chunk before it still plays. The default is
+    /// [`ChunkSchedule::synchronous`].
     ///
-    /// Results are not comparable to the synchronous loop, `steps == 0`.
+    /// Results with a latency are not comparable to a run without one.
     ///
     /// # Errors
     ///
-    /// The run fails with [`RuntimeError::InvalidSpec`] when `steps` exceeds `execution_horizon`,
-    /// or equals it for a route that reads observation history ([`with_history`](Self::with_history)).
-    pub fn with_inference_delay(mut self, steps: u32, execution_horizon: u32) -> Self {
-        self.inference_delay = steps;
-        self.execution_horizon = execution_horizon;
+    /// The run fails with [`RuntimeError::InvalidSpec`] when a non-zero latency equals the
+    /// cadence for a route that reads observation history ([`with_history`](Self::with_history)).
+    pub fn with_schedule(mut self, schedule: ChunkSchedule) -> Self {
+        self.schedule = schedule;
         self
     }
 
@@ -366,7 +364,7 @@ where
         };
         let lane_group = self.spec.subset_step && num_envs > 1;
         let per_lane = !lane_group && num_envs > 1;
-        let chunks = LaneChunks::new(self.inference_delay);
+        let chunks = self.schedule.lane();
         partitions
             .into_iter()
             .map(|lanes| Group {

@@ -58,8 +58,8 @@ def removed_keyword(
 
 
 PREFETCH_LEAD = (
-    "inference_delay=, the simulated inference delay in steps: prefetch_lead=n is "
-    "inference_delay=n + 1"
+    "clock=rlmesh.Clock.stepped(latency=...), the simulated latency in ticks: "
+    "prefetch_lead=n is latency=n + 1"
 )
 
 

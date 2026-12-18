@@ -293,7 +293,11 @@ def test_an_adapterless_model_reads_its_envs_spaces_from_the_context(
                 seen.append((context["observation_space"], context["action_space"]))
                 return np.asarray([context["action_space"].sample()] * 2)
 
-    result = Sampler().run(_Env(), seeds=[0], execution_horizon=2 if chunked else None)
+    result = Sampler().run(
+        _Env(),
+        seeds=[0],
+        clock=rlmesh.Clock.stepped(replan_every=2) if chunked else None,
+    )
     assert result.episodes
     assert seen
     for observation_space, action_space in seen:

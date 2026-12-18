@@ -402,7 +402,9 @@ def test_run_env_chunks_a_predict_chunk_model_in_process() -> None:
     server = rlmesh.EnvServer(env_obj, ":0/env", tags=_tags())
     server.start()
     try:
-        ChunkModel().run(server.address, episodes=1, execution_horizon=2)
+        ChunkModel().run(
+            server.address, episodes=1, clock=rlmesh.Clock.stepped(replan_every=2)
+        )
     finally:
         server.shutdown()
 
@@ -433,7 +435,9 @@ def test_run_env_without_predict_chunk_warns_and_runs_unchunked() -> None:
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            PlainModel().run(server.address, episodes=1, execution_horizon=2)
+            PlainModel().run(
+                server.address, episodes=1, clock=rlmesh.Clock.stepped(replan_every=2)
+            )
     finally:
         server.shutdown()
 
@@ -464,7 +468,11 @@ def test_served_model_chunks_through_a_run() -> None:
 
     env_obj = TinyArmEnv()
     with served_model(ChunkModel(), name="model") as address:
-        Model(address).run(adapt.tag(env_obj, _tags()), episodes=1, execution_horizon=2)
+        Model(address).run(
+            adapt.tag(env_obj, _tags()),
+            episodes=1,
+            clock=rlmesh.Clock.stepped(replan_every=2),
+        )
 
     assert calls["predict_chunk"] == 2, calls
     assert calls["predict"] == 0, calls

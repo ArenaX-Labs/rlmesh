@@ -111,16 +111,21 @@ impl PyModel {
                 })
             })
             .transpose()?;
-        let execution_horizon = option!("execution_horizon", i128)
-            .map(|v| {
-                rlmesh::binding::resolve_execution_horizon(Some(v), None, None, self.native_chunk)
-                    .map_err(to_py_err)
-            })
-            .transpose()?;
-        let inference_delay = nonnegative(
-            "inference_delay",
-            option!("inference_delay", i128).unwrap_or(0),
-        )?;
+        let clock = match options.get_item("clock")?.filter(|v| !v.is_none()) {
+            Some(clock) => Some(
+                clock
+                    .cast::<crate::clock::PyClock>()
+                    .map_err(|_| {
+                        pyo3::exceptions::PyTypeError::new_err(format!(
+                            "clock must be a rlmesh.Clock (Clock.stepped() or Clock.wall()), got {}",
+                            clock.get_type().name().map_or_else(|_| "?".into(), |n| n.to_string())
+                        ))
+                    })?
+                    .get()
+                    .clock,
+            ),
+            None => None,
+        };
         let trial_index_base = nonnegative(
             "trial_index_base",
             option!("trial_index_base", i128).unwrap_or(0),
@@ -131,8 +136,7 @@ impl PyModel {
                 seeds,
                 max_episode_steps,
                 max_episode,
-                execution_horizon,
-                inference_delay,
+                clock,
                 trial_index_base,
                 close_env: option!("close_env", bool).unwrap_or(false),
                 ..Default::default()

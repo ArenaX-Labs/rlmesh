@@ -136,8 +136,7 @@ fn a_lockstep_vector_env_runs_chunks_under_an_inference_delay() {
             EnvTarget::vector(&mut env),
             RunOptions {
                 episodes: Some(4),
-                execution_horizon: Some(2),
-                inference_delay: 2,
+                clock: Clock::stepped().replan_every(2).latency(2).into(),
                 ..Default::default()
             },
         )

@@ -170,7 +170,9 @@ def test_run_truncates_an_over_produced_dict_chunk_to_the_horizon() -> None:
             return {"arm": chunk}
 
     env = DictActionEnv()
-    result = ChunkPolicy().run(env, episodes=1, execution_horizon=3)
+    result = ChunkPolicy().run(
+        env, episodes=1, clock=rlmesh.Clock.stepped(replan_every=3)
+    )
 
     assert result.episodes[0].steps == 3
     assert len(env.seen) == 3
@@ -179,7 +181,7 @@ def test_run_truncates_an_over_produced_dict_chunk_to_the_horizon() -> None:
     )
 
 
-def test_run_inference_delay_computes_each_chunk_from_an_older_observation() -> None:
+def test_run_latency_computes_each_chunk_from_an_older_observation() -> None:
     import gymnasium as gym
     from rlmesh.numpy import Model
 
@@ -207,7 +209,9 @@ def test_run_inference_delay_computes_each_chunk_from_an_older_observation() -> 
                 return np.zeros((3, 2), np.float32)
 
         result = ChunkPolicy().run(
-            StepEnv(), episodes=2, execution_horizon=3, inference_delay=delay
+            StepEnv(),
+            episodes=2,
+            clock=rlmesh.Clock.stepped(replan_every=3, latency=delay),
         )
         return result, seen
 
@@ -224,7 +228,7 @@ def test_run_inference_delay_computes_each_chunk_from_an_older_observation() -> 
         ], delay
 
 
-def test_run_refuses_prefetch_lead_naming_inference_delay() -> None:
+def test_run_refuses_prefetch_lead_naming_the_clock_latency() -> None:
     model = _model()
     for call in (
         lambda: model.run("tcp://127.0.0.1:1", prefetch_lead=1),
@@ -233,7 +237,7 @@ def test_run_refuses_prefetch_lead_naming_inference_delay() -> None:
     ):
         with pytest.raises(
             TypeError,
-            match=r"prefetch_lead=\.\.\.\) is gone in rlmesh 0\.2: inference_delay=",
+            match=r"prefetch_lead=\.\.\.\) is gone in rlmesh 0\.2: clock=rlmesh\.Clock\.stepped\(latency=",
         ):
             call()
 
@@ -250,7 +254,9 @@ def test_run_holds_a_declared_native_chunk_to_its_length() -> None:
     with pytest.raises(
         ValueError, match="native_chunk=8 but its chunk corner returned 2"
     ):
-        ShortChunk().run(CountEnv(), episodes=1, execution_horizon=4)
+        ShortChunk().run(
+            CountEnv(), episodes=1, clock=rlmesh.Clock.stepped(replan_every=4)
+        )
 
 
 def test_run_warns_once_per_episode_for_an_undeclared_short_chunk() -> None:
@@ -261,7 +267,11 @@ def test_run_warns_once_per_episode_for_an_undeclared_short_chunk() -> None:
             return np.zeros((2, 2), np.float32)
 
     with pytest.warns(RuntimeWarning, match="the model returned 2 actions") as record:
-        Short().run(CountEnv(episode_len=6), episodes=2, execution_horizon=4)
+        Short().run(
+            CountEnv(episode_len=6),
+            episodes=2,
+            clock=rlmesh.Clock.stepped(replan_every=4),
+        )
     short = [w for w in record if "the model returned 2 actions" in str(w.message)]
     assert len(short) == 2, [str(w.message) for w in short]
 
@@ -790,7 +800,14 @@ def test_the_episode_budget_is_validated_before_any_episode() -> None:
 @pytest.mark.parametrize(
     ("options", "text"),
     [
-        ({"execution_horizon": 1025}, "execution_horizon must be <= 1024, got 1025"),
+        (
+            {"clock": rlmesh.Clock.stepped(replan_every=1025)},
+            "replan_every=1025 ticks is above the most a run replans after, 1024",
+        ),
+        (
+            {"clock": rlmesh.Clock.stepped(latency=2)},
+            "latency=2 ticks exceeds replan_every=1 ticks",
+        ),
         ({"max_episode_steps": 0}, "max_episode_steps must be >= 1, got 0"),
         (
             {"max_episode_steps": 2**63},
@@ -824,8 +841,10 @@ def test_a_native_chunk_bounds_the_horizon_before_dialing() -> None:
             _ = observation
             return np.zeros((horizon, 2), np.float32)
 
-    with pytest.raises(ValueError, match="exceeds the model's declared native_chunk=2"):
-        Chunked().run("tcp://127.0.0.1:1", execution_horizon=3)
+    with pytest.raises(
+        ValueError, match="replan_every=3 ticks exceeds the model's chunk of 2 actions"
+    ):
+        Chunked().run("tcp://127.0.0.1:1", clock=rlmesh.Clock.stepped(replan_every=3))
 
 
 def test_an_infinite_time_cap_is_no_cap_on_a_next_step_env() -> None:
@@ -973,10 +992,10 @@ def test_run_feeds_a_previous_action_part_the_frame_executed_the_step_before() -
         model = Walk()
         env = adapt.tag(Go2Env(), tags)
         if path == "bind":
-            with model.bind(env, execution_horizon=horizon) as binding:
+            with model.bind(env, replan_every=horizon) as binding:
                 _by_hand(binding, [None])
         else:
-            model.run(env, episodes=1, execution_horizon=horizon)
+            model.run(env, episodes=1, clock=rlmesh.Clock.stepped(replan_every=horizon))
         return model.previous
 
     every_step = [0.0] + [5.0 * call + 1 for call in range(14)]

@@ -211,7 +211,7 @@ impl ChunkSchedule {
         }
         if env_chunk == 0 {
             problems.push(ScheduleProblem::EnvChunkZero);
-        } else if replan_every % env_chunk != 0 {
+        } else if !replan_every.is_multiple_of(env_chunk) {
             problems.push(ScheduleProblem::ReplanNotEnvChunkMultiple {
                 replan_every,
                 env_chunk,

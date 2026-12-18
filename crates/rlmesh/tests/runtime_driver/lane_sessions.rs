@@ -19,7 +19,9 @@ async fn an_abandoned_predict_at_route_end_sends_no_evict() {
     spec.limits.service_close_timeout = Duration::from_millis(50);
     let cancellation = tokio_util::sync::CancellationToken::new();
     let run = new_driver(spec, env, model.clone(), hooks.clone())
-        .with_inference_delay(2, 2)
+        .with_schedule(
+            rlmesh::binding::runtime::ChunkSchedule::new(2, 2, 1, None).expect("a valid schedule"),
+        )
         .run_with_cancellation(cancellation.clone());
     let cancel = async {
         tokio::time::timeout(Duration::from_secs(5), async {

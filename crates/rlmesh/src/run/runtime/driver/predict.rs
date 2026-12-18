@@ -201,7 +201,7 @@ where
                     }
                 }
             }
-            if self.inference_delay > 0 {
+            if self.schedule.latency() > 0 {
                 record_chunk_delays(telemetry, &delays);
             }
         }

@@ -4,6 +4,7 @@ from typing import Any
 
 import gymnasium  # noqa: F401
 import numpy as np
+import rlmesh
 
 EPISODE_STEPS = 4
 NUM_ENVS = 2
@@ -151,7 +152,7 @@ def test_run_replays_a_chunk_horizon_on_a_vector_env() -> None:
     batch_shapes: list[Any] = []
     env = adapt.tag(VecEnv(), _tags(), validate=False)
     result = _policy_cls(calls, batch_shapes)().run(
-        env, episodes=2, execution_horizon=2
+        env, episodes=2, clock=rlmesh.Clock.stepped(replan_every=2)
     )
 
     assert result.num_episodes == NUM_ENVS

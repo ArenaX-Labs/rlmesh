@@ -439,43 +439,45 @@ def _chunk4() -> rlmesh.Model:
     ("call", "message"),
     [
         pytest.param(
-            lambda: rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), execution_horizon=0),
-            "execution_horizon must be >= 1",
+            lambda: rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), replan_every=0),
+            "replan_every must be at least 1 tick, got 0",
             id="bind-zero",
         ),
         pytest.param(
             lambda: rlmesh.run(
-                rlmesh.Model(lambda obs: 0), _TinyEnv(), execution_horizon=-2
+                rlmesh.Model(lambda obs: 0),
+                _TinyEnv(),
+                clock=rlmesh.Clock.stepped(replan_every=0),
             ),
-            "execution_horizon must be >= 1",
+            "replan_every must be at least 1 tick, got 0",
             id="run-negative",
         ),
         pytest.param(
-            lambda: rlmesh.Model(lambda obs: 0).bind(
-                _TinyEnv(), execution_horizon=1025
-            ),
-            "execution_horizon must be <= 1024",
+            lambda: rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), replan_every=1025),
+            "replan_every=1025 ticks is above the most a run replans after, 1024",
             id="bind-over-the-bound",
         ),
         pytest.param(
-            lambda: _chunk4().bind(_ForeverEnv(), execution_horizon=8),
-            "native_chunk=4",
+            lambda: _chunk4().bind(_ForeverEnv(), replan_every=8),
+            "exceeds the model's chunk of 4 actions",
             id="bind-over-the-declared-chunk",
         ),
     ],
 )
-def test_an_invalid_execution_horizon_is_rejected_at_entry(
+def test_an_invalid_replan_every_is_rejected_at_entry(
     call: Callable[[], object], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         call()
 
 
-def test_negative_inference_delay_is_rejected_at_entry() -> None:
-    with pytest.raises(ValueError, match="inference_delay must be >= 0"):
-        rlmesh.run(rlmesh.Model(lambda obs: 0), _TinyEnv(), inference_delay=-1)
-    with pytest.raises(ValueError, match="inference_delay must be >= 0"):
-        rlmesh.Model(lambda obs: 0).run(_TinyEnv(), inference_delay=-1)
+def test_a_negative_setting_is_refused_when_the_clock_is_built() -> None:
+    with pytest.raises(ValueError, match="latency must be between 0 and"):
+        rlmesh.Clock.stepped(latency=-1)
+    with pytest.raises(ValueError, match="replan_every must be between 0 and"):
+        rlmesh.Clock.stepped(replan_every=-2)
+    with pytest.raises(ValueError, match="replan_every must be between 1 and"):
+        rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), replan_every=-2)
 
 
 def test_unchunked_warning_points_at_the_caller() -> None:
@@ -483,7 +485,7 @@ def test_unchunked_warning_points_at_the_caller() -> None:
 
     with warnings_mod.catch_warnings(record=True) as caught:
         warnings_mod.simplefilter("always")
-        binding = rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), execution_horizon=4)
+        binding = rlmesh.Model(lambda obs: 0).bind(_TinyEnv(), replan_every=4)
     (warning,) = [w for w in caught if "running un-chunked" in str(w.message)]
     assert warning.filename == __file__
     binding.close()
@@ -503,7 +505,7 @@ class _ShortChunk:
         pytest.param(
             lambda: rlmesh.Model(lambda obs: 0),
             UserWarning,
-            "execution_horizon=2 was requested but the model defines no "
+            "replan_every=2 was requested but the model defines no "
             "predict_chunk(); running un-chunked.",
             id="unchunked",
         ),
@@ -541,10 +543,15 @@ def test_a_horizon_warning_is_shown_once_on_the_calling_thread(
         monkeypatch.setattr(warnings_mod, "showwarning", show)
         if fail:
             with pytest.raises(TypeError) as raised:
-                model().run(_TinyEnv(), execution_horizon=2)
+                model().run(_TinyEnv(), clock=rlmesh.Clock.stepped(replan_every=2))
             assert str(raised.value) == "warning abort"
         else:
-            assert model().run(_TinyEnv(), execution_horizon=2).num_episodes == 1
+            assert (
+                model()
+                .run(_TinyEnv(), clock=rlmesh.Clock.stepped(replan_every=2))
+                .num_episodes
+                == 1
+            )
     assert shown == [(category, text, True)]
 
 
@@ -590,7 +597,10 @@ def test_numpy_chunk_runs_over_a_scalar_action_space() -> None:
 
     env = _ScalarActionEnv()
     result = rlmesh.run(
-        rlmesh.numpy.Model(_NumpyChunky()), env, episodes=1, execution_horizon=4
+        rlmesh.numpy.Model(_NumpyChunky()),
+        env,
+        episodes=1,
+        clock=rlmesh.Clock.stepped(replan_every=4),
     )
     assert result.num_episodes == 1
     assert len(env.actions) == 8
@@ -884,7 +894,7 @@ def test_a_binding_replays_a_chunk_and_ends_each_episode_on_the_model() -> None:
         def on_episode_end(self, episode_id: str = "") -> None:
             calls.append("end")
 
-    with Chunky().bind(_ForeverEnv(), execution_horizon=3) as binding:
+    with Chunky().bind(_ForeverEnv(), replan_every=3) as binding:
         binding.reset()
         for _ in range(4):
             binding.step()

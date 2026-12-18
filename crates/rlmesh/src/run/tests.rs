@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
+use crate::Clock;
 use crate::spaces::{Discrete, DiscreteOptions, Space};
 use crate::{
     EnvFactory, EnvServer, EnvServerOptions, ErrorClass, InfoDict, Kwargs, MadeEnv, Metadata,

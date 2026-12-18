@@ -9,7 +9,9 @@ use std::time::Duration;
 use common::{CATALOG_MODEL_SPEC, CatalogEnv, Trace, fnv, golden, mix};
 use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
-use rlmesh::{DType, EpisodeResult, Model, ModelOptions, RunHooks, RunOptions, StepEvent, Tensor};
+use rlmesh::{
+    Clock, DType, EpisodeResult, Model, ModelOptions, RunHooks, RunOptions, StepEvent, Tensor,
+};
 use rlmesh_spaces::AutoresetMode;
 
 struct CatalogPolicy {
@@ -133,7 +135,7 @@ struct Shape {
     episodes: u64,
     seeds: Option<Vec<i64>>,
     horizon: u32,
-    inference_delay: u64,
+    inference_delay: u32,
     unordered: bool,
 }
 
@@ -159,8 +161,10 @@ fn run_once(shape: &Shape) -> Traces {
             RunOptions {
                 episodes: Some(shape.episodes),
                 seeds: shape.seeds.clone(),
-                execution_horizon: Some(shape.horizon),
-                inference_delay: shape.inference_delay,
+                clock: Clock::stepped()
+                    .replan_every(shape.horizon)
+                    .latency(shape.inference_delay)
+                    .into(),
                 hooks: Some(&mut hooks),
                 ..Default::default()
             },
@@ -411,7 +415,7 @@ fn a_golden_names_its_first_differing_line_and_an_update_still_fails() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn run_stacked(horizon: u32, inference_delay: u64) -> rlmesh::Result<rlmesh::RunResult> {
+fn run_stacked(horizon: u32, latency: u32) -> rlmesh::Result<rlmesh::RunResult> {
     let rt = runtime();
     let address = serve(&rt, CatalogEnv::new(1, AutoresetMode::Disabled, false));
     let spec = CATALOG_MODEL_SPEC.replacen(r#""width": 4}"#, r#""width": 4, "stack": 2}"#, 1);
@@ -430,8 +434,10 @@ fn run_stacked(horizon: u32, inference_delay: u64) -> rlmesh::Result<rlmesh::Run
         RunOptions {
             episodes: Some(4),
             seeds: Some(vec![1, 2, 3, 4]),
-            execution_horizon: Some(horizon),
-            inference_delay,
+            clock: Clock::stepped()
+                .replan_every(horizon)
+                .latency(latency)
+                .into(),
             ..Default::default()
         },
     );
@@ -443,13 +449,13 @@ fn run_stacked(horizon: u32, inference_delay: u64) -> rlmesh::Result<rlmesh::Run
 #[test]
 fn a_stacked_model_runs_under_an_inference_delay_below_the_horizon_and_refuses_one_equal_to_it() {
     for horizon in [2, 3] {
-        let result = run_stacked(horizon, u64::from(horizon) - 1).unwrap();
+        let result = run_stacked(horizon, horizon - 1).unwrap();
         assert_eq!(result.num_episodes(), 4, "horizon {horizon}");
-        let refused = run_stacked(horizon, u64::from(horizon)).unwrap_err();
+        let refused = run_stacked(horizon, horizon).unwrap_err();
         assert_eq!(refused.class(), rlmesh::ErrorClass::ValueError, "{refused}");
         assert!(
             refused.to_string().starts_with(&format!(
-                "inference_delay={horizon} equals execution_horizon={horizon} and the model \
+                "latency={horizon} ticks equals replan_every={horizon} ticks and the model \
                  reads observation history"
             )),
             "{refused}"
@@ -457,7 +463,7 @@ fn a_stacked_model_runs_under_an_inference_delay_below_the_horizon_and_refuses_o
         assert!(
             refused
                 .to_string()
-                .ends_with(&format!("use an inference_delay below {horizon}")),
+                .ends_with(&format!("use a latency below {horizon} ticks")),
             "{refused}"
         );
     }

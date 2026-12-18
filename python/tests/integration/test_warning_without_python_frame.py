@@ -8,6 +8,7 @@ SCRIPT = textwrap.dedent(
     import threading
 
     import numpy as np
+    import rlmesh
     from rlmesh import adapters as adapt
     from rlmesh import spaces
     from rlmesh.numpy import Model
@@ -54,7 +55,7 @@ SCRIPT = textwrap.dedent(
     ).start()
     session = host.address.partition("#")[0]
     result = Model(f"{session}/policy").run(
-        adapt.tag(Env(), tags), episodes=1, execution_horizon=3
+        adapt.tag(Env(), tags), episodes=1, clock=rlmesh.Clock.stepped(replan_every=3)
     )
     print("OK", result.total_steps, flush=True)
     """

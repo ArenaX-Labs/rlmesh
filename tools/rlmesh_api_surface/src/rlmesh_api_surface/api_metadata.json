@@ -345,6 +345,14 @@
     "rlmesh.build_info": {
       "description": "This build's identity: package version, protocol generation, session wire revision, workflow edition, and how the build was made."
     },
+    "rlmesh.Clock": {
+      "description": "Who advances a run's ticks, how often the model replans, and what lateness costs: Clock.stepped(replan_every=, latency=) or Clock.wall(replan_every=), passed to Model.run as clock=.",
+      "stability": "Experimental"
+    },
+    "rlmesh.ClockSummary": {
+      "description": "The clock a run followed, resolved against its env and model; RunResult.clock, printed as a four-line summary.",
+      "stability": "Experimental"
+    },
     "rlmesh.BuildInfo": {
       "description": "Immutable build identity returned by build_info(): version, protocol_generation, session_wire_revision, workflow_edition, build_source, and git."
     },
@@ -1042,11 +1050,13 @@
     "rlmesh.adapters.specs.vocabularies",
     "rlmesh.adapters.tag"
   ],
-  "capability_pending_max": 383,
+  "capability_pending_max": 385,
   "capability_pending": [
     "rlmesh.BatchOptions",
     "rlmesh.Binding",
     "rlmesh.BuildInfo",
+    "rlmesh.Clock",
+    "rlmesh.ClockSummary",
     "rlmesh.DESCRIBE_METADATA_KEY",
     "rlmesh.DESCRIBE_SCHEMA_VERSION",
     "rlmesh.EndEpisode",

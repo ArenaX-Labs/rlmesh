@@ -258,7 +258,7 @@ fn run_checks(probe: &mut Probe, model: &RemoteModel, synthesized: &SynthesizedE
         model,
         &server,
         BindOptions {
-            execution_horizon: Some(1),
+            replan_every: Some(1),
             ..Default::default()
         },
     );
@@ -415,7 +415,7 @@ impl ModelChecks<'_, '_> {
                     RunOptions {
                         episodes: Some(1),
                         max_episode_steps: Some(2),
-                        execution_horizon: Some(1),
+                        clock: rlmesh::Clock::stepped().replan_every(1).into(),
                         ..Default::default()
                     },
                 )

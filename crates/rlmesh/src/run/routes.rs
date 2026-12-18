@@ -129,8 +129,8 @@ pub fn run_routes_prepared(
 
 /// Several results as one: episodes in order, indexed afresh from 0 (each
 /// keeps its seed, trial ordinal and end reason), telemetry merged per series as
-/// [`RunResult::load`] merges workloads, advisories once each, and the first
-/// stop reason.
+/// [`RunResult::load`] merges workloads, advisories once each, the first
+/// stop reason, and the first route's clock.
 pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> RunResult {
     let results: Vec<&RunResult> = results.into_iter().collect();
     let episodes = results
@@ -153,6 +153,7 @@ pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> Ru
         telemetry: super::report::merge_telemetry(results.iter().flat_map(|r| &r.telemetry)),
         advisories,
         stop_reason: results.iter().find_map(|r| r.stop_reason.clone()),
+        clock: results.iter().find_map(|r| r.clock.clone()),
     }
 }
 

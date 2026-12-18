@@ -127,13 +127,16 @@ pub(crate) async fn run_local(
     shared.check_not_reentrant("run")?;
     shared.admit()?;
     let _slot = shared.claim_run()?;
-    if options.execution_horizon > 1 && !shared.decl.has_chunk() {
+    if let crate::Clock::Stepped(stepped) = &options.clock
+        && let Some(crate::clock::Span::Ticks(replan_every)) = stepped.replan_every_span()
+        && replan_every > 1
+        && !shared.decl.has_chunk()
+    {
         crate::warnings::warn(
             crate::WarningCategory::UserWarning,
             format!(
-                "execution_horizon={} was requested but the model defines no predict_chunk(); \
-                 running un-chunked.",
-                options.execution_horizon
+                "replan_every={replan_every} was requested but the model defines no \
+                 predict_chunk(); running un-chunked."
             ),
         )?;
     }

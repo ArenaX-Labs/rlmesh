@@ -207,7 +207,7 @@ fn point(
                 RunOptions {
                     episodes: Some(1),
                     max_episode_steps: Some(u64::from(options.warmup + options.iterations)),
-                    execution_horizon: Some(1),
+                    clock: rlmesh::Clock::stepped().replan_every(1).into(),
                     hooks: Some(hooks),
                     ..Default::default()
                 },

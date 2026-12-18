@@ -484,7 +484,9 @@ async fn scenario_06_chunk_replay() {
         stale_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2, 3)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+    )
     .run()
     .await
     .expect("the delayed route completes");
@@ -541,7 +543,15 @@ async fn scenario_07_observation_history() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_inference_delay(if lead == 0 { 0 } else { lead + 1 }, 4)
+        .with_schedule(
+            rlmesh::binding::runtime::ChunkSchedule::new(
+                4,
+                if lead == 0 { 0 } else { lead + 1 },
+                1,
+                None,
+            )
+            .unwrap(),
+        )
         .run()
         .await
         .expect("the history route completes");
@@ -574,7 +584,9 @@ async fn scenario_07_observation_history() {
         across_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_inference_delay(2, 3)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+    )
     .run()
     .await
     .expect("the delayed route across a reset completes");

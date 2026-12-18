@@ -499,9 +499,11 @@ def test_hook_transforms_give_a_stepped_binding_the_episodes_of_a_run(
     hooks = [Double(), Shift()]
     model = Chunk()
     if path == "run":
-        model.run(env, seeds=[1, 2], hooks=hooks, execution_horizon=2)
+        model.run(
+            env, seeds=[1, 2], hooks=hooks, clock=rlmesh.Clock.stepped(replan_every=2)
+        )
     else:
-        with model.bind(env, hooks=hooks, execution_horizon=2) as binding:
+        with model.bind(env, hooks=hooks, replan_every=2) as binding:
             for seed in (1, 2):
                 binding.reset(seed=seed)
                 while not binding.done:

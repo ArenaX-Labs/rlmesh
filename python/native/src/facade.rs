@@ -72,6 +72,12 @@ pub(crate) fn result_to_py<'py>(
     }
     out.set_item("advisories", advisories)?;
     out.set_item("stop_reason", result.stop_reason.as_deref())?;
+    let clock = result
+        .clock
+        .clone()
+        .map(|summary| Py::new(py, crate::clock::PyClockSummary { summary }))
+        .transpose()?;
+    out.set_item("clock", clock)?;
     Ok(out)
 }
 

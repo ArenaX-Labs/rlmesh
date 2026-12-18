@@ -467,7 +467,7 @@ fn a_spec_model_resolves_its_adapter_and_replays_its_chunks() {
     assert!(matches!(model.spec(), Some(SpecArg::ModelSpec(_))));
     assert_eq!(model.native_chunk(), Some(2));
     let mut options = RunLocalOptions::parse(&address).unwrap();
-    options = options.execution_horizon(2);
+    options = options.clock(crate::Clock::stepped().replan_every(2));
     run_model_local(&model, options).unwrap();
     assert_eq!(chunks.load(Ordering::SeqCst), 2);
 
@@ -529,7 +529,7 @@ fn a_chunk_of_the_wrong_length_is_a_value_error() {
         &model,
         RunLocalOptions::parse(&address)
             .unwrap()
-            .execution_horizon(2),
+            .clock(crate::Clock::stepped().replan_every(2)),
     )
     .unwrap_err();
     assert!(error.to_string().contains("native_chunk=2"), "{error}");
@@ -964,12 +964,13 @@ fn run_local_options_cover_all_axes() {
         .unwrap()
         .for_episodes(5)
         .base_seed(123)
-        .execution_horizon(8)
-        .inference_delay(2);
+        .clock(crate::Clock::stepped().replan_every(8).latency(2));
     assert_eq!(run.max_episodes, Some(5));
     assert_eq!(run.base_seed, Some(123));
-    assert_eq!(run.execution_horizon, 8);
-    assert_eq!(run.inference_delay, 2);
+    assert_eq!(
+        run.clock,
+        crate::Clock::stepped().replan_every(8).latency(2).into()
+    );
     assert_eq!(
         run.env_address,
         crate::ext::ConnectAddress::parse(":0/env").unwrap()
@@ -978,7 +979,5 @@ fn run_local_options_cover_all_axes() {
     let default_run = RunLocalOptions::new(crate::ext::ConnectAddress::parse(":0/env").unwrap());
     assert_eq!(default_run.max_episodes, None);
     assert_eq!(default_run.base_seed, None);
-    assert_eq!(default_run.execution_horizon, 1);
-    assert_eq!(default_run.inference_delay, 0);
-    assert_eq!(default_run.execution_horizon(0).execution_horizon, 1);
+    assert_eq!(default_run.clock, crate::Clock::default());
 }

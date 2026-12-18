@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+import rlmesh
 from live_support import served_model
 
 
@@ -156,7 +157,11 @@ def test_a_served_model_reads_its_previous_action_through_replayed_history() -> 
             return chunk
 
     with served_model(Walk()) as address:
-        Model(address).run(adapt.tag(JointEnv(), tags), episodes=1, execution_horizon=4)
+        Model(address).run(
+            adapt.tag(JointEnv(), tags),
+            episodes=1,
+            clock=rlmesh.Clock.stepped(replan_every=4),
+        )
     assert seen == [0.0, 4.0, 104.0]
 
 
@@ -566,7 +571,11 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
         first = list(world.actions)
         assert seen == [expected] * (6 // expected)
         seen.clear()
-        policy.run(adapt.tag(world, tags), episodes=1, execution_horizon=expected)
+        policy.run(
+            adapt.tag(world, tags),
+            episodes=1,
+            clock=rlmesh.Clock.stepped(replan_every=expected),
+        )
         assert world.actions == first
         assert seen == [expected] * (6 // expected)
         seen.clear()

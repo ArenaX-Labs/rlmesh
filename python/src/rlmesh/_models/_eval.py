@@ -23,7 +23,7 @@ from ._resolve import resolve_adapter
 from ._view import FrameSources, discover_frame_sources
 
 if TYPE_CHECKING:
-    from rlmesh._rlmesh import Advisory
+    from rlmesh._rlmesh import Advisory, ClockSummary
 
 
 __all__ = [
@@ -171,6 +171,11 @@ class RunResult:
     #: or ``"stopped by a run hook"`` when it gave none. ``None`` when the run
     #: ran to its end.
     stop_reason: str | None = None
+    #: The :class:`~rlmesh.Clock` the run followed, resolved against its env
+    #: and model: ``print(result.clock)`` shows the tick rate, the replan
+    #: cadence with the model's and env's chunks, the latency and what
+    #: lateness costs. ``None`` for a binding's result and a loaded one.
+    clock: ClockSummary | None = None
 
     @property
     def num_episodes(self) -> int:
@@ -291,8 +296,8 @@ class RunResult:
 
         Experimental. The episodes in order, indexed afresh from 0 (each keeps
         its seed, trial ordinal and end reason), the telemetry merged per series
-        as :meth:`load` merges workloads, each advisory once, and the first stop
-        reason. Joins the per-route results of :meth:`Model.run_routes
+        as :meth:`load` merges workloads, each advisory once, the first stop
+        reason and the first route's clock. Joins the per-route results of :meth:`Model.run_routes
         <rlmesh.Model.run_routes>`.
         """
         from .._rlmesh import merge_telemetry
@@ -311,6 +316,7 @@ class RunResult:
             stop_reason=next(
                 (r.stop_reason for r in results if r.stop_reason is not None), None
             ),
+            clock=next((r.clock for r in results if r.clock is not None), None),
         )
 
     def __repr__(self) -> str:

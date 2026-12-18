@@ -179,7 +179,7 @@ def _traces(make_env: Any, address: str, **run: Any) -> tuple[Any, ...]:
 
 
 def test_a_catalog_env_runs_unchanged_on_lockstep_with_seeds_and_chunking() -> None:
-    run = {"seeds": [5, 6, 2**40, 8], "execution_horizon": 2}
+    run = {"seeds": [5, 6, 2**40, 8], "clock": rlmesh.Clock.stepped(replan_every=2)}
     traces = _traces(CatalogEnv, ":0/catalog", **run)
     assert traces[4] == 4 and traces[1] and traces[2]
     _golden("catalog_chunked", traces)

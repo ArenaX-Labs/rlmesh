@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
-use super::options::{check_caps, check_horizon, check_inference_delay, episode_budget};
+use super::options::{check_caps, check_horizon, episode_budget};
 use super::results::{self, EpisodeResult, RunResult, StepEvent};
 use super::routes::RouteSpec;
 use super::targets::{EnvKind, EnvTarget};
@@ -109,11 +109,18 @@ pub(crate) async fn run_route(
         trust_entrypoints,
         instruction,
         view,
-        execution_horizon,
-        inference_delay,
+        clock,
         trial_index_base,
         cancel,
     } = options;
+    let stepped = match clock.unwrap_or_default() {
+        crate::Clock::Stepped(stepped) => stepped,
+        crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
+    };
+    let execution_horizon = match stepped.replan_every_span() {
+        Some(crate::clock::Span::Ticks(ticks)) => Some(ticks),
+        _ => None,
+    };
     if let Some(view) = view {
         view.validate()?;
         return Err(Error::Type(
@@ -136,8 +143,8 @@ pub(crate) async fn run_route(
         check_horizon(horizon, native_chunk)?;
     }
     let caps = check_caps(max_episode_steps, max_episode)?;
-    let execution_horizon = match (execution_horizon, &model) {
-        (Some(horizon), _) => horizon,
+    let default_replan = match (stepped.replan_every_span(), &model) {
+        (Some(_), _) => 1,
         (None, Driven::Local(model)) => model.shared().decl.resolve_horizon(None)?,
         (None, Driven::Served(model)) => {
             let probe = crate::lockstep::ServedModel::default_execution_horizon(
@@ -158,8 +165,12 @@ pub(crate) async fn run_route(
             model.native_chunk,
         )?,
     };
-    check_horizon(execution_horizon, native_chunk)?;
-    let inference_delay = check_inference_delay(inference_delay, execution_horizon)?;
+    let clock = crate::clock::ClockPlan {
+        stepped,
+        default_replan,
+        model_chunk: native_chunk,
+    };
+    clock.check_known()?;
     let beside = match &model {
         Driven::Served(model) => Some(model.address().to_string()),
         _ => None,
@@ -202,12 +213,15 @@ pub(crate) async fn run_route(
         .then(|| Arc::new(HookRelay::new(driver.clone(), context.clone())));
     let outcome = async {
         crate::editions::resolve_workflow_edition(declared_edition.as_deref())?;
-        if execution_horizon > 1 && has_chunk == Some(false) {
+        if let Some(replan_every) = clock.known_replan()
+            && replan_every > 1
+            && has_chunk == Some(false)
+        {
             crate::warnings::warn(
                 crate::WarningCategory::UserWarning,
                 format!(
-                    "execution_horizon={execution_horizon} was requested but the model defines no \
-                 predict_chunk(); running un-chunked."
+                    "replan_every={replan_every} was requested but the model defines no \
+                     predict_chunk(); running un-chunked."
                 ),
             )?;
         }
@@ -220,8 +234,7 @@ pub(crate) async fn run_route(
             seeds: seeds.unwrap_or_default(),
             caps,
             close_env,
-            execution_horizon,
-            inference_delay,
+            clock,
             trial_index_base,
             route,
         };
@@ -254,6 +267,7 @@ pub(crate) async fn run_route(
                         .map(|relay| relay.results())
                         .unwrap_or_default(),
                     telemetry: Vec::new(),
+                    clock: None,
                 };
                 let _ = mode.call(|| hooks.on_run_end(&partial));
                 Err(err)
@@ -321,8 +335,7 @@ struct Plan {
     seeds: Vec<i64>,
     caps: super::options::Caps,
     close_env: bool,
-    execution_horizon: u32,
-    inference_delay: u32,
+    clock: crate::clock::ClockPlan,
     trial_index_base: u64,
     route: RouteSpec,
 }
@@ -454,8 +467,7 @@ async fn run_body(
         max_episode_steps: plan.caps.max_episode_steps,
         max_episode_seconds: plan.caps.max_episode_seconds,
         close_env: plan.close_env && over_wire,
-        execution_horizon: plan.execution_horizon,
-        inference_delay: plan.inference_delay,
+        clock: plan.clock,
         invite_at,
     };
     let runtime_hooks: Arc<dyn RuntimeHooks> = match &relay {

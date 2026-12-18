@@ -49,12 +49,9 @@ where
     ) -> Result<RuntimeReport, RuntimeError> {
         self.cancellation_reason = reason.into();
         self.spec.validate().map_err(RuntimeError::InvalidSpec)?;
-        crate::run::check_route_delay(
-            self.inference_delay,
-            self.execution_horizon,
-            self.deliver_history,
-        )
-        .map_err(|err| RuntimeError::InvalidSpec(err.to_string()))?;
+        self.schedule
+            .for_route(self.deliver_history)
+            .map_err(|err| RuntimeError::InvalidSpec(err.to_string()))?;
         self.action_space = Arc::new(self.spec.action_space_validated().clone());
         self.observation_space = Arc::new(self.spec.observation_space_validated().clone());
         self.instruction_leaf = instruction_leaf(&self.contract);
@@ -141,6 +138,7 @@ where
                     episodes: state.take_episode_summaries(),
                     telemetry: final_snapshot,
                     advisories: Vec::new(),
+                    clock: None,
                 })
             }
             Err(error) => {

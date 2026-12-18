@@ -2500,12 +2500,12 @@ params = {}
 ["rlmesh:Model.bind"]
 area = "model"
 rule = ["R-4"]
-parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "execution_horizon" = { "default" = "None" }, "close_env" = { "default" = "False" } }
+parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" } }
 
 ["rlmesh:Model.bind".rust]
 status = "present"
 path = "rlmesh::Model::bind"
-params = { "target" = "rlmesh::Model::bind#target", "execution_horizon" = "rlmesh::BindOptions#execution_horizon", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
+params = { "target" = "rlmesh::Model::bind#target", "replan_every" = "rlmesh::BindOptions#replan_every", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
 also = [
   "rlmesh::BindOptions",
   "rlmesh::BindOptions::Debug",
@@ -2519,7 +2519,7 @@ also_rules = { "rlmesh::bind" = ["D-4"] }
 ["rlmesh:Model.bind".c]
 status = "present"
 path = "rlmesh_model_bind"
-params = { "target" = "rlmesh_model_bind#target", "execution_horizon" = "RLMeshBindOptions#execution_horizon", "close_env" = "RLMeshBindOptions#close_env", hooks = "RLMeshBindOptions#hooks", view = "RLMeshBindOptions#view" }
+params = { "target" = "rlmesh_model_bind#target", "replan_every" = "RLMeshBindOptions#execution_horizon", "close_env" = "RLMeshBindOptions#close_env", hooks = "RLMeshBindOptions#hooks", view = "RLMeshBindOptions#view" }
 also = [
   "RLMeshBindOptions::has_execution_horizon",
   "RLMESH_BIND_OPTIONS_INIT",
@@ -2535,7 +2535,7 @@ also_rules = { "rlmesh_bind" = ["D-4"] }
 ["rlmesh:Model.bind".cpp]
 status = "present"
 path = "rlmesh::Model::bind"
-params = { "target" = "rlmesh::Model::bind#target", "execution_horizon" = "rlmesh::BindOptions#execution_horizon", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
+params = { "target" = "rlmesh::Model::bind#target", "replan_every" = "rlmesh::BindOptions#execution_horizon", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
 also = [
   "rlmesh::BindOptions::with_view",
   "rlmesh::BindOptions",
@@ -2891,20 +2891,20 @@ protocol = "reset_options"
 ["rlmesh:Model.run"]
 area = "model"
 rule = ["R-4"]
-parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "execution_horizon" = { "default" = "None" }, "inference_delay" = { "default" = "0" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" } }
+parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" } }
 
 ["rlmesh:Model.run".rust]
 status = "present"
 path = "rlmesh::Model::run"
-params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "execution_horizon" = "rlmesh::RunOptions#execution_horizon", "inference_delay" = "rlmesh::RunOptions#inference_delay", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view" }
+params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view" }
 also = ["rlmesh::RunOptions", "rlmesh::RunOptions::Debug", "rlmesh::RunOptions::Default"]
 rule = ["R-3"]
 
 ["rlmesh:Model.run".c]
 status = "present"
 path = "rlmesh_model_run"
-params = { "env_or_address" = "rlmesh_model_run#env_or_address", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "execution_horizon" = "RLMeshRunOptions#execution_horizon", "trial_index_base" = "RLMeshRunOptions#trial_index_base", view = "RLMeshRunOptions#view" }
-gaps = { "inference_delay" = "G-35" }
+params = { "env_or_address" = "rlmesh_model_run#env_or_address", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "trial_index_base" = "RLMeshRunOptions#trial_index_base", view = "RLMeshRunOptions#view" }
+gaps = { "clock" = "G-35" }
 also = [
   "RLMeshRunOptions::has_execution_horizon",
   "RLMESH_RUN_OPTIONS_INIT",
@@ -2923,8 +2923,8 @@ rule = ["R-3"]
 ["rlmesh:Model.run".cpp]
 status = "present"
 path = "rlmesh::Model::run"
-params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "execution_horizon" = "rlmesh::RunOptions#execution_horizon", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view" }
-gaps = { "inference_delay" = "G-35" }
+params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view" }
+gaps = { "clock" = "G-35" }
 also = [
   "rlmesh::RunOptions",
   "rlmesh::RunOptions::with_close_env",
@@ -7889,12 +7889,12 @@ params = { "episode_seed" = "rlmesh::predict_seed#episode_seed", "predict_index"
 ["rlmesh:run"]
 area = "running"
 rule = ["R-4"]
-parameters = { "model" = {}, "env" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "execution_horizon" = { "default" = "None" }, "inference_delay" = { "default" = "0" }, "view" = { "default" = "None" }, "trial_index_base" = { "default" = "0" } }
+parameters = { "model" = {}, "env" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "view" = { "default" = "None" }, "trial_index_base" = { "default" = "0" } }
 
 ["rlmesh:run".rust]
 status = "present"
 path = "rlmesh::run"
-params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "execution_horizon" = "rlmesh::RunOptions#execution_horizon", "inference_delay" = "rlmesh::RunOptions#inference_delay", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base" }
+params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base" }
 also = [
   "rlmesh::EnvTarget",
   "rlmesh::EnvTarget::Debug",
@@ -7913,12 +7913,11 @@ also = [
   "rlmesh::ModelTarget::From<RandomSample>",
   "rlmesh::RunOptions::close_env",
   "rlmesh::RunOptions::episodes",
-  "rlmesh::RunOptions::execution_horizon",
+  "rlmesh::RunOptions::clock",
   "rlmesh::RunOptions::hooks",
   "rlmesh::RunOptions::instruction",
   "rlmesh::RunOptions::max_episode",
   "rlmesh::RunOptions::max_episode_steps",
-  "rlmesh::RunOptions::inference_delay",
   "rlmesh::RunOptions::seeds",
   "rlmesh::RunOptions::trial_index_base",
   "rlmesh::RunOptions::trust_entrypoints",
@@ -7938,8 +7937,8 @@ also_rules = { "rlmesh::EnvTarget::factory" = [
 ["rlmesh:run".c]
 status = "present"
 path = "rlmesh_run"
-params = { "model" = "rlmesh_run#model", "env" = "rlmesh_run#env", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "execution_horizon" = "RLMeshRunOptions#execution_horizon", "view" = "RLMeshRunOptions#view", "trial_index_base" = "RLMeshRunOptions#trial_index_base" }
-gaps = { "inference_delay" = "G-35" }
+params = { "model" = "rlmesh_run#model", "env" = "rlmesh_run#env", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "view" = "RLMeshRunOptions#view", "trial_index_base" = "RLMeshRunOptions#trial_index_base" }
+gaps = { "clock" = "G-35" }
 also = [
   "RLMeshEnvTarget",
   "RLMeshEnvTarget::address",
@@ -8002,8 +8001,8 @@ also_rules = { "RLMeshRunOptions::prefetch_lead" = [
 ["rlmesh:run".cpp]
 status = "present"
 path = "rlmesh::run"
-params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "execution_horizon" = "rlmesh::RunOptions#execution_horizon", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base" }
-gaps = { "inference_delay" = "G-35" }
+params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base" }
+gaps = { "clock" = "G-35" }
 also = [
   "rlmesh::EnvTarget",
   "rlmesh::EnvTarget::EnvTarget",
@@ -13229,7 +13228,7 @@ status = "bridge"
 ["rlmesh.numpy:Model.bind"]
 area = "model"
 rule = ["R-24"]
-parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "execution_horizon" = { "default" = "None" }, "close_env" = { "default" = "False" } }
+parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" } }
 
 ["rlmesh.numpy:Model.bind".rust]
 status = "bridge"
@@ -13414,7 +13413,7 @@ status = "bridge"
 ["rlmesh.numpy:Model.run"]
 area = "model"
 rule = ["R-24"]
-parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "execution_horizon" = { "default" = "None" }, "inference_delay" = { "default" = "0" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" } }
+parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" } }
 
 ["rlmesh.numpy:Model.run".rust]
 status = "bridge"

@@ -1108,7 +1108,10 @@ pub async fn echo_run_delayed(
         Arc::new(RecordingHooks::default()),
     )
     .with_history(history)
-    .with_inference_delay(delay, horizon)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(horizon, delay, 1, None)
+            .expect("a valid schedule"),
+    )
     .run()
     .await
     .expect("the echo route completes")

@@ -126,9 +126,12 @@ pub(crate) unsafe fn options(
         };
         r.close_env = o.close_env;
         r.trust_entrypoints = o.has_trust_entrypoints.then_some(o.trust_entrypoints);
-        r.execution_horizon =
-            (o.has_execution_horizon || o.execution_horizon != 0).then_some(o.execution_horizon);
-        r.inference_delay = o.prefetch_lead;
+        let mut clock =
+            rlmesh::Clock::stepped().latency(u32::try_from(o.prefetch_lead).unwrap_or(u32::MAX));
+        if o.has_execution_horizon || o.execution_horizon != 0 {
+            clock = clock.replan_every(o.execution_horizon);
+        }
+        r.clock = Some(clock.into());
         r.instruction = unsafe { ffi::text(o.instruction) }?;
         r.view = unsafe { crate::view::read(o.view) }?;
         r.trial_index_base = o.trial_index_base;

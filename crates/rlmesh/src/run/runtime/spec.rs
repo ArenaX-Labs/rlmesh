@@ -318,6 +318,9 @@ pub struct RuntimeReport {
     /// (a zero-filled camera, an allowed projection), as its driver learned
     /// them; empty when the model reported none.
     pub advisories: Vec<rlmesh_adapters::v1::Advisory>,
+    /// The clock the run followed, resolved against its env and model; `None` for a driver
+    /// built directly, which is handed its schedule.
+    pub clock: Option<crate::clock::ClockSummary>,
 }
 
 /// Per-op timeouts and the telemetry window for one session. Serialized with

@@ -140,7 +140,7 @@ impl<'a> Binding<'a> {
         refuse_in_async_context("bind")?;
         let BindOptions {
             close_env,
-            execution_horizon,
+            replan_every: execution_horizon,
             hooks,
             view,
         } = options;
@@ -159,6 +159,9 @@ impl<'a> Binding<'a> {
                 let shared = model.shared();
                 shared.check_not_reentrant("bind()")?;
                 shared.admit()?;
+                if let Some(horizon) = execution_horizon {
+                    check_horizon(horizon, shared.decl.native_chunk)?;
+                }
                 let execution_horizon = shared.decl.resolve_horizon(execution_horizon)?;
                 check_horizon(execution_horizon, shared.decl.native_chunk)?;
                 crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
@@ -166,7 +169,7 @@ impl<'a> Binding<'a> {
                     crate::warnings::warn(
                         crate::WarningCategory::UserWarning,
                         format!(
-                            "execution_horizon={execution_horizon} was requested but the model \
+                            "replan_every={execution_horizon} was requested but the model \
                              defines no predict_chunk(); running un-chunked."
                         ),
                     )?;
@@ -209,6 +212,9 @@ impl<'a> Binding<'a> {
                 (Box::new(handler), execution_horizon)
             }
             ModelKind::Prepared(model) => {
+                if let Some(horizon) = execution_horizon {
+                    check_horizon(horizon, model.native_chunk)?;
+                }
                 let horizon = super::options::resolve_execution_horizon(
                     execution_horizon.map(i128::from),
                     model.execution_horizon.map(i128::from),
@@ -220,7 +226,7 @@ impl<'a> Binding<'a> {
                     crate::warnings::warn(
                         crate::WarningCategory::UserWarning,
                         format!(
-                            "execution_horizon={horizon} was requested but the model defines no predict_chunk(); running un-chunked."
+                            "replan_every={horizon} was requested but the model defines no predict_chunk(); running un-chunked."
                         ),
                     )?;
                 }

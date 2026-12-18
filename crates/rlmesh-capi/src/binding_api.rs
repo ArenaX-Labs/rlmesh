@@ -246,7 +246,7 @@ pub unsafe extern "C" fn rlmesh_bind(
             }
             options.view = unsafe { crate::view::read(o.view) }?;
             options.close_env = o.close_env;
-            options.execution_horizon = (o.has_execution_horizon || o.execution_horizon != 0)
+            options.replan_every = (o.has_execution_horizon || o.execution_horizon != 0)
                 .then_some(o.execution_horizon);
             if !o.hooks.is_null() {
                 let bound = HooksBox(Box::into_raw(Box::new(unsafe {

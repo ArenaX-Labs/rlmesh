@@ -2583,7 +2583,7 @@ def _drive_stacked_binding(horizon: int, steps: int) -> list[Any]:
     model = _Chunky(spec=spec)
     with model.bind(
         _StackedFrameEnv(env.tags, env.obs_space, env.action_space),
-        execution_horizon=horizon,
+        replan_every=horizon,
     ) as binding:
         binding.reset()
         for _ in range(steps):

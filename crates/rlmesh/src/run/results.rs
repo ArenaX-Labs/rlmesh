@@ -136,6 +136,9 @@ pub struct RunResult {
     /// Why a hook stopped the run: the reason of its [`Flow::Stop`](crate::Flow),
     /// `"stopped by a run hook"` when it gave none. `None` when the run ran to its end.
     pub stop_reason: Option<String>,
+    /// The clock the run followed, resolved against its env and model; its `Display` is the
+    /// summary `print(result.clock)` shows. `None` for a binding's result.
+    pub clock: Option<crate::clock::ClockSummary>,
 }
 
 /// Options for [`RunResult::save`]: the labels of the one workload it writes.
@@ -379,6 +382,7 @@ pub(crate) fn from_report(report: &crate::run::runtime::RuntimeReport) -> RunRes
         episodes: report.episodes.iter().map(episode_from_summary).collect(),
         telemetry: telemetry_rows(&report.telemetry),
         stop_reason: None,
+        clock: report.clock.clone(),
     }
 }
 

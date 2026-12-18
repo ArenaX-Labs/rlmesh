@@ -28,6 +28,7 @@ def result_from_native(report: dict[str, Any]) -> RunResult:
         telemetry=tuple(TelemetryRow(**row) for row in report["telemetry"]),
         advisories=tuple(report.get("advisories", ())),
         stop_reason=report.get("stop_reason"),
+        clock=report.get("clock"),
     )
 
 

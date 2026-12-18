@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::RunHooks;
 use crate::{Error, Result};
 
-pub(crate) const MAX_EXECUTION_HORIZON: u32 = 1024;
+pub(crate) const MAX_EXECUTION_HORIZON: u32 = rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY;
 
 /// Options for [`run`](crate::run) and [`Model::run`](crate::Model::run).
 #[derive(Default)]
@@ -31,16 +31,12 @@ pub struct RunOptions<'h> {
     pub close_env: bool,
     /// Override the model's `trust_entrypoints` for this run.
     pub trust_entrypoints: Option<bool>,
-    /// Actions of each predicted chunk executed before re-planning
-    /// (1..=1024). `None`: the model's own, the one its `load()` chose, else
-    /// its spec's `timing.execution`, else 1.
-    pub execution_horizon: Option<u32>,
-    /// A simulated inference delay, in steps: each chunk after an
-    /// episode's first is computed from the observation this many steps
-    /// before it starts, while the chunk before it plays (0 = synchronous; at
-    /// most the execution horizon, and below it for a model that reads
-    /// observation history).
-    pub inference_delay: u64,
+    /// Who advances the run's ticks, how often the model replans and what a
+    /// chunk's latency is. `None` is [`Clock::stepped`](crate::Clock::stepped)
+    /// with no settings: the model's own cadence and no latency. A
+    /// [`Clock::Wall`](crate::Clock::Wall) is refused: a wall-clock robot runs
+    /// through [`realtime`](crate::realtime), an opt-in preview.
+    pub clock: Option<crate::Clock>,
     /// The first trial ordinal; episode `i` walks `trial_index_base + i`.
     pub trial_index_base: u64,
     /// Cancels the run.
@@ -58,8 +54,7 @@ impl fmt::Debug for RunOptions<'_> {
             .field("view", &self.view)
             .field("close_env", &self.close_env)
             .field("trust_entrypoints", &self.trust_entrypoints)
-            .field("execution_horizon", &self.execution_horizon)
-            .field("inference_delay", &self.inference_delay)
+            .field("clock", &self.clock)
             .field("trial_index_base", &self.trial_index_base)
             .field("cancel", &self.cancel)
             .finish()
@@ -71,10 +66,10 @@ impl fmt::Debug for RunOptions<'_> {
 pub struct BindOptions<'h> {
     /// Close a local env (or shut a served one down) with the binding.
     pub close_env: bool,
-    /// Actions of each predicted chunk executed before re-planning
-    /// (1..=1024). `None`: the model's own, as for
-    /// [`RunOptions::execution_horizon`].
-    pub execution_horizon: Option<u32>,
+    /// Ticks between replans: the actions of each predicted chunk replayed
+    /// before the model is asked again (1..=1024). `None`: the model's own,
+    /// as for [`Stepped::replan_every`](crate::clock::Stepped::replan_every).
+    pub replan_every: Option<u32>,
     /// Observer callbacks, borrowed for the binding's life: the binding is
     /// their [`RunContext`](super::RunContext), an episode reset over
     /// before it ended counts as truncated, and `on_run_end` fires at close.
@@ -87,7 +82,7 @@ impl fmt::Debug for BindOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BindOptions")
             .field("close_env", &self.close_env)
-            .field("execution_horizon", &self.execution_horizon)
+            .field("replan_every", &self.replan_every)
             .field("hooks", &self.hooks.as_ref().map(|_| "<hooks>"))
             .finish()
     }
@@ -142,7 +137,9 @@ pub fn resolve_execution_horizon(
 }
 
 pub(crate) fn check_horizon(horizon: u32, native_chunk: Option<u32>) -> Result<()> {
-    resolve_execution_horizon(Some(horizon.into()), None, None, native_chunk).map(|_| ())
+    rlmesh_protocol::chunk_schedule::ChunkSchedule::new(horizon, 0, 1, native_chunk)
+        .map(|_| ())
+        .map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
 pub(crate) struct Caps {
@@ -179,37 +176,6 @@ pub(crate) fn check_caps(
             .filter(|cap| *cap != Duration::MAX)
             .map(|cap| cap.as_secs_f64()),
     })
-}
-
-pub(crate) fn check_inference_delay(inference_delay: u64, execution_horizon: u32) -> Result<u32> {
-    let latency = u32::try_from(inference_delay).unwrap_or(u32::MAX);
-    rlmesh_protocol::chunk_schedule::ChunkSchedule::new(execution_horizon, latency, 1, None)
-        .map(|schedule| schedule.latency())
-        .map_err(|err| Error::invalid_argument(err.to_string()))
-}
-
-/// Refuse an inference delay a route cannot run: one above its execution horizon, or equal to
-/// it for a model that reads observation history, which would read an episode's reset
-/// observation twice. `rlmesh.run` applies it; a runner that builds a
-/// [`RuntimeDriver`](crate::binding::runtime::RuntimeDriver) itself calls it before it runs.
-///
-/// # Errors
-/// `InvalidArgument` naming the delay, the horizon and the reason.
-pub fn check_route_delay(
-    inference_delay: u32,
-    execution_horizon: u32,
-    reads_history: bool,
-) -> Result<()> {
-    check_inference_delay(inference_delay.into(), execution_horizon)?;
-    if reads_history && inference_delay > 0 && inference_delay >= execution_horizon {
-        return Err(Error::invalid_argument(format!(
-            "inference_delay={inference_delay} equals execution_horizon={execution_horizon} and \
-             the model reads observation history: an episode's second chunk would be computed \
-             from the reset observation its first chunk read, which a model that reads history \
-             cannot take twice; use an inference_delay below {execution_horizon}"
-        )));
-    }
-    Ok(())
 }
 
 impl RunOptions<'_> {

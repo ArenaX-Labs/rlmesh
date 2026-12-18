@@ -23,8 +23,8 @@ impl<H> ModelWorker<H> {
 /// Options for [`ModelWorker::run_local`] / [`ModelWorker::run_local_async`].
 ///
 /// Build with [`RunLocalOptions::new`] (or [`RunLocalOptions::parse`] from a string address) and
-/// the chaining setters: episode count, seeding, episode caps, and `execution_horizon` (action
-/// chunking) with `inference_delay` (a simulated inference delay over the chunk replay).
+/// the chaining setters: episode count, seeding, episode caps, and the [`Clock`](crate::Clock)
+/// (the replan cadence and a simulated latency over the chunk replay).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunLocalOptions {
     /// Address of the environment server to connect to.
@@ -58,14 +58,9 @@ pub struct RunLocalOptions {
     /// Fire the handler's `on_close` when the run ends. Off by default: a run borrows the
     /// model and the caller closes it.
     pub close_model: bool,
-    /// How many actions of each predicted chunk the runtime executes before re-planning (1
-    /// = no chunking).
-    pub execution_horizon: u32,
-    /// A simulated inference delay, in steps: each chunk after an episode's first is computed
-    /// from the observation this many steps before it starts, while the chunk before it plays
-    /// (see `RuntimeDriver::with_inference_delay`). At most `execution_horizon`; 0 is
-    /// synchronous.
-    pub inference_delay: u32,
+    /// The run's clock: stepped, replanning every tick with no latency unless it says
+    /// otherwise. A wall clock is refused.
+    pub clock: crate::Clock,
     /// The env's session as a model served elsewhere reaches it, when that differs from the
     /// address this driver dials (a model container joins an env container's session over
     /// their shared network).
@@ -85,8 +80,7 @@ impl RunLocalOptions {
             max_episode_seconds: None,
             close_env: false,
             close_model: false,
-            execution_horizon: 1,
-            inference_delay: 0,
+            clock: crate::Clock::default(),
             invite_at: None,
         }
     }
@@ -130,18 +124,9 @@ impl RunLocalOptions {
         self
     }
 
-    /// Execute `execution_horizon` actions of each predicted chunk before
-    /// re-planning (1 = no chunking).
-    pub fn execution_horizon(mut self, execution_horizon: u32) -> Self {
-        self.execution_horizon = execution_horizon.max(1);
-        self
-    }
-
-    /// Simulate an inference delay of `inference_delay` steps (0 = synchronous, at most the
-    /// execution horizon): each chunk after an episode's first is computed from the observation
-    /// that many steps before it starts, so the run is not comparable to the synchronous loop.
-    pub fn inference_delay(mut self, inference_delay: u32) -> Self {
-        self.inference_delay = inference_delay;
+    /// Follow `clock`: its replan cadence and latency (see [`Clock::stepped`](crate::Clock::stepped)).
+    pub fn clock(mut self, clock: impl Into<crate::Clock>) -> Self {
+        self.clock = clock.into();
         self
     }
 

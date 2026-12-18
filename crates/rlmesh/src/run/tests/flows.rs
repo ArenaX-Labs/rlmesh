@@ -409,8 +409,7 @@ fn a_hook_ending_an_episode_drops_the_delayed_chunk_in_flight() {
             &mut env,
             RunOptions {
                 episodes: Some(2),
-                execution_horizon: Some(3),
-                inference_delay: 2,
+                clock: Clock::stepped().replan_every(3).latency(2).into(),
                 hooks: Some(&mut asks),
                 ..Default::default()
             },
@@ -450,8 +449,7 @@ fn a_hook_ending_one_lanes_episode_leaves_the_other_lanes_chunks_in_place() {
             server.address(),
             RunOptions {
                 episodes: Some(2),
-                execution_horizon: Some(3),
-                inference_delay: 2,
+                clock: Clock::stepped().replan_every(3).latency(2).into(),
                 hooks: Some(&mut asks),
                 ..Default::default()
             },
