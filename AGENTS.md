@@ -36,7 +36,8 @@ repo tasks over ad hoc commands.
 2. Before handing off, run `mise run check` and `mise run test`, which
    includes `mise run conformance` (a failing scenario prints the command that
    replays it). `mise run ci` is the whole pull request gate (it adds a wheel
-   build and the installed-wheel system tests); CI runs it on the pull
+   build, the installed-wheel system tests and the previous-release test,
+   which installs the last release from PyPI); CI runs it on the pull
    request, so run it or a release wheel build locally only when asked.
 
 The editable Python install loads the in-tree extension; after Rust changes or

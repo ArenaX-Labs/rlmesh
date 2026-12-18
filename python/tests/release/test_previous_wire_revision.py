@@ -98,18 +98,18 @@ def previous(tmp_path_factory: pytest.TempPathFactory) -> Previous:
     venv = tmp_path_factory.mktemp("previous") / "venv"
     subprocess.run(["uv", "venv", "-q", "-p", "3.11", str(venv)], check=True)
     python = venv / "bin" / "python"
-    subprocess.run(
-        [
-            "uv",
-            "pip",
-            "install",
-            "-q",
-            "-p",
-            str(python),
-            f"rlmesh[gymnasium,numpy]=={_pep440(tag.removeprefix('v'))}",
-        ],
-        check=True,
+    requirement = f"rlmesh[gymnasium,numpy]=={_pep440(tag.removeprefix('v'))}"
+    install = subprocess.run(
+        ["uv", "pip", "install", "-q", "-p", str(python), requirement],
+        capture_output=True,
+        text=True,
     )
+    if install.returncode != 0:
+        pytest.fail(
+            f"could not install the last release {requirement} from the package index "
+            f"(this test needs network access to PyPI):\n{install.stderr}",
+            pytrace=False,
+        )
     return Previous(python, released, current)
 
 
