@@ -254,6 +254,7 @@ impl ClientHandshake {
                 supports: self.config.supports.clone(),
                 requires: self.config.requires.clone(),
                 build: self.config.build.clone(),
+                pair_revision: PAIR_REVISION,
             },
             config: self.config,
             accept,

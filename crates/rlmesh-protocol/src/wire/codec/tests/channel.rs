@@ -132,6 +132,7 @@ fn pair_requests_and_replies_round_trip() {
             supports: vec!["stream.chunks".into()],
             requires: vec!["frame.fixed".into()],
             build: "rlmesh 0.2.0".into(),
+            pair_revision: 1,
         }),
         ChannelOp::KeepAlive,
         ChannelOp::Close,

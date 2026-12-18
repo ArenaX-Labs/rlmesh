@@ -125,6 +125,7 @@ fn request_id_zero_is_refused_on_a_live_connection_and_at_the_hello() {
             supports: Vec::new(),
             requires: Vec::new(),
             build: String::new(),
+            pair_revision: crate::wire::version::PAIR_REVISION,
         }),
     ));
     let (events, got) = rig.send(&hello);

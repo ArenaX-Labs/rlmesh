@@ -117,6 +117,8 @@ pub struct ChannelHello {
     pub requires: Vec<String>,
     /// The client's build, for the server's logs.
     pub build: String,
+    /// The client's [`PAIR_REVISION`](crate::wire::version::PAIR_REVISION), authenticated.
+    pub pair_revision: u32,
 }
 
 /// What a server is asked to run: an env's or a model's operation.

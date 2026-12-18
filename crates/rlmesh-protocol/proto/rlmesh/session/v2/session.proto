@@ -1538,6 +1538,10 @@ message ChannelHello {
   repeated string requires = 2;
   // The client's build, for the server's logs.
   string build = 3;
+  // The client's pair revision, authenticated: a server refuses one that is not its own
+  // (`INCOMPATIBLE`, naming both) before any operation runs. The handshake's copy is a hint for
+  // an early, readable refusal.
+  uint32 pair_revision = 4;
 }
 
 // The answer to `ChannelHello`: the connection is live.

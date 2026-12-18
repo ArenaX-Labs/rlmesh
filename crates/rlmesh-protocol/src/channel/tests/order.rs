@@ -249,6 +249,7 @@ fn a_retried_hello_gets_the_welcome_again_and_opens_nothing() {
             supports: Vec::new(),
             requires: Vec::new(),
             build: String::new(),
+            pair_revision: crate::wire::version::PAIR_REVISION,
         }),
     ));
     let (_, got) = rig.send(&second);

@@ -307,6 +307,7 @@ fn a_server_refuses_a_hello_lacking_a_feature_the_server_requires() {
             supports: Vec::new(),
             requires: Vec::new(),
             build: String::new(),
+            pair_revision: crate::wire::version::PAIR_REVISION,
         }),
     ));
     let (_, got) = rig.send(&bare);
@@ -648,4 +649,36 @@ fn a_client_bounds_the_handshake_reply_before_decoding_it() {
         handshake.finish(&reply, 0),
         Err(ChannelError::Wire(_))
     ));
+}
+
+#[test]
+fn a_server_refuses_a_hello_of_another_pair_revision_naming_both() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let config = rig.client_config("driver");
+    let mut client = rig.dial(2, config).0.expect("handshake");
+    let hello = client.seal_raw(&crate::wire::channel::ChannelRequest::new(
+        1,
+        rig.now,
+        crate::wire::channel::ChannelOp::Hello(crate::wire::channel::ChannelHello {
+            pair_revision: PAIR_REVISION + 1,
+            ..crate::wire::channel::ChannelHello::default()
+        }),
+    ));
+    let (events, got) = rig.send(&hello);
+    assert!(runs(&events).is_empty());
+    let err = client
+        .open_raw(got.messages[0].clone())
+        .result
+        .expect_err("refused");
+    assert_eq!(err.status, CtlStatus::Incompatible);
+    assert!(
+        err.message
+            .contains(&format!("pair revision {}", PAIR_REVISION + 1))
+            && err
+                .message
+                .contains(&format!("pair revision {PAIR_REVISION}")),
+        "{}",
+        err.message
+    );
+    assert!(rig.server.live().is_empty());
 }

@@ -970,6 +970,15 @@ impl ChannelServer {
         let id = request.request_id;
         let refusal = if id == 0 {
             Some(refused(CtlStatus::InvalidRequest, "request ids start at 1"))
+        } else if hello.pair_revision != PAIR_REVISION {
+            Some(refused(
+                CtlStatus::Incompatible,
+                format!(
+                    "the client {} speaks pair revision {}; server {} speaks pair revision \
+                     {PAIR_REVISION}; rebuild both from the same release",
+                    candidate.name, hello.pair_revision, self.config.address.server
+                ),
+            ))
         } else if !missing.is_empty() {
             Some(refused(
                 CtlStatus::Incompatible,
