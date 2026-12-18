@@ -812,3 +812,34 @@ fn a_server_leaves_a_handshake_for_another_server_unanswered() {
     );
     assert!(answer.result.is_ok(), "{:?}", answer.result);
 }
+
+#[test]
+fn a_client_refuses_a_server_lacking_a_feature_it_requires_and_ignores_ones_it_does_not_know() {
+    use crate::wire::version::{PAIR_ENV_DESCRIBE, pair_client_features, pair_server_features};
+    let mut config = ClientConfig::new(address(ServerKind::Env), pid("driver"));
+    config.supports = pair_client_features();
+    config.requires = vec![PAIR_ENV_DESCRIBE.to_string(), "stream.exchange".to_string()];
+    let err = accepted_by_hand(config.clone(), |a| {
+        a.supports = pair_server_features(ServerKind::Env);
+    })
+    .expect_err("refused");
+    assert!(
+        matches!(&err, ChannelError::Incompatible(why) if why.contains("\"stream.exchange\"") && !why.contains("[\"env.describe\", \"stream")),
+        "{err:?}"
+    );
+
+    config.requires = vec![PAIR_ENV_DESCRIBE.to_string()];
+    accepted_by_hand(config.clone(), |a| {
+        a.supports = pair_server_features(ServerKind::Env);
+        a.supports.push("later.feature".into());
+    })
+    .expect("an unknown feature is ignored");
+    let err = accepted_by_hand(config, |a| {
+        a.supports = pair_server_features(ServerKind::Model);
+    })
+    .expect_err("a model has no env describe");
+    assert!(
+        matches!(&err, ChannelError::Incompatible(why) if why.contains(PAIR_ENV_DESCRIBE)),
+        "{err:?}"
+    );
+}

@@ -119,6 +119,41 @@ pub const LEASE_HANDBACK: &str = "lease.handback";
 /// the wall clock. It is not a host feature.
 pub const CLOCK_LOCKSTEP: &str = "clock.lockstep";
 
+/// A pair env server answers a describe
+/// ([`Operation::EnvDescribe`](crate::wire::channel::Operation::EnvDescribe)); a driver that
+/// learns an env from it requires it.
+pub const PAIR_ENV_DESCRIBE: &str = "env.describe";
+
+/// A pair server may answer one request with several replies (`index`, `last`), and a pair
+/// client reads them in order.
+pub const PAIR_REPLIES: &str = "replies.several";
+
+/// The features a pair env server of this build states in its accept.
+pub const PAIR_ENV_FEATURES: &[&str] = &[PAIR_ENV_DESCRIBE, PAIR_REPLIES];
+
+/// The features a pair model server of this build states in its accept.
+pub const PAIR_MODEL_FEATURES: &[&str] = &[PAIR_REPLIES];
+
+/// The features a pair client of this build states in its hello.
+pub const PAIR_CLIENT_FEATURES: &[&str] = &[PAIR_REPLIES];
+
+/// The features a pair server of `kind` in this build states in its accept.
+pub fn pair_server_features(kind: crate::wire::ServerKind) -> Vec<String> {
+    let features = match kind {
+        crate::wire::ServerKind::Env => PAIR_ENV_FEATURES,
+        crate::wire::ServerKind::Model => PAIR_MODEL_FEATURES,
+    };
+    features.iter().map(|f| (*f).to_string()).collect()
+}
+
+/// The features a pair client of this build states in its hello.
+pub fn pair_client_features() -> Vec<String> {
+    PAIR_CLIENT_FEATURES
+        .iter()
+        .map(|f| (*f).to_string())
+        .collect()
+}
+
 /// Features this build implements as a host: behaviour added in later minors.
 pub const FEATURES: &[&str] = &[
     "auth.sealed",

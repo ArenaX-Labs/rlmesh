@@ -385,6 +385,13 @@ fn check(
             config.supports
         ));
     }
+    let lacking = missing_features(&config.requires, &accept.supports);
+    if !lacking.is_empty() {
+        return refuse(format!(
+            "this client requires {lacking:?}, which {server} lacks; it supports {:?}",
+            accept.supports
+        ));
+    }
     Ok((security, limits))
 }
 

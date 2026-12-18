@@ -1030,3 +1030,56 @@ async fn more_calls_in_flight_than_the_replay_window_all_arrive_around_a_large_a
     };
     assert!(matches!(*reply, ModelReply::Described(text) if text.len() == 8 << 20));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_requiring_a_feature_the_server_lacks_is_refused_by_name_and_unknown_ones_are_ignored()
+ {
+    use rlmesh_session::wire::version::{
+        PAIR_ENV_DESCRIBE, pair_client_features, pair_server_features,
+    };
+    let mut supports = pair_server_features(ServerKind::Env);
+    supports.push("later.server-feature".into());
+    let (serving, _) = env_server(ListenOptions {
+        supports,
+        ..options()
+    })
+    .await;
+    let invite = serving.invite().unwrap();
+    let mut client_supports = pair_client_features();
+    client_supports.push("later.client-feature".into());
+    let client = connect(
+        &invite,
+        ServerKind::Env,
+        DialOptions {
+            supports: client_supports.clone(),
+            requires: vec![PAIR_ENV_DESCRIBE.into()],
+            ..dial()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        client
+            .accept()
+            .supports
+            .contains(&PAIR_ENV_DESCRIBE.to_string())
+    );
+    client.call(step(1, Bytes::new())).await.unwrap();
+    client.close().await;
+
+    let refused = connect(
+        &invite,
+        ServerKind::Env,
+        DialOptions {
+            supports: client_supports,
+            requires: vec![PAIR_ENV_DESCRIBE.into(), "stream.exchange".into()],
+            ..dial()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Channel(ChannelError::Incompatible(why)) if why.contains("stream.exchange")),
+        "{refused:?}"
+    );
+}
