@@ -372,10 +372,10 @@ fn a_pose_chunk_packs_each_action_and_converts_only_the_unit_field() {
 
 #[test]
 fn a_pose_chunk_with_the_models_rotation_encoding_packs_as_the_commands() {
-    let quarter = std::f64::consts::FRAC_PI_2;
+    let quarter = core::f64::consts::FRAC_PI_2;
     let (s, c) = (
-        std::f64::consts::FRAC_1_SQRT_2,
-        std::f64::consts::FRAC_1_SQRT_2,
+        core::f64::consts::FRAC_1_SQRT_2,
+        core::f64::consts::FRAC_1_SQRT_2,
     );
     for (rotation, turn) in [
         ("quat_xyzw", vec![0.0, 0.0, s, c]),
