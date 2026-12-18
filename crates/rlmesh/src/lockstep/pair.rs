@@ -351,8 +351,8 @@ async fn joins_running(address: &Address) -> Result<bool, GymError> {
 }
 
 /// Binds an env's participant address for serving. A run's in-process env (an address
-/// [`run_session`](crate::lockstep::run_session) made) is bound in this process with no
-/// listener. Any other address listens as a pair server, unless it names a session already
+/// [`local_run_session`](crate::lockstep::local_run_session) made) is bound in this process
+/// with no listener. Any other address listens as a pair server, unless it names a session already
 /// running, `record` is set, or [`ENV_OVER_SESSION_VAR`] is: those serve over the robot
 /// session ([`crate::lockstep::bind`]).
 ///
