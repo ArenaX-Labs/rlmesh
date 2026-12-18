@@ -49,7 +49,8 @@ this themselves).
   only governed wire contract (`[protocols."rlmesh-realtime-v1"]` in
   `registry.toml`, provisional until 0.2.0 freezes it). buf lints it; byte
   goldens (`crates/rlmesh-protocol/tests/vectors/wire`) guard encodings;
-  `check:policy` enforces a frozen one.
+  `check:policy` enforces a frozen one, which takes additive changes only
+  (`docs/release.md`, "Change a frozen protocol").
 - Never hand-edit generated files: regenerate native stubs with
   `mise run generate:python`, and update the Python API surface snapshot
   (`python/surface/`) with the change it records.

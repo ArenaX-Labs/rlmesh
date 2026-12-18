@@ -48,6 +48,31 @@ def test_regenerating_snapshot_cannot_hide_a_wire_break(
     assert protocol_baseline.breaking_protocols(tmp_path) != 0
 
 
+def test_a_frozen_protocol_off_its_baseline_names_the_way_to_land_an_addition(
+    tmp_path: Path,
+) -> None:
+    live = tmp_path / "crates/rlmesh-protocol/proto/rlmesh/test.proto"
+    live.parent.mkdir(parents=True)
+    live.write_text('syntax = "proto3"; package test; message Value {}\n')
+    (tmp_path / "registry.toml").write_text(
+        '[protocols."rlmesh-realtime-v1"]\n'
+        'proto = "crates/rlmesh-protocol/proto"\n'
+        'baseline = "baseline"\nfrozen_in = "v0.2.0"\n'
+    )
+    assert protocol_baseline.regen_protocol(tmp_path, "rlmesh-realtime-v1") == 0
+    live.write_text(
+        'syntax = "proto3"; package test; message Value { string a = 1; }\n'
+    )
+    *diffs, hint = protocol_baseline.verify_protocols(tmp_path)
+    assert diffs == [
+        "rlmesh-realtime-v1: differs from baseline: test.proto",
+        "rlmesh-realtime-v1: differs from baseline (content): test.proto",
+    ]
+    assert "protocol_baseline.py breaking` passes" in hint
+    assert "protocol_baseline.py regen rlmesh-realtime-v1" in hint
+    assert "not allowed on a frozen protocol" in hint
+
+
 def test_frozen_protocol_requires_its_release_tag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

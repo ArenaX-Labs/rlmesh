@@ -93,6 +93,20 @@ The real-time session protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtim
 2. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
 3. Run `mise run check`. From then on `check:policy` keeps the live tree byte-identical to the baseline and checks it against the tag. The byte goldens (`crates/rlmesh-protocol/tests/vectors/wire`) already catch any change to an encoding.
 
+## Change a frozen protocol
+
+After the freeze, additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
+
+- `protocol_baseline.py verify` fails on any difference between the live proto tree and its stored baseline, so no proto edit lands unseen, additive or not.
+- `protocol_baseline.py breaking` runs `buf breaking` (the `FILE` rules in `buf.yaml`) against the release tag that froze it (`frozen_in`). This is the guard: it fails on a removed or renumbered field, a changed type or a renamed message.
+
+To land an addition, in one change:
+
+1. Edit the proto.
+2. Run `python tools/policy/protocol_baseline.py breaking`. If it fails, the change is not allowed on a frozen protocol.
+3. Retake the baseline on purpose: `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1`.
+4. Add byte vectors for what the addition encodes (`RLMESH_REGENERATE_WIRE_VECTORS=1 cargo nextest run -p rlmesh-protocol -E 'test(codec::)'`). No existing line changes.
+
 ## Tag scheme
 
 Each release gets one unscoped annotated tag, `vX.Y.Z`. The old `rust/v*` and `python/v*` tags are history. Do not add more.
