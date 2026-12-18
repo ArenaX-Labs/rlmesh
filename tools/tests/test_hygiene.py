@@ -196,7 +196,7 @@ def test_rust_elapsed_assertions_outside_ignored_tests() -> None:
     assert hygiene.rust_elapsed_assertions("j.rs", SRC, RUST_ELAPSED) == []
 
 
-def test_python_elapsed_assertions_outside_perf() -> None:
+def test_python_elapsed_assertions() -> None:
     text = """import time
 import pytest
 
@@ -208,21 +208,12 @@ def test_a():
     assert time.perf_counter() - start < 1
     assert result.elapsed_s < 3
     assert count == 3
-
-@pytest.mark.perf
-def test_b():
-    start = time.monotonic()
-    assert time.monotonic() - start < 1
 """
     assert lines(hygiene.python_elapsed_assertions("t.py", text)) == [
         "t.py:8",
         "t.py:9",
         "t.py:10",
     ]
-    whole = (
-        "import pytest\npytestmark = pytest.mark.perf\nassert time.monotonic() < 1\n"
-    )
-    assert hygiene.python_elapsed_assertions("t.py", whole) == []
 
 
 RUST_PORTS = """fn free_port() -> u16 {

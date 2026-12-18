@@ -549,25 +549,6 @@ def python_skip_reasons(path: str, text: str) -> list[Hit]:
     return sorted(hits)
 
 
-def _perf_lines(nodes: tuple[ast.AST, ...]) -> list[tuple[int, int]]:
-    """The line ranges of tests marked `perf`; the whole file under `pytestmark`."""
-    spans = []
-    for node in nodes:
-        if (
-            isinstance(node, ast.Assign)
-            and any(
-                isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
-            )
-            and any(_dotted(sub).endswith("mark.perf") for sub in _walk(node.value))
-        ):
-            return [(1, 1 << 30)]
-        if isinstance(
-            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-        ) and any(_dotted(d).endswith("mark.perf") for d in node.decorator_list):
-            spans.append((node.lineno, (node.end_lineno or node.lineno) + 1))
-    return spans
-
-
 def _calls_clock(node: ast.AST) -> bool:
     return any(
         isinstance(sub, ast.Call) and _dotted(sub.func) in PY_TIMING_CALLS
@@ -576,7 +557,7 @@ def _calls_clock(node: ast.AST) -> bool:
 
 
 def python_elapsed_assertions(path: str, text: str) -> list[Hit]:
-    """Each `assert` on elapsed real time outside tests marked `perf`.
+    """Each `assert` on elapsed real time.
 
     An assertion counts when it calls `time.monotonic`, `time.perf_counter`,
     `time.time` or an `elapsed()` method, names a value containing `elapsed`, or
@@ -595,10 +576,9 @@ def python_elapsed_assertions(path: str, text: str) -> list[Hit]:
             and _calls_clock(node.value)
         ):
             measured |= {t.id for t in node.targets if isinstance(t, ast.Name)}
-    perf = _perf_lines(nodes)
     lines = set()
     for node in nodes:
-        if not isinstance(node, ast.Assert) or _within(node.lineno, perf):
+        if not isinstance(node, ast.Assert):
             continue
         test = _walk(node.test)
         callees = {id(sub.func) for sub in test if isinstance(sub, ast.Call)}
