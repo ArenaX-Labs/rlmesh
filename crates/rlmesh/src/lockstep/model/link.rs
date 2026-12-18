@@ -5,7 +5,7 @@
 //! over one link, runs one handshake and sends sealed requests, pairwise with its own keys.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
@@ -306,6 +306,9 @@ fn call_error(err: channel::Error, model: &ParticipantId) -> GymError {
     match err {
         Error::Gone { .. } | Error::Closed | Error::Cancelled(_) => gone(model),
         Error::Refused { refusal, .. } if refusal.status == CtlStatus::NotReady => gone(model),
+        Error::Session(err) => GymError::Closed(format!(
+            "the served model '{model}' cannot be reached on this connection any more: {err}"
+        )),
         Error::Silent { idle, .. } => GymError::Closed(format!(
             "the served model '{model}' went silent: nothing from its server for {idle:?}, so its \
              machine or the link to it is down"
@@ -383,12 +386,15 @@ fn serve_error(err: channel::Error, model: &ParticipantId) -> GymError {
 pub struct ModelLink {
     connection: Arc<Connection>,
     model: ParticipantId,
+    lost: Arc<AtomicBool>,
+    id: u64,
 }
 
 impl ModelLink {
     /// Sends one request and waits for its reply and what the model measured answering it, up
-    /// to `timeout` ([`DEFAULT_TIMEOUT`] when `None`). Past it the request is cancelled on the
-    /// server and this fails with [`GymError::Timeout`].
+    /// to `timeout` ([`DEFAULT_TIMEOUT`] when `None`) from this call, queueing behind other
+    /// requests included. Past it the request is cancelled on the server and this fails with
+    /// [`GymError::Timeout`].
     ///
     /// # Errors
     /// [`GymError::Timeout`] past the deadline, [`GymError::Closed`] when the model went away
@@ -399,10 +405,18 @@ impl ModelLink {
         timeout: Option<Duration>,
     ) -> Result<(ModelReply, Option<EndpointTiming>), GymError> {
         let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
-        let called = self
-            .connection
-            .call_within(Operation::Model(request), timeout)
-            .await;
+        if self.lost.load(Ordering::Acquire) {
+            return Err(gone(&self.model));
+        }
+        // The channel starts its deadline once the request is sealed; this one covers the wait
+        // for the send before that.
+        let called = tokio::time::timeout(
+            timeout,
+            self.connection
+                .call_within(Operation::Model(request), timeout),
+        )
+        .await
+        .map_err(|_| GymError::Timeout(timeout))?;
         match called.map_err(|err| call_error(err, &self.model))? {
             Answer::Model(reply, timing) => Ok((*reply, timing)),
             other => Err(GymError::Malformed(format!(
@@ -411,9 +425,20 @@ impl ModelLink {
         }
     }
 
-    /// Whether the connection is still open, as far as this driver knows.
+    /// Whether the connection is still open, as far as this driver knows: not closed, and no
+    /// holder found it gone.
     pub fn is_open(&self) -> bool {
-        self.connection.is_open()
+        !self.lost.load(Ordering::Acquire) && self.connection.is_open()
+    }
+
+    /// Marks the connection gone for every holder, so none sends on it again.
+    pub(crate) fn invalidate(&self) {
+        self.lost.store(true, Ordering::Release);
+    }
+
+    /// This connection's identity in this process: a redial gets another.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 }
 
@@ -422,6 +447,12 @@ pub struct ModelConnection {
     /// The link to the model.
     pub link: ModelLink,
 }
+
+/// How long one dial waits for the handshake and the hello before it dials again: a server
+/// that dropped this dial's pending handshake never answers its hello.
+const DIAL_ATTEMPT: Duration = Duration::from_secs(3);
+
+static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
 
 impl ModelConnection {
     /// Dials the model at the participant address `address` as `id`, waiting up to `timeout`
@@ -433,27 +464,50 @@ impl ModelConnection {
     /// [`GymError::Session`] when no model answers in time or the address or its key is
     /// refused, and [`GymError::Config`] when a robot session's host answers there.
     pub async fn connect(address: &str, id: &str, timeout: Duration) -> Result<Self, GymError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        Self::connect_by(address, id, deadline, timeout).await
+    }
+
+    async fn connect_by(
+        address: &str,
+        id: &str,
+        deadline: tokio::time::Instant,
+        timeout: Duration,
+    ) -> Result<Self, GymError> {
         let parsed = Address::participant(address).map_err(config)?;
         let model =
             ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
         let name = ParticipantId::new(id).map_err(config)?;
-        let deadline = tokio::time::Instant::now() + timeout;
         if parsed.key.is_none()
             && let Ok(session) = parsed.joining()
         {
             crate::lockstep::pair::keyed_by(&session, deadline).await;
         }
-        let busy_until = tokio::time::Instant::now() + BUSY_GRACE.min(timeout);
+        let busy_until = deadline.min(tokio::time::Instant::now() + BUSY_GRACE);
+        let mut busy = None;
         let connection = loop {
+            let now = tokio::time::Instant::now();
+            let until = match busy {
+                Some(_) => busy_until,
+                None => deadline.min(now + DIAL_ATTEMPT),
+            };
+            let attempt = until.saturating_duration_since(now);
+            if attempt.is_zero()
+                && let Some(refused) = busy.take()
+            {
+                return Err(refused);
+            }
             let options = DialOptions {
                 name: Some(name.clone()),
-                timeout: deadline.saturating_duration_since(tokio::time::Instant::now()),
+                timeout: attempt,
                 ride: !crate::lockstep::pair::in_process_wire(),
                 build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
                 ..DialOptions::default()
             };
             MODEL_DIALS.fetch_add(1, Ordering::Relaxed);
-            match channel::connect(address, ServerKind::Model, options).await {
+            let dialled = channel::connect(address, ServerKind::Model, options).await;
+            let now = tokio::time::Instant::now();
+            match dialled {
                 Ok(connection) => break connection,
                 Err(channel::Error::NotChannel(why)) => {
                     return Err(GymError::Config(format!(
@@ -461,10 +515,25 @@ impl ModelConnection {
                         rlmesh_session::address::redact(address)
                     )));
                 }
-                Err(channel::Error::Busy(_) | channel::Error::Gone { .. })
-                    if tokio::time::Instant::now() < busy_until =>
-                {
+                Err(err @ (channel::Error::Busy(_) | channel::Error::Gone { .. })) => {
+                    let refused = connect_error(err, &model, Some(timeout));
+                    if now + REDIAL_EVERY >= busy_until {
+                        return Err(refused);
+                    }
+                    busy = Some(refused);
                     tokio::time::sleep(REDIAL_EVERY).await;
+                }
+                Err(channel::Error::NoServer { what, .. }) => {
+                    if let Some(refused) = busy.take_if(|_| now >= busy_until) {
+                        return Err(refused);
+                    }
+                    if now >= deadline {
+                        let err = channel::Error::NoServer {
+                            what,
+                            waited: timeout,
+                        };
+                        return Err(connect_error(err, &model, None));
+                    }
                 }
                 Err(err) => return Err(connect_error(err, &model, Some(timeout))),
             }
@@ -473,64 +542,126 @@ impl ModelConnection {
             link: ModelLink {
                 connection: Arc::new(connection),
                 model,
+                lost: Arc::default(),
+                id: CONNECTIONS.fetch_add(1, Ordering::Relaxed),
             },
         })
     }
 
     /// Closes the connection; the model frees it at once.
     pub async fn close(self) {
+        self.link.invalidate();
         if let Ok(connection) = Arc::try_unwrap(self.link.connection) {
             connection.close().await;
         }
     }
 }
 
-type Dialled = Arc<tokio::sync::Mutex<Weak<ModelConnection>>>;
+type Dialled = Result<Arc<ModelConnection>, crate::Error>;
 
-fn dialled() -> &'static std::sync::Mutex<HashMap<String, Dialled>> {
-    static DIALLED: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Dialled>>> =
-        std::sync::OnceLock::new();
-    DIALLED.get_or_init(Default::default)
+enum Cached {
+    Open(Weak<ModelConnection>),
+    Dialling(u64, watch::Receiver<Option<Dialled>>),
 }
 
-fn slot(address: &str) -> Dialled {
-    let mut dialled = dialled().lock().unwrap_or_else(PoisonError::into_inner);
-    dialled.retain(|_, slot| {
-        Arc::strong_count(slot) > 1 || slot.try_lock().is_ok_and(|held| held.strong_count() > 0)
-    });
-    Arc::clone(dialled.entry(address.to_owned()).or_default())
+fn cache() -> std::sync::MutexGuard<'static, HashMap<String, Cached>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Cached>>> =
+        std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+static DIALS_STARTED: AtomicU64 = AtomicU64::new(1);
+
+async fn dial_shared(
+    address: String,
+    timeout: Duration,
+    dial: u64,
+    done: watch::Sender<Option<Dialled>>,
+) {
+    let id = format!("driver-{}", crate::lockstep::session::uuid_suffix());
+    let dialled = ModelConnection::connect(&address, &id, timeout)
+        .await
+        .map(Arc::new)
+        .map_err(super::link_error);
+    {
+        let mut cache = cache();
+        if matches!(cache.get(&address), Some(Cached::Dialling(at, _)) if *at == dial) {
+            match &dialled {
+                Ok(connection) => {
+                    cache.insert(address, Cached::Open(Arc::downgrade(connection)));
+                }
+                Err(_) => {
+                    cache.remove(&address);
+                }
+            }
+        }
+    }
+    done.send_replace(Some(dialled));
 }
 
 /// This process's connection to the model at `address`, shared by every driver here that uses
-/// it: dialled once (concurrent callers wait on the one dial), and again once it is lost. It
-/// closes when the last holder drops it.
+/// it: dialled once on the library's runtime (concurrent callers wait on the one dial and share
+/// its outcome), and again once it is lost. It closes when the last holder drops it. The wait,
+/// queueing behind a dial another caller started included, ends `timeout` from this call.
 ///
 /// # Errors
-/// As [`ModelConnection::connect`].
+/// As [`ModelConnection::connect`], and [`crate::Error::Timeout`] when this caller's own
+/// `timeout` passes first.
 pub(crate) async fn shared(
     address: &str,
     timeout: Duration,
-) -> Result<Arc<ModelConnection>, GymError> {
-    let slot = slot(address);
-    let mut held = slot.lock().await;
-    if let Some(connection) = held.upgrade().filter(|c| c.link.is_open()) {
-        return Ok(connection);
+) -> Result<Arc<ModelConnection>, crate::Error> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    rlmesh_session::transport::refuse_forked_child()
+        .map_err(|err| crate::Error::Runtime(err.to_string()))?;
+    let mut pending = {
+        let mut cache = cache();
+        match cache.get(address) {
+            Some(Cached::Open(open)) => match open.upgrade().filter(|c| c.link.is_open()) {
+                Some(connection) => return Ok(connection),
+                None => None,
+            },
+            Some(Cached::Dialling(_, pending)) => Some(pending.clone()),
+            None => None,
+        }
+        .unwrap_or_else(|| {
+            let dial = DIALS_STARTED.fetch_add(1, Ordering::Relaxed);
+            let (done, pending) = watch::channel(None);
+            cache.insert(address.to_owned(), Cached::Dialling(dial, pending.clone()));
+            crate::drive::runtime().spawn(dial_shared(address.to_owned(), timeout, dial, done));
+            pending
+        })
+    };
+    let waiting = || {
+        crate::Error::Timeout(
+            timeout,
+            Some(format!(
+                "the served model at {} to answer",
+                rlmesh_session::address::redact(address)
+            )),
+        )
+    };
+    match tokio::time::timeout_at(deadline, pending.wait_for(Option::is_some)).await {
+        Ok(Ok(dialled)) => dialled.clone().unwrap_or_else(|| Err(waiting())),
+        Ok(Err(_)) => Err(crate::Error::Connection(
+            "the dial to the served model stopped".into(),
+        )),
+        Err(_) => Err(waiting()),
     }
-    let id = format!("driver-{}", crate::lockstep::session::uuid_suffix());
-    let connection = Arc::new(ModelConnection::connect(address, &id, timeout).await?);
-    *held = Arc::downgrade(&connection);
-    Ok(connection)
 }
 
-/// Stops sharing `connection` for `address`, once a call found it gone.
-pub(crate) async fn forget(address: &str, connection: &Arc<ModelConnection>) {
-    let slot = slot(address);
-    let mut held = slot.lock().await;
-    if held
-        .upgrade()
-        .is_some_and(|shared| Arc::ptr_eq(&shared, connection))
+/// Marks `connection` gone for every holder and stops sharing it for `address`, once a call
+/// found it gone.
+pub(crate) fn forget(address: &str, connection: &Arc<ModelConnection>) {
+    connection.link.invalidate();
+    let mut cache = cache();
+    if let Some(Cached::Open(open)) = cache.get(address)
+        && open.as_ptr() == Arc::as_ptr(connection)
     {
-        *held = Weak::new();
+        cache.remove(address);
     }
 }
 

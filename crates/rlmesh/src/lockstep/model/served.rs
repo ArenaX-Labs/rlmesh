@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use rlmesh_session::wire::{EndpointTiming, ModelGroup, ModelReply, ModelRequest, ModelResolve};
 use rlmesh_spaces::{EnvContract, SpaceSpec};
-use tokio::sync::Mutex;
 
 use super::link::ModelConnection;
 use super::{error_of, link_error};
@@ -30,23 +29,58 @@ struct Remote {
     address: String,
     timeout: Duration,
     deadline: std::sync::Mutex<Duration>,
-    connection: Mutex<Option<Arc<ModelConnection>>>,
+    connection: std::sync::Mutex<Option<Arc<ModelConnection>>>,
     spaces: std::sync::Mutex<HashMap<String, SpaceSpec>>,
+    resolved: std::sync::Mutex<HashMap<String, u64>>,
     last: std::sync::Mutex<EndpointTiming>,
     reset_options: std::sync::atomic::AtomicBool,
 }
 
+fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The routes a request acts on, each of which must have been resolved on the connection it
+/// goes over: the server keeps a route's state, which a lost connection may have lost.
+fn routes_of(request: &ModelRequest) -> Vec<&str> {
+    match request {
+        ModelRequest::Predict(groups) => groups.iter().map(|g| g.route.as_str()).collect(),
+        ModelRequest::Reset { route, .. }
+        | ModelRequest::Release { route }
+        | ModelRequest::ResetOptions { route, .. } => vec![route.as_str()],
+        ModelRequest::Resolve(_)
+        | ModelRequest::Describe
+        | ModelRequest::Join { .. }
+        | ModelRequest::Leave { .. } => Vec::new(),
+    }
+}
+
 impl Remote {
     async fn connection(&self) -> Result<Arc<ModelConnection>, Error> {
-        let mut connection = self.connection.lock().await;
-        if let Some(open) = connection.as_ref().filter(|c| c.link.is_open()) {
+        rlmesh_session::transport::refuse_forked_child()
+            .map_err(|err| Error::Runtime(err.to_string()))?;
+        if let Some(open) = locked(&self.connection)
+            .as_ref()
+            .filter(|c| c.link.is_open())
+        {
             return Ok(Arc::clone(open));
         }
-        let shared = super::link::shared(&self.address, self.timeout)
-            .await
-            .map_err(link_error)?;
-        *connection = Some(Arc::clone(&shared));
+        let shared = super::link::shared(&self.address, self.timeout).await?;
+        let mut held = locked(&self.connection);
+        if held.as_ref().is_none_or(|c| !c.link.is_open()) {
+            *held = Some(Arc::clone(&shared));
+        }
         Ok(shared)
+    }
+
+    fn lost(&self, connection: &Arc<ModelConnection>) {
+        super::link::forget(&self.address, connection);
+        let mut held = locked(&self.connection);
+        if held.as_ref().is_some_and(|c| Arc::ptr_eq(c, connection)) {
+            held.take();
+        }
     }
 
     async fn workflow_edition(&self) -> Result<Option<String>, Error> {
@@ -56,36 +90,107 @@ impl Remote {
         envelope_workflow_edition(&envelope)
     }
 
+    /// Sends `request`. A describe, which holds no state on the server, is sent once more on a
+    /// fresh connection when the one it went over is lost; nothing else is.
     async fn call(&self, request: ModelRequest) -> Result<ModelReply, Error> {
-        let predict = matches!(request, ModelRequest::Predict(_));
-        let deadline = *self
-            .deadline
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let connection = self.connection().await?;
-        let called = connection.link.call(request, Some(deadline)).await;
-        if let Err(GymError::Closed(_)) = &called {
-            super::link::forget(&self.address, &connection).await;
-            self.connection.lock().await.take();
+        match self.call_once(request).await {
+            Err(Lost::Describe(_)) => self
+                .call_once(ModelRequest::Describe)
+                .await
+                .map_err(Lost::into_error),
+            called => called.map_err(Lost::into_error),
         }
-        let (reply, timing) = called.map_err(link_error)?;
+    }
+
+    async fn call_once(&self, request: ModelRequest) -> Result<ModelReply, Lost> {
+        let describe = matches!(request, ModelRequest::Describe);
+        let predict = matches!(request, ModelRequest::Predict(_));
+        let deadline = *locked(&self.deadline);
+        let connection = self.connection().await?;
+        let on = connection.link.id();
+        if let ModelRequest::Release { route } = &request
+            && locked(&self.resolved)
+                .get(route)
+                .is_some_and(|at| *at != on)
+        {
+            locked(&self.resolved).remove(route);
+            return Ok(ModelReply::Done);
+        }
+        let stale = routes_of(&request)
+            .into_iter()
+            .find(|route| {
+                locked(&self.resolved)
+                    .get(*route)
+                    .is_some_and(|at| *at != on)
+            })
+            .map(str::to_owned);
+        if let Some(route) = stale {
+            return Err(Lost::Other(Error::Connection(format!(
+                "route {route:?} was resolved on a connection to the served model at {} that was \
+                 lost, and the model may have lost its state: resolve the route again",
+                rlmesh_session::address::redact(&self.address)
+            ))));
+        }
+        let resolving = match &request {
+            ModelRequest::Resolve(resolve) => Some(resolve.route.clone()),
+            ModelRequest::Release { route } => {
+                locked(&self.resolved).remove(route);
+                None
+            }
+            _ => None,
+        };
+        let called = connection.link.call(request, Some(deadline)).await;
+        let (reply, timing) = match called {
+            Err(err @ GymError::Closed(_)) => {
+                self.lost(&connection);
+                let err = link_error(err);
+                return Err(if describe {
+                    Lost::Describe(err)
+                } else {
+                    Lost::Other(err)
+                });
+            }
+            called => called.map_err(link_error)?,
+        };
         if predict {
-            *self
-                .last
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = timing.unwrap_or_default();
+            *locked(&self.last) = timing.unwrap_or_default();
         }
         match reply {
-            ModelReply::Fault(fault) => Err(error_of(fault)),
-            reply => Ok(reply),
+            ModelReply::Fault(fault) => Err(Lost::Other(error_of(fault))),
+            reply => {
+                if let Some(route) = resolving {
+                    locked(&self.resolved).insert(route, on);
+                }
+                Ok(reply)
+            }
         }
     }
 
     async fn close(&self) {
-        let connection = self.connection.lock().await.take();
+        let connection = locked(&self.connection).take();
         if let Some(last) = connection.and_then(|c| Arc::try_unwrap(c).ok()) {
             last.close().await;
         }
+    }
+}
+
+/// A failed call, and whether it was a describe on a connection found lost.
+enum Lost {
+    Describe(Error),
+    Other(Error),
+}
+
+impl Lost {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Describe(err) | Self::Other(err) => err,
+        }
+    }
+}
+
+impl From<Error> for Lost {
+    fn from(err: Error) -> Self {
+        Self::Other(err)
     }
 }
 
@@ -100,8 +205,9 @@ impl ServedModel {
                 address: address.into(),
                 timeout,
                 deadline: std::sync::Mutex::new(super::DEFAULT_TIMEOUT),
-                connection: Mutex::default(),
+                connection: std::sync::Mutex::default(),
                 spaces: std::sync::Mutex::default(),
+                resolved: std::sync::Mutex::default(),
                 last: std::sync::Mutex::default(),
                 reset_options: std::sync::atomic::AtomicBool::new(false),
             }),
