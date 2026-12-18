@@ -910,6 +910,7 @@ impl Connection {
         deadline: tokio::time::Instant,
         options: DialOptions,
     ) -> Result<Self, Error> {
+        let dialled = &crate::address::redact_text(dialled);
         let clock = Clock::new();
         let session = transport.control().clone();
         let mut config = ClientConfig::new(address.clone(), client_name(&options)?);

@@ -218,3 +218,72 @@ async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it
     let err = err.to_string();
     assert!(err.contains("RLMESH_PAIR_ALLOW_PQ_INTEGRITY"), "{err}");
 }
+
+/// Every error a dial can return formats without the address's key, whatever its extensions,
+/// even when the caller hands `Connection::open` the full invite as the name of what it dialled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
+    use rlmesh_session::address::{AddressKey, launch_identity};
+    use rlmesh_session::auth::Credential;
+    use rlmesh_session::channel::Connection;
+    use rlmesh_session::channel::core::Address as ChannelAddress;
+    use rlmesh_session::wire::SessionId;
+    let _env = ENV.lock().await;
+    let serving = server(ListenOptions::default()).await.unwrap();
+    let invite = serving.invite().unwrap();
+    let (_, key) = launch_identity().unwrap();
+    let key_text = key.to_string();
+    let (secret, host) = key_text.split_once('.').unwrap();
+    let keyed = format!("127.0.0.1:1/eval#{key_text}.naamy/env");
+    let transport = link_to(&serving).await;
+    let nobody = ChannelAddress {
+        tenant: rlmesh_session::wire::TenantId::new("local").unwrap(),
+        session: SessionId::named("nobody-here"),
+        server: ParticipantId::new("env").unwrap(),
+        kind: ServerKind::Env,
+    };
+    let credential: Credential = key.credential();
+    let opened = Connection::open(
+        transport,
+        true,
+        nobody,
+        &credential,
+        &keyed,
+        tokio::time::Instant::now() + Duration::from_millis(300),
+        dial(),
+    )
+    .await;
+    let mut errors = vec![opened.err().expect("nobody answers")];
+    errors.push(
+        connect(
+            &keyed,
+            ServerKind::Env,
+            DialOptions {
+                timeout: Duration::from_millis(300),
+                ..dial()
+            },
+        )
+        .await
+        .err()
+        .expect("nobody listens"),
+    );
+    let critical = invite.replacen("/cartpole", ".crlmy/cartpole", 1);
+    errors.push(
+        connect(&critical, ServerKind::Env, dial())
+            .await
+            .err()
+            .expect("refused"),
+    );
+    let _ = AddressKey::of;
+    for err in &errors {
+        for shown in [err.to_string(), format!("{err:?}")] {
+            for part in [secret, host, ".naamy", "my/"] {
+                assert!(!shown.contains(part), "{part} in {shown}");
+            }
+        }
+    }
+    let shown = errors[2].to_string();
+    assert!(shown.contains("\"rl\""), "{shown}");
+    let (invite_secret, _) = invite.split_once('#').unwrap().1.split_once('.').unwrap();
+    assert!(!shown.contains(invite_secret), "{shown}");
+}

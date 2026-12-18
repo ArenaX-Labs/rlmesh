@@ -272,3 +272,28 @@ fn render_lists_every_bucket_and_exits_on_failures() {
     let parsed: CheckReport = serde_json::from_slice(&out).unwrap();
     assert_eq!(parsed, CheckReport::default());
 }
+
+#[test]
+fn render_leaves_an_invite_baked_into_a_command_or_env_out_of_text_and_json() {
+    let (_, key) = rlmesh_session::address::launch_identity().unwrap();
+    let invite = format!("10.0.0.5:7447/eval#{key}.naamy/env");
+    let report = CheckReport {
+        failed: Vec::new(),
+        warnings: vec![format!(
+            "env: image-level ENV RLMESH_ADDRESS={invite} is set"
+        )],
+        not_checked: vec![format!("entrypoint: command `serve --address {invite}`")],
+        passed: Vec::new(),
+    };
+    let key = key.to_string();
+    let (secret, host) = key.split_once('.').unwrap();
+    for json in [false, true] {
+        let mut out = Vec::new();
+        render(&report, "img", json, &mut out, Style::for_terminal(false)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for part in [secret, host, ".naamy"] {
+            assert!(!text.contains(part), "{part} in {text}");
+        }
+        assert!(text.contains("10.0.0.5:7447/eval#…/env"), "{text}");
+    }
+}

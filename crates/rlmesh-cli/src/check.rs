@@ -374,6 +374,7 @@ fn render(
     stdout: &mut impl Write,
     style: Style,
 ) -> Result<i32> {
+    let report = &report.redacted();
     if json {
         writeln!(stdout, "{}", serde_json::to_string_pretty(report)?)?;
         return Ok(i32::from(!report.ok()));
