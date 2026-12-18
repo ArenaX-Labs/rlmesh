@@ -52,3 +52,31 @@ async fn a_request_dropped_while_it_seals_leaves_the_flight_at_once() {
     );
     assert!(state.requests.is_empty());
 }
+
+#[test]
+fn a_dial_budget_spends_one_total_and_its_suite_redial_once() {
+    let budget = DialBudget::new();
+    assert!(
+        budget.redial_suite(Suite::Classical),
+        "the one suite redial"
+    );
+    assert_eq!(
+        budget.suite(),
+        Some(Suite::Classical),
+        "and the suite it chose is kept"
+    );
+    assert!(!budget.redial_suite(Suite::Classical), "never twice");
+    for _ in 1..DialBudget::MAX_REDIALS {
+        assert!(budget.spend());
+    }
+    assert_eq!(budget.spent(), DialBudget::MAX_REDIALS);
+    assert!(!budget.spend(), "every reason shares one budget");
+    let spent = DialBudget::new();
+    for _ in 0..DialBudget::MAX_REDIALS {
+        assert!(spent.spend());
+    }
+    assert!(
+        !spent.redial_suite(Suite::Classical),
+        "no suite redial past the budget"
+    );
+}

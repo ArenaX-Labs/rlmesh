@@ -1208,6 +1208,7 @@ pub(crate) async fn reach(
     let name = id.map(ParticipantId::new).transpose().map_err(config)?;
     let busy_until = deadline.min(tokio::time::Instant::now() + BUSY_GRACE);
     let mut busy = None;
+    let budget = channel::DialBudget::new();
     let connection = loop {
         // Once refused as busy, redials end with the busy grace, and its refusal is the answer.
         let until = if busy.is_some() { busy_until } else { deadline };
@@ -1227,6 +1228,7 @@ pub(crate) async fn reach(
             min_security,
             suites: suites.clone(),
             post_quantum_integrity,
+            budget: Some(budget.clone()),
             ..DialOptions::default()
         };
         DIALS.fetch_add(1, Ordering::Relaxed);
@@ -1234,7 +1236,7 @@ pub(crate) async fn reach(
             Ok(connection) => break connection,
             Err(channel::Error::NotChannel(_)) => return Ok(None),
             Err(err @ (channel::Error::Busy(_) | channel::Error::Gone { .. })) => {
-                if tokio::time::Instant::now() + REDIAL_EVERY >= busy_until {
+                if tokio::time::Instant::now() + REDIAL_EVERY >= busy_until || !budget.spend() {
                     return Err(connect_error(err));
                 }
                 busy = Some(err);

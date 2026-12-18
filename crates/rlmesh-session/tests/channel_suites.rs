@@ -287,3 +287,26 @@ async fn no_dial_error_shows_the_key_of_the_address_it_dialled() {
     let (invite_secret, _) = invite.split_once('#').unwrap().1.split_once('.').unwrap();
     assert!(!shown.contains(invite_secret), "{shown}");
 }
+
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_guess_its_own_list_leaves_out_is_refused_never_replaced() {
+    let _env = ENV.lock().await;
+    let serving = server(ListenOptions::default()).await.unwrap();
+    let before = serving.stats().handshakes;
+    let refused = connect(
+        &serving.invite().unwrap(),
+        ServerKind::Env,
+        DialOptions {
+            suites: Some(Suites::default()),
+            suite: Some(Suite::HybridMlKem768Experimental),
+            ..dial()
+        },
+    )
+    .await;
+    let Err(err) = refused else {
+        panic!("a guess outside the list dialled")
+    };
+    assert!(err.to_string().contains("leave out"), "{err}");
+    assert_eq!(serving.stats().handshakes, before, "nothing sent");
+}

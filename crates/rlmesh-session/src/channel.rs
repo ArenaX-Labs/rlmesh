@@ -54,7 +54,7 @@ mod protection;
 mod server;
 mod suites;
 
-pub use client::{Connection, DialOptions, Replies};
+pub use client::{Connection, DialBudget, DialOptions, Replies};
 pub use listen::{ListenOptions, connect, listen};
 pub use protection::{
     MIN_PROTECTION_VAR, PROTECTION_VAR, default_protection, parse_protection, protection_from_env,

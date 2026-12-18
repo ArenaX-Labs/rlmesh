@@ -658,3 +658,89 @@ async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid
     assert_eq!(refusal.status, CtlStatus::Incompatible, "{refusal:?}");
     assert!(refusal.message.contains("share none"), "{refusal:?}");
 }
+
+/// A busy classical-only env: a client offering both suites and guessing hybrid redials onto
+/// classical once, and a caller dialling again with the same budget keeps that suite instead of
+/// starting over with two handshakes.
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_dial_keeps_its_suite_redial_across_attempts_of_one_budget() {
+    use rlmesh_session::channel::DialBudget;
+    use rlmesh_session::crypto::Security;
+    use rlmesh_session::crypto::suite::{Suite, Suites};
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let (holder, waiter) = (
+        StaticKeypair::generate(&mut OsRng).unwrap(),
+        StaticKeypair::generate(&mut OsRng).unwrap(),
+    );
+    let mut config = ServerConfig::new(
+        address(),
+        Clients::Only(vec![*holder.public(), *waiter.public()]),
+    );
+    config.security = Security::Seal;
+    let serving = Serving::start(
+        &transport,
+        identity.clone(),
+        config,
+        handler_fn(|_call: Call| async { Ok(answer(1)) }),
+    )
+    .await
+    .unwrap();
+    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let holder_credential = Credential::new(holder.clone(), *identity.public());
+    let waiter_credential = Credential::new(waiter.clone(), *identity.public());
+    let open = |credential: &Credential, options: DialOptions| {
+        let (dialler, endpoint, credential) =
+            (dialler.clone(), endpoint.clone(), credential.clone());
+        async move {
+            Connection::open(
+                dialler,
+                false,
+                address(),
+                &credential,
+                &endpoint,
+                tokio::time::Instant::now() + Duration::from_secs(10),
+                DialOptions {
+                    min_security: Security::Seal,
+                    ..options
+                },
+            )
+            .await
+        }
+    };
+    let _held = open(&holder_credential, DialOptions::default())
+        .await
+        .unwrap();
+    let budget = DialBudget::new();
+    let both = DialOptions {
+        suites: Some(Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap()),
+        suite: Some(Suite::HybridMlKem768Experimental),
+        budget: Some(budget.clone()),
+        ..DialOptions::default()
+    };
+    let before = serving.stats().handshakes;
+    for attempt in 0..3 {
+        let refused = open(&waiter_credential, both.clone()).await;
+        assert!(
+            matches!(refused, Err(Error::Busy(_))),
+            "attempt {attempt}: busy"
+        );
+    }
+    assert_eq!(
+        serving.stats().handshakes - before,
+        4,
+        "hybrid, then classical, then classical twice more: the suite redial is not replenished"
+    );
+    assert_eq!(budget.spent(), 1);
+}

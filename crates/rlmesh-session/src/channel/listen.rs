@@ -312,6 +312,7 @@ pub async fn connect(
     kind: ServerKind,
     options: DialOptions,
 ) -> Result<Connection, Error> {
+    let deadline = tokio::time::Instant::now() + options.timeout;
     let mut options = options;
     options.suites = Some(super::allowed_suites(options.suites.as_ref())?);
     super::client::check_dial_policy(&options)?;
@@ -326,7 +327,6 @@ pub async fn connect(
     if let Some(identity) = &options.identity {
         credential = crate::auth::Credential::new(identity.clone(), *credential.host_static());
     }
-    let deadline = tokio::time::Instant::now() + options.timeout;
     let ridden = here
         .filter(|(_, key)| {
             options.ride && session.key.as_ref().is_some_and(|k| k.same_credential(key))

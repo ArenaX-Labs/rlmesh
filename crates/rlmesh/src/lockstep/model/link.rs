@@ -609,6 +609,7 @@ impl ModelConnection {
         }
         let busy_until = deadline.min(tokio::time::Instant::now() + BUSY_GRACE);
         let mut busy = None;
+        let budget = channel::DialBudget::new();
         let connection = loop {
             let now = tokio::time::Instant::now();
             let until = match busy {
@@ -630,6 +631,7 @@ impl ModelConnection {
                 min_security: policy.min_security,
                 suites: Some(policy.suites.clone()),
                 post_quantum_integrity: policy.post_quantum_integrity,
+                budget: Some(budget.clone()),
                 ..DialOptions::default()
             };
             let dialled = channel::connect(address, ServerKind::Model, options).await;
@@ -644,7 +646,7 @@ impl ModelConnection {
                 }
                 Err(err @ (channel::Error::Busy(_) | channel::Error::Gone { .. })) => {
                     let refused = connect_error(err, &model, Some(timeout));
-                    if now + REDIAL_EVERY >= busy_until {
+                    if now + REDIAL_EVERY >= busy_until || !budget.spend() {
                         return Err(refused);
                     }
                     busy = Some(refused);
@@ -654,7 +656,7 @@ impl ModelConnection {
                     if let Some(refused) = busy.take_if(|_| now >= busy_until) {
                         return Err(refused);
                     }
-                    if now >= deadline {
+                    if now >= deadline || !budget.spend() {
                         let err = channel::Error::NoServer {
                             what,
                             waited: timeout,

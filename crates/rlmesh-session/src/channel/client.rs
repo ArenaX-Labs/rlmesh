@@ -77,6 +77,71 @@ pub struct DialOptions {
     /// Dial even though every allowed suite has a post-quantum key exchange and it accepts
     /// integrity-only payloads, which such a key exchange does not protect.
     pub post_quantum_integrity: bool,
+    /// What a caller that dials again (on `BUSY`, say) shares across its attempts: one budget
+    /// of redials for every reason, the one suite redial, and the suite a refusal pointed to
+    /// (`None`: this dial's own).
+    pub budget: Option<Arc<DialBudget>>,
+}
+
+/// The redials one whole dial may make, whatever the reason (a refusal over suites, an
+/// unanswered or dropped hello, a caller's own redial on `BUSY`), and the one suite redial,
+/// which no other redial gives back.
+#[derive(Debug, Default)]
+pub struct DialBudget {
+    state: Mutex<BudgetState>,
+}
+
+#[derive(Debug, Default)]
+struct BudgetState {
+    redials: u32,
+    suite_redialled: bool,
+    suite: Option<Suite>,
+}
+
+impl DialBudget {
+    /// The most redials one dial makes.
+    pub const MAX_REDIALS: u32 = 64;
+
+    /// A fresh budget, to share across every attempt of one dial.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BudgetState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes one redial: false once the dial has made [`Self::MAX_REDIALS`].
+    pub fn spend(&self) -> bool {
+        let mut state = self.lock();
+        if state.redials >= Self::MAX_REDIALS {
+            return false;
+        }
+        state.redials += 1;
+        true
+    }
+
+    /// The redials taken so far.
+    pub fn spent(&self) -> u32 {
+        self.lock().redials
+    }
+
+    /// Takes the one suite redial, onto `suite`: false when it was taken or the budget is spent.
+    fn redial_suite(&self, suite: Suite) -> bool {
+        let mut state = self.lock();
+        if state.suite_redialled || state.redials >= Self::MAX_REDIALS {
+            return false;
+        }
+        state.suite_redialled = true;
+        state.redials += 1;
+        state.suite = Some(suite);
+        true
+    }
+
+    /// The suite a refusal pointed this dial to, if one did.
+    fn suite(&self) -> Option<Suite> {
+        self.lock().suite
+    }
 }
 
 impl Default for DialOptions {
@@ -94,6 +159,7 @@ impl Default for DialOptions {
             suites: None,
             suite: None,
             post_quantum_integrity: false,
+            budget: None,
         }
     }
 }
@@ -878,12 +944,19 @@ fn redial_pause(redials: u32) -> Duration {
     Duration::from_millis(20 + u64::from(drawn) * 80 / 255) * redials.clamp(1, 4)
 }
 
-async fn session_host_at(session: &zenoh::Session, address: &ChannelAddress) -> bool {
+async fn session_host_at(
+    session: &zenoh::Session,
+    address: &ChannelAddress,
+    within: Duration,
+) -> bool {
+    if within.is_zero() {
+        return false;
+    }
     let key = SessionKeys::new(&address.tenant, address.session).host_liveliness();
     let Ok(replies) = session
         .liveliness()
         .get(key)
-        .timeout(Duration::from_millis(500))
+        .timeout(within.min(Duration::from_millis(500)))
         .await
     else {
         return false;
@@ -920,16 +993,19 @@ impl Connection {
         config.build.clone_from(&options.build);
         config.suites = super::allowed_suites(options.suites.as_ref())?;
         config.post_quantum_integrity = check_dial_policy(&options)?;
-        config.suite = options.suite.filter(|suite| config.suites.contains(*suite));
-        let mut suite_redialled = false;
+        let budget = options.budget.clone().unwrap_or_else(DialBudget::new);
+        config.suite = budget.suite().or(options.suite);
         let handshake_key = address.handshake_key();
         let waited = options.timeout;
         let no_server = || Error::NoServer {
             what: dialled.to_string(),
             waited,
         };
-        let mut redials = 0_u32;
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let core = loop {
+            if left().is_zero() {
+                return Err(no_server());
+            }
             let (handshake, request) = ClientHandshake::start(
                 &mut OsRng,
                 credential.device(),
@@ -937,8 +1013,8 @@ impl Connection {
                 config.clone(),
             )?;
             let reply = loop {
-                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if left.is_zero() {
+                let ask = left();
+                if ask.is_zero() {
                     return Err(no_server());
                 }
                 let replies = session
@@ -948,28 +1024,27 @@ impl Connection {
                     .express(true)
                     .consolidation(ConsolidationMode::None)
                     .target(QueryTarget::All)
-                    .timeout(left.min(HANDSHAKE_ASK))
+                    .timeout(ask.min(HANDSHAKE_ASK))
                     .await
                     .map_err(SessionError::from)?;
                 if let Some(reply) = handshake_reply(replies).await {
                     break reply;
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::time::sleep(left().min(Duration::from_millis(50))).await;
             };
             let redial_suite = handshake.redial_suite(&reply);
             let mut core = match handshake.finish(&reply, clock.now_ns()) {
                 Ok(core) => core,
                 Err(ChannelError::Refused(refusal))
-                    if redial_suite.is_some() && !suite_redialled =>
+                    if redial_suite.is_some_and(|next| budget.redial_suite(next)) =>
                 {
-                    suite_redialled = true;
                     debug!(%refusal, suite = ?redial_suite, "pair server refused the suite; dialling once with another of this client's");
                     config.suite = redial_suite;
                     continue;
                 }
                 Err(ChannelError::Refused(refusal))
                     if refusal.status == CtlStatus::Unauthenticated
-                        && session_host_at(&session, &address).await =>
+                        && session_host_at(&session, &address, left()).await =>
                 {
                     return Err(Error::NotChannel(format!(
                         "{dialled} is a robot session's host, not a pair server: it refused the \
@@ -979,22 +1054,22 @@ impl Connection {
                 }
                 Err(err) => return Err(err.into()),
             };
-            match hello(&session, &mut core, &clock, deadline).await? {
-                Hello::Welcomed => break core,
-                Hello::Unanswered if tokio::time::Instant::now() >= deadline => {
-                    return Err(no_server());
-                }
-                Hello::Unanswered => {
-                    redials += 1;
-                    debug!(redials, "pair hello unanswered; dialling again");
-                    tokio::time::sleep(redial_pause(redials)).await;
-                }
-                Hello::Redial(hint) => {
-                    redials += 1;
-                    debug!(%hint, redials, "pair server dropped the handshake; dialling again");
-                    tokio::time::sleep(redial_pause(redials)).await;
-                }
+            if left().is_zero() {
+                return Err(no_server());
             }
+            let why = match hello(&session, &mut core, &clock, deadline).await? {
+                Hello::Welcomed => break core,
+                Hello::Unanswered => "pair hello unanswered; dialling again".to_string(),
+                Hello::Redial(hint) => {
+                    format!("pair server dropped the handshake ({hint}); dialling again")
+                }
+            };
+            if left().is_zero() || !budget.spend() {
+                return Err(no_server());
+            }
+            let redials = budget.spent();
+            debug!(redials, "{why}");
+            tokio::time::sleep(left().min(redial_pause(redials))).await;
         };
         let accept = core.accept().clone();
         let limits = core.limits();
