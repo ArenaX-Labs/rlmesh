@@ -208,11 +208,14 @@ where
                 ));
             }
         }
-        let seeded = self.spec.base_seed.is_some()
-            || self
-                .spec
+        // As resets take them: an explicit list wins over the base seed, slot by slot.
+        let seeded = if self.spec.episode_seeds.is_empty() {
+            self.spec.base_seed.is_some()
+        } else {
+            self.spec
                 .max_episodes
-                .is_some_and(|episodes| self.spec.episode_seeds.len() as u64 >= episodes);
+                .is_some_and(|episodes| self.spec.episode_seeds.len() as u64 >= episodes)
+        };
         let why = if !switched_on() {
             Some(NoPlay::Switch)
         } else if !self.env.plays() || (env_chunk > 1 && !self.env.plans()) {

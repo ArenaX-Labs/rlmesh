@@ -733,6 +733,21 @@ async fn an_observing_hook_gets_every_tick_and_a_hook_ending_an_episode_mid_play
         on.report.unwrap().transport.as_deref(),
         Some("one request per tick: a hook may end an episode and not every episode is seeded")
     );
+    let partly: &Tweak = &|spec| {
+        spec.base_seed = Some(9);
+        spec.episode_seeds = vec![5];
+        spec.max_episodes = Some(3);
+    };
+    let (_, on) = both_ways(shape, pace, watched(Some(2)), partly).await;
+    assert_eq!(
+        on.asked.plays.load(Ordering::SeqCst),
+        0,
+        "a base seed beside a short list: resets take the list, so two are still unseeded: one request per tick"
+    );
+    assert_eq!(
+        on.report.unwrap().transport.as_deref(),
+        Some("one request per tick: a hook may end an episode and not every episode is seeded")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
