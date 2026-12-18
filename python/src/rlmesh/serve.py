@@ -176,6 +176,8 @@ __all__ = ["main", "serve_env", "serve_model", "startup_marks"]
 _ADDRESS = "0.0.0.0:7447"
 _HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 _READY_FILE_VAR = "RLMESH_READY_FILE"
+_PROTECTION_VAR = "RLMESH_PAIR_PROTECTION"
+_PROTECTIONS = ("integrity", "encrypted")
 
 
 class _NoHostIdentityError(ValueError):
@@ -452,6 +454,17 @@ def _parser() -> argparse.ArgumentParser:
             "the declared defaults. Validated before construction."
         ),
     )
+    parser.add_argument(
+        "--protection",
+        choices=_PROTECTIONS,
+        help=(
+            "How the server protects its drivers' requests and its answers: "
+            "'integrity' (the default; nobody can alter or forge them) or "
+            "'encrypted' (nobody on the network can read observations and "
+            "actions either, at about twice the cost on payloads of a megabyte "
+            f"and more). Defaults to {_PROTECTION_VAR}."
+        ),
+    )
     _add_batching_arguments(parser)
     return parser
 
@@ -473,6 +486,8 @@ class _ServePlan:
     render_size: tuple[int, int] | None
     # Whether RLMESH_HOST_IDENTITY is set; a plan never holds the identity itself.
     host_identity: bool
+    # The payload protection the server offers; None leaves RLMESH_PAIR_PROTECTION to decide.
+    protection: str | None = None
 
 
 def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
@@ -528,6 +543,11 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
 
     address = flag_or_var(args.address, "RLMESH_ADDRESS") or _ADDRESS
     name = flag_or_var(args.name, "RLMESH_NAME")
+    protection = flag_or_var(args.protection, _PROTECTION_VAR)
+    if protection is not None and protection.strip().lower() not in _PROTECTIONS:
+        parser.error(
+            f"{_PROTECTION_VAR} must be one of {', '.join(_PROTECTIONS)}, got {protection!r}"
+        )
     host_identity = bool(environ.get(_HOST_IDENTITY_VAR))
     if not env:
         return _ServePlan(
@@ -544,6 +564,7 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
             lane_mode=None,
             render_size=None,
             host_identity=host_identity,
+            protection=protection,
         )
 
     # These are serve controls, not make() kwargs; a binding key of the same name would collide as an opaque
@@ -581,6 +602,7 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
         lane_mode=lane_mode,
         render_size=render_size,
         host_identity=host_identity,
+        protection=protection,
     )
 
 
@@ -858,6 +880,9 @@ def _execute(
     port_in_use: Callable[[int], bool] = _port_in_use,
 ) -> int:
     """Load and serve ``plan``; the process exit status."""
+    if plan.protection is not None:
+        # The servers read the level from here when their options name none.
+        os.environ[_PROTECTION_VAR] = plan.protection.strip().lower()
     try:
         if plan.kind == "env":
             env = resolve(plan.target, label="env entrypoint")

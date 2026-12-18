@@ -21,12 +21,24 @@ pub struct PyServeOptions {
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
 #[pymethods]
 impl PyServeOptions {
+    /// `protection` is how a served env or model protects its drivers' requests and its
+    /// answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
+    /// network can read observations and actions either, at about twice the cost on payloads
+    /// of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity.
     #[new]
-    #[pyo3(signature = (*, close_timeout_seconds=None))]
-    fn new(close_timeout_seconds: Option<f64>) -> PyResult<PyServeOptions> {
+    #[pyo3(signature = (*, close_timeout_seconds=None, protection=None))]
+    fn new(
+        close_timeout_seconds: Option<f64>,
+        protection: Option<&str>,
+    ) -> PyResult<PyServeOptions> {
+        let protection = protection
+            .map(str::parse::<rlmesh::Protection>)
+            .transpose()
+            .map_err(|err| pyo3::exceptions::PyValueError::new_err(format!("protection: {err}")))?;
         Ok(PyServeOptions {
             options: ServeOptions {
                 close_timeout: optional_duration("close_timeout_seconds", close_timeout_seconds)?,
+                protection,
             },
         })
     }
@@ -34,6 +46,12 @@ impl PyServeOptions {
     #[getter]
     fn close_timeout_seconds(&self) -> Option<f64> {
         self.options.close_timeout.map(|value| value.as_secs_f64())
+    }
+
+    /// `"integrity"`, `"encrypted"`, or `None` for the default.
+    #[getter]
+    fn protection(&self) -> Option<&'static str> {
+        self.options.protection.map(rlmesh::Protection::name)
     }
 }
 

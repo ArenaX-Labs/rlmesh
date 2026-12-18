@@ -96,6 +96,7 @@ impl Listener {
         address: &str,
         runtime: &tokio::runtime::Runtime,
         contract: &crate::EnvContract,
+        protection: Option<crate::Protection>,
     ) -> Result<(Self, String)> {
         if !crate::address::is_v2(address) {
             return Err(crate::address::refusal(address));
@@ -104,7 +105,13 @@ impl Listener {
             .map_err(|err| Error::invalid_argument(err.to_string()))?;
         let binding = std::thread::scope(|scope| {
             scope
-                .spawn(|| runtime.block_on(crate::lockstep::bind_env(address, recording())))
+                .spawn(|| {
+                    runtime.block_on(crate::lockstep::pair::bind_env_with(
+                        address,
+                        recording(),
+                        protection,
+                    ))
+                })
                 .join()
         })
         .map_err(|_| Error::Internal("binding the env panicked".into()))?

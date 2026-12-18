@@ -558,6 +558,7 @@ impl PyModel {
             batching,
             close,
             envelope,
+            options.protection,
         )?;
         let _ = total_guard.finish(0);
         Ok(())

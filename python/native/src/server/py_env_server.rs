@@ -183,9 +183,10 @@ fn construct_server(
     // Without the GIL: the host it joins may be a Python thread of this process still starting.
     let binding = Python::attach(|py| {
         py.detach(|| {
-            runtime.block_on(rlmesh::lockstep::bind_env(
+            runtime.block_on(rlmesh::lockstep::pair::bind_env_with(
                 address,
                 std::env::var_os("RLMESH_LOCKSTEP_RECORD").is_some_and(|path| !path.is_empty()),
+                options.protection,
             ))
         })
     })

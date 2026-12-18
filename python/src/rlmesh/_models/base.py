@@ -1678,7 +1678,11 @@ class ModelBase(Generic[ObsT, ActT]):
         answer and removes it when it stops.
 
         Drivers authenticate with the address's key; no endpoint token is
-        checked, and ``RLMESH_MODEL_ENDPOINT_TOKEN`` is not read.
+        checked, and ``RLMESH_MODEL_ENDPOINT_TOKEN`` is not read. Their requests
+        and its answers are protected as ``options`` says
+        (``ServeOptions(protection="encrypted")`` keeps observations and actions
+        from anyone on the network), else as ``RLMESH_PAIR_PROTECTION`` says,
+        else integrity only.
 
         The model's workflow edition (:attr:`edition`, else the oldest edition
         this build knows) reaches drivers in its describe answer.

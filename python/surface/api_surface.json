@@ -1311,9 +1311,13 @@
           "close_timeout_seconds": {
             "kind": "property",
             "signature": "property close_timeout_seconds: Optional[float]"
+          },
+          "protection": {
+            "kind": "property",
+            "signature": "property protection: Optional[str]"
           }
         },
-        "signature": "ServeOptions(*, close_timeout_seconds: Optional[float] = None) -> ServeOptions",
+        "signature": "ServeOptions(*, close_timeout_seconds: Optional[float] = None, protection: Optional[str] = None) -> ServeOptions",
         "stability": "Stable"
       },
       "StepEvent": {

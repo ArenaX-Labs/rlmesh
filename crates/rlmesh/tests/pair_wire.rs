@@ -1,6 +1,7 @@
 //! What a served env and model state on the pair channel, and what a driver refuses there.
+//! Some tests set process environment variables, so every test that serves takes one lock.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
 
 mod common;
 
@@ -164,7 +165,7 @@ async fn a_served_env_and_model_state_their_features_and_a_driver_requires_the_e
         assert_eq!(connection.accept().supports, features, "{kind}");
         connection.close().await;
     }
-    let lacking = channel::connect(
+    let Err(lacking) = channel::connect(
         &env,
         ServerKind::Env,
         DialOptions {
@@ -173,8 +174,9 @@ async fn a_served_env_and_model_state_their_features_and_a_driver_requires_the_e
         },
     )
     .await
-    .err()
-    .expect("refused");
+    else {
+        panic!("a server lacking a required feature was admitted");
+    };
     assert!(lacking.to_string().contains("stream.exchange"), "{lacking}");
     rlmesh::lockstep::connect(&env, over_the_wire())
         .await
@@ -183,4 +185,253 @@ async fn a_served_env_and_model_state_their_features_and_a_driver_requires_the_e
         .await;
     stop_env.cancel();
     stop_model.cancel();
+}
+
+static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A TCP proxy that keeps every byte it carries, both ways.
+struct Tap {
+    address: std::net::SocketAddr,
+    seen: Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl Tap {
+    async fn start(target: std::net::SocketAddr) -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((inbound, _)) = listener.accept().await {
+                let Ok(outbound) = tokio::net::TcpStream::connect(target).await else {
+                    continue;
+                };
+                let (from_client, to_client) = inbound.into_split();
+                let (from_server, to_server) = outbound.into_split();
+                for (mut from, mut to) in [(from_client, to_server), (from_server, to_client)] {
+                    let kept = kept.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0_u8; 64 << 10];
+                        while let Ok(n) = from.read(&mut buf).await {
+                            if n == 0 {
+                                return;
+                            }
+                            kept.lock().unwrap().extend_from_slice(&buf[..n]);
+                            if to.write_all(&buf[..n]).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        Self { address, seen }
+    }
+
+    /// `invite` with its host and port replaced by the tap's.
+    fn route(&self, invite: &str) -> String {
+        let base = rlmesh_session::address::Address::participant(invite)
+            .unwrap()
+            .joining()
+            .unwrap()
+            .base
+            .to_string();
+        invite.replacen(&base, &self.address.to_string(), 1)
+    }
+
+    fn saw(&self, marker: &[u8]) -> bool {
+        self.seen
+            .lock()
+            .unwrap()
+            .windows(marker.len())
+            .any(|w| w == marker)
+    }
+}
+
+const MARKER: &[u8] = b"observation-marker-7f3a9c";
+
+fn step_carrying(marker: &[u8]) -> Operation {
+    use rlmesh_session::wire::{ChannelId, LockstepOp, LockstepRequest, LockstepStep, PartValues};
+    Operation::Env(LockstepRequest {
+        request_id: 0,
+        op: LockstepOp::Step(LockstepStep {
+            step: 1,
+            commands: vec![PartValues {
+                channel: ChannelId(1),
+                payload: bytes::Bytes::copy_from_slice(marker),
+            }],
+            ..LockstepStep::default()
+        }),
+    })
+}
+
+fn resolve_carrying(marker: &[u8]) -> Operation {
+    use rlmesh_session::wire::{ModelRequest, ModelResolve};
+    Operation::Model(ModelRequest::Resolve(ModelResolve {
+        route: String::from_utf8(marker.to_vec()).unwrap(),
+        contract_json: "{}".into(),
+        replan_every: 1,
+        ..ModelResolve::default()
+    }))
+}
+
+async fn served(
+    kind: ServerKind,
+    protection: Option<rlmesh::Protection>,
+) -> (String, CancellationToken) {
+    let cancel = CancellationToken::new();
+    let address = match kind {
+        ServerKind::Env => {
+            let binding =
+                rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/tapped", false, protection)
+                    .await
+                    .unwrap();
+            let address = binding.address();
+            tokio::spawn(binding.serve(
+                Arc::new(CatalogEnv::new(1, AutoresetMode::Disabled, false)),
+                ServeOptions::default(),
+                cancel.clone(),
+            ));
+            address
+        }
+        ServerKind::Model => {
+            let binding =
+                rlmesh::lockstep::ModelBinding::bind_with("127.0.0.1:0/tapped", protection)
+                    .await
+                    .unwrap();
+            let address = binding.address();
+            let service = Arc::new(rlmesh::lockstep::ModelService::new(Echo, String::new()));
+            tokio::spawn(binding.serve(
+                service,
+                std::time::Duration::from_secs(10),
+                cancel.clone(),
+            ));
+            address
+        }
+    };
+    (address, cancel)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tap_reads_a_payload_at_integrity_and_not_once_it_is_encrypted() {
+    let _env = ENV.lock().await;
+    for kind in [ServerKind::Env, ServerKind::Model] {
+        for (protection, readable) in [
+            (rlmesh::Protection::Integrity, true),
+            (rlmesh::Protection::Encrypted, false),
+        ] {
+            let (address, cancel) = served(kind, Some(protection)).await;
+            let base = rlmesh_session::address::Address::participant(&address)
+                .unwrap()
+                .joining()
+                .unwrap()
+                .base;
+            let tap = Tap::start(base).await;
+            let connection = channel::connect(&tap.route(&address), kind, dial())
+                .await
+                .unwrap();
+            assert_eq!(
+                connection.security(),
+                Some(match protection {
+                    rlmesh::Protection::Integrity => rlmesh_session::crypto::Security::Mac,
+                    rlmesh::Protection::Encrypted => rlmesh_session::crypto::Security::Seal,
+                })
+            );
+            let call = match kind {
+                ServerKind::Env => step_carrying(MARKER),
+                ServerKind::Model => resolve_carrying(MARKER),
+            };
+            let _ = connection.call(call).await;
+            connection.close().await;
+            assert_eq!(
+                tap.saw(MARKER),
+                readable,
+                "{kind} at {protection}: the marker was {}seen on the wire",
+                if readable { "not " } else { "" }
+            );
+            cancel.cancel();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_refuses_a_server_under_its_minimum_naming_both_levels() {
+    let _env = ENV.lock().await;
+    let (address, cancel) = served(ServerKind::Env, Some(rlmesh::Protection::Integrity)).await;
+    let err = rlmesh::lockstep::connect(
+        &address,
+        ConnectOptions {
+            min_protection: Some(rlmesh::Protection::Encrypted),
+            ..over_the_wire()
+        },
+    )
+    .await
+    .err()
+    .expect("refused");
+    let why = err.to_string();
+    assert!(matches!(err, GymError::Config(_)), "{err:?}");
+    assert!(
+        why.contains("integrity") && why.contains("encrypted"),
+        "{why}"
+    );
+
+    // SAFETY: every test in this binary that reads the environment holds `ENV`.
+    unsafe { std::env::set_var("RLMESH_PAIR_MIN_PROTECTION", "encrypted") };
+    let by_env = rlmesh::lockstep::connect(&address, over_the_wire()).await;
+    unsafe { std::env::remove_var("RLMESH_PAIR_MIN_PROTECTION") };
+    assert!(
+        matches!(&by_env, Err(GymError::Config(why)) if why.contains("encrypted")),
+        "{:?}",
+        by_env.err()
+    );
+    rlmesh::lockstep::connect(&address, over_the_wire())
+        .await
+        .unwrap()
+        .close()
+        .await;
+    cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_takes_its_default_level_from_the_environment() {
+    let _env = ENV.lock().await;
+    // SAFETY: every test in this binary that reads the environment holds `ENV`.
+    unsafe { std::env::set_var("RLMESH_PAIR_PROTECTION", "encrypted") };
+    let (env, stop_env) = served(ServerKind::Env, None).await;
+    let (model, stop_model) = served(ServerKind::Model, None).await;
+    let (explicit, stop_explicit) =
+        served(ServerKind::Env, Some(rlmesh::Protection::Integrity)).await;
+    unsafe { std::env::set_var("RLMESH_PAIR_PROTECTION", "sealed") };
+    let refused = rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/bad", false, None).await;
+    unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") };
+    assert!(
+        matches!(&refused, Err(err) if err.to_string().contains("RLMESH_PAIR_PROTECTION")),
+        "{:?}",
+        refused.err().map(|e| e.to_string())
+    );
+    for (address, kind, level) in [
+        (
+            &env,
+            ServerKind::Env,
+            rlmesh_session::crypto::Security::Seal,
+        ),
+        (
+            &model,
+            ServerKind::Model,
+            rlmesh_session::crypto::Security::Seal,
+        ),
+        (
+            &explicit,
+            ServerKind::Env,
+            rlmesh_session::crypto::Security::Mac,
+        ),
+    ] {
+        let connection = channel::connect(address, kind, dial()).await.unwrap();
+        assert_eq!(connection.security(), Some(level), "{kind}");
+        connection.close().await;
+    }
+    stop_env.cancel();
+    stop_model.cancel();
+    stop_explicit.cancel();
 }

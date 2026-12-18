@@ -446,6 +446,7 @@ impl Program {
             close_timeout: options["close_timeout_seconds"]
                 .as_f64()
                 .map(Duration::from_secs_f64),
+            ..ServeOptions::default()
         });
         let options = EnvServerOptions {
             address: args["address"].as_str().map(str::to_string),

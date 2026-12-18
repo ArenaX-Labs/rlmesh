@@ -144,6 +144,7 @@ fn defaults_match_python_literals() {
         value.close_timeout.is_none(),
         "rlmesh:ServeOptions.close_timeout_seconds"
     );
+    assert!(value.protection.is_none(), "rlmesh:ServeOptions.protection");
     let value = rlmesh::View::default();
     assert_eq!(value.backend.to_string(), "terminal", "rlmesh:View.backend");
     assert_eq!(value.port, 8008, "rlmesh:View.port");

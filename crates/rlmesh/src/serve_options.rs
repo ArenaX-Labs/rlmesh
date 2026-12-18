@@ -8,6 +8,53 @@ pub struct ServeOptions {
     /// Maximum time the close may take. `None` is 5 s for an env server and 30 s
     /// for a served model, where the same value also bounds joining the session.
     pub close_timeout: Option<Duration>,
+    /// How a served env or model protects its drivers' requests and its answers. `None`:
+    /// as `RLMESH_PAIR_PROTECTION` names, else [`Protection::Integrity`].
+    pub protection: Option<Protection>,
+}
+
+/// How a pair channel protects requests and answers; control messages are always encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    /// Nobody can alter or forge a request or an answer.
+    Integrity,
+    /// Nobody on the network can read observations and actions either. Costs about twice
+    /// integrity-only on payloads of a megabyte and more.
+    Encrypted,
+}
+
+impl Protection {
+    /// `integrity` or `encrypted`.
+    pub fn name(self) -> &'static str {
+        rlmesh_session::channel::protection_name(self.security())
+    }
+
+    pub(crate) fn security(self) -> rlmesh_session::crypto::Security {
+        match self {
+            Self::Integrity => rlmesh_session::crypto::Security::Mac,
+            Self::Encrypted => rlmesh_session::crypto::Security::Seal,
+        }
+    }
+}
+
+impl std::str::FromStr for Protection {
+    type Err = Error;
+
+    /// `integrity` or `encrypted`, any case.
+    fn from_str(text: &str) -> Result<Self> {
+        match rlmesh_session::channel::parse_protection(text)
+            .map_err(|err| Error::invalid_argument(err.to_string()))?
+        {
+            rlmesh_session::crypto::Security::Mac => Ok(Self::Integrity),
+            rlmesh_session::crypto::Security::Seal => Ok(Self::Encrypted),
+        }
+    }
+}
+
+impl std::fmt::Display for Protection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 impl ServeOptions {
     pub(crate) fn validate(&self) -> Result<()> {

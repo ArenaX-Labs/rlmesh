@@ -762,7 +762,18 @@ class PyViewer:
 class ServeOptions:
     @property
     def close_timeout_seconds(self) -> typing.Optional[builtins.float]: ...
-    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None) -> ServeOptions: ...
+    @property
+    def protection(self) -> typing.Optional[builtins.str]:
+        r"""
+        `"integrity"`, `"encrypted"`, or `None` for the default.
+        """
+    def __new__(cls, *, close_timeout_seconds: typing.Optional[builtins.float] = None, protection: typing.Optional[builtins.str] = None) -> ServeOptions:
+        r"""
+        `protection` is how a served env or model protects its drivers' requests and its
+        answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
+        network can read observations and actions either, at about twice the cost on payloads
+        of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity.
+        """
 
 @typing.final
 class Space:

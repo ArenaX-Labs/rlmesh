@@ -45,9 +45,10 @@ pub(super) fn serve_blocking(
     let tokens: Vec<_> = cancel.into_iter().chain(dropped).collect();
     let edition =
         crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
-    let join = serve.close_timeout.unwrap_or(SESSION_JOIN);
     let batching = batching.unwrap_or_default();
-    serve_session(shared, address, edition, batching, join, foreground, tokens)
+    serve_session(
+        shared, address, edition, batching, &serve, foreground, tokens,
+    )
 }
 
 const SESSION_JOIN: Duration = Duration::from_secs(30);
@@ -57,10 +58,11 @@ fn serve_session(
     address: &str,
     edition: String,
     batching: crate::BatchOptions,
-    join: Duration,
+    serve: &crate::ServeOptions,
     foreground: bool,
     tokens: Vec<crate::ext::CancelToken>,
 ) -> Result<()> {
+    let join = serve.close_timeout.unwrap_or(SESSION_JOIN);
     let handler = super::super::bridge::engine_handler(Arc::clone(shared));
     let describe = crate::describe::describe_json(
         crate::describe::Describable::built(shared),
@@ -73,8 +75,11 @@ fn serve_session(
             .declaring(Some(&edition))?
             .batching(batching)?,
     );
-    let binding = crate::drive::block_on_library(crate::lockstep::ModelBinding::bind(address))
-        .map_err(crate::env::client::lockstep_error)?;
+    let binding = crate::drive::block_on_library(crate::lockstep::ModelBinding::bind_with(
+        address,
+        serve.protection,
+    ))
+    .map_err(crate::env::client::lockstep_error)?;
     tracing::info!(address = %crate::address::redact(&binding.address()), "model serving");
     let trigger = ShutdownTrigger::new();
     let stopped = trigger.clone();

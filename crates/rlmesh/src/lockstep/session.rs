@@ -731,6 +731,9 @@ pub struct ConnectOptions {
     /// session, a robot by a direct call. `false` opens a link even then. A run's env in this
     /// process is always a direct call.
     pub direct: bool,
+    /// The least protection a pair env server must offer; one offering less is refused, naming
+    /// both levels (`None`: as `RLMESH_PAIR_MIN_PROTECTION` names, else integrity).
+    pub min_protection: Option<crate::Protection>,
 }
 
 impl Default for ConnectOptions {
@@ -739,6 +742,7 @@ impl Default for ConnectOptions {
             id: None,
             timeout: Duration::from_secs(10),
             direct: true,
+            min_protection: None,
         }
     }
 }
@@ -994,6 +998,7 @@ async fn attach_robot(
         options.id.as_deref(),
         options.timeout,
         options.direct,
+        options.min_protection,
     )
     .await?
     {

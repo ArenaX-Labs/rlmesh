@@ -206,6 +206,19 @@ impl ModelBinding {
     /// [`GymError::Config`] for an address that does not parse, names another machine or a
     /// key, or cannot be listened at.
     pub async fn bind(address: &str) -> Result<Self, GymError> {
+        Self::bind_with(address, None).await
+    }
+
+    /// [`bind`](Self::bind), offering `protection` to its drivers (`None`: as
+    /// `RLMESH_PAIR_PROTECTION` names, else integrity).
+    ///
+    /// # Errors
+    /// As [`bind`](Self::bind), and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` that
+    /// names no level.
+    pub async fn bind_with(
+        address: &str,
+        protection: Option<crate::Protection>,
+    ) -> Result<Self, GymError> {
         let parsed = Address::participant(address).map_err(config)?;
         let name =
             ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
@@ -222,6 +235,7 @@ impl ModelBinding {
         let listening = async move {
             let options = ListenOptions {
                 supports: pair_server_features(ServerKind::Model),
+                security: protection.map(crate::Protection::security),
                 ..ListenOptions::default()
             };
             channel::listen(&owned, ServerKind::Model, handler, options).await
@@ -604,6 +618,7 @@ impl ModelConnection {
                 ride: !crate::lockstep::pair::in_process_wire(),
                 build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
                 supports: pair_client_features(),
+                min_security: crate::lockstep::pair::least(None)?,
                 ..DialOptions::default()
             };
             let dialled = channel::connect(address, ServerKind::Model, options).await;

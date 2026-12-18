@@ -23,16 +23,24 @@ What RLMesh's real-time sessions (`rlmesh.realtime`, protocol `rlmesh-realtime-v
 
 An `EnvServer` is no session host. It answers two keys, the handshake and its request key, under
 the same address, key, link gate and IK handshake as a session, and admits only `local` (every
-holder of its address). The driver's requests and the env's answers are MAC'd (integrity only)
-and its control messages encrypted, so treat a served env's observations as visible to the LAN.
+holder of its address). Its control messages are always encrypted. The driver's requests and the
+env's answers are protected at the level the server offers: `integrity` (the default: nobody can
+alter or forge them, but anyone on the network can read them, so treat observations and actions
+as visible to the LAN) or `encrypted` (nobody on the network can read them either). Encryption
+measured at about twice the cost of integrity-only for payloads of a megabyte and more. A server
+takes its level from `ServeOptions(protection=...)` (Rust `ServeOptions::protection`),
+`python -m rlmesh.serve --protection`, or else `RLMESH_PAIR_PROTECTION`. A driver refuses a
+server offering less than its minimum, naming both levels: `ConnectOptions::min_protection` in
+Rust, else `RLMESH_PAIR_MIN_PROTECTION`, else `integrity`.
 It serves one driver at a time. A driver dials under a fresh random name unless its caller gives
 an id, and another driver is refused as busy. A driver that gives the id of the live connection
 takes it over: the id is a name, not a credential, so any holder of the address that gives it can
 do so. A run's env in the caller's process is a direct call and opens nothing.
 
-A served model is a pair server too, with the same keys, gate and protection. It serves many
-drivers at once, each on a connection of its own with its own keys. Its requests and answers are
-MAC'd by default, so treat observations and actions sent to a served model as visible to the LAN.
+A served model is a pair server too, with the same keys, gate and protection settings. It serves
+many drivers at once, each on a connection of its own with its own keys. Its requests and answers
+are integrity-only by default, so unless it is served `encrypted`, treat observations and actions
+sent to a served model as visible to the LAN.
 A model never joins an env's session, so no session key is ever sent to it.
 
 ## Streams: a MAC is not authenticated per sender

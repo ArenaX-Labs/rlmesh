@@ -360,6 +360,21 @@ async fn joins_running(address: &Address) -> Result<bool, GymError> {
 /// [`GymError::Config`] for an address that does not parse or cannot be listened at, and what
 /// [`crate::lockstep::bind`] returns on the session path.
 pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymError> {
+    bind_env_with(address, record, None).await
+}
+
+/// [`bind_env`], a pair server offering `protection` to its driver (`None`: as
+/// `RLMESH_PAIR_PROTECTION` names, else integrity). An env bound in this process or served over
+/// the robot session has no pair connection to protect.
+///
+/// # Errors
+/// As [`bind_env`], and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` that names no
+/// level.
+pub async fn bind_env_with(
+    address: &str,
+    record: bool,
+    protection: Option<crate::Protection>,
+) -> Result<EnvBinding, GymError> {
     let parsed = Address::participant(address).map_err(config)?;
     let robot =
         ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
@@ -401,6 +416,7 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
     LISTENS.fetch_add(1, Ordering::Relaxed);
     let options = ListenOptions {
         supports: version::pair_server_features(ServerKind::Env),
+        security: protection.map(crate::Protection::security),
         ..ListenOptions::default()
     };
     let serving = channel::listen(address, ServerKind::Env, handler, options)
@@ -1135,13 +1151,16 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
 /// deadline is a timeout.
 ///
 /// The driver dials as `id`, or under a fresh random name: a dial under the name of a live
-/// connection supersedes it, so only a caller that names itself takes an env over.
+/// connection supersedes it, so only a caller that names itself takes an env over. A server
+/// offering less protection than `min_protection` ([`least`]) is refused.
 pub(crate) async fn reach(
     address: &str,
     id: Option<&str>,
     timeout: Duration,
     ride: bool,
+    min_protection: Option<crate::Protection>,
 ) -> Result<Option<Paired>, GymError> {
+    let min_security = least(min_protection)?;
     if let Some(slot) = in_process_slot(address) {
         return reach_in_process(slot, timeout).await.map(Some);
     }
@@ -1182,6 +1201,7 @@ pub(crate) async fn reach(
             build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
             supports: version::pair_client_features(),
             requires: vec![version::PAIR_ENV_DESCRIBE.to_string()],
+            min_security,
             ..DialOptions::default()
         };
         DIALS.fetch_add(1, Ordering::Relaxed);
@@ -1235,6 +1255,18 @@ pub(crate) async fn reach(
         link,
         description,
     }))
+}
+
+/// The least protection a driver accepts: `explicit`, else what `RLMESH_PAIR_MIN_PROTECTION`
+/// names, else integrity.
+pub(crate) fn least(
+    explicit: Option<crate::Protection>,
+) -> Result<rlmesh_session::crypto::Security, GymError> {
+    if let Some(protection) = explicit {
+        return Ok(protection.security());
+    }
+    Ok(channel::protection_from_env(channel::MIN_PROTECTION_VAR)?
+        .unwrap_or(channel::core::DEFAULT_SECURITY))
 }
 
 /// Why a driver of this build cannot run the env `description` describes: it steps an env one

@@ -31,7 +31,7 @@ async fn a_driver_that_finds_no_env_by_its_deadline_times_out_and_hosts_nothing(
     let port = free.local_addr().unwrap().port();
     drop(free);
     let address = format!("127.0.0.1:{port}/absent");
-    let reached = reach(&address, None, Duration::from_millis(300), false).await;
+    let reached = reach(&address, None, Duration::from_millis(300), false, None).await;
     let Err(err) = reached else {
         panic!("nothing serves there");
     };
@@ -51,7 +51,7 @@ async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_
     let address = format!("127.0.0.1:{port}/late");
     let driving = tokio::spawn({
         let address = address.clone();
-        async move { reach(&address, None, Duration::from_secs(10), false).await }
+        async move { reach(&address, None, Duration::from_secs(10), false, None).await }
     });
     drop(squatter);
     let binding = bind_env(&address, false).await.unwrap();
@@ -557,7 +557,7 @@ mod queued {
         Arc<dyn LockstepLink>,
         Option<Box<dyn crate::lockstep::client::Keep>>,
     ) {
-        let paired = reach(address, id, Duration::from_secs(10), false)
+        let paired = reach(address, id, Duration::from_secs(10), false, None)
             .await
             .unwrap()
             .expect("a pair server");
@@ -642,7 +642,7 @@ mod queued {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_close_ends_a_hung_call_and_closes_the_link_even_when_it_is_cancelled() {
         let served = serve("close-hung", None).await;
-        let paired = reach(&served.address, None, Duration::from_secs(10), false)
+        let paired = reach(&served.address, None, Duration::from_secs(10), false, None)
             .await
             .unwrap()
             .unwrap();
@@ -665,7 +665,7 @@ mod queued {
             .expect("the hung call ends once the link closes")
             .unwrap();
         assert!(matches!(ended, Err(GymError::Closed(_))), "{ended:?}");
-        let _next = reach(&served.address, None, Duration::from_secs(10), false)
+        let _next = reach(&served.address, None, Duration::from_secs(10), false, None)
             .await
             .unwrap()
             .expect("the env is free for another driver");
@@ -691,14 +691,14 @@ mod queued {
         let shutdown = CancellationToken::new();
         tokio::spawn(binding.serve(env.clone(), ServeOptions::default(), shutdown.clone()));
 
-        let first = reach(&address, None, Duration::from_secs(10), true)
+        let first = reach(&address, None, Duration::from_secs(10), true, None)
             .await
             .unwrap()
             .unwrap();
         let clone = first.link.clone();
         clone.call(reset(), None).await.unwrap();
         first.keep.unwrap().release().await;
-        let second = reach(&address, None, Duration::from_secs(10), true)
+        let second = reach(&address, None, Duration::from_secs(10), true, None)
             .await
             .unwrap()
             .expect("the env is free once the first driver closed");

@@ -6012,17 +6012,31 @@ params = {}
 ["rlmesh:ServeOptions"]
 area = "env"
 rule = ["R-4"]
-parameters = { "close_timeout_seconds" = { "default" = "None" } }
+parameters = { "close_timeout_seconds" = { "default" = "None" }, "protection" = { "default" = "None" } }
 
 ["rlmesh:ServeOptions".rust]
 status = "present"
 path = "rlmesh::serve_options::ServeOptions"
-params = { "close_timeout_seconds" = "rlmesh::serve_options::ServeOptions#close_timeout" }
+params = { "close_timeout_seconds" = "rlmesh::serve_options::ServeOptions#close_timeout", "protection" = "rlmesh::serve_options::ServeOptions#protection" }
 also = [
   "rlmesh::ServeOptions",
   "rlmesh::serve_options::ServeOptions::Clone",
   "rlmesh::serve_options::ServeOptions::Debug",
   "rlmesh::serve_options::ServeOptions::Default",
+  "rlmesh::Protection",
+  "rlmesh::serve_options::Protection",
+  "rlmesh::serve_options::Protection::Integrity",
+  "rlmesh::serve_options::Protection::Encrypted",
+  "rlmesh::serve_options::Protection::name",
+  "rlmesh::serve_options::Protection::Debug",
+  "rlmesh::serve_options::Protection::TrivialClone",
+  "rlmesh::serve_options::Protection::Clone",
+  "rlmesh::serve_options::Protection::Copy",
+  "rlmesh::serve_options::Protection::StructuralPartialEq",
+  "rlmesh::serve_options::Protection::PartialEq",
+  "rlmesh::serve_options::Protection::Eq",
+  "rlmesh::serve_options::Protection::FromStr",
+  "rlmesh::serve_options::Protection::Display",
 ]
 rule = ["R-3"]
 
@@ -6030,6 +6044,7 @@ rule = ["R-3"]
 status = "present"
 path = "RLMeshServeOptions"
 params = { "close_timeout_seconds" = "RLMeshServeOptions#close_timeout_seconds" }
+gaps = { "protection" = "G-37" }
 also = [
   "RLMESH_SERVE_OPTIONS_INIT",
   "RLMESH_SERVE_OPTIONS_MIN_SIZE",
@@ -6043,6 +6058,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::ServeOptions"
 params = { "close_timeout_seconds" = "rlmesh::ServeOptions#close_timeout" }
+gaps = { "protection" = "G-37" }
 also = ["rlmesh::Duration", "rlmesh::ServeOptions::raw", "rlmesh::ServeOptions::with_close_timeout"]
 rule = ["R-3"]
 
@@ -6067,6 +6083,24 @@ params = {}
 status = "present"
 path = "rlmesh::ServeOptions::close_timeout"
 params = {}
+
+["rlmesh:ServeOptions.protection"]
+area = "env"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ServeOptions.protection".rust]
+status = "present"
+path = "rlmesh::serve_options::ServeOptions::protection"
+params = {}
+
+["rlmesh:ServeOptions.protection".c]
+status = "missing"
+gap = "G-37"
+
+["rlmesh:ServeOptions.protection".cpp]
+status = "missing"
+gap = "G-37"
 
 ["rlmesh:ServeOptions.workflow_edition"]
 area = "env"
