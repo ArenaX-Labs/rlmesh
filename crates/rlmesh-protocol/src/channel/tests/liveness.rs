@@ -248,3 +248,109 @@ fn an_idle_connection_ends_before_a_late_call_a_late_answer_or_another_hello() {
         vec![Incoming::Welcome { generation: 2 }]
     );
 }
+
+fn terminal(events: &[ServerEvent], query: QueryId) -> usize {
+    events
+        .iter()
+        .filter(|e| match e {
+            ServerEvent::Send {
+                query: q,
+                last: true,
+                ..
+            }
+            | ServerEvent::Finish { query: q } => *q == query,
+            _ => false,
+        })
+        .count()
+}
+
+fn exhausted_end(events: &[ServerEvent]) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e,
+            ServerEvent::Ended {
+                reason: EndReason::Exhausted,
+                ..
+            }
+        )
+    })
+}
+
+#[test]
+fn an_exhausted_sender_ends_the_connection_and_each_query_once() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    rig.server.exhaust(1, Kind::ChannelNotice);
+    let mut events = rig.server.tick(rig.now + QUARTER);
+    assert!(exhausted_end(&events), "{events:?}");
+    events.extend(rig.server.tick(rig.now + 2 * QUARTER));
+    events.extend(
+        rig.server
+            .reply(1, out.request_id, Ok(frame(1)), true, rig.now),
+    );
+    assert_eq!(terminal(&events, query), 1, "{events:?}");
+    assert!(rig.server.live().is_empty());
+
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let first = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    rig.server
+        .reply(1, out.request_id, Ok(frame(1)), false, rig.now);
+    rig.server
+        .reply(1, out.request_id, Ok(frame(2)), false, rig.now);
+    rig.server.exhaust(1, Kind::ChannelReply);
+    let again = client.retry(out.request_id, rig.now).expect("retry");
+    let retry = QueryId(rig.next_query + 1);
+    let (mut events, _) = rig.send(&again);
+    assert!(exhausted_end(&events), "{events:?}");
+    events.extend(
+        rig.server
+            .reply(1, out.request_id, Ok(frame(3)), true, rig.now),
+    );
+    assert_eq!(terminal(&events, first), 1, "{events:?}");
+    assert_eq!(terminal(&events, retry), 1, "{events:?}");
+
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    rig.server.exhaust(1, Kind::ChannelReply);
+    let events = rig
+        .server
+        .reply(1, out.request_id, Ok(frame(1)), true, rig.now);
+    assert!(exhausted_end(&events), "{events:?}");
+    assert_eq!(terminal(&events, query), 1, "{events:?}");
+}
+
+#[test]
+fn the_last_reply_index_is_kept_for_a_final_reply() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    rig.server.set_next_index(1, out.request_id, u32::MAX);
+    let events = rig
+        .server
+        .reply(1, out.request_id, Ok(frame(1)), false, rig.now);
+    assert!(events.contains(&ServerEvent::Cancel {
+        generation: 1,
+        request_id: out.request_id
+    }));
+    let got = answered(&events, query);
+    assert!(got.finished, "{events:?}");
+    let reply = client.open_raw(got.messages[0].clone());
+    assert_eq!((reply.index, reply.last), (u32::MAX, true));
+    assert!(reply.result.is_err());
+    assert!(
+        rig.server
+            .reply(1, out.request_id, Ok(frame(2)), false, rig.now)
+            .is_empty()
+    );
+}

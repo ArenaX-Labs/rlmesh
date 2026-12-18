@@ -133,6 +133,8 @@ pub enum EndReason {
     Idle,
     /// The transport reported the client gone ([`ChannelServer::peer_lost`]).
     PeerLost,
+    /// The server sealed the most replies one connection's keys allow; the client reconnects.
+    Exhausted,
 }
 
 /// What the server asks its caller to do.
@@ -390,6 +392,8 @@ fn final_reply(
     }
 }
 
+/// Seals `reply` onto `query`: false, with nothing sent, once the sender is exhausted.
+#[must_use]
 fn send(
     down: &mut SealSender,
     keyexpr: &str,
@@ -397,17 +401,32 @@ fn send(
     reply: &Stored,
     last: bool,
     out: &mut Vec<ServerEvent>,
-) {
-    out.push(match down.seal(reply.kind, keyexpr, &reply.plain) {
-        Ok(message) => ServerEvent::Send {
-            query,
-            message,
-            last,
-        },
-        Err(_) => ServerEvent::Finish { query },
+) -> bool {
+    let Ok(message) = down.seal(reply.kind, keyexpr, &reply.plain) else {
+        return false;
+    };
+    out.push(ServerEvent::Send {
+        query,
+        message,
+        last,
     });
+    true
 }
 
+/// [`send`] for a query no running request owns: it is finished if the seal fails.
+fn send_or_finish(
+    down: &mut SealSender,
+    keyexpr: &str,
+    query: QueryId,
+    reply: &Stored,
+    out: &mut Vec<ServerEvent>,
+) {
+    if !send(down, keyexpr, query, reply, true, out) {
+        out.push(ServerEvent::Finish { query });
+    }
+}
+
+#[must_use]
 fn resend(
     down: &mut SealSender,
     keyexpr: &str,
@@ -415,17 +434,11 @@ fn resend(
     replies: &[Stored],
     complete: bool,
     out: &mut Vec<ServerEvent>,
-) {
-    for (i, reply) in replies.iter().enumerate() {
-        send(
-            down,
-            keyexpr,
-            query,
-            reply,
-            complete && i + 1 == replies.len(),
-            out,
-        );
-    }
+) -> bool {
+    replies.iter().enumerate().all(|(i, reply)| {
+        let last = complete && i + 1 == replies.len();
+        send(down, keyexpr, query, reply, last, out)
+    })
 }
 
 /// A pair server: see the [module docs](super).
@@ -511,6 +524,19 @@ impl ChannelServer {
             .down
             .seal(reply.kind, key, &reply.plain)
             .expect("seal")
+    }
+
+    #[cfg(test)]
+    pub(super) fn exhaust(&mut self, generation: u32, kind: crate::crypto::Kind) {
+        let connection = self.live.iter_mut().find(|c| c.generation == generation);
+        connection.expect("live").down.set_next(kind, 0);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_next_index(&mut self, generation: u32, request_id: u64, index: u32) {
+        let connection = self.live.iter_mut().find(|c| c.generation == generation);
+        let running = connection.expect("live").running.get_mut(&request_id);
+        running.expect("running").next_index = index;
     }
 
     /// How many handshakes wait for their hello.
@@ -736,14 +762,7 @@ impl ChannelServer {
             Ok(Opened::Request { request, .. }) => request,
             Ok(Opened::Oversized { request_id, len }) => {
                 let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
-                send(
-                    &mut candidate.down,
-                    &self.request_key,
-                    query,
-                    &reply,
-                    true,
-                    out,
-                );
+                send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
                 self.candidates.remove(at);
                 return;
             }
@@ -787,14 +806,7 @@ impl ChannelServer {
         };
         if let Some(err) = refusal {
             let reply = stored(&final_reply(id, Err(err), now_ns));
-            send(
-                &mut candidate.down,
-                &self.request_key,
-                query,
-                &reply,
-                true,
-                out,
-            );
+            send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
             return;
         }
         let mut calls = ReplayWindow::new();
@@ -829,12 +841,11 @@ impl ChannelServer {
             Ok(Some(ChannelBody::Welcome(connection.generation))),
             now_ns,
         ));
-        send(
+        send_or_finish(
             &mut connection.down,
             &self.request_key,
             query,
             &welcome,
-            true,
             out,
         );
         connection.done.insert(id, vec![welcome]);
@@ -892,6 +903,30 @@ impl ChannelServer {
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
+        if !self.serve(at, query, msg, now_ns, out) {
+            self.exhausted(at, query, out);
+        }
+    }
+
+    /// Ends live connection `at`, whose sender is exhausted, after finishing `query` unless a
+    /// running request owns it (the end finishes those).
+    fn exhausted(&mut self, at: usize, query: QueryId, out: &mut Vec<ServerEvent>) {
+        if !self.live[at].running.values().any(|r| r.query == query) {
+            out.push(ServerEvent::Finish { query });
+        }
+        self.end(at, EndReason::Exhausted, out);
+    }
+
+    /// Takes a message for live connection `at`: false if a reply to `query` could not be
+    /// sealed.
+    fn serve(
+        &mut self,
+        at: usize,
+        query: QueryId,
+        msg: Vec<u8>,
+        now_ns: u64,
+        out: &mut Vec<ServerEvent>,
+    ) -> bool {
         let key = &self.request_key;
         let kind = self.config.address.kind;
         let max = self.config.limits.max_message_bytes;
@@ -905,22 +940,22 @@ impl ChannelServer {
             Ok(Opened::Request { request, seq }) => (request, seq),
             Ok(Opened::Oversized { request_id, len }) => {
                 let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
-                send(&mut connection.down, key, query, &reply, true, out);
-                return;
+                return send(&mut connection.down, key, query, &reply, true, out);
             }
             Err(dropped) => {
                 self.count(dropped);
                 out.push(ServerEvent::Finish { query });
-                return;
+                return true;
             }
         };
         let id = request.request_id;
         let refuse = |connection: &mut Connection, err: CtlError, keep: bool, out: &mut _| {
             let reply = stored(&final_reply(id, Err(err), now_ns));
-            send(&mut connection.down, key, query, &reply, true, out);
-            if keep {
+            let sent = send(&mut connection.down, key, query, &reply, true, out);
+            if sent && keep {
                 connection.done.insert(id, vec![reply]);
             }
+            sent
         };
         let stale = || {
             refused(
@@ -933,34 +968,31 @@ impl ChannelServer {
         };
         if id == 0 {
             let err = refused(CtlStatus::InvalidRequest, "request ids start at 1");
-            refuse(connection, err, false, out);
-            return;
+            return refuse(connection, err, false, out);
         }
         let operation = match request.op {
             ChannelOp::Close => {
                 let reply = stored(&final_reply(id, Ok(None), now_ns));
-                send(&mut connection.down, key, query, &reply, true, out);
+                send_or_finish(&mut connection.down, key, query, &reply, out);
                 self.end(at, EndReason::Closed, out);
-                return;
+                return true;
             }
             op @ (ChannelOp::KeepAlive | ChannelOp::Cancel(_)) => {
                 if let Some((_, ack)) = connection.acks.iter().find(|(a, _)| *a == id) {
                     let ack = ack.clone();
-                    send(&mut connection.down, key, query, &ack, true, out);
-                    return;
+                    return send(&mut connection.down, key, query, &ack, true, out);
                 }
                 if connection.controls.insert(id).is_err() {
-                    refuse(connection, stale(), false, out);
-                    return;
+                    return refuse(connection, stale(), false, out);
                 }
                 let result = match op {
                     ChannelOp::Cancel(target) => connection.cancel(id, target, max_in_flight, out),
                     _ => Ok(()),
                 };
                 let ack = stored(&final_reply(id, result.map(|()| None), now_ns));
-                send(&mut connection.down, key, query, &ack, true, out);
+                let sent = send(&mut connection.down, key, query, &ack, true, out);
                 connection.keep_ack(id, ack);
-                return;
+                return sent;
             }
             ChannelOp::Hello(_) => None,
             ChannelOp::Call(operation) => Some(operation),
@@ -968,11 +1000,12 @@ impl ChannelServer {
         if let Some(running) = connection.running.get_mut(&id) {
             if seq <= running.seq {
                 out.push(ServerEvent::Finish { query });
+                return true;
             } else if running.replayable {
                 let old = core::mem::replace(&mut running.query, query);
                 running.seq = seq;
                 out.push(ServerEvent::Finish { query: old });
-                resend(
+                return resend(
                     &mut connection.down,
                     key,
                     query,
@@ -988,22 +1021,18 @@ impl ChannelServer {
                          its later replies go to the first query"
                     ),
                 );
-                refuse(connection, err, false, out);
+                return refuse(connection, err, false, out);
             }
-            return;
         }
         if let Some(replies) = connection.done.get(id) {
             if replies.is_empty() {
-                refuse(connection, stale(), false, out);
-            } else {
-                let replies = replies.to_vec();
-                resend(&mut connection.down, key, query, &replies, true, out);
+                return refuse(connection, stale(), false, out);
             }
-            return;
+            let replies = replies.to_vec();
+            return resend(&mut connection.down, key, query, &replies, true, out);
         }
         if !connection.arrive(id) {
-            refuse(connection, stale(), false, out);
-            return;
+            return refuse(connection, stale(), false, out);
         }
         let refusal = if connection.cancelled.remove(&id) {
             Some(refused(
@@ -1041,10 +1070,7 @@ impl ChannelServer {
             }
         };
         let (Some(operation), None) = (operation, &refusal) else {
-            if let Some(err) = refusal {
-                refuse(connection, err, true, out);
-            }
-            return;
+            return refusal.is_none_or(|err| refuse(connection, err, true, out));
         };
         connection.running.insert(
             id,
@@ -1063,6 +1089,7 @@ impl ChannelServer {
             request_id: id,
             operation,
         });
+        true
     }
 
     /// Answers request `request_id` of connection `generation` at `now_ns` with an answer
@@ -1083,11 +1110,21 @@ impl ChannelServer {
         self.expire_idle(now_ns, &mut out);
         let key = &self.request_key;
         let budget = self.config.reply_window_bytes;
-        let Some(connection) = self.live.iter_mut().find(|c| c.generation == generation) else {
+        let Some(at) = self.live.iter().position(|c| c.generation == generation) else {
             return out;
         };
+        let connection = &mut self.live[at];
         let Some(running) = connection.running.get_mut(&request_id) else {
             return out;
+        };
+        let full = !last && result.is_ok() && running.next_index == u32::MAX;
+        let result = if full {
+            Err(refused(
+                CtlStatus::InvalidRequest,
+                format!("request {request_id} has sent the most replies a request may"),
+            ))
+        } else {
+            result
         };
         let last = last || result.is_err();
         let reply = stored(&ChannelReply {
@@ -1097,15 +1134,20 @@ impl ChannelServer {
             last,
             sent_ns: now_ns,
         });
-        send(
-            &mut connection.down,
-            key,
-            running.query,
-            &reply,
-            last,
-            &mut out,
-        );
-        running.next_index = running.next_index.saturating_add(1);
+        let query = running.query;
+        if !send(&mut connection.down, key, query, &reply, last, &mut out) {
+            self.exhausted(at, query, &mut out);
+            return out;
+        }
+        if full {
+            out.push(ServerEvent::Cancel {
+                generation,
+                request_id,
+            });
+        }
+        if !last {
+            running.next_index += 1;
+        }
         running.last_sent_ns = now_ns;
         if running.replayable {
             let size = reply.plain.len();
@@ -1135,6 +1177,7 @@ impl ChannelServer {
         self.expire_idle(now_ns, &mut out);
         let period = self.working_ns();
         let key = &self.request_key;
+        let mut failed = Vec::new();
         for connection in &mut self.live {
             for (id, running) in &mut connection.running {
                 if now_ns.saturating_sub(running.last_sent_ns) < period {
@@ -1147,32 +1190,42 @@ impl ChannelServer {
                     last: false,
                     sent_ns: now_ns,
                 });
-                send(
+                if !send(
                     &mut connection.down,
                     key,
                     running.query,
                     &notice,
                     false,
                     &mut out,
-                );
+                ) {
+                    failed.push(connection.generation);
+                    break;
+                }
                 running.last_sent_ns = now_ns;
+            }
+        }
+        for generation in failed {
+            if let Some(at) = self.live.iter().position(|c| c.generation == generation) {
+                self.end(at, EndReason::Exhausted, &mut out);
             }
         }
         out
     }
 
     /// When [`tick`](Self::tick) next has work: a candidate expiring, a connection going idle
-    /// or a working notice falling due.
+    /// or a working notice falling due. A time past `u64::MAX` never falls due.
     pub fn next_deadline(&self) -> Option<u64> {
         let idle = self.idle_ns();
         let period = self.working_ns();
         let candidates = self.candidates.iter().map(|c| c.expires_ns);
         let connections = self.live.iter().flat_map(|c| {
-            core::iter::once(c.last_heard_ns.saturating_add(idle)).chain(
-                c.running
-                    .values()
-                    .map(|r| r.last_sent_ns.saturating_add(period)),
-            )
+            core::iter::once(c.last_heard_ns.checked_add(idle))
+                .chain(
+                    c.running
+                        .values()
+                        .map(|r| r.last_sent_ns.checked_add(period)),
+                )
+                .flatten()
         });
         candidates.chain(connections).min()
     }

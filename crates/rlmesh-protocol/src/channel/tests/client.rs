@@ -202,3 +202,14 @@ fn a_client_at_the_last_request_id_must_reconnect() {
     ));
     assert_eq!(client.in_flight(), vec![u64::MAX - 1]);
 }
+#[test]
+fn a_deadline_past_the_clock_never_falls_due() {
+    let mut rig = Rig::new(ServerKind::Env);
+    rig.now = u64::MAX - 1;
+    let mut client = rig.join(2, "driver");
+    assert_eq!(client.next_deadline(), None);
+    assert_eq!(client.poll(u64::MAX).expect("poll"), Poll::default());
+    assert_eq!(client.next_deadline(), None);
+    assert_eq!(rig.server.next_deadline(), None);
+    assert!(rig.server.tick(u64::MAX).is_empty());
+}
