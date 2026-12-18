@@ -752,7 +752,8 @@ def test_the_clock_is_wall_or_lockstep_only() -> None:
     assert [c.value for c in realtime.Clock] == ["wall", "lockstep"]
     assert realtime.Clock("lockstep") is realtime.Clock.LOCKSTEP
     with pytest.raises(
-        ValueError, match=r"clock='virtual': Clock\.WALL or Clock\.LOCKSTEP"
+        ValueError,
+        match=r"clock='virtual': rlmesh\.realtime\.Clock\.WALL or rlmesh\.realtime\.Clock\.LOCKSTEP",
     ):
         realtime.Robot("r", clock=cast("Any", "virtual"))
 

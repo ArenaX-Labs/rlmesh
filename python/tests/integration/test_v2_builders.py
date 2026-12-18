@@ -781,5 +781,7 @@ def test_a_wall_clock_robot_is_not_served() -> None:
         realtime.Host() as host,
         connect("wall", GIMBAL, session=host, clock="wall")[0] as robot,
     ):
-        with pytest.raises(RuntimeError, match=r"clock=Clock\.LOCKSTEP"):
+        with pytest.raises(
+            RuntimeError, match=r"clock=rlmesh\.realtime\.Clock\.LOCKSTEP"
+        ):
             robot.serve(lambda: None)
