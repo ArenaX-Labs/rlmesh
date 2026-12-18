@@ -1007,7 +1007,7 @@ async fn attach_robot(
         options.id.as_deref(),
         options.timeout,
         options.direct,
-        Some(&options),
+        Some(options),
     )
     .await?
     {

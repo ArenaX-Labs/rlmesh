@@ -6085,6 +6085,7 @@ also = [
   "rlmesh::pair_suites",
 ]
 rule = ["R-3"]
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also_rules = { "rlmesh::serve_options::PairSuites::new" = [
   "R-25",
 ], "rlmesh::serve_options::PairSuites::parse" = [
