@@ -67,6 +67,14 @@ impl Request {
             Self::Step(step) => step.lease_token,
         }
     }
+
+    /// The lanes it names; empty is every lane.
+    pub fn lanes(&self) -> &[u32] {
+        match self {
+            Self::Reset(reset) => &reset.lanes,
+            Self::Step(step) => &step.lanes,
+        }
+    }
 }
 
 /// Where a play's ticks go as they are played: each call carries one or more consecutive ticks.
@@ -404,16 +412,38 @@ pub(crate) async fn within<T>(
 /// remote one would instead of stepping an env that stopped serving.
 pub struct DirectLink {
     handler: Weak<dyn LockstepHandler>,
-    abandoned: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+/// A direct play given up on while its task finishes the tick it was in, and how it ended:
+/// `Err` when it panicked, which leaves its lanes in an unknown state.
+type Finished = futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
+
+/// The lanes of one abandoned direct play (empty: every lane) on one handler.
+struct Barrier {
+    handler: Weak<dyn LockstepHandler>,
+    lanes: Vec<u32>,
+    finished: Finished,
+}
+
+/// Every abandoned direct play of this process, kept until it finished cleanly, so a later
+/// call on its lanes waits for it through any link to its handler, and one that panicked fails
+/// every later call on its lanes.
+static BARRIERS: std::sync::Mutex<Vec<Barrier>> = std::sync::Mutex::new(Vec::new());
+
+fn barriers() -> std::sync::MutexGuard<'static, Vec<Barrier>> {
+    BARRIERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn overlap(a: &[u32], b: &[u32]) -> bool {
+    a.is_empty() || b.is_empty() || a.iter().any(|lane| b.contains(lane))
 }
 
 impl DirectLink {
     /// A link to `handler`.
     pub fn new(handler: Weak<dyn LockstepHandler>) -> Self {
-        Self {
-            handler,
-            abandoned: Arc::default(),
-        }
+        Self { handler }
     }
 
     fn handler(&self) -> Result<Arc<dyn LockstepHandler>, GymError> {
@@ -422,18 +452,31 @@ impl DirectLink {
             .ok_or_else(|| GymError::Closed("the env stopped serving".into()))
     }
 
-    /// Waits for every play given up on to finish the tick it was in, so nothing sent later
-    /// runs on the env before it.
-    async fn settle(&self) {
-        let abandoned = std::mem::take(
-            &mut *self
-                .abandoned
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for play in abandoned {
-            let _ = play.await;
+    /// Waits until every play given up on that shares a lane with `lanes` has finished the tick
+    /// it was in, so nothing sent later runs on those lanes before it; fails when one panicked.
+    async fn settle(&self, lanes: &[u32]) -> Result<(), GymError> {
+        let waits: Vec<Finished> = {
+            let mut all = barriers();
+            all.retain(|barrier| {
+                barrier.handler.strong_count() > 0
+                    && !matches!(barrier.finished.peek(), Some(Ok(())))
+            });
+            all.iter()
+                .filter(|barrier| {
+                    Weak::ptr_eq(&barrier.handler, &self.handler) && overlap(&barrier.lanes, lanes)
+                })
+                .map(|barrier| barrier.finished.clone())
+                .collect()
+        };
+        for finished in waits {
+            finished.await.map_err(|why| {
+                GymError::Closed(format!(
+                    "an earlier play on these lanes panicked before its tick ended ({why}), so \
+                     their state is unknown: serve the env again"
+                ))
+            })?;
         }
+        Ok(())
     }
 }
 
@@ -448,23 +491,32 @@ impl TickOut for ChannelOut {
 }
 
 /// A direct play's task: dropped before the play returns, it cancels the play, which stops
-/// before its next tick, and leaves the task to finish the tick it is in.
+/// before its next tick, and leaves a barrier on its lanes until the task finishes that tick.
 struct DirectPlay {
     cancel: CancellationToken,
     task: Option<tokio::task::JoinHandle<Result<LockstepTicks, GymError>>>,
-    abandoned: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    handler: Weak<dyn LockstepHandler>,
+    lanes: Vec<u32>,
 }
 
 impl Drop for DirectPlay {
     fn drop(&mut self) {
         if let Some(task) = self.task.take() {
             self.cancel.cancel();
-            self.abandoned
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(tokio::spawn(async move {
-                    let _ = task.await;
-                }));
+            let finished: futures::future::BoxFuture<'static, Result<(), String>> =
+                Box::pin(async move {
+                    match task.await {
+                        Err(err) if err.is_panic() => Err(err.to_string()),
+                        _ => Ok(()),
+                    }
+                });
+            let finished = futures::FutureExt::shared(finished);
+            tokio::spawn(finished.clone());
+            barriers().push(Barrier {
+                handler: self.handler.clone(),
+                lanes: std::mem::take(&mut self.lanes),
+                finished,
+            });
         }
     }
 }
@@ -476,7 +528,7 @@ impl LockstepLink for DirectLink {
         request: Request,
         timeout: Option<Duration>,
     ) -> Result<LockstepReply, GymError> {
-        self.settle().await;
+        self.settle(request.lanes()).await?;
         within(timeout, self.handler()?.handle(request)).await
     }
 
@@ -485,7 +537,7 @@ impl LockstepLink for DirectLink {
         lane: u32,
         timeout: Option<Duration>,
     ) -> Result<Option<Bytes>, GymError> {
-        self.settle().await;
+        self.settle(&[lane]).await?;
         within(timeout, self.handler()?.render(lane)).await
     }
 
@@ -506,17 +558,19 @@ impl LockstepLink for DirectLink {
         play: LockstepPlay,
         out: &mut (dyn TickOut + '_),
     ) -> Result<LockstepTicks, GymError> {
-        self.settle().await;
+        self.settle(&play.lanes).await?;
         let handler = self.handler()?;
         let cancel = CancellationToken::new();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let stop = cancel.clone();
+        let lanes = play.lanes.clone();
         let mut running = DirectPlay {
             cancel,
             task: Some(tokio::spawn(async move {
                 handler.play(play, &mut ChannelOut(tx), &stop).await
             })),
-            abandoned: Arc::clone(&self.abandoned),
+            handler: self.handler.clone(),
+            lanes,
         };
         while let Some(ticks) = rx.recv().await {
             out.send(ticks)?;
@@ -530,7 +584,7 @@ impl LockstepLink for DirectLink {
     }
 
     async fn plan(&self, plan: LockstepPlan, timeout: Option<Duration>) -> Result<(), GymError> {
-        self.settle().await;
+        self.settle(&plan.lanes).await?;
         within(timeout, self.handler()?.plan(plan)).await
     }
 }
@@ -875,147 +929,4 @@ pub async fn serve_zenoh<R>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Default)]
-    struct Gated {
-        events: std::sync::Mutex<Vec<&'static str>>,
-        entered: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-    }
-
-    impl Gated {
-        fn note(&self, event: &'static str) {
-            self.events.lock().unwrap().push(event);
-        }
-    }
-
-    #[async_trait]
-    impl LockstepHandler for Gated {
-        async fn handle(&self, _request: Request) -> Result<LockstepReply, GymError> {
-            self.note("call");
-            Ok(LockstepReply::default())
-        }
-
-        fn plays(&self) -> bool {
-            true
-        }
-
-        async fn play(
-            &self,
-            play: LockstepPlay,
-            out: &mut (dyn TickOut + '_),
-            cancel: &CancellationToken,
-        ) -> Result<LockstepTicks, GymError> {
-            for _ in 0..play.count {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                self.note("tick");
-                self.entered.notify_one();
-                self.release.notified().await;
-                self.note("ticked");
-                out.send(LockstepTicks::default())?;
-            }
-            Ok(LockstepTicks::default())
-        }
-    }
-
-    struct Discard;
-
-    impl TickOut for Discard {
-        fn send(&mut self, _ticks: LockstepTicks) -> Result<(), GymError> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn a_direct_play_given_up_mid_tick_finishes_that_tick_before_the_next_call() {
-        let gated = Arc::new(Gated::default());
-        let handler: Arc<dyn LockstepHandler> = gated.clone();
-        let link = DirectLink::new(Arc::downgrade(&handler));
-        let play = LockstepPlay {
-            count: 4,
-            ..LockstepPlay::default()
-        };
-        let mut discard = Discard;
-        tokio::select! {
-            _ = link.play(play, &mut discard) => panic!("the play waits on its first tick"),
-            () = gated.entered.notified() => {}
-        }
-        let reset = link.call(Request::Reset(LockstepReset::default()), None);
-        tokio::pin!(reset);
-        tokio::select! {
-            biased;
-            _ = &mut reset => panic!("the reset ran inside the play's tick"),
-            () = tokio::task::yield_now() => {}
-        }
-        gated.release.notify_one();
-        reset.await.unwrap();
-        assert_eq!(*gated.events.lock().unwrap(), ["tick", "ticked", "call"]);
-    }
-
-    #[tokio::test]
-    async fn a_measured_decode_survives_an_unmeasured_wire_and_adds_to_a_measured_one() {
-        let handled = || async {
-            Ok(LockstepReply {
-                timing: Some(rlmesh_session::wire::EndpointTiming {
-                    decode_ns: Some(1_234),
-                    ..Default::default()
-                }),
-                ..LockstepReply::default()
-            })
-        };
-        let arrived = std::time::Instant::now();
-        let alone = timed(handled(), arrived, Duration::ZERO).await.unwrap();
-        assert_eq!(alone.timing.unwrap().decode_ns, Some(1_234));
-        let summed = timed(handled(), arrived, Duration::from_nanos(66))
-            .await
-            .unwrap();
-        assert_eq!(summed.timing.unwrap().decode_ns, Some(1_300));
-    }
-
-    #[tokio::test]
-    async fn replies_that_end_early_name_the_server_going_away() {
-        let robot = ParticipantId::new("env").unwrap();
-        let started = tokio::time::Instant::now();
-        let gone = unanswered(&robot, started, Duration::from_secs(600));
-        assert!(
-            matches!(&gone, GymError::Closed(why) if why.contains("'env' went away")),
-            "{gone:?}"
-        );
-        let late = unanswered(&robot, started, Duration::from_millis(50));
-        assert!(matches!(late, GymError::Timeout(_)), "{late:?}");
-    }
-
-    #[test]
-    fn dropping_a_zenoh_link_takes_no_wakeup_of_another_future() {
-        use crate::lockstep::testing::{LinkedHost, timer_survives};
-        use rlmesh_session::wire::{PriorityClass, Role};
-
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (host, driver, link) = runtime.block_on(async {
-            let host = LinkedHost::start().await;
-            let driver = host
-                .attach("driver", Role::Controller, PriorityClass::Model)
-                .await;
-            let session =
-                crate::lockstep::session::lockstep_session(driver.transport(), &host.address)
-                    .await
-                    .unwrap();
-            let robot = ParticipantId::new("robot").unwrap();
-            let link = ZenohLink::new(
-                session,
-                host.keys().lockstep(&robot),
-                driver.sealer(),
-                robot,
-                LeaseToken(0),
-            );
-            (host, driver, link)
-        });
-        let dropped = timer_survives(async move { drop(link) });
-        assert!(dropped, "a dropped link's session took a pending wakeup");
-        drop((driver, host));
-    }
-}
+mod tests;
