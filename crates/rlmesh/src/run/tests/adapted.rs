@@ -247,8 +247,20 @@ fn the_horizon_is_the_explicit_then_loaded_then_timing_one_within_the_native_chu
         Option<u32>,
         std::result::Result<u32, &'static str>,
     );
-    let rows: [Row; 8] = [
+    let rows: [Row; 10] = [
         ("explicit wins", [Some(1), Some(4), Some(2)], Some(3), Ok(1)),
+        (
+            "explicit over the chunk",
+            [Some(4), None, None],
+            Some(3),
+            Err("replan_every=4 exceeds the model's declared native_chunk=3"),
+        ),
+        (
+            "timing over the chunk",
+            [None, None, Some(4)],
+            Some(3),
+            Err("timing.execution=4 exceeds the model's declared native_chunk=3"),
+        ),
         (
             "loaded over the chunk",
             [None, Some(4), Some(2)],

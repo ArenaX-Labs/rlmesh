@@ -103,9 +103,10 @@ pub(crate) fn episode_budget(episodes: Option<u64>, seeds: Option<&[i64]>) -> Re
     }
 }
 
-/// Select the action execution horizon and validate it against the model's
-/// native chunk. An explicit run value wins over the checkpoint's loaded value,
-/// then the spec's timing, then 1. Bindings use this same Rust policy.
+/// Select the replan cadence and validate it against the model's native chunk. An explicit
+/// run value (`replan_every`) wins over the checkpoint's loaded `execution_horizon`, then the
+/// spec's `timing.execution`, then 1. A refusal names the setting the value came from.
+/// Bindings use this same Rust policy.
 #[doc(hidden)]
 pub fn resolve_execution_horizon(
     explicit: Option<i128>,
@@ -113,24 +114,36 @@ pub fn resolve_execution_horizon(
     timing: Option<i128>,
     native_chunk: Option<u32>,
 ) -> Result<u32> {
-    let horizon = explicit.or(loaded).or(timing).unwrap_or(1);
+    let (name, horizon) = match (explicit, loaded, timing) {
+        (Some(horizon), _, _) => ("replan_every", horizon),
+        (None, Some(horizon), _) => ("execution_horizon", horizon),
+        (None, None, Some(horizon)) => ("timing.execution", horizon),
+        (None, None, None) => return Ok(1),
+    };
     if horizon < 1 {
         return Err(Error::invalid_argument(format!(
-            "execution_horizon must be >= 1, got {horizon}"
+            "{name} must be >= 1, got {horizon}"
         )));
     }
     if horizon > i128::from(MAX_EXECUTION_HORIZON) {
         return Err(Error::invalid_argument(format!(
-            "execution_horizon must be <= {MAX_EXECUTION_HORIZON}, got {horizon}"
+            "{name} must be <= {MAX_EXECUTION_HORIZON}, got {horizon}"
         )));
     }
     let horizon = horizon as u32;
     if let Some(chunk) = native_chunk
         && horizon > chunk
     {
+        let fix = match name {
+            "replan_every" => format!("give replan_every={chunk} or fewer"),
+            _ => format!(
+                "lower the model's {name} to at most {chunk}, or give the run \
+                 Clock.stepped(replan_every=...)"
+            ),
+        };
         return Err(Error::invalid_argument(format!(
-            "execution_horizon={horizon} exceeds the model's declared native_chunk={chunk}: it \
-             cannot produce that many actions per predict. Lower the horizon to at most {chunk}."
+            "{name}={horizon} exceeds the model's declared native_chunk={chunk}: it cannot \
+             produce that many actions per predict; {fix}"
         )));
     }
     Ok(horizon)
