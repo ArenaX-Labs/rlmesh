@@ -151,7 +151,6 @@ impl PyModel {
                 post_quantum_integrity: option!("post_quantum_integrity", bool).unwrap_or(false),
                 ..Default::default()
             },
-            default_horizon: option!("default_horizon", u32),
             base_seed: option!("base_seed", i64),
             seed_key: option!("seed_key", String),
         })
@@ -167,8 +166,7 @@ impl PyModel {
                 Arc::default()
             },
             run_lease: None,
-            native_chunk: self.native_chunk,
-            execution_horizon: None,
+            cadence: self.cadence,
             workflow_edition: None,
             has_chunk: (self.served.is_none() && !self.random)
                 .then_some(self.predict_chunk_fn.is_some()),

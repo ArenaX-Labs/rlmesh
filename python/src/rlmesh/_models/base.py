@@ -710,29 +710,15 @@ class ModelBase(Generic[ObsT, ActT]):
             setattr(self, "edition", declared)  # noqa: B010
             setattr(self, "workflow_edition", declared)  # noqa: B010
 
-    def _execution_horizon(self, explicit: int | None) -> int:
-        """Marshal declarations to Rust, which selects and validates the horizon."""
+    def _timing_execution(self) -> object:
+        """The cadence this model's spec declares (``timing.execution``), as given.
+
+        Rust decides a run's or bind's cadence from it, the horizon ``load()``
+        chose and the native chunk, and refuses a bad one by name.
+        """
         from ..adapters import ModelSpec
 
-        loaded = self._loaded_execution_horizon
-        if explicit is None and self._served_address is not None:
-            loaded = self._install_worker().default_execution_horizon()
-        timing = (
-            self.spec.timing.execution if isinstance(self.spec, ModelSpec) else None
-        )
-        return load_native("resolve_execution_horizon")(
-            explicit, loaded, timing, self._native_chunk()
-        )
-
-    def _default_horizon(self, clock: Clock | None) -> int | None:
-        """The model's own cadence for a run on ``clock``, else ``None``.
-
-        ``None`` when the clock names its own: an explicit ``replan_every``
-        wins, and a served model is not asked for its default.
-        """
-        if clock is not None and not clock._follows_model_cadence:
-            return None
-        return self._execution_horizon(None)
+        return self.spec.timing.execution if isinstance(self.spec, ModelSpec) else None
 
     def _native_chunk(self) -> int | None:
         """The native chunk K, read once after ``load()`` (see :meth:`_finish_load`)."""
@@ -1068,6 +1054,7 @@ class ModelBase(Generic[ObsT, ActT]):
         if self._served_address is not None:
             served: PyModel = load_native("PyModel").served(
                 self._served_address,
+                timing_execution=self._timing_execution(),
                 suites=self._served_suites,
                 post_quantum_integrity=self._served_post_quantum_integrity,
             )
@@ -1280,6 +1267,8 @@ class ModelBase(Generic[ObsT, ActT]):
             allow_fusion=self._loaded_allow_fusion,
             stacks_batches=not overlaps and bridge.stacks,
             native_chunk=self._native_chunk(),
+            execution_horizon=self._loaded_execution_horizon,
+            timing_execution=self._timing_execution(),
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
             **preprocess_fns,
@@ -1453,7 +1442,6 @@ class ModelBase(Generic[ObsT, ActT]):
                     max_episode_steps=max_episode_steps,
                     max_episode_seconds=max_episode_seconds,
                     clock=clock,
-                    default_horizon=self._default_horizon(clock),
                     trial_index_base=trial_index_base,
                     close_env=close_env,
                     suites=None if suites is None else list(suites),
@@ -1578,11 +1566,6 @@ class ModelBase(Generic[ObsT, ActT]):
 
         self._calls.check_open("run_routes()")
         self._require_device_support()
-        own_cadence = [
-            options.get("clock") is None or options["clock"]._follows_model_cadence
-            for _, options in routes
-        ]
-        horizon = self._execution_horizon(None) if any(own_cadence) else None
         self._workflow_edition()
         native_routes: list[tuple[object, dict[str, Any]]] = [
             (
@@ -1591,9 +1574,9 @@ class ModelBase(Generic[ObsT, ActT]):
                     env,
                     NativeRunContext(trust=bool(self._trust_entrypoints)),
                 ),
-                {**options, "default_horizon": horizon if own else None},
+                options,
             )
-            for (env, options), own in zip(routes, own_cadence, strict=True)
+            for env, options in routes
         ]
         # Each route's target swaps the model's run state on its own thread;
         # the state from before the call stays.
@@ -1674,11 +1657,10 @@ class ModelBase(Generic[ObsT, ActT]):
         self._require_device_support()
         view = resolve_view(view)
         self._workflow_edition()
-        horizon = (
-            replan_every if replan_every is not None else self._execution_horizon(None)
-        )
         target_adapter = EnvTarget(self, target, binding=True)
-        native = self._install_worker().bind_facade(target_adapter, horizon, close_env)
+        native = self._install_worker().bind_facade(
+            target_adapter, replan_every, close_env
+        )
         try:
             return Binding._create(  # pyright: ignore[reportPrivateUsage]
                 native=native,
@@ -1795,9 +1777,7 @@ class ModelBase(Generic[ObsT, ActT]):
         latency=)`` in ticks (see :meth:`run`); ``replan_every=None`` is the
         model's own cadence.
         """
-        return self._install_worker().run_local(
-            env_address, self._execution_horizon(replan_every), latency
-        )
+        return self._install_worker().run_local(env_address, replan_every, latency)
 
     def _run_local_for_episodes(
         self,
@@ -1823,7 +1803,7 @@ class ModelBase(Generic[ObsT, ActT]):
         return self._install_worker().run_local_for_episodes(
             env_address,
             episodes,
-            self._execution_horizon(replan_every),
+            replan_every,
             seeds,
             max_episode_steps,
             max_episode_seconds,

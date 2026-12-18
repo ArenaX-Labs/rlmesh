@@ -503,6 +503,10 @@ impl ModelHandler for ServedModel {
         self.remote.workflow_edition().await
     }
 
+    async fn reported_execution_horizon(&mut self) -> crate::Result<Option<u32>> {
+        Ok(ServedModel::execution_horizon(self).await?)
+    }
+
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {
         self.remote
             .reset_options

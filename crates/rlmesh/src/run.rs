@@ -4,6 +4,7 @@ pub(crate) mod hooks;
 pub(crate) mod read;
 pub use read::{FrameSources, ReadFn, ReadItem, Reader, RenderFn};
 mod bind;
+mod cadence;
 mod lent;
 mod native;
 mod options;
@@ -14,6 +15,7 @@ pub mod runtime;
 mod targets;
 
 pub use bind::Binding;
+pub use cadence::{CadenceDecl, Replan, replan_cadence};
 pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
 pub use options::{BindOptions, RunOptions, resolve_execution_horizon};

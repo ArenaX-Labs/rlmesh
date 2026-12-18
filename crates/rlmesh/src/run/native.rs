@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
-use super::options::{check_caps, check_horizon, episode_budget};
+use super::options::{check_caps, episode_budget};
 use super::results::{self, EpisodeResult, RunResult, StepEvent};
 use super::routes::RouteSpec;
 use super::targets::{EnvKind, EnvTarget};
@@ -119,10 +119,7 @@ pub(crate) async fn run_route(
         crate::Clock::Stepped(stepped) => stepped,
         crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
     };
-    let execution_horizon = match stepped.replan_every_span() {
-        Some(crate::clock::Span::Ticks(ticks)) => Some(ticks),
-        _ => None,
-    };
+    let replan = super::cadence::Replan::of_clock(&stepped);
     if let Some(view) = view {
         view.validate()?;
         return Err(Error::Type(
@@ -130,10 +127,12 @@ pub(crate) async fn run_route(
         ));
     }
     let budget = episode_budget(episodes, seeds.as_deref())?;
-    let native_chunk = match &model {
-        Driven::Prepared(model) => model.native_chunk,
-        _ => shared.and_then(|shared| shared.decl.native_chunk),
+    let declared = match &model {
+        Driven::Prepared(model) => model.cadence,
+        Driven::Local(model) => model.shared().decl.cadence(),
+        Driven::Served(_) | Driven::Random => super::cadence::CadenceDecl::default(),
     };
+    let native_chunk = declared.native_chunk;
     let (declared_edition, has_chunk) = match &model {
         Driven::Prepared(model) => (model.workflow_edition.clone(), model.has_chunk),
         _ => (
@@ -141,44 +140,35 @@ pub(crate) async fn run_route(
             shared.map(|s| s.decl.has_chunk()),
         ),
     };
-    if let Some(horizon) = execution_horizon {
-        check_horizon(horizon, native_chunk)?;
-    }
     let caps = check_caps(max_episode_steps, max_episode)?;
     let driver = CancellationToken::new();
     let watch = CancelWatch::start(cancel.into_iter().collect(), driver.clone())?;
     // One handler for a served model, so its describe and its routes share one connection.
-    let served = match &model {
+    let mut served = match &model {
         Driven::Served(model) => {
             served_options(trust_entrypoints, instruction.as_deref())?;
             Some(model.served(model.connect_timeout().unwrap_or(SERVED_CONNECT)))
         }
         _ => None,
     };
-    let default_replan = match (stepped.replan_every_span(), &model, &served) {
-        (Some(_), _, _) => 1,
-        (None, Driven::Local(model), _) => model.shared().decl.resolve_horizon(None)?,
-        (None, Driven::Served(_), Some(served)) => {
-            let probe = async {
-                tokio::select! {
-                    horizon = served.execution_horizon() => horizon,
-                    () = driver.cancelled() => Err(Error::Cancelled),
-                }
-            };
-            match mode {
-                Mode::Sync => drive::block_on_library(probe),
-                Mode::Async => probe.await,
-            }?
-            .unwrap_or(1)
+    let reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served) {
+        (_, Some(served)) => Some(served),
+        (Driven::Prepared(model), None) => Some(&mut *model.handler),
+        _ => None,
+    };
+    let decided = async {
+        tokio::select! {
+            horizon = super::cadence::replan_cadence(replan, declared, reporter) => horizon,
+            () = driver.cancelled() => Err(Error::Cancelled),
         }
-        (None, Driven::Served(_), None) => unreachable!("a served model has its handler"),
-        (None, Driven::Random, _) => 1,
-        (None, Driven::Prepared(model), _) => super::options::resolve_execution_horizon(
-            None,
-            model.execution_horizon.map(i128::from),
-            None,
-            model.native_chunk,
-        )?,
+    };
+    let decided = match mode {
+        Mode::Sync => drive::block_on_library(decided),
+        Mode::Async => decided.await,
+    }?;
+    let default_replan = match replan {
+        super::cadence::Replan::Model => decided,
+        _ => 1,
     };
     let clock = crate::clock::ClockPlan {
         stepped,

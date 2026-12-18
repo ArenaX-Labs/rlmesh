@@ -2,8 +2,12 @@
 """Manage baselines for the governed realtime protocols in ``registry.toml``.
 
 Provisional protocols are linted and checked for forbidden reserved fields.
-At freeze, ``regen NAME`` snapshots the baseline; verify and breaking then
-check it against the frozen release.
+At freeze, ``regen NAME`` snapshots the baseline. After the freeze additive
+changes are allowed and breaking ones are not: ``verify`` keeps the live tree
+identical to the baseline, so no proto edit lands unseen, and ``breaking`` runs
+``buf breaking`` against the release tag that froze it, which is the guard. An
+addition retakes the baseline with ``regen NAME`` in the same change as the
+proto edit (docs/release.md, "Change a frozen protocol").
 """
 
 from __future__ import annotations
@@ -125,6 +129,13 @@ def verify_protocols(
         diffs: list[str] = []
         _compare(live, base, diffs)
         errors.extend(f"{name}: {e}" for e in diffs)
+        if diffs:
+            errors.append(
+                f"{name}: if the change is additive and `python "
+                "tools/policy/protocol_baseline.py breaking` passes, retake the baseline "
+                f"in this change with `python tools/policy/protocol_baseline.py regen {name}`; "
+                "if the breaking check fails, the change is not allowed on a frozen protocol"
+            )
     return errors
 
 

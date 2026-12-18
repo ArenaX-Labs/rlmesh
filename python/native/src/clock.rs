@@ -120,13 +120,6 @@ impl PyClock {
     fn __repr__(&self) -> String {
         self.clock.to_string()
     }
-
-    /// Whether a run on this clock replans at the model's own cadence: a
-    /// stepped clock that leaves ``replan_every`` unset.
-    #[getter]
-    fn _follows_model_cadence(&self) -> bool {
-        matches!(&self.clock, rlmesh::Clock::Stepped(stepped) if stepped.replan_every_span().is_none())
-    }
 }
 
 fn rate(tick_hz: f64) -> PyResult<f64> {

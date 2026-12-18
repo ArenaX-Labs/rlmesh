@@ -160,8 +160,7 @@ pub struct PreparedModel {
     pub presentation: Option<Box<dyn Presentation>>,
     pub run_gate: Arc<std::sync::atomic::AtomicBool>,
     pub run_lease: Option<Arc<RunLease>>,
-    pub native_chunk: Option<u32>,
-    pub execution_horizon: Option<u32>,
+    pub cadence: crate::run::CadenceDecl,
     pub workflow_edition: Option<String>,
     pub has_chunk: Option<bool>,
 }
