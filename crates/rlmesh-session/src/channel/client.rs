@@ -16,7 +16,7 @@ use zenoh::cancellation::CancellationToken as Queries;
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::key_expr::KeyExpr;
 use zenoh::qos::{CongestionControl, Priority};
-use zenoh::query::{ConsolidationMode, Reply};
+use zenoh::query::{ConsolidationMode, QueryTarget, Reply};
 use zenoh::sample::SourceInfo;
 
 use super::core::{
@@ -901,6 +901,7 @@ impl Connection {
                     .priority(CONTROL_PRIORITY)
                     .express(true)
                     .consolidation(ConsolidationMode::None)
+                    .target(QueryTarget::All)
                     .timeout(left.min(HANDSHAKE_ASK))
                     .await
                     .map_err(SessionError::from)?;

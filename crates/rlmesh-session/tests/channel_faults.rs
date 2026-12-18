@@ -350,3 +350,105 @@ async fn a_clear_refusal_from_another_answerer_does_not_discard_the_servers_hand
     .unwrap();
     assert_eq!(connection.call(step(1)).await.unwrap(), answer(1));
 }
+
+/// An env and a model in one session namespace share `hs`: each dial reaches the server it
+/// names, the other leaves the handshake unanswered, whichever is dialled first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_servers_in_one_namespace_each_answer_only_their_own_handshake() {
+    use rlmesh_session::channel::core::{ClientConfig, ClientHandshake};
+    use rlmesh_session::wire::{ModelReply, ModelRequest};
+    use zenoh::query::{ConsolidationMode, QueryTarget};
+
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let server = *identity.public();
+    let client = StaticKeypair::generate(&mut OsRng).unwrap();
+    let model_address = Address {
+        server: ParticipantId::new("policy").unwrap(),
+        kind: ServerKind::Model,
+        ..address()
+    };
+    let env = Serving::start(
+        &transport,
+        identity.clone(),
+        ServerConfig::new(address(), Clients::Only(vec![*client.public()])),
+        handler_fn(|_call: Call| async { Ok(answer(7)) }),
+    )
+    .await
+    .unwrap();
+    let model = Serving::start(
+        &transport,
+        identity,
+        ServerConfig::new(model_address.clone(), Clients::Only(vec![*client.public()])),
+        handler_fn(|_call: Call| async { Ok(Answer::Model(Box::new(ModelReply::Done), None)) }),
+    )
+    .await
+    .unwrap();
+    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let credential = Credential::new(client.clone(), server);
+    for order in [[&address(), &model_address], [&model_address, &address()]] {
+        for target in order {
+            let (named, other) = match target.kind {
+                ServerKind::Env => (&env, &model),
+                ServerKind::Model => (&model, &env),
+            };
+            let before = (named.counters(), other.counters());
+            let (_, msg1) = ClientHandshake::start(
+                &mut OsRng,
+                &client,
+                &server,
+                ClientConfig::new(target.clone(), ParticipantId::new("prober").unwrap()),
+            )
+            .unwrap();
+            let replies = dialler
+                .control()
+                .get(target.handshake_key())
+                .payload(ZBytes::from(msg1))
+                .target(QueryTarget::All)
+                .consolidation(ConsolidationMode::None)
+                .timeout(Duration::from_secs(2))
+                .await
+                .unwrap();
+            let mut answered = 0;
+            while let Ok(reply) = replies.recv_async().await {
+                let bytes = reply.result().unwrap().payload().to_bytes().into_owned();
+                assert!(matches!(codec::decode_handshake_reply(&bytes), Ok(Ok(_))));
+                answered += 1;
+            }
+            assert_eq!(answered, 1, "only {} answers its handshake", target.server);
+            let after = (named.counters(), other.counters());
+            assert_eq!(after.1.elsewhere, before.1.elsewhere + 1);
+            assert_eq!(after.1.refused_handshakes, before.1.refused_handshakes);
+            assert_eq!(after.0.refused_handshakes, before.0.refused_handshakes);
+
+            let connection = Connection::open(
+                dialler.clone(),
+                false,
+                target.clone(),
+                &credential,
+                &endpoint,
+                tokio::time::Instant::now() + Duration::from_secs(10),
+                DialOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(connection.accept().server_kind, Some(target.kind));
+            let operation = match target.kind {
+                ServerKind::Env => step(1),
+                ServerKind::Model => Operation::Model(ModelRequest::Describe),
+            };
+            connection.call(operation).await.unwrap();
+            connection.close().await;
+        }
+    }
+}

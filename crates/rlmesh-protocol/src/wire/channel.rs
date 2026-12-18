@@ -77,6 +77,9 @@ pub struct ChannelHandshake {
     /// The client's [`WIRE_REVISION`](crate::wire::version::WIRE_REVISION), so a session host
     /// dialled by mistake reads one it knows.
     pub wire_revision: u32,
+    /// The server the handshake is for (`None`: any). Another pair server in the session leaves
+    /// it unanswered; the prologue binds the name, so this only routes.
+    pub server: Option<ParticipantId>,
 }
 
 /// msg 2's payload in a pair handshake (the `HandshakeAccept` message with the pair's fields),

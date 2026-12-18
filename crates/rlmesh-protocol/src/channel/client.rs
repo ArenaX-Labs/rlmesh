@@ -278,6 +278,7 @@ impl ClientHandshake {
             profile: Profile::Pair,
             pair_revision: PAIR_REVISION,
             wire_revision: WIRE_REVISION,
+            server: Some(config.address.server.clone()),
         });
         Ok((Self { initiator, config }, request))
     }

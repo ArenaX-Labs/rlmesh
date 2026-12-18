@@ -240,6 +240,8 @@ pub struct ServerCounters {
     pub retry_hints: u64,
     /// Candidates dropped unconfirmed after the handshake timeout.
     pub candidates_expired: u64,
+    /// Handshakes left unanswered because they named another server on the shared `hs`.
+    pub elsewhere: u64,
 }
 
 struct Candidate {
@@ -787,7 +789,23 @@ impl ChannelServer {
     /// `INCOMPATIBLE` for another profile or pair revision, `UNAUTHENTICATED` for a msg 1 that
     /// fails to authenticate or a client key it does not accept, `UNSUPPORTED` once every
     /// generation or key id is used).
+    ///
+    /// A request that names another server gets an empty `reply` (and `NOT_PRESENT`): send
+    /// nothing, so the named server's answer is the only one on the shared `hs`.
     pub fn handshake(&mut self, rng: &mut dyn Rng, request: &[u8], now_ns: u64) -> HandshakeAnswer {
+        if let Some(other) = self.names_another(request) {
+            self.counters.elsewhere += 1;
+            return HandshakeAnswer {
+                reply: Vec::new(),
+                result: Err(refused(
+                    CtlStatus::NotPresent,
+                    format!(
+                        "the handshake is for {other}, not {}",
+                        self.config.address.server
+                    ),
+                )),
+            };
+        }
         match self.accept(rng, request, now_ns) {
             Ok((msg2, generation)) => HandshakeAnswer {
                 reply: codec::encode_handshake_reply(&Ok(msg2)),
@@ -801,6 +819,16 @@ impl ChannelServer {
                 }
             }
         }
+    }
+
+    fn names_another(&self, request: &[u8]) -> Option<ParticipantId> {
+        if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
+            return None;
+        }
+        codec::decode_channel_handshake(request)
+            .ok()?
+            .server
+            .filter(|named| *named != self.config.address.server)
     }
 
     fn accept(

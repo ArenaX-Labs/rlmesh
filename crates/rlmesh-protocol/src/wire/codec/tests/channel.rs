@@ -36,11 +36,21 @@ fn pair_handshake_fields_round_trip() {
         profile: Profile::Pair,
         pair_revision: PAIR_REVISION,
         wire_revision: WIRE_REVISION,
+        server: None,
     };
     assert_eq!(
         decode_channel_handshake(g.add("channel_handshake", &encode_channel_handshake(&hello)))
             .expect("decode"),
         hello
+    );
+    let named = ChannelHandshake {
+        server: Some(pid("cartpole")),
+        ..hello.clone()
+    };
+    assert_eq!(
+        decode_channel_handshake(g.add("channel_handshake", &encode_channel_handshake(&named)))
+            .expect("decode"),
+        named
     );
     let session = decode_handshake_request(&encode_channel_handshake(&hello)).expect("decode");
     assert_eq!(session.participant, pid("driver"));

@@ -881,6 +881,7 @@ impl SessionAddress {
             profile: Profile::Session,
             pair_revision: 0,
             wire_revision: crate::wire::version::WIRE_REVISION,
+            server: None,
         });
         let key = SessionKeys::new(&self.tenant, self.session).handshake();
         if let Ok(replies) = control

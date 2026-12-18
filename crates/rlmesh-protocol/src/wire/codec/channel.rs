@@ -133,6 +133,11 @@ pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
         wire_revision: request.wire_revision,
         profile: profile_to_pb(request.profile) as i32,
         pair_revision: request.pair_revision,
+        server: request
+            .server
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
     }
     .encode_to_vec()
 }
@@ -145,12 +150,17 @@ pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireErro
     let request = pb::HandshakeRequest::decode(buf)?;
     let client = ParticipantId::new(request.participant)
         .map_err(|_| WireError::malformed("handshake request", "the client name is not an id"))?;
+    let server = (!request.server.is_empty())
+        .then(|| ParticipantId::new(request.server))
+        .transpose()
+        .map_err(|_| WireError::malformed("handshake request", "the server name is not an id"))?;
     Ok(ChannelHandshake {
         client,
         noise: request.noise.to_vec(),
         profile: profile_from_pb("handshake request", request.profile)?,
         pair_revision: request.pair_revision,
         wire_revision: request.wire_revision,
+        server,
     })
 }
 

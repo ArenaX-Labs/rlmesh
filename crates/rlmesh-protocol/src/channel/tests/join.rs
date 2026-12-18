@@ -627,6 +627,7 @@ fn a_session_handshake_and_a_pair_handshake_never_authenticate_with_each_other()
         profile: Profile::Pair,
         pair_revision: PAIR_REVISION,
         wire_revision: WIRE_REVISION,
+        server: None,
     };
     let err = refused_at_handshake(&mut rig, &posing);
     assert_eq!(err.status, CtlStatus::Unauthenticated, "{}", err.message);
@@ -760,4 +761,54 @@ fn a_server_refuses_a_hello_of_another_pair_revision_naming_both() {
         err.message
     );
     assert!(rig.server.live().is_empty());
+}
+
+#[test]
+fn a_server_leaves_a_handshake_for_another_server_unanswered() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut elsewhere = rig.client_config("driver");
+    elsewhere.address.server = pid("policy");
+    let (_, msg1) = ClientHandshake::start(
+        &mut TestRng::new(2),
+        &keypair(2),
+        keypair(1).public(),
+        elsewhere,
+    )
+    .expect("start");
+    assert_eq!(
+        codec::decode_channel_handshake(&msg1)
+            .expect("decode")
+            .server,
+        Some(pid("policy"))
+    );
+    let answer = rig.server.handshake(&mut rig.rng, &msg1, rig.now);
+    assert!(
+        answer.reply.is_empty(),
+        "another server's handshake is answered"
+    );
+    assert_eq!(
+        answer.result.expect_err("silent").status,
+        CtlStatus::NotPresent
+    );
+    let counters = rig.server.counters();
+    assert_eq!((counters.elsewhere, counters.refused_handshakes), (1, 0));
+    assert_eq!(rig.server.candidates(), 0);
+
+    let config = rig.client_config("driver");
+    let (_, msg1) = ClientHandshake::start(
+        &mut TestRng::new(3),
+        &keypair(3),
+        keypair(1).public(),
+        config,
+    )
+    .expect("start");
+    let mut unnamed = codec::decode_channel_handshake(&msg1).expect("decode");
+    assert_eq!(unnamed.server, Some(pid("cartpole")));
+    unnamed.server = None;
+    let answer = rig.server.handshake(
+        &mut rig.rng,
+        &codec::encode_channel_handshake(&unnamed),
+        rig.now,
+    );
+    assert!(answer.result.is_ok(), "{:?}", answer.result);
 }

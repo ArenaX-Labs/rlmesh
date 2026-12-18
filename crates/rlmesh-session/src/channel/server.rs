@@ -458,7 +458,9 @@ impl Shared {
             }
             answer.reply
         };
-        self.reply_clear(query, key.to_string(), reply);
+        if !reply.is_empty() {
+            self.reply_clear(query, key.to_string(), reply);
+        }
     }
 
     /// Answers `query` with the clear `reply` under `key` from a blocking thread, so a peer

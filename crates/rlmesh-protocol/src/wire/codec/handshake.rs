@@ -21,6 +21,7 @@ pub fn encode_handshake_request(request: &HandshakeRequest) -> Vec<u8> {
         wire_revision: request.wire_revision,
         profile: 0,
         pair_revision: 0,
+        server: String::new(),
     }
     .encode_to_vec()
 }
