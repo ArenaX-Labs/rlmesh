@@ -168,7 +168,6 @@ fn child() {
     .expect("serve the env");
     assert!(address.contains('#'), "a keyed address");
     wait_for(&capture, "EnvService serving");
-    let session = address.rsplit_once('/').expect("participant").0.to_string();
 
     Python::attach(|py| -> PyResult<()> {
         let client = py
@@ -186,10 +185,10 @@ fn child() {
     .expect("model");
     let cancel = rlmesh::ext::CancelToken::new();
     let serving = {
-        let (session, cancel) = (session.clone(), cancel.clone());
+        let cancel = cancel.clone();
         std::thread::spawn(move || {
             model.serve(
-                &session,
+                "127.0.0.1:0",
                 rlmesh::ModelServeOptions {
                     name: Some("policy".into()),
                     cancel: Some(cancel),
@@ -206,7 +205,7 @@ fn child() {
         let predict = py.eval(c"lambda observation: 0", None, None)?;
         let model = py.get_type::<crate::model::PyModel>().call1((predict,))?;
         model.call_method0("stop_serving")?;
-        let _ = model.call_method1("serve", (session.as_str(), "policy2"));
+        let _ = model.call_method1("serve", ("127.0.0.1:0", "policy2"));
         Ok(())
     })
     .expect("serve the extension's model");
