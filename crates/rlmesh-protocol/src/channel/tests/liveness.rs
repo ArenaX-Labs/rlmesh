@@ -115,48 +115,179 @@ fn working_notices_hold_a_slow_request() {
 }
 
 #[test]
-fn a_request_with_no_reply_and_no_notice_for_the_idle_timeout_times_out_once() {
+fn a_connection_that_hears_nothing_for_the_idle_timeout_falls_silent_and_closes() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let heard = rig.now;
+    let first = client.request(step(1), rig.now).expect("request");
+    let second = client.request(step(2), rig.now).expect("request");
+    for message in [&first.message, &second.message] {
+        rig.send(message);
+    }
+    assert_eq!(client.next_deadline(), Some(heard + QUARTER));
+    for n in 1..4 {
+        let poll = client.poll(heard + n * QUARTER).expect("poll");
+        assert!(!poll.silent && poll.timed_out.is_empty());
+        let keep = poll.keep_alive.expect("keep-alives go out");
+        rig.now = heard + n * QUARTER;
+        rig.send(&keep.message);
+    }
+    assert_eq!(client.next_deadline(), Some(heard + IDLE));
+    assert!(!client.poll(heard + IDLE - 1).expect("poll").silent);
+    let poll = client.poll(heard + IDLE).expect("poll");
+    assert!(poll.silent);
+    assert_eq!(
+        poll.timed_out
+            .iter()
+            .filter(|id| **id <= 3)
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![first.request_id, second.request_id],
+        "every call fails together"
+    );
+    assert!(!client.is_open());
+    assert!(client.in_flight().is_empty());
+    assert_eq!(client.next_deadline(), None);
+    assert_eq!(
+        client.poll(heard + 2 * IDLE).expect("poll"),
+        Poll::default()
+    );
+    let close = poll.close.expect("a close, best effort");
+    rig.now = heard + IDLE;
+    let (events, _) = rig.send(&close.message);
+    assert!(events.contains(&ServerEvent::Ended {
+        generation: 1,
+        reason: EndReason::Closed,
+        cancelled: vec![first.request_id, second.request_id],
+    }));
+}
+
+#[test]
+fn an_idle_connection_whose_keep_alives_go_unanswered_closes() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let heard = rig.now;
+    let mut sent = 0;
+    for n in 1..4 {
+        sent += usize::from(
+            client
+                .poll(heard + n * QUARTER)
+                .expect("poll")
+                .keep_alive
+                .is_some(),
+        );
+    }
+    assert_eq!(sent, 3);
+    let poll = client.poll(heard + IDLE).expect("poll");
+    assert!(poll.silent && poll.keep_alive.is_none());
+    assert!(!client.is_open());
+}
+
+#[test]
+fn any_authenticated_message_holds_the_connection_and_nothing_else_does() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut client = rig.join(2, "driver");
     let out = client.request(step(1), rig.now).expect("request");
-    assert_eq!(
-        client.poll(rig.now + IDLE - 1).expect("poll").timed_out,
-        Vec::<u64>::new()
-    );
-    assert_eq!(
-        client.poll(rig.now + IDLE).expect("poll").timed_out,
-        vec![out.request_id]
-    );
-    let later = client.poll(rig.now + 2 * IDLE).expect("poll");
-    assert!(!later.timed_out.contains(&out.request_id), "reported once");
-    assert!(client.in_flight().contains(&out.request_id));
-    let retried = rig.now + 2 * IDLE;
-    client.retry(out.request_id, retried).expect("retry");
-    assert_eq!(
-        client.next_deadline(),
-        Some(retried + QUARTER),
-        "a retry counts as traffic"
-    );
-    let mut timed_out = Vec::new();
-    for n in 1..=8 {
-        rig.now = retried + n * QUARTER;
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    let mut heard = rig.now;
+    for n in 1..=12 {
+        rig.now = heard + QUARTER;
         let poll = client.poll(rig.now).expect("poll");
+        assert!(!poll.silent, "round {n}");
+        match n % 3 {
+            0 => {
+                let keep = poll.keep_alive.expect("keep");
+                let (_, got) = rig.send(&keep.message);
+                rig.take(&mut client, &got);
+            }
+            1 => {
+                let events = rig.server.tick(rig.now);
+                rig.take(&mut client, &answered(&events, query));
+            }
+            _ => {
+                let stray = rig.server.seal_raw(
+                    1,
+                    &crate::wire::channel::ChannelReply {
+                        request_id: 9_999,
+                        result: Ok(None),
+                        index: 0,
+                        last: true,
+                        sent_ns: rig.now,
+                    },
+                );
+                assert_eq!(
+                    client.open(stray, rig.now).expect("opens"),
+                    Incoming::Stray { request_id: 9_999 }
+                );
+            }
+        }
+        heard = rig.now;
+    }
+    let mut forged = rig.server.seal_raw(
+        1,
+        &crate::wire::channel::ChannelReply {
+            request_id: out.request_id,
+            result: Ok(Some(crate::wire::channel::ChannelBody::Working)),
+            index: 0,
+            last: false,
+            sent_ns: rig.now,
+        },
+    );
+    let at = forged.len() - 1;
+    forged[at] ^= 1;
+    assert!(client.open(forged, heard + IDLE - 1).is_err());
+    assert!(client.poll(heard + IDLE).expect("poll").silent);
+}
+
+#[test]
+fn a_call_past_its_deadline_is_cancelled_though_working_notices_hold_it() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client.request(step(1), rig.now).expect("request");
+    let query = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    let start = rig.now;
+    let deadline = start + 2 * IDLE;
+    client
+        .set_deadline(out.request_id, deadline)
+        .expect("deadline");
+    assert!(matches!(
+        client.set_deadline(out.request_id + 1, deadline),
+        Err(ChannelError::UnknownRequest(_))
+    ));
+    let mut n = 1;
+    while start + n * QUARTER < deadline {
+        rig.now = start + n * QUARTER;
+        let events = rig.server.tick(rig.now);
+        rig.take(&mut client, &answered(&events, query));
+        let poll = client.poll(rig.now).expect("poll");
+        assert!(poll.expired.is_empty() && !poll.silent);
         if let Some(keep) = poll.keep_alive {
             let (_, got) = rig.send(&keep.message);
             rig.take(&mut client, &got);
         }
-        timed_out.extend(
-            poll.timed_out
-                .into_iter()
-                .filter(|id| *id == out.request_id)
-                .map(|id| (n, id)),
-        );
+        n += 1;
     }
-    assert_eq!(
-        timed_out,
-        vec![(4, out.request_id)],
-        "a retry restarts its timeout: once, a full idle timeout later"
-    );
+    assert_eq!(client.next_deadline(), Some(deadline));
+    rig.now = deadline;
+    let poll = client.poll(rig.now).expect("poll");
+    let [expired] = &poll.expired[..] else {
+        panic!("one call expired: {poll:?}");
+    };
+    assert_eq!(expired.request_id, out.request_id);
+    assert!(!client.in_flight().contains(&out.request_id));
+    let cancel = expired.cancel.clone().expect("a cancel");
+    let (events, got) = rig.send(&cancel.message);
+    assert!(events.contains(&ServerEvent::Cancel {
+        generation: 1,
+        request_id: out.request_id
+    }));
+    assert!(matches!(
+        rig.take(&mut client, &got)[..],
+        [Incoming::Ack { result: Ok(()), .. }]
+    ));
+    assert!(client.is_open(), "the connection stays open");
 }
 
 #[test]

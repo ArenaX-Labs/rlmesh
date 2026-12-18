@@ -124,12 +124,12 @@ fn a_client_refuses_replies_of_the_wrong_shape_without_touching_the_request() {
         assert!(malformed(client.open(msg, rig.now + SECOND)), "{bad:?}");
         assert_eq!(client.in_flight(), vec![id]);
     }
-    rig.now += DEFAULT_IDLE_TIMEOUT_MS as u64 * 1_000_000;
-    let poll = client.poll(rig.now).expect("poll");
-    assert_eq!(
-        poll.timed_out,
-        vec![id],
-        "no malformed reply held the request"
+    let poll = client
+        .poll(rig.now + SECOND + DEFAULT_IDLE_TIMEOUT_MS as u64 * 1_000_000 - 1)
+        .expect("poll");
+    assert!(
+        !poll.silent,
+        "a reply that authenticates shows the server alive, whatever its shape"
     );
     let last = rig.server.seal_raw(
         1,

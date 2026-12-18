@@ -8,10 +8,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
+
 use bytes::Bytes;
 use rlmesh_session::auth::Credential;
 use rlmesh_session::channel::core::{
-    Address, ChannelServer, Clients, DEFAULT_LIMITS, QueryId, ServerConfig, ServerEvent,
+    Address, ChannelError, ChannelServer, Clients, DEFAULT_LIMITS, QueryId, ServerConfig,
+    ServerEvent,
 };
 use rlmesh_session::channel::{Connection, DialOptions, Error};
 use rlmesh_session::crypto::StaticKeypair;
@@ -30,9 +33,14 @@ use zenoh::query::Query;
 enum Fault {
     /// The first answer of the first call is lost: its query ends without it.
     LoseFirstAnswer,
-    /// Calls run and are never answered, and no working notice is sent.
+    /// Calls run and are never answered, and no working notice is sent; control messages are
+    /// acknowledged.
     NeverAnswer,
+    /// After the hello, nothing is answered: the server is stuck.
+    Mute,
 }
+
+const IDLE: Duration = Duration::from_secs(5);
 
 struct Raw {
     endpoint: String,
@@ -40,6 +48,7 @@ struct Raw {
     address: Address,
     runs: Arc<AtomicUsize>,
     deliveries: Arc<AtomicUsize>,
+    cancelled: Arc<Notify>,
     _transport: Transport,
 }
 
@@ -81,7 +90,8 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
     let requests = session.declare_queryable(&request_key).await.unwrap();
     let runs = Arc::new(AtomicUsize::new(0));
     let deliveries = Arc::new(AtomicUsize::new(0));
-    let (ran, delivered) = (runs.clone(), deliveries.clone());
+    let cancelled = Arc::new(Notify::new());
+    let (ran, delivered, cancels) = (runs.clone(), deliveries.clone(), cancelled.clone());
     tokio::spawn(async move {
         let started = Instant::now();
         let now = || u64::try_from(started.elapsed().as_nanos()).unwrap();
@@ -105,6 +115,9 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
                     let id = QueryId(next as u64);
                     let msg = query.payload().unwrap().to_bytes().into_owned();
                     held.insert(id, query);
+                    if fault == Fault::Mute && next > 1 {
+                        continue;
+                    }
                     core.receive(id, msg, now())
                 }
                 else => return,
@@ -164,9 +177,8 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
                                 now(),
                             ));
                         }
-                        ServerEvent::Opened { .. }
-                        | ServerEvent::Cancel { .. }
-                        | ServerEvent::Ended { .. } => {}
+                        ServerEvent::Cancel { .. } => cancels.notify_one(),
+                        ServerEvent::Opened { .. } | ServerEvent::Ended { .. } => {}
                     }
                 }
                 events = more;
@@ -179,6 +191,7 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
         address: address(),
         runs,
         deliveries,
+        cancelled,
         _transport: transport,
     }
 }
@@ -233,20 +246,50 @@ async fn a_lost_answer_is_fetched_again_under_the_same_id_and_never_rerun() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_a_server_never_answers_fails_after_the_idle_timeout() {
+async fn a_server_that_falls_silent_fails_every_call_and_the_connection_closes() {
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let raw = raw_server(Fault::Mute, *identity.public()).await;
+    let client = dial(&raw, identity).await;
+    let (first, second) = tokio::time::timeout(IDLE * 4, async {
+        tokio::join!(client.call(step(1)), client.call(step(2)))
+    })
+    .await
+    .expect("silence ends the calls");
+    for silent in [first, second] {
+        assert!(
+            matches!(silent, Err(Error::Silent { idle, .. }) if idle == IDLE),
+            "{silent:?}"
+        );
+    }
+    assert!(!client.is_open(), "a silent connection is closed");
+    assert!(matches!(client.call(step(3)).await, Err(Error::Closed)));
+    assert_eq!(raw.runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_a_live_server_never_answers_ends_at_its_deadline_and_is_cancelled() {
     let identity = StaticKeypair::generate(&mut OsRng).unwrap();
     let raw = raw_server(Fault::NeverAnswer, *identity.public()).await;
     let client = dial(&raw, identity).await;
-    let started = Instant::now();
-    let silent = client.call(step(1)).await;
-    let waited = started.elapsed();
-    match silent {
-        Err(Error::Silent { idle, .. }) => {
-            assert_eq!(idle, Duration::from_secs(5));
-            assert!(waited >= idle && waited < idle * 2, "{waited:?}");
-        }
-        other => panic!("not silent: {other:?}"),
+    let within = Duration::from_millis(500);
+    for n in 1..=2 {
+        let timed = tokio::time::timeout(IDLE * 2, client.call_within(step(n), within))
+            .await
+            .expect("the deadline ends the call");
+        assert!(
+            matches!(
+                timed,
+                Err(Error::Channel(ChannelError::TimedOut { after, .. })) if after == within
+            ),
+            "{timed:?}"
+        );
+        tokio::time::timeout(IDLE, raw.cancelled.notified())
+            .await
+            .expect("the server got the cancel");
     }
-    assert_eq!(raw.runs.load(Ordering::SeqCst), 1);
-    assert!(client.is_open(), "the connection itself stays open");
+    assert_eq!(raw.runs.load(Ordering::SeqCst), 2);
+    assert!(
+        client.is_open(),
+        "the server is alive: its connection stays open"
+    );
 }

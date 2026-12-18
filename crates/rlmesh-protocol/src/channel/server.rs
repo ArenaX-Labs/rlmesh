@@ -611,6 +611,12 @@ impl ChannelServer {
         self.connection(generation).map(|c| (&c.name, &c.key))
     }
 
+    /// The key live connection `generation`'s replies are sealed under
+    /// ([`Outgoing::key_id`]).
+    pub fn down_key_id(&self, generation: u32) -> Option<u32> {
+        self.connection(generation).map(|c| c.down.key_id())
+    }
+
     /// Seals `reply` under live connection `generation`'s down key as it is, bypassing every
     /// check, as another implementation might.
     #[cfg(test)]

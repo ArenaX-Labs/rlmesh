@@ -42,7 +42,8 @@ mod server;
 mod window;
 
 pub use client::{
-    ChannelClient, ClientConfig, ClientHandshake, InboundReply, Incoming, Outbound, Poll, Prepared,
+    ChannelClient, ClientConfig, ClientHandshake, Expired, InboundReply, Incoming, Outbound, Poll,
+    Prepared,
 };
 pub use server::{
     ChannelServer, Clients, EndReason, HandshakeAnswer, Inbound, Policy, QueryId, ServerConfig,
@@ -121,6 +122,14 @@ pub enum ChannelError {
     /// No request with this id is in flight.
     #[error("no request {0} is in flight")]
     UnknownRequest(u64),
+    /// The request passed the caller's deadline and was cancelled.
+    #[error("request {request_id} passed its deadline of {after:?} and was cancelled")]
+    TimedOut {
+        /// The request.
+        request_id: u64,
+        /// The deadline, from when the request was made.
+        after: core::time::Duration,
+    },
     /// An answer skipped one: the replies of request `request_id` from index `expected` on
     /// were lost.
     #[error("request {request_id} skipped from answer {expected} to {got}")]
@@ -188,6 +197,16 @@ impl Outgoing {
             keyexpr: keyexpr.to_string(),
             plain,
         }
+    }
+
+    /// Its kind: each kind has its own sequence numbers and replay window.
+    pub fn kind(&self) -> Kind {
+        self.sealing.header().kind
+    }
+
+    /// The key it is sealed under, which names its connection.
+    pub fn key_id(&self) -> u32 {
+        self.sealing.header().key_id
     }
 
     /// The sealed message's length in bytes.

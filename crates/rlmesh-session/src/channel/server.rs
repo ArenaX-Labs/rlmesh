@@ -1,22 +1,33 @@
 //! The server's network end: the two queryables, the core's events, the handler's calls.
+//!
+//! Requests are admitted in the order they arrive per connection and kind; only the pass over
+//! a large body runs on a blocking thread. Replies leave through one lane per connection, kind
+//! and priority, so each kind reaches Zenoh in sequence order; a large send, or one that may
+//! wait behind a large one on its link, runs on a blocking thread.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, error};
+use zenoh::Wait;
 use zenoh::bytes::ZBytes;
 use zenoh::query::{Query, Queryable};
 use zenoh::sample::SampleKind;
 use zenoh::session::{TransportEventsListener, ZenohId};
 
-use super::core::{ChannelServer, Outgoing, QueryId, ServerConfig, ServerCounters, ServerEvent};
+use super::core::{
+    ChannelServer, Inbound, Outgoing, QueryId, ServerConfig, ServerCounters, ServerEvent,
+};
 use super::listen::Listening;
-use super::{Clock, Error, bulk};
-use crate::crypto::StaticKeypair;
-use crate::crypto::sealed::OVERHEAD;
+use super::{BULK_INLINE, Clock, Error, Sequencer, off_thread};
+use crate::crypto::sealed::{Header, OVERHEAD};
+use crate::crypto::{Kind, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
 use crate::transport::{Transport, segmented_payload};
@@ -27,6 +38,13 @@ const MAX_HANDSHAKE_BYTES: usize = 64 << 10;
 
 /// Transport closes remembered for a hello that arrives after its link is gone.
 const CLOSED_REMEMBERED: usize = 64;
+
+/// Handshake queries queued before the server; more are dropped.
+const HANDSHAKE_QUEUE: usize = 64;
+/// Request queries queued before the server; more are dropped.
+const REQUEST_QUEUE: usize = 1024;
+/// Request bytes queued before the server, in largest requests; more are dropped.
+const REQUEST_QUEUE_LARGEST: usize = 4;
 
 /// One operation a [`Handler`] runs.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +64,11 @@ pub struct Call {
 /// A call gets its [`Answers`]: any number of interim answers, then a final one. When the
 /// client cancels the call or its connection ends, the call's token fires and its answers are
 /// dropped; a handler that ignores it runs to its end.
+///
+/// Calls that are not [`concurrent`](Self::concurrent) run one at a time, so a handler that
+/// never returns, cancelled or not, wedges the server until its process restarts: every later
+/// call waits behind it, held by working notices, until its caller's deadline
+/// ([`Connection::request_within`](super::Connection::request_within)) cancels it.
 pub trait Handler: Send + Sync + 'static {
     /// Runs `call`, answering through `answers`.
     fn handle(&self, call: Call, answers: Answers) -> impl Future<Output = ()> + Send;
@@ -149,8 +172,13 @@ impl Answers {
             return Err(Error::Cancelled(self.request_id));
         }
         self.done = last || result.is_err();
-        self.shared
-            .reply(self.generation, self.request_id, result, self.done);
+        Shared::reply(
+            &self.shared,
+            self.generation,
+            self.request_id,
+            result,
+            self.done,
+        );
         Ok(())
     }
 
@@ -200,6 +228,10 @@ pub struct ServingStats {
     pub oversized: u64,
     /// Connections ended because their client's link closed.
     pub links_lost: u64,
+    /// Queries dropped unread because the queue before the server was full.
+    pub shed: u64,
+    /// Requests dropped because the pass over their body failed (a panic).
+    pub faults: u64,
 }
 
 struct Job {
@@ -207,13 +239,84 @@ struct Job {
     token: CancellationToken,
 }
 
+/// A query the core holds, and whether it is a call (its replies travel at the call's
+/// priority) or a control message.
+#[derive(Clone)]
+struct Held {
+    query: Query,
+    call: bool,
+}
+
+/// One reply to send.
+struct Out {
+    query: Query,
+    message: Outgoing,
+}
+
+/// Which transport each connection's hello came on, so a transport that closes ends exactly
+/// the connections it carried: a client that reconnects under the same Zenoh id gets a new
+/// transport, and the old one's close leaves its new connections alone.
+#[derive(Default)]
+struct Links {
+    epoch: u64,
+    open: HashMap<ZenohId, u64>,
+    closed: VecDeque<ZenohId>,
+    bound: HashMap<u32, (ZenohId, u64)>,
+}
+
+impl Links {
+    fn opened(&mut self, zid: ZenohId) {
+        self.epoch += 1;
+        self.open.insert(zid, self.epoch);
+        self.closed.retain(|closed| *closed != zid);
+    }
+
+    /// The connections the closing transport of `zid` carried.
+    fn closed(&mut self, zid: ZenohId) -> Vec<u32> {
+        let epoch = self.open.remove(&zid);
+        if self.closed.len() >= CLOSED_REMEMBERED {
+            self.closed.pop_front();
+        }
+        self.closed.push_back(zid);
+        let lost: Vec<u32> = self
+            .bound
+            .iter()
+            .filter(|(_, (link, at))| *link == zid && Some(*at) == epoch)
+            .map(|(generation, _)| *generation)
+            .collect();
+        for generation in &lost {
+            self.bound.remove(generation);
+        }
+        lost
+    }
+
+    /// Binds connection `generation` to the transport its hello came on: whether that
+    /// transport already closed.
+    fn bind(&mut self, generation: u32, zid: ZenohId) -> bool {
+        match self.open.get(&zid) {
+            Some(epoch) => {
+                self.bound.insert(generation, (zid, *epoch));
+                false
+            }
+            None => self.closed.contains(&zid),
+        }
+    }
+
+    fn unbind(&mut self, generation: u32) {
+        self.bound.remove(&generation);
+    }
+}
+
+type LaneKey = (u32, Kind, bool);
+
 struct State {
     core: ChannelServer,
     next_query: u64,
-    queries: HashMap<QueryId, mpsc::UnboundedSender<Outgoing>>,
+    queries: HashMap<QueryId, Held>,
     running: HashMap<(u32, u64), CancellationToken>,
-    links: HashMap<u32, ZenohId>,
-    closed: VecDeque<ZenohId>,
+    links: Links,
+    keys: HashMap<u32, u32>,
+    lanes: HashMap<LaneKey, mpsc::UnboundedSender<Out>>,
     jobs: mpsc::UnboundedSender<Job>,
     stats: ServingStats,
 }
@@ -222,6 +325,8 @@ pub(super) struct Shared {
     state: Mutex<State>,
     clock: Clock,
     request_key: String,
+    shed: AtomicU64,
+    oversized: AtomicU64,
 }
 
 impl Shared {
@@ -229,8 +334,15 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn stats(&self) -> ServingStats {
+        let mut stats = self.lock().stats;
+        stats.shed = self.shed.load(Ordering::Relaxed);
+        stats.oversized += self.oversized.load(Ordering::Relaxed);
+        stats
+    }
+
     fn reply(
-        &self,
+        self: &Arc<Self>,
         generation: u32,
         request_id: u64,
         result: Result<Answer, CtlError>,
@@ -242,79 +354,102 @@ impl Shared {
         if last {
             state.running.remove(&(generation, request_id));
         }
-        route(&mut state, events, None);
+        route(self, &mut state, events, None);
     }
 
-    /// Takes one request query. The pass over its body runs between two short holds of the
-    /// lock, and queries are taken one at a time in arrival order, so env calls reach the core
-    /// in the order they came.
-    async fn receive(self: &Arc<Self>, query: Query) {
-        let limit = self.lock().core.config().limits.max_message_bytes as usize + OVERHEAD;
+    /// Takes one request query in arrival order: its header and replay check now, the pass
+    /// over its body in `order`.
+    fn arrive(&self, order: &mut Sequencer<(u32, Kind), Arrival, Inbound>, query: Query) {
         let Some(payload) = query.payload() else {
             return;
         };
-        if payload.len() > limit {
-            self.lock().stats.oversized += 1;
-            return;
-        }
         let msg = payload.to_bytes().into_owned();
         let len = msg.len();
-        let inbound = self.lock().core.inbound(msg);
-        let inbound = bulk(len, move || inbound.open()).await;
         let source = query.source_info().map(|info| info.source_id().zid());
-        let (tx, rx) = mpsc::unbounded_channel();
-        let now = self.clock.now_ns();
+        let (lane, call) = match Header::parse(&msg) {
+            Ok(header) => (
+                (header.key_id, header.kind),
+                header.kind == Kind::ChannelRequest,
+            ),
+            Err(_) => ((0, Kind::ChannelControl), false),
+        };
+        let inbound = self.lock().core.inbound(msg);
+        order.push(
+            lane,
+            Arrival {
+                query,
+                source,
+                call,
+            },
+            len,
+            move || inbound.open(),
+        );
+    }
+
+    /// Hands an opened request to the core, in arrival order for its connection and kind.
+    fn admit(self: &Arc<Self>, arrival: Arrival, inbound: Option<Inbound>) {
         let mut state = self.lock();
+        let Some(inbound) = inbound else {
+            state.stats.faults += 1;
+            return;
+        };
+        let now = self.clock.now_ns();
         state.next_query += 1;
         let id = QueryId(state.next_query);
-        state.queries.insert(id, tx);
+        state.queries.insert(
+            id,
+            Held {
+                query: arrival.query,
+                call: arrival.call,
+            },
+        );
         state.stats.requests += 1;
         let events = state.core.receive_inbound(id, inbound, now);
-        route(&mut state, events, source);
-        drop(state);
-        tokio::spawn(answer_query(self.clone(), query, rx));
+        route(self, &mut state, events, arrival.source);
     }
 
-    fn handshake(&self, rng: &mut OsRng, query: &Query) -> Option<Vec<u8>> {
-        let payload = query.payload()?;
-        if payload.len() > MAX_HANDSHAKE_BYTES {
-            self.lock().stats.oversized += 1;
-            return None;
-        }
+    /// Answers a handshake query; the reply is sent from a blocking thread, so a peer that
+    /// stops reading never holds the serve loop.
+    fn handshake(&self, rng: &mut OsRng, query: Query, key: &str) {
+        let Some(payload) = query.payload() else {
+            return;
+        };
         let request = payload.to_bytes();
         let now = self.clock.now_ns();
-        let mut state = self.lock();
-        state.stats.handshakes += 1;
-        let answer = state.core.handshake(rng, &request, now);
-        if let Err(refusal) = &answer.result {
-            debug!(%refusal, "pair handshake refused");
-        }
-        Some(answer.reply)
+        let reply = {
+            let mut state = self.lock();
+            state.stats.handshakes += 1;
+            let answer = state.core.handshake(rng, &request, now);
+            if let Err(refusal) = &answer.result {
+                debug!(%refusal, "pair handshake refused");
+            }
+            answer.reply
+        };
+        let key = key.to_string();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = query.reply(key, ZBytes::from(reply)).express(true).wait() {
+                debug!(%err, "pair handshake reply not sent");
+            }
+        });
     }
 
-    fn tick(&self) {
+    fn tick(self: &Arc<Self>) {
         let now = self.clock.now_ns();
         let mut state = self.lock();
         let events = state.core.tick(now);
-        route(&mut state, events, None);
+        route(self, &mut state, events, None);
     }
 
-    fn link_closed(&self, zid: ZenohId) {
+    fn transport(self: &Arc<Self>, zid: ZenohId, open: bool) {
         let mut state = self.lock();
-        let lost: Vec<u32> = state
-            .links
-            .iter()
-            .filter(|(_, link)| **link == zid)
-            .map(|(generation, _)| *generation)
-            .collect();
-        if state.closed.len() >= CLOSED_REMEMBERED {
-            state.closed.pop_front();
+        if open {
+            state.links.opened(zid);
+            return;
         }
-        state.closed.push_back(zid);
-        for generation in lost {
+        for generation in state.links.closed(zid) {
             state.stats.links_lost += 1;
             let events = state.core.peer_lost(generation);
-            route(&mut state, events, None);
+            route(self, &mut state, events, None);
         }
     }
 
@@ -331,10 +466,23 @@ impl Shared {
             token.cancel();
         }
         state.queries.clear();
+        state.lanes.clear();
     }
 }
 
-fn route(state: &mut State, events: Vec<ServerEvent>, source: Option<ZenohId>) {
+/// A request query on its way to the core.
+struct Arrival {
+    query: Query,
+    source: Option<ZenohId>,
+    call: bool,
+}
+
+fn route(
+    shared: &Arc<Shared>,
+    state: &mut State,
+    events: Vec<ServerEvent>,
+    source: Option<ZenohId>,
+) {
     let mut lost = Vec::new();
     for event in events {
         match event {
@@ -343,12 +491,14 @@ fn route(state: &mut State, events: Vec<ServerEvent>, source: Option<ZenohId>) {
                 message,
                 last,
             } => {
-                if let Some(tx) = state.queries.get(&query) {
+                let held = if last {
+                    state.queries.remove(&query)
+                } else {
+                    state.queries.get(&query).cloned()
+                };
+                if let Some(held) = held {
                     state.stats.replies += 1;
-                    let _ = tx.send(message);
-                }
-                if last {
-                    state.queries.remove(&query);
+                    send(shared, state, held, message);
                 }
             }
             ServerEvent::Finish { query } => {
@@ -359,15 +509,14 @@ fn route(state: &mut State, events: Vec<ServerEvent>, source: Option<ZenohId>) {
                 request_id,
                 operation,
             } => {
+                let Some(client) = state.core.client(generation).map(|(name, _)| name.clone())
+                else {
+                    continue;
+                };
                 let token = CancellationToken::new();
                 state
                     .running
                     .insert((generation, request_id), token.clone());
-                let client = state
-                    .core
-                    .client(generation)
-                    .map(|(name, _)| name.clone())
-                    .unwrap_or_else(|| unreachable!("a call runs on a live connection"));
                 let call = Call {
                     generation,
                     request_id,
@@ -394,19 +543,23 @@ fn route(state: &mut State, events: Vec<ServerEvent>, source: Option<ZenohId>) {
                         token.cancel();
                     }
                 }
-                state.links.remove(&generation);
+                state.links.unbind(generation);
+                if let Some(key) = state.keys.remove(&generation) {
+                    state.lanes.retain(|(lane, _, _), _| *lane != key);
+                }
                 debug!(generation, ?reason, "pair connection ended");
             }
             ServerEvent::Opened {
                 generation, client, ..
             } => {
                 debug!(generation, %client, "pair connection opened");
-                if let Some(zid) = source {
-                    if state.closed.contains(&zid) {
-                        lost.push(generation);
-                    } else {
-                        state.links.insert(generation, zid);
-                    }
+                if let Some(key) = state.core.down_key_id(generation) {
+                    state.keys.insert(generation, key);
+                }
+                if let Some(zid) = source
+                    && state.links.bind(generation, zid)
+                {
+                    lost.push(generation);
                 }
             }
         }
@@ -414,33 +567,62 @@ fn route(state: &mut State, events: Vec<ServerEvent>, source: Option<ZenohId>) {
     for generation in lost {
         state.stats.links_lost += 1;
         let events = state.core.peer_lost(generation);
-        route(state, events, None);
+        route(shared, state, events, None);
     }
 }
 
-/// Seals one query's replies, in order and outside the core's lock, and sends them.
-async fn answer_query(
-    shared: Arc<Shared>,
-    query: Query,
-    mut replies: mpsc::UnboundedReceiver<Outgoing>,
-) {
-    while let Some(message) = replies.recv().await {
-        let sealed = bulk(message.sealed_len(), move || message.seal_segments()).await;
-        let payload = match sealed {
-            Ok(segments) => segmented_payload(segments),
-            Err(err) => {
-                debug!(%err, "pair reply not sealed");
-                continue;
-            }
-        };
-        shared.lock().stats.sealed += 1;
-        if let Err(err) = query
-            .reply(&shared.request_key, payload)
+/// Hands `message` to its connection's lane for its kind and priority, or, for a connection
+/// that is not live (a refused hello), sends it on its own.
+fn send(shared: &Arc<Shared>, state: &mut State, held: Held, message: Outgoing) {
+    let key_id = message.key_id();
+    let kind = message.kind();
+    let out = Out {
+        query: held.query,
+        message,
+    };
+    if !state.keys.values().any(|key| *key == key_id) {
+        let shared = shared.clone();
+        tokio::spawn(async move { deliver(&shared, out, true).await });
+        return;
+    }
+    let call = held.call && kind == Kind::ChannelNotice;
+    let lane = state.lanes.entry((key_id, kind, call)).or_insert_with(|| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(lane(shared.clone(), rx, call));
+        tx
+    });
+    let _ = lane.send(out);
+}
+
+/// Sends one lane's replies in the order the core sealed them. A call's notice may wait on the
+/// link behind a large answer at the same priority, so it always goes from a blocking thread.
+async fn lane(shared: Arc<Shared>, mut replies: mpsc::UnboundedReceiver<Out>, blocking: bool) {
+    while let Some(out) = replies.recv().await {
+        deliver(&shared, out, blocking).await;
+    }
+}
+
+async fn deliver(shared: &Arc<Shared>, out: Out, blocking: bool) {
+    let Out { query, message } = out;
+    let key = shared.request_key.clone();
+    let large = message.sealed_len() >= BULK_INLINE;
+    #[cfg(test)]
+    if large {
+        tests::hold_large_seal().await;
+    }
+    let counted = shared.clone();
+    let sent = off_thread(blocking || large, move || {
+        let segments = message.seal_segments().map_err(|err| err.to_string())?;
+        counted.lock().stats.sealed += 1;
+        query
+            .reply(key, segmented_payload(segments))
             .express(true)
-            .await
-        {
-            debug!(%err, "pair reply not sent");
-        }
+            .wait()
+            .map_err(|err| err.to_string())
+    })
+    .await;
+    if let Some(Err(err)) = sent {
+        debug!(%err, "pair reply not sealed or not sent");
     }
 }
 
@@ -464,20 +646,26 @@ async fn dispatch<H: Handler>(
         let handler = handler.clone();
         let running = tokio::spawn(async move { handler.handle(call, answers).await });
         if !concurrent && let Err(err) = running.await {
-            debug!(%err, "a pair handler failed");
+            error!(%err, "a pair handler panicked");
         }
     }
 }
 
+struct Queues {
+    handshakes: mpsc::Receiver<Query>,
+    requests: mpsc::Receiver<Query>,
+    queued: Arc<AtomicUsize>,
+    transports: mpsc::UnboundedReceiver<(ZenohId, bool)>,
+}
+
 async fn serve(
     shared: Arc<Shared>,
-    mut handshakes: mpsc::UnboundedReceiver<Query>,
-    mut requests: mpsc::UnboundedReceiver<Query>,
-    mut closed: mpsc::UnboundedReceiver<ZenohId>,
+    mut queues: Queues,
     handshake_key: String,
     cancel: CancellationToken,
 ) {
     let mut rng = OsRng;
+    let mut order = Sequencer::new();
     loop {
         let deadline = shared.deadline();
         let due = async {
@@ -487,23 +675,66 @@ async fn serve(
             }
         };
         tokio::select! {
+            biased;
             () = cancel.cancelled() => break,
-            Some(zid) = closed.recv() => shared.link_closed(zid),
-            Some(query) = handshakes.recv() => {
-                if let Some(reply) = shared.handshake(&mut rng, &query)
-                    && let Err(err) = query
-                        .reply(&handshake_key, ZBytes::from(reply))
-                        .express(true)
-                        .await
-                {
-                    debug!(%err, "pair handshake reply not sent");
-                }
-            }
-            Some(query) = requests.recv() => shared.receive(query).await,
+            Some((zid, open)) = queues.transports.recv() => shared.transport(zid, open),
             () = due => shared.tick(),
+            Some(query) = queues.handshakes.recv() => {
+                shared.handshake(&mut rng, query, &handshake_key);
+            }
+            Some(query) = queues.requests.recv() => {
+                let len = query.payload().map_or(0, ZBytes::len);
+                queues.queued.fetch_sub(len, Ordering::Relaxed);
+                shared.arrive(&mut order, query);
+            }
+            () = order.passed() => {}
+        }
+        for (arrival, inbound) in order.ready() {
+            shared.admit(arrival, inbound);
         }
     }
     shared.stop();
+}
+
+/// Runs a server task and, should it end on its own (a panic), logs why and states it.
+async fn supervise(
+    what: &'static str,
+    task: impl Future<Output = ()> + Send + 'static,
+    status: watch::Sender<Option<String>>,
+    cancel: CancellationToken,
+) {
+    let ended = CatchUnwind(Box::pin(task)).await;
+    if cancel.is_cancelled() {
+        return;
+    }
+    let why = match ended {
+        Ok(()) => format!("the pair server's {what} task ended"),
+        Err(panic) => {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(ToString::to_string)
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            format!("the pair server's {what} task panicked: {message}")
+        }
+    };
+    error!("{why}; it no longer answers");
+    status.send_replace(Some(why));
+}
+
+struct CatchUnwind<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = Result<F::Output, Box<dyn std::any::Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let task = self.0.as_mut();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(done)) => Poll::Ready(Ok(done)),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
 }
 
 /// A pair server on Zenoh: its two queryables and the tasks that drive its core. Dropping it
@@ -513,13 +744,14 @@ pub struct Serving {
     cancel: CancellationToken,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     entities: Option<Entities>,
+    status: watch::Receiver<Option<String>>,
     pub(super) listening: Option<Listening>,
 }
 
 struct Entities {
     _handshakes: Queryable<()>,
     _requests: Queryable<()>,
-    _closed: TransportEventsListener<()>,
+    _transports: TransportEventsListener<()>,
 }
 
 impl std::fmt::Debug for Serving {
@@ -528,6 +760,34 @@ impl std::fmt::Debug for Serving {
             .field("request_key", &self.shared.request_key)
             .field("live", &self.live())
             .finish_non_exhaustive()
+    }
+}
+
+/// Queues `query` for the serve loop unless the queue is full; counts what it drops.
+fn intake(
+    queue: &mpsc::Sender<Query>,
+    query: Query,
+    limit: usize,
+    queued: Option<(&AtomicUsize, usize)>,
+    shared: &Shared,
+) {
+    let len = query.payload().map_or(0, ZBytes::len);
+    if len > limit {
+        shared.oversized.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if let Some((queued, budget)) = queued {
+        if queued.fetch_add(len, Ordering::Relaxed) + len > budget {
+            queued.fetch_sub(len, Ordering::Relaxed);
+            shared.shed.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if queue.try_send(query).is_err() {
+            queued.fetch_sub(len, Ordering::Relaxed);
+            shared.shed.fetch_add(1, Ordering::Relaxed);
+        }
+    } else if queue.try_send(query).is_err() {
+        shared.shed.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -546,6 +806,7 @@ impl Serving {
     ) -> Result<Self, Error> {
         let session = transport.control();
         let handshake_key = config.address.handshake_key();
+        let limit = config.limits.max_message_bytes as usize + OVERHEAD;
         let core = ChannelServer::new(identity, config);
         let request_key = core.request_key().to_string();
         let (jobs, job_rx) = mpsc::unbounded_channel();
@@ -555,64 +816,80 @@ impl Serving {
                 next_query: 0,
                 queries: HashMap::new(),
                 running: HashMap::new(),
-                links: HashMap::new(),
-                closed: VecDeque::new(),
+                links: Links::default(),
+                keys: HashMap::new(),
+                lanes: HashMap::new(),
                 jobs,
                 stats: ServingStats::default(),
             }),
             clock: Clock::new(),
             request_key: request_key.clone(),
+            shed: AtomicU64::new(0),
+            oversized: AtomicU64::new(0),
         });
-        let (closed_tx, closed_rx) = mpsc::unbounded_channel();
-        let closed = session
+        let (transports_tx, transports) = mpsc::unbounded_channel();
+        let watched = session
             .info()
             .transport_events_listener()
+            .history(true)
             .callback(move |event| {
-                if event.kind() == SampleKind::Delete {
-                    let _ = closed_tx.send(*event.transport().zid());
-                }
+                let open = event.kind() == SampleKind::Put;
+                let _ = transports_tx.send((*event.transport().zid(), open));
             })
             .await
             .map_err(SessionError::from)?;
-        let (hs_tx, hs_rx) = mpsc::unbounded_channel();
-        let handshakes = session
+        let (hs_tx, handshakes) = mpsc::channel(HANDSHAKE_QUEUE);
+        let gate = shared.clone();
+        let handshake_queryable = session
             .declare_queryable(&handshake_key)
             .complete(true)
-            .callback(move |query| {
-                let _ = hs_tx.send(query);
-            })
+            .callback(move |query| intake(&hs_tx, query, MAX_HANDSHAKE_BYTES, None, &gate))
             .await
             .map_err(SessionError::from)?;
-        let (request_tx, request_rx) = mpsc::unbounded_channel();
-        let requests = session
+        let (request_tx, requests) = mpsc::channel(REQUEST_QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let budget = limit.saturating_mul(REQUEST_QUEUE_LARGEST);
+        let (gate, counted) = (shared.clone(), queued.clone());
+        let request_queryable = session
             .declare_queryable(&request_key)
             .complete(true)
             .callback(move |query| {
-                let _ = request_tx.send(query);
+                intake(&request_tx, query, limit, Some((&counted, budget)), &gate);
             })
             .await
             .map_err(SessionError::from)?;
         let cancel = CancellationToken::new();
+        let (status_tx, status) = watch::channel(None);
+        let queues = Queues {
+            handshakes,
+            requests,
+            queued,
+            transports,
+        };
         let tasks = vec![
-            tokio::spawn(serve(
-                shared.clone(),
-                hs_rx,
-                request_rx,
-                closed_rx,
-                handshake_key,
+            tokio::spawn(supervise(
+                "serve",
+                serve(shared.clone(), queues, handshake_key, cancel.clone()),
+                status_tx.clone(),
                 cancel.clone(),
             )),
-            tokio::spawn(dispatch(shared.clone(), Arc::new(handler), job_rx)),
+            tokio::spawn(supervise(
+                "dispatch",
+                dispatch(shared.clone(), Arc::new(handler), job_rx),
+                status_tx,
+                cancel.clone(),
+            )),
         ];
         Ok(Self {
             shared,
             cancel,
             tasks,
             entities: Some(Entities {
-                _handshakes: handshakes,
-                _requests: requests,
-                _closed: closed,
+                _handshakes: handshake_queryable,
+                _requests: request_queryable,
+                _transports: watched,
             }),
+            status,
             listening: None,
         })
     }
@@ -643,12 +920,27 @@ impl Serving {
 
     /// What its transport received and sent.
     pub fn stats(&self) -> ServingStats {
-        self.shared.lock().stats
+        self.shared.stats()
     }
 
     /// Its configuration, as the core holds it (the idle timeout at least the floor).
     pub fn config(&self) -> ServerConfig {
         self.shared.lock().core.config().clone()
+    }
+
+    /// Why it stopped answering on its own (a task of it panicked), or `None` while it serves.
+    pub fn failure(&self) -> Option<String> {
+        self.status.borrow().clone()
+    }
+
+    /// Resolves, with why, once it stops answering on its own (a task of it panicked); pending
+    /// while it serves.
+    pub async fn failed(&self) -> String {
+        let mut status = self.status.clone();
+        match status.wait_for(Option::is_some).await {
+            Ok(why) => why.clone().unwrap_or_default(),
+            Err(_) => std::future::pending().await,
+        }
     }
 
     /// Where clients dial it, with the key (a credential), when it listens on an address of its
@@ -685,3 +977,6 @@ impl Drop for Serving {
         self.halt();
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,13 +1,18 @@
 //! The client's network end: one link, the handshake and hello, then requests and their
-//! answers, the keep-alive timer, retries, cancel and close.
+//! answers, the keep-alive and silence timer, deadlines, retries, cancel and close.
+//!
+//! Every reply goes to one receiver per connection in the order it came off the link, and is
+//! admitted in that order per kind; only the pass over a large body runs elsewhere.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tracing::debug;
+use zenoh::Wait;
 use zenoh::bytes::ZBytes;
+use zenoh::cancellation::CancellationToken as Queries;
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::qos::{CongestionControl, Priority};
 use zenoh::query::{ConsolidationMode, Reply};
@@ -15,12 +20,15 @@ use zenoh::sample::SourceInfo;
 
 use super::core::{
     Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake,
-    Incoming, Outgoing,
+    InboundReply, Incoming, Outgoing,
 };
-use super::{CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, QUERY_TIMEOUT, bulk};
+use super::{
+    BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, QUERY_TIMEOUT, Sequencer, bulk,
+    off_thread,
+};
 use crate::auth::Credential;
-use crate::crypto::sealed::OVERHEAD;
-use crate::crypto::{Security, StaticKeypair};
+use crate::crypto::sealed::{Header, OVERHEAD};
+use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
 use crate::transport::{Transport, segmented_payload};
@@ -76,9 +84,55 @@ impl Default for DialOptions {
 
 type Sink = mpsc::UnboundedSender<Result<Answer, Error>>;
 
+struct Request {
+    sink: Sink,
+    attempt: u32,
+    queries: Queries,
+    within: Option<Duration>,
+    deadline: Option<tokio::time::Instant>,
+}
+
 struct State {
     core: ChannelClient,
-    requests: HashMap<u64, Sink>,
+    requests: HashMap<u64, Request>,
+}
+
+/// What a query's callback hands the receiver, in the order Zenoh delivers it.
+enum Event {
+    Reply { call: Option<u64>, payload: ZBytes },
+    Ended { request_id: u64, attempt: u32 },
+}
+
+/// Tells the receiver when Zenoh drops a call query's callback: its replies are over.
+struct Ends {
+    events: mpsc::UnboundedSender<Event>,
+    request_id: u64,
+    attempt: u32,
+}
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.events.send(Event::Ended {
+            request_id: self.request_id,
+            attempt: self.attempt,
+        });
+    }
+}
+
+fn deliver(events: &mpsc::UnboundedSender<Event>, call: Option<u64>, reply: &Reply) {
+    if let Ok(sample) = reply.result() {
+        let _ = events.send(Event::Reply {
+            call,
+            payload: sample.payload().clone(),
+        });
+    }
+}
+
+/// A call's query: its id, the attempt, and what cancels it.
+struct Asked {
+    request_id: u64,
+    attempt: u32,
+    queries: Queries,
 }
 
 struct Inner {
@@ -86,6 +140,8 @@ struct Inner {
     /// Held from a call's id being drawn until Zenoh has its query, so calls reach the wire
     /// in request-id order.
     calls: tokio::sync::Mutex<()>,
+    events: mpsc::UnboundedSender<Event>,
+    wake: Arc<Notify>,
     transport: Transport,
     owned: bool,
     key: String,
@@ -93,6 +149,15 @@ struct Inner {
     idle: Duration,
     max_len: usize,
     retries: u32,
+}
+
+/// Stops waiting on a request's queries: Zenoh drops their callbacks.
+fn release(queries: Queries) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            let _ = queries.cancel().await;
+        });
+    }
 }
 
 impl Inner {
@@ -104,29 +169,69 @@ impl Inner {
         self.transport.control()
     }
 
+    /// Sends `payload` (`len` bytes) as a query whose replies go to the receiver. A large one
+    /// is pushed from a blocking thread: with blocking congestion control the push waits on the
+    /// link for most of the transfer.
     async fn ask(
         &self,
         payload: ZBytes,
+        len: usize,
         priority: Priority,
-    ) -> Result<FifoChannelHandler<Reply>, Error> {
-        Ok(self
-            .session()
-            .get(&self.key)
-            .payload(payload)
-            .priority(priority)
-            .congestion_control(CongestionControl::Block)
-            .express(true)
-            .consolidation(ConsolidationMode::None)
-            .timeout(QUERY_TIMEOUT)
-            .await
-            .map_err(SessionError::from)?)
+        call: Option<Asked>,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        let session = self.session().clone();
+        let key = self.key.clone();
+        let events = self.events.clone();
+        let send = move || {
+            let get = session
+                .get(&key)
+                .payload(payload)
+                .priority(priority)
+                .congestion_control(CongestionControl::Block)
+                .express(true)
+                .consolidation(ConsolidationMode::None)
+                .timeout(timeout);
+            match call {
+                Some(Asked {
+                    request_id,
+                    attempt,
+                    queries,
+                }) => {
+                    let ends = Ends {
+                        events,
+                        request_id,
+                        attempt,
+                    };
+                    get.callback(move |reply| deliver(&ends.events, Some(request_id), &reply))
+                        .cancellation_token(queries)
+                        .wait()
+                }
+                None => get
+                    .callback(move |reply| deliver(&events, None, &reply))
+                    .wait(),
+            }
+        };
+        match off_thread(len >= BULK_INLINE, send).await {
+            Some(Ok(())) => Ok(()),
+            Some(Err(err)) => Err(SessionError::from(err).into()),
+            None => Err(Error::Closed),
+        }
     }
 
-    fn fail(&self, request_id: u64, error: Error) {
-        let mut state = self.lock();
-        state.core.forget(request_id);
-        if let Some(sink) = state.requests.remove(&request_id) {
-            let _ = sink.send(Err(error));
+    async fn control(&self, message: Vec<u8>) {
+        let len = message.len();
+        if let Err(err) = self
+            .ask(
+                ZBytes::from(message),
+                len,
+                CONTROL_PRIORITY,
+                None,
+                self.idle,
+            )
+            .await
+        {
+            debug!(%err, "a pair control message not sent");
         }
     }
 
@@ -134,186 +239,433 @@ impl Inner {
         self.lock().requests.contains_key(&request_id)
     }
 
-    /// Opens one reply of request `request_id`: whether it was the request's last. The pass
-    /// over its body runs between two short holds of the lock.
-    async fn take(&self, request_id: u64, msg: Vec<u8>) -> bool {
-        let len = msg.len();
-        let inbound = self.lock().core.inbound(msg);
-        let inbound = bulk(len, move || inbound.open()).await;
+    /// Ends request `request_id` with `error`: it leaves the flight, its queries are released,
+    /// and a cancel goes to the server, best effort.
+    fn give_up(self: &Arc<Self>, request_id: u64, error: Error) {
+        let now = self.clock.now_ns();
+        let (request, cancel) = {
+            let mut state = self.lock();
+            let request = state.requests.remove(&request_id);
+            let cancel = state.core.cancel(request_id, now).ok();
+            state.core.forget(request_id);
+            (request, cancel)
+        };
+        if let Some(request) = request {
+            let _ = request.sink.send(Err(error));
+            release(request.queries);
+        }
+        if let Some(cancel) = cancel {
+            let inner = self.clone();
+            tokio::spawn(async move { inner.control(cancel.message).await });
+        }
+    }
+
+    /// Takes one opened reply, in arrival order for its kind. `call` is the request whose
+    /// query it came on.
+    fn take(self: &Arc<Self>, call: Option<u64>, inbound: InboundReply) {
         let now = self.clock.now_ns();
         let mut state = self.lock();
         match state.core.take(inbound, now) {
             Ok(Incoming::Reply {
-                request_id: id,
+                request_id,
                 last,
                 result,
                 ..
             }) => {
-                let answer = result.map_err(|refusal| Error::refused(id, refusal));
-                if let Some(sink) = state.requests.get(&id) {
-                    let _ = sink.send(answer);
+                let answer = result.map_err(|refusal| Error::refused(request_id, refusal));
+                let request = if last {
+                    state.requests.remove(&request_id)
+                } else {
+                    None
+                };
+                if let Some(request) = request.as_ref().or(state.requests.get(&request_id)) {
+                    let _ = request.sink.send(answer);
                 }
-                if last {
-                    state.requests.remove(&id);
-                }
-                last && id == request_id
             }
-            Ok(Incoming::Stray { request_id: id }) => id == request_id,
-            Ok(
-                Incoming::Working { .. }
-                | Incoming::Duplicate { .. }
-                | Incoming::Ack { .. }
-                | Incoming::Welcome { .. },
-            ) => false,
-            Err(ChannelError::Open(err)) => {
-                debug!(%err, "a pair reply did not open");
-                false
-            }
+            Ok(_) | Err(ChannelError::Closed) => {}
+            Err(ChannelError::Open(err)) => debug!(%err, "a pair reply did not open"),
             Err(err) => {
-                state.core.forget(request_id);
-                if let Some(sink) = state.requests.remove(&request_id) {
-                    let _ = sink.send(Err(Error::Channel(err)));
+                drop(state);
+                if let Some(request_id) = call {
+                    self.give_up(request_id, Error::Channel(err));
                 }
-                true
             }
         }
     }
 
-    /// Opens a keep-alive's, a cancel's or a close's replies.
-    async fn acknowledged(&self, replies: FifoChannelHandler<Reply>) {
-        while let Ok(reply) = replies.recv_async().await {
-            if let Ok(sample) = reply.result() {
-                let now = self.clock.now_ns();
-                let _ = self
-                    .lock()
-                    .core
-                    .open(sample.payload().to_bytes().into_owned(), now);
-            }
+    /// Attempt `attempt` of request `request_id` got its last reply, or none: when the
+    /// request is still waiting, it is sent again, or fails once every attempt ended early.
+    fn ended(self: &Arc<Self>, request_id: u64, attempt: u32) {
+        let state = self.lock();
+        let Some(request) = state.requests.get(&request_id) else {
+            return;
+        };
+        if request.attempt != attempt {
+            return;
+        }
+        let open = state.core.is_open();
+        drop(state);
+        if !open {
+            self.give_up(request_id, Error::Closed);
+        } else if attempt > self.retries {
+            self.give_up(
+                request_id,
+                Error::Gone {
+                    request_id,
+                    attempts: attempt,
+                },
+            );
+        } else {
+            tokio::spawn(retry(self.clone(), request_id, attempt));
         }
     }
 
-    async fn control(self: &Arc<Self>, message: Vec<u8>) {
-        match self.ask(ZBytes::from(message), CONTROL_PRIORITY).await {
-            Ok(replies) => {
-                let inner = self.clone();
-                tokio::spawn(async move { inner.acknowledged(replies).await });
+    /// Runs what the core says is due: the keep-alive, deadlines, and silence.
+    async fn tick(self: &Arc<Self>) {
+        let now = self.clock.now_ns();
+        let mut sends = Vec::new();
+        let mut released = Vec::new();
+        {
+            let mut state = self.lock();
+            let poll = match state.core.poll(now) {
+                Ok(poll) => poll,
+                Err(err) => {
+                    debug!(%err, "pair keep-alive not sealed");
+                    return;
+                }
+            };
+            if poll.silent {
+                for (request_id, request) in state.requests.drain() {
+                    let _ = request.sink.send(Err(Error::Silent {
+                        request_id,
+                        idle: self.idle,
+                    }));
+                    released.push(request.queries);
+                }
+                sends.extend(poll.close.map(|out| out.message));
             }
-            Err(err) => debug!(%err, "a pair control message not sent"),
+            for expired in poll.expired {
+                if let Some(request) = state.requests.remove(&expired.request_id) {
+                    let _ = request
+                        .sink
+                        .send(Err(Error::Channel(ChannelError::TimedOut {
+                            request_id: expired.request_id,
+                            after: request.within.unwrap_or_default(),
+                        })));
+                    released.push(request.queries);
+                }
+                sends.extend(expired.cancel.map(|out| out.message));
+            }
+            sends.extend(poll.keep_alive.map(|out| out.message));
+        }
+        for queries in released {
+            release(queries);
+        }
+        for message in sends {
+            self.control(message).await;
+        }
+    }
+
+    async fn request(
+        self: &Arc<Self>,
+        operation: Operation,
+        within: Option<Duration>,
+    ) -> Result<Replies, Error> {
+        let order = self.calls.lock().await;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let queries = Queries::default();
+        let deadline = within.map(|within| tokio::time::Instant::now() + within);
+        let prepared = {
+            let now = self.clock.now_ns();
+            let mut state = self.lock();
+            let prepared = state
+                .core
+                .prepare_request(operation, now)
+                .map_err(|err| match err {
+                    ChannelError::Closed => Error::Closed,
+                    other => Error::Channel(other),
+                })?;
+            let request_id = prepared.request_id;
+            let len = prepared.message.sealed_len();
+            if len > self.max_len {
+                state.core.forget(request_id);
+                return Err(Error::TooLarge {
+                    len,
+                    limit: self.max_len,
+                });
+            }
+            if let Some(within) = within {
+                let at = now.saturating_add(u64::try_from(within.as_nanos()).unwrap_or(u64::MAX));
+                state.core.set_deadline(request_id, at)?;
+            }
+            state.requests.insert(
+                request_id,
+                Request {
+                    sink: tx,
+                    attempt: 1,
+                    queries: queries.clone(),
+                    within,
+                    deadline,
+                },
+            );
+            prepared
+        };
+        if within.is_some() {
+            self.wake.notify_one();
+        }
+        let request_id = prepared.request_id;
+        let mut unsent = Unsent {
+            inner: self,
+            request_id,
+            sending: false,
+            done: false,
+        };
+        let len = prepared.message.sealed_len();
+        let payload = seal(prepared.message).await?;
+        unsent.sending = true;
+        let asked = Asked {
+            request_id,
+            attempt: 1,
+            queries,
+        };
+        if let Err(err) = self
+            .ask(
+                payload,
+                len,
+                CALL_PRIORITY,
+                Some(asked),
+                query_timeout(deadline),
+            )
+            .await
+        {
+            unsent.sending = false;
+            return Err(err);
+        }
+        unsent.done = true;
+        drop(order);
+        Ok(Replies {
+            request_id,
+            answers: rx,
+            inner: Arc::downgrade(self),
+            ended: false,
+        })
+    }
+
+    async fn cancel(self: &Arc<Self>, request_id: u64) -> Result<(), Error> {
+        let (message, request) = {
+            let now = self.clock.now_ns();
+            let mut state = self.lock();
+            let out = state.core.cancel(request_id, now)?;
+            (out.message, state.requests.remove(&request_id))
+        };
+        if let Some(request) = request {
+            let _ = request.sink.send(Err(Error::Cancelled(request_id)));
+            release(request.queries);
+        }
+        self.control(message).await;
+        Ok(())
+    }
+
+    /// The close to send, best effort, after failing every request in flight.
+    fn closing(&self) -> Option<Vec<u8>> {
+        let now = self.clock.now_ns();
+        let mut state = self.lock();
+        for (_, request) in state.requests.drain() {
+            let _ = request.sink.send(Err(Error::Closed));
+            release(request.queries);
+        }
+        state.core.close(now).ok().map(|out| out.message)
+    }
+
+    /// Sends a close and waits up to [`CLOSE_WAIT`] for the server to end its query.
+    async fn send_close(&self, message: Vec<u8>) {
+        let replies: Result<FifoChannelHandler<Reply>, _> = self
+            .session()
+            .get(&self.key)
+            .payload(ZBytes::from(message))
+            .priority(CONTROL_PRIORITY)
+            .express(true)
+            .consolidation(ConsolidationMode::None)
+            .timeout(CLOSE_WAIT)
+            .await;
+        if let Ok(replies) = replies {
+            let _ = tokio::time::timeout(CLOSE_WAIT, async {
+                while replies.recv_async().await.is_ok() {}
+            })
+            .await;
+        }
+    }
+}
+
+/// How long Zenoh keeps a call's query: past its deadline, which ends it first.
+fn query_timeout(deadline: Option<tokio::time::Instant>) -> Duration {
+    deadline.map_or(QUERY_TIMEOUT, |at| {
+        at.saturating_duration_since(tokio::time::Instant::now()) + CLOSE_WAIT
+    })
+}
+
+/// A request whose [`Connection::request`] future was dropped before Zenoh had its query: it
+/// leaves the flight at once, and is cancelled on the server if it may have been sent.
+struct Unsent<'a> {
+    inner: &'a Arc<Inner>,
+    request_id: u64,
+    sending: bool,
+    done: bool,
+}
+
+impl Drop for Unsent<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if self.sending && tokio::runtime::Handle::try_current().is_ok() {
+            self.inner
+                .give_up(self.request_id, Error::Cancelled(self.request_id));
+            return;
+        }
+        let request = {
+            let mut state = self.inner.lock();
+            state.core.forget(self.request_id);
+            state.requests.remove(&self.request_id)
+        };
+        if let Some(request) = request {
+            release(request.queries);
         }
     }
 }
 
 /// Seals a call outside the core's lock.
 async fn seal(message: Outgoing) -> Result<ZBytes, Error> {
-    let sealed = bulk(message.sealed_len(), move || message.seal_segments()).await;
-    sealed
-        .map(segmented_payload)
-        .map_err(|err| Error::Channel(ChannelError::Seal(err)))
-}
-
-/// Follows request `request_id` until its last answer: retries it under the same id when its
-/// replies end early, and fails it once they have ended early every time.
-async fn follow(inner: Arc<Inner>, request_id: u64, mut replies: FifoChannelHandler<Reply>) {
-    let mut attempts = 1;
-    loop {
-        while let Ok(reply) = replies.recv_async().await {
-            if let Ok(sample) = reply.result()
-                && inner
-                    .take(request_id, sample.payload().to_bytes().into_owned())
-                    .await
-            {
-                return;
-            }
-        }
-        if !inner.wants(request_id) {
-            return;
-        }
-        if !inner.lock().core.is_open() {
-            inner.fail(request_id, Error::Closed);
-            return;
-        }
-        if attempts > inner.retries {
-            inner.fail(
-                request_id,
-                Error::Gone {
-                    request_id,
-                    attempts,
-                },
-            );
-            return;
-        }
-        tokio::time::sleep(RETRY_BACKOFF * 2_u32.pow(attempts - 1)).await;
-        let order = inner.calls.lock().await;
-        let message = {
-            let now = inner.clock.now_ns();
-            inner.lock().core.prepare_retry(request_id, now)
-        };
-        let message = match message {
-            Ok(message) => message,
-            Err(ChannelError::UnknownRequest(_)) => return,
-            Err(err) => {
-                inner.fail(request_id, Error::Channel(err));
-                return;
-            }
-        };
-        let payload = match seal(message).await {
-            Ok(payload) => payload,
-            Err(err) => {
-                inner.fail(request_id, err);
-                return;
-            }
-        };
-        attempts += 1;
-        debug!(request_id, attempts, "pair request sent again");
-        replies = match inner.ask(payload, CALL_PRIORITY).await {
-            Ok(replies) => replies,
-            Err(err) => {
-                inner.fail(request_id, err);
-                return;
-            }
-        };
-        drop(order);
+    match bulk(message.sealed_len(), move || message.seal_segments()).await {
+        Some(Ok(segments)) => Ok(segmented_payload(segments)),
+        Some(Err(err)) => Err(Error::Channel(ChannelError::Seal(err))),
+        None => Err(Error::Closed),
     }
 }
 
-/// Sends the keep-alive when it is due and fails the requests that timed out.
-async fn keep(inner: Weak<Inner>) {
-    loop {
-        let Some(deadline) = inner.upgrade().and_then(|inner| {
-            let at = inner.lock().core.next_deadline()?;
-            Some(inner.clock.instant(at))
-        }) else {
+/// Sends attempt `attempt + 1` of request `request_id`, after a backoff, under the same id.
+async fn retry(inner: Arc<Inner>, request_id: u64, attempt: u32) {
+    tokio::time::sleep(RETRY_BACKOFF * 2_u32.pow(attempt - 1)).await;
+    let order = inner.calls.lock().await;
+    let prepared = {
+        let now = inner.clock.now_ns();
+        let mut state = inner.lock();
+        let Some(request) = state.requests.get_mut(&request_id) else {
             return;
         };
-        tokio::time::sleep_until(deadline).await;
+        if request.attempt != attempt {
+            return;
+        }
+        request.attempt += 1;
+        let asked = Asked {
+            request_id,
+            attempt: attempt + 1,
+            queries: request.queries.clone(),
+        };
+        let deadline = request.deadline;
+        state
+            .core
+            .prepare_retry(request_id, now)
+            .map(|message| (message, asked, deadline))
+    };
+    let (message, asked, deadline) = match prepared {
+        Ok(prepared) => prepared,
+        Err(ChannelError::UnknownRequest(_)) => return,
+        Err(err) => {
+            inner.give_up(request_id, Error::Channel(err));
+            return;
+        }
+    };
+    let len = message.sealed_len();
+    let payload = match seal(message).await {
+        Ok(payload) => payload,
+        Err(err) => {
+            inner.give_up(request_id, err);
+            return;
+        }
+    };
+    debug!(request_id, attempt = attempt + 1, "pair request sent again");
+    if let Err(err) = inner
+        .ask(
+            payload,
+            len,
+            CALL_PRIORITY,
+            Some(asked),
+            query_timeout(deadline),
+        )
+        .await
+    {
+        inner.give_up(request_id, err);
+    }
+    drop(order);
+}
+
+/// Admits replies in the order they came, per kind, opening large ones on blocking threads,
+/// and acts on each call query's end after every reply it carried.
+async fn receive(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<Event>) {
+    let mut order: Sequencer<Kind, Event, InboundReply> = Sequencer::new();
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                None => return,
+                Some(Event::Reply { call, payload }) => {
+                    let Some(inner) = inner.upgrade() else { return };
+                    let msg = payload.to_bytes().into_owned();
+                    let Ok(header) = Header::parse(&msg) else { continue };
+                    let len = msg.len();
+                    let inbound = inner.lock().core.inbound(msg);
+                    order.push(
+                        header.kind,
+                        Event::Reply { call, payload: ZBytes::new() },
+                        len,
+                        move || inbound.open(),
+                    );
+                }
+                Some(ended @ Event::Ended { .. }) => order.barrier(ended),
+            },
+            () = order.passed() => {}
+        }
+        let ready = order.ready();
+        if ready.is_empty() {
+            continue;
+        }
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        let now = inner.clock.now_ns();
-        let poll = {
-            let mut state = inner.lock();
-            let poll = state.core.poll(now);
-            if let Ok(poll) = &poll {
-                for request_id in &poll.timed_out {
-                    state.core.forget(*request_id);
-                    if let Some(sink) = state.requests.remove(request_id) {
-                        let _ = sink.send(Err(Error::Silent {
-                            request_id: *request_id,
-                            idle: inner.idle,
-                        }));
-                    }
-                }
+        for (event, opened) in ready {
+            match (event, opened) {
+                (Event::Reply { call, .. }, Some(inbound)) => inner.take(call, inbound),
+                (
+                    Event::Ended {
+                        request_id,
+                        attempt,
+                    },
+                    _,
+                ) => inner.ended(request_id, attempt),
+                (Event::Reply { .. }, None) => {}
             }
-            poll
-        };
-        match poll {
-            Ok(poll) => {
-                if let Some(keep_alive) = poll.keep_alive {
-                    inner.control(keep_alive.message).await;
-                }
-            }
-            Err(err) => debug!(%err, "pair keep-alive not sealed"),
         }
+    }
+}
+
+/// Sends the keep-alive when it is due, fails calls past their deadline, and ends the
+/// connection when it falls silent.
+async fn keep(inner: Weak<Inner>) {
+    loop {
+        let Some((at, wake)) = inner.upgrade().and_then(|inner| {
+            let at = inner.lock().core.next_deadline()?;
+            Some((inner.clock.instant(at), inner.wake.clone()))
+        }) else {
+            return;
+        };
+        tokio::select! {
+            () = tokio::time::sleep_until(at) => {}
+            () = wake.notified() => continue,
+        }
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        inner.tick().await;
     }
 }
 
@@ -476,6 +828,7 @@ impl Connection {
         }
         let accept = core.accept().clone();
         let limits = core.limits();
+        let (events, arrivals) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             key: core.request_key().to_string(),
             state: Mutex::new(State {
@@ -483,6 +836,8 @@ impl Connection {
                 requests: HashMap::new(),
             }),
             calls: tokio::sync::Mutex::new(()),
+            events,
+            wake: Arc::new(Notify::new()),
             transport,
             owned,
             clock,
@@ -490,6 +845,7 @@ impl Connection {
             max_len: limits.max_message_bytes as usize + OVERHEAD,
             retries: options.retries,
         });
+        tokio::spawn(receive(Arc::downgrade(&inner), arrivals));
         let keeper = tokio::spawn(keep(Arc::downgrade(&inner)));
         Ok(Self {
             inner,
@@ -518,64 +874,39 @@ impl Connection {
         self.accept.security
     }
 
-    /// Whether the server welcomed the connection and it is not closed.
+    /// Whether the server welcomed the connection and it is not closed: closed by
+    /// [`close`](Self::close), or because nothing came from the server for the idle timeout
+    /// ([`Error::Silent`]).
     pub fn is_open(&self) -> bool {
         self.inner.lock().core.is_open()
     }
 
     /// Sends `operation`: its answers, the last one ending them.
     ///
+    /// It waits as long as the server shows it is alive. Working notices prove that, not that
+    /// a handler makes progress: bound a call that may hang with
+    /// [`request_within`](Self::request_within).
+    ///
     /// # Errors
-    /// [`Error::Channel`] for an operation the server's kind does not run or a closed
-    /// connection, [`Error::TooLarge`] for one over the server's size limit.
+    /// [`Error::Channel`] for an operation the server's kind does not run,
+    /// [`Error::Closed`] for a closed connection, [`Error::TooLarge`] for one over the
+    /// server's size limit.
     pub async fn request(&self, operation: Operation) -> Result<Replies, Error> {
-        let inner = &self.inner;
-        let order = inner.calls.lock().await;
-        let (tx, rx) = mpsc::unbounded_channel();
-        let prepared = {
-            let now = inner.clock.now_ns();
-            let mut state = inner.lock();
-            let prepared = state
-                .core
-                .prepare_request(operation, now)
-                .map_err(|err| match err {
-                    ChannelError::Closed => Error::Closed,
-                    other => Error::Channel(other),
-                })?;
-            let len = prepared.message.sealed_len();
-            if len > inner.max_len {
-                state.core.forget(prepared.request_id);
-                return Err(Error::TooLarge {
-                    len,
-                    limit: inner.max_len,
-                });
-            }
-            state.requests.insert(prepared.request_id, tx);
-            prepared
-        };
-        let request_id = prepared.request_id;
-        let payload = match seal(prepared.message).await {
-            Ok(payload) => payload,
-            Err(err) => {
-                inner.fail(request_id, Error::Closed);
-                return Err(err);
-            }
-        };
-        let replies = match inner.ask(payload, CALL_PRIORITY).await {
-            Ok(replies) => replies,
-            Err(err) => {
-                inner.fail(request_id, Error::Closed);
-                return Err(err);
-            }
-        };
-        drop(order);
-        tokio::spawn(follow(inner.clone(), request_id, replies));
-        Ok(Replies {
-            request_id,
-            answers: rx,
-            inner: Arc::downgrade(inner),
-            ended: false,
-        })
+        self.inner.request(operation, None).await
+    }
+
+    /// [`request`](Self::request) with a deadline `within` from now: once it passes, the
+    /// request is cancelled on the server and its [`Replies`] end with
+    /// [`ChannelError::TimedOut`](super::core::ChannelError::TimedOut) (as [`Error::Channel`]).
+    ///
+    /// # Errors
+    /// As [`request`](Self::request).
+    pub async fn request_within(
+        &self,
+        operation: Operation,
+        within: Duration,
+    ) -> Result<Replies, Error> {
+        self.inner.request(operation, Some(within)).await
     }
 
     /// Sends `operation` and waits for its last answer.
@@ -583,12 +914,20 @@ impl Connection {
     /// # Errors
     /// As [`request`](Self::request), and the request's own failure.
     pub async fn call(&self, operation: Operation) -> Result<Answer, Error> {
-        let mut replies = self.request(operation).await?;
-        let mut last = Err(Error::Closed);
-        while let Some(answer) = replies.next().await {
-            last = Ok(answer?);
-        }
-        last
+        last(self.request(operation).await?).await
+    }
+
+    /// [`call`](Self::call) with a deadline `within` from now, as
+    /// [`request_within`](Self::request_within).
+    ///
+    /// # Errors
+    /// As [`request_within`](Self::request_within), and the request's own failure.
+    pub async fn call_within(
+        &self,
+        operation: Operation,
+        within: Duration,
+    ) -> Result<Answer, Error> {
+        last(self.request_within(operation, within).await?).await
     }
 
     /// Cancels request `request_id`: the server stops running it, and its [`Replies`] end
@@ -606,14 +945,8 @@ impl Connection {
         if let Some(keeper) = self.keeper.take() {
             keeper.abort();
         }
-        let message = self.inner.closing();
-        if let Some(message) = message
-            && let Ok(replies) = self
-                .inner
-                .ask(ZBytes::from(message), CONTROL_PRIORITY)
-                .await
-        {
-            let _ = tokio::time::timeout(CLOSE_WAIT, self.inner.acknowledged(replies)).await;
+        if let Some(message) = self.inner.closing() {
+            self.inner.send_close(message).await;
         }
         if self.inner.owned {
             let _ = self.inner.transport.close().await;
@@ -621,30 +954,12 @@ impl Connection {
     }
 }
 
-impl Inner {
-    async fn cancel(self: &Arc<Self>, request_id: u64) -> Result<(), Error> {
-        let message = {
-            let now = self.clock.now_ns();
-            let mut state = self.lock();
-            let out = state.core.cancel(request_id, now)?;
-            if let Some(sink) = state.requests.remove(&request_id) {
-                let _ = sink.send(Err(Error::Cancelled(request_id)));
-            }
-            out.message
-        };
-        self.control(message).await;
-        Ok(())
+async fn last(mut replies: Replies) -> Result<Answer, Error> {
+    let mut last = Err(Error::Closed);
+    while let Some(answer) = replies.next().await {
+        last = Ok(answer?);
     }
-
-    /// The close to send, best effort, after failing every request in flight.
-    fn closing(&self) -> Option<Vec<u8>> {
-        let now = self.clock.now_ns();
-        let mut state = self.lock();
-        for (_, sink) in state.requests.drain() {
-            let _ = sink.send(Err(Error::Closed));
-        }
-        state.core.close(now).ok().map(|out| out.message)
-    }
+    last
 }
 
 impl Drop for Connection {
@@ -657,11 +972,7 @@ impl Drop for Connection {
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let inner = self.inner.clone();
-            runtime.spawn(async move {
-                if let Ok(replies) = inner.ask(ZBytes::from(message), CONTROL_PRIORITY).await {
-                    let _ = tokio::time::timeout(CLOSE_WAIT, inner.acknowledged(replies)).await;
-                }
-            });
+            runtime.spawn(async move { inner.send_close(message).await });
         }
     }
 }
@@ -709,7 +1020,12 @@ impl Drop for Replies {
                 let _ = inner.cancel(request_id).await;
             });
         } else {
-            inner.fail(request_id, Error::Cancelled(request_id));
+            let request = {
+                let mut state = inner.lock();
+                state.core.forget(request_id);
+                state.requests.remove(&request_id)
+            };
+            drop(request);
         }
     }
 }

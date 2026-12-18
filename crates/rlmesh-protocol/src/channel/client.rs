@@ -182,9 +182,25 @@ impl InboundReply {
 pub struct Poll {
     /// A keep-alive to send: nothing was sent for a quarter of the idle timeout.
     pub keep_alive: Option<Outbound>,
-    /// Requests with no reply and no working notice for the idle timeout, each reported once
-    /// until it is retried.
+    /// When the connection fell silent: every request that was in flight, all failed together.
     pub timed_out: Vec<u64>,
+    /// The connection fell silent at this poll: nothing authenticated came from the server for
+    /// the idle timeout (no answer, working notice or acknowledgement). It is closed.
+    pub silent: bool,
+    /// The close to send, best effort, when the connection fell silent: a server that is alive
+    /// but unheard frees it.
+    pub close: Option<Outbound>,
+    /// Requests past their deadline ([`ChannelClient::set_deadline`]), no longer in flight.
+    pub expired: Vec<Expired>,
+}
+
+/// A request past its deadline, and the cancel to send for it, best effort.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expired {
+    /// The request.
+    pub request_id: u64,
+    /// Its cancel, unless it could not be sealed.
+    pub cancel: Option<Outbound>,
 }
 
 /// A pair handshake in progress: msg 1 sent, the reply awaited.
@@ -264,6 +280,7 @@ impl ClientHandshake {
             state: State::Joined,
             next_id: 1,
             last_sent_ns: now_ns,
+            heard_ns: now_ns,
             pending: BTreeMap::new(),
         })
     }
@@ -351,9 +368,8 @@ struct Pending {
     what: What,
     kind: Kind,
     plain: Bytes,
-    heard_ns: u64,
     next_index: u32,
-    timed_out: bool,
+    deadline_ns: Option<u64>,
 }
 
 /// A pair client's connection: see the [module docs](super).
@@ -368,6 +384,7 @@ pub struct ChannelClient {
     state: State,
     next_id: u64,
     last_sent_ns: u64,
+    heard_ns: u64,
     pending: BTreeMap<u64, Pending>,
 }
 
@@ -468,9 +485,8 @@ impl ChannelClient {
                     what,
                     kind,
                     plain,
-                    heard_ns: now_ns,
                     next_index: 0,
-                    timed_out: false,
+                    deadline_ns: None,
                 },
             );
         }
@@ -569,7 +585,7 @@ impl ChannelClient {
 
     /// Seals request `request_id` again at `now_ns`, under the same id and a new sequence
     /// number: the server answers it from its reply window, or attaches to it if it still
-    /// runs, and never runs it twice. Its timeout starts again.
+    /// runs, and never runs it twice.
     ///
     /// # Errors
     /// [`ChannelError::UnknownRequest`] if it is not in flight, [`ChannelError::Closed`],
@@ -597,10 +613,25 @@ impl ChannelClient {
             .ok_or(ChannelError::UnknownRequest(request_id))?;
         let sealing = self.up.begin(pending.kind)?;
         let message = Outgoing::new(sealing, &self.keyexpr, pending.plain.clone());
-        pending.heard_ns = now_ns;
-        pending.timed_out = false;
         self.last_sent_ns = now_ns;
         Ok(message)
+    }
+
+    /// Gives call `request_id` a deadline at `deadline_ns`: once [`poll`](Self::poll) passes
+    /// it, the call leaves the flight and its cancel is due. Working notices do not hold a call
+    /// past its deadline, which is the only bound on a handler that hangs while its server
+    /// stays alive.
+    ///
+    /// # Errors
+    /// [`ChannelError::UnknownRequest`] if no call with this id is in flight.
+    pub fn set_deadline(&mut self, request_id: u64, deadline_ns: u64) -> Result<(), ChannelError> {
+        match self.pending.get_mut(&request_id) {
+            Some(pending) if pending.what == What::Call => {
+                pending.deadline_ns = Some(deadline_ns);
+                Ok(())
+            }
+            _ => Err(ChannelError::UnknownRequest(request_id)),
+        }
     }
 
     /// Cancels request `request_id` at `now_ns`: it leaves the flight, a late reply to it is
@@ -681,6 +712,7 @@ impl ChannelClient {
             ReplyStep::Opening { .. } => return Err(OpenError::Auth.into()),
         };
         self.down.commit(&header)?;
+        self.heard_ns = self.heard_ns.max(now_ns);
         let reply = reply?;
         let kind = header.kind;
         if reply_kind(reply.is_answer()) != kind {
@@ -743,7 +775,6 @@ impl ChannelClient {
                         if reply.last {
                             return malformed("a working notice as the last reply");
                         }
-                        pending.heard_ns = now_ns;
                         return Ok(Incoming::Working { request_id });
                     }
                     Ok(Some(ChannelBody::Answer(answer))) => {
@@ -772,7 +803,6 @@ impl ChannelClient {
                         got: reply.index,
                     });
                 }
-                pending.heard_ns = now_ns;
                 if result.is_ok() && reply.index < pending.next_index {
                     return Ok(Incoming::Duplicate {
                         request_id,
@@ -795,46 +825,52 @@ impl ChannelClient {
         }
     }
 
-    /// What is due at `now_ns`: a keep-alive when the connection is open and nothing was sent
-    /// for a quarter of the idle timeout, and the requests that timed out (no reply and no
-    /// working notice for the idle timeout).
+    /// What is due at `now_ns`, on an open connection: when nothing authenticated came from
+    /// the server for the idle timeout, the connection falls silent (every request in flight
+    /// fails, it closes, and a close is due); otherwise the calls past their deadline, each with
+    /// its cancel, and a keep-alive when nothing was sent for a quarter of the idle timeout.
     ///
     /// # Errors
     /// [`ChannelError::Seal`] if the keep-alive cannot be sealed.
     pub fn poll(&mut self, now_ns: u64) -> Result<Poll, ChannelError> {
-        let idle = self.idle_ns();
-        let mut timed_out = Vec::new();
-        for (id, pending) in &mut self.pending {
-            if !pending.timed_out && now_ns.saturating_sub(pending.heard_ns) >= idle {
-                pending.timed_out = true;
-                timed_out.push(*id);
-            }
+        let mut poll = Poll::default();
+        if self.state != State::Open {
+            return Ok(poll);
         }
-        let keep_alive = if self.state == State::Open
-            && now_ns.saturating_sub(self.last_sent_ns) >= self.keep_alive_ns()
-        {
-            Some(self.send(ChannelOp::KeepAlive, now_ns)?)
-        } else {
-            None
-        };
-        Ok(Poll {
-            keep_alive,
-            timed_out,
-        })
+        if now_ns.saturating_sub(self.heard_ns) >= self.idle_ns() {
+            poll.silent = true;
+            poll.timed_out = self.in_flight();
+            poll.close = self.close(now_ns).ok();
+            self.state = State::Closed;
+            self.pending.clear();
+            return Ok(poll);
+        }
+        let due: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.deadline_ns.is_some_and(|at| at <= now_ns))
+            .map(|(id, _)| *id)
+            .collect();
+        for request_id in due {
+            let cancel = self.cancel(request_id, now_ns).ok();
+            self.pending.remove(&request_id);
+            poll.expired.push(Expired { request_id, cancel });
+        }
+        if now_ns.saturating_sub(self.last_sent_ns) >= self.keep_alive_ns() {
+            poll.keep_alive = Some(self.send(ChannelOp::KeepAlive, now_ns)?);
+        }
+        Ok(poll)
     }
 
-    /// When [`poll`](Self::poll) next has work: a keep-alive or a request's timeout falling
-    /// due. A time past `u64::MAX` never falls due.
+    /// When [`poll`](Self::poll) next has work: a keep-alive, the connection falling silent or
+    /// a call's deadline. A time past `u64::MAX` never falls due.
     pub fn next_deadline(&self) -> Option<u64> {
-        let idle = self.idle_ns();
-        let keep_alive = (self.state == State::Open)
-            .then(|| self.last_sent_ns.checked_add(self.keep_alive_ns()))
-            .flatten();
-        let timeouts = self
-            .pending
-            .values()
-            .filter(|p| !p.timed_out)
-            .filter_map(|p| p.heard_ns.checked_add(idle));
-        keep_alive.into_iter().chain(timeouts).min()
+        if self.state != State::Open {
+            return None;
+        }
+        let keep_alive = self.last_sent_ns.checked_add(self.keep_alive_ns());
+        let silent = self.heard_ns.checked_add(self.idle_ns());
+        let deadlines = self.pending.values().filter_map(|p| p.deadline_ns);
+        keep_alive.into_iter().chain(silent).chain(deadlines).min()
     }
 }

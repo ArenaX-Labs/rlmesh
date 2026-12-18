@@ -25,11 +25,20 @@
 //! call's.
 //!
 //! A server learns that a client's link closed from Zenoh's own transport events and ends that
-//! connection at once ([`core::ChannelServer::peer_lost`]); a client learns that its server went
-//! away when a query's replies end without its last.
+//! connection at once ([`core::ChannelServer::peer_lost`]). A client learns that its server went
+//! away when a query's replies end without its last, and that it is stuck or unreachable when
+//! nothing authenticated comes from it for the idle timeout ([`Error::Silent`]). A handler that
+//! hangs while its server stays alive is bounded only by the caller's deadline
+//! ([`Connection::request_within`]).
+//!
+//! Zenoh closes a link whose blocking push of one message takes longer than its
+//! `wait_before_close` (5 s): a message near the size limit needs a link fast enough to carry it
+//! in that time.
 //!
 //! [`Transport`]: crate::transport::Transport
 
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::time::Duration;
 
 use zenoh::qos::Priority;
@@ -103,10 +112,12 @@ pub enum Error {
         /// How often it was sent.
         attempts: u32,
     },
-    /// No answer and no working notice for the idle timeout.
+    /// Nothing authenticated came from the server for the idle timeout (no answer, working
+    /// notice or keep-alive acknowledgement): every request in flight fails with this, and the
+    /// connection is closed.
     #[error(
-        "request {request_id}: no answer and no working notice from the server for the idle \
-         timeout ({idle:?}): the server is stuck or unreachable"
+        "request {request_id}: nothing from the server for the idle timeout ({idle:?}): it is \
+         stuck or unreachable, and the connection is closed"
     )]
     Silent {
         /// The request.
@@ -168,24 +179,166 @@ impl Clock {
     }
 }
 
-/// Far beyond any call: the core's idle timeout, not Zenoh's, ends a silent request.
+/// Far beyond any call: a call without a deadline ends by its answer, its cancel or its
+/// connection's end, not by Zenoh.
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// A message at least this large is sealed or opened on a blocking thread.
-const BULK_INLINE: usize = 256 << 10;
+/// A message at least this large is sealed, opened or sent on a blocking thread.
+pub(crate) const BULK_INLINE: usize = 256 << 10;
 
-/// Runs `work`, a pass over a message of `len` bytes, off the async workers when it is large.
-/// Never under the core's lock.
+/// Runs `work` on a blocking thread when `blocking`, else here: `None` if it panicked.
+pub(crate) async fn off_thread<T: Send + 'static>(
+    blocking: bool,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if !blocking {
+        return guarded(work);
+    }
+    tokio::task::spawn_blocking(move || guarded(work))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(done) => Some(done),
+        Err(_) => {
+            tracing::error!("a pair message pass panicked; the message is dropped");
+            None
+        }
+    }
+}
+
+/// Runs `work`, a pass over a message of `len` bytes, off the async workers when it is large:
+/// `None` if it panicked. Never under the core's lock.
 pub(crate) async fn bulk<T: Send + 'static>(
     len: usize,
     work: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    if len < BULK_INLINE {
-        return work();
+) -> Option<T> {
+    off_thread(len >= BULK_INLINE, work).await
+}
+
+struct Slot<C, T> {
+    at: u64,
+    context: C,
+    done: Option<Option<T>>,
+}
+
+/// Arrivals that must be admitted in the order they came on each lane (a key and a kind, whose
+/// replay window would refuse a message overtaken by 64 others), after a pass over each that
+/// runs on a blocking thread when it is large. A barrier leaves once everything that came
+/// before it, on any lane, has.
+pub(crate) struct Sequencer<L, C, T> {
+    next: u64,
+    lanes: HashMap<L, VecDeque<Slot<C, T>>>,
+    barriers: VecDeque<(u64, C)>,
+    passes: tokio::task::JoinSet<(L, u64, Option<T>)>,
+}
+
+impl<L, C, T> Sequencer<L, C, T>
+where
+    L: Copy + Eq + Hash + Send + 'static,
+    T: Send + 'static,
+{
+    pub(crate) fn new() -> Self {
+        Self {
+            next: 0,
+            lanes: HashMap::new(),
+            barriers: VecDeque::new(),
+            passes: tokio::task::JoinSet::new(),
+        }
     }
-    match tokio::task::spawn_blocking(work).await {
-        Ok(done) => done,
-        Err(err) => std::panic::resume_unwind(err.into_panic()),
+
+    /// Takes an arrival of `len` bytes on `lane`, and its pass.
+    pub(crate) fn push(
+        &mut self,
+        lane: L,
+        context: C,
+        len: usize,
+        pass: impl FnOnce() -> T + Send + 'static,
+    ) {
+        let at = self.next;
+        self.next += 1;
+        let done = if len < BULK_INLINE {
+            Some(guarded(pass))
+        } else {
+            self.passes
+                .spawn_blocking(move || (lane, at, guarded(pass)));
+            None
+        };
+        self.lanes
+            .entry(lane)
+            .or_default()
+            .push_back(Slot { at, context, done });
+    }
+
+    /// Takes a barrier: it leaves, with no pass, after everything pushed before it.
+    pub(crate) fn barrier(&mut self, context: C) {
+        self.barriers.push_back((self.next, context));
+        self.next += 1;
+    }
+
+    /// Waits for one pass on a blocking thread to finish; pending while none runs.
+    pub(crate) async fn passed(&mut self) {
+        match self.passes.join_next().await {
+            Some(Ok((lane, at, out))) => {
+                if let Some(slot) = self
+                    .lanes
+                    .get_mut(&lane)
+                    .and_then(|q| q.iter_mut().find(|s| s.at == at))
+                {
+                    slot.done = Some(out);
+                }
+            }
+            Some(Err(_)) => {}
+            None => std::future::pending().await,
+        }
+    }
+
+    /// What may leave now, in order: each arrival with its pass's result (`None` if it
+    /// panicked), and each barrier with `None`.
+    pub(crate) fn ready(&mut self) -> Vec<(C, Option<T>)> {
+        let mut out = Vec::new();
+        loop {
+            let oldest = self
+                .lanes
+                .values()
+                .filter_map(|q| q.front())
+                .map(|s| s.at)
+                .min();
+            let head = self
+                .lanes
+                .iter()
+                .filter_map(|(lane, q)| {
+                    q.front()
+                        .filter(|s| s.done.is_some())
+                        .map(|s| (s.at, *lane))
+                })
+                .min_by_key(|(at, _)| *at);
+            let barrier = self
+                .barriers
+                .front()
+                .map(|(at, _)| *at)
+                .filter(|at| oldest.is_none_or(|oldest| *at < oldest));
+            match (head, barrier) {
+                (Some((at, lane)), barrier) if barrier.is_none_or(|b| at < b) => {
+                    let Some(slot) = self.lanes.get_mut(&lane).and_then(VecDeque::pop_front) else {
+                        break;
+                    };
+                    out.push((slot.context, slot.done.flatten()));
+                }
+                (_, Some(_)) => {
+                    let Some((_, context)) = self.barriers.pop_front() else {
+                        break;
+                    };
+                    out.push((context, None));
+                }
+                _ => break,
+            }
+        }
+        self.lanes.retain(|_, q| !q.is_empty());
+        out
     }
 }
 
