@@ -4,6 +4,7 @@
 //! A model server is a pair server of kind model with the shared policy: each driver dials it
 //! over one link, runs one handshake and sends sealed requests, pairwise with its own keys.
 
+use rlmesh_session::wire::version::{pair_client_features, pair_server_features};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
@@ -226,7 +227,11 @@ impl ModelBinding {
         });
         let (owned, handler) = (address.to_owned(), PairHandler(Arc::clone(&model)));
         let listening = async move {
-            channel::listen(&owned, ServerKind::Model, handler, ListenOptions::default()).await
+            let options = ListenOptions {
+                supports: pair_server_features(ServerKind::Model),
+                ..ListenOptions::default()
+            };
+            channel::listen(&owned, ServerKind::Model, handler, options).await
         };
         // Zenoh opens its listener only on a multi-thread runtime, which a caller's may not be.
         let serving = crate::lockstep::session::off_caller(listening)
@@ -605,6 +610,7 @@ impl ModelConnection {
                 timeout: attempt,
                 ride: !crate::lockstep::pair::in_process_wire(),
                 build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
+                supports: pair_client_features(),
                 ..DialOptions::default()
             };
             let dialled = channel::connect(address, ServerKind::Model, options).await;

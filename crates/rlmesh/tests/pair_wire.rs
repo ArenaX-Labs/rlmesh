@@ -62,7 +62,10 @@ async fn describing(description: LockstepDescription) -> Serving {
                 }
             }
         }),
-        ListenOptions::default(),
+        ListenOptions {
+            supports: rlmesh_session::wire::version::pair_server_features(ServerKind::Env),
+            ..ListenOptions::default()
+        },
     )
     .await
     .unwrap()
@@ -123,4 +126,61 @@ async fn a_driver_refuses_an_env_whose_chunk_it_cannot_run() {
         "{why}"
     );
     serving.close().await;
+}
+
+struct Echo;
+
+#[rlmesh::binding::async_trait]
+impl rlmesh::binding::model::ModelHandler for Echo {
+    async fn predict(
+        &mut self,
+        observation: rlmesh::binding::model::ModelObservation,
+    ) -> rlmesh::Result<Vec<rlmesh_spaces::SpaceValue>> {
+        observation.decoded_lanes()
+    }
+}
+
+async fn serve_model(name: &str) -> (String, CancellationToken) {
+    let binding = rlmesh::lockstep::ModelBinding::bind(&format!("127.0.0.1:0/{name}"))
+        .await
+        .unwrap();
+    let address = binding.address();
+    let cancel = CancellationToken::new();
+    let service = Arc::new(rlmesh::lockstep::ModelService::new(Echo, String::new()));
+    tokio::spawn(binding.serve(service, std::time::Duration::from_secs(10), cancel.clone()));
+    (address, cancel)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_served_env_and_model_state_their_features_and_a_driver_requires_the_env_describe() {
+    use rlmesh_session::wire::version::{PAIR_ENV_FEATURES, PAIR_MODEL_FEATURES};
+    let (env, stop_env) = serve_env("featured").await;
+    let (model, stop_model) = serve_model("policy").await;
+    for (address, kind, features) in [
+        (&env, ServerKind::Env, PAIR_ENV_FEATURES),
+        (&model, ServerKind::Model, PAIR_MODEL_FEATURES),
+    ] {
+        let connection = channel::connect(address, kind, dial()).await.unwrap();
+        assert_eq!(connection.accept().supports, features, "{kind}");
+        connection.close().await;
+    }
+    let lacking = channel::connect(
+        &env,
+        ServerKind::Env,
+        DialOptions {
+            requires: vec!["stream.exchange".into()],
+            ..dial()
+        },
+    )
+    .await
+    .err()
+    .expect("refused");
+    assert!(lacking.to_string().contains("stream.exchange"), "{lacking}");
+    rlmesh::lockstep::connect(&env, over_the_wire())
+        .await
+        .unwrap()
+        .close()
+        .await;
+    stop_env.cancel();
+    stop_model.cancel();
 }

@@ -20,7 +20,7 @@ use rlmesh_session::address::{Address, Placement};
 use rlmesh_session::channel::{
     self, Answers, Call, Connection, DialOptions, ListenOptions, Serving,
 };
-use rlmesh_session::wire::version::{CLOCK_LOCKSTEP, PROTOCOL_MINOR, SPEC_VERSION};
+use rlmesh_session::wire::version::{self, CLOCK_LOCKSTEP, PROTOCOL_MINOR, SPEC_VERSION};
 use rlmesh_session::wire::{
     Answer, ChannelId, ClockMode, CtlError, CtlStatus, LockstepDescription, LockstepOp,
     LockstepReply, LockstepRequest, LockstepResponse, LockstepResult, Operation, ParticipantId,
@@ -399,7 +399,11 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
     });
     let handler = PairEnv(shared.clone());
     LISTENS.fetch_add(1, Ordering::Relaxed);
-    let serving = channel::listen(address, ServerKind::Env, handler, ListenOptions::default())
+    let options = ListenOptions {
+        supports: version::pair_server_features(ServerKind::Env),
+        ..ListenOptions::default()
+    };
+    let serving = channel::listen(address, ServerKind::Env, handler, options)
         .await
         .map_err(connect_error)?;
     let invite = serving
@@ -1176,6 +1180,8 @@ pub(crate) async fn reach(
             timeout: attempt,
             ride,
             build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
+            supports: version::pair_client_features(),
+            requires: vec![version::PAIR_ENV_DESCRIBE.to_string()],
             ..DialOptions::default()
         };
         DIALS.fetch_add(1, Ordering::Relaxed);
