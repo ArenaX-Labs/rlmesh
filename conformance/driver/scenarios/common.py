@@ -98,5 +98,4 @@ def episode(
             if check_info:
                 t.check("info", info, ref.decode(entry["info"]))
     t.step("report")
-    report = t.report(served)
-    t.check("action digests", report["lanes"][0]["actions"], sent)
+    t.check("action digests", t.field(t.lane(served), "actions"), sent)

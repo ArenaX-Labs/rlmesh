@@ -96,6 +96,32 @@ def _error(error: BaseException) -> dict[str, Any]:
     return {"error": {"class": type(error).__name__, "text": str(error)}}
 
 
+def _space_fields(space: Any) -> dict[str, Any]:
+    details: dict[str, Any] = {}
+    kind = space.kind
+    if kind == "box":
+        details = {
+            "bounds_kind": space.bounds_kind,
+            "low": ref.encode(space.low),
+            "high": ref.encode(space.high),
+        }
+    elif kind == "discrete":
+        details = {"n": int(space.n), "start": int(space.start)}
+    elif kind == "dict":
+        details = {
+            "keys": list(space.keys()),
+            "children": len(list(space.values())),
+            "items": len(list(space.items())),
+            "spaces": len(space.spaces),
+        }
+    return {
+        "kind": kind,
+        "dtype": str(space.dtype),
+        "shape": [int(n) for n in space.shape],
+        "details": details,
+    }
+
+
 class ScriptedEnv:
     """An env that plays its script and reports what its callbacks saw."""
 
@@ -345,42 +371,22 @@ class Program:
         space.seed(int(args["seed"]))
         sample = space.sample()
         spec = space.spec
-        round_trip = rl.spaces.space_from_spec(spec) == unwrap(space)
-        rebuilt = (
+        rebuilt = rl.spaces.space_from_spec(spec)
+        # Touch every public way back from a spec and to gymnasium.
+        _ = (
             spec.to_space(),
             spec.to_gym_space(),
             rl.numpy.space_from_spec(spec),
             spec.kind,
             spec.dtype,
             spec.shape,
+            space.to_gymnasium_space(),
         )
-        details: dict[str, Any] = {}
-        kind = space.kind
-        if kind == "box":
-            details = {
-                "bounds_kind": space.bounds_kind,
-                "low": ref.encode(space.low),
-                "high": ref.encode(space.high),
-            }
-        elif kind == "discrete":
-            details = {"n": int(space.n), "start": int(space.start)}
-        elif kind == "dict":
-            details = {
-                "keys": list(space.keys()),
-                "children": len(list(space.values())),
-                "items": len(list(space.items())),
-                "spaces": len(space.spaces),
-            }
-        gym = space.to_gymnasium_space()
         return {
-            "kind": kind,
-            "dtype": str(space.dtype),
-            "shape": [int(n) for n in space.shape],
+            **_space_fields(space),
             "contains": bool(space.contains(ref.decode(args["value"]))),
             "sample": ref.encode(unwrap(sample)),
-            "spec_round_trip": bool(round_trip)
-            and all(part is not None for part in (*rebuilt, gym)),
-            "details": details,
+            "rebuilt": _space_fields(rebuilt),
         }
 
     def build(self, args: Mapping[str, Any]) -> tuple[Any, list[ScriptedEnv]]:

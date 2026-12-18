@@ -36,11 +36,13 @@ A conformance program is a plain dispatcher: the driver (`conformance/driver`) s
 
 `factory.describe {factory}` → `{"describe": <value>}`, the binding's public description of the scripted factory.
 
-`space.inspect {space, seed, value}` builds the space and answers `{"kind": str, "dtype": str, "shape": [int], "contains": bool, "sample": <value>, "spec_round_trip": bool}`:
+`space.inspect {space, seed, value}` builds the space and answers `{"kind": str, "dtype": str, "shape": [int], "details": {...}, "contains": bool, "sample": <value>, "rebuilt": {"kind": str, "dtype": str, "shape": [int], "details": {...}}}`:
 
+- `kind`, `dtype` and `shape` are the space's own, as its binding names them.
+- `details` holds what only some kinds have: for a Box `{"bounds_kind": str, "low": <value>, "high": <value>}`, for a Discrete `{"n": int, "start": int}`, for a Dict `{"keys": [str], "children": int, "items": int, "spaces": int}` (its keys in order, then the lengths of its values, its items and its spaces), and `{}` for every other kind.
 - `contains` says whether `value` belongs to the space.
 - `sample` is the space's sample after seeding it with `seed`.
-- `spec_round_trip` says whether the space rebuilt from its own spec equals it.
+- `rebuilt` is `kind`, `dtype`, `shape` and `details` read from the space the binding rebuilds from the space's own spec. The driver compares it with the fields above.
 
 `exit` → `{}`, and the program ends.
 

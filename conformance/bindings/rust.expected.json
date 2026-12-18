@@ -1,5 +1,10 @@
 [
   {
+    "kind": "check",
+    "scenario": "env.factory.params/params_published",
+    "step": "declared"
+  },
+  {
     "kind": "unsupported",
     "scenario": "values.multi_binary/multi_binary_crosses_both_ways",
     "step": "serve"

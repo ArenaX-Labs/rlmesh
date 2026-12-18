@@ -28,19 +28,54 @@ def _round_trip(t: Trial, space: dict[str, Any], *, inspect: bool = False) -> No
         _inspect(t, space)
 
 
+FIELDS = ("kind", "dtype", "shape", "details")
+
+
 def _inspect(t: Trial, space: dict[str, Any], step: str = "inspect") -> None:
     t.step(step)
     seed = t.number() % 1000
-    inside = t.call(
+    inside = ref.generate(space, seed, 0)
+    reply = t.call("space.inspect", space=space, seed=seed, value=ref.encode(inside))
+    for name in (*FIELDS, "sample"):
+        t.record(name, t.field(reply, name))
+    t.check("contains a generated value", t.field(reply, "contains"), True)
+    rebuilt = t.field(reply, "rebuilt", kind=dict)
+    t.check(
+        "rebuilt from its spec",
+        {name: t.field(rebuilt, name) for name in FIELDS},
+        {name: reply[name] for name in FIELDS},
+    )
+    outside = t.call(
         "space.inspect",
         space=space,
         seed=seed,
-        value=ref.encode(ref.generate(space, seed, 0)),
+        value=ref.encode(_outside(space, inside)),
     )
-    for field in ("kind", "dtype", "shape", "sample", "details"):
-        t.record(field, inside[field])
-    t.check("contains a generated value", inside["contains"], True)
-    t.check("rebuilds from its spec", inside["spec_round_trip"], True)
+    t.check("contains a value outside it", t.field(outside, "contains"), False)
+
+
+def _outside(space: dict[str, Any], inside: Any) -> Any:
+    """A value of the space's shape that the space does not contain."""
+    ((kind, desc),) = space.items()
+    if kind == "discrete":
+        return int(desc["start"]) - 1
+    if kind == "box":
+        value = np.array(inside, copy=True)
+        value.flat[0] = float(desc["high"]) + 1
+        return value
+    if kind == "multi_binary":
+        return np.append(np.asarray(inside).reshape(-1), 0)
+    if kind == "multi_discrete":
+        value = np.array(inside, copy=True)
+        value.flat[0] = desc["nvec"][0]
+        return value
+    if kind == "text":
+        return desc["charset"][0] * (int(desc["max_length"]) + 1)
+    if kind == "dict":
+        return {k: v for k, v in inside.items() if k != min(inside)}
+    if kind == "tuple":
+        return tuple(inside[:-1])
+    raise ValueError(f"no value outside a {kind} space")
 
 
 @scenario("values.discrete", "discrete_crosses_both_ways", kind="journey")
@@ -102,7 +137,7 @@ def _edges(dtype: str) -> list[Any]:
 
 @scenario("values.box", "edge_values_arrive_intact")
 def edge_values_arrive_intact(t: Trial) -> None:
-    """The extremes of every dtype, the infinities, NaN, signed zero and subnormals arrive bit for bit."""
+    """The extremes of every dtype, the infinities, signed zero, subnormals and the smallest step above one arrive bit for bit."""
     for dtype in [*INTEGERS, *FLOATS]:
         t.step(dtype)
         edges = np.array(_edges(dtype), dtype=dtype)
@@ -121,9 +156,44 @@ def edge_values_arrive_intact(t: Trial) -> None:
             t.check(f"{dtype} edges reversed", obs, edges[::-1].copy())
         t.check(
             f"{dtype} action digest",
-            t.report(served)["lanes"][0]["actions"],
+            t.field(t.lane(served), "actions", kind=list),
             [ref.digest(space, edges)],
         )
+
+
+HALFWAY = [1 + 2**-11, 1 + 3 * 2**-11, -(1 + 2**-11), 65520.0, 2**-25]
+
+
+@scenario("values.box", "float16_halfway_rounds_to_even")
+def float16_halfway_rounds_to_even(t: Trial) -> None:
+    """Floats exactly halfway between two float16 values, cast by the binding into a float16 Box, round to even both ways."""
+    space = {
+        "box": {
+            "dtype": "float16",
+            "shape": [len(HALFWAY)],
+            "low": "-inf",
+            "high": "inf",
+        }
+    }
+    rounded = np.array(HALFWAY, dtype=np.float16)
+    env_script = script(
+        t, space, steps=1, observations=[[ref.encode(v) for v in HALFWAY]]
+    )
+    served = t.serve(env_script)
+    with t.client(served.address) as env:
+        t.step("reset")
+        with t.driving("reset"):
+            obs, _ = env.reset(seed=reset_seed(t))
+        t.check("observation", obs, rounded)
+        t.step("step")
+        with t.driving("step"):
+            env.step(np.array(HALFWAY, dtype=np.float64))
+    t.step("report")
+    t.check(
+        "action digest",
+        t.field(t.lane(served), "actions", kind=list),
+        [ref.digest(space, rounded)],
+    )
 
 
 @scenario("values.text", "text_crosses_both_ways", kind="journey")
@@ -226,7 +296,7 @@ def free_form_values_round_trip(t: Trial) -> None:
         with t.driving("reset"):
             env.reset(seed=reset_seed(t), options=options)
     t.step("report")
-    got = ref.decode(t.report(served)["lanes"][0]["resets"][0]["options"])
+    got = t.value(t.lane(served), "resets", 0, "options", kind=dict)
     for key, want in options.items():
         t.check(f"option {key}", got.get(key), want)
 
@@ -274,9 +344,6 @@ INSPECTED: dict[str, dict[str, Any]] = {
 
 @scenario("values.space_specs", "spaces_inspect_alike")
 def spaces_inspect_alike(t: Trial) -> None:
-    """Each space reports its kind, dtype and shape, checks membership, samples by seed and rebuilds from its spec."""
+    """Each space reports its kind, dtype and shape, checks membership both ways, samples by seed and rebuilds from its spec."""
     for name, space in INSPECTED.items():
         _inspect(t, space, name)
-    t.step("outside")
-    outside = t.call("space.inspect", space=INSPECTED["discrete"], seed=0, value=-5)
-    t.check("contains a value below start", outside["contains"], False)

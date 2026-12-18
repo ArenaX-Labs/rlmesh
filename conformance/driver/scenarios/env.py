@@ -37,8 +37,8 @@ def seed_reaches_reset(t: Trial) -> None:
         with t.driving("reset"):
             env.reset()
     t.step("report")
-    resets = t.report(served)["lanes"][0]["resets"]
-    t.check("seeds", [r["seed"] for r in resets], [seed, None])
+    resets = t.field(t.lane(served), "resets", kind=list)
+    t.check("seeds", [t.field(r, "seed") for r in resets], [seed, None])
 
 
 @scenario("env.author", "close_runs_once")
@@ -52,7 +52,7 @@ def close_runs_once(t: Trial) -> None:
             options={"close_timeout_seconds": 5.0},
         )
         t.call("server.shutdown", server=served.server)
-        t.check("closes", t.report(served)["lanes"][0]["closes"], 1 if close else 0)
+        t.check("closes", t.field(t.lane(served), "closes"), 1 if close else 0)
 
 
 def rich_info(t: Trial, step: int) -> dict[str, Any]:
@@ -110,9 +110,10 @@ def options_reach_env(t: Trial) -> None:
         with t.driving("reset"):
             env.reset(seed=reset_seed(t))
     t.step("report")
-    resets = t.report(served)["lanes"][0]["resets"]
-    t.check("options", ref.decode(resets[0]["options"]), options)
-    t.check("no options", resets[1]["options"], None)
+    resets = t.field(t.lane(served), "resets", kind=list)
+    t.check("resets", len(resets), 2)
+    t.check("options", t.value(resets, 0, "options"), options)
+    t.check("no options", t.field(resets, 1, "options"), None)
 
 
 @scenario("env.trial_index", "trial_index_read")
@@ -128,8 +129,8 @@ def trial_index_read(t: Trial) -> None:
         with t.driving("reset"):
             env.reset(seed=reset_seed(t), options={"other": 1})
     t.step("report")
-    resets = t.report(served)["lanes"][0]["resets"]
-    t.check("trial indices", [r["trial_index"] for r in resets], [index, None])
+    resets = t.field(t.lane(served), "resets", kind=list)
+    t.check("trial indices", [t.field(r, "trial_index") for r in resets], [index, None])
 
 
 FRAME = {"box": {"dtype": "uint8", "shape": [6, 8, 3], "low": 0, "high": 255}}
@@ -296,13 +297,13 @@ def _lanes_episode(t: Trial, vector: bool) -> None:
             if entry["terminated"]:
                 break
     t.step("report")
-    report = t.report(served)["lanes"]
+    report = t.field(t.report(served), "lanes", kind=list)
     t.check(
         "reset seeds",
-        [lane["resets"][0]["seed"] for lane in report],
+        [t.field(lane, "resets", 0, "seed") for lane in report],
         [seed + k for k in range(LANES)],
     )
-    t.check("action digests", [lane["actions"] for lane in report], sent)
+    t.check("action digests", [t.field(lane, "actions") for lane in report], sent)
 
 
 def _lane_obs(env_script: dict[str, Any], word: int, lane: int) -> Any:
@@ -360,7 +361,7 @@ def wait_reports_serving(t: Trial) -> None:
     t.step("wait while serving")
     t.check(
         "stopped",
-        t.call("server.wait", server=served.server, timeout=0.05)["stopped"],
+        t.field(t.call("server.wait", server=served.server, timeout=0.05), "stopped"),
         False,
     )
     t.step("shutdown")
@@ -368,7 +369,7 @@ def wait_reports_serving(t: Trial) -> None:
     t.step("wait after shutdown")
     t.check(
         "stopped",
-        t.call("server.wait", server=served.server, timeout=10.0)["stopped"],
+        t.field(t.call("server.wait", server=served.server, timeout=10.0), "stopped"),
         True,
     )
 
@@ -381,8 +382,8 @@ def contract_matches_env(t: Trial) -> None:
         t.step(f"{lanes} lanes")
         served = t.serve(script(t, DISCRETE, id=name), lanes=lanes)
         contract = t.call("server.contract", server=served.server)
-        t.check("num_envs", contract["num_envs"], lanes)
-        t.check("id", contract["id"], name)
+        t.check("num_envs", t.field(contract, "num_envs"), lanes)
+        t.check("id", t.field(contract, "id"), name)
 
 
 def _foreground(t: Trial, sig: signal.Signals) -> dict[str, Any]:
@@ -397,8 +398,8 @@ def _foreground(t: Trial, sig: signal.Signals) -> dict[str, Any]:
         t.check("observation", obs, observation(env_script, 0))
     t.step(f"{sig.name}")
     report = t.stop(process, sig)
-    t.check("closes", report["report"]["lanes"][0]["closes"], 1)
-    return report["outcome"]
+    t.check("closes", t.field(report, "report", "lanes", 0, "closes"), 1)
+    return t.field(report, "outcome", kind=dict)
 
 
 @scenario("env.serve.foreground", "sigterm_stops_cleanly", process="blocking")
@@ -474,8 +475,9 @@ def tagged_env_runs_a_spec_model(t: Trial) -> None:
         seen.append(sorted(payload))
         return np.zeros(7, dtype=np.float32)
 
-    with t.driving("run"):
-        result = Model(predict, spec=spec).run(served.address, episodes=1)
+    result = t.bounded(
+        "run", lambda: Model(predict, spec=spec).run(served.address, episodes=1)
+    )
     t.check("episodes", len(result.episodes), 1)
     t.check("payload keys", seen[0] if seen else None, ["image", "state"])
     t.check("model calls", len(seen), steps)
@@ -484,6 +486,10 @@ def tagged_env_runs_a_spec_model(t: Trial) -> None:
 def factory_script(t: Trial, **extra: Any) -> dict[str, Any]:
     """A factory script around a small scripted env."""
     return {"env": script(t, DISCRETE), "edition": None, **extra}
+
+
+def _describe(t: Trial, factory: dict[str, Any]) -> dict[str, Any]:
+    return t.value(t.call("factory.describe", factory=factory), "describe", kind=dict)
 
 
 def _factory_run(
@@ -513,8 +519,8 @@ def _factory_run(
         )
     t.step("SIGTERM")
     report = t.stop(process, signal.SIGTERM)
-    t.check("outcome", report["outcome"], {"ok": {}})
-    return report["report"]
+    t.check("outcome", t.field(report, "outcome"), {"ok": {}})
+    return t.field(report, "report", kind=dict)
 
 
 @scenario("env.factory", "prepare_then_make", kind="journey", process="blocking")
@@ -522,8 +528,8 @@ def prepare_then_make(t: Trial) -> None:
     """A served factory prepares once, makes with the arguments given, and its env runs."""
     kwargs = {"level": t.number() % 10, "label": f"run-{t.number() % 50}"}
     report = _factory_run(t, factory_script(t), kwargs)
-    t.check("prepares", report["prepares"], 1)
-    t.check("makes", [ref.decode(m) for m in report["makes"]], [kwargs])
+    t.check("prepares", t.field(report, "prepares"), 1)
+    t.check("makes", t.value(report, "makes"), [kwargs])
 
 
 @scenario("env.factory.variants", "tags_and_variants_published", process="blocking")
@@ -540,26 +546,20 @@ def tags_and_variants_published(t: Trial) -> None:
         published = adapt.EnvTags.from_metadata(env.env_contract.metadata or {})
     t.check("tags", published == arm_tags(), True)
     t.step("SIGTERM")
-    t.check("outcome", t.stop(process, signal.SIGTERM)["outcome"], {"ok": {}})
+    t.check("outcome", t.field(t.stop(process, signal.SIGTERM), "outcome"), {"ok": {}})
 
 
 @scenario("env.factory.describe", "describe_names_the_factory")
 def describe_names_the_factory(t: Trial) -> None:
     """Describing a factory publishes its variants and the language that hosts it."""
     variants = [f"task-{k}" for k in range(1 + t.number() % 3)]
-    described = ref.decode(
-        t.call("factory.describe", factory=factory_script(t, variants=variants))[
-            "describe"
-        ]
-    )
+    described = _describe(t, factory_script(t, variants=variants))
     t.record("kind", described.get("kind"))
     catalog = (described.get("variants") or {}).get("catalog") or []
     t.check("variant ids", [v.get("id") for v in catalog], variants)
     t.check("language", (described.get("runtime") or {}).get("language"), t.binding)
     t.step("no variants")
-    described = ref.decode(
-        t.call("factory.describe", factory=factory_script(t))["describe"]
-    )
+    described = _describe(t, factory_script(t))
     t.check("no variants", described.get("variants"), None)
 
 
@@ -568,16 +568,21 @@ def params_published(t: Trial) -> None:
     """A factory's declared parameters appear in its description."""
     params = {"level": {"type": "int", "choices": [1, 2, 3 + t.number() % 5]}}
     t.step("declared")
-    described = ref.decode(
-        t.call("factory.describe", factory=factory_script(t, params=params))["describe"]
-    )
+    described = _describe(t, factory_script(t, params=params))
     t.record("params", described.get("params"))
-    t.check("declared", "level" in str(described.get("params")), True)
+    t.check("declared", _published_params(described), params)
     t.step("undeclared")
-    described = ref.decode(
-        t.call("factory.describe", factory=factory_script(t))["describe"]
-    )
-    t.check("undeclared", "level" in str(described.get("params")), False)
+    described = _describe(t, factory_script(t))
+    t.check("undeclared", _published_params(described), {})
+
+
+def _published_params(described: dict[str, Any]) -> dict[str, Any]:
+    """The name, type and choices of each parameter a description publishes."""
+    spec = (described.get("params") or {}).get("param_spec") or {}
+    return {
+        str(p.get("name")): {"type": p.get("type"), "choices": p.get("choices")}
+        for p in spec.get("params") or []
+    }
 
 
 @scenario("env.factory.edition", "declared_edition_is_checked")
@@ -587,11 +592,7 @@ def declared_edition_is_checked(t: Trial) -> None:
 
     edition = rlmesh.current_workflow_edition()
     t.step("declared")
-    described = ref.decode(
-        t.call("factory.describe", factory=factory_script(t, edition=edition))[
-            "describe"
-        ]
-    )
+    described = _describe(t, factory_script(t, edition=edition))
     t.check(
         "edition", (described.get("runtime") or {}).get("workflow_edition"), edition
     )

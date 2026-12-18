@@ -113,6 +113,7 @@ struct ScriptedEnv {
     record: Arc<Mutex<Record>>,
     observation_space: Space,
     action_space: Space,
+    metadata: Option<Metadata>,
 }
 
 impl ScriptedEnv {
@@ -130,6 +131,9 @@ impl ScriptedEnv {
             record: Arc::default(),
             observation_space: values::build_space(&script["observation_space"])?,
             action_space: values::build_space(&script["action_space"])?,
+            metadata: given(script.get("metadata"))
+                .map(|metadata| decode_dict(Some(metadata)))
+                .transpose()?,
         })
     }
 
@@ -235,9 +239,8 @@ impl Env for ScriptedEnv {
     fn metadata(&self) -> Option<Metadata> {
         let mut metadata = Metadata::new();
         metadata.insert(ENV_RESET_OPTIONS_KEY, vec![Value::from("trial_index")]);
-        let declared = decode_dict(self.script.get("metadata")).ok()?;
-        for (key, value) in declared {
-            metadata.insert(key, value);
+        for (key, value) in self.metadata.iter().flatten() {
+            metadata.insert(key, value.clone());
         }
         Some(metadata)
     }
@@ -306,8 +309,7 @@ impl VectorEnv for ScriptedVectorEnv {
     }
 
     fn metadata(&self) -> Option<Metadata> {
-        given(self.script.get("metadata"))
-            .and_then(|_| decode_dict(self.script.get("metadata")).ok())
+        self.lanes[0].metadata.clone()
     }
 
     fn id(&self) -> Option<String> {
@@ -490,12 +492,7 @@ fn bound_json(bound: Option<BoxBound>) -> Json {
     }
 }
 
-fn space_inspect(args: &Json) -> Out<Json> {
-    let space = values::build_space(&args["space"])?;
-    space.seed(args["seed"].as_u64());
-    let sample = space.sample()?;
-    let spec = space.spec().clone();
-    let round_trip = space_from_spec(spec.clone())? == space && spec.to_space() == space;
+fn space_fields(space: &Space) -> Json {
     let details = if let Some(boxed) = space.as_box() {
         json!({
             "bounds_kind": boxed.bounds_kind().map(|kind| kind.as_str()),
@@ -514,15 +511,24 @@ fn space_inspect(args: &Json) -> Out<Json> {
     } else {
         json!({})
     };
-    Ok(json!({
+    json!({
         "kind": space.kind().as_str(),
         "dtype": space.dtype().as_str(),
         "shape": space.shape(),
-        "contains": space.contains(&decode(&args["value"])?),
-        "sample": encode(&sample),
-        "spec_round_trip": round_trip,
         "details": details,
-    }))
+    })
+}
+
+fn space_inspect(args: &Json) -> Out<Json> {
+    let space = values::build_space(&args["space"])?;
+    space.seed(args["seed"].as_u64());
+    let sample = space.sample()?;
+    let rebuilt = space_from_spec(space.spec().clone())?;
+    let mut reply = space_fields(&space);
+    reply["contains"] = json!(space.contains(&decode(&args["value"])?));
+    reply["sample"] = encode(&sample);
+    reply["rebuilt"] = space_fields(&rebuilt);
+    Ok(reply)
 }
 
 fn outcome(result: Result<()>) -> Json {

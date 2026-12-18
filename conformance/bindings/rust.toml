@@ -1,8 +1,1 @@
 scopes = ["env_host"]
-
-[[quirk]]
-scenario = "env.factory.params/params_published"
-step = "declared"
-field = "params"
-value = '{"param_spec": null, "signature_tier": [{"default": 1, "name": "level", "required": false, "type": "int"}]}'
-reason = "Rust's EnvFactory has no ParamSpec; the program declares the parameter as a tag parameter, which describe() lists in signature_tier."
