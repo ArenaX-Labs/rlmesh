@@ -763,13 +763,15 @@ impl Keep for Held {
 /// Driver-side options.
 #[derive(Clone, Debug)]
 pub struct ConnectOptions {
-    /// The driver's participant id (default: a fresh `driver-*` id).
+    /// The driver's participant id on a robot session (default: a fresh `driver-*` id). A pair
+    /// env names its driver by route, machine and user.
     pub id: Option<String>,
-    /// How long the whole connect may take: reaching the host, the robot
-    /// declaring its parts, and taking the lease.
+    /// How long the whole connect may take: reaching the server or host, the env describing
+    /// itself or the robot declaring its parts, and taking the lease.
     pub timeout: Duration,
-    /// Call an env served in this process directly (no serialisation);
-    /// `false` takes the lockstep session even then.
+    /// Reach an env served in this process without a link: a pair server over its own Zenoh
+    /// session, a robot by a direct call. `false` opens a link even then. A run's env in this
+    /// process is always a direct call.
     pub direct: bool,
 }
 
