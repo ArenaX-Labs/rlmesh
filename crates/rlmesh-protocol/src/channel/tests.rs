@@ -1,3 +1,4 @@
+mod client;
 mod join;
 mod liveness;
 mod order;

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::crypto::handshake::IkInitiator;
 use crate::crypto::sealed::{HEADER_LEN, TAG_LEN};
-use crate::crypto::{Kind, Rng, SealReceiver, SealSender, Security, StaticKeypair};
+use crate::crypto::{Kind, Rng, SealError, SealReceiver, SealSender, Security, StaticKeypair};
 use crate::prelude::*;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
@@ -359,6 +359,9 @@ impl ChannelClient {
         let close = matches!(op, ChannelOp::Close);
         let request_id = self.next_id;
         let kind = request_kind(op.is_call());
+        if request_id == u64::MAX {
+            return Err(SealError::SeqExhausted(kind).into());
+        }
         let plain = Bytes::from(codec::encode_channel_request(&ChannelRequest::new(
             request_id, now_ns, op,
         )));
@@ -419,6 +422,11 @@ impl ChannelClient {
             return Err(ChannelError::WrongServer(kind));
         }
         self.send(ChannelOp::Call(operation), now_ns)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_next_id(&mut self, id: u64) {
+        self.next_id = id;
     }
 
     /// Seals `request` as it is, bypassing every local check, as another implementation might.
@@ -528,23 +536,35 @@ impl ChannelClient {
             return Err(WireError::malformed("channel reply", "under the wrong kind").into());
         }
         let request_id = reply.request_id;
+        let server = self.config.address.kind;
+        let generation = self.accept.generation;
         let Some(pending) = self.pending.get_mut(&request_id) else {
             return Ok(Incoming::Stray { request_id });
         };
-        pending.heard_ns = now_ns;
-        if matches!(reply.result, Ok(Some(ChannelBody::Working))) {
-            return Ok(Incoming::Working { request_id });
-        }
         let malformed = |why: &str| -> Result<Incoming, ChannelError> {
             Err(WireError::malformed("channel reply", why.to_string()).into())
         };
         match pending.what {
             What::Hello => {
-                self.pending.remove(&request_id);
-                match reply.result {
-                    Ok(Some(ChannelBody::Welcome(generation)))
-                        if generation == self.accept.generation =>
+                let welcome = match reply.result {
+                    Ok(Some(ChannelBody::Welcome(got))) if got == generation && reply.last => {
+                        Ok(got)
+                    }
+                    Err(err) => Err(err),
+                    Ok(Some(ChannelBody::Working)) | Ok(Some(ChannelBody::Welcome(_)))
+                        if !reply.last =>
                     {
+                        return malformed("an interim reply to a hello");
+                    }
+                    _ => {
+                        self.pending.remove(&request_id);
+                        self.state = State::Closed;
+                        return malformed("a hello answered without this connection's welcome");
+                    }
+                };
+                self.pending.remove(&request_id);
+                match welcome {
+                    Ok(generation) => {
                         self.state = State::Open;
                         Ok(Incoming::Welcome { generation })
                     }
@@ -552,51 +572,67 @@ impl ChannelClient {
                         self.state = State::Closed;
                         Err(ChannelError::Refused(err))
                     }
-                    _ => {
-                        self.state = State::Closed;
-                        malformed("a hello answered without this connection's welcome")
-                    }
                 }
             }
             What::KeepAlive | What::Cancel => {
-                self.pending.remove(&request_id);
-                match reply.result {
-                    Ok(None) => Ok(Incoming::Ack {
-                        request_id,
-                        result: Ok(()),
-                    }),
-                    Err(err) => Ok(Incoming::Ack {
-                        request_id,
-                        result: Err(err),
-                    }),
-                    Ok(Some(_)) => malformed("a body on an acknowledgement"),
+                let result = match reply.result {
+                    Ok(None) => Ok(()),
+                    Err(err) => Err(err),
+                    Ok(Some(_)) => return malformed("a body on an acknowledgement"),
+                };
+                if !reply.last {
+                    return malformed("an acknowledgement that is not the last reply");
                 }
+                self.pending.remove(&request_id);
+                Ok(Incoming::Ack { request_id, result })
             }
             What::Call => {
                 let result = match reply.result {
+                    Ok(Some(ChannelBody::Working)) => {
+                        if reply.last {
+                            return malformed("a working notice as the last reply");
+                        }
+                        pending.heard_ns = now_ns;
+                        return Ok(Incoming::Working { request_id });
+                    }
                     Ok(Some(ChannelBody::Answer(answer))) => {
-                        if reply.index < pending.next_index {
-                            return Ok(Incoming::Duplicate {
-                                request_id,
-                                index: reply.index,
-                            });
+                        let fits = matches!(
+                            (&answer, server),
+                            (Answer::Env(_), ServerKind::Env)
+                                | (Answer::Model(..), ServerKind::Model)
+                        );
+                        if !fits {
+                            return malformed("an answer of the other server kind");
                         }
-                        if reply.index > pending.next_index {
-                            return Err(ChannelError::Gap {
-                                request_id,
-                                expected: pending.next_index,
-                                got: reply.index,
-                            });
+                        if !reply.last && reply.index == u32::MAX {
+                            return malformed("an answer past the last index");
                         }
-                        pending.next_index += 1;
                         Ok(answer)
                     }
                     Err(err) => Err(err),
-                    Ok(_) => return malformed("an answer with no body"),
+                    Ok(None | Some(ChannelBody::Welcome(_))) => {
+                        return malformed("a call answered with no answer");
+                    }
                 };
+                if reply.index > pending.next_index {
+                    return Err(ChannelError::Gap {
+                        request_id,
+                        expected: pending.next_index,
+                        got: reply.index,
+                    });
+                }
+                pending.heard_ns = now_ns;
+                if result.is_ok() && reply.index < pending.next_index {
+                    return Ok(Incoming::Duplicate {
+                        request_id,
+                        index: reply.index,
+                    });
+                }
                 let last = reply.last || result.is_err();
                 if last {
                     self.pending.remove(&request_id);
+                } else {
+                    pending.next_index += 1;
                 }
                 Ok(Incoming::Reply {
                     request_id,
@@ -637,16 +673,17 @@ impl ChannelClient {
     }
 
     /// When [`poll`](Self::poll) next has work: a keep-alive or a request's timeout falling
-    /// due.
+    /// due. A time past `u64::MAX` never falls due.
     pub fn next_deadline(&self) -> Option<u64> {
         let idle = self.idle_ns();
         let keep_alive = (self.state == State::Open)
-            .then(|| self.last_sent_ns.saturating_add(self.keep_alive_ns()));
+            .then(|| self.last_sent_ns.checked_add(self.keep_alive_ns()))
+            .flatten();
         let timeouts = self
             .pending
             .values()
             .filter(|p| !p.timed_out)
-            .map(|p| p.heard_ns.saturating_add(idle));
+            .filter_map(|p| p.heard_ns.checked_add(idle));
         keep_alive.into_iter().chain(timeouts).min()
     }
 }

@@ -496,6 +496,23 @@ impl ChannelServer {
         self.connection(generation).map(|c| (&c.name, &c.key))
     }
 
+    /// Seals `reply` under live connection `generation`'s down key as it is, bypassing every
+    /// check, as another implementation might.
+    #[cfg(test)]
+    pub(super) fn seal_raw(&mut self, generation: u32, reply: &ChannelReply) -> Vec<u8> {
+        let key = &self.request_key;
+        let connection = self
+            .live
+            .iter_mut()
+            .find(|c| c.generation == generation)
+            .expect("live");
+        let reply = stored(reply);
+        connection
+            .down
+            .seal(reply.kind, key, &reply.plain)
+            .expect("seal")
+    }
+
     /// How many handshakes wait for their hello.
     pub fn candidates(&self) -> usize {
         self.candidates.len()
