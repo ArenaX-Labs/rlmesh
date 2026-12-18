@@ -64,6 +64,8 @@ pub(super) struct Play {
     /// Ticks dispatched whose answer has not been applied yet.
     pending: u32,
     done: Option<Result<PlayEnded, RuntimeError>>,
+    /// The play task returned the env.
+    returned: bool,
     drained: bool,
     dropped: bool,
     cancel: CancellationToken,
@@ -251,7 +253,7 @@ where
         group
             .play
             .as_ref()
-            .is_some_and(|play| play.sent.is_empty() && group.env.is_none())
+            .is_some_and(|play| play.sent.is_empty() && !play.returned)
     }
 
     /// Gives up on the group's play: the env stops it between two ticks, its later ticks are
@@ -490,6 +492,7 @@ where
             sent: actions.into_iter().skip(1).collect(),
             pending: 1,
             done: None,
+            returned: false,
             drained: false,
             dropped: false,
             cancel: cancel.clone(),
@@ -615,6 +618,13 @@ where
         if let Some(play) = group
             .play
             .as_mut()
+            .filter(|play| play.generation == generation)
+        {
+            play.returned = true;
+        }
+        if let Some(play) = group
+            .play
+            .as_mut()
             .filter(|play| play.generation == generation && !play.dropped)
         {
             if play.drained {
@@ -637,10 +647,10 @@ where
     /// the play's round trip and bytes.
     fn retire_play(&self, gid: usize, groups: &mut [Group<E>], telemetry: &Arc<Mutex<Aggregator>>) {
         let group = &mut groups[gid];
-        let finished = group.env.is_some()
-            && group.play.as_ref().is_some_and(|play| {
-                play.over() && (play.done.is_some() || play.dropped || play.drained)
-            });
+        let finished = group
+            .play
+            .as_ref()
+            .is_some_and(|play| play.returned && play.over());
         if !finished {
             return;
         }
