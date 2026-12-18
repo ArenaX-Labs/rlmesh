@@ -48,6 +48,9 @@ impl Env for Tagged {
     ) -> Result<(crate::Value, f64, bool, bool, crate::InfoDict)> {
         self.env.step(action)
     }
+    fn plan(&mut self, actions: &[crate::Value]) -> Result<()> {
+        self.env.plan(actions)
+    }
     fn render(&mut self) -> Result<Option<crate::Value>> {
         self.env.render()
     }
@@ -98,6 +101,11 @@ impl<E: Env + ?Sized> Env for Marked<Box<E>> {
     ) -> Result<(crate::Value, f64, bool, bool, crate::InfoDict)> {
         in_callback(self.id, || {
             self.env.as_mut().expect("marked env").step(action)
+        })
+    }
+    fn plan(&mut self, actions: &[crate::Value]) -> Result<()> {
+        in_callback(self.id, || {
+            self.env.as_mut().expect("marked env").plan(actions)
         })
     }
     fn render(&mut self) -> Result<Option<crate::Value>> {
