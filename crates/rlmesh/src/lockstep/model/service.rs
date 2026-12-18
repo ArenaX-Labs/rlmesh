@@ -202,7 +202,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                     &request.route,
                     &contract,
                     ResolveOptions {
-                        execution_horizon: request.execution_horizon,
+                        execution_horizon: request.replan_every,
                         delivers_history: request.delivers_history,
                     },
                 )

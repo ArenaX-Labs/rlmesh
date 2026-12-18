@@ -12,7 +12,7 @@ fn model_messages_round_trip() {
         ModelRequest::Resolve(ModelResolve {
             route: "cartpole".into(),
             contract_json: "{}".into(),
-            execution_horizon: 4,
+            replan_every: 4,
             delivers_history: true,
             reads_advisories: true,
         }),

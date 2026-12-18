@@ -74,7 +74,7 @@ fn resolve(route: &str, horizon: u32) -> ModelRequest {
     ModelRequest::Resolve(ModelResolve {
         route: route.into(),
         contract_json: contract_to_json(&echo_contract()).to_string(),
-        execution_horizon: horizon,
+        replan_every: horizon,
         delivers_history: false,
         reads_advisories: false,
     })

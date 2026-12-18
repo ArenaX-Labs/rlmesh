@@ -70,7 +70,7 @@ fn resolve() -> Operation {
     Operation::Model(ModelRequest::Resolve(ModelResolve {
         route: "a".into(),
         contract_json: crate::lockstep::map::contract_to_json(&contract()).to_string(),
-        execution_horizon: 1,
+        replan_every: 1,
         delivers_history: false,
         reads_advisories: false,
     }))

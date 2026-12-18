@@ -1351,8 +1351,8 @@ message ModelResolve {
   string route = 1;
   // The env contract as JSON (spaces, metadata and tags).
   string contract_json = 2;
-  // Actions of each chunk the driver executes before re-planning.
-  uint32 execution_horizon = 3;
+  // Actions of each chunk the driver executes before it asks for the next.
+  uint32 replan_every = 3;
   // Whether the driver sends the steps it replayed as history.
   bool delivers_history = 4;
   // The driver reads the route's resolve advisories; a model answers them on ModelResolved

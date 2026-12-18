@@ -160,7 +160,7 @@ fn resolve(route: &str) -> rlmesh_session::wire::ModelRequest {
     rlmesh_session::wire::ModelRequest::Resolve(rlmesh_session::wire::ModelResolve {
         route: route.into(),
         contract_json: rlmesh::lockstep::map::contract_to_json(&echo_contract()).to_string(),
-        execution_horizon: 1,
+        replan_every: 1,
         delivers_history: false,
         reads_advisories: false,
     })

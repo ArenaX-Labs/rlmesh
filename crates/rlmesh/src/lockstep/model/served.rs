@@ -505,7 +505,7 @@ impl ModelRouteSetup for ServedRoutes {
             .call(ModelRequest::Resolve(ModelResolve {
                 route: env_id.to_string(),
                 contract_json: crate::lockstep::map::contract_to_json(env_contract).to_string(),
-                execution_horizon: options.execution_horizon,
+                replan_every: options.execution_horizon,
                 delivers_history: options.delivers_history,
                 reads_advisories: true,
             }))

@@ -79,7 +79,7 @@ pub(super) fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
         ModelRequest::Resolve(r) => Kind::Resolve(pb::ModelResolve {
             route: r.route.clone(),
             contract_json: r.contract_json.clone(),
-            execution_horizon: r.execution_horizon,
+            replan_every: r.replan_every,
             delivers_history: r.delivers_history,
             reads_advisories: r.reads_advisories,
         }),
@@ -139,7 +139,7 @@ pub(super) fn model_request_from_pb(request: pb::ModelRequest) -> Result<ModelRe
         Kind::Resolve(r) => ModelRequest::Resolve(ModelResolve {
             route: r.route,
             contract_json: r.contract_json,
-            execution_horizon: r.execution_horizon,
+            replan_every: r.replan_every,
             delivers_history: r.delivers_history,
             reads_advisories: r.reads_advisories,
         }),

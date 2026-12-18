@@ -151,7 +151,7 @@ async fn batched<H: ModelHandler + 'static>(
         let resolve = ModelRequest::Resolve(ModelResolve {
             route: (*route).into(),
             contract_json: contract_to_json(&contract()).to_string(),
-            execution_horizon: 1,
+            replan_every: 1,
             delivers_history: false,
             reads_advisories: false,
         });

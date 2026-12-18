@@ -125,7 +125,7 @@ fn resolve(route: &str) -> ModelRequest {
     ModelRequest::Resolve(ModelResolve {
         route: route.into(),
         contract_json: rlmesh::lockstep::map::contract_to_json(&echo_contract()).to_string(),
-        execution_horizon: 1,
+        replan_every: 1,
         delivers_history: false,
         reads_advisories: false,
     })
