@@ -1014,9 +1014,11 @@ impl RuntimeEnv for EchoVectorEnv {
 
 /// Answers every row with a chunk derived from its own observation byte: frame `j` is
 /// `observation + j`. Records each predict's row count and, per episode, the steps it was shown.
+/// It answers `chunk + surplus` frames; a run replans every `chunk`.
 #[derive(Clone, Default)]
 pub struct EchoModel {
     pub chunk: usize,
+    pub surplus: usize,
     pub wants_history: bool,
     pub rows: Arc<Mutex<Vec<usize>>>,
     pub shown: Arc<Mutex<Vec<(String, i64, u8)>>>,
@@ -1066,7 +1068,7 @@ impl ModelHandler for EchoModel {
         };
         Ok(PredictFrames {
             actions: frame(0),
-            replay: (1..self.chunk).map(frame).collect(),
+            replay: (1..self.chunk + self.surplus).map(frame).collect(),
         })
     }
 }

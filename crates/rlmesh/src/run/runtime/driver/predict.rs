@@ -173,12 +173,16 @@ where
                 continue;
             }
             group.predict = PredictState::None;
-            let executed = prediction.frames.len() as u64;
+            let mut frames = prediction.frames;
+            if self.scheduled {
+                frames.truncate(self.schedule.replan_every() as usize);
+            }
+            let executed = frames.len() as u64;
             let mut delays = Vec::new();
             if group.per_lane.is_empty() {
                 if let Some(plan) = group.chunks.receive(executed) {
                     delays.push(plan.delay());
-                    group.replay.extend(prediction.frames);
+                    group.replay.extend(frames);
                 }
             } else {
                 let lanes = std::mem::take(&mut group.predict_lanes);
@@ -191,7 +195,7 @@ where
                         Some((row, lane))
                     })
                     .collect();
-                for frame in prediction.frames {
+                for frame in frames {
                     let frame = Arc::new(frame);
                     for &(row, lane) in &live {
                         group.per_lane[lane].replay.push_back(LaneAction {

@@ -48,13 +48,15 @@ pub struct Binding {
     contract: Arc<EnvContract>,
     env_id: String,
     history: bool,
+    replan_every: u32,
     episode: Option<Episode>,
     driver_defaults: crate::editions::DriverDefaults,
 }
 
 impl Binding {
     /// Binds `handler` to the env at the session address `address` and
-    /// resolves its route.
+    /// resolves its route. Each step runs at most the first `execution_horizon` actions of a
+    /// chunk the model returns.
     pub async fn connect(
         handler: Box<dyn ModelHandler>,
         address: &str,
@@ -109,6 +111,7 @@ impl Binding {
             contract: Arc::new(connected.contract),
             env_id,
             history,
+            replan_every: execution_horizon.max(1),
             episode: None,
             driver_defaults,
         })
@@ -202,6 +205,7 @@ impl Binding {
         episode.replay = frames
             .replay
             .into_iter()
+            .take(self.replan_every as usize - 1)
             .filter_map(|frame| frame.into_iter().next())
             .collect();
         let action = frames

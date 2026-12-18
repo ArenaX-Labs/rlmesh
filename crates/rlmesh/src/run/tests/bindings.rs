@@ -560,3 +560,59 @@ fn hook_transforms_give_a_stepped_binding_the_episodes_of_a_run() {
         bind.2
     );
 }
+
+struct LongChunk(Arc<AtomicUsize>);
+
+#[async_trait::async_trait]
+impl crate::model::handler::ModelHandler for LongChunk {
+    async fn predict(
+        &mut self,
+        _: crate::model::types::ModelObservation,
+    ) -> Result<Vec<rlmesh_spaces::SpaceValue>> {
+        Ok(vec![rlmesh_spaces::SpaceValue::Discrete(1)])
+    }
+
+    async fn predict_chunked(
+        &mut self,
+        _: crate::model::types::ModelObservation,
+    ) -> Result<crate::model::handler::PredictFrames> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(crate::model::handler::PredictFrames {
+            actions: vec![rlmesh_spaces::SpaceValue::Discrete(1)],
+            replay: vec![vec![rlmesh_spaces::SpaceValue::Discrete(0)]; 3],
+        })
+    }
+}
+
+#[test]
+fn a_binding_runs_only_the_cadence_of_a_longer_chunk() {
+    let predicts = Arc::new(AtomicUsize::new(0));
+    let model = crate::binding::model::PreparedModel {
+        handler: Box::new(LongChunk(Arc::clone(&predicts))),
+        presentation: None,
+        run_gate: Arc::default(),
+        run_lease: None,
+        native_chunk: None,
+        execution_horizon: None,
+        workflow_edition: None,
+        has_chunk: Some(true),
+    };
+    let sent = Arc::default();
+    let mut env = Shifted(Arc::clone(&sent), 0, 0);
+    let mut binding = crate::binding::model::bind_prepared(
+        model,
+        (&mut env).into(),
+        BindOptions {
+            replan_every: Some(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    binding.reset(Some(0), None).unwrap();
+    while !binding.done() {
+        binding.step(None).unwrap();
+    }
+    binding.close().unwrap();
+    assert_eq!(*sent.lock().unwrap(), vec![1, 0, 1]);
+    assert_eq!(predicts.load(Ordering::SeqCst), 2);
+}

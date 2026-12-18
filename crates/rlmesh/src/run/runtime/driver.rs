@@ -154,6 +154,7 @@ pub struct RuntimeDriver<E, M> {
     stages: Arc<crate::model::stages::Stages>,
     contract: Arc<rlmesh_spaces::EnvContract>,
     schedule: ChunkSchedule,
+    scheduled: bool,
     deliver_history: bool,
     scheduler: Box<dyn PredictScheduler>,
     hooks: Arc<dyn RuntimeHooks>,
@@ -277,6 +278,7 @@ where
             model: Arc::new(tokio::sync::Mutex::new(model)),
             contract: Arc::new(contract),
             schedule: ChunkSchedule::synchronous(),
+            scheduled: false,
             deliver_history: false,
             scheduler: Box::new(EagerScheduler),
             hooks,
@@ -318,10 +320,11 @@ where
         options
     }
 
-    /// Follow `schedule`: replan every [`ChunkSchedule::replan_every`] ticks, and compute each
-    /// chunk after an episode's first from the observation [`ChunkSchedule::latency`] ticks
-    /// before it takes effect, predicted while the chunk before it still plays. The default is
-    /// [`ChunkSchedule::synchronous`].
+    /// Follow `schedule`: run the first [`ChunkSchedule::replan_every`] actions of each chunk
+    /// and drop the rest, and compute each chunk after an episode's first from the observation
+    /// [`ChunkSchedule::latency`] ticks before it takes effect, predicted while the chunk before
+    /// it still plays. Without a schedule the driver runs every action a predict returns, with
+    /// no latency.
     ///
     /// Results with a latency are not comparable to a run without one.
     ///
@@ -331,6 +334,7 @@ where
     /// cadence for a route that reads observation history ([`with_history`](Self::with_history)).
     pub fn with_schedule(mut self, schedule: ChunkSchedule) -> Self {
         self.schedule = schedule;
+        self.scheduled = true;
         self
     }
 

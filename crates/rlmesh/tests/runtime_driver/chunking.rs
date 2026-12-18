@@ -694,3 +694,70 @@ async fn a_history_route_driven_directly_refuses_a_delay_equal_to_the_horizon() 
     let seen = model.seen_observations.lock().unwrap();
     assert_eq!(seen[0], seen[1]);
 }
+
+#[tokio::test]
+async fn a_scheduled_driver_runs_only_the_cadence_of_a_longer_chunk() {
+    let model = TestModel {
+        replay_frames: 3,
+        wants_history: true,
+        ..Default::default()
+    };
+    let report = new_driver(
+        one_episode_spec(),
+        TestEnv {
+            terminal_after: 6,
+            ..Default::default()
+        },
+        model.clone(),
+        Arc::new(RecordingHooks::default()),
+    )
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(2, 1, 1, Some(4)).expect("a valid schedule"),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(report.total_steps, 6);
+    let steps: Vec<(Vec<i64>, i64)> = model
+        .ledger
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(rows, own)| (rows.iter().map(|row| row.0).collect(), own.0))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![(vec![], 0), (vec![], 1), (vec![2], 3), (vec![4], 5)],
+        "each 4-action chunk runs 2 actions, and the next is read 1 tick before it takes effect"
+    );
+}
+
+#[tokio::test]
+async fn every_lane_runs_only_the_cadence_of_a_longer_chunk() {
+    let lengths = [4, 7, 5];
+    let chunk = 3;
+    for (subset_step, delay) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
+        let env = EchoVectorEnv::new(0, lengths.to_vec());
+        let model = EchoModel {
+            chunk,
+            surplus: 2,
+            ..Default::default()
+        };
+        echo_run_delayed(env.clone(), model, 12, subset_step, delay as u32).await;
+        for (lane, &length) in lengths.iter().enumerate() {
+            let complete: Vec<Vec<u8>> = env
+                .lane_played(lane)
+                .into_iter()
+                .filter(|episode| episode.len() == length)
+                .collect();
+            assert!(complete.len() >= 2, "lane {lane} rolled at least once");
+            for episode in complete {
+                assert_eq!(
+                    episode,
+                    played_delayed_alone(lane as u8, length, chunk, delay),
+                    "lane {lane}, subset_step {subset_step}, delay {delay}"
+                );
+            }
+        }
+    }
+}
