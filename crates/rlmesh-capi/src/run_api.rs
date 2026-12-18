@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(clock(None, 0).ok(), Some(stepped(None, None)));
         assert_eq!(clock(Some(4), 0).ok(), Some(stepped(Some(4), None)));
         assert_eq!(clock(Some(4), 2).ok(), Some(stepped(Some(4), Some(3))));
-        for lead in [u64::from(u32::MAX), u64::MAX] {
+        for lead in [u64::from(u32::MAX), 1 << 32, u64::MAX] {
             let refused = clock(None, lead).err().map(|err| err.message);
             assert_eq!(
                 refused.as_deref(),
