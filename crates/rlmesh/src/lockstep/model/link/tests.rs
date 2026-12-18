@@ -129,6 +129,9 @@ impl Wire {
             ready: rx,
             order: tokio::sync::RwLock::new(()),
             requests: AtomicU64::new(0),
+            routes: std::sync::Mutex::default(),
+            resolved: tokio::sync::Notify::new(),
+            abandoned: watch::Sender::new(0),
         });
 
         let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);

@@ -58,9 +58,45 @@ struct PairModel {
     ready: watch::Receiver<Phase>,
     order: tokio::sync::RwLock<()>,
     requests: AtomicU64,
+    /// Each resolved route and the connection that resolved it: the route is released once
+    /// that connection ends.
+    routes: std::sync::Mutex<HashMap<String, u32>>,
+    resolved: tokio::sync::Notify,
+    abandoned: watch::Sender<u64>,
 }
 
+/// How often a model server with routes looks for routes whose connection ended.
+const ROUTE_SWEEP: Duration = Duration::from_secs(1);
+
 impl PairModel {
+    fn routes(&self) -> std::sync::MutexGuard<'_, HashMap<String, u32>> {
+        self.routes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Releases the routes of connections that ended, for as long as `serving` serves.
+    async fn sweep(&self, serving: Weak<Serving>, answering: Answering) {
+        loop {
+            if self.routes().is_empty() {
+                self.resolved.notified().await;
+                continue;
+            }
+            tokio::time::sleep(ROUTE_SWEEP).await;
+            let Some(live) = serving.upgrade().map(|serving| serving.live()) else {
+                return;
+            };
+            let ended: Vec<String> = self
+                .routes()
+                .iter()
+                .filter(|(_, generation)| !live.contains(generation))
+                .map(|(route, _)| route.clone())
+                .collect();
+            for route in ended {
+                self.routes().remove(&route);
+                let _ = answering(ModelRequest::Release { route }).await;
+            }
+        }
+    }
+
     async fn until_ready(&self) -> Option<Answering> {
         let mut ready = self.ready.clone();
         let phase = ready
@@ -113,7 +149,31 @@ impl channel::Handler for PairHandler {
         // every answer of its last calls.
         let _order = model.order.read().await;
         model.requests.fetch_add(1, Ordering::Relaxed);
-        let (reply, mut timing) = answering(request).await;
+        let route = match &request {
+            ModelRequest::Resolve(resolve) => Some(resolve.route.clone()),
+            ModelRequest::Release { route } => {
+                model.routes().remove(route);
+                None
+            }
+            _ => None,
+        };
+        let mut answered = std::pin::pin!(answering(request));
+        let (reply, mut timing) = tokio::select! {
+            done = &mut answered => done,
+            () = answers.cancelled() => {
+                model.abandoned.send_modify(|n| *n += 1);
+                answered.await
+            }
+        };
+        if let (Some(route), ModelReply::Resolved(_)) = (route, &reply) {
+            if answers.is_cancelled() {
+                // Its driver gave up on the resolve, so nothing will ever release the route.
+                let _ = answering(ModelRequest::Release { route }).await;
+                return;
+            }
+            model.routes().insert(route, call.generation);
+            model.resolved.notify_one();
+        }
         timing.total_ns = ns(arrived.elapsed());
         answers.finish(Ok(Answer::Model(Box::new(reply), Some(timing))));
     }
@@ -160,6 +220,9 @@ impl ModelBinding {
             ready: rx,
             order: tokio::sync::RwLock::new(()),
             requests: AtomicU64::new(0),
+            routes: std::sync::Mutex::default(),
+            resolved: tokio::sync::Notify::new(),
+            abandoned: watch::Sender::new(0),
         });
         let (owned, handler) = (address.to_owned(), PairHandler(Arc::clone(&model)));
         let listening = async move {
@@ -227,7 +290,11 @@ impl ModelBinding {
                 Box::pin(async move { service.answer(request).await })
             })
         };
-        ready.send_replace(Phase::Serving(answering));
+        ready.send_replace(Phase::Serving(Arc::clone(&answering)));
+        let sweeping = {
+            let (model, serving) = (Arc::clone(&model), Arc::downgrade(&serving));
+            tokio::spawn(async move { model.sweep(serving, answering).await })
+        };
         info!(
             model = %name,
             key = serving.request_key(),
@@ -237,6 +304,7 @@ impl ModelBinding {
         let announced =
             crate::binding::Announce::from_env(&requested).ready("model", name.as_str(), &invite);
         let ended = stop::until_stopped(&shutdown, stop::failure_of(&serving)).await;
+        sweeping.abort();
         let deadline = tokio::time::Instant::now() + timeout;
         drop(announced);
         ready.send_replace(Phase::Stopped);
@@ -290,6 +358,24 @@ impl ModelServerProbe {
         self.serving
             .upgrade()
             .and_then(|serving| serving.address().map(|address| address.base.port()))
+    }
+
+    /// Waits until `count` requests were cancelled while they ran.
+    pub async fn until_abandoned(&self, count: u64) {
+        let mut abandoned = self.model.abandoned.subscribe();
+        let _ = abandoned.wait_for(|n| *n >= count).await;
+    }
+
+    /// The routes it holds, each with the connection that resolved it.
+    pub fn routes(&self) -> Vec<(String, u32)> {
+        let mut routes: Vec<_> = self
+            .model
+            .routes()
+            .iter()
+            .map(|(route, generation)| (route.clone(), *generation))
+            .collect();
+        routes.sort();
+        routes
     }
 
     /// What its handler ran.
