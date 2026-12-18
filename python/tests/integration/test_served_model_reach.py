@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import sys
 import textwrap
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -224,12 +223,8 @@ def test_a_model_that_cannot_reach_its_driver_drives_a_local_env(
         assert result.total_steps == 6
         server = rlmesh.EnvServer(ThreeStepEnv(), "127.0.0.1:0/elsewhere/env")
         server.start()
-        started = time.monotonic()
         try:
-            with pytest.raises(
-                ConnectionError, match="could not reach the env's session"
-            ):
-                rlmesh.Model(address).run(server.address, episodes=1)
+            served = rlmesh.Model(address).run(server.address, episodes=1)
+            assert served.total_steps == 3
         finally:
             server.shutdown()
-        assert time.monotonic() - started < 15

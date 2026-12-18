@@ -655,6 +655,7 @@ fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
     use channel::Error;
     match err {
         Error::Gone { .. } | Error::Closed | Error::Cancelled(_) => gone(robot),
+        Error::Refused { refusal, .. } if refusal.status == CtlStatus::NotReady => gone(robot),
         Error::Silent { idle, .. } => GymError::Timeout(idle),
         Error::Refused { refusal, .. } | Error::Overloaded { refusal, .. } => {
             GymError::Refused(refusal.message)
@@ -854,11 +855,9 @@ pub(crate) async fn reach(
     }
     let deadline = tokio::time::Instant::now() + timeout;
     let parsed = Address::participant(address).map_err(config)?;
-    // A key this machine has no copy of: the session path says what answers there and why.
     if parsed.key.is_none()
-        && parsed
-            .joining()
-            .is_ok_and(|session| session.credential().is_err())
+        && let Ok(session) = parsed.joining()
+        && !keyed_by(&session, deadline).await
     {
         return Ok(None);
     }
@@ -916,6 +915,35 @@ pub(crate) async fn reach(
         link,
         description,
     }))
+}
+
+/// How long a keyless address's server may listen before its key file is written.
+const KEY_FILE_GRACE: Duration = Duration::from_millis(500);
+
+/// Whether this machine has the key of the keyless address `session`: now, or once a server on
+/// loopback that is not listening yet starts and writes its key file. `false` hands the dial to
+/// the session path, which says what answers there and why.
+async fn keyed_by(
+    session: &rlmesh_session::SessionAddress,
+    deadline: tokio::time::Instant,
+) -> bool {
+    let mut listening_since = None;
+    loop {
+        if session.credential().is_ok() {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if !session.base.ip().is_loopback() || now >= deadline {
+            return false;
+        }
+        if occupied(session.base).await {
+            let since = *listening_since.get_or_insert(now);
+            if now >= since + KEY_FILE_GRACE {
+                return false;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// A driver's name for a route: stable across restarts of the same driver on the same machine,

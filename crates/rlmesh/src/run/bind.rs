@@ -273,7 +273,10 @@ impl<'a> Binding<'a> {
                     &target.address,
                     close_env && target.close_over_wire,
                 )?;
-                invite_at = target.invite_at;
+                // A served model joins only an env on a session; a pair env has none.
+                invite_at = target
+                    .invite_at
+                    .filter(|_| crate::lockstep::pair::env_over_session());
                 target.address
             }
 

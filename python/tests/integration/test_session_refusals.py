@@ -42,11 +42,11 @@ def test_session_clients_refuse_credentials_and_owner_shutdown() -> None:
         server.shutdown()
 
 
-def test_a_second_env_under_a_live_name_is_refused_at_construction() -> None:
+def test_a_second_env_at_a_serving_envs_address_is_refused_at_construction() -> None:
     server = rlmesh.EnvServer(Env(), ":0/env")
     server.start()
     try:
-        with pytest.raises(ConnectionError, match="participant env is already in"):
+        with pytest.raises(ConnectionError, match="serves the pair channel"):
             rlmesh.EnvServer(Env(), server.address)
     finally:
         server.shutdown()
@@ -61,11 +61,11 @@ class CountedEnv(Env):
         return super().step(action)
 
 
-def test_a_second_env_in_an_armed_session_can_be_driven() -> None:
+def test_two_served_envs_are_each_driven_at_their_own_address() -> None:
     envs = CountedEnv(), CountedEnv()
     first = rlmesh.EnvServer(envs[0], ":0/first")
     first.start()
-    second = rlmesh.EnvServer(envs[1], first.address.rsplit("/", 1)[0] + "/second")
+    second = rlmesh.EnvServer(envs[1], ":0/second")
     second.start()
     try:
         for address in (first.address, second.address, first.address):
@@ -78,10 +78,13 @@ def test_a_second_env_in_an_armed_session_can_be_driven() -> None:
     assert [env.steps for env in envs] == [2, 1]
 
 
-def test_a_driver_waiting_for_a_second_env_drives_it_once_it_serves() -> None:
-    first = rlmesh.EnvServer(Env(), ":0/first")
-    first.start()
-    address = first.address.rsplit("/", 1)[0] + "/second"
+def test_a_driver_waiting_for_an_env_drives_it_once_it_serves() -> None:
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    address = f"127.0.0.1:{port}/env"
     outcome: list[object] = []
 
     def drive() -> None:
@@ -94,14 +97,13 @@ def test_a_driver_waiting_for_a_second_env_drives_it_once_it_serves() -> None:
     driver = threading.Thread(target=drive)
     driver.start()
     time.sleep(0.5)
-    second = rlmesh.EnvServer(Env(), address)
-    second.start()
+    server = rlmesh.EnvServer(Env(), address)
+    server.start()
     try:
         driver.join(30)
         assert outcome == [0]
     finally:
-        second.shutdown()
-        first.shutdown()
+        server.shutdown()
 
 
 @pytest.mark.parametrize(

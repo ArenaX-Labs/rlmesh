@@ -376,7 +376,10 @@ async fn run_body(
     if let EnvKind::Adapted(adapter) = env {
         let mut owned = crate::binding::model::OwnedTarget::new(adapter, plan.close_env);
         let target = mode.call(|| owned.open(crate::binding::model::caller_port(port.clone())))?;
-        invite_at = target.invite_at;
+        // A served model joins only an env on a session; a pair env has none.
+        invite_at = target
+            .invite_at
+            .filter(|_| crate::lockstep::pair::env_over_session());
         over_wire = target.close_over_wire;
         env = EnvKind::Address(target.address);
         adapted = Some(owned);

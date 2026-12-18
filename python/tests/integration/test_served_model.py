@@ -396,7 +396,7 @@ def test_a_run_or_binding_borrows_a_sandbox_env_and_hands_it_back(
         assert env.step(0)[1] == 1.0
 
 
-def test_a_sandboxed_model_joins_a_sandbox_env_where_its_container_reaches_it(
+def test_a_sandboxed_model_drives_a_sandbox_env_its_container_may_not_reach(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import rlmesh
@@ -418,10 +418,7 @@ def test_a_sandboxed_model_joins_a_sandbox_env_where_its_container_reaches_it(
         monkeypatch.setattr(
             sandbox, "peer_session", lambda _info: "nowhere.invalid:7447"
         )
-        with pytest.raises(ConnectionError, match=r"nowhere\.invalid:7447"):
-            model.run(env)
-        with pytest.raises(ConnectionError, match=r"nowhere\.invalid:7447"):
-            model.bind(env)
+        assert model.run(env, seeds=[0]).total_steps == 3
         model.close()
 
 

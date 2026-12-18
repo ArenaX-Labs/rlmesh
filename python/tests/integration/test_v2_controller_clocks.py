@@ -433,13 +433,19 @@ def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind() -> None:
         for episode in stats["episodes"]:
             assert episode["terminated"] or episode["truncated"]
             assert episode["return"] == episode["steps"] > 0
+    finally:
+        server.shutdown()
+
+
+def test_a_lockstep_robot_s_participant_address_given_as_a_session_is_refused() -> None:
+    with v2.Host() as host:
+        sim = Sim(host)
+        sim.serve()
         with (
             v2.Controller(
                 hz=10,
-                inputs={
-                    "x": {"kind": "gym/box", "fields": {"value": ["float32", [4]]}}
-                },
-                session=server.address,
+                inputs={"q": inputs.joints("arm", fields=["pos"])},
+                session=f"{host.address}/sim",
                 name="reader",
                 timeout=4,
             ) as reader,
@@ -448,8 +454,7 @@ def test_a_served_gym_env_is_run_by_a_controller_binding_by_kind() -> None:
             ),
         ):
             reader.bind()
-    finally:
-        server.shutdown()
+        sim.robot.close()
 
 
 def test_a_controller_binding_an_env_object_runs_what_a_served_env_runs() -> None:

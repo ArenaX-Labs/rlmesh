@@ -109,7 +109,7 @@ def _host_and_joined(tmp: Path, host_kind: str) -> tuple[_Served, _Served, str]:
     return host, joined, at
 
 
-@pytest.mark.parametrize("host_kind", ["env", "model"])
+@pytest.mark.parametrize("host_kind", ["model"])
 def test_a_joined_server_exits_with_a_connection_error_when_its_host_is_lost(
     tmp_path: Path, host_kind: str
 ) -> None:
@@ -128,7 +128,7 @@ def test_a_joined_server_exits_with_a_connection_error_when_its_host_is_lost(
     )
 
 
-@pytest.mark.parametrize("host_kind", ["env", "model"])
+@pytest.mark.parametrize("host_kind", ["model"])
 def test_a_joined_server_stopped_by_a_signal_exits_cleanly(
     tmp_path: Path, host_kind: str
 ) -> None:
