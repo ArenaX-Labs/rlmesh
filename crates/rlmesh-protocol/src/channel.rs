@@ -52,8 +52,8 @@ pub use client::{
     Prepared,
 };
 pub use server::{
-    ChannelServer, Clients, EndReason, HandshakeAnswer, Inbound, Policy, QueryId, ServerConfig,
-    ServerCounters, ServerEvent,
+    ChannelServer, Clients, EndReason, HandshakeAnswer, Inbound, MAX_FEATURE_BYTES, MAX_FEATURES,
+    Policy, QueryId, ServerConfig, ServerCounters, ServerEvent,
 };
 
 /// How many handshakes an exclusive server holds unconfirmed at once; the oldest goes first.

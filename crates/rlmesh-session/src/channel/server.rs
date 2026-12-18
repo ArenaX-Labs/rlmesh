@@ -37,7 +37,8 @@ use crate::wire::{Answer, CtlError, CtlStatus, Operation, ParticipantId};
 /// The most bytes a handshake request may have; a larger one is dropped unread. The core reads
 /// as many and refuses a larger one readably.
 const MAX_HANDSHAKE_BYTES: usize = super::core::MAX_HANDSHAKE_REQUEST_BYTES;
-/// Handshake bytes queued before the server, sixteen of the largest; more are dropped.
+/// Handshake bytes held from the callback until their answer has gone out, sixteen of the
+/// largest; more are dropped.
 const HANDSHAKE_QUEUE_BYTES: usize = 16 * MAX_HANDSHAKE_BYTES;
 /// Clear replies (handshake answers and hints) on their way out at once; more are dropped
 /// unanswered, so a peer that stops reading cannot fill the blocking pool with them.
@@ -460,7 +461,9 @@ impl Shared {
     }
 
     /// Answers a handshake query, the reply sent as [`reply_clear`](Self::reply_clear) does.
-    fn handshake(&self, rng: &mut OsRng, query: Query, key: &str) {
+    /// Answers a handshake query; its `permit` (its bytes in the intake budget) is held until
+    /// the clear answer has gone out, so the budget covers every handshake still held.
+    fn handshake(&self, rng: &mut OsRng, query: Query, key: &str, permit: Permit) {
         let Some(payload) = query.payload() else {
             return;
         };
@@ -475,13 +478,13 @@ impl Shared {
             }
             answer.reply
         };
-        self.reply_clear(query, key.to_string(), reply);
+        self.reply_clear(query, key.to_string(), reply, Some(permit));
     }
 
     /// Answers `query` with the clear `reply` under `key` from a blocking thread, so a peer
     /// that stops reading never holds the serve loop; past [`MAX_CLEAR_REPLIES`] on their way
     /// out, it drops the query unanswered and counts it shed.
-    fn reply_clear<K>(&self, query: Query, key: K, reply: Vec<u8>)
+    fn reply_clear<K>(&self, query: Query, key: K, reply: Vec<u8>, permit: Option<Permit>)
     where
         K: TryInto<KeyExpr<'static>> + Send + 'static,
         <K as TryInto<KeyExpr<'static>>>::Error: Into<zenoh::Error>,
@@ -491,7 +494,7 @@ impl Shared {
             return;
         };
         tokio::task::spawn_blocking(move || {
-            let _slot = slot;
+            let (_slot, _permit) = (slot, permit);
             if let Err(err) = query.reply(key, ZBytes::from(reply)).express(true).wait() {
                 debug!(%err, "pair clear reply not sent");
             }
@@ -601,7 +604,7 @@ fn route(
             }
             ServerEvent::Hint { query, reply } => {
                 if let Some(held) = state.queries.remove(&query) {
-                    shared.reply_clear(held.query, shared.reply_key.clone(), reply);
+                    shared.reply_clear(held.query, shared.reply_key.clone(), reply, None);
                 }
             }
             ServerEvent::Finish { query } => {
@@ -798,8 +801,8 @@ async fn serve(
             () = cancel.cancelled() => break,
             Some((zid, open)) = queues.transports.recv() => shared.transport(zid, open),
             () = due => shared.tick(),
-            Some((query, _permit)) = queues.handshakes.recv() => {
-                shared.handshake(&mut rng, query, &handshake_key);
+            Some((query, permit)) = queues.handshakes.recv() => {
+                shared.handshake(&mut rng, query, &handshake_key, permit);
             }
             Some((query, permit)) = queues.requests.recv() => {
                 shared.arrive(&mut order, query, permit);

@@ -95,7 +95,7 @@ pub struct ServerConfig {
     pub limits: ChannelLimits,
     /// The bytes of replies it keeps per connection.
     pub reply_window_bytes: usize,
-    /// How many unconfirmed handshakes it holds (at least 1): when another arrives, the oldest
+    /// How many unconfirmed handshakes it holds (1 to [`MAX_CANDIDATES`]): when another arrives, the oldest
     /// is dropped, and a hello under it is answered with the clear hint to redial
     /// ([`read_retry_hint`](super::read_retry_hint)).
     pub candidates: usize,
@@ -146,6 +146,23 @@ impl ServerConfig {
     /// # Errors
     /// The reason, for an operator.
     pub fn check(&self) -> Result<(), String> {
+        let features = self.supports.len() + self.requires.len();
+        if features > MAX_FEATURES {
+            return Err(format!(
+                "{features} supported and required features; a server states at most {MAX_FEATURES}"
+            ));
+        }
+        if let Some(long) = self
+            .supports
+            .iter()
+            .chain(&self.requires)
+            .find(|feature| feature.len() > MAX_FEATURE_BYTES)
+        {
+            return Err(format!(
+                "a feature of {} bytes; each is at most {MAX_FEATURE_BYTES}",
+                long.len()
+            ));
+        }
         suite::check_policy(
             &self.suites,
             self.security == Security::Seal,
@@ -382,6 +399,11 @@ enum Dropped {
     Unauthenticated,
     Malformed,
 }
+
+/// The most features (supported and required together) a server states in its accept.
+pub const MAX_FEATURES: usize = 32;
+/// The longest feature a server states, in bytes.
+pub const MAX_FEATURE_BYTES: usize = 128;
 
 /// A handshake refused: the refusal, and whether its reply names the server's suites.
 struct Refusal {
@@ -764,7 +786,7 @@ impl ChannelServer {
     /// A server with static key `identity`, serving as `config` says.
     pub fn new(identity: StaticKeypair, mut config: ServerConfig) -> Self {
         config.limits.idle_timeout_ms = config.limits.idle_timeout_ms.max(MIN_IDLE_TIMEOUT_MS);
-        config.candidates = config.candidates.max(1);
+        config.candidates = config.candidates.clamp(1, MAX_CANDIDATES);
         let request_key = Arc::from(config.address.request_key());
         Self {
             identity,

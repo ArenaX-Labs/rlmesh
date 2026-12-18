@@ -49,7 +49,8 @@ pub struct ListenOptions {
     pub limits: Option<ChannelLimits>,
     /// How many clients it serves at once (`None`: exclusive for an env, shared for a model).
     pub policy: Option<Policy>,
-    /// How many handshakes it holds unconfirmed at once (`None`: as its policy suits, see
+    /// How many handshakes it holds unconfirmed at once, at most
+    /// [`MAX_CANDIDATES`](super::core::MAX_CANDIDATES) (`None`: as its policy suits, see
     /// [`Policy::candidates`]). A hello under one dropped for a newer one is answered with the
     /// hint to dial again.
     pub pending_handshakes: Option<usize>,

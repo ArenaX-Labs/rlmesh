@@ -399,3 +399,23 @@ fn push_varint(out: &mut Vec<u8>, mut n: u64) {
     }
     out.push(n as u8);
 }
+
+#[test]
+fn a_server_holds_at_most_its_bound_of_candidates_and_states_bounded_features() {
+    let mut config = ServerConfig::new(address(ServerKind::Model), Clients::Any);
+    config.candidates = 5000;
+    let server = ChannelServer::new(keypair(1), config.clone());
+    assert_eq!(server.config().candidates, MAX_CANDIDATES);
+    config.supports = (0..=MAX_FEATURES).map(|i| format!("f{i}")).collect();
+    assert!(config.check().unwrap_err().contains("at most 32"));
+    config.supports = vec!["x".repeat(MAX_FEATURE_BYTES + 1)];
+    assert!(config.check().unwrap_err().contains("at most 128"));
+    let mut rig = Rig::with(config);
+    let request = crafted(&rig, (1, &[1]), (1, &[1]), None);
+    let (err, _) = refusal(&mut rig, &request);
+    assert_eq!(
+        err.status,
+        CtlStatus::Unsupported,
+        "a misconfigured server refuses every handshake"
+    );
+}
