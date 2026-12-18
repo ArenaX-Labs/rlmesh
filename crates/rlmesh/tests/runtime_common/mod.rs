@@ -196,7 +196,7 @@ impl TestModel {
         Ok(PredictFrames {
             actions: frame(0),
             replay: (0..self.replay_frames)
-                .map(|i| frame(100 + i as u8))
+                .map(|i| frame(100u8.wrapping_add(i as u8)))
                 .collect(),
         })
     }

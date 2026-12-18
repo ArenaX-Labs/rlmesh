@@ -176,7 +176,9 @@ enum EnvPhase {
     Idle,
 }
 
-const HISTORY_BACKLOG_CAP: usize = 1023;
+/// The rows a lane buffers between predicts: the most history rows a chunk can need, plus the
+/// newest observation, which becomes the next predict's own.
+const HISTORY_BACKLOG_CAP: usize = rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY as usize;
 
 #[derive(Clone)]
 struct LaneAction {

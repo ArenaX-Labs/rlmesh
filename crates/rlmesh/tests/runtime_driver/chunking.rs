@@ -761,3 +761,51 @@ async fn every_lane_runs_only_the_cadence_of_a_longer_chunk() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_history_route_at_the_largest_cadence_delivers_every_row_of_a_chunk() {
+    let max = rlmesh::binding::runtime::MAX_REPLAN_EVERY;
+    for lanes in [1, 2] {
+        let model = TestModel {
+            replay_frames: max as usize - 1,
+            wants_history: true,
+            ..Default::default()
+        };
+        let schedule = rlmesh::binding::runtime::ChunkSchedule::new(max, 0, 1, None)
+            .expect("a valid schedule");
+        let hooks = Arc::new(RecordingHooks::default());
+        let report = if lanes == 1 {
+            new_driver(
+                one_episode_spec(),
+                TestEnv {
+                    terminal_after: max as usize + 10,
+                    ..Default::default()
+                },
+                model.clone(),
+                hooks,
+            )
+            .with_schedule(schedule)
+            .run()
+            .await
+        } else {
+            new_driver(
+                vector_spec(lanes, lanes as u64),
+                VectorTestEnv::new(vec![max as usize + 10; lanes]),
+                model.clone(),
+                hooks,
+            )
+            .with_schedule(schedule)
+            .run()
+            .await
+        };
+        report.unwrap_or_else(|err| panic!("{lanes} lanes: {err}"));
+        let ledger = model.ledger.lock().unwrap().clone();
+        let (rows, own) = &ledger[1];
+        assert_eq!(own.0, i64::from(max), "{lanes} lanes");
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            (1..i64::from(max)).collect::<Vec<_>>(),
+            "{lanes} lanes"
+        );
+    }
+}
