@@ -819,7 +819,7 @@ async fn a_scheduled_driver_runs_only_the_cadence_of_a_longer_chunk() {
 async fn a_model_that_keeps_its_frames_by_step_sees_only_the_frames_each_lane_ran() {
     let lengths = [4, 7, 5];
     let chunk = 3;
-    for delay in [0, 1] {
+    for (subset_step, delay) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
         let env = EchoVectorEnv::new(0, lengths.to_vec());
         let model = EchoModel {
             chunk,
@@ -827,7 +827,7 @@ async fn a_model_that_keeps_its_frames_by_step_sees_only_the_frames_each_lane_ra
             wants_history: true,
             ..Default::default()
         };
-        echo_run_delayed(env.clone(), model.clone(), 12, false, delay).await;
+        echo_run_delayed(env.clone(), model.clone(), 12, subset_step, delay).await;
         let mut kept: Vec<Vec<u8>> = model
             .ledger
             .lock()
@@ -844,8 +844,8 @@ async fn a_model_that_keeps_its_frames_by_step_sees_only_the_frames_each_lane_ra
                 checked += 1;
                 let Some(at) = kept.iter().position(|frames| frames.starts_with(&episode)) else {
                     panic!(
-                        "delay {delay}, lane {lane}: the model keeps the frames the lane ran, \
-                         {episode:?}, by step: {kept:?}"
+                        "subset_step {subset_step}, delay {delay}, lane {lane}: the model keeps \
+                         the frames the lane ran, {episode:?}, by step: {kept:?}"
                     );
                 };
                 kept.remove(at);
@@ -853,6 +853,40 @@ async fn a_model_that_keeps_its_frames_by_step_sees_only_the_frames_each_lane_ra
         }
         assert!(checked >= 6, "every lane rolled");
     }
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_take_chunk_starts_is_refused_before_the_first_reset() {
+    let lengths = [4, 7, 5];
+    let env = EchoVectorEnv::new(0, lengths.to_vec());
+    let model = EchoModel {
+        chunk: 3,
+        wants_history: true,
+        ignores_starts: true,
+        ..Default::default()
+    };
+    let spec = vector_spec(lengths.len(), 6);
+    let contract = contract(&spec);
+    let hooks = Arc::new(RecordingHooks::default());
+    let refused = rlmesh::binding::runtime::RuntimeDriver::new(
+        spec,
+        env.clone(),
+        model.clone(),
+        contract,
+        hooks,
+    )
+    .with_history(true)
+    .with_schedule(rlmesh::binding::runtime::ChunkSchedule::new(3, 0, 1, None).unwrap())
+    .run()
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("model.chunk_starts"), "{refused}");
+    assert!(model.rows.lock().unwrap().is_empty(), "no predict");
+    assert!(
+        (0..lengths.len()).all(|lane| env.lane_played(lane).is_empty()),
+        "no reset, no step"
+    );
 }
 
 #[tokio::test]

@@ -156,8 +156,13 @@ pub const PAIR_REPLIES: &str = "replies.several";
 pub const PAIR_ENV_PLAY: &str = "env.play";
 
 /// A pair env server hands an env that chunks itself its next actions
-/// ([`LockstepOp::Plan`](crate::wire::LockstepOp::Plan), and `LockstepPlay.plan_every`).
+/// ([`LockstepOp::Plan`](crate::wire::LockstepOp::Plan)), and plays such an env's chunks.
 pub const PAIR_ENV_CHUNK: &str = "env.chunk";
+
+/// A pair model server honours `ModelGroup.starts`: it drops the actions it recorded for a row
+/// from the step the driver says that row's next chunk starts at. A driver whose route may cut a
+/// chunk short of what the model returned requires it.
+pub const PAIR_MODEL_CHUNK_STARTS: &str = "model.chunk_starts";
 
 /// The features a pair env server of this build states in its accept.
 pub const PAIR_ENV_FEATURES: &[&str] = &[
@@ -168,7 +173,7 @@ pub const PAIR_ENV_FEATURES: &[&str] = &[
 ];
 
 /// The features a pair model server of this build states in its accept.
-pub const PAIR_MODEL_FEATURES: &[&str] = &[PAIR_REPLIES];
+pub const PAIR_MODEL_FEATURES: &[&str] = &[PAIR_REPLIES, PAIR_MODEL_CHUNK_STARTS];
 
 /// The features a pair client of this build states in its hello.
 pub const PAIR_CLIENT_FEATURES: &[&str] = &[PAIR_REPLIES];

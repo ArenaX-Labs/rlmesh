@@ -238,24 +238,52 @@ class _PredictOnly(Model):
         return np.zeros(1, np.float32)
 
 
-def test_a_served_model_with_no_chunked_predict_is_refused_before_a_reset() -> None:
+def _serve(model: Any) -> tuple[str, threading.Thread]:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    served = _PredictOnly()
     thread = threading.Thread(
-        target=served.serve, args=(f"127.0.0.1:{port}",), kwargs={"name": "policy"}
+        target=model.serve, args=(f"127.0.0.1:{port}",), kwargs={"name": "policy"}
     )
     thread.start()
+    return f"127.0.0.1:{port}/policy", thread
+
+
+@pytest.mark.parametrize(
+    ("served", "refusal"),
+    [
+        (_PredictOnly, "defines no predict_chunk"),
+        (
+            lambda: rlmesh.Model(lambda o: np.zeros(1, np.float32)),
+            "does not say it computes",
+        ),
+    ],
+    ids=["predict-only", "no-corners"],
+)
+def test_a_served_model_that_cannot_be_known_to_chunk_is_refused_before_a_reset(
+    served: Any, refusal: str
+) -> None:
+    model = served()
+    address, thread = _serve(model)
     try:
         env = WorldModel()
-        with pytest.raises(ValueError, match="predict_chunk"):
-            rlmesh.Model(f"127.0.0.1:{port}/policy").run(
-                env, seeds=[1], max_episode_steps=CAP
-            )
+        with pytest.raises(ValueError, match=refusal):
+            rlmesh.Model(address).run(env, seeds=[1], max_episode_steps=CAP)
         assert env.resets == 0
     finally:
-        served.close()
+        model.close()
+        thread.join()
+
+
+def test_a_served_model_that_lists_its_chunk_corner_runs() -> None:
+    model = Chunked()
+    address, thread = _serve(model)
+    try:
+        env = WorldModel()
+        result = rlmesh.Model(address).run(env, seeds=[1], max_episode_steps=CAP)
+        assert result.num_episodes == 1 and env.hand_stepped == 0
+    finally:
+        model.close()
         thread.join()
 
 

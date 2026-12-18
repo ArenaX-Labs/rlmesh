@@ -133,6 +133,7 @@ where
 
     let mut wants_history = false;
     let mut advisories = Vec::new();
+    let mut chunks = options.clock.has_chunk;
     if let Some(route_setup) = handler.route_setup() {
         let needs = route_setup
             .resolve_adapter(
@@ -146,6 +147,7 @@ where
             .await?;
         wants_history = needs.history.is_some();
         advisories = needs.advisories;
+        chunks = needs.chunks.or(chunks);
         let checked = options
             .clock
             .with_route_chunk(schedule, clock, needs.native_chunk)
@@ -153,6 +155,10 @@ where
                 options.clock.check_route(schedule, &clock, wants_history)?;
                 Ok((schedule, clock))
             });
+        let checked = checked.and_then(|route| {
+            needs_chunks(schedule.env_chunk(), chunks)?;
+            Ok(route)
+        });
         match checked {
             Ok(route) => (schedule, clock) = route,
             Err(refused) => {
@@ -162,6 +168,8 @@ where
                 return Err(refused);
             }
         }
+    } else {
+        needs_chunks(schedule.env_chunk(), chunks)?;
     }
 
     let spec = RuntimeSessionSpec {
@@ -708,6 +716,24 @@ fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeEr
         other => Error::Protocol(other.to_string()),
     };
     RuntimeError::env_rpc_with_recoverability(operation, 0, recoverable, source)
+}
+
+/// Refuses, before the first reset, a model that cannot be known to compute the chunks an env of
+/// `env_chunk` ticks needs ahead.
+fn needs_chunks(env_chunk: u32, chunks: Option<bool>) -> Result<()> {
+    match (env_chunk > 1, chunks) {
+        (true, Some(false)) => Err(Error::invalid_argument(format!(
+            "the model defines no predict_chunk() and replans every tick; the env plays \
+             {env_chunk} ticks per call and needs them ahead: give the model a predict_chunk() \
+             of at least {env_chunk} actions"
+        ))),
+        (true, None) => Err(Error::invalid_argument(format!(
+            "the env plays {env_chunk} ticks per call and needs them ahead, and the model does \
+             not say it computes chunks: a served model's describe must list predict_chunk or \
+             predict_chunk_batch among its corners (or declare native_chunk)"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn empty_report() -> RuntimeReport {

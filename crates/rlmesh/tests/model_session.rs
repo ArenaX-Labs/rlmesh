@@ -178,6 +178,10 @@ async fn a_served_model_is_a_handler_a_driver_drives_like_a_local_one() {
     let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
 
     let mut model = ServedModel::new(address, Duration::from_secs(10));
+    assert!(
+        model.takes_chunk_starts().await.unwrap(),
+        "a model server of this build states model.chunk_starts"
+    );
     let routes = model.route_setup().unwrap();
     routes
         .resolve_adapter(

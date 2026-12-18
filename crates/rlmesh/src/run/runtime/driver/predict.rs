@@ -175,6 +175,7 @@ where
             }
             group.predict = PredictState::None;
             let mut frames = prediction.frames;
+            let returned = frames.len();
             let in_phase = self.in_phase(group);
             if self.scheduled && !in_phase {
                 frames.truncate(self.schedule.replan_every() as usize);
@@ -184,6 +185,11 @@ where
             if group.per_lane.is_empty() {
                 if let Some(plan) = group.chunks.receive(executed) {
                     delays.push(plan.delay());
+                    if frames.len() < returned {
+                        group.cut_start = group
+                            .predict_step
+                            .map(|step| step + (plan.delay() + executed) as i64);
+                    }
                     group.replay.extend(frames);
                 }
             } else {

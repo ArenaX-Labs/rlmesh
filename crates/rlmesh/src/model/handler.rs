@@ -69,6 +69,9 @@ pub struct RouteNeeds {
     /// What the route's adapter resolve tolerated or applied (a zero-filled
     /// camera, an allowed projection): carried into the run's result.
     pub advisories: Vec<rlmesh_adapters::v1::Advisory>,
+    /// Whether the model computes chunks of actions (a chunk or chunk-batch corner); `None`
+    /// when the route cannot tell.
+    pub chunks: Option<bool>,
 }
 
 /// The frame windows a route keeps, answered on `ResolveAdapterResponse.history`.
@@ -253,6 +256,13 @@ pub trait ModelHandler: Send {
         Ok(None)
     }
 
+    /// Whether the model honours [`ModelObservation::starts`](crate::model::ModelObservation::starts):
+    /// a model served elsewhere says so in its server's accept; a handler answering in process
+    /// is handed the starts and honours them (the default).
+    async fn takes_chunk_starts(&mut self) -> Result<bool> {
+        Ok(true)
+    }
+
     /// The options this model adds to the env resets that start its episodes, obtained once
     /// when a run begins and called off the predict lock (see [`ModelResetOptions`]).
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {
@@ -406,6 +416,14 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
 
     async fn reported_execution_horizon(&mut self) -> Result<Option<u32>> {
         (**self).reported_execution_horizon().await
+    }
+
+    async fn reported_chunks(&mut self) -> Result<Option<bool>> {
+        (**self).reported_chunks().await
+    }
+
+    async fn takes_chunk_starts(&mut self) -> Result<bool> {
+        (**self).takes_chunk_starts().await
     }
 
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {

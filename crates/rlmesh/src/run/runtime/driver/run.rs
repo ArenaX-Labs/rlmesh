@@ -184,6 +184,19 @@ where
             }
         );
 
+        if self.scheduled && self.schedule.replan_every() > 1 && self.deliver_history {
+            let takes = self.model.lock().await.takes_chunk_starts().await;
+            if !takes.map_err(|err| RuntimeError::model_rpc(state.model_component_id(), err))? {
+                return Err(RuntimeError::InvalidSpec(format!(
+                    "the model's server does not state `{}`: this run replans every {} ticks and \
+                     may run fewer of a chunk than the model returned, and a model that reads \
+                     observation history must then be told where the next chunk starts; serve \
+                     the model with a build of this release",
+                    rlmesh_protocol::wire::version::PAIR_MODEL_CHUNK_STARTS,
+                    self.schedule.replan_every()
+                )));
+            }
+        }
         self.needs = self.hooks.stream_needs(&state.env_context());
         self.renders = self.needs.renders;
         let transport = self.stream_plan()?;

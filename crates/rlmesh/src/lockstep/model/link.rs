@@ -503,6 +503,15 @@ pub struct ModelLink {
 }
 
 impl ModelLink {
+    /// Whether the model's server stated `feature` in its accept.
+    pub fn supports(&self, feature: &str) -> bool {
+        self.connection
+            .accept()
+            .supports
+            .iter()
+            .any(|stated| stated == feature)
+    }
+
     /// Sends one request and waits for its reply and what the model measured answering it, up
     /// to `timeout` ([`DEFAULT_TIMEOUT`] when `None`) from this call, queueing behind other
     /// requests included. Past it the request is cancelled on the server and this fails with

@@ -309,7 +309,8 @@ impl ServedModel {
 }
 
 /// Whether a describe envelope's model computes chunks of actions (a `predict_chunk` or
-/// `predict_chunk_batch` corner); `None` when it lists no corners.
+/// `predict_chunk_batch` corner); `None` when it lists no corners, or an empty list: it has not
+/// said.
 pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
     if envelope.trim().is_empty() {
         return Ok(None);
@@ -319,6 +320,7 @@ pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
     Ok(envelope
         .get("corners")
         .and_then(serde_json::Value::as_array)
+        .filter(|corners| !corners.is_empty())
         .map(|corners| {
             corners
                 .iter()
@@ -541,6 +543,13 @@ impl ModelHandler for ServedModel {
         Ok(ServedModel::chunks(self).await?)
     }
 
+    async fn takes_chunk_starts(&mut self) -> crate::Result<bool> {
+        let connection = self.remote.connection().await?;
+        Ok(connection
+            .link
+            .supports(rlmesh_session::wire::version::PAIR_MODEL_CHUNK_STARTS))
+    }
+
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {
         self.remote
             .reset_options
@@ -609,7 +618,15 @@ impl ModelRouteSetup for ServedRoutes {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(env_id.to_string(), space.clone());
         }
+        let chunks = match resolved.native_chunk {
+            Some(_) => Some(true),
+            None => match self.0.call(ModelRequest::Describe).await? {
+                ModelReply::Described(json) => envelope_chunks(&json)?,
+                other => return Err(unexpected(&other).into()),
+            },
+        };
         Ok(crate::model::handler::RouteNeeds {
+            chunks,
             native_chunk: resolved.native_chunk,
             history: resolved
                 .history
@@ -678,5 +695,26 @@ mod tests {
             assert!(read(&format!(r#"{{"execution_horizon":{bad}}}"#)).is_err());
         }
         assert!(read("broken").is_err());
+    }
+
+    #[test]
+    fn a_describe_says_it_chunks_only_by_listing_its_corners() {
+        use super::envelope_chunks as chunks;
+        assert_eq!(chunks("").unwrap(), None, "blank: unknown");
+        assert_eq!(chunks("{}").unwrap(), None, "no corners: unknown");
+        assert_eq!(
+            chunks(r#"{"corners":[]}"#).unwrap(),
+            None,
+            "empty corners: unknown"
+        );
+        assert_eq!(chunks(r#"{"corners":["predict"]}"#).unwrap(), Some(false));
+        assert_eq!(
+            chunks(r#"{"corners":["predict","predict_chunk"]}"#).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            chunks(r#"{"corners":["predict_chunk_batch"]}"#).unwrap(),
+            Some(true)
+        );
     }
 }

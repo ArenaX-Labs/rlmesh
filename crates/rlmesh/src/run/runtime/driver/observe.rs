@@ -252,6 +252,9 @@ where
             msg.history = std::mem::take(&mut group.history);
             record_history_rows(telemetry, &msg);
         }
+        if let Some(start) = group.cut_start.take() {
+            msg.starts = (0..msg.num_envs as u32).map(|row| (row, start)).collect();
+        }
         Some(msg)
     }
 

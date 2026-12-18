@@ -1027,6 +1027,8 @@ pub struct EchoModel {
     pub ledger: Arc<Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<i64, u8>>>>,
     /// Episodes the driver evicted, and those a later predict carried again.
     pub evicted: Arc<Mutex<Vec<String>>>,
+    /// Says it does not honour chunk starts, as a model server of an earlier build.
+    pub ignores_starts: bool,
     pub revived: Arc<Mutex<Vec<String>>>,
 }
 
@@ -1034,6 +1036,10 @@ pub struct EchoModel {
 impl ModelHandler for EchoModel {
     async fn predict(&mut self, observation: ModelObservation) -> rlmesh::Result<Vec<SpaceValue>> {
         Ok(self.predict_chunked(observation).await?.actions)
+    }
+
+    async fn takes_chunk_starts(&mut self) -> rlmesh::Result<bool> {
+        Ok(!self.ignores_starts)
     }
 
     async fn reset_adapter(

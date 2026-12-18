@@ -77,11 +77,13 @@ where
         group.pending_roll.clear();
         group.predict_lanes.clear();
         group.chunks.restart();
+        group.cut_start = None;
         group.since_reset = 0;
         Self::drop_play(group);
         for lane in &mut group.per_lane {
             lane.replay.clear();
             lane.history.clear();
+            lane.cut_start = None;
             lane.chunks.restart();
         }
         let request = EnvResetRequest {
@@ -709,6 +711,7 @@ pub(super) fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Itera
         if group.per_lane.is_empty() {
             group.replay.clear();
             group.ahead.clear();
+            group.cut_start = None;
             group.chunks.restart();
             if matches!(group.predict, PredictState::Wanted(_)) {
                 group.predict = PredictState::None;
