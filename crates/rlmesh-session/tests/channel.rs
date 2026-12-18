@@ -625,8 +625,7 @@ fn gated_echo(
 /// 32 MiB each way through a link of 8 MiB/s: the round trip takes longer than the idle timeout,
 /// and keep-alives and their acknowledgements cross while the request uploads and while the
 /// answer downloads. One worker runs client and server, so a send that held its worker for a
-/// transfer would stop them. (Zenoh closes a link whose blocking push of one message takes over
-/// 5 s, so one leg cannot be made slower than that.)
+/// transfer would stop them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn thirty_two_mebibytes_each_way_on_a_slow_link_and_keep_alives_cross_both_legs() {
     let (arrived, release) = (
@@ -663,6 +662,29 @@ async fn thirty_two_mebibytes_each_way_on_a_slow_link_and_keep_alives_cross_both
         downloading >= 2,
         "{downloading} keep-alives reached the server while 32 MiB downloaded"
     );
+    assert_eq!(serving.live(), vec![client.generation()]);
+    assert!(client.is_open());
+}
+
+/// One 24 MiB request through a link of 2 MiB/s: pushing it takes Zenoh well over its default
+/// 5 s for one blocking message, which a pair's link allows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_request_on_a_slow_link_keeps_the_link() {
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
+        options(),
+    )
+    .await
+    .unwrap();
+    let proxy = Throttle::start(serving.address().unwrap().base, 2 << 20).await;
+    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    let big = Bytes::from(vec![7_u8; 24 << 20]);
+    let answer = client.call(step(1, big)).await.unwrap();
+    assert_eq!(frame(&answer).as_ref(), b"ok");
     assert_eq!(serving.live(), vec![client.generation()]);
     assert!(client.is_open());
 }

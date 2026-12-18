@@ -14,17 +14,20 @@ use std::time::Duration;
 
 use super::Error;
 use super::client::{Connection, DialOptions};
-use super::core::{Address as ChannelAddress, Clients, Policy, ServerConfig};
+use super::core::{
+    Address as ChannelAddress, Clients, DEFAULT_MAX_MESSAGE_BYTES, Policy, ServerConfig,
+};
 use super::server::{Handler, Serving};
 use crate::address::{
     Address, AddressKey, HOST_IDENTITY_VAR, KeyFile, Placement, SessionAddress, TENANT, joinable,
-    launched_identity, open_listener, open_one_link, well_known_port,
+    launched_identity, open_listener_tuned, open_one_link, well_known_port,
 };
 use crate::auth::HostIdentity;
 use crate::crypto::Security;
+use crate::crypto::sealed::OVERHEAD;
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::transport::Transport;
+use crate::transport::{Transport, TransportTuning};
 use crate::wire::{ChannelLimits, ParticipantId, ServerKind, TenantId};
 
 /// How a server started by [`listen`] runs. The default listens on loopback and admits only
@@ -73,6 +76,39 @@ impl Drop for Listening {
                 let _ = transport.close().await;
             });
         }
+    }
+}
+
+/// The slowest link, in bytes a second, over which a pair's largest message is pushed before
+/// Zenoh gives up on the link.
+const FLOOR_RATE: u64 = 1 << 20;
+/// Zenoh's own wait for one blocking message, kept as a margin on top of the transfer.
+const BLOCK_MARGIN: Duration = Duration::from_secs(5);
+/// The longest a pair's link waits on one message, whatever its limit.
+const MAX_BLOCK_WAIT: Duration = Duration::from_secs(600);
+
+/// How long a pair's link lets one message of `limit` bytes take to be pushed: the transfer at
+/// [`FLOOR_RATE`] and a margin, at most [`MAX_BLOCK_WAIT`].
+pub(super) fn block_wait(limit: u32) -> Duration {
+    let sealed = u64::from(limit) + OVERHEAD as u64;
+    let transfer = Duration::from_millis(sealed.saturating_mul(1000) / FLOOR_RATE);
+    (BLOCK_MARGIN + transfer).min(MAX_BLOCK_WAIT)
+}
+
+/// A pair server's link settings: room on its sends for its largest message on a slow link.
+pub(super) fn server_tuning(limit: u32) -> TransportTuning {
+    TransportTuning {
+        block_wait: Some(block_wait(limit)),
+        ..TransportTuning::default()
+    }
+}
+
+/// A pair client's link settings: it learns the server's limit only in the accept, after the
+/// link is up, so its sends get room for the default limit.
+pub(super) fn client_tuning() -> TransportTuning {
+    TransportTuning {
+        block_wait: Some(block_wait(DEFAULT_MAX_MESSAGE_BYTES)),
+        ..TransportTuning::default()
     }
 }
 
@@ -171,7 +207,11 @@ pub async fn listen<H: Handler>(
             .map_err(|err| SessionError::Config(err.to_string()))?,
     };
     let password = gated.then(|| identity.link_password());
-    let (transport, base) = open_listener(base, password.as_ref()).await?;
+    let limit = options
+        .limits
+        .map_or(DEFAULT_MAX_MESSAGE_BYTES, |limits| limits.max_message_bytes);
+    let (transport, base) =
+        open_listener_tuned(base, password.as_ref(), server_tuning(limit)).await?;
     let key = AddressKey::of(&identity);
     let session = SessionAddress {
         key: Some(key.clone()),
@@ -246,7 +286,7 @@ pub async fn connect(
     let (transport, owned) = match ridden {
         Some(transport) => (transport, false),
         None => (
-            open_one_link(session.base, session.link_auth(), deadline)
+            open_one_link(session.base, session.link_auth(), deadline, client_tuning())
                 .await
                 .map_err(|err| match err {
                     SessionError::Zenoh(_) => Error::NoServer {
@@ -273,3 +313,25 @@ pub async fn connect(
 
 /// How long [`connect`] waits for a server by default.
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pairs_link_waits_for_its_largest_message_at_the_floor_rate_up_to_a_cap() {
+        let default = block_wait(DEFAULT_MAX_MESSAGE_BYTES);
+        assert!(default >= Duration::from_secs(69), "{default:?}");
+        assert!(default < Duration::from_secs(70), "{default:?}");
+        assert_eq!(block_wait(0), BLOCK_MARGIN);
+        assert_eq!(block_wait(u32::MAX), MAX_BLOCK_WAIT);
+        let server = server_tuning(DEFAULT_MAX_MESSAGE_BYTES);
+        assert_eq!(server.block_wait, Some(default));
+        assert_eq!(client_tuning().block_wait, Some(default));
+        assert_eq!(
+            TransportTuning::default().block_wait,
+            None,
+            "a robot session's links keep Zenoh's wait"
+        );
+    }
+}

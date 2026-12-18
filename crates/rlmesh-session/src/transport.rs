@@ -222,6 +222,10 @@ pub struct TransportTuning {
     pub open_timeout: Option<Duration>,
     /// The embedded host's link gate (Zenoh `usrpwd`).
     pub link: Option<LinkAuth>,
+    /// How long one reliable message may wait to be queued before Zenoh closes the link;
+    /// `None` keeps Zenoh's 5 s. The wait covers the whole message, not each batch, so a
+    /// large message on a slow link needs at least its size over the link's rate.
+    pub block_wait: Option<Duration>,
 }
 
 /// The `usrpwd` gate of an embedded host's links: the password
@@ -257,6 +261,7 @@ impl Default for TransportTuning {
             connect_timeout: None,
             open_timeout: None,
             link: None,
+            block_wait: None,
         }
     }
 }
@@ -444,6 +449,15 @@ pub fn zenoh_config(
             &mut config,
             "transport/link/tx/queue/congestion_control/drop/wait_before_drop",
             wait.as_micros().to_string(),
+        )?;
+    }
+    if let Some(wait) = tuning.block_wait {
+        set(
+            &mut config,
+            "transport/link/tx/queue/congestion_control/block/wait_before_close",
+            i64::try_from(wait.as_micros())
+                .unwrap_or(i64::MAX)
+                .to_string(),
         )?;
     }
     if let Some(link) = &tuning.link {
@@ -903,6 +917,7 @@ mod tests {
             connect_timeout: None,
             open_timeout: Some(Duration::from_secs(25)),
             link: None,
+            block_wait: Some(Duration::from_secs(70)),
         };
         let endpoints = Endpoints {
             listen: vec!["tcp/127.0.0.1:0".into()],
@@ -921,6 +936,10 @@ mod tests {
         assert_eq!(get("mode"), "\"peer\"");
         assert_eq!(get("transport/unicast/open_timeout"), "25000");
         assert_eq!(get("transport/link/tx/queue/size/interactive_high"), "16");
+        assert_eq!(
+            get("transport/link/tx/queue/congestion_control/block/wait_before_close"),
+            "70000000"
+        );
         for other in ["control", "real_time", "data", "data_low"] {
             assert_eq!(
                 get(&format!("transport/link/tx/queue/size/{other}")),
@@ -940,6 +959,11 @@ mod tests {
         assert_eq!(get("listen/endpoints"), "[]");
         assert!(get("connect/endpoints").contains("tcp/10.0.0.1:7447"));
         assert_eq!(get("connect/timeout_ms"), "2000");
+        assert_eq!(
+            get("transport/link/tx/queue/congestion_control/block/wait_before_close"),
+            "5000000",
+            "keeps Zenoh's default"
+        );
     }
 
     #[test]

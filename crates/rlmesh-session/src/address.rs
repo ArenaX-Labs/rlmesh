@@ -30,7 +30,7 @@ mod host_keys;
 mod hosting;
 
 pub(crate) use host_keys::KeyFile;
-pub(crate) use hosting::open_one_link;
+pub(crate) use hosting::{open_listener_tuned, open_one_link};
 
 pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_auth, write_private};
 #[cfg(feature = "record")]

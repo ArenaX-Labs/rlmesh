@@ -273,13 +273,15 @@ pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, S
         })
 }
 
-/// [`open_client`] with one link for every class: a pair channel's client.
+/// [`open_client`] with one link for every class and `tuning`'s link settings: a pair
+/// channel's client.
 pub(crate) async fn open_one_link(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
+    tuning: TransportTuning,
 ) -> Result<Transport, SessionError> {
-    open_client(base, link, deadline, true).await
+    open_client_tuned(base, link, deadline, true, tuning).await
 }
 
 pub(super) async fn open_client(
@@ -287,6 +289,16 @@ pub(super) async fn open_client(
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
     one_link: bool,
+) -> Result<Transport, SessionError> {
+    open_client_tuned(base, link, deadline, one_link, TransportTuning::default()).await
+}
+
+async fn open_client_tuned(
+    base: SocketAddr,
+    link: Option<LinkAuth>,
+    deadline: tokio::time::Instant,
+    one_link: bool,
+    tuning: TransportTuning,
 ) -> Result<Transport, SessionError> {
     let delayed = async {
         tokio::time::sleep(PROBE_AFTER).await;
@@ -300,7 +312,7 @@ pub(super) async fn open_client(
     };
     tokio::select! {
         biased;
-        joined = join_client(base, link, deadline, one_link) => match joined {
+        joined = join_client(base, link, deadline, one_link, tuning) => match joined {
             Ok(transport) => Ok(transport),
             Err(error) => match tokio::time::timeout_at(deadline, foreign_at(base)).await {
                 Ok(Some(foreign)) => Err(not_session(base, foreign)),
@@ -316,6 +328,7 @@ async fn join_client(
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
     one_link: bool,
+    base_tuning: TransportTuning,
 ) -> Result<Transport, SessionError> {
     let open = |link, until: tokio::time::Instant| {
         let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -323,7 +336,7 @@ async fn join_client(
             client: true,
             open_timeout: Some(left.max(Duration::from_millis(1))),
             link,
-            ..TransportTuning::default()
+            ..base_tuning.clone()
         };
         async move {
             let config = if one_link {
@@ -548,6 +561,15 @@ pub async fn open_listener(
     base: SocketAddr,
     password: Option<&zeroize::Zeroizing<String>>,
 ) -> Result<(Transport, SocketAddr), SessionError> {
+    open_listener_tuned(base, password, TransportTuning::default()).await
+}
+
+/// [`open_listener`] with `tuning`'s link settings besides the gate: a pair server's listener.
+pub(crate) async fn open_listener_tuned(
+    base: SocketAddr,
+    password: Option<&zeroize::Zeroizing<String>>,
+    tuning: TransportTuning,
+) -> Result<(Transport, SocketAddr), SessionError> {
     #[cfg(unix)]
     crate::transport::allow_listener_files();
     let dictionary = password.map(dictionary).transpose()?;
@@ -558,7 +580,7 @@ pub async fn open_listener(
                 password: password.clone(),
                 dictionary: Some(dictionary),
             }),
-        ..TransportTuning::default()
+        ..tuning
     };
     let open = |base| TransportConfig::host_tcp(base).with_tuning(tuning.clone());
     let opened = if base.port() == 0 {
