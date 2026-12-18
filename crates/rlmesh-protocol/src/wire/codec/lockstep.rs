@@ -28,6 +28,10 @@ pub(super) fn endpoint_timing_to_pb(t: &EndpointTiming) -> pb::EndpointTiming {
         held_episodes: t.held_episodes,
         held_state_bytes: t.held_state_bytes,
         lane_skew_ns: t.lane_skew_ns,
+        prepare_ns: t.prepare_ns,
+        lock_wait_ns: t.lock_wait_ns,
+        forward_ns: t.forward_ns,
+        rows: t.rows,
     }
 }
 
@@ -43,6 +47,10 @@ pub(super) fn endpoint_timing_from_pb(t: pb::EndpointTiming) -> EndpointTiming {
         held_episodes: t.held_episodes,
         held_state_bytes: t.held_state_bytes,
         lane_skew_ns: t.lane_skew_ns,
+        prepare_ns: t.prepare_ns,
+        lock_wait_ns: t.lock_wait_ns,
+        forward_ns: t.forward_ns,
+        rows: t.rows,
     }
 }
 

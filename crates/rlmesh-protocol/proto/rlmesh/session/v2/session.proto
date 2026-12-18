@@ -1315,6 +1315,15 @@ message EndpointTiming {
   optional uint64 held_state_bytes = 9;
   // Env: straggler skew across a vector env's lanes.
   optional uint64 lane_skew_ns = 10;
+  // Model: the stages of the model call the request rode in, measured where the model
+  // runs. prepare_ns and forward_ns are sub-spans of user_ns: the model's prepare stage,
+  // outside its lock, and its forward, under it (prepare_ns is absent for a model
+  // without one). lock_wait_ns is a sub-span of queue_ns: the wait for the prepare stage
+  // to be free and then for the lock. rows counts the lanes the call carried.
+  optional uint64 prepare_ns = 11;
+  optional uint64 lock_wait_ns = 12;
+  optional uint64 forward_ns = 13;
+  optional uint32 rows = 14;
 }
 
 // Leaf slabs of N rows: one per leaf of the space, row-major.

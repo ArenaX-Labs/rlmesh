@@ -80,6 +80,20 @@ fn model_messages_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), (reply, Some(timing)));
     }
+    let staged = EndpointTiming {
+        user_ns: Some(30),
+        queue_ns: Some(12),
+        prepare_ns: Some(10),
+        lock_wait_ns: Some(4),
+        forward_ns: Some(20),
+        rows: Some(64),
+        ..EndpointTiming::default()
+    };
+    let reply = ModelReply::Predicted(vec![Ok(vec![slab(5)])]);
+    let decoded = decode_model_reply(Bytes::copy_from_slice(
+        g.add("model_reply", &encode_model_reply(&reply, Some(&staged))),
+    ));
+    assert_eq!(decoded.expect("decode"), (reply, Some(staged)));
     assert!(malformed(
         decode_model_request(Bytes::new()),
         "model request",
