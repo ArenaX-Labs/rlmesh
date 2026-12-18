@@ -1074,6 +1074,19 @@ fn command_values() -> Vec<(String, Value)> {
     vec![("arm".into(), Value::Tensor(tensor))]
 }
 
+/// [`COMMAND_ONLY`] with chunks that live 500 ms, so a loaded machine's transit and clock error
+/// cannot expire one on its way.
+const LONG_CHUNKS: &str = r#"{
+    "hz": 50,
+    "actions": {"arm": {"kind": "joints", "at": "arm", "command": "position",
+                        "hz": 100, "chunk": 50}}
+}"#;
+
+fn long_chunk_values() -> Vec<(String, Value)> {
+    let tensor = Tensor::from_f64(DType::F32, vec![50, 6], &[0.0; 300]);
+    vec![("arm".into(), Value::Tensor(tensor))]
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_chunk_after_an_explicit_acquire_is_accepted() {
     let world = World::start().await;
@@ -1086,16 +1099,27 @@ async fn the_first_chunk_after_an_explicit_acquire_is_accepted() {
         let options = RunOptions::named(&id).robot("ur10e").expect("robot");
         let controller = Controller::bind(
             Arc::new(p),
-            &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
+            &ControllerSpec::parse(LONG_CHUNKS).expect("controller"),
             &options,
             ControllerConfig::default(),
         )
         .await
         .expect("bind");
-        controller.acquire().await.expect("acquire");
+        let leases = controller.acquire().await.expect("acquire");
+        wait_until("the robot's view to carry the granted lease", || {
+            let view = robot.participant().authority();
+            leases.iter().all(|lease| {
+                view.as_ref()
+                    .and_then(|view| view.lease(lease.channel))
+                    .is_some_and(|held| held.token == lease.token)
+            })
+        })
+        .await;
         let before = robot.edge_stats("arm").expect("stats").accepted;
         let now = controller.participant().session_now_ns();
-        controller.send(&command_values(), &[], now).expect("send");
+        controller
+            .send(&long_chunk_values(), &[], now)
+            .expect("send");
         wait_until("the first chunk reaches the edge", || {
             let stats = robot.edge_stats("arm").expect("stats");
             stats.accepted > before || stats.rejected_total() > 0
