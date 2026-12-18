@@ -202,7 +202,7 @@ pub enum LockstepOp {
     /// Is the route to the env up?
     Probe,
     /// Play a chunk of ticks (a pair only).
-    Play(LockstepPlay),
+    Play(Box<LockstepPlay>),
     /// Hand an env that chunks itself its next actions (a pair only).
     Plan(LockstepPlan),
 }

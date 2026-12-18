@@ -162,7 +162,7 @@ pub(super) fn lockstep_request_to_pb(request: &LockstepRequest) -> pb::LockstepR
         }),
         LockstepOp::Render(lane) => Op::Render(*lane),
         LockstepOp::Probe => Op::Probe(pb::LockstepProbe {}),
-        LockstepOp::Play(play) => Op::Play(play_to_pb(play)),
+        LockstepOp::Play(play) => Op::Play(Box::new(play_to_pb(play))),
         LockstepOp::Plan(plan) => Op::Plan(pb::LockstepPlan {
             lanes: plan.lanes.clone(),
             count: plan.count,
@@ -210,7 +210,7 @@ pub(super) fn lockstep_request_from_pb(
         }
         Some(Op::Render(lane)) => LockstepOp::Render(lane),
         Some(Op::Probe(_)) => LockstepOp::Probe,
-        Some(Op::Play(play)) => LockstepOp::Play(play_from_pb(play)?),
+        Some(Op::Play(play)) => LockstepOp::Play(Box::new(play_from_pb(*play)?)),
         Some(Op::Plan(plan)) => LockstepOp::Plan(LockstepPlan {
             lanes: plan.lanes,
             count: plan.count,

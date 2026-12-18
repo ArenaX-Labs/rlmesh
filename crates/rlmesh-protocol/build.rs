@@ -10,6 +10,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .bytes(["."])
         // `HashMap` needs `std`.
         .btree_map(["."])
+        // A play's request is several times a step's: boxed, so every request is not its size.
+        .boxed(".rlmesh.session.v2.LockstepRequest.op.play")
         .file_descriptor_set_path(out.join("session_descriptor.bin"))
         .compile_protos(&[proto.join("rlmesh/session/v2/session.proto")], &[proto])?;
     Ok(())

@@ -619,10 +619,23 @@ pub(crate) fn describe(
     })
 }
 
-/// A play's interim replies, as the channel's answers to its request.
-struct Streamed(Answers);
+/// Plays `play`, its interim replies as `answers`, and returns its last.
+async fn stream(
+    handler: &dyn LockstepHandler,
+    play: rlmesh_session::wire::LockstepPlay,
+    answers: &mut Answers,
+) -> LockstepResult {
+    let cancel = answers.token();
+    match handler.play(play, &mut Streamed(answers), &cancel).await {
+        Ok(ticks) => LockstepResult::Ticks(Box::new(ticks)),
+        Err(err) => failure(&err),
+    }
+}
 
-impl TickOut for Streamed {
+/// A play's interim replies, as the channel's answers to its request.
+struct Streamed<'a>(&'a mut Answers);
+
+impl TickOut for Streamed<'_> {
     fn send(&mut self, ticks: rlmesh_session::wire::LockstepTicks) -> Result<(), GymError> {
         self.0
             .send(Answer::Env(LockstepResponse {
@@ -782,16 +795,8 @@ impl PairShared {
             return;
         };
         let result = match op {
-            LockstepOp::Play(play) => {
-                let cancel = answers.token();
-                let mut out = Streamed(answers);
-                let last = handler.play(play, &mut out, &cancel).await;
-                answers = out.0;
-                match last {
-                    Ok(ticks) => LockstepResult::Ticks(Box::new(ticks)),
-                    Err(err) => failure(&err),
-                }
-            }
+            // Boxed, so a step's task is not sized for a play's state.
+            LockstepOp::Play(play) => Box::pin(stream(handler.as_ref(), *play, &mut answers)).await,
             op => run(handler.as_ref(), op, arrived).await,
         };
         // The answer goes out before the ticket ends, so a stopping server that waits for an
@@ -1035,7 +1040,7 @@ impl PairLink {
         };
         let operation = Operation::Env(LockstepRequest {
             request_id: 0,
-            op: LockstepOp::Play(play),
+            op: LockstepOp::Play(Box::new(play)),
         });
         let mut replies = tokio::select! {
             replies = connection.request(operation) => {

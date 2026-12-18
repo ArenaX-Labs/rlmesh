@@ -10,28 +10,31 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::Notify;
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Entry {
-    lanes: Option<Arc<[u32]>>,
+    whole: bool,
     generation: u32,
-}
-
-impl Entry {
-    fn beside(&self, before: &Entry) -> bool {
-        match (&self.lanes, &before.lanes) {
-            (Some(mine), Some(theirs)) => {
-                before.generation == self.generation
-                    && !mine.iter().any(|lane| theirs.contains(lane))
-            }
-            _ => false,
-        }
-    }
 }
 
 #[derive(Default)]
 struct State {
     next: u64,
     unfinished: BTreeMap<u64, Entry>,
+    /// The lanes of each unfinished lane-scoped call, kept apart so a whole call's entry stays
+    /// small.
+    lanes: BTreeMap<u64, Box<[u32]>>,
+}
+
+impl State {
+    fn beside(&self, at: u64, me: Entry, before_at: u64, before: Entry) -> bool {
+        if me.whole || before.whole || before.generation != me.generation {
+            return false;
+        }
+        match (self.lanes.get(&at), self.lanes.get(&before_at)) {
+            (Some(mine), Some(theirs)) => !mine.iter().any(|lane| theirs.contains(lane)),
+            _ => false,
+        }
+    }
 }
 
 /// An env's queue of calls.
@@ -57,8 +60,11 @@ impl Admission {
         let mut state = self.lock();
         let at = state.next;
         state.next += 1;
-        let lanes = lanes.map(Arc::from);
-        state.unfinished.insert(at, Entry { lanes, generation });
+        let whole = lanes.is_none();
+        if let Some(lanes) = lanes {
+            state.lanes.insert(at, lanes.into_boxed_slice());
+        }
+        state.unfinished.insert(at, Entry { whole, generation });
         drop(state);
         self.changed.notify_waiters();
         Ticket {
@@ -69,13 +75,13 @@ impl Admission {
 
     fn may_run(&self, at: u64) -> bool {
         let state = self.lock();
-        let Some(me) = state.unfinished.get(&at) else {
+        let Some(&me) = state.unfinished.get(&at) else {
             return true;
         };
         state
             .unfinished
             .range(..at)
-            .all(|(_, before)| me.beside(before))
+            .all(|(&before_at, &before)| state.beside(at, me, before_at, before))
     }
 
     /// Whether no call is queued or running.
@@ -119,7 +125,10 @@ impl Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        self.admission.lock().unfinished.remove(&self.at);
+        let mut state = self.admission.lock();
+        state.unfinished.remove(&self.at);
+        state.lanes.remove(&self.at);
+        drop(state);
         self.admission.changed.notify_waiters();
     }
 }

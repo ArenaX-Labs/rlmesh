@@ -206,7 +206,10 @@ fn plays_ticks_and_plans_round_trip() {
         count: 3,
         commands,
     };
-    for op in [LockstepOp::Play(play.clone()), LockstepOp::Plan(plan)] {
+    for op in [
+        LockstepOp::Play(Box::new(play.clone())),
+        LockstepOp::Plan(plan),
+    ] {
         let request = LockstepRequest { request_id: 6, op };
         let buf = Bytes::from(encode_lockstep_request(&request));
         g.add("lockstep_request", &buf);
@@ -255,7 +258,7 @@ fn plays_ticks_and_plans_round_trip() {
     let refused = |play: LockstepPlay, why: &str| {
         let request = LockstepRequest {
             request_id: 6,
-            op: LockstepOp::Play(play),
+            op: LockstepOp::Play(Box::new(play)),
         };
         malformed(
             decode_lockstep_request(Bytes::from(encode_lockstep_request(&request))),

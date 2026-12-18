@@ -1034,7 +1034,7 @@ mod play {
         let gym = served(Arc::new(Ticker::new(1, 1000)));
         Operation::Env(LockstepRequest {
             request_id: 0,
-            op: LockstepOp::Play(play(&gym, Vec::new(), 0, count)),
+            op: LockstepOp::Play(Box::new(play(&gym, Vec::new(), 0, count))),
         })
     }
 
