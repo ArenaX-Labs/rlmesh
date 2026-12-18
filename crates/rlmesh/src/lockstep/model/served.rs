@@ -618,12 +618,14 @@ impl ModelRouteSetup for ServedRoutes {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(env_id.to_string(), space.clone());
         }
+        let chunking = crate::clock::declared_env_chunk(env_contract).is_ok_and(|chunk| chunk > 1);
         let chunks = match resolved.native_chunk {
             Some(_) => Some(true),
-            None => match self.0.call(ModelRequest::Describe).await? {
+            None if chunking => match self.0.call(ModelRequest::Describe).await? {
                 ModelReply::Described(json) => envelope_chunks(&json)?,
                 other => return Err(unexpected(&other).into()),
             },
+            None => None,
         };
         Ok(crate::model::handler::RouteNeeds {
             chunks,
