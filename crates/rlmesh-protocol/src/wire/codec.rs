@@ -89,8 +89,9 @@ pub use ctl::{
     decode_view_reply_into, encode_estop_signal, encode_reply, encode_request, encode_view_reply,
 };
 pub use handshake::{
-    decode_handshake_accept, decode_handshake_reply, decode_handshake_request,
-    encode_handshake_accept, encode_handshake_reply, encode_handshake_request,
+    decode_handshake_accept, decode_handshake_reply, decode_handshake_reply_suites,
+    decode_handshake_request, encode_handshake_accept, encode_handshake_refusal_with_suites,
+    encode_handshake_reply, encode_handshake_request,
 };
 pub use health::{
     decode_echo, decode_health, decode_heartbeat, decode_report, encode_echo, encode_health,

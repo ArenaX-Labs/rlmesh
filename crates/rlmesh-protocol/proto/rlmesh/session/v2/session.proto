@@ -948,6 +948,16 @@ message HandshakeRequest {
   // routing hint, not a security property: the prologue already binds the server's name, so
   // another server's msg 2 would fail to authenticate.
   string server = 6;
+  // The pair crypto suite the client chose for this handshake (`PROFILE_PAIR` only): 1 is
+  // `Noise_IK_25519_ChaChaPoly_BLAKE2s`; 0 (unset) is refused, never read as 1. The server
+  // accepts only the best suite, by the fixed registry rank, of `offered_suites` that its own
+  // allow-list holds, and otherwise refuses `INCOMPATIBLE` before any key exchange. The pair
+  // prologue binds it.
+  uint32 suite = 7;
+  // The client's whole allow-list (`PROFILE_PAIR` only): 1 to 8 suite ids, ascending, distinct,
+  // nonzero, holding `suite`; anything else is refused. Ids a server does not know are ignored
+  // when choosing. The pair prologue binds the ids, not these bytes.
+  repeated uint32 offered_suites = 8;
 }
 
 // msg 2, or a refusal (an unauthenticated hint).
@@ -956,6 +966,10 @@ message HandshakeReply {
     bytes noise = 1;
     CtlError error = 2;
   }
+  // With a pair refusal over suites: the server's allowed suites, at most 8. A hint only: a
+  // client may redial once with another suite from its own offer, and the authenticated accept
+  // decides.
+  repeated uint32 suites = 3;
 }
 
 // The refusal of a handshake.
@@ -993,6 +1007,9 @@ message HandshakeAccept {
   repeated string requires = 15;
   // The pair channel's revision.
   uint32 pair_revision = 16;
+  // The pair server's allowed suites, ascending (`PROFILE_PAIR` only). The client checks that
+  // the suite it chose is the best of its offer that this list holds, and fails otherwise.
+  repeated uint32 suites = 17;
 }
 
 // What a handshake joins: the multi-party session, or a two-party pair channel.

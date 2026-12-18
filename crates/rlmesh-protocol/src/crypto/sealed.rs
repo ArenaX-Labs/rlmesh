@@ -1,5 +1,5 @@
-//! The `Sealed` envelope: a 15-byte header, the body (encrypted or not) and a Poly1305 tag,
-//! under ChaCha20-Poly1305.
+//! The `Sealed` envelope: a 15-byte header, the body (encrypted or not) and a 16-byte tag,
+//! under the key's [`Envelope`] (ChaCha20-Poly1305 for every suite built today).
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
@@ -19,6 +19,11 @@
 //! kinds 7–9, 11, 12, 24 and 25 the key's [`Security`]. A message whose flag doesn't match is
 //! rejected. Keys go into one [`SealSender`] or [`SealReceiver`] by value, and a sender's
 //! counters start at 1 and never restart, so a (key, kind, seq) nonce is never reused.
+//!
+//! The header never names an algorithm: a key's [`Envelope`] is fixed when the key is built
+//! from its handshake, and a message under the key is opened with that algorithm only. Every
+//! envelope of version 1 has a 32-byte key, a 12-byte nonce and a 16-byte tag; another layout
+//! needs another version.
 
 use bytes::{Buf, BufMut, Bytes};
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
@@ -31,6 +36,53 @@ use super::mac::Mac;
 use super::replay::{ReplayWindow, Replayed};
 use crate::prelude::*;
 use crate::segments::{SegmentBuf, Segments};
+
+/// The AEAD and integrity-only MAC of an envelope key, fixed by the suite its handshake ran.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Envelope {
+    /// ChaCha20-Poly1305; an integrity-only tag is Poly1305 under the one-time key ChaCha20
+    /// derives from the message's nonce.
+    #[default]
+    ChaCha20Poly1305,
+}
+
+#[derive(Clone)]
+enum Aead {
+    ChaCha20Poly1305(ChaCha20Poly1305),
+}
+
+impl Aead {
+    fn new(envelope: Envelope, key: &Key) -> Self {
+        match envelope {
+            Envelope::ChaCha20Poly1305 => {
+                Self::ChaCha20Poly1305(ChaCha20Poly1305::new(key.as_bytes().into()))
+            }
+        }
+    }
+
+    fn encrypt(&self, nonce: &[u8; 12], aad: &[u8], body: &mut [u8]) -> Option<[u8; TAG_LEN]> {
+        match self {
+            Self::ChaCha20Poly1305(aead) => aead
+                .encrypt_in_place_detached(&Nonce::from(*nonce), aad, body)
+                .ok()
+                .map(Into::into),
+        }
+    }
+
+    fn decrypt(&self, nonce: &[u8; 12], aad: &[u8], body: &mut [u8], tag: &[u8; TAG_LEN]) -> bool {
+        match self {
+            Self::ChaCha20Poly1305(aead) => aead
+                .decrypt_in_place_detached(&Nonce::from(*nonce), aad, body, Tag::from_slice(tag))
+                .is_ok(),
+        }
+    }
+
+    fn integrity(&self, key: &[u8; 32], nonce: &[u8; 12]) -> Mac {
+        match self {
+            Self::ChaCha20Poly1305(_) => Mac::new(key, nonce),
+        }
+    }
+}
 
 /// The envelope version this build writes and reads.
 pub const VERSION: u8 = 1;
@@ -357,13 +409,14 @@ fn with_aad<R>(
 }
 
 fn integrity_tag(
+    aead: &Aead,
     key: &[u8; 32],
     header: &Header,
     keyexpr: &str,
     body: impl FnOnce(&mut Mac),
 ) -> Result<[u8; TAG_LEN], LpTooLong> {
     let prefix = lp_prefix(keyexpr.as_bytes())?;
-    let mut mac = Mac::new(key, &nonce(header.kind, header.seq));
+    let mut mac = aead.integrity(key, &nonce(header.kind, header.seq));
     mac.update(&header.to_bytes());
     mac.update(&prefix);
     mac.update(keyexpr.as_bytes());
@@ -439,7 +492,7 @@ pub enum OpenError {
 ///
 /// Callers sharing one across tasks hold one lock per (key, kind) across sealing and enqueuing.
 pub struct SealSender {
-    aead: ChaCha20Poly1305,
+    aead: Aead,
     key: Zeroizing<[u8; 32]>,
     key_id: u32,
     kinds: KindSet,
@@ -457,10 +510,21 @@ impl core::fmt::Debug for SealSender {
 
 impl SealSender {
     /// The sender under `key` (id `key_id`) for `kinds`, at `security` for the configured
-    /// kinds.
+    /// kinds, sealing with ChaCha20-Poly1305.
     pub fn new(key_id: u32, key: Key, kinds: KindSet, security: Security) -> Self {
+        Self::with_envelope(key_id, key, kinds, security, Envelope::ChaCha20Poly1305)
+    }
+
+    /// [`new`](Self::new), sealing with `envelope`, the algorithm of the suite that made `key`.
+    pub fn with_envelope(
+        key_id: u32,
+        key: Key,
+        kinds: KindSet,
+        security: Security,
+        envelope: Envelope,
+    ) -> Self {
         Self {
-            aead: ChaCha20Poly1305::new(key.as_bytes().into()),
+            aead: Aead::new(envelope, &key),
             key: held(&key),
             key_id,
             kinds,
@@ -546,7 +610,7 @@ impl SealSender {
 
 /// One message being sealed, its `seq` taken ([`SealSender::begin`]).
 pub struct Sealing {
-    aead: ChaCha20Poly1305,
+    aead: Aead,
     key: Zeroizing<[u8; 32]>,
     header: Header,
     seq: u64,
@@ -588,8 +652,10 @@ impl Sealing {
         let sealed = if self.header.encrypted {
             self.encrypt(keyexpr, &mut out[start + HEADER_LEN..])
         } else {
-            integrity_tag(&self.key, &self.header, keyexpr, |mac| mac.update(body))
-                .map_err(|LpTooLong| SealError::KeyExprTooLong)
+            integrity_tag(&self.aead, &self.key, &self.header, keyexpr, |mac| {
+                mac.update(body)
+            })
+            .map_err(|LpTooLong| SealError::KeyExprTooLong)
         };
         match sealed {
             Ok(tag) => {
@@ -623,7 +689,7 @@ impl Sealing {
             joined.extend_from_slice(&tag);
             return Ok(vec![Bytes::from(joined)]);
         }
-        let tag = integrity_tag(&self.key, &self.header, keyexpr, |mac| {
+        let tag = integrity_tag(&self.aead, &self.key, &self.header, keyexpr, |mac| {
             let mut skip = HEADER_LEN;
             out.for_each(|segment| {
                 let skipped = skip.min(segment.len());
@@ -637,12 +703,12 @@ impl Sealing {
     }
 
     fn encrypt(&self, keyexpr: &str, body: &mut [u8]) -> Result<[u8; TAG_LEN], SealError> {
-        let nonce = Nonce::from(nonce(self.header.kind, self.seq));
+        let nonce = nonce(self.header.kind, self.seq);
         match with_aad(&self.header.to_bytes(), keyexpr, |aad| {
-            self.aead.encrypt_in_place_detached(&nonce, aad, body)
+            self.aead.encrypt(&nonce, aad, body)
         }) {
-            Ok(Ok(tag)) => Ok(tag.into()),
-            Ok(Err(_)) => Err(SealError::TooLong),
+            Ok(Some(tag)) => Ok(tag),
+            Ok(None) => Err(SealError::TooLong),
             Err(LpTooLong) => Err(SealError::KeyExprTooLong),
         }
     }
@@ -651,7 +717,7 @@ impl Sealing {
 /// One message being opened ([`SealReceiver::begin`]): its header passed the key's checks
 /// and its replay window.
 pub struct Opening {
-    aead: ChaCha20Poly1305,
+    aead: Aead,
     key: Zeroizing<[u8; 32]>,
     header: Header,
 }
@@ -735,13 +801,12 @@ impl Opening {
         body: &mut [u8],
         tag: &[u8; TAG_LEN],
     ) -> Result<(), OpenError> {
-        let nonce = Nonce::from(nonce(self.header.kind, self.header.seq));
+        let nonce = nonce(self.header.kind, self.header.seq);
         match with_aad(&self.header.to_bytes(), keyexpr, |aad| {
-            self.aead
-                .decrypt_in_place_detached(&nonce, aad, body, Tag::from_slice(tag))
+            self.aead.decrypt(&nonce, aad, body, tag)
         }) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(OpenError::Auth),
+            Ok(true) => Ok(()),
+            Ok(false) => Err(OpenError::Auth),
             Err(LpTooLong) => Err(OpenError::KeyExprTooLong),
         }
     }
@@ -752,7 +817,7 @@ impl Opening {
         sent: &[u8; TAG_LEN],
         body: impl FnOnce(&mut Mac),
     ) -> Result<(), OpenError> {
-        let tag = integrity_tag(&self.key, &self.header, keyexpr, body)
+        let tag = integrity_tag(&self.aead, &self.key, &self.header, keyexpr, body)
             .map_err(|LpTooLong| OpenError::KeyExprTooLong)?;
         if same_tag(&tag, sent) {
             Ok(())
@@ -790,7 +855,7 @@ impl Opened<'_> {
 
 /// The receiving side of one key: a replay window per kind.
 pub struct SealReceiver {
-    aead: ChaCha20Poly1305,
+    aead: Aead,
     key: Zeroizing<[u8; 32]>,
     key_id: u32,
     kinds: KindSet,
@@ -808,10 +873,21 @@ impl core::fmt::Debug for SealReceiver {
 
 impl SealReceiver {
     /// A receiver of `key` (id `key_id`) for `kinds`, expecting `security` for the configured
-    /// kinds.
+    /// kinds, opening with ChaCha20-Poly1305.
     pub fn new(key_id: u32, key: Key, kinds: KindSet, security: Security) -> Self {
+        Self::with_envelope(key_id, key, kinds, security, Envelope::ChaCha20Poly1305)
+    }
+
+    /// [`new`](Self::new), opening with `envelope`, the algorithm of the suite that made `key`.
+    pub fn with_envelope(
+        key_id: u32,
+        key: Key,
+        kinds: KindSet,
+        security: Security,
+        envelope: Envelope,
+    ) -> Self {
         Self {
-            aead: ChaCha20Poly1305::new(key.as_bytes().into()),
+            aead: Aead::new(envelope, &key),
             key: held(&key),
             key_id,
             kinds,

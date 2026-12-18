@@ -85,6 +85,11 @@ pub(super) const KEY: Shape = Shape {
     fields: &[(5, Field::Scalars { max: 256, width: 0 })],
 };
 
+pub(super) const HANDSHAKE_REPLY: Shape = Shape {
+    message: "handshake reply",
+    fields: &[(3, Field::Scalars { max: 8, width: 0 })],
+};
+
 pub(super) const CHUNK: Shape = Shape {
     message: "action chunk",
     fields: &[(
@@ -417,14 +422,9 @@ mod tests {
         let all = messages();
         covers(&all, "Key", &KEY, &[]);
         covers(&all, "ActionChunk", &CHUNK, &[]);
+        covers(&all, "HandshakeReply", &HANDSHAKE_REPLY, &[]);
         covers(&all, "PartSpec", &PART, &[]);
-        for unbounded in [
-            "HeartbeatEcho",
-            "EstopSignal",
-            "HandshakeReply",
-            "Lease",
-            "Reason",
-        ] {
+        for unbounded in ["HeartbeatEcho", "EstopSignal", "Lease", "Reason"] {
             assert!(!grows(&all, unbounded, 0), "{unbounded} needs a shape");
         }
     }

@@ -80,6 +80,10 @@ pub struct ChannelHandshake {
     /// The server the handshake is for (`None`: any). Another pair server in the session refuses
     /// it unrun; the prologue binds the name, so this only routes.
     pub server: Option<ParticipantId>,
+    /// The suite id the client chose (0: unset, which a server refuses); the prologue binds it.
+    pub suite: u32,
+    /// The client's allowed suite ids, ascending; the prologue binds them.
+    pub offered_suites: Vec<u32>,
 }
 
 /// msg 2's payload in a pair handshake (the `HandshakeAccept` message with the pair's fields),
@@ -109,6 +113,8 @@ pub struct ChannelAccept {
     pub pair_revision: u32,
     /// The server's [`WIRE_REVISION`](crate::wire::version::WIRE_REVISION).
     pub wire_revision: u32,
+    /// The suite ids the server allows, ascending.
+    pub suites: Vec<u32>,
 }
 
 /// The client's first request on a connection.

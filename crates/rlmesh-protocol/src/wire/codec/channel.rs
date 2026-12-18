@@ -141,6 +141,8 @@ pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default(),
+        suite: request.suite,
+        offered_suites: request.offered_suites.clone(),
     }
     .encode_to_vec()
 }
@@ -164,6 +166,8 @@ pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireErro
         pair_revision: request.pair_revision,
         wire_revision: request.wire_revision,
         server,
+        suite: request.suite,
+        offered_suites: request.offered_suites,
     })
 }
 
@@ -186,6 +190,7 @@ pub fn encode_channel_accept(accept: &ChannelAccept) -> Vec<u8> {
         supports: accept.supports.clone(),
         requires: accept.requires.clone(),
         pair_revision: accept.pair_revision,
+        suites: accept.suites.clone(),
         ..pb::HandshakeAccept::default()
     }
     .encode_to_vec()
@@ -214,6 +219,7 @@ pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
         requires: accept.requires,
         pair_revision: accept.pair_revision,
         wire_revision: accept.wire_revision,
+        suites: accept.suites,
     })
 }
 

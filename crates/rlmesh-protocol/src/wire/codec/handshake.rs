@@ -22,6 +22,8 @@ pub fn encode_handshake_request(request: &HandshakeRequest) -> Vec<u8> {
         profile: 0,
         pair_revision: 0,
         server: String::new(),
+        suite: 0,
+        offered_suites: Vec::new(),
     }
     .encode_to_vec()
 }
@@ -48,14 +50,33 @@ pub fn encode_handshake_reply(reply: &Result<Vec<u8>, CtlError>) -> Vec<u8> {
     };
     pb::HandshakeReply {
         result: Some(result),
+        suites: Vec::new(),
     }
     .encode_to_vec()
+}
+
+/// Encodes a pair server's refusal over suites, naming the suites it allows.
+pub fn encode_handshake_refusal_with_suites(refusal: &CtlError, suites: &[u32]) -> Vec<u8> {
+    let mut reply = pb::HandshakeReply::decode(&encode_handshake_reply(&Err(refusal.clone()))[..])
+        .unwrap_or_default();
+    reply.suites = suites.to_vec();
+    reply.encode_to_vec()
+}
+
+/// The suites a refusal names ([`encode_handshake_refusal_with_suites`]): empty for msg 2, a
+/// refusal naming none, more than 8, or bytes that are not a reply.
+pub fn decode_handshake_reply_suites(buf: &[u8]) -> Vec<u32> {
+    if super::bound::check(buf, &super::bound::HANDSHAKE_REPLY).is_err() {
+        return Vec::new();
+    }
+    pb::HandshakeReply::decode(buf).map_or_else(|_| Vec::new(), |reply| reply.suites)
 }
 
 /// Decodes the host's answer to a handshake: `Ok(msg 2)`, or its refusal
 /// (`Err(Ok(refusal))`, an unauthenticated hint).
 pub fn decode_handshake_reply(buf: &[u8]) -> Result<Result<Vec<u8>, CtlError>, WireError> {
     use pb::handshake_reply::Result as Answer;
+    super::bound::check(buf, &super::bound::HANDSHAKE_REPLY)?;
     match pb::HandshakeReply::decode(buf)?.result {
         Some(Answer::Noise(noise)) => Ok(Ok(noise.to_vec())),
         Some(Answer::Error(err)) => Ok(Err(status_from_pb(err.status, err.message)

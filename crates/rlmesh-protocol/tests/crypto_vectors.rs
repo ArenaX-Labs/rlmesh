@@ -11,6 +11,7 @@ use rlmesh_protocol::crypto::pairing::{
 };
 use rlmesh_protocol::crypto::sealed::{Kind, KindSet, SealReceiver, SealSender, Security};
 use rlmesh_protocol::crypto::signed::{SignedKind, SignedReceiver, SignedSender};
+use rlmesh_protocol::crypto::suite::{CLASSICAL_ID, Suite};
 use rlmesh_protocol::crypto::{Key, Rng, RngError, StaticKeypair};
 use rlmesh_protocol::datagram;
 use rlmesh_protocol::spec::normalise;
@@ -488,8 +489,15 @@ fn pair_vector() -> Value {
     let client = StaticKeypair::from_private(&mut { cs });
     let server = StaticKeypair::from_private(&mut { ss });
     let (tenant, session, server_name, client_name) = ("acme", "demo", "cartpole", "driver");
-    let prologue =
-        handshake::pair_prologue(tenant, session, server_name, client_name).expect("prologue");
+    let prologue = handshake::pair_prologue(
+        tenant,
+        session,
+        server_name,
+        client_name,
+        CLASSICAL_ID,
+        &[CLASSICAL_ID],
+    )
+    .expect("prologue");
     let accept = codec::encode_channel_accept(&ChannelAccept {
         profile: Profile::Pair,
         server_kind: Some(ServerKind::Env),
@@ -507,12 +515,24 @@ fn pair_vector() -> Value {
         requires: Vec::new(),
         pair_revision: PAIR_REVISION,
         wire_revision: WIRE_REVISION,
+        suites: vec![CLASSICAL_ID],
     });
-    let (init, msg1) =
-        IkInitiator::start(&mut FixedRng(vec![ce]), &client, server.public(), &prologue)
-            .expect("msg1");
-    let resp = IkResponder::read_request(&mut FixedRng(vec![se]), &server, &prologue, &msg1)
-        .expect("read");
+    let (init, msg1) = IkInitiator::start_suite(
+        Suite::Classical,
+        &mut FixedRng(vec![ce]),
+        &client,
+        server.public(),
+        &prologue,
+    )
+    .expect("msg1");
+    let resp = IkResponder::read_request_suite(
+        Suite::Classical,
+        &mut FixedRng(vec![se]),
+        &server,
+        &prologue,
+        &msg1,
+    )
+    .expect("read");
     let (msg2, server_keys) = resp.accept(&accept).expect("msg2");
     let (got, keys) = init.finish(&msg2).expect("finish");
     assert_eq!(got, accept);
@@ -578,6 +598,8 @@ fn pair_vector() -> Value {
         "session": session,
         "server": server_name,
         "client": client_name,
+        "suite": CLASSICAL_ID,
+        "offered_suites": [CLASSICAL_ID],
         "prologue": hex(&prologue),
         "msg1": hex(&msg1),
         "accept": hex(&accept),
@@ -887,6 +909,15 @@ fn the_pair_vector_matches_snow_directly() {
     for field in ["server", "client"] {
         prologue.extend_from_slice(&lp(text(&v[field]).as_bytes()));
     }
+    let suite = u32::try_from(int(&v["suite"])).expect("u32");
+    prologue.extend_from_slice(&lp(&suite.to_le_bytes()));
+    let offer: Vec<u8> = v["offered_suites"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .flat_map(|id| u32::try_from(int(id)).expect("u32").to_le_bytes())
+        .collect();
+    prologue.extend_from_slice(&lp(&offer));
     assert_eq!(prologue, unhex(&v["prologue"]));
     let (cs, ss) = (
         unhex32(&v["client_static_private"]),
@@ -926,6 +957,82 @@ fn the_pair_vector_matches_snow_directly() {
             .is_err(),
         "a pair msg 1 never authenticates under a session prologue"
     );
+}
+
+/// The classical suite reproduces every byte of the pair vector from before the suite fields,
+/// under that vector's prologue: suite 1's handshake and envelope bytes did not change, only
+/// its prologue did.
+#[test]
+fn the_classical_suite_reproduces_the_pair_bytes_from_before_suites() {
+    let raw = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/pair_before_suites.json"),
+    )
+    .expect("pair_before_suites.json");
+    let v: Value = serde_json::from_str(&raw).expect("json");
+    let mut prologue = lp(b"rlmesh/v2 handshake");
+    for field in ["tenant", "session"] {
+        prologue.extend_from_slice(&lp(text(&v[field]).as_bytes()));
+    }
+    prologue.extend_from_slice(&lp(b"pair"));
+    for field in ["server", "client"] {
+        prologue.extend_from_slice(&lp(text(&v[field]).as_bytes()));
+    }
+    assert_eq!(prologue, unhex(&v["prologue"]));
+    let now = &load()["pair"];
+    let mut extended = prologue.clone();
+    extended.extend_from_slice(&lp(&1u32.to_le_bytes()));
+    extended.extend_from_slice(&lp(&1u32.to_le_bytes()));
+    assert_eq!(
+        extended,
+        unhex(&now["prologue"]),
+        "only the suite fields were appended"
+    );
+
+    let (cs, ss) = (
+        unhex32(&v["client_static_private"]),
+        unhex32(&v["server_static_private"]),
+    );
+    let (ce, se) = (
+        unhex32(&v["client_ephemeral_private"]),
+        unhex32(&v["server_ephemeral_private"]),
+    );
+    let client = StaticKeypair::from_private(&mut { cs });
+    let server = StaticKeypair::from_private(&mut { ss });
+    let (init, msg1) = IkInitiator::start_suite(
+        Suite::Classical,
+        &mut FixedRng(vec![ce]),
+        &client,
+        server.public(),
+        &prologue,
+    )
+    .expect("msg1");
+    assert_eq!(msg1, unhex(&v["msg1"]));
+    let resp = IkResponder::read_request_suite(
+        Suite::Classical,
+        &mut FixedRng(vec![se]),
+        &server,
+        &prologue,
+        &msg1,
+    )
+    .expect("read");
+    let (msg2, server_keys) = resp.accept(&unhex(&v["accept"])).expect("msg2");
+    assert_eq!(msg2, unhex(&v["msg2"]));
+    let (_, keys) = init.finish(&msg2).expect("finish");
+    assert_eq!(keys.handshake_hash().to_vec(), unhex(&v["handshake_hash"]));
+    let (mut c_tx, _) = keys.into_pair_client(1, 2, Security::Mac);
+    let (mut s_tx, _) = server_keys.into_pair_server(1, 2, Security::Mac);
+    for sealed in v["sealed"].as_array().expect("array") {
+        let kind = Kind::from_u8(u8::try_from(int(&sealed["kind"])).expect("u8")).expect("kind");
+        let tx = if int(&sealed["key_id"]) == 1 {
+            &mut c_tx
+        } else {
+            &mut s_tx
+        };
+        let message = tx
+            .seal(kind, text(&sealed["keyexpr"]), &unhex(&sealed["body"]))
+            .expect("seal");
+        assert_eq!(message, unhex(&sealed["message"]), "kind {kind:?}");
+    }
 }
 
 #[test]

@@ -24,6 +24,7 @@ fn accept() -> ChannelAccept {
         requires: vec!["frame.fixed".into()],
         pair_revision: PAIR_REVISION,
         wire_revision: WIRE_REVISION,
+        suites: vec![1],
     }
 }
 
@@ -37,6 +38,8 @@ fn pair_handshake_fields_round_trip() {
         pair_revision: PAIR_REVISION,
         wire_revision: WIRE_REVISION,
         server: None,
+        suite: 1,
+        offered_suites: vec![1],
     };
     assert_eq!(
         decode_channel_handshake(g.add("channel_handshake", &encode_channel_handshake(&hello)))
@@ -51,6 +54,15 @@ fn pair_handshake_fields_round_trip() {
         decode_channel_handshake(g.add("channel_handshake", &encode_channel_handshake(&named)))
             .expect("decode"),
         named
+    );
+    let offering = ChannelHandshake {
+        offered_suites: vec![1, 0x8000_0001],
+        ..named.clone()
+    };
+    assert_eq!(
+        decode_channel_handshake(g.add("channel_handshake", &encode_channel_handshake(&offering)))
+            .expect("decode"),
+        offering
     );
     let session = decode_handshake_request(&encode_channel_handshake(&hello)).expect("decode");
     assert_eq!(session.participant, pid("driver"));
@@ -71,6 +83,7 @@ fn pair_handshake_fields_round_trip() {
         security: Some(Security::Seal),
         supports: Vec::new(),
         requires: Vec::new(),
+        suites: vec![1, 77],
         ..accept()
     };
     for accept in [accept(), model] {
@@ -85,6 +98,7 @@ fn pair_handshake_fields_round_trip() {
         server_kind: None,
         security: None,
         limits: None,
+        suites: Vec::new(),
         ..accept()
     };
     assert_eq!(
@@ -121,6 +135,50 @@ fn pair_handshake_fields_round_trip() {
         ));
     }
     g.check();
+}
+
+#[test]
+fn an_offer_decodes_to_the_same_ids_packed_or_unpacked() {
+    let packed = encode_channel_handshake(&ChannelHandshake {
+        client: pid("driver"),
+        noise: vec![9; 96],
+        profile: Profile::Pair,
+        pair_revision: PAIR_REVISION,
+        wire_revision: WIRE_REVISION,
+        server: None,
+        suite: 1,
+        offered_suites: vec![1, 300],
+    });
+    let mut unpacked = pb::HandshakeRequest::decode(&packed[..]).expect("decode");
+    unpacked.offered_suites.clear();
+    let mut unpacked = unpacked.encode_to_vec();
+    unpacked.extend_from_slice(&[8 << 3, 1, 8 << 3, 0xac, 0x02]);
+    assert_ne!(packed, unpacked, "two encodings");
+    let a = decode_channel_handshake(&packed).expect("packed");
+    let b = decode_channel_handshake(&unpacked).expect("unpacked");
+    assert_eq!(a.offered_suites, [1, 300]);
+    assert_eq!(
+        b.offered_suites, a.offered_suites,
+        "the same ids, so the same prologue"
+    );
+}
+
+#[test]
+fn a_refusal_names_the_servers_suites_and_a_reader_bounds_them() {
+    let refusal = CtlError::new(CtlStatus::Incompatible, "no common suite");
+    let reply = encode_handshake_refusal_with_suites(&refusal, &[1, 77]);
+    assert_eq!(
+        decode_handshake_reply(&reply).expect("decode"),
+        Err(refusal.clone())
+    );
+    assert_eq!(decode_handshake_reply_suites(&reply), [1, 77]);
+    let nine: Vec<u32> = (1..=9).collect();
+    let reply = encode_handshake_refusal_with_suites(&refusal, &nine);
+    assert!(
+        decode_handshake_reply_suites(&reply).is_empty(),
+        "over 8: no hint"
+    );
+    assert!(decode_handshake_reply_suites(&encode_handshake_reply(&Ok(vec![1]))).is_empty());
 }
 
 #[test]

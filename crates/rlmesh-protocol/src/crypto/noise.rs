@@ -14,6 +14,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::handshake::HandshakeError;
+use super::suite::Suite;
 use super::{Key, Rng};
 use crate::prelude::*;
 
@@ -201,6 +202,31 @@ pub(crate) fn builder(
         rng: Cell::new(Some(once)),
     });
     Ok(snow::Builder::with_resolver(params, resolver))
+}
+
+/// The randomness one side of a suite's handshake uses, drawn from the caller's [`Rng`] before
+/// the handshake starts, each draw served once.
+pub(crate) struct Coins {
+    ephemeral: Ephemeral,
+}
+
+impl Coins {
+    pub(crate) fn draw(suite: Suite, rng: &mut dyn Rng) -> Result<Self, HandshakeError> {
+        match suite {
+            Suite::Classical => Ok(Self {
+                ephemeral: Ephemeral::draw(rng)?,
+            }),
+        }
+    }
+}
+
+pub(crate) fn suite_builder(
+    suite: Suite,
+    coins: Coins,
+) -> Result<snow::Builder<'static>, HandshakeError> {
+    match suite {
+        Suite::Classical => builder(suite.noise(), &coins.ephemeral),
+    }
 }
 
 pub(crate) fn write(

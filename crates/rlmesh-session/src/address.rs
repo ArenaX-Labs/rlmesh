@@ -882,6 +882,8 @@ impl SessionAddress {
             pair_revision: 0,
             wire_revision: crate::wire::version::WIRE_REVISION,
             server: None,
+            suite: 0,
+            offered_suites: Vec::new(),
         });
         let key = SessionKeys::new(&self.tenant, self.session).handshake();
         if let Ok(replies) = control

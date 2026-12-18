@@ -492,7 +492,7 @@ fn a_server_refuses_a_hello_requiring_a_feature_it_lacks() {
     assert!(rig.server.live().is_empty());
 }
 
-fn accepted_by_hand(
+pub(super) fn accepted_by_hand(
     config: ClientConfig,
     change: impl FnOnce(&mut ChannelAccept),
 ) -> Result<ChannelClient, ChannelError> {
@@ -505,7 +505,10 @@ fn accepted_by_hand(
     )
     .expect("start");
     let request = codec::decode_channel_handshake(&msg1).expect("decode");
-    let prologue = config.address.prologue(&config.name).expect("prologue");
+    let prologue = config
+        .address
+        .prologue(&config.name, 1, &[1])
+        .expect("prologue");
     let responder =
         IkResponder::read_request(&mut TestRng::new(3), &server, &prologue, &request.noise)
             .expect("msg 1");
@@ -521,6 +524,7 @@ fn accepted_by_hand(
         requires: Vec::new(),
         pair_revision: PAIR_REVISION,
         wire_revision: WIRE_REVISION,
+        suites: vec![1],
     };
     change(&mut accept);
     let (msg2, _) = responder
@@ -628,6 +632,8 @@ fn a_session_handshake_and_a_pair_handshake_never_authenticate_with_each_other()
         pair_revision: PAIR_REVISION,
         wire_revision: WIRE_REVISION,
         server: None,
+        suite: 1,
+        offered_suites: vec![1],
     };
     let err = refused_at_handshake(&mut rig, &posing);
     assert_eq!(err.status, CtlStatus::Unauthenticated, "{}", err.message);
@@ -682,7 +688,7 @@ fn handshake_bytes(participant: &[u8], noise: &[u8]) -> Vec<u8> {
         out.push(len as u8);
         out.extend_from_slice(field);
     }
-    out.extend([0x20, 2, 0x28, PAIR_REVISION as u8]);
+    out.extend([0x20, 2, 0x28, PAIR_REVISION as u8, 0x38, 1, 0x42, 1, 1]);
     out
 }
 
@@ -693,9 +699,12 @@ fn a_server_bounds_a_handshake_before_decoding_it_and_reflects_none_of_it() {
         let answer = rig.server.handshake(&mut rig.rng, &request, rig.now);
         answer.result.expect_err("refused")
     };
-    let err = refused(handshake_bytes(b"driver", &[7; 4096]));
+    let err = refused(handshake_bytes(
+        b"driver",
+        &[7; MAX_HANDSHAKE_REQUEST_BYTES],
+    ));
     assert_eq!(err.status, CtlStatus::InvalidRequest);
-    assert!(err.message.contains("512"), "{}", err.message);
+    assert!(err.message.contains("16384"), "{}", err.message);
 
     let err = refused(handshake_bytes(b"driver", &[7; 97]));
     assert_eq!(err.status, CtlStatus::InvalidRequest);

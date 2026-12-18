@@ -5,6 +5,7 @@ mod liveness;
 mod order;
 mod requests;
 mod split;
+mod suites;
 
 use super::*;
 use crate::crypto::StaticKeypair;

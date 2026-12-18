@@ -1,4 +1,5 @@
 use super::*;
+use crate::crypto::noise::Ephemeral;
 use crate::crypto::sealed::{Kind, SealError};
 use crate::crypto::testing::{Broken, TestRng};
 
@@ -217,15 +218,17 @@ fn handshake_state_never_prints_a_static_secret() {
 
 #[test]
 fn the_pair_prologue_is_the_exact_bytes() {
-    let p = pair_prologue("t", "ss", "env", "d").unwrap();
+    let p = pair_prologue("t", "ss", "env", "d", 1, &[1, 77]).unwrap();
     let mut want = vec![19, 0];
     want.extend_from_slice(b"rlmesh/v2 handshake");
     want.extend_from_slice(&[1, 0, b't', 2, 0, b's', b's']);
     want.extend_from_slice(&[4, 0, b'p', b'a', b'i', b'r']);
     want.extend_from_slice(&[3, 0, b'e', b'n', b'v', 1, 0, b'd']);
+    want.extend_from_slice(&[4, 0, 1, 0, 0, 0]);
+    want.extend_from_slice(&[8, 0, 1, 0, 0, 0, 77, 0, 0, 0]);
     assert_eq!(p, want);
     assert_eq!(
-        pair_prologue("t", "s", &"x".repeat(65_536), "d"),
+        pair_prologue("t", "s", &"x".repeat(65_536), "d", 1, &[1]),
         Err(LpTooLong)
     );
 }
@@ -233,7 +236,7 @@ fn the_pair_prologue_is_the_exact_bytes() {
 #[test]
 fn pair_keys_carry_only_the_pair_kinds_at_the_accepted_level() {
     let (client, server) = keys();
-    let p = pair_prologue("acme", "demo", "env", "driver").unwrap();
+    let p = pair_prologue("acme", "demo", "env", "driver", 1, &[1]).unwrap();
     let (init, msg1) =
         IkInitiator::start(&mut TestRng::new(1), &client, server.public(), &p).unwrap();
     let resp = IkResponder::read_request(&mut TestRng::new(2), &server, &p, &msg1).unwrap();
