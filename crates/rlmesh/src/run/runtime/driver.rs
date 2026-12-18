@@ -314,8 +314,9 @@ struct Group<E> {
     since_reset: u64,
     /// A reset staged while a play still held the env.
     deferred_reset: Option<DeferredReset>,
-    /// `transform_action`'s answers computed ahead for the ticks queued next.
-    ahead: VecDeque<Option<Vec<Bytes>>>,
+    /// `transform_action`'s answers computed ahead for the ticks queued next, up to and
+    /// including the first that failed; that failure is the run's only if its tick is dispatched.
+    ahead: VecDeque<Result<Option<Vec<Bytes>>, RuntimeError>>,
     /// The bytes of the group's last observation.
     obs_bytes: u64,
 }

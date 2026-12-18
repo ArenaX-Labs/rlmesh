@@ -217,7 +217,7 @@ where
             };
             let started = Instant::now();
             let transformed = match Self::take_ahead(group) {
-                Some(ahead) => ahead,
+                Some(ahead) => ahead?,
                 None => self
                     .hooks
                     .transform_action(&action_event)

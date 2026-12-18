@@ -525,6 +525,7 @@ type Frames = (i64, Vec<(u32, Bytes)>);
 struct Watching {
     end_at: Option<i64>,
     transforms: bool,
+    fail_at: Option<i64>,
     renders: Option<u32>,
     frames: Mutex<Vec<Frames>>,
     steps: Mutex<Vec<(String, i64)>>,
@@ -536,6 +537,7 @@ impl Watching {
         Self {
             end_at,
             transforms: false,
+            fail_at: None,
             renders: None,
             frames: Mutex::default(),
             steps: Mutex::default(),
@@ -576,6 +578,12 @@ impl RuntimeHooks for Watching {
     ) -> Result<Option<Vec<Bytes>>, rlmesh::binding::runtime::HookError> {
         if !self.transforms {
             return Ok(None);
+        }
+        if self.fail_at == Some(event.step) {
+            return Err(rlmesh::binding::runtime::HookError::Message(format!(
+                "no transform for step {}",
+                event.step
+            )));
         }
         Ok(event.action.as_ref().map(|leaves| {
             leaves
@@ -704,6 +712,54 @@ async fn a_chunk_safe_action_transform_runs_ahead_with_the_same_results() {
     let hooks: Arc<dyn RuntimeHooks> = Arc::new(hooks);
     let (_, on) = both_ways(SINGLE_DRIVER_RESET, PACES[1], hooks, &|_| {}).await;
     assert!(on.asked.plays.load(Ordering::SeqCst) > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_failing_ahead_fails_the_run_only_once_its_tick_is_dispatched() {
+    let _env = lock();
+    let failing = |step| -> Arc<dyn RuntimeHooks> {
+        let mut hooks = Watching::new(None);
+        hooks.transforms = true;
+        hooks.fail_at = Some(step);
+        Arc::new(hooks)
+    };
+    let (_, on) = both_ways(SINGLE_DRIVER_RESET, PACES[0], failing(7), &|_| {}).await;
+    assert!(
+        on.outcome.is_ok(),
+        "a 6-step episode never dispatches step 7"
+    );
+    assert!(on.asked.plays.load(Ordering::SeqCst) > 0);
+
+    let off = run(SINGLE_DRIVER_RESET, PACES[0], failing(3), &|_| {}, false).await;
+    let on = run(SINGLE_DRIVER_RESET, PACES[0], failing(3), &|_| {}, true).await;
+    let why = on.outcome.as_ref().unwrap_err();
+    assert!(why.contains("no transform for step 3"), "{why}");
+    assert_eq!(
+        on.outcome.as_ref().unwrap_err(),
+        off.outcome.as_ref().unwrap_err()
+    );
+    assert_eq!(off.asked.steps.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        on.asked.ticks.load(Ordering::SeqCst),
+        2,
+        "the play stops at the ticks whose transforms succeeded"
+    );
+
+    let chunked = Pace {
+        env_chunk: 4,
+        ..PACES[0]
+    };
+    for plays in [false, true] {
+        let ran = run(SINGLE_DRIVER_RESET, chunked, failing(3), &|_| {}, plays).await;
+        let why = ran.outcome.unwrap_err();
+        assert!(why.contains("no transform for step 3"), "{why}");
+        assert!(
+            ran.asked.plans.lock().unwrap().is_empty(),
+            "an env that chunks itself gets no block it cannot have whole"
+        );
+        assert_eq!(ran.asked.steps.load(Ordering::SeqCst), 0);
+        assert_eq!(ran.asked.ticks.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -191,7 +191,8 @@ where
                 return refused(format!(
                     "{hook} transforms actions one tick at a time, and the env plays {env_chunk} \
                      ticks per chunk, which it needs before the first is stepped: drop its \
-                     transform_action"
+                     transform_action, or run it against an env that does not chunk itself, \
+                     which takes each action as it is transformed"
                 ));
             }
         }
@@ -305,9 +306,12 @@ where
         group: &mut Group<E>,
         event: &ActionReceivedEvent,
         count: usize,
-    ) -> Result<(), RuntimeError> {
+    ) -> usize {
         let queued: Vec<Vec<Bytes>> = group.replay.iter().take(count).cloned().collect();
         for (offset, action) in queued.into_iter().enumerate() {
+            if group.ahead.back().is_some_and(Result::is_err) {
+                break;
+            }
             if offset < group.ahead.len() {
                 continue;
             }
@@ -321,14 +325,26 @@ where
                 .hooks
                 .transform_action(&ahead)
                 .await
-                .map_err(|err| super::observe::transform_failed("transform_action", err))?;
+                .map_err(|err| super::observe::transform_failed("transform_action", err));
             group.ahead.push_back(transformed);
         }
-        Ok(())
+        Self::ahead_ok(group).min(count)
     }
 
-    /// The transform kept for the tick about to be dispatched, if one ran ahead.
-    pub(super) fn take_ahead(group: &mut Group<E>) -> Option<Option<Vec<Bytes>>> {
+    /// How many of the transforms computed ahead succeeded before the first that failed.
+    fn ahead_ok(group: &Group<E>) -> usize {
+        group
+            .ahead
+            .iter()
+            .position(Result::is_err)
+            .unwrap_or(group.ahead.len())
+    }
+
+    /// The transform kept for the tick about to be dispatched, if one ran ahead: its failure
+    /// is the run's now that its tick is dispatched.
+    pub(super) fn take_ahead(
+        group: &mut Group<E>,
+    ) -> Option<Result<Option<Vec<Bytes>>, RuntimeError>> {
         group.ahead.pop_front()
     }
 
@@ -403,7 +419,17 @@ where
                 } else {
                     0
                 };
-            let max_ticks = MAX_PLAY_TICKS.min(ticks_within(stream.budget, tick_bytes));
+            let mut max_ticks = MAX_PLAY_TICKS.min(ticks_within(stream.budget, tick_bytes));
+            if groups[gid].per_lane.is_empty() && self.needs.transforms_actions {
+                let ok = self
+                    .transform_ahead(
+                        &mut groups[gid],
+                        event,
+                        max_ticks.saturating_sub(1) as usize,
+                    )
+                    .await;
+                max_ticks = max_ticks.min(u32::try_from(ok).unwrap_or(u32::MAX).saturating_add(1));
+            }
             if let Some(plan) = plan_play(&views, max_ticks, env_chunk).filter(|p| p.count > 1) {
                 return self
                     .start_play(
@@ -411,7 +437,6 @@ where
                         groups,
                         state,
                         env_ops,
-                        event,
                         (dispatched, timeout_error),
                         plan,
                         stream,
@@ -423,8 +448,13 @@ where
             let cap = views.first().and_then(|view| view.cap).unwrap_or(u64::MAX);
             let count = u64::from(env_chunk).min(cap.saturating_sub(lane_step)) as usize;
             if self.needs.transforms_actions {
-                self.transform_ahead(&mut groups[gid], event, count.saturating_sub(1))
-                    .await?;
+                let more = count.saturating_sub(1);
+                if self.transform_ahead(&mut groups[gid], event, more).await < more {
+                    let failed = groups[gid].ahead.iter().position(Result::is_err);
+                    if let Some(Err(err)) = failed.and_then(|at| groups[gid].ahead.remove(at)) {
+                        return Err(err);
+                    }
+                }
             }
             let mut actions = vec![dispatched.action.clone()];
             actions.extend(self.upcoming(&groups[gid], count.saturating_sub(1))?);
@@ -513,7 +543,7 @@ where
             .into_iter()
             .enumerate()
             .map(|(offset, action)| match group.ahead.get(offset) {
-                Some(Some(transformed)) => transformed.clone(),
+                Some(Ok(Some(transformed))) => transformed.clone(),
                 _ => action,
             })
             .collect())
@@ -526,7 +556,6 @@ where
         groups: &mut [Group<E>],
         state: &RouteState,
         env_ops: &mut JoinSet<EnvOutcome<E>>,
-        event: &ActionReceivedEvent,
         (dispatched, timeout_error): (Dispatched, RuntimeError),
         plan: PlayPlan,
         stream: StreamPlan,
@@ -544,9 +573,6 @@ where
                 })
             })
             .collect();
-        if groups[gid].per_lane.is_empty() && self.needs.transforms_actions {
-            self.transform_ahead(&mut groups[gid], event, more).await?;
-        }
         let mut actions = vec![dispatched.action];
         actions.extend(self.upcoming(&groups[gid], more)?);
         let request_bytes = actions.iter().map(|action| leaf_bytes(action)).sum();
