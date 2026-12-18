@@ -6,8 +6,13 @@ it differs, and a re-export of a tagged object takes its tag. There is no
 module default and no module-wide pending entry, so a new export fails here
 until it is tagged or listed by name in `capability_pending`, which may hold
 at most `capability_pending_max` entries. `"none"` needs a
-`capability_reason`. The ids are the `[capability."<id>"]` tables of the
-conformance catalogue, `[conformance].path` in registry.toml.
+`capability_reason`. `conformance_exempt` says why a tagged symbol has no
+conformance scenario; the snapshot does not carry it. The ids are the
+`[capability."<id>"]` tables of the conformance catalogue, `[conformance].path`
+in registry.toml.
+
+`--write-pending` rewrites `capability_pending` as the untagged exports,
+sorted, and changes nothing else.
 
 It also fails on a public module with `__all__` that is neither in
 `module_order` nor in `implementation_modules`, the modules whose exports are
@@ -16,8 +21,10 @@ reached through a listed parent.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +41,11 @@ from rlmesh_api_surface.api_surface import (
 )
 
 NONE = "none"
+EXEMPT = "conformance_exempt"
+METADATA_FILE = METADATA_PATH.relative_to(REPO_ROOT).as_posix()
+WRITE_PENDING = "uv run python -m rlmesh_api_surface.capabilities --write-pending"
+HINT = f"edit {METADATA_FILE}; `{WRITE_PENDING}` rewrites capability_pending"
+_PENDING_LIST = re.compile(r'^([ \t]*)"capability_pending": \[[^\]]*\]', re.M)
 
 
 @dataclass
@@ -84,6 +96,28 @@ def _defines_all(path: Path) -> bool:
     return False
 
 
+def exports(
+    surface: ApiSurface, metadata: dict[str, Any]
+) -> dict[str, tuple[str, ...]]:
+    """Each export's `<module>.<Name>` and its capabilities, own or inherited.
+
+    A listed module re-exported by its parent is left out: it is checked as a module.
+    """
+    listed = set(metadata["module_order"])
+    result: dict[str, tuple[str, ...]] = {}
+    for module in surface.modules:
+        for export in module.exports:
+            name = f"{module.name}.{export.name}"
+            if not (export.kind == "module" and name in listed):
+                result[name] = export.capability
+    return result
+
+
+def untagged(surface: ApiSurface, metadata: dict[str, Any]) -> list[str]:
+    """The exports with no capability, sorted: what `capability_pending` lists."""
+    return sorted(name for name, tags in exports(surface, metadata).items() if not tags)
+
+
 def check(
     surface: ApiSurface,
     metadata: dict[str, Any],
@@ -91,7 +125,7 @@ def check(
     ids: set[str],
 ) -> Report:
     report = Report()
-    errors = report.errors
+    errors: list[str] = []
     listed = set(metadata["module_order"])
     implementation = set(metadata.get("implementation_modules", []))
 
@@ -105,37 +139,40 @@ def check(
             f"implementation_modules: {name} is not an unlisted public module"
         )
 
+    found = exports(surface, metadata)
     for key, entry in metadata.get("exports", {}).items():
-        _check_tag(key, entry, ids, errors)
+        own = _check_tag(key, entry, ids, errors)
+        export_tags = found.get(key, own)
+        _check_exempt(key, entry, export_tags, errors)
         for member, member_entry in entry.get("members", {}).items():
-            _check_tag(f"{key}.{member}", member_entry, ids, errors)
+            member_tags = _check_tag(f"{key}.{member}", member_entry, ids, errors)
+            _check_exempt(
+                f"{key}.{member}", member_entry, member_tags or export_tags, errors
+            )
 
     pending = metadata.get("capability_pending", [])
     pending_set = set(pending)
     pending_max = metadata.get("capability_pending_max", 0)
     if len(pending) > pending_max:
         errors.append(
-            f"capability_pending: {len(pending)} entries, more than capability_pending_max {pending_max}; tag the new exports instead"
+            f"capability_pending: {len(pending)} entries, more than "
+            f"capability_pending_max {pending_max}. Tag the new exports instead "
+            "where their area is catalogued. Raise the max only on purpose, by "
+            f'editing the line "capability_pending_max": {pending_max}, for '
+            "exports no catalogued area covers yet, such as those a split into "
+            "a core module and a NumPy module adds"
         )
     for entry in sorted({e for e in pending if pending.count(e) > 1}):
         errors.append(f"capability_pending: {entry} is listed twice")
 
-    exports: dict[str, tuple[str, ...]] = {}
-    for module in surface.modules:
-        for export in module.exports:
-            name = f"{module.name}.{export.name}"
-            if export.kind == "module" and name in listed:
-                continue
-            exports[name] = export.capability
-
-    for name, capability in exports.items():
+    for name, capability in found.items():
         if capability:
             report.tagged += 1
         elif name in pending_set:
             report.pending += 1
         else:
             errors.append(
-                f"{name}: no capability; tag it in api_metadata.json or add it to capability_pending"
+                f"{name}: no capability; tag it, or list it in capability_pending"
             )
 
     for entry in pending:
@@ -143,21 +180,22 @@ def check(
             errors.append(
                 f"capability_pending: {entry} is a module; list its untagged exports by name"
             )
-        elif entry not in exports:
+        elif entry not in found:
             errors.append(f"capability_pending: {entry} is no export")
-        elif exports[entry]:
+        elif found[entry]:
             errors.append(f"capability_pending: {entry} is tagged; remove it")
+    report.errors = [f"{error} ({HINT})" for error in errors]
     return report
 
 
 def _check_tag(
     name: str, entry: dict[str, Any], ids: set[str], errors: list[str]
-) -> None:
+) -> tuple[str, ...]:
     value = entry.get("capability")
     if value is None:
         if "capability_reason" in entry:
             errors.append(f"{name}: capability_reason without capability")
-        return
+        return ()
     if not (
         isinstance(value, str)
         or (
@@ -167,7 +205,7 @@ def _check_tag(
         )
     ):
         errors.append(f"{name}: capability must be an id or a non-empty list of ids")
-        return
+        return ()
     tags = capabilities(value)
     if len(set(tags)) != len(tags):
         errors.append(f"{name}: capability lists an id twice")
@@ -180,13 +218,57 @@ def _check_tag(
     for tag in tags:
         if tag != NONE and tag not in ids:
             errors.append(f"{name}: unknown capability {tag!r}")
+    return tags
 
 
-def main() -> int:
+def _check_exempt(
+    name: str, entry: dict[str, Any], tags: tuple[str, ...], errors: list[str]
+) -> None:
+    if EXEMPT not in entry:
+        return
+    reason = entry[EXEMPT]
+    if not isinstance(reason, str) or not reason.strip():
+        errors.append(f"{name}: {EXEMPT} must be a non-empty reason")
+    if not tags:
+        errors.append(f"{name}: {EXEMPT} on a symbol with no capability; tag it first")
+
+
+def write_pending(path: Path, pending: list[str]) -> None:
+    """Replace the `capability_pending` list in the metadata file, keeping the rest as written."""
+    text = path.read_text(encoding="utf-8")
+    match = _PENDING_LIST.search(text)
+    if match is None:
+        raise ValueError(f"{path}: no capability_pending list")
+    indent = match.group(1)
+    items = ",\n".join(f"{indent}  {json.dumps(name)}" for name in pending)
+    replacement = (
+        f'{indent}"capability_pending": [\n{items}\n{indent}]'
+        if pending
+        else f'{indent}"capability_pending": []'
+    )
+    path.write_text(
+        text[: match.start()] + replacement + text[match.end() :], encoding="utf-8"
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Check every public Python export names a conformance capability."
+    )
+    parser.add_argument(
+        "--write-pending",
+        action="store_true",
+        help="rewrite capability_pending as the untagged exports, then check",
+    )
+    args = parser.parse_args(argv)
     loaded = registry.load(REPO_ROOT)
+    surface = collect_python_api_surface()
+    if args.write_pending:
+        metadata = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
+        write_pending(METADATA_PATH, untagged(surface, metadata))
     metadata = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
     report = check(
-        collect_python_api_surface(),
+        surface,
         metadata,
         public_modules(loaded.path("bindings.python.package")),
         catalogue(loaded.path("conformance.path")),

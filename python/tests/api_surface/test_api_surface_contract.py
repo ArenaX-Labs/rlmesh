@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 
-from rlmesh_api_surface import collect_python_api_surface
+from rlmesh_api_surface import (
+    api_surface_contract_json,
+    collect_python_api_surface,
+    docs_api_surface_payload,
+)
 from rlmesh_api_surface.api_surface import CONTRACT_SNAPSHOT
 
 
@@ -70,3 +74,11 @@ def test_a_reexport_takes_the_tag_of_the_object_it_names() -> None:
     assert contract["rlmesh.specs"]["objects"]["SpaceSpec"]["capability"] == [
         "values.space_specs"
     ]
+
+
+def test_conformance_exemptions_stay_out_of_the_snapshot() -> None:
+    surface = collect_python_api_surface()
+    assert "conformance_exempt" not in api_surface_contract_json(surface)
+    docs = docs_api_surface_payload(surface, package_version="0", metadata={})
+    assert "conformance_exempt" not in json.dumps(docs)
+    assert "conformance_exempt" not in CONTRACT_SNAPSHOT.read_text(encoding="utf-8")
