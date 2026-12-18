@@ -564,3 +564,97 @@ async fn a_hybrid_only_side_started_directly_refuses_integrity_payloads_without_
     .unwrap();
     assert_eq!(joined.suite(), Suite::HybridMlKem768Experimental);
 }
+
+/// An env allowing classical only shares `hs` with a model. A client offering both suites and
+/// guessing hybrid hears the model's "not this server" beside the env's refusal over suites, in
+/// whichever order: the env's refusal decides, and the client redials onto classical. With
+/// lists that share nothing, the env's refusal, naming both lists, is the error.
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid_refusal() {
+    use rlmesh_session::channel::core::ChannelError;
+    use rlmesh_session::crypto::Security;
+    use rlmesh_session::crypto::suite::{Suite, Suites};
+    use rlmesh_session::wire::ModelReply;
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let client = StaticKeypair::generate(&mut OsRng).unwrap();
+    let model_address = Address {
+        server: ParticipantId::new("policy").unwrap(),
+        kind: ServerKind::Model,
+        ..address()
+    };
+    let mut env_config = ServerConfig::new(address(), Clients::Only(vec![*client.public()]));
+    env_config.security = Security::Seal;
+    let _env = Serving::start(
+        &transport,
+        identity.clone(),
+        env_config,
+        handler_fn(|_call: Call| async { Ok(answer(7)) }),
+    )
+    .await
+    .unwrap();
+    let _model = Serving::start(
+        &transport,
+        identity.clone(),
+        ServerConfig::new(model_address, Clients::Only(vec![*client.public()])),
+        handler_fn(|_call: Call| async { Ok(Answer::Model(Box::new(ModelReply::Done), None)) }),
+    )
+    .await
+    .unwrap();
+    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let credential = Credential::new(client, *identity.public());
+    let both = Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap();
+    for _ in 0..4 {
+        let joined = Connection::open(
+            dialler.clone(),
+            false,
+            address(),
+            &credential,
+            &endpoint,
+            tokio::time::Instant::now() + Duration::from_secs(10),
+            DialOptions {
+                suites: Some(both.clone()),
+                suite: Some(Suite::HybridMlKem768Experimental),
+                min_security: Security::Seal,
+                ..DialOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(joined.suite(), Suite::Classical);
+        joined.close().await;
+    }
+    let refused = Connection::open(
+        dialler,
+        false,
+        address(),
+        &credential,
+        &endpoint,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        DialOptions {
+            suites: Some(Suites::new([Suite::HybridMlKem768Experimental]).unwrap()),
+            min_security: Security::Seal,
+            ..DialOptions::default()
+        },
+    )
+    .await;
+    let Err(Error::Channel(ChannelError::Refused(refusal))) = refused else {
+        panic!(
+            "the env's refusal over suites: {:?}",
+            refused.map(|c| c.suite())
+        )
+    };
+    assert_eq!(refusal.status, CtlStatus::Incompatible, "{refusal:?}");
+    assert!(refusal.message.contains("share none"), "{refusal:?}");
+}

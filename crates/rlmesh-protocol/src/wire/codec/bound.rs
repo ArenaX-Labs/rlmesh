@@ -90,6 +90,16 @@ pub(super) const HANDSHAKE_REPLY: Shape = Shape {
     fields: &[(3, Field::Scalars { max: 8, width: 0 })],
 };
 
+pub(super) const HANDSHAKE_REQUEST: Shape = Shape {
+    message: "handshake request",
+    fields: &[(8, Field::Scalars { max: 8, width: 0 })],
+};
+
+pub(super) const HANDSHAKE_ACCEPT: Shape = Shape {
+    message: "handshake accept",
+    fields: &[(17, Field::Scalars { max: 8, width: 0 })],
+};
+
 pub(super) const CHUNK: Shape = Shape {
     message: "action chunk",
     fields: &[(

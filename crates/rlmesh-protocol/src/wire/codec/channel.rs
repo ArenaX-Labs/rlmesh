@@ -152,6 +152,7 @@ pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
 /// # Errors
 /// [`WireError`] for bytes that are not one, an invalid client name or an unknown profile.
 pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireError> {
+    super::bound::check(buf, &super::bound::HANDSHAKE_REQUEST)?;
     let request = pb::HandshakeRequest::decode(buf)?;
     let client = ParticipantId::new(request.participant)
         .map_err(|_| WireError::malformed("handshake request", "the client name is not an id"))?;
@@ -201,6 +202,7 @@ pub fn encode_channel_accept(accept: &ChannelAccept) -> Vec<u8> {
 /// # Errors
 /// [`WireError`] for bytes that are not one, or an unknown profile, server kind or level.
 pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
+    super::bound::check(buf, &super::bound::HANDSHAKE_ACCEPT)?;
     let accept = pb::HandshakeAccept::decode(buf)?;
     Ok(ChannelAccept {
         profile: profile_from_pb("handshake accept", accept.profile)?,

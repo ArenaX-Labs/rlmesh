@@ -278,6 +278,9 @@ fn a_client_refuses_an_accept_whose_suites_show_its_choice_was_steered() {
             (Err(ChannelError::Incompatible(why)), false) => {
                 assert!(why.contains("suite") || why.contains("suites"), "{why}");
             }
+            (Err(ChannelError::Wire(err)), false) if suites.len() > 8 => {
+                assert!(err.to_string().contains("too many"), "{err}");
+            }
             (other, _) => panic!("{suites:?}: {other:?}"),
         }
     }
@@ -299,4 +302,97 @@ fn a_client_choosing_a_suite_outside_its_list_never_starts() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn a_reply_ranks_msg2_then_a_suite_refusal_then_other_refusals_then_not_this_server() {
+    let refusal = |status: CtlStatus| CtlError::new(status, "no");
+    let msg2 = codec::encode_handshake_reply(&Ok(vec![1, 2, 3]));
+    let suites = codec::encode_handshake_refusal_with_suites(
+        &refusal(CtlStatus::Incompatible),
+        &[CLASSICAL_ID],
+    );
+    let busy = codec::encode_handshake_reply(&Err(refusal(CtlStatus::Busy)));
+    let revision = codec::encode_handshake_reply(&Err(refusal(CtlStatus::Incompatible)));
+    let elsewhere = codec::encode_handshake_reply(&Err(refusal(CtlStatus::Unauthenticated)));
+    let ranks: Vec<Option<u8>> = [&msg2, &suites, &busy, &revision, &elsewhere]
+        .iter()
+        .map(|r| handshake_reply_rank(r))
+        .collect();
+    assert_eq!(ranks, [Some(0), Some(1), Some(2), Some(2), Some(3)]);
+    assert_eq!(handshake_reply_rank(b"\xff\xff"), None);
+    assert_eq!(
+        handshake_reply_rank(&vec![0; MAX_HANDSHAKE_REPLY_BYTES + 1]),
+        None
+    );
+}
+
+#[test]
+fn a_server_not_named_answers_only_that_it_is_not_the_server_whatever_else_is_wrong() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut request =
+        codec::decode_channel_handshake(&crafted(&rig, (1, &[1]), (0, &[]), Some(5))).unwrap();
+    request.server = Some(pid("policy"));
+    request.pair_revision = PAIR_REVISION + 1;
+    let answer = answer(&mut rig, &codec::encode_channel_handshake(&request));
+    let err = answer.result.expect_err("refused");
+    assert_eq!(err.status, CtlStatus::Unauthenticated);
+    assert!(
+        err.message.contains("names another server"),
+        "{}",
+        err.message
+    );
+    assert!(codec::decode_handshake_reply_suites(&answer.reply).is_empty());
+    assert_eq!(rig.server.counters().elsewhere, 1);
+    let mut huge = codec::encode_channel_handshake(&request);
+    huge.resize(MAX_HANDSHAKE_REQUEST_BYTES + 1, 0);
+    let (err, _) = refusal(&mut rig, &huge);
+    assert!(
+        err.message.contains("over 16384 bytes"),
+        "the size bound comes first"
+    );
+}
+
+#[test]
+fn an_offer_of_too_many_ids_is_refused_before_it_is_read_packed_or_not() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let base = crafted(&rig, (1, &[1]), (1, &[1]), None);
+    let mut packed = pb_without_offer(&base);
+    let ids: Vec<u8> = (1..=2000u32).flat_map(|_| [1u8]).collect();
+    packed.push(8 << 3 | 2);
+    push_varint(&mut packed, ids.len() as u64);
+    packed.extend(&ids);
+    let mut unpacked = pb_without_offer(&base);
+    for _ in 0..2000 {
+        unpacked.extend([8 << 3, 1]);
+    }
+    let mut segments = pb_without_offer(&base);
+    for _ in 0..3 {
+        segments.extend([8 << 3 | 2, 3, 1, 2, 3]);
+    }
+    for request in [packed, unpacked, segments] {
+        assert!(request.len() <= MAX_HANDSHAKE_REQUEST_BYTES);
+        let (err, _) = refusal(&mut rig, &request);
+        assert_eq!(err.status, CtlStatus::InvalidRequest);
+        assert!(err.message.contains("too many"), "{}", err.message);
+        assert!(
+            codec::decode_handshake_request(&request).is_err(),
+            "the session decoder too"
+        );
+    }
+}
+
+fn pb_without_offer(request: &[u8]) -> Vec<u8> {
+    let mut decoded = codec::decode_channel_handshake(request).unwrap();
+    decoded.offered_suites.clear();
+    decoded.suite = 1;
+    codec::encode_channel_handshake(&decoded)
+}
+
+fn push_varint(out: &mut Vec<u8>, mut n: u64) {
+    while n >= 0x80 {
+        out.push((n as u8) | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
 }

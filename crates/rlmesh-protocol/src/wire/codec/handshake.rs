@@ -30,6 +30,7 @@ pub fn encode_handshake_request(request: &HandshakeRequest) -> Vec<u8> {
 
 /// Decodes msg 1 of the handshake.
 pub fn decode_handshake_request(buf: &[u8]) -> Result<HandshakeRequest, WireError> {
+    super::bound::check(buf, &super::bound::HANDSHAKE_REQUEST)?;
     let request = pb::HandshakeRequest::decode(buf)?;
     Ok(HandshakeRequest {
         participant: ParticipantId::new(request.participant)?,
@@ -108,6 +109,7 @@ pub fn encode_handshake_accept(accept: &HandshakeAccept) -> Vec<u8> {
 
 /// Decodes msg 2's payload.
 pub fn decode_handshake_accept(buf: &[u8]) -> Result<HandshakeAccept, WireError> {
+    super::bound::check(buf, &super::bound::HANDSHAKE_ACCEPT)?;
     let accept = pb::HandshakeAccept::decode(buf)?;
     Ok(HandshakeAccept {
         generation: accept.generation,

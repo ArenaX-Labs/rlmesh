@@ -880,7 +880,14 @@ impl ChannelServer {
     /// exchange: on the shared `hs` the named server's msg 2 is the answer that authenticates,
     /// and this refusal reaches the client only when no such server answers.
     pub fn handshake(&mut self, rng: &mut dyn Rng, request: &[u8], now_ns: u64) -> HandshakeAnswer {
-        if let Some(other) = self.names_another(request) {
+        let suites = self.config.suites.clone();
+        let decoded = Self::read_handshake(request);
+        if let Ok(decoded) = &decoded
+            && let Some(other) = decoded
+                .server
+                .as_ref()
+                .filter(|named| **named != self.config.address.server)
+        {
             self.counters.elsewhere += 1;
             let err = refused(
                 CtlStatus::Unauthenticated,
@@ -894,8 +901,7 @@ impl ChannelServer {
                 result: Err(err),
             };
         }
-        let suites = self.config.suites.clone();
-        match self.accept(rng, request, &suites, now_ns) {
+        match decoded.and_then(|decoded| self.accept(rng, decoded, &suites, now_ns)) {
             Ok((msg2, generation)) => HandshakeAnswer {
                 reply: codec::encode_handshake_reply(&Ok(msg2)),
                 result: Ok(generation),
@@ -915,22 +921,25 @@ impl ChannelServer {
         }
     }
 
-    fn names_another(&self, request: &[u8]) -> Option<ParticipantId> {
+    /// The size bound, then one decoding whose repeated fields are bounded before they are read.
+    fn read_handshake(request: &[u8]) -> Result<crate::wire::channel::ChannelHandshake, Refusal> {
         if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
-            return None;
+            return Err(refused(
+                CtlStatus::InvalidRequest,
+                format!("a handshake over {MAX_HANDSHAKE_REQUEST_BYTES} bytes"),
+            )
+            .into());
         }
         codec::decode_channel_handshake(request)
-            .ok()?
-            .server
-            .filter(|named| *named != self.config.address.server)
+            .map_err(|err| refused(CtlStatus::InvalidRequest, err).into())
     }
 
-    /// Checks, in order: the size bound, the decoding, the profile, the pair revision, the
-    /// suite rule, the suite's msg 1 length, then the handshake.
+    /// Checks, after the size bound, the decoding and the named server: the profile, the pair
+    /// revision, the suite rule, the suite's msg 1 length, then the handshake.
     fn accept(
         &mut self,
         rng: &mut dyn Rng,
-        request: &[u8],
+        request: crate::wire::channel::ChannelHandshake,
         allowed: &Suites,
         now_ns: u64,
     ) -> Result<(Vec<u8>, u32), Refusal> {
@@ -939,15 +948,6 @@ impl ChannelServer {
             return Err(refused(CtlStatus::Unsupported, why).into());
         }
         let address = &self.config.address;
-        if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
-            return Err(refused(
-                CtlStatus::InvalidRequest,
-                format!("a handshake over {MAX_HANDSHAKE_REQUEST_BYTES} bytes"),
-            )
-            .into());
-        }
-        let request = codec::decode_channel_handshake(request)
-            .map_err(|err| refused(CtlStatus::InvalidRequest, err))?;
         if request.profile != Profile::Pair {
             return Err(refused(
                 CtlStatus::Incompatible,

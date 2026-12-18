@@ -781,24 +781,28 @@ fn client_name(options: &DialOptions) -> Result<ParticipantId, Error> {
     Ok(ParticipantId::new(format!("driver-{suffix}")).map_err(SessionError::from)?)
 }
 
-/// The handshake's answer: the first that carries msg 2, else, once the query ends, the first
-/// refusal. A refusal is clear and unauthenticated, so another answerer's cannot displace the
-/// server's msg 2.
+/// The handshake's answer: the first that carries msg 2, else, once the query ends, the refusal
+/// that speaks most for the named server ([`handshake_reply_rank`]), the first among equals. A
+/// refusal is clear and unauthenticated, so another answerer's never displaces the server's msg
+/// 2, and another server's "not this server" never hides the named server's own refusal.
+///
+/// [`handshake_reply_rank`]: super::core::handshake_reply_rank
 async fn handshake_reply(replies: FifoChannelHandler<Reply>) -> Option<Vec<u8>> {
-    let mut refusal = None;
+    let mut best: Option<(u8, Vec<u8>)> = None;
     while let Ok(reply) = replies.recv_async().await {
         let Ok(sample) = reply.result() else {
             continue;
         };
         let bytes = sample.payload().to_bytes().into_owned();
-        let bounded = bytes.len() <= super::core::MAX_HANDSHAKE_REPLY_BYTES;
-        match bounded.then(|| crate::wire::codec::decode_handshake_reply(&bytes)) {
-            Some(Ok(Ok(_))) => return Some(bytes),
-            _ if refusal.is_none() => refusal = Some(bytes),
+        match super::core::handshake_reply_rank(&bytes) {
+            Some(0) => return Some(bytes),
+            Some(rank) if best.as_ref().is_none_or(|(held, _)| rank < *held) => {
+                best = Some((rank, bytes));
+            }
             _ => {}
         }
     }
-    refusal
+    best.map(|(_, bytes)| bytes)
 }
 
 /// How a hello ended.

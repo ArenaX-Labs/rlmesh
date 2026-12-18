@@ -113,6 +113,31 @@ pub fn read_retry_hint(msg: &[u8]) -> Option<CtlError> {
     }
 }
 
+/// How strongly one answer to a pair handshake, on the shared `hs`, speaks for the server the
+/// handshake named: 0 for msg 2, 1 for a refusal over suites that names the server's suites,
+/// 2 for any other refusal but `UNAUTHENTICATED`, 3 for `UNAUTHENTICATED` (what a server that is
+/// not the named one, or a robot session's host, answers), `None` for bytes that are not a reply
+/// or are over [`MAX_HANDSHAKE_REPLY_BYTES`]. A client keeps the lowest, the first among equals.
+/// Every refusal is unauthenticated: the rank picks the error to report and the one redial, and
+/// nothing else.
+pub fn handshake_reply_rank(reply: &[u8]) -> Option<u8> {
+    if reply.len() > MAX_HANDSHAKE_REPLY_BYTES {
+        return None;
+    }
+    match codec::decode_handshake_reply(reply).ok()? {
+        Ok(_) => Some(0),
+        Err(refusal) => Some(match refusal.status {
+            crate::wire::CtlStatus::Incompatible
+                if !codec::decode_handshake_reply_suites(reply).is_empty() =>
+            {
+                1
+            }
+            crate::wire::CtlStatus::Unauthenticated => 3,
+            _ => 2,
+        }),
+    }
+}
+
 /// The limits a server states by default.
 pub const DEFAULT_LIMITS: ChannelLimits = ChannelLimits {
     max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
