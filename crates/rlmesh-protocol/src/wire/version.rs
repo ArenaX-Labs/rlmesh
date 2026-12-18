@@ -137,7 +137,12 @@ pub const PAIR_ENV_PLAY: &str = "env.play";
 pub const PAIR_ENV_CHUNK: &str = "env.chunk";
 
 /// The features a pair env server of this build states in its accept.
-pub const PAIR_ENV_FEATURES: &[&str] = &[PAIR_ENV_DESCRIBE, PAIR_REPLIES];
+pub const PAIR_ENV_FEATURES: &[&str] = &[
+    PAIR_ENV_DESCRIBE,
+    PAIR_REPLIES,
+    PAIR_ENV_PLAY,
+    PAIR_ENV_CHUNK,
+];
 
 /// The features a pair model server of this build states in its accept.
 pub const PAIR_MODEL_FEATURES: &[&str] = &[PAIR_REPLIES];

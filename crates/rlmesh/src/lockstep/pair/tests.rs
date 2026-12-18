@@ -713,3 +713,426 @@ mod queued {
         shutdown.cancel();
     }
 }
+
+mod play {
+    use std::sync::atomic::Ordering;
+
+    use rlmesh_session::channel::Serving;
+    use rlmesh_session::channel::core::{
+        Address as ChannelAddress, ChannelClient, ClientConfig, ClientHandshake, Clients, Incoming,
+        ServerConfig,
+    };
+    use rlmesh_session::crypto::StaticKeypair;
+    use rlmesh_session::host::OsRng;
+    use rlmesh_session::transport::{
+        Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
+    };
+    use rlmesh_session::wire::{
+        LockstepPlay, LockstepReset, LockstepTicks, PlayStop, SessionId, TenantId,
+    };
+    use zenoh::query::ConsolidationMode;
+
+    use super::super::*;
+    use crate::lockstep::served::tests::{Ticker, commands, served};
+
+    #[derive(Default)]
+    struct Collect {
+        ticks: Vec<LockstepTicks>,
+        refuse_after: Option<usize>,
+    }
+
+    impl TickOut for Collect {
+        fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError> {
+            if self.refuse_after == Some(self.ticks.len()) {
+                return Err(GymError::Closed("the reader went away".into()));
+            }
+            self.ticks.push(ticks);
+            Ok(())
+        }
+    }
+
+    fn played(ticks: &[LockstepTicks]) -> Vec<u32> {
+        ticks
+            .iter()
+            .flat_map(|t| t.first..t.first + t.count)
+            .collect()
+    }
+
+    fn play(gym: &GymEnv, lanes: Vec<u32>, start: u64, count: u32) -> LockstepPlay {
+        let rows = count as usize * lanes.len().max(1);
+        LockstepPlay {
+            lanes: lanes.clone(),
+            start,
+            count,
+            commands: commands(gym, &vec![1.0; rows], lanes.len().max(1)),
+            observe_every: true,
+            ..LockstepPlay::default()
+        }
+    }
+
+    async fn served_over_pair(env: Arc<Ticker>, name: &str) -> (Paired, CancellationToken) {
+        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
+            .await
+            .unwrap();
+        let address = binding.address();
+        let shutdown = CancellationToken::new();
+        tokio::spawn(binding.serve(env, ServeOptions::default(), shutdown.clone()));
+        let paired = reach(&address, None, Duration::from_secs(10), false, None)
+            .await
+            .unwrap()
+            .expect("over the pair");
+        (paired, shutdown)
+    }
+
+    async fn reset(link: &Arc<dyn LockstepLink>, lanes: Vec<u32>) {
+        link.call(
+            Request::Reset(LockstepReset {
+                lanes,
+                ..LockstepReset::default()
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_play_streams_every_tick_once_and_ends_with_how_it_stopped() {
+        let env = Arc::new(Ticker::new(1, 100));
+        let gym = served(Arc::new(Ticker::new(1, 100)));
+        let (paired, shutdown) = served_over_pair(Arc::clone(&env), "streams").await;
+        assert!(paired.link.plays(), "this build's env server plays");
+        assert_eq!(paired.description.chunk_ticks, 1);
+        reset(&paired.link, Vec::new()).await;
+        let mut out = Collect::default();
+        let last = paired
+            .link
+            .play(play(&gym, Vec::new(), 0, 5), &mut out)
+            .await
+            .unwrap();
+        assert_eq!(out.ticks.len(), 4, "each tick on its own");
+        out.ticks.push(last.clone());
+        assert_eq!(played(&out.ticks), vec![0, 1, 2, 3, 4]);
+        assert_eq!(last.end.unwrap().stop, PlayStop::Count);
+        assert_eq!(env.steps.load(Ordering::SeqCst), 5);
+        shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_play_starts_no_tick_after_the_cancel_and_a_reset_follows_it() {
+        let mut toy = Ticker::new(1, 1000);
+        toy.pause = Duration::from_millis(40);
+        let env = Arc::new(toy);
+        let gym = served(Arc::new(Ticker::new(1, 1000)));
+        let (paired, shutdown) = served_over_pair(Arc::clone(&env), "cancelled").await;
+        reset(&paired.link, Vec::new()).await;
+        let mut out = Collect {
+            refuse_after: Some(2),
+            ..Collect::default()
+        };
+        let stopped = paired
+            .link
+            .play(play(&gym, Vec::new(), 0, 50), &mut out)
+            .await;
+        assert!(matches!(stopped, Err(GymError::Closed(_))), "{stopped:?}");
+        reset(&paired.link, Vec::new()).await;
+        let after_reset = env.steps.load(Ordering::SeqCst);
+        assert!(
+            (3..=5).contains(&after_reset),
+            "the play stopped between ticks, before the reset ran: {after_reset} steps"
+        );
+        assert_eq!(env.state.lock().unwrap()[0].0, 0, "the reset came last");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            env.steps.load(Ordering::SeqCst),
+            after_reset,
+            "no tick after it"
+        );
+        let mut out = Collect::default();
+        let last = paired
+            .link
+            .play(play(&gym, Vec::new(), 0, 2), &mut out)
+            .await
+            .unwrap();
+        assert_eq!(last.end.unwrap().stop, PlayStop::Count);
+        shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_render_of_a_lane_waits_for_its_play_and_other_lanes_do_not() {
+        let mut toy = Ticker::new(2, 1000);
+        toy.pause = Duration::from_millis(20);
+        let env = Arc::new(toy);
+        let gym = served(Arc::new(Ticker::new(2, 1000)));
+        let (paired, shutdown) = served_over_pair(Arc::clone(&env), "renders").await;
+        reset(&paired.link, vec![0]).await;
+        reset(&paired.link, vec![1]).await;
+        let link = Arc::clone(&paired.link);
+        let lane0 = play(&gym, vec![0], 0, 6);
+        let playing = tokio::spawn(async move {
+            let mut out = Collect::default();
+            link.play(lane0, &mut out).await.map(|_| ())
+        });
+        while env.steps.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let other = paired.link.render(1, None).await.unwrap().unwrap();
+        assert_eq!(&other[..], b"frame 1 0");
+        let same = paired.link.render(0, None).await.unwrap().unwrap();
+        assert_eq!(&same[..], b"frame 0 6", "rendered after the play");
+        playing.await.unwrap().unwrap();
+        shutdown.cancel();
+    }
+
+    struct Raw {
+        session: zenoh::Session,
+        key: String,
+        core: ChannelClient,
+        started: std::time::Instant,
+        _serving: Serving,
+        _transports: (Transport, Transport),
+    }
+
+    impl Raw {
+        fn now(&self) -> u64 {
+            u64::try_from(self.started.elapsed().as_nanos()).unwrap()
+        }
+
+        async fn ask(&self, message: Vec<u8>) -> Vec<Vec<u8>> {
+            let replies = self
+                .session
+                .get(&self.key)
+                .payload(message)
+                .consolidation(ConsolidationMode::None)
+                .timeout(Duration::from_secs(10))
+                .await
+                .unwrap();
+            let mut out = Vec::new();
+            while let Ok(reply) = replies.recv_async().await {
+                out.push(reply.result().unwrap().payload().to_bytes().into_owned());
+            }
+            out
+        }
+
+        /// Opens `replies`, returning the indices of new answers and of duplicates.
+        fn open(&mut self, replies: Vec<Vec<u8>>) -> (Vec<u32>, Vec<u32>, Option<CtlError>) {
+            let (mut fresh, mut again, mut refused) = (Vec::new(), Vec::new(), None);
+            for reply in replies {
+                let now = self.now();
+                match self.core.open(reply, now).unwrap() {
+                    Incoming::Reply {
+                        index,
+                        result: Ok(_),
+                        ..
+                    } => fresh.push(index),
+                    Incoming::Reply {
+                        result: Err(err), ..
+                    } => refused = Some(err),
+                    Incoming::Duplicate { index, .. } => again.push(index),
+                    _ => {}
+                }
+            }
+            (fresh, again, refused)
+        }
+    }
+
+    async fn raw(env: Arc<Ticker>, reply_window_bytes: usize) -> Raw {
+        let robot = ParticipantId::new("ticker").unwrap();
+        let address = ChannelAddress {
+            tenant: TenantId::new("local").unwrap(),
+            session: SessionId::named("play"),
+            server: robot.clone(),
+            kind: ServerKind::Env,
+        };
+        let gym = served(env);
+        let description = describe(&robot, &mut gym.map().clone()).unwrap();
+        let handler: Arc<dyn LockstepHandler> = Arc::new(gym);
+        let (ready, rx) = watch::channel(Phase::Serving(Ready {
+            handler: Arc::downgrade(&handler),
+            description: Arc::new(description),
+        }));
+        std::mem::forget((ready, handler));
+        let shared = Arc::new(PairShared {
+            ready: rx,
+            admission: Arc::default(),
+            describes: AtomicU64::new(0),
+            abandoned: watch::Sender::new(0),
+        });
+        let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+        let server = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+            .await
+            .unwrap();
+        let server_key = StaticKeypair::generate(&mut OsRng).unwrap();
+        let client_key = StaticKeypair::generate(&mut OsRng).unwrap();
+        let mut config =
+            ServerConfig::new(address.clone(), Clients::Only(vec![*client_key.public()]));
+        config.reply_window_bytes = reply_window_bytes;
+        let serving = Serving::start(&server, server_key.clone(), config, PairEnv(shared))
+            .await
+            .unwrap();
+        let client = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+            TransportTuning {
+                client: true,
+                ..TransportTuning::default()
+            },
+        ))
+        .await
+        .unwrap();
+        let session = client.control().clone();
+        let started = std::time::Instant::now();
+        let (handshake, msg1) = ClientHandshake::start(
+            &mut OsRng,
+            &client_key,
+            server_key.public(),
+            ClientConfig::new(address.clone(), ParticipantId::new("driver").unwrap()),
+        )
+        .unwrap();
+        let mut raw = Raw {
+            session,
+            key: String::new(),
+            core: {
+                let accepted = {
+                    let replies = client
+                        .control()
+                        .get(address.handshake_key())
+                        .payload(msg1)
+                        .consolidation(ConsolidationMode::None)
+                        .timeout(Duration::from_secs(10))
+                        .await
+                        .unwrap();
+                    replies.recv_async().await.unwrap()
+                };
+                let message = accepted.result().unwrap().payload().to_bytes().into_owned();
+                handshake.finish(&message, 0).unwrap()
+            },
+            started,
+            _serving: serving,
+            _transports: (server, client),
+        };
+        raw.key = raw.core.request_key().to_string();
+        let hello = raw.core.hello(raw.now()).unwrap();
+        let replies = raw.ask(hello.message).await;
+        raw.open(replies);
+        assert!(raw.core.is_open());
+        let now = raw.now();
+        let reset = raw
+            .core
+            .request(
+                Operation::Env(LockstepRequest {
+                    request_id: 0,
+                    op: LockstepOp::Reset(LockstepReset::default()),
+                }),
+                now,
+            )
+            .unwrap();
+        let replies = raw.ask(reset.message).await;
+        raw.open(replies);
+        raw
+    }
+
+    fn play_op(count: u32) -> Operation {
+        let gym = served(Arc::new(Ticker::new(1, 1000)));
+        Operation::Env(LockstepRequest {
+            request_id: 0,
+            op: LockstepOp::Play(play(&gym, Vec::new(), 0, count)),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_play_retried_after_its_replies_were_lost_plays_nothing_again() {
+        let env = Arc::new(Ticker::new(1, 1000));
+        let mut raw = raw(Arc::clone(&env), 64 << 20).await;
+        let now = raw.now();
+        let sent = raw.core.request(play_op(6), now).unwrap();
+        let lost = raw.ask(sent.message).await;
+        assert_eq!(lost.len(), 6);
+        let now = raw.now();
+        let retried = raw.core.retry(sent.request_id, now).unwrap();
+        let replies = raw.ask(retried).await;
+        let (fresh, again, refused) = raw.open(replies);
+        assert_eq!(refused, None);
+        assert_eq!(
+            fresh,
+            vec![0, 1, 2, 3, 4, 5],
+            "every tick, once, from the window"
+        );
+        assert!(again.is_empty());
+        assert_eq!(env.steps.load(Ordering::SeqCst), 6, "the retry ran nothing");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_play_retried_while_it_runs_gets_each_tick_once_and_runs_once() {
+        let mut toy = Ticker::new(1, 1000);
+        toy.pause = Duration::from_millis(30);
+        let env = Arc::new(toy);
+        let mut raw = raw(Arc::clone(&env), 64 << 20).await;
+        let now = raw.now();
+        let sent = raw.core.request(play_op(8), now).unwrap();
+        let first = {
+            let session = raw.session.clone();
+            let key = raw.key.clone();
+            let message = sent.message.clone();
+            tokio::spawn(async move {
+                let replies = session
+                    .get(&key)
+                    .payload(message)
+                    .consolidation(ConsolidationMode::None)
+                    .timeout(Duration::from_secs(10))
+                    .await
+                    .unwrap();
+                let mut out = Vec::new();
+                while let Ok(reply) = replies.recv_async().await {
+                    out.push(reply.result().unwrap().payload().to_bytes().into_owned());
+                }
+                out
+            })
+        };
+        while env.steps.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let now = raw.now();
+        let retried = raw.core.retry(sent.request_id, now).unwrap();
+        let replies = raw.ask(retried).await;
+        let (mut fresh, mut again, _) = raw.open(replies);
+        let (more, dup, _) = raw.open(first.await.unwrap());
+        fresh.extend(more);
+        again.extend(dup);
+        fresh.sort_unstable();
+        assert_eq!(fresh, (0..8).collect::<Vec<u32>>(), "each tick once");
+        assert_eq!(env.steps.load(Ordering::SeqCst), 8, "the play ran once");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_play_whose_replies_outgrow_the_window_is_refused_expired_on_a_retry() {
+        let env = Arc::new(Ticker::new(1, 1000));
+        let mut raw = raw(Arc::clone(&env), 512).await;
+        let now = raw.now();
+        let sent = raw.core.request(play_op(12), now).unwrap();
+        let lost = raw.ask(sent.message).await;
+        assert_eq!(lost.len(), 12, "the play itself runs and answers");
+        let now = raw.now();
+        let retried = raw.core.retry(sent.request_id, now).unwrap();
+        let replies = raw.ask(retried).await;
+        let (fresh, _, refused) = raw.open(replies);
+        assert!(fresh.is_empty());
+        let refused = refused.expect("a refusal");
+        assert_eq!(refused.status, CtlStatus::Expired, "{refused:?}");
+        assert_eq!(env.steps.load(Ordering::SeqCst), 12);
+    }
+
+    #[test]
+    fn a_chunking_env_runs_only_from_a_server_that_hands_its_chunks_over() {
+        let robot = ParticipantId::new("ticker").unwrap();
+        let mut description = describe(
+            &robot,
+            &mut served(Arc::new(Ticker::new(1, 9))).map().clone(),
+        )
+        .unwrap();
+        description.chunk_ticks = 16;
+        let old = vec![version::PAIR_ENV_DESCRIBE.to_string()];
+        let why = runnable(&description, &robot, &old).unwrap_err();
+        assert!(why.contains("16 at a time"), "{why}");
+        let this = version::pair_server_features(ServerKind::Env);
+        assert!(runnable(&description, &robot, &this).is_ok());
+    }
+}

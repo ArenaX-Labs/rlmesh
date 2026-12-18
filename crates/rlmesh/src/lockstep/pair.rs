@@ -32,7 +32,9 @@ use tracing::info;
 
 use crate::lockstep::client::Keep;
 use crate::lockstep::error::{GymError, failure_to_json};
-use crate::lockstep::exchange::{DirectLink, LockstepHandler, LockstepLink, Request, timed};
+use crate::lockstep::exchange::{
+    DirectLink, LockstepHandler, LockstepLink, Request, TickOut, timed,
+};
 use crate::lockstep::map::GymMap;
 use crate::lockstep::served::{GymEnv, Served};
 use crate::lockstep::session::{GYM_HZ, LockstepBinding, ServeOptions, env_info, uuid_suffix};
@@ -593,7 +595,7 @@ pub(crate) fn describe(
         parts,
         spec_version: SPEC_VERSION,
         clocks: vec![ClockMode::Stepped],
-        chunk_ticks: 1,
+        chunk_ticks: crate::clock::declared_env_chunk(&map.info.contract).map_err(GymError::Map)?,
         tick_hz: crate::clock::declared_tick_hz(&map.info.contract)
             .ok()
             .flatten()
@@ -615,6 +617,20 @@ pub(crate) fn describe(
             generation: 0,
         }),
     })
+}
+
+/// A play's interim replies, as the channel's answers to its request.
+struct Streamed(Answers);
+
+impl TickOut for Streamed {
+    fn send(&mut self, ticks: rlmesh_session::wire::LockstepTicks) -> Result<(), GymError> {
+        self.0
+            .send(Answer::Env(LockstepResponse {
+                request_id: 0,
+                result: LockstepResult::Ticks(Box::new(ticks)),
+            }))
+            .map_err(|err| GymError::Closed(err.to_string()))
+    }
 }
 
 /// The pair handler of an env. Its calls run in the order they arrive ([`admit`]): lane-scoped
@@ -647,11 +663,15 @@ async fn run(
                 Err(err) => failure(&err),
             };
         }
-        LockstepOp::Play(_) | LockstepOp::Plan(_) => {
-            return failure(&GymError::env(
-                crate::ErrorCode::Unsupported,
-                "this env server does not play or plan",
-                false,
+        LockstepOp::Plan(plan) => {
+            return match handler.plan(plan).await {
+                Ok(()) => LockstepResult::Obs(Box::default()),
+                Err(err) => failure(&err),
+            };
+        }
+        LockstepOp::Play(_) => {
+            return failure(&GymError::Malformed(
+                "a play is answered as a stream".into(),
             ));
         }
         LockstepOp::Reset(reset) => Request::Reset(reset),
@@ -680,30 +700,35 @@ fn stopped() -> CtlError {
 }
 
 impl PairShared {
-    /// Whether `op` runs alone: anything but a lane-scoped request of a lane endpoint, and
-    /// anything that arrives before the env serves.
-    fn whole(&self, op: &LockstepOp) -> bool {
-        let lane_scoped = match op {
-            LockstepOp::Step(step) => !step.lanes.is_empty(),
-            LockstepOp::Reset(reset) => !reset.lanes.is_empty(),
-            LockstepOp::Play(play) => !play.lanes.is_empty(),
-            LockstepOp::Plan(plan) => !plan.lanes.is_empty(),
-            LockstepOp::Render(_) | LockstepOp::Probe => true,
+    /// The lanes `op` runs on beside other lane-scoped calls, `None` when it runs alone:
+    /// anything but a lane-scoped request of a lane endpoint, and anything that arrives before
+    /// the env serves.
+    fn scope(&self, op: &LockstepOp) -> Option<Vec<u32>> {
+        let lanes = match op {
+            LockstepOp::Step(step) => step.lanes.clone(),
+            LockstepOp::Reset(reset) => reset.lanes.clone(),
+            LockstepOp::Play(play) => play.lanes.clone(),
+            LockstepOp::Plan(plan) => plan.lanes.clone(),
+            LockstepOp::Render(lane) => return self.concurrent().then(|| vec![*lane]),
+            LockstepOp::Probe => return self.concurrent().then(Vec::new),
         };
-        let concurrent = match &*self.ready.borrow() {
+        (!lanes.is_empty() && self.concurrent()).then_some(lanes)
+    }
+
+    fn concurrent(&self) -> bool {
+        match &*self.ready.borrow() {
             Phase::Serving(ready) => ready
                 .handler
                 .upgrade()
                 .is_some_and(|handler| handler.concurrent()),
             Phase::Binding | Phase::Stopped => false,
-        };
-        !(lane_scoped && concurrent)
+        }
     }
 
     async fn answer(
         &self,
         call: Call,
-        answers: Answers,
+        mut answers: Answers,
         ticket: Option<admit::Ticket>,
         arrived: std::time::Instant,
     ) {
@@ -756,7 +781,19 @@ impl PairShared {
             answers.finish(Err(stopped()));
             return;
         };
-        let result = run(handler.as_ref(), op, arrived).await;
+        let result = match op {
+            LockstepOp::Play(play) => {
+                let cancel = answers.token();
+                let mut out = Streamed(answers);
+                let last = handler.play(play, &mut out, &cancel).await;
+                answers = out.0;
+                match last {
+                    Ok(ticks) => LockstepResult::Ticks(Box::new(ticks)),
+                    Err(err) => failure(&err),
+                }
+            }
+            op => run(handler.as_ref(), op, arrived).await,
+        };
         // The answer goes out before the ticket ends, so a stopping server that waits for an
         // idle queue has every answer of its last calls.
         answers.finish(Ok(Answer::Env(LockstepResponse {
@@ -775,7 +812,7 @@ impl channel::Handler for PairEnv {
         let shared = Arc::clone(&self.0);
         let ticket = match &call.operation {
             Operation::Env(LockstepRequest { op, .. }) => {
-                Some(shared.admission.admit(shared.whole(op), call.generation))
+                Some(shared.admission.admit(shared.scope(op), call.generation))
             }
             Operation::EnvDescribe | Operation::Model(_) => None,
         };
@@ -862,6 +899,7 @@ pub struct PairLink {
     open: tokio::sync::RwLock<Option<Connection>>,
     closing: CancellationToken,
     robot: ParticipantId,
+    plays: bool,
 }
 
 fn gone(robot: &ParticipantId) -> GymError {
@@ -983,6 +1021,62 @@ impl PairLink {
         }
     }
 
+    async fn stream(
+        &self,
+        play: rlmesh_session::wire::LockstepPlay,
+        out: &mut (dyn TickOut + '_),
+    ) -> Result<rlmesh_session::wire::LockstepTicks, GymError> {
+        let open = tokio::select! {
+            open = self.open.read() => open,
+            () = self.closing.cancelled() => return Err(closed_client()),
+        };
+        let Some(connection) = open.as_ref() else {
+            return Err(closed_client());
+        };
+        let operation = Operation::Env(LockstepRequest {
+            request_id: 0,
+            op: LockstepOp::Play(play),
+        });
+        let mut replies = tokio::select! {
+            replies = connection.request(operation) => {
+                replies.map_err(|err| call_error(err, &self.robot))?
+            }
+            () = self.closing.cancelled() => return Err(closed_client()),
+        };
+        loop {
+            let answer = tokio::select! {
+                answer = replies.next() => answer,
+                () = self.closing.cancelled() => return Err(closed_client()),
+            };
+            let ticks = match answer {
+                Some(Ok(Answer::Env(LockstepResponse {
+                    result: LockstepResult::Ticks(ticks),
+                    ..
+                }))) => *ticks,
+                Some(Ok(Answer::Env(LockstepResponse {
+                    result: LockstepResult::Failure(json),
+                    ..
+                }))) => {
+                    return Err(crate::lockstep::exchange::failure(json.as_bytes())
+                        .unwrap_or_else(|| {
+                            GymError::Malformed(format!(
+                                "an env failure that does not read: {json}"
+                            ))
+                        }));
+                }
+                Some(Ok(other)) => {
+                    return Err(GymError::Malformed(format!("{other:?} answers a play")));
+                }
+                Some(Err(err)) => return Err(call_error(err, &self.robot)),
+                None => return Err(gone(&self.robot)),
+            };
+            if ticks.end.is_some() {
+                return Ok(ticks);
+            }
+            out.send(ticks)?;
+        }
+    }
+
     /// Closes the link: calls in flight end at once, then the connection closes.
     async fn close(&self) {
         self.closing.cancel();
@@ -1018,6 +1112,29 @@ impl LockstepLink for PairLink {
         match self.ask(LockstepOp::Render(lane), timeout).await? {
             LockstepResult::Frame(frame) => Ok((!frame.is_empty()).then_some(frame)),
             other => Err(GymError::Malformed(format!("{other:?} answers a render"))),
+        }
+    }
+
+    fn plays(&self) -> bool {
+        self.plays
+    }
+
+    async fn play(
+        &self,
+        play: rlmesh_session::wire::LockstepPlay,
+        out: &mut (dyn TickOut + '_),
+    ) -> Result<rlmesh_session::wire::LockstepTicks, GymError> {
+        self.stream(play, out).await
+    }
+
+    async fn plan(
+        &self,
+        plan: rlmesh_session::wire::LockstepPlan,
+        timeout: Option<Duration>,
+    ) -> Result<(), GymError> {
+        match self.ask(LockstepOp::Plan(plan), timeout).await? {
+            LockstepResult::Obs(_) => Ok(()),
+            other => Err(GymError::Malformed(format!("{other:?} answers a plan"))),
         }
     }
 }
@@ -1083,6 +1200,28 @@ impl LockstepLink for HeldLink {
     ) -> Result<Option<Bytes>, GymError> {
         self.check()?;
         self.link.render(lane, timeout).await
+    }
+
+    fn plays(&self) -> bool {
+        self.link.plays()
+    }
+
+    async fn play(
+        &self,
+        play: rlmesh_session::wire::LockstepPlay,
+        out: &mut (dyn TickOut + '_),
+    ) -> Result<rlmesh_session::wire::LockstepTicks, GymError> {
+        self.check()?;
+        self.link.play(play, out).await
+    }
+
+    async fn plan(
+        &self,
+        plan: rlmesh_session::wire::LockstepPlan,
+        timeout: Option<Duration>,
+    ) -> Result<(), GymError> {
+        self.check()?;
+        self.link.plan(plan, timeout).await
     }
 }
 
@@ -1257,7 +1396,8 @@ pub(crate) async fn reach(
             )));
         }
     };
-    if let Err(why) = runnable(&description, &robot) {
+    let supports = connection.accept().supports.clone();
+    if let Err(why) = runnable(&description, &robot, &supports) {
         connection.close().await;
         return Err(GymError::Config(why));
     }
@@ -1265,6 +1405,8 @@ pub(crate) async fn reach(
         open: tokio::sync::RwLock::new(Some(connection)),
         closing: CancellationToken::new(),
         robot,
+        plays: supports.iter().any(|f| f == version::PAIR_ENV_PLAY)
+            && supports.iter().any(|f| f == version::PAIR_ENV_CHUNK),
     });
     Ok(Some(Paired {
         keep: Some(Box::new(PairKeep(Some(link.clone())))),
@@ -1287,7 +1429,11 @@ pub(crate) fn least(
 
 /// Why a driver of this build cannot run the env `description` describes: it steps an env one
 /// tick per request, so the env must list the stepped clock and advance one tick per step.
-fn runnable(description: &LockstepDescription, robot: &ParticipantId) -> Result<(), String> {
+fn runnable(
+    description: &LockstepDescription,
+    robot: &ParticipantId,
+    supports: &[String],
+) -> Result<(), String> {
     if !description.clocks.contains(&ClockMode::Stepped) {
         let listed: Vec<&str> = description.clocks.iter().map(|c| clock_name(*c)).collect();
         return Err(format!(
@@ -1296,10 +1442,10 @@ fn runnable(description: &LockstepDescription, robot: &ParticipantId) -> Result<
             listed.join(", ")
         ));
     }
-    if description.chunk_ticks > 1 {
+    if description.chunk_ticks > 1 && !supports.iter().any(|f| f == version::PAIR_ENV_CHUNK) {
         return Err(format!(
-            "env {robot:?} advances {} ticks per step request; this build steps one tick per \
-             request",
+            "env {robot:?} wants its actions {} at a time, and its server cannot hand them over \
+             ahead: serve it with a build of this release",
             description.chunk_ticks
         ));
     }

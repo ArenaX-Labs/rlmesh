@@ -740,6 +740,27 @@ pub(crate) fn declared_tick_hz(
     }
 }
 
+/// The chunk `contract` declares under [`ENV_CHUNK_KEY`](crate::ENV_CHUNK_KEY): 1 when it
+/// declares none, `Err` when the declaration is not a positive integer up to
+/// [`MAX_REPLAN_EVERY`](rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY).
+pub(crate) fn declared_env_chunk(
+    contract: &rlmesh_spaces::EnvContract,
+) -> std::result::Result<u32, String> {
+    use rlmesh_spaces::meta::MetaValue;
+    let key = crate::ENV_CHUNK_KEY;
+    let Some(declared) = contract.metadata.as_ref().and_then(|meta| meta.get(key)) else {
+        return Ok(1);
+    };
+    let max = rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY;
+    match declared.lowered() {
+        MetaValue::Int(chunk) if (1..=i64::from(max)).contains(&chunk) => Ok(chunk as u32),
+        _ => Err(format!(
+            "the env declares metadata[\"{key}\"]={declared:?}, which is not a whole number of \
+             actions from 1 to {max}"
+        )),
+    }
+}
+
 /// Puts `tick_hz`, a rate a pair env described, into `contract`'s metadata when it declares
 /// none there.
 pub(crate) fn adopt_tick_hz(contract: &mut rlmesh_spaces::EnvContract, tick_hz: f64) {
