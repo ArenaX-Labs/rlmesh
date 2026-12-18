@@ -118,6 +118,7 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
                             message,
                             last,
                         } => {
+                            let message = message.seal().unwrap();
                             let answer = rlmesh_session::crypto::sealed::Header::parse(&message)
                                 .unwrap()
                                 .kind

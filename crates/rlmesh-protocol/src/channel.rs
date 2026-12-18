@@ -27,6 +27,7 @@
 
 use crate::crypto::handshake::{self, HandshakeError};
 use crate::crypto::lp::LpTooLong;
+use crate::crypto::sealed::{OVERHEAD, Sealing};
 use crate::crypto::{Kind, OpenError, SealError, Security};
 use crate::prelude::*;
 use crate::wire::CtlError;
@@ -34,14 +35,17 @@ use crate::wire::channel::{ChannelLimits, ServerKind};
 use crate::wire::error::WireError;
 use crate::wire::ids::{ParticipantId, SessionId, TenantId};
 use crate::wire::keys::SessionKeys;
+use bytes::Bytes;
 
 mod client;
 mod server;
 mod window;
 
-pub use client::{ChannelClient, ClientConfig, ClientHandshake, Incoming, Outbound, Poll};
+pub use client::{
+    ChannelClient, ClientConfig, ClientHandshake, InboundReply, Incoming, Outbound, Poll, Prepared,
+};
 pub use server::{
-    ChannelServer, Clients, EndReason, HandshakeAnswer, Policy, QueryId, ServerConfig,
+    ChannelServer, Clients, EndReason, HandshakeAnswer, Inbound, Policy, QueryId, ServerConfig,
     ServerCounters, ServerEvent,
 };
 
@@ -165,6 +169,81 @@ impl Address {
             self.server.as_str(),
             client.as_str(),
         )
+    }
+}
+
+/// A message whose sequence number is taken but which is not sealed yet: seal it outside the
+/// lock its server or client is held under, so a large body holds up no other message. Sealing
+/// it again gives the same bytes.
+pub struct Outgoing {
+    sealing: Sealing,
+    keyexpr: String,
+    plain: Bytes,
+}
+
+impl Outgoing {
+    pub(crate) fn new(sealing: Sealing, keyexpr: &str, plain: Bytes) -> Self {
+        Self {
+            sealing,
+            keyexpr: keyexpr.to_string(),
+            plain,
+        }
+    }
+
+    /// The sealed message's length in bytes.
+    pub fn sealed_len(&self) -> usize {
+        OVERHEAD + self.plain.len()
+    }
+
+    /// Seals it into one buffer.
+    ///
+    /// # Errors
+    /// [`SealError`] for a body too long to seal.
+    pub fn seal(&self) -> Result<Vec<u8>, SealError> {
+        let mut out = Vec::with_capacity(self.sealed_len());
+        self.sealing
+            .duplicate()
+            .finish_to(&self.keyexpr, &self.plain, &mut out)?;
+        Ok(out)
+    }
+
+    /// Seals it into the buffers it lies in: an integrity-only body is not copied.
+    ///
+    /// # Errors
+    /// [`SealError`] for a body too long to seal.
+    pub fn seal_segments(&self) -> Result<Vec<Bytes>, SealError> {
+        let plain = self.plain.clone();
+        self.sealing
+            .duplicate()
+            .finish_segments(&self.keyexpr, |out| out.push(plain))
+    }
+}
+
+impl Clone for Outgoing {
+    fn clone(&self) -> Self {
+        Self {
+            sealing: self.sealing.duplicate(),
+            keyexpr: self.keyexpr.clone(),
+            plain: self.plain.clone(),
+        }
+    }
+}
+
+impl PartialEq for Outgoing {
+    fn eq(&self, other: &Self) -> bool {
+        self.sealing.header() == other.sealing.header()
+            && self.keyexpr == other.keyexpr
+            && self.plain == other.plain
+    }
+}
+
+impl core::fmt::Debug for Outgoing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Outgoing")
+            .field("header", self.sealing.header())
+            .field("keyexpr", &self.keyexpr)
+            .field("len", &self.plain.len())
+            .finish()
     }
 }
 

@@ -7,12 +7,12 @@ use super::window::{ReplyWindow, Stored};
 use super::{
     Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
     DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS,
-    reply_kind, request_kind,
+    Outgoing, reply_kind, request_kind,
 };
 use crate::crypto::handshake::IkResponder;
 use crate::crypto::handshake::MSG1_LEN;
 use crate::crypto::replay::ReplayWindow;
-use crate::crypto::sealed::{HEADER_LEN, Header, TAG_LEN};
+use crate::crypto::sealed::{HEADER_LEN, Header, Opening, TAG_LEN};
 use crate::crypto::{Rng, SealReceiver, SealSender, Security, StaticKeypair};
 use crate::prelude::*;
 use crate::wire::channel::{
@@ -162,12 +162,12 @@ pub enum ServerEvent {
         /// What to run.
         operation: Operation,
     },
-    /// Reply `message` on `query`; when `last`, the query is done.
+    /// Reply `message` on `query`, in order; when `last`, the query is done.
     Send {
         /// The query.
         query: QueryId,
-        /// The sealed reply.
-        message: Vec<u8>,
+        /// The reply, to seal outside the server's lock.
+        message: Outgoing,
         /// The query's final reply.
         last: bool,
     },
@@ -329,7 +329,7 @@ fn refused(status: CtlStatus, message: impl core::fmt::Display) -> CtlError {
     CtlError::new(status, message)
 }
 
-enum Opened {
+enum Decoded {
     Request {
         request: ChannelRequest,
         seq: u64,
@@ -345,22 +345,13 @@ enum Opened {
     },
 }
 
-/// Authenticates `msg`, then decodes it only if its body is within `max_body` bytes.
-fn open(
-    up: &mut SealReceiver,
-    keyexpr: &str,
-    mut msg: Vec<u8>,
-    max_body: u32,
-) -> Result<Opened, Dropped> {
+/// Decodes an authenticated `msg`, only if its body is within `max_body` bytes.
+fn decode(header: Header, msg: Vec<u8>, max_body: u32) -> Result<Decoded, Dropped> {
     let len = msg.len();
-    let header = up
-        .open(keyexpr, &mut msg)
-        .map_err(|_| Dropped::Unauthenticated)?
-        .header;
     let body = &msg[HEADER_LEN..len - TAG_LEN];
     if u64::try_from(body.len()).map_or(true, |n| n > u64::from(max_body)) {
         return match codec::peek_channel_request_id(body) {
-            Some(request_id) if request_id != 0 => Ok(Opened::Oversized {
+            Some(request_id) if request_id != 0 => Ok(Decoded::Oversized {
                 request_id,
                 len: body.len(),
             }),
@@ -372,7 +363,7 @@ fn open(
         Ok(request) => request,
         Err(why) => {
             return match codec::peek_channel_request_id(&body) {
-                Some(request_id) if request_id != 0 => Ok(Opened::Undecodable { request_id, why }),
+                Some(request_id) if request_id != 0 => Ok(Decoded::Undecodable { request_id, why }),
                 _ => Err(Dropped::Malformed),
             };
         }
@@ -380,10 +371,73 @@ fn open(
     if request_kind(request.op.is_call()) != header.kind {
         return Err(Dropped::Malformed);
     }
-    Ok(Opened::Request {
+    Ok(Decoded::Request {
         request,
         seq: header.seq,
     })
+}
+
+/// A sealed request on its way in ([`ChannelServer::inbound`]): [`open`](Self::open) it
+/// without the server's lock, then hand it to [`ChannelServer::receive_inbound`].
+pub struct Inbound {
+    step: Step,
+}
+
+enum Step {
+    Malformed,
+    UnknownKey,
+    Unauthenticated,
+    Opening {
+        msg: Vec<u8>,
+        opening: Opening,
+        keyexpr: String,
+        max_body: u32,
+    },
+    Opened {
+        header: Header,
+        decoded: Result<Decoded, Dropped>,
+    },
+}
+
+impl core::fmt::Debug for Inbound {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let step = match &self.step {
+            Step::Malformed => "malformed",
+            Step::UnknownKey => "unknown key",
+            Step::Unauthenticated => "unauthenticated",
+            Step::Opening { .. } => "opening",
+            Step::Opened { .. } => "opened",
+        };
+        f.debug_struct("Inbound").field("step", &step).finish()
+    }
+}
+
+impl Inbound {
+    /// Verifies (and decrypts) the message and decodes it: the pass over its whole body,
+    /// which needs no access to the server.
+    #[must_use]
+    pub fn open(self) -> Self {
+        let Step::Opening {
+            mut msg,
+            opening,
+            keyexpr,
+            max_body,
+        } = self.step
+        else {
+            return self;
+        };
+        let step = match opening.finish(&keyexpr, &mut msg) {
+            Ok(opened) => {
+                let header = opened.header;
+                Step::Opened {
+                    header,
+                    decoded: decode(header, msg, max_body),
+                }
+            }
+            Err(_) => Step::Unauthenticated,
+        };
+        Self { step }
+    }
 }
 
 fn undecodable(why: &WireError) -> CtlError {
@@ -439,7 +493,8 @@ fn final_reply(
     }
 }
 
-/// Seals `reply` onto `query`: false, with nothing sent, once the sender is exhausted.
+/// Sends `reply` on `query`, its sequence number taken: false, with nothing sent, once the
+/// sender is exhausted.
 #[must_use]
 fn send(
     down: &mut SealSender,
@@ -449,12 +504,12 @@ fn send(
     last: bool,
     out: &mut Vec<ServerEvent>,
 ) -> bool {
-    let Ok(message) = down.seal(reply.kind, keyexpr, &reply.plain) else {
+    let Ok(sealing) = down.begin(reply.kind) else {
         return false;
     };
     out.push(ServerEvent::Send {
         query,
-        message,
+        message: Outgoing::new(sealing, keyexpr, reply.plain.clone()),
         last,
     });
     true
@@ -767,32 +822,100 @@ impl ChannelServer {
         self.counters.candidates_expired += (before - self.candidates.len()) as u64;
     }
 
-    /// Takes a sealed request received on the request key as `query` at `now_ns`.
+    /// Takes a sealed request received on the request key as `query` at `now_ns`: the three
+    /// steps of [`inbound`](Self::inbound), [`Inbound::open`] and
+    /// [`receive_inbound`](Self::receive_inbound) in one.
     ///
     /// Every query ends in exactly one `Send { last: true }` or `Finish`, from this call or a
     /// later one. A message under an unknown key id, or one that fails to open or decode, is
     /// counted ([`counters`](Self::counters)) and finished unanswered.
     pub fn receive(&mut self, query: QueryId, msg: Vec<u8>, now_ns: u64) -> Vec<ServerEvent> {
+        let inbound = self.inbound(msg).open();
+        self.receive_inbound(query, inbound, now_ns)
+    }
+
+    /// Starts taking a sealed request: finds its key and checks its header and replay window,
+    /// without a pass over its body. [`Inbound::open`] it next, outside the server's lock.
+    pub fn inbound(&self, msg: Vec<u8>) -> Inbound {
+        let Ok(header) = Header::parse(&msg) else {
+            return Inbound {
+                step: Step::Malformed,
+            };
+        };
+        let up = self
+            .live
+            .iter()
+            .find(|c| c.up_key_id == header.key_id)
+            .map(|c| &c.up)
+            .or_else(|| {
+                self.candidates
+                    .iter()
+                    .find(|c| c.up_key_id == header.key_id)
+                    .map(|c| &c.up)
+            });
+        let step = match up.map(|up| up.begin_parsed(header)) {
+            None => Step::UnknownKey,
+            Some(Err(_)) => Step::Unauthenticated,
+            Some(Ok(opening)) => Step::Opening {
+                msg,
+                opening,
+                keyexpr: self.request_key.clone(),
+                max_body: self.config.limits.max_message_bytes,
+            },
+        };
+        Inbound { step }
+    }
+
+    /// Takes a request [`inbound`](Self::inbound) gave as `query` at `now_ns` (opening it
+    /// first if it was not), as [`receive`](Self::receive) does. A connection that ended
+    /// meanwhile drops it, counted as an unknown key.
+    pub fn receive_inbound(
+        &mut self,
+        query: QueryId,
+        inbound: Inbound,
+        now_ns: u64,
+    ) -> Vec<ServerEvent> {
         let mut out = Vec::new();
         self.expire(now_ns);
         self.expire_idle(now_ns, &mut out);
-        let Ok(header) = Header::parse(&msg) else {
-            self.counters.malformed += 1;
-            out.push(ServerEvent::Finish { query });
-            return out;
+        let (header, decoded) = match inbound.open().step {
+            Step::Opened { header, decoded } => (header, decoded),
+            Step::Malformed => return self.drop_query(Dropped::Malformed, query, out),
+            Step::Unauthenticated | Step::Opening { .. } => {
+                return self.drop_query(Dropped::Unauthenticated, query, out);
+            }
+            Step::UnknownKey => {
+                self.counters.unknown_key += 1;
+                out.push(ServerEvent::Finish { query });
+                return out;
+            }
         };
-        if let Some(at) = self.live.iter().position(|c| c.up_key_id == header.key_id) {
-            self.on_live(at, query, msg, now_ns, &mut out);
-        } else if let Some(at) = self
-            .candidates
-            .iter()
-            .position(|c| c.up_key_id == header.key_id)
-        {
-            self.on_candidate(at, query, msg, now_ns, &mut out);
+        let id = header.key_id;
+        if let Some(at) = self.live.iter().position(|c| c.up_key_id == id) {
+            if self.live[at].up.commit(&header).is_err() {
+                return self.drop_query(Dropped::Unauthenticated, query, out);
+            }
+            self.on_live(at, query, decoded, now_ns, &mut out);
+        } else if let Some(at) = self.candidates.iter().position(|c| c.up_key_id == id) {
+            if self.candidates[at].up.commit(&header).is_err() {
+                return self.drop_query(Dropped::Unauthenticated, query, out);
+            }
+            self.on_candidate(at, query, decoded, now_ns, &mut out);
         } else {
             self.counters.unknown_key += 1;
             out.push(ServerEvent::Finish { query });
         }
+        out
+    }
+
+    fn drop_query(
+        &mut self,
+        dropped: Dropped,
+        query: QueryId,
+        mut out: Vec<ServerEvent>,
+    ) -> Vec<ServerEvent> {
+        self.count(dropped);
+        out.push(ServerEvent::Finish { query });
         out
     }
 
@@ -807,21 +930,21 @@ impl ChannelServer {
         &mut self,
         at: usize,
         query: QueryId,
-        msg: Vec<u8>,
+        decoded: Result<Decoded, Dropped>,
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
         let max = self.config.limits.max_message_bytes;
         let candidate = &mut self.candidates[at];
-        let request = match open(&mut candidate.up, &self.request_key, msg, max) {
-            Ok(Opened::Request { request, .. }) => request,
-            Ok(Opened::Oversized { request_id, len }) => {
+        let request = match decoded {
+            Ok(Decoded::Request { request, .. }) => request,
+            Ok(Decoded::Oversized { request_id, len }) => {
                 let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
                 send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
                 self.candidates.remove(at);
                 return;
             }
-            Ok(Opened::Undecodable { request_id, why }) => {
+            Ok(Decoded::Undecodable { request_id, why }) => {
                 self.counters.malformed += 1;
                 let reply = stored(&final_reply(request_id, Err(undecodable(&why)), now_ns));
                 send_or_finish(&mut candidate.down, &self.request_key, query, &reply, out);
@@ -961,11 +1084,11 @@ impl ChannelServer {
         &mut self,
         at: usize,
         query: QueryId,
-        msg: Vec<u8>,
+        decoded: Result<Decoded, Dropped>,
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) {
-        if !self.serve(at, query, msg, now_ns, out) {
+        if !self.serve(at, query, decoded, now_ns, out) {
             self.exhausted(at, query, out);
         }
     }
@@ -985,7 +1108,7 @@ impl ChannelServer {
         &mut self,
         at: usize,
         query: QueryId,
-        msg: Vec<u8>,
+        opened: Result<Decoded, Dropped>,
         now_ns: u64,
         out: &mut Vec<ServerEvent>,
     ) -> bool {
@@ -994,17 +1117,16 @@ impl ChannelServer {
         let max = self.config.limits.max_message_bytes;
         let max_in_flight = self.config.limits.max_in_flight as usize;
         let connection = &mut self.live[at];
-        let opened = open(&mut connection.up, key, msg, max);
         if opened.is_ok() {
             connection.last_heard_ns = now_ns;
         }
         let (request, seq) = match opened {
-            Ok(Opened::Request { request, seq }) => (request, seq),
-            Ok(Opened::Oversized { request_id, len }) => {
+            Ok(Decoded::Request { request, seq }) => (request, seq),
+            Ok(Decoded::Oversized { request_id, len }) => {
                 let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
                 return send(&mut connection.down, key, query, &reply, true, out);
             }
-            Ok(Opened::Undecodable { request_id, why }) => {
+            Ok(Decoded::Undecodable { request_id, why }) => {
                 self.counters.malformed += 1;
                 let reply = stored(&final_reply(request_id, Err(undecodable(&why)), now_ns));
                 return send(&mut self.live[at].down, key, query, &reply, true, out);

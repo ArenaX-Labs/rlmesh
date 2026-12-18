@@ -12,14 +12,14 @@ use zenoh::query::{Query, Queryable};
 use zenoh::sample::SampleKind;
 use zenoh::session::{TransportEventsListener, ZenohId};
 
-use super::core::{ChannelServer, QueryId, ServerConfig, ServerCounters, ServerEvent};
+use super::core::{ChannelServer, Outgoing, QueryId, ServerConfig, ServerCounters, ServerEvent};
 use super::listen::Listening;
-use super::{Clock, Error};
+use super::{Clock, Error, bulk};
 use crate::crypto::StaticKeypair;
 use crate::crypto::sealed::OVERHEAD;
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::transport::Transport;
+use crate::transport::{Transport, segmented_payload};
 use crate::wire::{Answer, CtlError, CtlStatus, Operation, ParticipantId};
 
 /// The most bytes a handshake request may have; a larger one is dropped unread.
@@ -192,8 +192,10 @@ pub struct ServingStats {
     pub handshakes: u64,
     /// Request queries handed to the core.
     pub requests: u64,
-    /// Sealed replies sent.
+    /// Replies handed to their query, to seal and send.
     pub replies: u64,
+    /// Replies sealed, outside the core's lock, and given to Zenoh.
+    pub sealed: u64,
     /// Queries dropped unread for their size.
     pub oversized: u64,
     /// Connections ended because their client's link closed.
@@ -208,7 +210,7 @@ struct Job {
 struct State {
     core: ChannelServer,
     next_query: u64,
-    queries: HashMap<QueryId, mpsc::UnboundedSender<Vec<u8>>>,
+    queries: HashMap<QueryId, mpsc::UnboundedSender<Outgoing>>,
     running: HashMap<(u32, u64), CancellationToken>,
     links: HashMap<u32, ZenohId>,
     closed: VecDeque<ZenohId>,
@@ -236,7 +238,6 @@ impl Shared {
     ) {
         let now = self.clock.now_ns();
         let mut state = self.lock();
-        // The core seals inside `reply`, so a large answer holds this lock while it is sealed.
         let events = state.core.reply(generation, request_id, result, last, now);
         if last {
             state.running.remove(&(generation, request_id));
@@ -244,7 +245,10 @@ impl Shared {
         route(&mut state, events, None);
     }
 
-    fn receive(&self, query: Query) {
+    /// Takes one request query. The pass over its body runs between two short holds of the
+    /// lock, and queries are taken one at a time in arrival order, so env calls reach the core
+    /// in the order they came.
+    async fn receive(self: &Arc<Self>, query: Query) {
         let limit = self.lock().core.config().limits.max_message_bytes as usize + OVERHEAD;
         let Some(payload) = query.payload() else {
             return;
@@ -254,6 +258,9 @@ impl Shared {
             return;
         }
         let msg = payload.to_bytes().into_owned();
+        let len = msg.len();
+        let inbound = self.lock().core.inbound(msg);
+        let inbound = bulk(len, move || inbound.open()).await;
         let source = query.source_info().map(|info| info.source_id().zid());
         let (tx, rx) = mpsc::unbounded_channel();
         let now = self.clock.now_ns();
@@ -262,10 +269,10 @@ impl Shared {
         let id = QueryId(state.next_query);
         state.queries.insert(id, tx);
         state.stats.requests += 1;
-        let events = state.core.receive(id, msg, now);
+        let events = state.core.receive_inbound(id, inbound, now);
         route(&mut state, events, source);
         drop(state);
-        tokio::spawn(answer_query(query, self.request_key.clone(), rx));
+        tokio::spawn(answer_query(self.clone(), query, rx));
     }
 
     fn handshake(&self, rng: &mut OsRng, query: &Query) -> Option<Vec<u8>> {
@@ -411,9 +418,27 @@ fn route(state: &mut State, events: Vec<ServerEvent>, source: Option<ZenohId>) {
     }
 }
 
-async fn answer_query(query: Query, key: String, mut replies: mpsc::UnboundedReceiver<Vec<u8>>) {
+/// Seals one query's replies, in order and outside the core's lock, and sends them.
+async fn answer_query(
+    shared: Arc<Shared>,
+    query: Query,
+    mut replies: mpsc::UnboundedReceiver<Outgoing>,
+) {
     while let Some(message) = replies.recv().await {
-        if let Err(err) = query.reply(&key, ZBytes::from(message)).express(true).await {
+        let sealed = bulk(message.sealed_len(), move || message.seal_segments()).await;
+        let payload = match sealed {
+            Ok(segments) => segmented_payload(segments),
+            Err(err) => {
+                debug!(%err, "pair reply not sealed");
+                continue;
+            }
+        };
+        shared.lock().stats.sealed += 1;
+        if let Err(err) = query
+            .reply(&shared.request_key, payload)
+            .express(true)
+            .await
+        {
             debug!(%err, "pair reply not sent");
         }
     }
@@ -474,7 +499,7 @@ async fn serve(
                     debug!(%err, "pair handshake reply not sent");
                 }
             }
-            Some(query) = requests.recv() => shared.receive(query),
+            Some(query) = requests.recv() => shared.receive(query).await,
             () = due => shared.tick(),
         }
     }

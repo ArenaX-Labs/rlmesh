@@ -4,6 +4,7 @@ mod join;
 mod liveness;
 mod order;
 mod requests;
+mod split;
 
 use super::*;
 use crate::crypto::StaticKeypair;
@@ -162,7 +163,7 @@ fn answered(events: &[ServerEvent], query: QueryId) -> Answered {
                 message,
                 last,
             } if *q == query => {
-                got.messages.push(message.clone());
+                got.messages.push(message.seal().expect("seal"));
                 got.finished |= *last;
             }
             ServerEvent::Finish { query: q } if *q == query => got.finished = true,

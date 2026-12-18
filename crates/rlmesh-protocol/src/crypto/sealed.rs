@@ -561,6 +561,22 @@ impl core::fmt::Debug for Sealing {
 }
 
 impl Sealing {
+    /// The header the message will carry.
+    pub(crate) fn header(&self) -> &Header {
+        &self.header
+    }
+
+    /// The same sealing again. Only for sealing the same body twice: one nonce over two
+    /// different bodies would break the encryption.
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            aead: self.aead.clone(),
+            key: self.key.clone(),
+            header: self.header,
+            seq: self.seq,
+        }
+    }
+
     /// Seals `body` on `keyexpr`, appending to `out` (unchanged on error).
     ///
     /// # Errors

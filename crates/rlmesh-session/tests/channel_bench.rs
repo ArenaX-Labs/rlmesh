@@ -73,7 +73,7 @@ struct Cores {
     client: ChannelClient,
     now: u64,
     next: u64,
-    /// Time inside the server core's `receive` and `reply`: what the transport holds its lock
+    /// Time inside the server core's `inbound`, `receive_inbound` and `reply`: what the transport holds its lock
     /// for.
     locked: Duration,
 }
@@ -117,13 +117,19 @@ impl Cores {
         self.now += 1;
         let mut out = Vec::new();
         let started = Instant::now();
-        let mut events = self.server.receive(QueryId(self.next), message, self.now);
+        let inbound = self.server.inbound(message);
+        self.locked += started.elapsed();
+        let inbound = inbound.open();
+        let started = Instant::now();
+        let mut events = self
+            .server
+            .receive_inbound(QueryId(self.next), inbound, self.now);
         self.locked += started.elapsed();
         while !events.is_empty() {
             let mut more = Vec::new();
             for event in events {
                 match event {
-                    ServerEvent::Send { message, .. } => out.push(message),
+                    ServerEvent::Send { message, .. } => out.push(message.seal().unwrap()),
                     ServerEvent::Run {
                         generation,
                         request_id,

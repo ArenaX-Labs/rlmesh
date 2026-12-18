@@ -171,6 +171,24 @@ impl Clock {
 /// Far beyond any call: the core's idle timeout, not Zenoh's, ends a silent request.
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// A message at least this large is sealed or opened on a blocking thread.
+const BULK_INLINE: usize = 256 << 10;
+
+/// Runs `work`, a pass over a message of `len` bytes, off the async workers when it is large.
+/// Never under the core's lock.
+pub(crate) async fn bulk<T: Send + 'static>(
+    len: usize,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    if len < BULK_INLINE {
+        return work();
+    }
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => done,
+        Err(err) => std::panic::resume_unwind(err.into_panic()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

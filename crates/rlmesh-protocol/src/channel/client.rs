@@ -6,15 +6,17 @@ use bytes::Bytes;
 
 use super::{
     Address, ChannelError, DEFAULT_SECURITY, MAX_HANDSHAKE_REPLY_BYTES, MIN_IDLE_TIMEOUT_MS,
-    at_least, level_name, reply_kind, request_kind,
+    Outgoing, at_least, level_name, reply_kind, request_kind,
 };
 use crate::crypto::handshake::IkInitiator;
-use crate::crypto::sealed::{HEADER_LEN, TAG_LEN};
-use crate::crypto::{Kind, Rng, SealError, SealReceiver, SealSender, Security, StaticKeypair};
+use crate::crypto::sealed::{HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::{
+    Kind, OpenError, Rng, SealError, SealReceiver, SealSender, Security, StaticKeypair,
+};
 use crate::prelude::*;
 use crate::wire::channel::{
     Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,
-    ChannelRequest, Operation, Profile, ServerKind,
+    ChannelReply, ChannelRequest, Operation, Profile, ServerKind,
 };
 use crate::wire::codec;
 use crate::wire::error::WireError;
@@ -104,6 +106,75 @@ pub enum Incoming {
         /// The request.
         request_id: u64,
     },
+}
+
+/// A request with its id and sequence number taken, not sealed yet
+/// ([`ChannelClient::prepare_request`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prepared {
+    /// The request's id.
+    pub request_id: u64,
+    /// The request, to seal.
+    pub message: Outgoing,
+}
+
+/// A reply on its way in ([`ChannelClient::inbound`]): [`open`](Self::open) it outside the
+/// client's lock, then hand it to [`ChannelClient::take`].
+pub struct InboundReply {
+    step: ReplyStep,
+}
+
+enum ReplyStep {
+    Failed(ChannelError),
+    Opening {
+        msg: Vec<u8>,
+        opening: Opening,
+        keyexpr: String,
+    },
+    Opened {
+        header: Header,
+        reply: Result<ChannelReply, WireError>,
+    },
+}
+
+impl core::fmt::Debug for InboundReply {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let step = match &self.step {
+            ReplyStep::Failed(_) => "failed",
+            ReplyStep::Opening { .. } => "opening",
+            ReplyStep::Opened { .. } => "opened",
+        };
+        f.debug_struct("InboundReply").field("step", &step).finish()
+    }
+}
+
+impl InboundReply {
+    /// Verifies (and decrypts) the reply and decodes it: the pass over its whole body, which
+    /// needs no access to the client.
+    #[must_use]
+    pub fn open(self) -> Self {
+        let ReplyStep::Opening {
+            mut msg,
+            opening,
+            keyexpr,
+        } = self.step
+        else {
+            return self;
+        };
+        let step = match opening.finish(&keyexpr, &mut msg) {
+            Ok(opened) => {
+                let header = opened.header;
+                let len = msg.len();
+                let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
+                ReplyStep::Opened {
+                    header,
+                    reply: codec::decode_channel_reply(body),
+                }
+            }
+            Err(err) => ReplyStep::Failed(err.into()),
+        };
+        Self { step }
+    }
 }
 
 /// What is due ([`ChannelClient::poll`]).
@@ -350,6 +421,26 @@ impl ChannelClient {
     }
 
     fn send(&mut self, op: ChannelOp, now_ns: u64) -> Result<Outbound, ChannelError> {
+        let prepared = self.reserve(op, now_ns)?;
+        self.sealed(prepared)
+    }
+
+    fn sealed(&mut self, prepared: Prepared) -> Result<Outbound, ChannelError> {
+        let request_id = prepared.request_id;
+        match prepared.message.seal() {
+            Ok(message) => Ok(Outbound {
+                request_id,
+                message,
+            }),
+            Err(err) => {
+                self.pending.remove(&request_id);
+                Err(err.into())
+            }
+        }
+    }
+
+    /// Takes the next id and sequence number for `op` and records it in flight.
+    fn reserve(&mut self, op: ChannelOp, now_ns: u64) -> Result<Prepared, ChannelError> {
         let what = match &op {
             ChannelOp::Hello(_) => What::Hello,
             ChannelOp::KeepAlive => What::KeepAlive,
@@ -365,7 +456,8 @@ impl ChannelClient {
         let plain = Bytes::from(codec::encode_channel_request(&ChannelRequest::new(
             request_id, now_ns, op,
         )));
-        let message = self.up.seal(kind, &self.keyexpr, &plain)?;
+        let sealing = self.up.begin(kind)?;
+        let message = Outgoing::new(sealing, &self.keyexpr, plain.clone());
         self.next_id += 1;
         self.last_sent_ns = now_ns;
         if !close {
@@ -381,7 +473,7 @@ impl ChannelClient {
                 },
             );
         }
-        Ok(Outbound {
+        Ok(Prepared {
             request_id,
             message,
         })
@@ -411,6 +503,21 @@ impl ChannelClient {
     /// a model `Join` or `Leave` (a pair has no session to join, and the address may carry a
     /// secret), [`ChannelError::Seal`].
     pub fn request(&mut self, operation: Operation, now_ns: u64) -> Result<Outbound, ChannelError> {
+        let prepared = self.prepare_request(operation, now_ns)?;
+        self.sealed(prepared)
+    }
+
+    /// [`request`](Self::request) without the seal: the request is in flight, and its message
+    /// is sealed by the caller, outside whatever lock holds this client. If the seal fails,
+    /// [`forget`](Self::forget) it.
+    ///
+    /// # Errors
+    /// As [`request`](Self::request).
+    pub fn prepare_request(
+        &mut self,
+        operation: Operation,
+        now_ns: u64,
+    ) -> Result<Prepared, ChannelError> {
         self.ensure_open()?;
         let kind = self.config.address.kind;
         let runs = match &operation {
@@ -421,7 +528,7 @@ impl ChannelClient {
         if !runs {
             return Err(ChannelError::WrongServer(kind));
         }
-        self.send(ChannelOp::Call(operation), now_ns)
+        self.reserve(ChannelOp::Call(operation), now_ns)
     }
 
     #[cfg(test)]
@@ -467,6 +574,19 @@ impl ChannelClient {
     /// [`ChannelError::UnknownRequest`] if it is not in flight, [`ChannelError::Closed`],
     /// [`ChannelError::Seal`].
     pub fn retry(&mut self, request_id: u64, now_ns: u64) -> Result<Vec<u8>, ChannelError> {
+        Ok(self.prepare_retry(request_id, now_ns)?.seal()?)
+    }
+
+    /// [`retry`](Self::retry) without the seal, which the caller does outside whatever lock
+    /// holds this client.
+    ///
+    /// # Errors
+    /// As [`retry`](Self::retry).
+    pub fn prepare_retry(
+        &mut self,
+        request_id: u64,
+        now_ns: u64,
+    ) -> Result<Outgoing, ChannelError> {
         if self.state == State::Closed {
             return Err(ChannelError::Closed);
         }
@@ -474,7 +594,8 @@ impl ChannelClient {
             .pending
             .get_mut(&request_id)
             .ok_or(ChannelError::UnknownRequest(request_id))?;
-        let message = self.up.seal(pending.kind, &self.keyexpr, &pending.plain)?;
+        let sealing = self.up.begin(pending.kind)?;
+        let message = Outgoing::new(sealing, &self.keyexpr, pending.plain.clone());
         pending.heard_ns = now_ns;
         pending.timed_out = false;
         self.last_sent_ns = now_ns;
@@ -525,13 +646,42 @@ impl ChannelClient {
     /// wrong kind, [`ChannelError::Refused`] when the server refused the hello (the connection
     /// is closed then), [`ChannelError::Gap`] for an answer after a lost one,
     /// [`ChannelError::Closed`].
-    pub fn open(&mut self, mut msg: Vec<u8>, now_ns: u64) -> Result<Incoming, ChannelError> {
+    pub fn open(&mut self, msg: Vec<u8>, now_ns: u64) -> Result<Incoming, ChannelError> {
+        let inbound = self.inbound(msg).open();
+        self.take(inbound, now_ns)
+    }
+
+    /// Starts opening a reply: checks its header and replay window, without a pass over its
+    /// body. [`InboundReply::open`] it next, outside whatever lock holds this client.
+    pub fn inbound(&self, msg: Vec<u8>) -> InboundReply {
+        let step = match self.down.begin(&msg) {
+            Ok(opening) => ReplyStep::Opening {
+                msg,
+                opening,
+                keyexpr: self.keyexpr.clone(),
+            },
+            Err(err) => ReplyStep::Failed(err.into()),
+        };
+        InboundReply { step }
+    }
+
+    /// Takes a reply [`inbound`](Self::inbound) gave at `now_ns` (opening it first if it was
+    /// not), as [`open`](Self::open) does.
+    ///
+    /// # Errors
+    /// As [`open`](Self::open).
+    pub fn take(&mut self, inbound: InboundReply, now_ns: u64) -> Result<Incoming, ChannelError> {
         if self.state == State::Closed {
             return Err(ChannelError::Closed);
         }
-        let len = msg.len();
-        let kind = self.down.open(&self.keyexpr, &mut msg)?.header.kind;
-        let reply = codec::decode_channel_reply(Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN))?;
+        let (header, reply) = match inbound.open().step {
+            ReplyStep::Opened { header, reply } => (header, reply),
+            ReplyStep::Failed(err) => return Err(err),
+            ReplyStep::Opening { .. } => return Err(OpenError::Auth.into()),
+        };
+        self.down.commit(&header)?;
+        let reply = reply?;
+        let kind = header.kind;
         if reply_kind(reply.is_answer()) != kind {
             return Err(WireError::malformed("channel reply", "under the wrong kind").into());
         }

@@ -14,15 +14,16 @@ use zenoh::query::{ConsolidationMode, Reply};
 use zenoh::sample::SourceInfo;
 
 use super::core::{
-    Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake, Incoming,
+    Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake,
+    Incoming, Outgoing,
 };
-use super::{CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, QUERY_TIMEOUT};
+use super::{CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, QUERY_TIMEOUT, bulk};
 use crate::auth::Credential;
 use crate::crypto::sealed::OVERHEAD;
 use crate::crypto::{Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::transport::Transport;
+use crate::transport::{Transport, segmented_payload};
 use crate::wire::keys::SessionKeys;
 use crate::wire::{Answer, ChannelAccept, ChannelLimits, CtlStatus, Operation, ParticipantId};
 
@@ -105,13 +106,13 @@ impl Inner {
 
     async fn ask(
         &self,
-        message: Vec<u8>,
+        payload: ZBytes,
         priority: Priority,
     ) -> Result<FifoChannelHandler<Reply>, Error> {
         Ok(self
             .session()
             .get(&self.key)
-            .payload(ZBytes::from(message))
+            .payload(payload)
             .priority(priority)
             .congestion_control(CongestionControl::Block)
             .express(true)
@@ -133,11 +134,15 @@ impl Inner {
         self.lock().requests.contains_key(&request_id)
     }
 
-    /// Opens one reply of request `request_id`: whether it was the request's last.
-    fn take(&self, request_id: u64, msg: Vec<u8>) -> bool {
+    /// Opens one reply of request `request_id`: whether it was the request's last. The pass
+    /// over its body runs between two short holds of the lock.
+    async fn take(&self, request_id: u64, msg: Vec<u8>) -> bool {
+        let len = msg.len();
+        let inbound = self.lock().core.inbound(msg);
+        let inbound = bulk(len, move || inbound.open()).await;
         let now = self.clock.now_ns();
         let mut state = self.lock();
-        match state.core.open(msg, now) {
+        match state.core.take(inbound, now) {
             Ok(Incoming::Reply {
                 request_id: id,
                 last,
@@ -188,7 +193,7 @@ impl Inner {
     }
 
     async fn control(self: &Arc<Self>, message: Vec<u8>) {
-        match self.ask(message, CONTROL_PRIORITY).await {
+        match self.ask(ZBytes::from(message), CONTROL_PRIORITY).await {
             Ok(replies) => {
                 let inner = self.clone();
                 tokio::spawn(async move { inner.acknowledged(replies).await });
@@ -198,6 +203,14 @@ impl Inner {
     }
 }
 
+/// Seals a call outside the core's lock.
+async fn seal(message: Outgoing) -> Result<ZBytes, Error> {
+    let sealed = bulk(message.sealed_len(), move || message.seal_segments()).await;
+    sealed
+        .map(segmented_payload)
+        .map_err(|err| Error::Channel(ChannelError::Seal(err)))
+}
+
 /// Follows request `request_id` until its last answer: retries it under the same id when its
 /// replies end early, and fails it once they have ended early every time.
 async fn follow(inner: Arc<Inner>, request_id: u64, mut replies: FifoChannelHandler<Reply>) {
@@ -205,7 +218,9 @@ async fn follow(inner: Arc<Inner>, request_id: u64, mut replies: FifoChannelHand
     loop {
         while let Ok(reply) = replies.recv_async().await {
             if let Ok(sample) = reply.result()
-                && inner.take(request_id, sample.payload().to_bytes().into_owned())
+                && inner
+                    .take(request_id, sample.payload().to_bytes().into_owned())
+                    .await
             {
                 return;
             }
@@ -231,7 +246,7 @@ async fn follow(inner: Arc<Inner>, request_id: u64, mut replies: FifoChannelHand
         let order = inner.calls.lock().await;
         let message = {
             let now = inner.clock.now_ns();
-            inner.lock().core.retry(request_id, now)
+            inner.lock().core.prepare_retry(request_id, now)
         };
         let message = match message {
             Ok(message) => message,
@@ -241,9 +256,16 @@ async fn follow(inner: Arc<Inner>, request_id: u64, mut replies: FifoChannelHand
                 return;
             }
         };
+        let payload = match seal(message).await {
+            Ok(payload) => payload,
+            Err(err) => {
+                inner.fail(request_id, err);
+                return;
+            }
+        };
         attempts += 1;
         debug!(request_id, attempts, "pair request sent again");
-        replies = match inner.ask(message, CALL_PRIORITY).await {
+        replies = match inner.ask(payload, CALL_PRIORITY).await {
             Ok(replies) => replies,
             Err(err) => {
                 inner.fail(request_id, err);
@@ -510,28 +532,36 @@ impl Connection {
         let inner = &self.inner;
         let order = inner.calls.lock().await;
         let (tx, rx) = mpsc::unbounded_channel();
-        let outbound = {
+        let prepared = {
             let now = inner.clock.now_ns();
             let mut state = inner.lock();
-            let outbound = state
+            let prepared = state
                 .core
-                .request(operation, now)
+                .prepare_request(operation, now)
                 .map_err(|err| match err {
                     ChannelError::Closed => Error::Closed,
                     other => Error::Channel(other),
                 })?;
-            if outbound.message.len() > inner.max_len {
-                state.core.forget(outbound.request_id);
+            let len = prepared.message.sealed_len();
+            if len > inner.max_len {
+                state.core.forget(prepared.request_id);
                 return Err(Error::TooLarge {
-                    len: outbound.message.len(),
+                    len,
                     limit: inner.max_len,
                 });
             }
-            state.requests.insert(outbound.request_id, tx);
-            outbound
+            state.requests.insert(prepared.request_id, tx);
+            prepared
         };
-        let request_id = outbound.request_id;
-        let replies = match inner.ask(outbound.message, CALL_PRIORITY).await {
+        let request_id = prepared.request_id;
+        let payload = match seal(prepared.message).await {
+            Ok(payload) => payload,
+            Err(err) => {
+                inner.fail(request_id, Error::Closed);
+                return Err(err);
+            }
+        };
+        let replies = match inner.ask(payload, CALL_PRIORITY).await {
             Ok(replies) => replies,
             Err(err) => {
                 inner.fail(request_id, Error::Closed);
@@ -578,7 +608,10 @@ impl Connection {
         }
         let message = self.inner.closing();
         if let Some(message) = message
-            && let Ok(replies) = self.inner.ask(message, CONTROL_PRIORITY).await
+            && let Ok(replies) = self
+                .inner
+                .ask(ZBytes::from(message), CONTROL_PRIORITY)
+                .await
         {
             let _ = tokio::time::timeout(CLOSE_WAIT, self.inner.acknowledged(replies)).await;
         }
@@ -625,7 +658,7 @@ impl Drop for Connection {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let inner = self.inner.clone();
             runtime.spawn(async move {
-                if let Ok(replies) = inner.ask(message, CONTROL_PRIORITY).await {
+                if let Ok(replies) = inner.ask(ZBytes::from(message), CONTROL_PRIORITY).await {
                     let _ = tokio::time::timeout(CLOSE_WAIT, inner.acknowledged(replies)).await;
                 }
             });

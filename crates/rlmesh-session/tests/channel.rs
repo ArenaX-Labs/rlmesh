@@ -655,3 +655,74 @@ fn dropping_a_connection_takes_no_wakeup_of_another_future() {
     });
     drop(serving);
 }
+
+/// A model whose describe answers 8 MiB, telling the test once it has handed that answer
+/// over, and whose predict answers at once.
+struct Large {
+    handed: Arc<tokio::sync::Notify>,
+}
+
+impl Handler for Large {
+    async fn handle(&self, call: Call, answers: Answers) {
+        match call.operation {
+            Operation::Model(ModelRequest::Describe) => {
+                let text = "x".repeat(8 << 20);
+                answers.finish(Ok(Answer::Model(
+                    Box::new(ModelReply::Described(text)),
+                    None,
+                )));
+                self.handed.notify_one();
+            }
+            _ => answers.finish(Ok(Answer::Model(Box::new(ModelReply::Done), None))),
+        }
+    }
+
+    fn concurrent(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_connections_call_is_answered_while_a_large_answer_is_sealed() {
+    let handed = Arc::new(tokio::sync::Notify::new());
+    let serving = listen(
+        "127.0.0.1:0/eval/policy",
+        ServerKind::Model,
+        Large {
+            handed: handed.clone(),
+        },
+        ListenOptions {
+            security: Some(Security::Seal),
+            ..options()
+        },
+    )
+    .await
+    .unwrap();
+    let invite = serving.invite().unwrap();
+    let large = connect(&invite, ServerKind::Model, dial()).await.unwrap();
+    let small = connect(&invite, ServerKind::Model, dial()).await.unwrap();
+    let mut big = large
+        .request(Operation::Model(ModelRequest::Describe))
+        .await
+        .unwrap();
+    handed.notified().await;
+    let routed = serving.stats().replies;
+    let answer = small
+        .call(Operation::Model(ModelRequest::Predict(Vec::new())))
+        .await
+        .unwrap();
+    assert_eq!(answer, Answer::Model(Box::new(ModelReply::Done), None));
+    let stats = serving.stats();
+    assert_eq!(stats.replies, routed + 1);
+    assert_eq!(
+        stats.sealed,
+        stats.replies - 1,
+        "the small answer was sealed and sent; the large one, handed over first, still seals"
+    );
+    let got = big.next().await;
+    let Some(Ok(Answer::Model(reply, _))) = got else {
+        panic!("no large answer: {:?}", got.map(|r| r.map(|_| ())));
+    };
+    assert!(matches!(*reply, ModelReply::Described(text) if text.len() == 8 << 20));
+    assert_eq!(serving.stats().sealed, serving.stats().replies);
+}
