@@ -1126,14 +1126,37 @@ pub(crate) async fn off_caller<T: Send + 'static>(
     }
 }
 
+/// Refuses a pair env whose described chunk is not the one its contract declares (absent or 0
+/// reads as 1 on both sides).
+fn chunk_agrees(
+    contract: &rlmesh_spaces::EnvContract,
+    described: Option<u32>,
+    robot: &ParticipantId,
+) -> Result<(), GymError> {
+    let Some(described) = described else {
+        return Ok(());
+    };
+    let declared = crate::clock::declared_env_chunk(contract).map_err(GymError::Config)?;
+    if declared == described {
+        return Ok(());
+    }
+    Err(GymError::Config(format!(
+        "env {robot:?} describes a chunk of {described} ticks and its contract declares {declared} \
+         (rlmesh.env.v1.chunk): serve it with one build of this release"
+    )))
+}
+
 async fn gym_client(
     reached: Reached,
     robot: ParticipantId,
     options: ConnectOptions,
 ) -> Result<LockstepClient, GymError> {
-    let described_hz = match &reached {
-        Reached::Pair(paired) => paired.description.tick_hz,
-        Reached::Session(_) => 0.0,
+    let (described_hz, described_chunk) = match &reached {
+        Reached::Pair(paired) => (
+            paired.description.tick_hz,
+            Some(paired.description.chunk_ticks.max(1)),
+        ),
+        Reached::Session(_) => (0.0, None),
     };
     let info = reached
         .parts()
@@ -1141,9 +1164,10 @@ async fn gym_client(
         .find_map(|p| p.attrs.get(rlmesh_session::spec::normalise::attrs::GYM_ENV))
         .ok_or_else(|| GymError::Map(format!("robot {robot} is not a Gym env")))
         .and_then(|text| GymEnvInfo::from_attr(text))
-        .map(|mut info| {
+        .and_then(|mut info| {
             crate::clock::adopt_tick_hz(&mut info.contract, described_hz);
-            info
+            chunk_agrees(&info.contract, described_chunk, &robot)?;
+            Ok(info)
         });
     let map = info.and_then(|info| {
         let mut map = GymMap::new(info, GYM_HZ)?;
@@ -1334,6 +1358,36 @@ pub(crate) fn uuid_suffix() -> String {
 mod tests {
     use super::*;
     use crate::lockstep::exchange::Request;
+
+    #[test]
+    fn a_described_chunk_that_disagrees_with_the_contract_is_refused_naming_both() {
+        let robot = ParticipantId::new("env").unwrap();
+        let declaring = |chunk: Option<i64>| rlmesh_spaces::EnvContract {
+            metadata: chunk.map(|chunk| {
+                [(
+                    crate::ENV_CHUNK_KEY.to_string(),
+                    rlmesh_spaces::meta::MetaValue::Int(chunk),
+                )]
+                .into_iter()
+                .collect()
+            }),
+            ..Default::default()
+        };
+        assert!(chunk_agrees(&declaring(None), Some(1), &robot).is_ok());
+        assert!(chunk_agrees(&declaring(Some(16)), Some(16), &robot).is_ok());
+        assert!(chunk_agrees(&declaring(Some(16)), None, &robot).is_ok());
+        let why = chunk_agrees(&declaring(None), Some(16), &robot)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("16") && why.contains("declares 1"), "{why}");
+        let why = chunk_agrees(&declaring(Some(8)), Some(16), &robot)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.contains("16 ticks") && why.contains("declares 8"),
+            "{why}"
+        );
+    }
     use crate::lockstep::testing::{LinkedHost, timer_survives};
     use rlmesh_session::wire::LockstepReply;
 
