@@ -183,6 +183,11 @@ where
             let executed = frames.len() as u64;
             let mut delays = Vec::new();
             if group.per_lane.is_empty() {
+                let latency = u64::from(self.schedule.latency());
+                let first = group.chunks.in_flight().is_some_and(|plan| plan.start == 0);
+                if first && self.deliver_history && latency > 0 && executed <= latency {
+                    return Err(short_first_chunk(state, executed, latency));
+                }
                 if let Some(plan) = group.chunks.receive(executed) {
                     delays.push(plan.delay());
                     if frames.len() < returned {
@@ -229,13 +234,7 @@ where
                     })
                     .collect();
                 if let Some(length) = short {
-                    return Err(RuntimeError::Protocol(format!(
-                        "model endpoint {} returned {length} actions for a lane's first chunk \
-                         at a latency of {latency} ticks: a model that reads observation history \
-                         needs more than {latency}, or its next chunk would read the reset \
-                         observation again",
-                        state.model_component_id()
-                    )));
+                    return Err(short_first_chunk(state, length, latency));
                 }
                 let frames: Vec<Arc<Vec<bytes::Bytes>>> =
                     frames.into_iter().map(Arc::new).collect();
@@ -255,4 +254,15 @@ where
         }
         Ok(())
     }
+}
+
+/// A history model's first chunk no longer than the latency: its next chunk would read the
+/// reset observation again.
+fn short_first_chunk(state: &RouteState, length: u64, latency: u64) -> RuntimeError {
+    RuntimeError::Protocol(format!(
+        "model endpoint {} returned {length} actions for an episode's first chunk at a latency \
+         of {latency} ticks: a model that reads observation history needs more than {latency}, \
+         or its next chunk would read the reset observation again",
+        state.model_component_id()
+    ))
 }

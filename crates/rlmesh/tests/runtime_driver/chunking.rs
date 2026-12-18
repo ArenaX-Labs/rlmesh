@@ -856,6 +856,40 @@ async fn a_model_that_keeps_its_frames_by_step_sees_only_the_frames_each_lane_ra
 }
 
 #[tokio::test]
+async fn a_history_models_first_chunk_no_longer_than_the_latency_fails_naming_both() {
+    for (lengths, subset_step) in [(vec![5], false), (vec![5, 6], true), (vec![5, 6], false)] {
+        let env = EchoVectorEnv::new(0, lengths.clone());
+        let model = EchoModel {
+            chunk: 2,
+            wants_history: true,
+            ..Default::default()
+        };
+        let spec = RuntimeSessionSpec {
+            subset_step,
+            ..vector_spec(lengths.len(), 4)
+        };
+        let contract = contract(&spec);
+        let failed = rlmesh::binding::runtime::RuntimeDriver::new(
+            spec,
+            env,
+            model,
+            contract,
+            Arc::new(RecordingHooks::default()),
+        )
+        .with_history(true)
+        .with_schedule(rlmesh::binding::runtime::ChunkSchedule::new(4, 2, 1, None).unwrap())
+        .run()
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            failed.contains("returned 2 actions for an episode's first chunk at a latency of 2"),
+            "lanes {lengths:?}, subset_step {subset_step}: {failed}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_model_that_cannot_take_chunk_starts_is_refused_before_the_first_reset() {
     let lengths = [4, 7, 5];
     let env = EchoVectorEnv::new(0, lengths.to_vec());
