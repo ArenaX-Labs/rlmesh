@@ -451,18 +451,25 @@ mod queued {
         }
     }
 
-    async fn driver(address: &str, id: Option<&str>) -> Arc<dyn LockstepLink> {
-        reach(address, id, Duration::from_secs(10), false)
+    /// A driver's link, and its hold, which closes the link once dropped.
+    async fn driver(
+        address: &str,
+        id: Option<&str>,
+    ) -> (
+        Arc<dyn LockstepLink>,
+        Option<Box<dyn crate::lockstep::client::Keep>>,
+    ) {
+        let paired = reach(address, id, Duration::from_secs(10), false)
             .await
             .unwrap()
-            .expect("a pair server")
-            .link
+            .expect("a pair server");
+        (paired.link, paired.keep)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_step_its_caller_gave_up_on_while_it_queued_never_reaches_the_env() {
         let served = serve("gave-up", None).await;
-        let link = driver(&served.address, None).await;
+        let (link, _held) = driver(&served.address, None).await;
         link.call(reset(), None).await.unwrap();
         let first = tokio::spawn({
             let link = link.clone();
@@ -490,7 +497,7 @@ mod queued {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_superseded_drivers_queued_step_never_reaches_the_env() {
         let served = serve("superseded", None).await;
-        let old = driver(&served.address, Some("evaluator")).await;
+        let (old, _old_held) = driver(&served.address, Some("evaluator")).await;
         old.call(reset(), None).await.unwrap();
         let running = tokio::spawn({
             let old = old.clone();
@@ -512,7 +519,7 @@ mod queued {
         })
         .await;
 
-        let new = driver(&served.address, Some("evaluator")).await;
+        let (new, _new_held) = driver(&served.address, Some("evaluator")).await;
         until("the env drops the old driver's queued step", || {
             served.probe.abandoned() == 1
         })
@@ -535,7 +542,7 @@ mod queued {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_env_server_with_a_step_that_never_ends_stops_within_its_timeout() {
         let served = serve("hung", Some(Duration::from_millis(300))).await;
-        let link = driver(&served.address, None).await;
+        let (link, _held) = driver(&served.address, None).await;
         link.call(reset(), None).await.unwrap();
         let hung = tokio::spawn({
             let link = link.clone();
@@ -553,5 +560,82 @@ mod queued {
         assert!(matches!(stopped, Err(GymError::Timeout(_))), "{stopped:?}");
         assert!(served.probe.port().is_none(), "it no longer listens");
         hung.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_close_ends_a_hung_call_and_closes_the_link_even_when_it_is_cancelled() {
+        let served = serve("close-hung", None).await;
+        let paired = reach(&served.address, None, Duration::from_secs(10), false)
+            .await
+            .unwrap()
+            .unwrap();
+        let link = paired.link.clone();
+        link.call(reset(), None).await.unwrap();
+        let hung = tokio::spawn({
+            let link = link.clone();
+            async move { link.call(step(1), None).await }
+        });
+        until("the step runs", || {
+            served.env.entered.load(Ordering::SeqCst) == 1
+        })
+        .await;
+
+        let mut release = Box::pin(paired.keep.unwrap().release());
+        assert!(
+            futures::poll!(release.as_mut()).is_pending(),
+            "the close is under way"
+        );
+        drop(release);
+        let ended = tokio::time::timeout(Duration::from_secs(10), hung)
+            .await
+            .expect("the hung call ends once the link closes")
+            .unwrap();
+        assert!(matches!(ended, Err(GymError::Closed(_))), "{ended:?}");
+        until("the env is free", || served.probe.live().is_empty()).await;
+        assert!(matches!(
+            link.call(reset(), None).await,
+            Err(GymError::Closed(_))
+        ));
+        served.env.gate.add_permits(8);
+        served.shutdown.cancel();
+    }
+
+    #[test]
+    fn a_remote_env_call_without_a_deadline_gets_the_remote_exchanges() {
+        assert_eq!(bound(None), crate::lockstep::exchange::DEFAULT_TIMEOUT);
+        assert_eq!(bound(Some(Duration::from_secs(3))), Duration::from_secs(3));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_direct_clients_clones_cannot_step_the_next_drivers_env() {
+        let address = format!("{}/direct", reserve_in_process());
+        let binding = bind_env(&address, false).await.unwrap();
+        let env = Arc::new(Gated {
+            entered: AtomicU64::new(0),
+            gate: Semaphore::new(64),
+        });
+        let shutdown = CancellationToken::new();
+        tokio::spawn(binding.serve(env.clone(), ServeOptions::default(), shutdown.clone()));
+
+        let first = reach(&address, None, Duration::from_secs(10), true)
+            .await
+            .unwrap()
+            .unwrap();
+        let clone = first.link.clone();
+        clone.call(reset(), None).await.unwrap();
+        first.keep.unwrap().release().await;
+        let second = reach(&address, None, Duration::from_secs(10), true)
+            .await
+            .unwrap()
+            .expect("the env is free once the first driver closed");
+        assert!(
+            matches!(clone.call(step(1), None).await, Err(GymError::Closed(_))),
+            "a clone of a closed client is closed"
+        );
+        assert_eq!(env.entered.load(Ordering::SeqCst), 0);
+        second.link.call(reset(), None).await.unwrap();
+        second.link.call(step(1), None).await.unwrap();
+        assert_eq!(env.entered.load(Ordering::SeqCst), 1);
+        shutdown.cancel();
     }
 }

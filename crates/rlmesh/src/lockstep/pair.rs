@@ -32,9 +32,7 @@ use tracing::info;
 
 use crate::lockstep::client::Keep;
 use crate::lockstep::error::{GymError, failure_to_json};
-use crate::lockstep::exchange::{
-    DirectLink, LockstepHandler, LockstepLink, Request, timed, within,
-};
+use crate::lockstep::exchange::{DirectLink, LockstepHandler, LockstepLink, Request, timed};
 use crate::lockstep::map::GymMap;
 use crate::lockstep::served::{GymEnv, Served};
 use crate::lockstep::session::{GYM_HZ, LockstepBinding, ServeOptions, env_info, uuid_suffix};
@@ -707,18 +705,24 @@ impl EnvBinding {
 /// A driver's link to a pair env.
 pub struct PairLink {
     open: tokio::sync::RwLock<Option<Connection>>,
+    closing: CancellationToken,
     robot: ParticipantId,
 }
 
 fn gone(robot: &ParticipantId) -> GymError {
     GymError::Closed(format!(
         "the served env '{robot}' went away before it answered: its server exited, or ended this \
-         connection (it was idle past its timeout, or a driver under this one's name took it over)"
+         connection (it was idle past its timeout, or a driver under this one's id took it over)"
     ))
+}
+
+fn closed_client() -> GymError {
+    GymError::Closed("the env client is closed".into())
 }
 
 fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
     use channel::Error;
+    use channel::core::ChannelError;
     match err {
         Error::Gone { .. } | Error::Closed | Error::Cancelled(_) => gone(robot),
         Error::Refused { refusal, .. } if refusal.status == CtlStatus::NotReady => gone(robot),
@@ -729,6 +733,7 @@ fn call_error(err: channel::Error, robot: &ParticipantId) -> GymError {
         Error::Refused { refusal, .. } | Error::Overloaded { refusal, .. } => {
             GymError::Refused(refusal.message)
         }
+        Error::Channel(ChannelError::TimedOut { after, .. }) => GymError::Timeout(after),
         other => connect_error(other),
     }
 }
@@ -757,6 +762,7 @@ pub(crate) fn connect_error(err: channel::Error) -> GymError {
         Error::Channel(ChannelError::Incompatible(why)) | Error::NotChannel(why) => {
             GymError::Config(why)
         }
+        Error::Channel(ChannelError::TimedOut { after, .. }) => GymError::Timeout(after),
         Error::Channel(other) => GymError::Session(SessionError::Key(other.to_string())),
         Error::TooLarge { .. } => GymError::Value(err.to_string()),
         Error::Refused { refusal, .. } | Error::Overloaded { refusal, .. } => {
@@ -769,36 +775,42 @@ pub(crate) fn connect_error(err: channel::Error) -> GymError {
     }
 }
 
-/// Runs `operation` on `connection`, bounded by the caller's `timeout`: the only bound on an env
-/// step that hangs while its server stays alive. Past it the call is dropped, which cancels it on
-/// the server, and fails with [`GymError::Timeout`].
-async fn call_within(
-    connection: &Connection,
-    operation: Operation,
-    timeout: Option<Duration>,
-    robot: &ParticipantId,
-) -> Result<Answer, GymError> {
-    within(timeout, async {
-        connection
-            .call(operation)
-            .await
-            .map_err(|err| call_error(err, robot))
-    })
-    .await
+/// The bound on a remote env call: the caller's, else the remote exchange's default.
+fn bound(timeout: Option<Duration>) -> Duration {
+    timeout.unwrap_or(crate::lockstep::exchange::DEFAULT_TIMEOUT)
 }
 
 impl PairLink {
+    /// Sends `op` and waits for its answer, up to `timeout` ([`bound`]) from this call, the wait
+    /// for the link included: the only bound on an env call that hangs while its server stays
+    /// alive. Past it the call is cancelled on the server and fails with [`GymError::Timeout`].
     async fn ask(
         &self,
         op: LockstepOp,
         timeout: Option<Duration>,
     ) -> Result<LockstepResult, GymError> {
-        let open = self.open.read().await;
-        let Some(connection) = open.as_ref() else {
-            return Err(GymError::Closed("the env client is closed".into()));
-        };
+        let within = bound(timeout);
+        let deadline = tokio::time::Instant::now() + within;
         let operation = Operation::Env(LockstepRequest { request_id: 0, op });
-        match call_within(connection, operation, timeout, &self.robot).await? {
+        let asked = async {
+            let open = tokio::select! {
+                open = self.open.read() => open,
+                () = self.closing.cancelled() => return Err(closed_client()),
+            };
+            let Some(connection) = open.as_ref() else {
+                return Err(closed_client());
+            };
+            tokio::select! {
+                answer = connection.call_within(operation, left(deadline)) => {
+                    answer.map_err(|err| call_error(err, &self.robot))
+                }
+                () = self.closing.cancelled() => Err(closed_client()),
+            }
+        };
+        let answer = tokio::time::timeout_at(deadline, asked)
+            .await
+            .map_err(|_| GymError::Timeout(within))??;
+        match answer {
             Answer::Env(LockstepResponse {
                 result: LockstepResult::Failure(json),
                 ..
@@ -814,7 +826,9 @@ impl PairLink {
         }
     }
 
+    /// Closes the link: calls in flight end at once, then the connection closes.
     async fn close(&self) {
+        self.closing.cancel();
         let open = self.open.write().await.take();
         if let Some(connection) = open {
             connection.close().await;
@@ -851,21 +865,85 @@ impl LockstepLink for PairLink {
     }
 }
 
-struct PairKeep(Arc<PairLink>);
+/// A pair link's hold: releasing or dropping it closes the link, on the library's runtime, so a
+/// release that is itself cancelled still closes it.
+struct PairKeep(Option<Arc<PairLink>>);
+
+fn close_off_caller(link: Arc<PairLink>) -> tokio::task::JoinHandle<()> {
+    link.closing.cancel();
+    crate::drive::runtime().spawn(async move { link.close().await })
+}
 
 #[async_trait]
 impl Keep for PairKeep {
-    async fn release(self: Box<Self>) {
-        self.0.close().await;
+    async fn release(mut self: Box<Self>) {
+        if let Some(link) = self.0.take() {
+            let _ = close_off_caller(link).await;
+        }
     }
 }
 
-struct DirectKeep(Arc<Slot>);
+impl Drop for PairKeep {
+    fn drop(&mut self) {
+        if let Some(link) = self.0.take() {
+            drop(close_off_caller(link));
+        }
+    }
+}
+
+/// A direct link to a run's env in this process, for one driver's hold: once the hold ends,
+/// it and every clone of it refuse to call the env.
+struct HeldLink {
+    link: DirectLink,
+    open: Arc<AtomicBool>,
+}
+
+impl HeldLink {
+    fn check(&self) -> Result<(), GymError> {
+        if self.open.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(closed_client())
+        }
+    }
+}
+
+#[async_trait]
+impl LockstepLink for HeldLink {
+    async fn call(
+        &self,
+        request: Request,
+        timeout: Option<Duration>,
+    ) -> Result<LockstepReply, GymError> {
+        self.check()?;
+        self.link.call(request, timeout).await
+    }
+
+    async fn render(
+        &self,
+        lane: u32,
+        timeout: Option<Duration>,
+    ) -> Result<Option<Bytes>, GymError> {
+        self.check()?;
+        self.link.render(lane, timeout).await
+    }
+}
+
+struct DirectKeep {
+    slot: Arc<Slot>,
+    open: Arc<AtomicBool>,
+}
 
 #[async_trait]
 impl Keep for DirectKeep {
-    async fn release(self: Box<Self>) {
-        self.0.held.store(false, Ordering::Release);
+    async fn release(self: Box<Self>) {}
+}
+
+impl Drop for DirectKeep {
+    fn drop(&mut self) {
+        // Revoked before the slot frees, so no clone of this hold calls the next driver's env.
+        self.open.store(false, Ordering::Release);
+        self.slot.held.store(false, Ordering::Release);
     }
 }
 
@@ -914,9 +992,13 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
         tokio::time::sleep(REDIAL_EVERY).await;
     }
     DIRECT.fetch_add(1, Ordering::Relaxed);
+    let open = Arc::new(AtomicBool::new(true));
     Ok(Paired {
-        link: Arc::new(DirectLink(ready.handler)),
-        keep: Some(Box::new(DirectKeep(slot))),
+        link: Arc::new(HeldLink {
+            link: DirectLink(ready.handler),
+            open: Arc::clone(&open),
+        }),
+        keep: Some(Box::new(DirectKeep { slot, open })),
         description: (*ready.description).clone(),
     })
 }
@@ -990,10 +1072,11 @@ pub(crate) async fn reach(
     };
     let link = Arc::new(PairLink {
         open: tokio::sync::RwLock::new(Some(connection)),
+        closing: CancellationToken::new(),
         robot,
     });
     Ok(Some(Paired {
-        keep: Some(Box::new(PairKeep(link.clone()))),
+        keep: Some(Box::new(PairKeep(Some(link.clone())))),
         link,
         description,
     }))
