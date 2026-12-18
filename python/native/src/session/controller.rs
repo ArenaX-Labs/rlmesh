@@ -18,13 +18,14 @@ use rlmesh_session::{
     SkipReason, Step,
 };
 
+use super::array::sample_from_py;
 use super::errors::{
     BindingRefused, SessionException, bind_controller_err, lockstep_err, lost_err, observe_err,
     realtime_bind_err, send_err, session_err,
 };
 use super::observation::PyObservation;
 use super::stats::{health_dict, held_list, lockstep_stats};
-use super::values::{field_bytes, part_dict, value_to_py, values_from_py};
+use super::values::{part_dict, value_to_py, values_from_py};
 use super::{block_on, limit, place, priority, timeout};
 use crate::client::check_signals;
 
@@ -237,17 +238,17 @@ impl PyController {
     }
 
     /// Publishes one sample of one of this controller's own parts from its
-    /// fields in declaration order (C-contiguous bytes-likes; a `str` for
-    /// text), captured at `capture_ns` (`time.monotonic_ns()`; now by
-    /// default). Returns the sample's seq, or `None` when coalesced.
+    /// fields' values in declaration order, as `V2Robot.publish` takes them,
+    /// captured at `capture_ns` (`time.monotonic_ns()`; now by default).
+    /// Returns the sample's seq, or `None` when coalesced.
     #[pyo3(signature = (path, fields, capture_ns=None))]
     fn publish(
         &self,
         py: Python<'_>,
         path: &str,
         #[gen_stub(override_type(
-            type_repr = "collections.abc.Sequence[builtins.str | builtins.bytes | memoryview]",
-            imports = ("collections.abc", "builtins")
+            type_repr = "collections.abc.Sequence[typing.Any]",
+            imports = ("collections.abc", "typing")
         ))]
         fields: Vec<Bound<'_, PyAny>>,
         capture_ns: Option<i64>,
@@ -258,7 +259,10 @@ impl PyController {
                 self.name
             ))
         })?;
-        let owned = field_bytes(py, path, &fields)?;
+        let part = published.part(path).ok_or_else(|| {
+            PyValueError::new_err(format!("controller {} has no part {path}", self.name))
+        })?;
+        let owned = sample_from_py(path, part, &fields)?;
         let controller = self.controller()?;
         let capture = capture_ns.unwrap_or_else(|| controller.participant().clock().now_ns());
         py.detach(move || sdk::publish(&published, path, capture, owned))
@@ -336,9 +340,9 @@ impl PyController {
     }
 
     /// Sends one chunk per action entry, computed from `observation`:
-    /// `values` maps each action to `(dtype, shape, bytes)` or a dict of
-    /// them, `[chunk, ...]`. Returns each entry's chunk seq, or `None`
-    /// without the lease (or for a dropped entry).
+    /// `values` maps each action to an array or a dict of arrays,
+    /// `[chunk, ...]`, each of its own dtype. Returns each entry's chunk
+    /// seq, or `None` without the lease (or for a dropped entry).
     fn send(
         &self,
         py: Python<'_>,

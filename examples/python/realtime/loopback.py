@@ -16,8 +16,8 @@ import threading
 from typing import Any
 
 import numpy as np
-from rlmesh import realtime
-from rlmesh.realtime import Command, Safe, actions, inputs, parts
+from rlmesh.numpy import realtime
+from rlmesh.numpy.realtime import Command, Safe, actions, inputs, parts
 
 UR_JOINTS = [
     "shoulder_pan_joint",

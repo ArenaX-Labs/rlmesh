@@ -1,34 +1,12 @@
-use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use rlmesh_session::sdk;
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::wire::PartSpec;
 
+use super::array::tensor_from_py;
 use super::errors::SessionException;
 use crate::spaces::wrap_native_tensor;
-
-pub(super) fn field_bytes(
-    py: Python<'_>,
-    path: &str,
-    fields: &[Bound<'_, PyAny>],
-) -> PyResult<Vec<Vec<u8>>> {
-    let mut owned: Vec<Vec<u8>> = Vec::with_capacity(fields.len());
-    for field in fields {
-        if let Ok(text) = field.extract::<String>() {
-            owned.push(text.into_bytes());
-        } else {
-            let buffer = PyBuffer::<u8>::get(field).map_err(|_| {
-                PyValueError::new_err(format!(
-                    "{path}: a field must be a C-contiguous bytes-like or a str"
-                ))
-            })?;
-            owned.push(buffer.to_vec(py)?);
-        }
-    }
-    Ok(owned)
-}
 
 type FieldInfo = (String, String, Vec<u32>);
 
@@ -92,21 +70,8 @@ pub(crate) fn value_to_py<'py>(py: Python<'py>, value: Value) -> PyResult<Bound<
     }
 }
 
-/// One array from Python: `(dtype, shape, bytes-like)`.
-pub(crate) fn tensor_from_py(entry: &str, obj: &Bound<'_, PyAny>) -> PyResult<Tensor> {
-    let (dtype, shape, data): (String, Vec<u32>, PyBuffer<u8>) = obj.extract().map_err(|_| {
-        PyValueError::new_err(format!(
-            "{entry}: expected an array, got {}",
-            obj.get_type()
-                .name()
-                .map_or_else(|_| "?".into(), |n| n.to_string())
-        ))
-    })?;
-    let data = data.to_vec(obj.py())?;
-    sdk::tensor(entry, &dtype, shape, data).map_err(PyValueError::new_err)
-}
-
-/// What `predict` returned, by action entry: an array, or a dict of arrays.
+/// What `predict` returned, by action entry: an array, or a dict of arrays,
+/// each keeping its own dtype.
 pub(crate) fn values_from_py(output: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Value)>> {
     let dict = output
         .cast::<PyDict>()

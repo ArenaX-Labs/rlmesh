@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import enum
+import functools
 import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, ParamSpec, cast
 
 from .._client._endpoint import redact_address
 from .._rlmesh import (
@@ -16,8 +18,10 @@ from .._rlmesh import (
     V2Observation,
     run_session,
 )
+from .._value_conversion import ValueBridge, identity_bridge
 from ._clock import Clock
 from ._convert import (
+    ArrayT,
     _actions,  # pyright: ignore[reportPrivateUsage]
     _Field,  # pyright: ignore[reportPrivateUsage]
     _fields,  # pyright: ignore[reportPrivateUsage]
@@ -46,8 +50,10 @@ if TYPE_CHECKING:
 #: dict of arrays) per action entry out.
 Predict = (
     Callable[["Observation"], Mapping[str, Any]]
-    | Callable[["Observation", "Controller"], Mapping[str, Any]]
+    | Callable[["Observation", "Controller[Any]"], Mapping[str, Any]]
 )
+
+_P = ParamSpec("_P")
 
 
 class RunMode(enum.Enum):
@@ -141,7 +147,7 @@ def _arity(predict: Callable[..., Any]) -> int:
     return 1
 
 
-class Controller:
+class Controller(Generic[ArrayT]):
     """A controller: its spec and, once bound, the loop that runs it.
 
     The spec is given by keyword, its entries built with
@@ -206,7 +212,14 @@ class Controller:
         )
         with balance:
             stats = balance.bind(gym.make("CartPole-v1")).run(lean, episodes=2, seed=0)
+
+    ``predict`` receives read-only ``rlmesh.Tensor`` inputs. To get NumPy,
+    Torch or JAX arrays instead, import ``realtime`` from ``rlmesh.numpy``,
+    ``rlmesh.torch`` or ``rlmesh.jax``. ``predict`` may return any of these
+    arrays, or nested lists of numbers.
     """
+
+    _bridge: ClassVar[ValueBridge] = identity_bridge
 
     def __init__(
         self,
@@ -411,8 +424,9 @@ class Controller:
             raise ValueError(
                 f"controller {self._name} publishes nothing: pass publishes="
             )
-        buffers = _sample(self._name, self._fields, path, value, fields)
-        return native.publish(path, buffers, capture_ns)
+        values = _sample(self._name, self._fields, path, value, fields)
+        encode = self._bridge.encode
+        return native.publish(path, [encode(item) for item in values], capture_ns)
 
     def _bound(self) -> V2Controller:
         if self._native is None:
@@ -433,7 +447,7 @@ class Controller:
 
     def observe(self) -> Observation:
         """A controller start now; raises :class:`StartSkipped` when one is skipped."""
-        return Observation(self._bound().observe())
+        return Observation(self._bound().observe(), self._bridge)
 
     def send(
         self, actions: Mapping[str, Any], observation: Observation
@@ -445,7 +459,7 @@ class Controller:
         when this controller does not hold the part's lease.
         """
         native = observation._native  # pyright: ignore[reportPrivateUsage]
-        return self._bound().send(_actions(actions), native)
+        return self._bound().send(_actions(actions, self._bridge.encode), native)
 
     def acquire(self) -> dict[str, int]:
         """Take the binding's leases now (preempting a lower class), then keep them.
@@ -499,7 +513,7 @@ class Controller:
         *,
         duration: float | None = None,
         mode: RunMode = RunMode.COMMAND,
-        on_step: Callable[[Step], object] | None = None,
+        on_step: Callable[[Step[ArrayT]], object] | None = None,
         resume: Resume | None = None,
         episodes: int | None = None,
         seed: int | None = None,
@@ -583,23 +597,25 @@ class Controller:
         if resume is not None and not isinstance(resume, Resume):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise TypeError(f"resume must be a Resume, not {resume!r}")
 
+        bridge = self._bridge
         if _arity(predict) == 2:
             two = cast(
-                "Callable[[Observation, Controller], Mapping[str, Any]]", predict
+                "Callable[[Observation, Controller[ArrayT]], Mapping[str, Any]]",
+                predict,
             )
 
             def call(raw: V2Observation) -> dict[str, Any]:
-                return _actions(two(Observation(raw), self))
+                return _actions(two(Observation(raw, bridge), self), bridge.encode)
 
         else:
             one = cast("Callable[[Observation], Mapping[str, Any]]", predict)
 
             def call(raw: V2Observation) -> dict[str, Any]:
-                return _actions(one(Observation(raw)))
+                return _actions(one(Observation(raw, bridge)), bridge.encode)
 
         def step(raw: dict[str, Any]) -> None:
             if on_step is not None:
-                on_step(Step(raw))
+                on_step(Step(raw, bridge))
 
         native.run(
             call,
@@ -716,6 +732,10 @@ class Controller:
         _close_leaving(self.close, exc)
 
 
+#: The ``Controller`` class ``drive`` builds: a backend's, inside its ``drive``.
+_driven: ContextVar[type[Controller[Any]]] = ContextVar("_driven", default=Controller)
+
+
 def drive(
     spec: Mapping[str, Any],
     robot: str | None,
@@ -730,7 +750,7 @@ def drive(
     allow: Sequence[Conversion] | None = None,
     duration: float | None = None,
     mode: RunMode = RunMode.COMMAND,
-    on_step: Callable[[Step], object] | None = None,
+    on_step: Callable[[Step[Any]], object] | None = None,
     timeout: float | None = 10.0,
     publishes: Mapping[str, Any] | None = None,
     resume: Resume | None = None,
@@ -748,7 +768,7 @@ def drive(
     rest of the run unless ``resume=Resume.AUTO``; use :class:`Controller` to
     :meth:`Controller.resume` one.
     """
-    with Controller(
+    with _driven.get()(
         spec,
         session=session,
         name=name,
@@ -774,3 +794,19 @@ def drive(
             episodes=episodes,
             seed=seed,
         )
+
+
+def _rebound(  # pyright: ignore[reportUnusedFunction]
+    drive: Callable[_P, RunStats], controller: type[Controller[Any]]
+) -> Callable[_P, RunStats]:
+    """``drive`` with the same signature, building ``controller``: a backend's ``Controller``."""
+
+    @functools.wraps(drive)
+    def rebound(*args: _P.args, **kwargs: _P.kwargs) -> RunStats:
+        token = _driven.set(controller)
+        try:
+            return drive(*args, **kwargs)
+        finally:
+            _driven.reset(token)
+
+    return rebound

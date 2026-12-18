@@ -798,12 +798,12 @@ class V2Controller:
         The parts this controller publishes, as the host normalised them, in
         authored order (none without `publishes_json`).
         """
-    def publish(self, path: builtins.str, fields: collections.abc.Sequence[builtins.str | builtins.bytes | memoryview], capture_ns: typing.Optional[builtins.int] = None) -> typing.Optional[builtins.int]:
+    def publish(self, path: builtins.str, fields: collections.abc.Sequence[typing.Any], capture_ns: typing.Optional[builtins.int] = None) -> typing.Optional[builtins.int]:
         r"""
         Publishes one sample of one of this controller's own parts from its
-        fields in declaration order (C-contiguous bytes-likes; a `str` for
-        text), captured at `capture_ns` (`time.monotonic_ns()`; now by
-        default). Returns the sample's seq, or `None` when coalesced.
+        fields' values in declaration order, as `V2Robot.publish` takes them,
+        captured at `capture_ns` (`time.monotonic_ns()`; now by default).
+        Returns the sample's seq, or `None` when coalesced.
         """
     def actions(self) -> builtins.list[tuple[builtins.str, typing.Optional[builtins.str], builtins.int]]:
         r"""
@@ -817,9 +817,9 @@ class V2Controller:
     def send(self, values: dict[builtins.str, typing.Any], observation: V2Observation) -> builtins.dict[builtins.str, typing.Optional[builtins.int]]:
         r"""
         Sends one chunk per action entry, computed from `observation`:
-        `values` maps each action to `(dtype, shape, bytes)` or a dict of
-        them, `[chunk, ...]`. Returns each entry's chunk seq, or `None`
-        without the lease (or for a dropped entry).
+        `values` maps each action to an array or a dict of arrays,
+        `[chunk, ...]`, each of its own dtype. Returns each entry's chunk
+        seq, or `None` without the lease (or for a dropped entry).
         """
     def acquire(self) -> builtins.list[tuple[builtins.str, builtins.int]]:
         r"""
@@ -1031,10 +1031,10 @@ class V2LockstepRobot:
         options_json)` each return `(reward, terminated, truncated,
         info_json)`. With `background`, returns once serving.
         """
-    def publish(self, path: builtins.str, fields: typing.Sequence[typing.Any]) -> None:
+    def publish(self, path: builtins.str, fields: collections.abc.Sequence[typing.Any]) -> None:
         r"""
-        Inside a callback: publishes `path`'s fields (bytes-likes in field
-        order, or a `str` for text) into this step's reply.
+        Inside a callback: publishes `path`'s fields' values in declaration
+        order, as `V2Robot.publish` takes them, into this step's reply.
         """
     def close(self) -> None:
         r"""
@@ -1203,13 +1203,14 @@ class V2Robot:
         r"""
         The parts as the host normalised them, in authored order.
         """
-    def publish(self, path: builtins.str, fields: collections.abc.Sequence[builtins.str | builtins.bytes | memoryview], capture_ns: typing.Optional[builtins.int] = None) -> typing.Optional[builtins.int]:
+    def publish(self, path: builtins.str, fields: collections.abc.Sequence[typing.Any], capture_ns: typing.Optional[builtins.int] = None) -> typing.Optional[builtins.int]:
         r"""
-        Publishes one sample of `path` from its fields in declaration order
-        (C-contiguous bytes-likes; a `str` for text), captured at
-        `capture_ns` (`time.monotonic_ns()`; now by default). The values
-        are copied before this returns. Returns the sample's seq, or `None`
-        when coalesced (or handed to an image encoder).
+        Publishes one sample of `path` from its fields' values in declaration
+        order (a `str` for text; an array for any other field, cast to its
+        dtype when NumPy's `same_kind` rule allows), captured at `capture_ns`
+        (`time.monotonic_ns()`; now by default). The values are copied before
+        this returns. Returns the sample's seq, or `None` when coalesced (or
+        handed to an image encoder).
         """
     def publish_jpeg(self, path: builtins.str, jpeg: builtins.bytes | builtins.bytearray | memoryview, capture_ns: typing.Optional[builtins.int] = None) -> None:
         r"""

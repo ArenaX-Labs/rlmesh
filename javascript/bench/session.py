@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from rlmesh import realtime
+from rlmesh.numpy import realtime
 
 SECONDS = float(os.environ.get("BENCH_SECONDS", "10"))
 SPEC = Path(__file__).resolve().parents[2] / "crates" / "rlmesh-protocol" / "tests" / "fixtures"

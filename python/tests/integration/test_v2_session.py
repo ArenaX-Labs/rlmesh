@@ -15,10 +15,10 @@ from typing import Any, cast
 import numpy as np
 import PIL.Image
 import pytest
-import rlmesh.realtime as rlmesh
 from live_support import wait_until
 from rlmesh import _rlmesh
-from rlmesh.realtime import results
+from rlmesh.numpy import realtime as rlmesh
+from rlmesh.numpy.realtime import results
 from robots import connect
 from typed_results import check
 
@@ -1132,8 +1132,8 @@ _STALLED_ROBOT = """
 import threading
 
 import numpy as np
-from rlmesh import realtime
-from rlmesh.realtime import Command, Safe, parts
+from rlmesh.numpy import realtime
+from rlmesh.numpy.realtime import Command, Safe, parts
 
 ARM = parts.Joints(
     names=["a", "b"], hz=200, command=Command.POSITION, safe=Safe.STOP,

@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 import rlmesh
 import rlmesh.numpy
-import rlmesh.realtime as v2
 from live_support import served_model
+from rlmesh.numpy import realtime as v2
 from robots import connect
 
 
@@ -285,7 +285,7 @@ def test_remote_env_drives_a_lockstep_robot() -> None:
 
 
 def test_a_lockstep_robot_holds_its_commands_to_its_declared_limits() -> None:
-    from rlmesh.realtime import Command, parts
+    from rlmesh.numpy.realtime import Command, parts
 
     with v2.Host() as host:
         robot = v2.Robot("head", session=host, clock="lockstep")

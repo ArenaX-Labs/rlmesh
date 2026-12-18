@@ -140,7 +140,7 @@ Every public Python symbol carries a stability label:
 | Bridge       | A Python-only conversion helper      |
 | Internal     | Binding plumbing                     |
 
-The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`. The snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. `[api.*]` in `registry.toml` gives the Rust, C and C++ surfaces their labels, Preview or Experimental, and `check:policy` checks it.
+The labels live in `tools/rlmesh_api_surface/src/rlmesh_api_surface/api_metadata.json`. The snapshot records them, so a changed label shows in its diff. A Stable symbol without a docstring fails the tests. The extractor reads the source without importing it, so a function built at import time, such as a backend's `realtime.drive`, names the function it wraps under `wraps` in the same file to get its signature. `[api.*]` in `registry.toml` gives the Rust, C and C++ surfaces their labels, Preview or Experimental, and `check:policy` checks it.
 
 ## Dependency floors
 

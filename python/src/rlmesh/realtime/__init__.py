@@ -32,7 +32,7 @@ robot's edge plays, holds, or replaces with its safe behaviour::
         controller.bind("gimbal-1")
         print(controller.binding)  # the binding table
         # robot loop: servos.publish(read_servos()); target = servos.due()
-        controller.run(lambda obs: {"servos": obs["q"][None]}, duration=5.0)
+        controller.run(lambda obs: {"servos": obs["q"].reshape([1, 2])}, duration=5.0)
 
 :mod:`~rlmesh.realtime.inputs` and :mod:`~rlmesh.realtime.actions` each
 return the plain dict they stand for (``inputs.joints("gimbal-1:servos")``
@@ -48,11 +48,25 @@ with ``rlmesh.EnvServer`` by its name. ``RemoteEnv`` at a lockstep robot's parti
 address (``robot.address``) drives it as a Gymnasium env. Existing Gym envs
 and v1 models reach lockstep through their own servers and runs, unchanged.
 
-Every rule (normalisation, binding, conversions, leases, the edge, the run
-loop) runs in Rust; this module converts NumPy arrays at the boundary.
-Observations are read-only arrays over the runtime's buffers (no copy when
-aligned); ``publish`` copies its values before returning, so arrays can be
-reused at once.
+Every rule runs in Rust: normalisation, binding, conversions, leases, the
+edge and the run loop. This module needs no array library. Inputs and
+commands come out as read-only ``rlmesh.Tensor`` values over the runtime's
+buffers. ``publish`` and ``predict`` take a ``Tensor``, any buffer of
+numbers, an array with ``__dlpack__``, or a number or nested list of numbers.
+``publish`` copies its values before it returns, so you can reuse an array
+at once.
+
+To work in NumPy, Torch or JAX arrays, import the same module from that
+backend::
+
+    from rlmesh.numpy import realtime
+    from rlmesh.numpy.realtime import Command, Safe, actions, inputs, parts
+
+``rlmesh.torch.realtime`` and ``rlmesh.jax.realtime`` work the same way.
+Values come out as that library's arrays over the runtime's buffers, with no
+copy. NumPy arrays are read-only. Torch cannot mark a tensor read-only, so
+clone a tensor before you write to it. JAX copies a buffer it cannot share,
+and its arrays are immutable.
 """
 
 from __future__ import annotations

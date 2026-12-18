@@ -6,8 +6,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-import rlmesh.realtime as rlmesh
 from live_support import wait_until
+from rlmesh.numpy import realtime as rlmesh
 from robots import connect
 
 WAIT = 10.0

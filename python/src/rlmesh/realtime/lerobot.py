@@ -24,7 +24,7 @@ frame's time:
 Frames before every stream has a value are left out. Recordings are decoded
 as they are read, one segment held at a time. The dataset is written through the
 ``lerobot`` package (``pip install lerobot``), in the format that package
-writes::
+writes. The exporter needs NumPy (``pip install "rlmesh[numpy]"``)::
 
     python -m rlmesh.realtime.lerobot RECORDING OUT --repo-id me/gimbal --task "track faces"
 """
@@ -40,7 +40,12 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError as exc:  # pragma: no cover - import guard
+    raise ImportError(
+        "rlmesh.realtime.lerobot requires numpy. Install rlmesh[numpy]."
+    ) from exc
 
 from .._rlmesh import V2Recorder
 

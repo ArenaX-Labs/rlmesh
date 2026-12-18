@@ -5,20 +5,19 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, cast
 
 from .._client._endpoint import redact_address
 from .._rlmesh import SessionException, V2Due, V2LockstepRobot, V2Robot
+from .._value_conversion import ValueBridge, identity_bridge
 from . import parts
 from ._clock import Clock
 from ._convert import (
-    Array,
-    _array,  # pyright: ignore[reportPrivateUsage]
+    ArrayT,
     _Field,  # pyright: ignore[reportPrivateUsage]
     _fields,  # pyright: ignore[reportPrivateUsage]
     _json,  # pyright: ignore[reportPrivateUsage]
     _sample,  # pyright: ignore[reportPrivateUsage]
-    _value,  # pyright: ignore[reportPrivateUsage]
 )
 from ._host import (
     Host,
@@ -31,7 +30,7 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
 
-class Tick:
+class Tick(Generic[ArrayT]):
     """One control tick of a commanded part: :attr:`Part.tick`, set by :meth:`Part.due`.
 
     ``mode`` is ``driving``, ``hold``, ``safe``, ``estop`` or ``idle``.
@@ -61,7 +60,7 @@ class Tick:
         "value",
     )
 
-    def __init__(self, native: V2Due) -> None:
+    def __init__(self, native: V2Due, bridge: ValueBridge = identity_bridge) -> None:
         self.path: str = native.path
         self.mode: str = native.mode
         self.safe: str | None = native.safe
@@ -73,19 +72,22 @@ class Tick:
         self.slot_ns: int | None = native.slot_ns
         self.based_on: list[tuple[str, int, int]] = native.based_on
         fields = native.fields
-        self.value: Array | dict[str, Array] | None
+        self.value: ArrayT | dict[str, ArrayT] | None
         if fields is None:
             self.value = None
         elif len(fields) == 1:
-            self.value = _array(next(iter(fields.values())))
+            self.value = cast("ArrayT", bridge.decode(next(iter(fields.values()))))
         else:
-            self.value = {name: _array(t) for name, t in fields.items()}
+            self.value = {
+                name: cast("ArrayT", bridge.decode(tensor))
+                for name, tensor in fields.items()
+            }
 
     def __repr__(self) -> str:
         return f"Tick(path={self.path!r}, mode={self.mode!r}, value={self.value!r}, safe={self.safe!r})"
 
 
-class Robot:
+class Robot(Generic[ArrayT]):
     """One robot: its parts declared, published and commanded.
 
     :meth:`add` declares each part, a value from
@@ -129,7 +131,14 @@ class Robot:
     When the host drops the robot (a network gap past its presence grace)
     it joins again on its own; meanwhile its edge holds, then goes safe.
     The host has it wait for :meth:`rearm` unless ``rlmesh host --rearm-robots``.
+
+    Commands come out as read-only ``rlmesh.Tensor`` values. To get them as
+    NumPy, Torch or JAX arrays, import ``realtime`` from ``rlmesh.numpy``,
+    ``rlmesh.torch`` or ``rlmesh.jax``. :meth:`Part.publish` takes any of
+    these arrays, and lists of numbers.
     """
+
+    _bridge: ClassVar[ValueBridge] = identity_bridge
 
     def __init__(
         self,
@@ -157,7 +166,7 @@ class Robot:
         self._commanded: set[str] = set()
         self._jpeg: set[str] = set()
 
-    def add(self, path: str, part: Any) -> Part:
+    def add(self, path: str, part: Any) -> Part[ArrayT]:
         """Declare the part at ``path`` and return its handle, before :meth:`connect`.
 
         ``part`` is a value from :mod:`~rlmesh.realtime.parts`, or a mapping
@@ -312,8 +321,10 @@ class Robot:
                 "" if info is None else _json(info),
             )
 
+        decode = self._bridge.decode
+
         def on_step(commands: dict[str, Any]) -> tuple[float, bool, bool, str]:
-            self._step = {path: _value(value) for path, value in commands.items()}
+            self._step = {path: decode(value) for path, value in commands.items()}
             try:
                 return outcome(step())
             finally:
@@ -408,7 +419,7 @@ class Robot:
         _close_leaving(self.close, exc)
 
 
-class Part:
+class Part(Generic[ArrayT]):
     """One part of a :class:`Robot`: what :meth:`Robot.add` returns.
 
     Its calls work once the robot is connected::
@@ -427,13 +438,13 @@ class Part:
 
     __slots__ = ("_robot", "path", "tick")
 
-    def __init__(self, robot: Robot, path: str) -> None:
+    def __init__(self, robot: Robot[ArrayT], path: str) -> None:
         self._robot = robot
         #: The part's path in its robot's map.
         self.path: str = path
         #: The last :meth:`due` call's tick, on a wall-clock robot (``None``:
         #: nothing to do, or no call yet).
-        self.tick: Tick | None = None
+        self.tick: Tick[ArrayT] | None = None
 
     @property
     def kind(self) -> str:
@@ -454,7 +465,7 @@ class Part:
         """
         return self.tick is not None and self.tick.safe is not None
 
-    def due(self) -> Array | dict[str, Array] | None:
+    def due(self) -> ArrayT | dict[str, ArrayT] | None:
         """Tick the part's edge: the command to apply now, or ``None``.
 
         One array, or a dict for a multi-field command, after the edge's
@@ -478,9 +489,9 @@ class Part:
                 raise SessionException(
                     f"{self.path}: a lockstep robot reads due() inside its step()"
                 )
-            return step.get(self.path)
+            return cast("ArrayT | dict[str, ArrayT] | None", step.get(self.path))
         due = native.due(self.path)
-        self.tick = None if due is None else Tick(due)
+        self.tick = None if due is None else Tick(due, robot._bridge)  # pyright: ignore[reportPrivateUsage]
         if self.tick is None:
             return None
         if self.tick.handover is not None:
@@ -502,26 +513,31 @@ class Part:
 
         A single-field part takes the value itself (``camera.publish(frame)``,
         ``task.publish("pick")``); a multi-field part takes one keyword per
-        field (``arm.publish(pos=q, vel=dq)``) or a dict. Values are cast to
-        the declared dtype when the cast is same-kind (``float64`` to
-        ``float32``) and must have the declared element count.
+        field (``arm.publish(pos=q, vel=dq)``) or a dict. A value is an
+        array: an ``rlmesh.Tensor``, a NumPy, Torch or JAX array, any other
+        buffer of numbers, or a number or nested list of numbers. Values are
+        cast to the declared dtype when NumPy's ``same_kind`` rule allows the
+        cast (``float64`` to ``float32``) and must have the declared element
+        count.
         ``capture_ns`` is ``time.monotonic_ns()`` at capture (now by
         default). Returns the sample's seq, or ``None`` when it was
         coalesced, handed to the image encoder, or published in lockstep.
         """
         robot = self._robot
         native = robot._live  # pyright: ignore[reportPrivateUsage]
-        buffers = _sample(
+        values = _sample(
             robot.name,
             robot._fields,  # pyright: ignore[reportPrivateUsage]
             self.path,
             value,
             fields,
         )
+        encode = robot._bridge.encode  # pyright: ignore[reportPrivateUsage]
+        values = [encode(item) for item in values]
         if robot._lockstep is not None:  # pyright: ignore[reportPrivateUsage]
-            robot._lockstep.publish(self.path, buffers)  # pyright: ignore[reportPrivateUsage]
+            robot._lockstep.publish(self.path, values)  # pyright: ignore[reportPrivateUsage]
             return None
-        return native.publish(self.path, buffers, capture_ns)
+        return native.publish(self.path, values, capture_ns)
 
     def publish_jpeg(
         self, jpeg: bytes | bytearray | memoryview, /, *, capture_ns: int | None = None

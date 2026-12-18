@@ -479,3 +479,15 @@ def test_a_robot_adds_before_it_connects_and_hands_back_the_part() -> None:
         servos.due()
     with pytest.raises(realtime.SessionException, match="call connect"):
         camera.publish(b"")
+
+
+def test_a_tensor_in_a_map_or_info_serialises_as_its_numbers() -> None:
+    from rlmesh import Tensor
+
+    half = Tensor(bytes.fromhex("003c00c0"), [2], "float16")
+    grid = Tensor(bytes(range(6)), [2, 3], "uint8")
+
+    assert json.loads(_json({"half": half, "grid": grid})) == {
+        "half": [1.0, -2.0],
+        "grid": [[0, 1, 2], [3, 4, 5]],
+    }

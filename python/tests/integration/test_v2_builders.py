@@ -10,8 +10,8 @@ import gymnasium as gym
 import numpy as np
 import pytest
 from live_support import wait_until
-from rlmesh import realtime
-from rlmesh.realtime import Command, Safe, actions, inputs, parts, results
+from rlmesh.numpy import realtime
+from rlmesh.numpy.realtime import Command, Safe, actions, inputs, parts, results
 from robots import connect
 from typed_results import check
 

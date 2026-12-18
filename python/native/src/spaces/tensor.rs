@@ -415,20 +415,23 @@ pub(crate) fn with_contiguous_bytes<R>(
     read: impl FnOnce(usize, &[u8]) -> R,
 ) -> Option<R> {
     let buffer = pyo3::buffer::PyUntypedBuffer::get(exporter).ok()?;
+    c_contiguous_bytes(&buffer).map(|bytes| read(buffer.item_size(), bytes))
+}
+
+/// A buffer view's element bytes, without copying them, when the view is C-contiguous.
+pub(crate) fn c_contiguous_bytes(buffer: &pyo3::buffer::PyUntypedBuffer) -> Option<&[u8]> {
     if !buffer.is_c_contiguous() {
         return None;
     }
     let len = buffer.len_bytes();
     if len == 0 {
-        return Some(read(buffer.item_size(), &[]));
+        return Some(&[]);
     }
     // SAFETY: a C-contiguous buffer is `len_bytes` readable bytes at `buf_ptr`, and the view
-    // keeps its exporter from freeing or resizing them while `read` runs. Nothing may write
-    // them meanwhile: like the exporter's own `tobytes()`, this relies on the caller not
+    // keeps its exporter from freeing or resizing them while the slice borrows it. Nothing may
+    // write them meanwhile: like the exporter's own `tobytes()`, this relies on the caller not
     // handing over a buffer another thread is writing.
-    Some(read(buffer.item_size(), unsafe {
-        std::slice::from_raw_parts(buffer.buf_ptr().cast::<u8>(), len)
-    }))
+    Some(unsafe { std::slice::from_raw_parts(buffer.buf_ptr().cast::<u8>(), len) })
 }
 
 pub(crate) fn extract_buffer_bytes(value: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {

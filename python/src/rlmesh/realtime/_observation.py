@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import Any, cast
+from typing import Any, Generic, cast
 
 from .._rlmesh import V2Observation
-from ._convert import (
-    Array,
-    _value,  # pyright: ignore[reportPrivateUsage]
-)
+from .._value_conversion import ValueBridge, identity_bridge
+from ._convert import ArrayT
 
 
 class Meta:
@@ -52,17 +50,22 @@ class Meta:
 class Observation(Mapping[str, Any]):
     """What ``predict`` receives: each input by entry name, plus ``meta``.
 
-    Arrays are read-only and stay valid while the observation lives; text
-    inputs are ``str``; several fields that are not one concatenable array
-    arrive as a dict.
+    An input is a read-only ``rlmesh.Tensor``. Import ``realtime`` from
+    ``rlmesh.numpy``, ``rlmesh.torch`` or ``rlmesh.jax`` to get that
+    library's arrays instead. Arrays share the runtime's buffers and stay
+    valid while the observation lives. A text input is a ``str``. Several
+    fields that do not concatenate into one array arrive as a dict.
     """
 
     __slots__ = ("_native", "_values", "meta")
 
-    def __init__(self, native: V2Observation) -> None:
+    def __init__(
+        self, native: V2Observation, bridge: ValueBridge = identity_bridge
+    ) -> None:
         self._native = native
-        raw = cast("dict[str, object]", native.values)
-        self._values: dict[str, Any] = {entry: _value(v) for entry, v in raw.items()}
+        self._values: dict[str, Any] = {
+            entry: bridge.decode(value) for entry, value in native.values.items()
+        }
         self.meta: Meta = Meta(native)
 
     def __getitem__(self, entry: str) -> Any:
@@ -94,20 +97,24 @@ class Observation(Mapping[str, Any]):
         return f"Observation({', '.join(self._values)})"
 
 
-class Step:
+class Step(Generic[ArrayT]):
     """A completed start, as ``on_step`` receives it (:meth:`Controller.run`)."""
 
     __slots__ = ("actions", "parts", "seqs", "shadow", "time_ns")
 
-    def __init__(self, native: Mapping[str, Any]) -> None:
+    def __init__(
+        self, native: Mapping[str, Any], bridge: ValueBridge = identity_bridge
+    ) -> None:
         #: A shadow start: its actions were checked and not sent.
         self.shadow: bool = native["shadow"]
         #: The session time of the start's snapshot.
         self.time_ns: int = native["time_ns"]
         #: Each action entry's chunk as the part's edge receives it: one
         #: ``[chunk, ...]`` array per command field (``None``: a dropped entry).
-        self.actions: dict[str, dict[str, Array] | None] = {
-            entry: None if value is None else cast("dict[str, Array]", _value(value))
+        self.actions: dict[str, dict[str, ArrayT] | None] = {
+            entry: None
+            if value is None
+            else cast("dict[str, ArrayT]", bridge.decode(value))
             for entry, value in native["actions"].items()
         }
         #: The part each action entry commands, ``robot:path`` (``None``: dropped).

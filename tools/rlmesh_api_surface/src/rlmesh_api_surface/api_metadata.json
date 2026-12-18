@@ -97,7 +97,10 @@
     "rlmesh.realtime.parts",
     "rlmesh.realtime.inputs",
     "rlmesh.realtime.actions",
-    "rlmesh.realtime.results"
+    "rlmesh.realtime.results",
+    "rlmesh.numpy.realtime",
+    "rlmesh.torch.realtime",
+    "rlmesh.jax.realtime"
   ],
   "modules": {
     "rlmesh": {
@@ -199,6 +202,24 @@
     "rlmesh.realtime.results": {
       "title": "rlmesh.realtime.results",
       "description": "TypedDicts for what the realtime calls return; plain dicts at run time.",
+      "stability": "Experimental",
+      "status": "Experimental."
+    },
+    "rlmesh.numpy.realtime": {
+      "title": "rlmesh.numpy.realtime",
+      "description": "rlmesh.realtime with values as NumPy arrays.",
+      "stability": "Experimental",
+      "status": "Experimental."
+    },
+    "rlmesh.torch.realtime": {
+      "title": "rlmesh.torch.realtime",
+      "description": "rlmesh.realtime with values as Torch tensors.",
+      "stability": "Experimental",
+      "status": "Experimental."
+    },
+    "rlmesh.jax.realtime": {
+      "title": "rlmesh.jax.realtime",
+      "description": "rlmesh.realtime with values as JAX arrays.",
       "stability": "Experimental",
       "status": "Experimental."
     }
@@ -718,6 +739,15 @@
           "stability": "Experimental"
         }
       }
+    },
+    "rlmesh.numpy.realtime.drive": {
+      "wraps": "rlmesh.realtime.drive"
+    },
+    "rlmesh.torch.realtime.drive": {
+      "wraps": "rlmesh.realtime.drive"
+    },
+    "rlmesh.jax.realtime.drive": {
+      "wraps": "rlmesh.realtime.drive"
     }
   },
   "native": {

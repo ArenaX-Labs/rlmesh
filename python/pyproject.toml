@@ -58,9 +58,6 @@ gym = ["gym>=0.22.0"]
 numpy = ["numpy>=1.22"]
 torch = ["torch>=1.11"]
 jax = ["jax>=0.4.24", "jaxlib>=0.4.24"]
-robot = ["numpy>=1.22"]
-
-hf = ["huggingface_hub"]
 
 [project.scripts]
 rlmesh = "rlmesh.__main__:main"

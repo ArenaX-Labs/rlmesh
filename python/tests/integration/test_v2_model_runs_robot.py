@@ -7,8 +7,8 @@ import pytest
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
-import rlmesh.realtime as v2
-from rlmesh.realtime import Command, Safe, actions, inputs, parts
+from rlmesh.numpy import realtime as v2
+from rlmesh.numpy.realtime import Command, Safe, actions, inputs, parts
 
 NAMES = ["shoulder", "elbow", "wrist"]
 LIMITS = {"shoulder": (-1.0, 1.0), "elbow": (-2.0, 2.0), "wrist": (-3.0, 3.0)}

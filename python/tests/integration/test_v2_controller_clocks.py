@@ -9,11 +9,11 @@ import numpy as np
 import pytest
 import rlmesh
 import rlmesh.numpy
-import rlmesh.realtime as v2
 from live_support import session_of
 from rlmesh import spaces
 from rlmesh._rlmesh import episode_seed
-from rlmesh.realtime import Command, Safe, actions, inputs, parts, results
+from rlmesh.numpy import realtime as v2
+from rlmesh.numpy.realtime import Command, Safe, actions, inputs, parts, results
 from typed_results import check
 
 ARM = parts.Joints(names=["a", "b"], hz=100, command=Command.POSITION, safe=Safe.STOP)

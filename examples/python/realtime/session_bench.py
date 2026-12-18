@@ -1,4 +1,4 @@
-"""Python in the loop: the bench2 T1/T2 shape through ``rlmesh.realtime``.
+"""Python in the loop: the bench2 T1/T2 shape through ``rlmesh.numpy.realtime``.
 
 Python on both sides: an embodiment process (the session host,
 a Python robot publishing force/torque at 1 kHz and an optional 640x480 raw
@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from rlmesh import realtime
-from rlmesh.realtime import Safe, actions, inputs, parts
+from rlmesh.numpy import realtime
+from rlmesh.numpy.realtime import Safe, actions, inputs, parts
 
 ROBOT = "ur10"
 RING = 1 << 16

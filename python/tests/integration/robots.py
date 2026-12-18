@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from rlmesh import realtime
+from rlmesh.numpy import realtime
 
 
 def connect(

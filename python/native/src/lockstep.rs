@@ -13,7 +13,9 @@ use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::wire::{FieldSpec, LockstepReply, PartSpec, ParticipantId};
 use tokio_util::sync::CancellationToken;
 
-use crate::session::{SessionException, block_on, part_dict, runtime, timeout, value_to_py};
+use crate::session::{
+    SessionException, block_on, part_dict, runtime, sample_from_py, timeout, value_to_py,
+};
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLockstepRobot>()?;
@@ -268,22 +270,25 @@ impl PyLockstepRobot {
         }
     }
 
-    /// Inside a callback: publishes `path`'s fields (bytes-likes in field
-    /// order, or a `str` for text) into this step's reply.
-    fn publish(&self, py: Python<'_>, path: &str, fields: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
-        let mut owned: Vec<Vec<u8>> = Vec::with_capacity(fields.len());
-        for field in &fields {
-            if let Ok(text) = field.extract::<String>() {
-                owned.push(text.into_bytes());
-            } else {
-                let buffer = pyo3::buffer::PyBuffer::<u8>::get(field).map_err(|_| {
-                    PyValueError::new_err(format!(
-                        "{path}: a field must be a C-contiguous bytes-like or a str"
-                    ))
-                })?;
-                owned.push(buffer.to_vec(py)?);
-            }
-        }
+    /// Inside a callback: publishes `path`'s fields' values in declaration
+    /// order, as `V2Robot.publish` takes them, into this step's reply.
+    fn publish(
+        &self,
+        path: &str,
+        #[gen_stub(override_type(
+            type_repr = "collections.abc.Sequence[typing.Any]",
+            imports = ("collections.abc", "typing")
+        ))]
+        fields: Vec<Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let part = self
+            .parts
+            .iter()
+            .find(|p| p.path.as_str() == path)
+            .ok_or_else(|| {
+                PyValueError::new_err(format!("robot {} has no part {path}", self.name))
+            })?;
+        let owned = sample_from_py(path, part, &fields)?;
         let mut frame = self
             .frame
             .lock()

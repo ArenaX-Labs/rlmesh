@@ -12,9 +12,10 @@ use rlmesh_session::edge::{Due, Rejection, Robot};
 use rlmesh_session::sdk::{self, EmbeddedHost};
 use rlmesh_session::wire::{ParticipantId, ReasonCode};
 
+use super::array::sample_from_py;
 use super::errors::{SessionException, session_err};
 use super::stats::{health_dict, held_list};
-use super::values::{field_bytes, part_dict, tensor_to_py};
+use super::values::{part_dict, tensor_to_py};
 use super::{block_on, place, runtime, timeout};
 
 /// A robot: its map declared, a publisher per part and an edge per command
@@ -106,25 +107,29 @@ impl PyRobot {
         PyList::new(py, parts)
     }
 
-    /// Publishes one sample of `path` from its fields in declaration order
-    /// (C-contiguous bytes-likes; a `str` for text), captured at
-    /// `capture_ns` (`time.monotonic_ns()`; now by default). The values
-    /// are copied before this returns. Returns the sample's seq, or `None`
-    /// when coalesced (or handed to an image encoder).
+    /// Publishes one sample of `path` from its fields' values in declaration
+    /// order (a `str` for text; an array for any other field, cast to its
+    /// dtype when NumPy's `same_kind` rule allows), captured at `capture_ns`
+    /// (`time.monotonic_ns()`; now by default). The values are copied before
+    /// this returns. Returns the sample's seq, or `None` when coalesced (or
+    /// handed to an image encoder).
     #[pyo3(signature = (path, fields, capture_ns=None))]
     fn publish(
         &self,
         py: Python<'_>,
         path: &str,
         #[gen_stub(override_type(
-            type_repr = "collections.abc.Sequence[builtins.str | builtins.bytes | memoryview]",
-            imports = ("collections.abc", "builtins")
+            type_repr = "collections.abc.Sequence[typing.Any]",
+            imports = ("collections.abc", "typing")
         ))]
         fields: Vec<Bound<'_, PyAny>>,
         capture_ns: Option<i64>,
     ) -> PyResult<Option<u64>> {
         let robot = self.robot()?;
-        let owned = field_bytes(py, path, &fields)?;
+        let part = robot.part(path).ok_or_else(|| {
+            PyValueError::new_err(format!("robot {} has no part {path}", self.name))
+        })?;
+        let owned = sample_from_py(path, part, &fields)?;
         let capture = capture_ns.unwrap_or_else(|| robot.participant().clock().now_ns());
         py.detach(move || sdk::publish(robot.published(), path, capture, owned))
             .map_err(session_err)

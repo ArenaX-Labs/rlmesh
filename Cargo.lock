@@ -4088,6 +4088,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
+ "half",
  "image",
  "libc",
  "pyo3",

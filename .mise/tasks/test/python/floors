@@ -64,6 +64,7 @@ uv pip install --no-config --python "$py" --no-deps "$wheel"
   python/tests/integration/test_numpy.py \
   python/tests/integration/test_torch.py \
   python/tests/integration/test_jax.py \
+  python/tests/integration/test_v2_values.py \
   -q -p no:cacheprovider
 
 if [ "${usage_perf:-false}" = true ]; then

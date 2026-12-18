@@ -483,6 +483,13 @@ class _Collector:
                             obj = _resolved_object(obj.members[alias.name])
         fq_name = f"{module_name}.{export_name}"
         export_metadata = self.metadata.get("exports", {}).get(fq_name, {})
+        # An export built by `functools.wraps` around another function has that function's signature.
+        wrapped = export_metadata.get("wraps")
+        if wrapped is not None:
+            wrapped_module, _, wrapped_name = str(wrapped).rpartition(".")
+            obj = _resolved_object(
+                self._load_module(wrapped_module).members[wrapped_name]
+            )
         module_metadata = self.metadata["modules"][module_name]
         stability = export_metadata.get("stability", module_metadata["stability"])
         description = export_metadata.get("description", "")

@@ -24,6 +24,7 @@ use recorder::{PyRecorder, PySamples};
 use robot::{PyDue, PyRobot};
 
 mod address;
+mod array;
 mod controller;
 mod errors;
 mod host;
@@ -34,6 +35,7 @@ mod robot;
 mod stats;
 mod values;
 
+pub(crate) use array::sample_from_py;
 pub(crate) use errors::SessionException;
 pub(crate) use values::{part_dict, value_to_py};
 
