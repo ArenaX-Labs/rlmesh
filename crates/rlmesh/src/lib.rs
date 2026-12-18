@@ -35,6 +35,15 @@
 //!
 //! - `viewer` (default): the live terminal/HTTP [`viewer`] behind [`View`].
 //!   Without it a run's `view` warns and shows nothing.
+//! - `x25519-mlkem768-experimental`: the experimental pair suite
+//!   `x25519-mlkem768-hfs-experimental`, run only when both sides name it in their suites
+//!   ([`ServeOptions::suites`], `RLMESH_PAIR_SUITES`). It mixes an ML-KEM-768 key exchange into
+//!   the classical one, so traffic recorded today stays confidential unless both X25519 and
+//!   ML-KEM-768 are broken later. It protects only encrypted connections: with integrity-only
+//!   payloads, observations and actions travel readable whatever the suite. It does not
+//!   authenticate against a quantum attacker: both sides still prove who they are with X25519
+//!   keys. Its ML-KEM implementation, RustCrypto `ml-kem`, has not been independently audited.
+//!   Not frozen: its wire may change in any release.
 //!
 //! # Errors
 //!
