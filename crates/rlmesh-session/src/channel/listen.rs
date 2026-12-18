@@ -45,6 +45,11 @@ pub struct ListenOptions {
     pub limits: Option<ChannelLimits>,
     /// How many clients it serves at once (`None`: exclusive for an env, shared for a model).
     pub policy: Option<Policy>,
+    /// Features it states in its accept; a client that requires one it lacks refuses it.
+    pub supports: Vec<String>,
+    /// Features it states its clients must implement; a client lacking one refuses it, and its
+    /// hello is refused `INCOMPATIBLE` should it not.
+    pub requires: Vec<String>,
 }
 
 pub(super) struct Listening {
@@ -239,6 +244,8 @@ pub async fn listen<H: Handler>(
     if let Some(policy) = options.policy {
         config.policy = policy;
     }
+    config.supports.clone_from(&options.supports);
+    config.requires.clone_from(&options.requires);
     let server_name = config.address.server.to_string();
     let mut serving = Serving::start(
         &transport,

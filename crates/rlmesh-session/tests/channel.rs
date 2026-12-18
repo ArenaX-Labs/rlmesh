@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use rlmesh_session::address::{Address, LEASE_GRACE, host_at, session_id};
-use rlmesh_session::channel::core::{Address as ChannelAddress, DEFAULT_LIMITS};
+use rlmesh_session::channel::core::{Address as ChannelAddress, ChannelError, DEFAULT_LIMITS};
 use rlmesh_session::channel::{
     Answers, Call, Connection, DialOptions, Error, Handler, ListenOptions, Serving, connect,
     handler_fn, listen,
@@ -741,6 +741,42 @@ async fn zenoh_drops_a_request_over_the_limit_before_the_server_sees_it() {
     let after = serving.stats();
     assert_eq!(after.oversized, before.oversized, "{after:?}");
     assert_eq!(after.requests, before.requests + 1, "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listening_server_states_its_features_and_a_client_lacking_one_it_requires_refuses_it() {
+    let serving = listen(
+        "127.0.0.1:0/eval/policy",
+        ServerKind::Model,
+        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
+        ListenOptions {
+            supports: vec!["edition:3".into()],
+            requires: vec!["chunks".into()],
+            ..options()
+        },
+    )
+    .await
+    .unwrap();
+    let invite = serving.invite().unwrap();
+    let client = connect(
+        &invite,
+        ServerKind::Model,
+        DialOptions {
+            supports: vec!["chunks".into()],
+            ..dial()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(client.accept().supports, vec!["edition:3".to_string()]);
+    assert_eq!(client.accept().requires, vec!["chunks".to_string()]);
+    let lacking = connect(&invite, ServerKind::Model, dial())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&lacking, Error::Channel(ChannelError::Incompatible(why)) if why.contains("chunks")),
+        "{lacking:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
