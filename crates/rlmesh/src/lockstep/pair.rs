@@ -7,7 +7,7 @@
 //! session host refuses the pair handshake with [`channel::Error::NotChannel`], and the driver
 //! then attaches to the session as before.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -643,7 +643,7 @@ impl EnvBinding {
 
 /// A driver's link to a pair env.
 pub struct PairLink {
-    open: tokio::sync::RwLock<Option<(Connection, SlotGuard)>>,
+    open: tokio::sync::RwLock<Option<Connection>>,
     robot: ParticipantId,
 }
 
@@ -731,7 +731,7 @@ impl PairLink {
         timeout: Option<Duration>,
     ) -> Result<LockstepResult, GymError> {
         let open = self.open.read().await;
-        let Some((connection, _)) = open.as_ref() else {
+        let Some(connection) = open.as_ref() else {
             return Err(GymError::Closed("the env client is closed".into()));
         };
         let operation = Operation::Env(LockstepRequest { request_id: 0, op });
@@ -753,9 +753,8 @@ impl PairLink {
 
     async fn close(&self) {
         let open = self.open.write().await.take();
-        if let Some((connection, slot)) = open {
+        if let Some(connection) = open {
             connection.close().await;
-            drop(slot);
         }
     }
 }
@@ -862,8 +861,12 @@ async fn reach_in_process(slot: Arc<Slot>, timeout: Duration) -> Result<Paired, 
 /// Reaches the env at `address` as a pair: in this process by a direct call when a run bound it
 /// here, else over the pair channel (`ride` lets a client in the server's process use its Zenoh
 /// session). `None` when a robot session's host answers there instead.
+///
+/// The driver dials as `id`, or under a fresh random name: a dial under the name of a live
+/// connection supersedes it, so only a caller that names itself takes an env over.
 pub(crate) async fn reach(
     address: &str,
+    id: Option<&str>,
     timeout: Duration,
     ride: bool,
 ) -> Result<Option<Paired>, GymError> {
@@ -880,11 +883,11 @@ pub(crate) async fn reach(
     }
     let robot =
         ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
+    let name = id.map(ParticipantId::new).transpose().map_err(config)?;
     let busy_until = tokio::time::Instant::now() + BUSY_GRACE.min(timeout);
-    let (connection, slot) = loop {
-        let slot = SlotGuard::take(&parsed);
+    let connection = loop {
         let options = DialOptions {
-            name: Some(slot.name.clone()),
+            name: name.clone(),
             timeout: left(deadline),
             ride,
             build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
@@ -892,12 +895,11 @@ pub(crate) async fn reach(
         };
         DIALS.fetch_add(1, Ordering::Relaxed);
         match channel::connect(address, ServerKind::Env, options).await {
-            Ok(connection) => break (connection, slot),
+            Ok(connection) => break connection,
             Err(channel::Error::NotChannel(_)) => return Ok(None),
             Err(channel::Error::Busy(_) | channel::Error::Gone { .. })
                 if tokio::time::Instant::now() < busy_until =>
             {
-                drop(slot);
                 tokio::time::sleep(REDIAL_EVERY).await;
             }
             Err(err) => return Err(connect_error(err)),
@@ -924,7 +926,7 @@ pub(crate) async fn reach(
         }
     };
     let link = Arc::new(PairLink {
-        open: tokio::sync::RwLock::new(Some((connection, slot))),
+        open: tokio::sync::RwLock::new(Some(connection)),
         robot,
     });
     Ok(Some(Paired {
@@ -960,72 +962,6 @@ pub(crate) async fn keyed_by(
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// A driver's name for a route: stable across restarts of the same driver on the same machine,
-/// so a restarted driver supersedes its old connection, and numbered per process, so two
-/// drivers in one process are two clients.
-struct SlotGuard {
-    route: String,
-    index: u32,
-    name: ParticipantId,
-}
-
-fn slots() -> &'static Mutex<HashMap<String, BTreeSet<u32>>> {
-    static SLOTS: OnceLock<Mutex<HashMap<String, BTreeSet<u32>>>> = OnceLock::new();
-    SLOTS.get_or_init(Mutex::default)
-}
-
-fn machine() -> String {
-    let host = ["/proc/sys/kernel/hostname", "/etc/hostname"]
-        .iter()
-        .find_map(|path| std::fs::read_to_string(path).ok())
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_default();
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_default();
-    format!("{}\0{user}", host.trim())
-}
-
-impl SlotGuard {
-    fn take(address: &Address) -> Self {
-        let route = format!(
-            "{}/{}/{}",
-            address
-                .host
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-            address.session_name(),
-            address.participant.as_deref().unwrap_or_default()
-        );
-        let index = {
-            let mut slots = slots().lock().unwrap_or_else(PoisonError::into_inner);
-            let taken = slots.entry(route.clone()).or_default();
-            let index = (1..).find(|i| !taken.contains(i)).unwrap_or(1);
-            taken.insert(index);
-            index
-        };
-        let hash = blake3::hash(format!("{route}\0{}", machine()).as_bytes());
-        let hex: String = hash.to_hex().chars().take(8).collect();
-        let name = ParticipantId::new(format!("driver-{hex}-{index}"))
-            .unwrap_or_else(|_| unreachable!("a driver name is ascii"));
-        Self { route, index, name }
-    }
-}
-
-impl Drop for SlotGuard {
-    fn drop(&mut self) {
-        let mut slots = slots().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(taken) = slots.get_mut(&self.route) {
-            taken.remove(&self.index);
-            if taken.is_empty() {
-                slots.remove(&self.route);
-            }
-        }
     }
 }
 

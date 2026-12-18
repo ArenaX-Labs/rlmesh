@@ -38,10 +38,11 @@ flags, C++ optional durations, and Rust Option<Duration>.
 Env construction connects and caches the env contract, spaces, metadata and
 identity. Model construction validates its address and options; the model is
 reached when a run or binding opens a session. Scalar and vector clients check
-the endpoint's lane count. An env serves one driver. Another driver in the
-same process, or from another machine or user, is told the env is held; a
-driver process of the same user on the same machine takes the connection over,
-so a restarted driver need not wait for its old connection to time out.
+the endpoint's lane count. An env serves one driver. Another driver is told
+the env is held. A driver that gives the id of the live connection (Rust
+`ConnectOptions.id`, a controller's name) takes the connection over, so a
+restarted driver that keeps its id need not wait for its old connection to
+time out.
 
 `close` releases a client locally. It does not shut down the serving process.
 Remote shutdown is absent. A server owner uses EnvServer.shutdown, cancellation

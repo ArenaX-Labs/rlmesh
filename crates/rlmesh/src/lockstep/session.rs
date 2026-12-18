@@ -715,8 +715,9 @@ impl Keep for Held {
 /// Driver-side options.
 #[derive(Clone, Debug)]
 pub struct ConnectOptions {
-    /// The driver's participant id on a robot session (default: a fresh `driver-*` id). A pair
-    /// env names its driver by route, machine and user.
+    /// The driver's id (default: a fresh `driver-*` id, so independent drivers never disturb
+    /// each other). A pair env's connection under the same id is superseded by this one's: give
+    /// a restarted driver the id it had to take its env over from a hung predecessor.
     pub id: Option<String>,
     /// How long the whole connect may take: reaching the server or host, the env describing
     /// itself or the robot declaring its parts, and taking the lease.
@@ -982,7 +983,14 @@ async fn attach_robot(
             .unwrap_or_default(),
     )
     .map_err(|e| GymError::Config(e.to_string()))?;
-    if let Some(paired) = pair::reach(address, options.timeout, options.direct).await? {
+    if let Some(paired) = pair::reach(
+        address,
+        options.id.as_deref(),
+        options.timeout,
+        options.direct,
+    )
+    .await?
+    {
         return Ok((Reached::Pair(Box::new(paired)), robot));
     }
     let attached = attach_driver(address, options, |s| {

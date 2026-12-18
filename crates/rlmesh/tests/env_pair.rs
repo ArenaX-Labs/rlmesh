@@ -17,6 +17,7 @@ use rlmesh_spaces::{AutoresetMode, DType, SpaceValue, Tensor};
 use tokio_util::sync::CancellationToken;
 
 const CHILD: &str = "RLMESH_TEST_PAIR_DRIVER";
+const CHILD_ID: &str = "RLMESH_TEST_PAIR_DRIVER_ID";
 
 fn actions(seq: u8) -> Vec<SpaceValue> {
     vec![SpaceValue::Box(
@@ -44,6 +45,13 @@ fn over_the_wire() -> ConnectOptions {
     ConnectOptions {
         direct: false,
         ..ConnectOptions::default()
+    }
+}
+
+fn named(id: &str) -> ConnectOptions {
+    ConnectOptions {
+        id: Some(id.to_string()),
+        ..over_the_wire()
     }
 }
 
@@ -121,37 +129,68 @@ async fn pair_driver_child() {
     let Ok(address) = std::env::var(CHILD) else {
         return;
     };
-    let env = rlmesh::lockstep::connect(&address, over_the_wire())
-        .await
-        .unwrap();
+    let options = match std::env::var(CHILD_ID) {
+        Ok(id) => named(&id),
+        Err(_) => over_the_wire(),
+    };
+    let env = rlmesh::lockstep::connect(&address, options).await.unwrap();
     env.reset(&[], &[1], None, None).await.unwrap();
     println!("CONNECTED");
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    let mut lines = std::io::stdin().lines();
+    while let Some(Ok(line)) = lines.next() {
+        let outcome = env.step(&[], &actions(1), None).await;
+        println!("STEPPED {}", if outcome.is_ok() { "ok" } else { "failed" });
+        if line == "quit" {
+            break;
+        }
+    }
     drop(env);
 }
 
-struct Child(std::process::Child);
+struct Child {
+    process: std::process::Child,
+    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
 
 impl Child {
-    fn drive(address: &str) -> Self {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    fn drive(address: &str, id: Option<&str>) -> Self {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", "pair_driver_child", "--nocapture"])
             .env(CHILD, address)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        if let Some(id) = id {
+            command.env(CHILD_ID, id);
+        }
+        let mut process = command.spawn().unwrap();
+        let mut lines = std::io::BufReader::new(process.stdout.take().unwrap()).lines();
+        Self::until(&mut lines, "CONNECTED");
+        Self { process, lines }
+    }
+
+    fn until(
+        lines: &mut std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+        prefix: &str,
+    ) -> String {
         loop {
-            let line = lines.next().expect("the child connects").unwrap();
-            if line == "CONNECTED" {
-                break;
+            let line = lines.next().expect("the child answers").unwrap();
+            if line.starts_with(prefix) {
+                return line;
             }
         }
-        Self(child)
+    }
+
+    fn step(&mut self) -> String {
+        use std::io::Write;
+        let stdin = self.process.stdin.as_mut().unwrap();
+        writeln!(stdin, "step").unwrap();
+        stdin.flush().unwrap();
+        Self::until(&mut self.lines, "STEPPED")
     }
 
     fn signal(&self, signal: &str) {
-        let pid = self.0.id().to_string();
+        let pid = self.process.id().to_string();
         let sent = std::process::Command::new("kill")
             .args([signal, &pid])
             .status()
@@ -162,8 +201,8 @@ impl Child {
 
 impl Drop for Child {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }
 
@@ -181,7 +220,7 @@ async fn freed_within(probe: &PairProbe, bound: Duration) -> Duration {
 async fn a_killed_driver_frees_the_env_and_a_restarted_one_takes_over_a_hung_ones_connection() {
     let (address, probe, cancel) = serve("handover").await;
 
-    let killed = Child::drive(&address);
+    let killed = Child::drive(&address, None);
     let held = probe.live();
     assert_eq!(held.len(), 1);
     let name = probe.client(held[0]).unwrap();
@@ -196,18 +235,19 @@ async fn a_killed_driver_frees_the_env_and_a_restarted_one_takes_over_a_hung_one
     env.close().await;
     freed_within(&probe, Duration::from_secs(2)).await;
 
-    let hung = Child::drive(&address);
+    let hung = Child::drive(&address, Some("evaluator-7"));
     hung.signal("-STOP");
     let started = Instant::now();
-    let restarted = rlmesh::lockstep::connect(&address, over_the_wire())
+    let restarted = rlmesh::lockstep::connect(&address, named("evaluator-7"))
         .await
-        .expect("a restarted driver with the same name takes over");
+        .expect("a restarted driver with the same id takes over");
     let took = started.elapsed();
     println!("took over in {took:?}");
     assert!(took < Duration::from_secs(1), "{took:?}");
     let live = probe.live();
     assert_eq!(live.len(), 1, "the hung driver's connection is gone");
-    assert_eq!(probe.client(live[0]).unwrap(), name, "under the same name");
+    assert_eq!(probe.client(live[0]).unwrap().as_str(), "evaluator-7");
+    assert_ne!(probe.client(live[0]).unwrap(), name);
     restarted.reset(&[], &[3], None, None).await.unwrap();
     restarted
         .step(&[], &actions(1), None)
@@ -215,6 +255,30 @@ async fn a_killed_driver_frees_the_env_and_a_restarted_one_takes_over_a_hung_one
         .expect("the restarted driver steps");
     hung.signal("-CONT");
     restarted.close().await;
+    cancel.cancel();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_live_drivers_without_ids_in_two_processes_leave_each_other_alone() {
+    let (address, probe, cancel) = serve("apart").await;
+    let mut first = Child::drive(&address, None);
+    let held = probe.live();
+    assert_eq!(held.len(), 1);
+    let owner = probe.client(held[0]).unwrap();
+
+    let second = rlmesh::lockstep::connect(&address, over_the_wire()).await;
+    let err = second.err().expect("the env serves the first driver");
+    assert!(err.is_transient(), "{err}");
+    assert!(err.to_string().contains("serves another client"), "{err}");
+    assert_eq!(
+        probe.live(),
+        held,
+        "the first driver's connection is untouched"
+    );
+    assert_eq!(probe.client(held[0]).unwrap(), owner);
+    assert_eq!(first.step(), "STEPPED ok", "the first driver still steps");
+    drop(first);
     cancel.cancel();
 }
 

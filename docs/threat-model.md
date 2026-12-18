@@ -25,10 +25,10 @@ An `EnvServer` is no session host. It answers two keys, the handshake and its re
 the same address, key, link gate and IK handshake as a session, and admits only `local` (every
 holder of its address). The driver's requests and the env's answers are MAC'd (integrity only)
 and its control messages encrypted, so treat a served env's observations as visible to the LAN.
-It serves one driver at a time. A driver's name comes from the route, the machine and the user,
-so a driver process of the same user on the same machine takes the connection over; any other
-driver is refused as busy. A run's env in the
-caller's process is a direct call and opens nothing.
+It serves one driver at a time. A driver dials under a fresh random name unless its caller gives
+an id, and another driver is refused as busy. A driver that gives the id of the live connection
+takes it over: the id is a name, not a credential, so any holder of the address that gives it can
+do so. A run's env in the caller's process is a direct call and opens nothing.
 
 A served model is a pair server too, with the same keys, gate and protection. It serves many
 drivers at once, each on a connection of its own with its own keys. Its requests and answers are
