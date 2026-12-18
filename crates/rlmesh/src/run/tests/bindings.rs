@@ -592,8 +592,7 @@ fn a_binding_runs_only_the_cadence_of_a_longer_chunk() {
         presentation: None,
         run_gate: Arc::default(),
         run_lease: None,
-        native_chunk: None,
-        execution_horizon: None,
+        cadence: Default::default(),
         workflow_edition: None,
         has_chunk: Some(true),
     };
@@ -674,8 +673,7 @@ fn route_declared(setup: &Arc<DeclaresFour>) -> crate::binding::model::PreparedM
         presentation: None,
         run_gate: Arc::default(),
         run_lease: None,
-        native_chunk: None,
-        execution_horizon: None,
+        cadence: Default::default(),
         workflow_edition: None,
         has_chunk: None,
     }

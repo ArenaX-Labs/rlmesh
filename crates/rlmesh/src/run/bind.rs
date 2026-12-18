@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::cadence::{CadenceDecl, Replan, replan_cadence};
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
 use super::native::OwnedMadeEnv;
-use super::options::{BindOptions, check_horizon};
+use super::options::BindOptions;
 use super::runtime::telemetry::{Aggregator, Horizon, Source};
 use super::runtime::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 use super::targets::{EnvKind, EnvTarget, ModelKind, ModelTarget};
@@ -140,7 +141,7 @@ impl<'a> Binding<'a> {
         refuse_in_async_context("bind")?;
         let BindOptions {
             close_env,
-            replan_every: execution_horizon,
+            replan_every,
             hooks,
             view,
         } = options;
@@ -149,17 +150,17 @@ impl<'a> Binding<'a> {
                 "view= is not supported by the native binding loop".into(),
             ));
         }
+        let replan = replan_every.map_or(Replan::Model, Replan::Ticks);
+        let decide = |declared, handler: Option<&mut dyn ModelHandler>| {
+            crate::drive::block_on_library(replan_cadence(replan, declared, handler))
+        };
         let context = LibraryContext::new();
         let (handler, execution_horizon): (Box<dyn ModelHandler>, _) = match model.0 {
             ModelKind::Model(model) => {
                 let shared = model.shared();
                 shared.check_not_reentrant("bind()")?;
                 shared.admit()?;
-                if let Some(horizon) = execution_horizon {
-                    check_horizon(horizon, shared.decl.native_chunk)?;
-                }
-                let execution_horizon = shared.decl.resolve_horizon(execution_horizon)?;
-                check_horizon(execution_horizon, shared.decl.native_chunk)?;
+                let execution_horizon = decide(shared.decl.cadence(), None)?;
                 crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
                 if execution_horizon > 1 && !shared.decl.has_chunk() {
                     crate::warnings::warn(
@@ -190,29 +191,12 @@ impl<'a> Binding<'a> {
                 let timeout = model
                     .connect_timeout()
                     .unwrap_or(super::native::SERVED_CONNECT);
-                if let Some(horizon) = execution_horizon {
-                    check_horizon(horizon, None)?;
-                }
-                let handler = model.served(timeout);
-                let execution_horizon = match execution_horizon {
-                    Some(horizon) => horizon,
-                    None => {
-                        crate::drive::block_on_library(handler.execution_horizon())?.unwrap_or(1)
-                    }
-                };
-                check_horizon(execution_horizon, None)?;
+                let mut handler = model.served(timeout);
+                let execution_horizon = decide(CadenceDecl::default(), Some(&mut handler))?;
                 (Box::new(handler), execution_horizon)
             }
-            ModelKind::Prepared(model) => {
-                if let Some(horizon) = execution_horizon {
-                    check_horizon(horizon, model.native_chunk)?;
-                }
-                let horizon = super::options::resolve_execution_horizon(
-                    execution_horizon.map(i128::from),
-                    model.execution_horizon.map(i128::from),
-                    None,
-                    model.native_chunk,
-                )?;
+            ModelKind::Prepared(mut model) => {
+                let horizon = decide(model.cadence, Some(&mut *model.handler))?;
                 crate::editions::resolve_workflow_edition(model.workflow_edition.as_deref())?;
                 if horizon > 1 && model.has_chunk == Some(false) {
                     crate::warnings::warn(
@@ -225,8 +209,7 @@ impl<'a> Binding<'a> {
                 (model.handler, horizon)
             }
             ModelKind::Random => {
-                let execution_horizon = execution_horizon.unwrap_or(1);
-                check_horizon(execution_horizon, None)?;
+                let execution_horizon = decide(CadenceDecl::default(), None)?;
                 (
                     Box::<crate::model::random::RandomSampleHandler>::default(),
                     execution_horizon,

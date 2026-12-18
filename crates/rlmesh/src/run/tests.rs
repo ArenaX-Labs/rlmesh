@@ -12,6 +12,7 @@ use crate::{
 
 mod adapted;
 mod bindings;
+mod cadence;
 mod envs;
 mod flows;
 mod relay;

@@ -61,16 +61,15 @@ impl std::fmt::Debug for Preprocessor {
 }
 
 impl Resolved {
-    pub(crate) fn resolve_horizon(&self, explicit: Option<u32>) -> Result<u32> {
-        crate::run::resolve_execution_horizon(
-            explicit.map(i128::from),
-            self.execution_horizon.map(i128::from),
-            match &self.spec {
+    pub(crate) fn cadence(&self) -> crate::run::CadenceDecl {
+        crate::run::CadenceDecl {
+            execution_horizon: self.execution_horizon.map(i128::from),
+            timing_execution: match &self.spec {
                 Some(SpecArg::ModelSpec(spec)) => spec.timing.execution.map(i128::from),
                 _ => None,
             },
-            self.native_chunk,
-        )
+            native_chunk: self.native_chunk,
+        }
     }
 
     pub(crate) fn has_chunk(&self) -> bool {
