@@ -359,6 +359,19 @@ impl ChunkSchedule {
         end
     }
 
+    /// The group tick a lane's chunk ends on, for a lane kept in phase whose episode reset on
+    /// group tick `reset` and whose chunk starts on its tick `start` (0 at the reset): its first
+    /// chunk as [`first_chunk_end`](Self::first_chunk_end), and each later one on the group's
+    /// next replan, so a lane whose first chunk could not reach the group's replan joins it at
+    /// the next. The caller cuts the end to the actions the chunk has.
+    pub fn lane_chunk_end(&self, reset: u64, start: u64, reads_history: bool, frames: u64) -> u64 {
+        if start == 0 {
+            return self.first_chunk_end(reset, reads_history, frames);
+        }
+        let every = u64::from(self.replan_every);
+        ((reset + start) / every + 1) * every
+    }
+
     /// A lane at its episode's reset observation, following this schedule.
     pub fn lane(&self) -> LaneChunks {
         LaneChunks::new(self.latency)

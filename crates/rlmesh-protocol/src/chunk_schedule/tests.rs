@@ -316,6 +316,15 @@ fn a_lanes_first_chunk_is_cut_to_join_the_groups_next_replan() {
 }
 
 #[test]
+fn a_lane_that_could_not_reach_the_groups_replan_joins_at_the_next() {
+    let delayed = ChunkSchedule::new(4, 2, 1, None).unwrap();
+    assert_eq!(delayed.lane_chunk_end(3, 0, true, 4), 7);
+    assert_eq!(delayed.lane_chunk_end(3, 4, true, 4), 8);
+    assert_eq!(delayed.lane_chunk_end(3, 5, true, 4), 12);
+    assert_eq!(delayed.lane_chunk_end(3, 0, false, 4), 4);
+}
+
+#[test]
 fn a_lane_names_its_next_chunk() {
     let mut lane = ChunkSchedule::new(4, 1, 1, None).unwrap().lane();
     assert_eq!(

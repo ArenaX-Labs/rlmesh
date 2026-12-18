@@ -188,26 +188,31 @@ where
                 }
             } else {
                 let lanes = std::mem::take(&mut group.predict_lanes);
-                let every = u64::from(self.schedule.replan_every());
                 let observed = group.predict_step;
+                let latency = u64::from(self.schedule.latency());
+                let mut short = None;
                 let live: Vec<(usize, usize, usize)> = lanes
                     .iter()
                     .enumerate()
                     .filter_map(|(row, &lane)| {
                         let state = &mut group.per_lane[lane];
+                        let first = state.chunks.in_flight().is_some_and(|plan| plan.start == 0);
                         let length = match state.chunks.in_flight() {
-                            Some(first) if in_phase && first.start == 0 => {
-                                let end = self.schedule.first_chunk_end(
+                            Some(plan) if in_phase => {
+                                let end = self.schedule.lane_chunk_end(
                                     state.reset_tick,
+                                    plan.start,
                                     self.deliver_history,
                                     executed,
                                 );
-                                end - state.reset_tick
+                                end - (state.reset_tick + plan.start)
                             }
-                            _ if in_phase => every,
                             _ => executed,
                         }
                         .min(executed);
+                        if first && self.deliver_history && latency > 0 && length <= latency {
+                            short = Some(length);
+                        }
                         let plan = state.chunks.receive(length)?;
                         delays.push(plan.delay());
                         if length < executed {
@@ -217,6 +222,15 @@ where
                         Some((row, lane, length as usize))
                     })
                     .collect();
+                if let Some(length) = short {
+                    return Err(RuntimeError::Protocol(format!(
+                        "model endpoint {} returned {length} actions for a lane's first chunk \
+                         at a latency of {latency} ticks: a model that reads observation history \
+                         needs more than {latency}, or its next chunk would read the reset \
+                         observation again",
+                        state.model_component_id()
+                    )));
+                }
                 let frames: Vec<Arc<Vec<bytes::Bytes>>> =
                     frames.into_iter().map(Arc::new).collect();
                 for &(row, lane, length) in &live {

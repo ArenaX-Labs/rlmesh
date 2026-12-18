@@ -199,18 +199,19 @@ fn played_delayed_alone(lane: u8, length: usize, chunk: usize, delay: usize) -> 
 
 /// What lane `lane` plays in an episode of `length` steps that reset on group tick `reset`, in a
 /// vector whose lanes keep in phase: its first chunk is cut to end on the group's next replan
-/// tick, and every later one runs `chunk` actions.
+/// tick it can reach, and every later one ends on the group's next replan.
 fn played_in_phase(
     lane: u8,
     length: usize,
     (chunk, frames): (usize, usize),
     delay: usize,
     reset: u64,
+    history: bool,
 ) -> Vec<u8> {
     let schedule =
         rlmesh::binding::runtime::ChunkSchedule::new(chunk as u32, delay as u32, 1, None)
             .expect("a valid schedule");
-    let mut runs = (schedule.first_chunk_end(reset, false, frames as u64) - reset) as usize;
+    let mut runs = (schedule.first_chunk_end(reset, history, frames as u64) - reset) as usize;
     let mut played: Vec<u8> = Vec::new();
     let (mut start, mut previous) = (0, 0);
     while start < length {
@@ -229,7 +230,7 @@ fn played_in_phase(
         }
         previous = start;
         start += runs;
-        runs = chunk;
+        runs = chunk - (reset as usize + start) % chunk;
     }
     played
 }
@@ -242,6 +243,17 @@ fn assert_lanes_play_in_phase(
     chunk: (usize, usize),
     delay: usize,
 ) {
+    assert_lanes_play_in_phase_reading(env, lengths, chunk, delay, false);
+}
+
+/// [`assert_lanes_play_in_phase`] for a model that reads observation history when `history`.
+fn assert_lanes_play_in_phase_reading(
+    env: &EchoVectorEnv,
+    lengths: &[usize],
+    chunk: (usize, usize),
+    delay: usize,
+    history: bool,
+) {
     for (lane, &length) in lengths.iter().enumerate() {
         let mut complete = 0;
         for (index, episode) in env.lane_played(lane).into_iter().enumerate() {
@@ -252,7 +264,7 @@ fn assert_lanes_play_in_phase(
             let reset = (index * (length + 1)) as u64;
             assert_eq!(
                 episode,
-                played_in_phase(lane as u8, length, chunk, delay, reset),
+                played_in_phase(lane as u8, length, chunk, delay, reset, history),
                 "lane {lane}, episode {index}, delay {delay}"
             );
         }
@@ -385,6 +397,40 @@ async fn a_delayed_lockstep_vectors_lanes_replan_together() {
             rows.iter().filter(|&&rows| rows == lengths.len()).count() >= 4,
             "delay {delay}: the lanes replan together: {rows:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_delayed_history_lane_whose_first_chunk_cannot_reach_the_replan_joins_at_the_next() {
+    let lengths = [4, 7, 5];
+    let chunk = 4;
+    let delay = 2;
+    let env = EchoVectorEnv::new(0, lengths.to_vec());
+    let model = EchoModel {
+        chunk,
+        wants_history: true,
+        ..Default::default()
+    };
+    echo_run_delayed(env.clone(), model.clone(), 12, false, delay as u32).await;
+    assert_lanes_play_in_phase_reading(&env, &lengths, (chunk, chunk), delay, true);
+    let rows = model.rows.lock().unwrap().clone();
+    let together = rows.iter().filter(|&&rows| rows == lengths.len()).count();
+    assert!(
+        together >= 4,
+        "the lanes replan together after every roll: {rows:?}"
+    );
+    let mut shown: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
+    for (episode, step, _) in model.shown.lock().unwrap().iter() {
+        shown.entry(episode.clone()).or_default().push(*step);
+    }
+    for (episode, steps) in shown {
+        let mut seen = steps.clone();
+        seen.dedup();
+        assert_eq!(
+            seen, steps,
+            "episode {episode} is shown no step twice: {steps:?}"
+        );
+        assert!(steps.windows(2).all(|pair| pair[0] < pair[1]), "{steps:?}");
     }
 }
 
