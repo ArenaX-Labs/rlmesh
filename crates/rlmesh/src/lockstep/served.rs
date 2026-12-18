@@ -626,6 +626,10 @@ impl LockstepHandler for GymEnv {
         self.tee.is_none()
     }
 
+    fn plans(&self) -> bool {
+        true
+    }
+
     async fn play(
         &self,
         play: LockstepPlay,

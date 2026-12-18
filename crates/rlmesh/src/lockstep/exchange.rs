@@ -115,10 +115,15 @@ pub trait LockstepHandler: Send + Sync + 'static {
     /// nothing is.
     async fn flush(&self) {}
 
-    /// Whether it plays chunks of ticks ([`Self::play`]) and hands an env its plans
-    /// ([`Self::plan`]).
+    /// Whether it plays chunks of ticks ([`Self::play`]).
     fn plays(&self) -> bool {
         false
+    }
+
+    /// Whether it hands an env that chunks itself its plans ([`Self::plan`]); the default is
+    /// [`Self::plays`].
+    fn plans(&self) -> bool {
+        self.plays()
     }
 
     /// Plays `play`, sending its ticks to `out` as they are ready, and returns the last of them,
@@ -550,7 +555,7 @@ impl LockstepLink for DirectLink {
     fn plans(&self) -> bool {
         self.handler
             .upgrade()
-            .is_some_and(|handler| handler.plays())
+            .is_some_and(|handler| handler.plans())
     }
 
     async fn play(
