@@ -77,7 +77,7 @@ fn model_messages_round_trip() {
     let staged = EndpointTiming {
         user_ns: Some(30),
         queue_ns: Some(12),
-        prepare_ns: Some(10),
+        preprocess_ns: Some(10),
         lock_wait_ns: Some(4),
         forward_ns: Some(20),
         rows: Some(64),

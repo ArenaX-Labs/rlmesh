@@ -28,9 +28,9 @@ pub struct EndpointTiming {
     pub held_state_bytes: Option<u64>,
     /// Env: straggler skew across a vector env's lanes.
     pub lane_skew_ns: Option<u64>,
-    /// Model: its prepare stage, outside its lock (a sub-span of `user_ns`).
-    pub prepare_ns: Option<u64>,
-    /// Model: waiting for the prepare stage, then for the lock (a sub-span of `queue_ns`).
+    /// Model: its preprocess stage, outside its lock (a sub-span of `user_ns`).
+    pub preprocess_ns: Option<u64>,
+    /// Model: waiting for the preprocess stage, then for the lock (a sub-span of `queue_ns`).
     pub lock_wait_ns: Option<u64>,
     /// Model: its forward, under its lock (a sub-span of `user_ns`).
     pub forward_ns: Option<u64>,
