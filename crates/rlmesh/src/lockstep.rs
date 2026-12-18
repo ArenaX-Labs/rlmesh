@@ -51,7 +51,7 @@ pub mod adapters {
     };
 }
 
-pub use client::{Keep, LeafStep, LockstepClient};
+pub use client::{Keep, LeafStep, LeafTick, LockstepClient, PlayAsks};
 pub use error::GymError;
 pub use exchange::{DirectLink, Gate, Limited, LockstepHandler, LockstepLink, Request, ZenohLink};
 pub use map::{GymEnvInfo, GymMap};

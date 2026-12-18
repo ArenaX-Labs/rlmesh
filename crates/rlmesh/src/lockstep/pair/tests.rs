@@ -1135,4 +1135,66 @@ mod play {
         let this = version::pair_server_features(ServerKind::Env);
         assert!(runnable(&description, &robot, &this).is_ok());
     }
+
+    async fn client(
+        env: Arc<Ticker>,
+        name: &str,
+    ) -> (crate::lockstep::LockstepClient, CancellationToken) {
+        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
+            .await
+            .unwrap();
+        let address = binding.address();
+        let shutdown = CancellationToken::new();
+        tokio::spawn(binding.serve(env, ServeOptions::default(), shutdown.clone()));
+        let client = crate::lockstep::connect(&address, crate::lockstep::ConnectOptions::default())
+            .await
+            .unwrap();
+        (client, shutdown)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clients_play_decodes_the_ticks_its_twin_steps_one_request_at_a_time() {
+        use rlmesh_spaces::leaves::encode_leaf_slab;
+
+        use crate::lockstep::served::tests::{space, value};
+        let actions: Vec<Vec<Bytes>> = [0.5_f32, 1.5, 2.5, 3.5, 4.5]
+            .iter()
+            .map(|&a| encode_leaf_slab(&[value(a, 0.0)], &space()).unwrap())
+            .collect();
+        let (played, stop_played) = client(Arc::new(Ticker::new(1, 4)), "played").await;
+        let (stepped, stop_stepped) = client(Arc::new(Ticker::new(1, 4)), "stepped").await;
+        assert!(played.plays());
+        played.reset_leaves(&[], &[7], None, None).await.unwrap();
+        stepped.reset_leaves(&[], &[7], None, None).await.unwrap();
+        let mut ticks = Vec::new();
+        let end = played
+            .play_leaves(
+                &[],
+                0,
+                &actions,
+                crate::lockstep::PlayAsks {
+                    observe_every: true,
+                    pack_bytes: 1 << 20,
+                    ..crate::lockstep::PlayAsks::default()
+                },
+                &mut |tick| {
+                    ticks.push(tick);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!((end.played, end.stop), (4, PlayStop::EpisodeEnd));
+        assert_eq!(ticks.len(), 4);
+        for (tick, action) in ticks.iter().zip(&actions) {
+            let step = stepped.step_leaves(&[], action, None).await.unwrap();
+            assert_eq!(tick.observation.as_ref(), Some(&step.observation));
+            assert_eq!(
+                (&tick.rewards, &tick.terminated, &tick.truncated, &tick.info),
+                (&step.rewards, &step.terminated, &step.truncated, &step.info)
+            );
+        }
+        stop_played.cancel();
+        stop_stepped.cancel();
+    }
 }

@@ -16,8 +16,8 @@ mod state;
 pub use crate::editions::DriverDefaults;
 pub use crate::timing::EndpointPhases;
 pub use driver::{
-    EagerScheduler, EnvResetRequest, EnvStepRequest, PredictScheduler, RuntimeDriver, RuntimeEnv,
-    RuntimeEnvReset, RuntimeEnvStep, RuntimeError,
+    EagerScheduler, EnvPlayRequest, EnvResetRequest, EnvStepRequest, PlayEnded, PredictScheduler,
+    RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep, RuntimeEnvTick, RuntimeError,
 };
 pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 pub use hooks::{

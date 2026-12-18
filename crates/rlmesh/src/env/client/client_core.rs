@@ -391,6 +391,14 @@ impl EnvClientCore {
         })
     }
 
+    /// Hands a one-lane env the next actions of its chunk before the first is stepped.
+    pub async fn plan(&mut self, actions: Vec<spaces::SpaceValue>) -> Result<()> {
+        self.check_open()?;
+        let timeout = self.call_timeout(0);
+        let inner = &mut self.inner;
+        bounded(timeout, inner.plan(&actions, timeout)).await
+    }
+
     /// Apply one action per lane and return the wire transition; `info`
     /// carries `episode_ids` and `completed_episodes`.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {

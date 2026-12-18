@@ -9,13 +9,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh_session::wire::{
-    ChannelId, EndpointTiming, Epoch, LeaseToken, LockstepReset, LockstepStep,
+    ChannelId, EndpointTiming, Epoch, LeaseToken, LockstepPlan, LockstepPlay, LockstepReset,
+    LockstepStep, LockstepTicks, PartValues, PlayEnd,
 };
 use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{MetaMap, SpaceSpec, SpaceValue};
 
 use crate::lockstep::error::GymError;
-use crate::lockstep::exchange::{LockstepLink, Request};
+use crate::lockstep::exchange::{LockstepLink, Request, TickOut};
 use crate::lockstep::map::{self, GymEnvInfo, GymMap, Side};
 use crate::lockstep::meta_json;
 use crate::lockstep::served::{Reset, Step, ordered, tagged};
@@ -60,6 +61,46 @@ pub struct LeafStep {
     pub truncated: Vec<bool>,
     /// The info.
     pub info: Option<MetaMap>,
+}
+
+/// One tick of a play, with the observation as leaf slabs when the play carried it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LeafTick {
+    /// The tick's offset in its play.
+    pub offset: u32,
+    /// The lanes' observation after the tick, when the play carried it.
+    pub observation: Option<Vec<Bytes>>,
+    /// One reward per lane.
+    pub rewards: Vec<f64>,
+    /// Per-lane `terminated`.
+    pub terminated: Vec<bool>,
+    /// Per-lane `truncated`.
+    pub truncated: Vec<bool>,
+    /// The info.
+    pub info: Option<MetaMap>,
+    /// What the env measured for the tick.
+    pub timing: EndpointTiming,
+    /// The PNG renders taken right after the tick, by lane.
+    pub renders: Vec<(u32, Bytes)>,
+}
+
+/// What a play asks the env for besides its ticks' rewards and done flags.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayAsks {
+    /// Every tick carries the observation.
+    pub observe_every: bool,
+    /// Offsets that carry the observation and leave at once, ascending.
+    pub observe_at: Vec<u32>,
+    /// Every tick carries a render of each lane in `render_lanes`.
+    pub render_every: bool,
+    /// Offsets that carry a render of each lane in `render_lanes`, ascending.
+    pub render_at: Vec<u32>,
+    /// The lanes rendered.
+    pub render_lanes: Vec<u32>,
+    /// Ticks are sent once they hold this many bytes (0: each on its own).
+    pub pack_bytes: u32,
+    /// The env's chunk (0 or 1: none), handed to its plan a block at a time.
+    pub plan_every: u32,
 }
 
 /// What a driver holds for its run: the session participant whose lease
@@ -300,6 +341,136 @@ impl LockstepClient {
         })
     }
 
+    /// Whether the env plays chunks of ticks and takes plans, and its actions can be carried
+    /// several ticks to a request (no part of variable size).
+    pub fn plays(&self) -> bool {
+        self.inner.link.plays()
+            && self
+                .inner
+                .map
+                .action
+                .parts
+                .iter()
+                .all(|part| part.layout.stride().is_some())
+    }
+
+    fn commands(&self, actions: &[Vec<Bytes>], width: usize) -> Result<Vec<PartValues>, GymError> {
+        let d = &self.inner;
+        let mut slabs: Vec<Vec<u8>> = vec![Vec::new(); d.map.action.parts.len()];
+        for leaves in actions {
+            for (slab, part) in slabs
+                .iter_mut()
+                .zip(map::pack(&d.map.action, leaves, width)?)
+            {
+                slab.extend_from_slice(&part);
+            }
+        }
+        Ok(tagged(
+            &d.map.action,
+            slabs.into_iter().map(Bytes::from).collect(),
+        ))
+    }
+
+    /// Hands the env the next actions of its chunk, one leaf-slab action of `lanes` (empty:
+    /// every lane) per tick, before the first of them is stepped.
+    pub async fn plan_leaves(
+        &self,
+        lanes: &[u32],
+        actions: &[Vec<Bytes>],
+        timeout: Option<Duration>,
+    ) -> Result<(), GymError> {
+        let plan = LockstepPlan {
+            lanes: lanes.to_vec(),
+            count: u32::try_from(actions.len())
+                .map_err(|_| GymError::Value(format!("{} actions in a plan", actions.len())))?,
+            commands: self.commands(actions, self.lanes(lanes))?,
+        };
+        self.inner.link.plan(plan, timeout).await
+    }
+
+    /// Plays one leaf-slab action of `lanes` (empty: every lane) per tick, the first on the
+    /// tick after the `start` the lanes played since their reset, handing each tick to `out`
+    /// in order as it arrives, and returns how the play ended. Dropping the future cancels the
+    /// play between two ticks.
+    pub async fn play_leaves(
+        &self,
+        lanes: &[u32],
+        start: u64,
+        actions: &[Vec<Bytes>],
+        asks: PlayAsks,
+        out: &mut (dyn FnMut(LeafTick) -> Result<(), GymError> + Send),
+    ) -> Result<PlayEnd, GymError> {
+        let width = self.lanes(lanes);
+        let play = LockstepPlay {
+            lanes: lanes.to_vec(),
+            start,
+            count: u32::try_from(actions.len())
+                .map_err(|_| GymError::Value(format!("{} actions in a play", actions.len())))?,
+            commands: self.commands(actions, width)?,
+            observe_every: asks.observe_every,
+            observe_at: asks.observe_at,
+            render_every: asks.render_every,
+            render_at: asks.render_at,
+            render_lanes: asks.render_lanes,
+            pack_bytes: asks.pack_bytes,
+            plan_every: asks.plan_every,
+        };
+        let mut sink = Ticks {
+            client: self,
+            width,
+            out,
+        };
+        let last = self.inner.link.play(play, &mut sink).await?;
+        let end = last
+            .end
+            .ok_or_else(|| GymError::Malformed("a play's last reply has no end".into()))?;
+        sink.send(last)?;
+        Ok(end)
+    }
+
+    fn ticks(&self, ticks: LockstepTicks, width: usize) -> Result<Vec<LeafTick>, GymError> {
+        let count = ticks.count as usize;
+        let rewards = rewards_from(&ticks.reward, width * count)?;
+        let (terminated, truncated) = (flags(&ticks.terminated), flags(&ticks.truncated));
+        if terminated.len() != width * count || truncated.len() != width * count {
+            return Err(GymError::Malformed(format!(
+                "done flags for {} rows, {count} ticks of {width} lanes expected",
+                terminated.len().min(truncated.len())
+            )));
+        }
+        let mut observations = ticks.observations.into_iter().peekable();
+        let mut renders = ticks.renders.into_iter().peekable();
+        let mut out = Vec::with_capacity(count);
+        for (k, (info, timing)) in ticks.info_json.iter().zip(ticks.timing).enumerate() {
+            let offset = ticks.first + k as u32;
+            let rows = k * width..(k + 1) * width;
+            let observation = match observations.next_if(|o| o.tick == offset) {
+                Some(parts) => Some(self.observation_leaves(&parts.parts, width)?),
+                None => None,
+            };
+            let mut tick_renders = Vec::new();
+            while let Some(render) = renders.next_if(|r| r.tick == offset) {
+                tick_renders.push((render.lane, render.png));
+            }
+            out.push(LeafTick {
+                offset,
+                observation,
+                rewards: rewards[rows.clone()].to_vec(),
+                terminated: terminated[rows.clone()].to_vec(),
+                truncated: truncated[rows].to_vec(),
+                info: meta_json::optional_from_json(info).map_err(GymError::Malformed)?,
+                timing,
+                renders: tick_renders,
+            });
+        }
+        if observations.next().is_some() || renders.next().is_some() {
+            return Err(GymError::Malformed(
+                "a play's observations or renders are out of tick order".into(),
+            ));
+        }
+        Ok(out)
+    }
+
     /// Lane `lane`'s frame as PNG bytes, if it has one.
     pub async fn render(
         &self,
@@ -314,5 +485,20 @@ impl LockstepClient {
         if let Some(keep) = self.inner.keep.lock().await.take() {
             keep.release().await;
         }
+    }
+}
+
+struct Ticks<'a, 'o> {
+    client: &'a LockstepClient,
+    width: usize,
+    out: &'o mut (dyn FnMut(LeafTick) -> Result<(), GymError> + Send),
+}
+
+impl TickOut for Ticks<'_, '_> {
+    fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError> {
+        for tick in self.client.ticks(ticks, self.width)? {
+            (self.out)(tick)?;
+        }
+        Ok(())
     }
 }

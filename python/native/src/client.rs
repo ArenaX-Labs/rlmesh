@@ -240,6 +240,14 @@ impl ClientCore {
         })
     }
 
+    fn plan_rpc(
+        &mut self,
+        py: Python<'_>,
+        actions: Vec<rlmesh_spaces::SpaceValue>,
+    ) -> PyResult<()> {
+        self.run_rpc(py, move |client| Box::pin(client.plan(actions)))
+    }
+
     fn render_frame(
         &mut self,
         py: Python<'_>,
@@ -365,6 +373,23 @@ macro_rules! client_class {
 }
 
 client_class!(PyEnvClient, "env_client", "RemoteEnv", {
+    #[pyo3(signature = (actions))]
+    fn plan(slf: &Bound<'_, Self>, py: Python<'_>, actions: Vec<Py<PyAny>>) -> PyResult<()> {
+        let mut this = Self::lock(slf)?;
+        let actions = actions
+            .iter()
+            .map(|action| {
+                py_any_to_space_value_with_backend(
+                    py,
+                    action.bind(py),
+                    &this.core.action_space,
+                    ValueBackend::Native,
+                )
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        this.core.plan_rpc(py, actions)
+    }
+
     #[pyo3(signature = (seeds=None, options=None))]
     fn reset(
         slf: &Bound<'_, Self>,
@@ -526,6 +551,7 @@ class PyEnvClient:
     def observation_space(self) -> Space: ...
     def action_space(self) -> Space: ...
     def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
+    def plan(self, actions: list[object]) -> None: ...
     def step(self, actions: Value) -> tuple[Value, float, bool, bool, StepInfo]: ...
     def render(self, env_index: int = 0) -> Value | None: ...
     def close(self) -> None: ...

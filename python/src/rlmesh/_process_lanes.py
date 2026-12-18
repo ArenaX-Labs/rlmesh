@@ -224,6 +224,9 @@ class _Lane:
     def step(self, action: object) -> Any:
         return self._call("step", lambda: self._client.step(action))
 
+    def plan(self, actions: list[object]) -> None:
+        self._call("plan", lambda: self._client.plan(list(actions)))
+
     def render(self) -> Any:
         from .numpy import _numpy_bridge  # pyright: ignore[reportPrivateUsage]
 

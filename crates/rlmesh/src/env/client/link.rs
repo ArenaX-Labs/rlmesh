@@ -118,6 +118,40 @@ impl Link {
         }
     }
 
+    pub(super) async fn plan(
+        &mut self,
+        actions: &[spaces::SpaceValue],
+        timeout: Option<Duration>,
+    ) -> Result<()> {
+        match self {
+            Self::Lockstep { client, .. } => {
+                let space = client
+                    .info()
+                    .contract
+                    .action_space
+                    .clone()
+                    .unwrap_or_default();
+                let leaves = actions
+                    .iter()
+                    .map(|action| {
+                        rlmesh_spaces::leaves::encode_leaf_slab(
+                            std::slice::from_ref(action),
+                            &space,
+                        )
+                        .map_err(|err| Error::Protocol(err.to_string()))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                client
+                    .plan_leaves(&[], &leaves, timeout)
+                    .await
+                    .map_err(lockstep_error)
+            }
+            Self::View { .. } => Err(Error::invalid_argument(
+                "a robot driven by its parts takes no plan",
+            )),
+        }
+    }
+
     pub(super) async fn step(
         &mut self,
         actions: &[spaces::SpaceValue],

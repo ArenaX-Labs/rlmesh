@@ -4,8 +4,9 @@ use std::time::Duration;
 use crate::editions::DriverDefaults;
 use crate::env::client::CLOSE_GRACE;
 use crate::run::runtime::{
-    EnvResetRequest, EnvStepRequest, RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep,
-    RuntimeError, RuntimeHooks, RuntimeReport, RuntimeSessionSpec,
+    EnvPlayRequest, EnvResetRequest, EnvStepRequest, PlayEnded, RuntimeDriver, RuntimeEnv,
+    RuntimeEnvReset, RuntimeEnvStep, RuntimeEnvTick, RuntimeError, RuntimeHooks, RuntimeReport,
+    RuntimeSessionSpec,
 };
 use async_trait::async_trait;
 
@@ -321,6 +322,35 @@ impl RuntimeEnv for DrivenEnv {
             Self::Robot(env) => env.close(timeout).await,
         }
     }
+
+    fn plays(&self) -> bool {
+        match self {
+            Self::Lockstep(env) => env.plays(),
+            Self::Robot(env) => env.plays(),
+        }
+    }
+
+    async fn play(
+        &mut self,
+        request: EnvPlayRequest,
+        ticks: tokio::sync::mpsc::UnboundedSender<RuntimeEnvTick>,
+    ) -> std::result::Result<PlayEnded, RuntimeError> {
+        match self {
+            Self::Lockstep(env) => env.play(request, ticks).await,
+            Self::Robot(env) => env.play(request, ticks).await,
+        }
+    }
+
+    async fn plan(
+        &mut self,
+        env_indices: Vec<u32>,
+        actions: Vec<Vec<bytes::Bytes>>,
+    ) -> std::result::Result<(), RuntimeError> {
+        match self {
+            Self::Lockstep(env) => env.plan(env_indices, actions).await,
+            Self::Robot(env) => env.plan(env_indices, actions).await,
+        }
+    }
 }
 
 /// A lockstep env as the driver's env: resets and steps on leaf slabs,
@@ -446,6 +476,78 @@ impl RuntimeEnv for LockstepEnv {
         tokio::time::timeout(timeout, self.client.close())
             .await
             .map_err(|_| format!("the lockstep driver did not detach within {timeout:?}"))
+    }
+
+    fn plays(&self) -> bool {
+        self.client.plays()
+    }
+
+    async fn play(
+        &mut self,
+        request: EnvPlayRequest,
+        ticks: tokio::sync::mpsc::UnboundedSender<RuntimeEnvTick>,
+    ) -> std::result::Result<PlayEnded, RuntimeError> {
+        let asks = crate::lockstep::PlayAsks {
+            observe_every: request.observe_every,
+            observe_at: request.observe_at,
+            render_every: request.render_every,
+            render_at: request.render_at,
+            render_lanes: request.render_lanes,
+            pack_bytes: request.pack_bytes,
+            plan_every: request.plan_every,
+        };
+        let mut out = |tick: crate::lockstep::LeafTick| {
+            let timing = tick.timing;
+            let phases = crate::timing::EndpointPhases {
+                decode_ns: timing.decode_ns.unwrap_or(0),
+                user_ns: timing.user_ns.unwrap_or(0),
+                encode_ns: timing.encode_ns.unwrap_or(0),
+                queue_ns: timing.queue_ns.unwrap_or(0),
+                lane_skew_ns: timing.lane_skew_ns,
+                ..crate::timing::EndpointPhases::default()
+            };
+            ticks
+                .send(RuntimeEnvTick {
+                    offset: tick.offset,
+                    step: RuntimeEnvStep {
+                        observation: tick.observation.unwrap_or_default(),
+                        rewards: tick.rewards,
+                        terminated: tick.terminated,
+                        truncated: tick.truncated,
+                        infos: tick.info.as_ref().map(lowered),
+                        endpoint_total_ns: timing.total_ns,
+                        phases,
+                    },
+                    renders: tick.renders,
+                })
+                .map_err(|_| GymError::Closed("the driver stopped reading the play".into()))
+        };
+        let end = self
+            .client
+            .play_leaves(
+                &request.env_indices,
+                request.start,
+                &request.actions,
+                asks,
+                &mut out,
+            )
+            .await
+            .map_err(|e| lockstep_runtime_error("env.play", e))?;
+        Ok(PlayEnded {
+            played: end.played,
+            stop: end.stop,
+        })
+    }
+
+    async fn plan(
+        &mut self,
+        env_indices: Vec<u32>,
+        actions: Vec<Vec<bytes::Bytes>>,
+    ) -> std::result::Result<(), RuntimeError> {
+        self.client
+            .plan_leaves(&env_indices, &actions, None)
+            .await
+            .map_err(|e| lockstep_runtime_error("env.plan", e))
     }
 }
 

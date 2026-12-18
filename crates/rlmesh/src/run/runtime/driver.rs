@@ -95,6 +95,43 @@ pub struct RuntimeEnvStep {
     pub phases: EndpointPhases,
 }
 
+/// A play: one action per tick for the requested lanes (all of them when `env_indices` is empty),
+/// the first on the tick after the `start` ticks they played since their last reset, and what
+/// the driver needs back besides each tick's rewards and done flags.
+pub struct EnvPlayRequest {
+    pub env_indices: Vec<u32>,
+    pub start: u64,
+    pub actions: Vec<Vec<Bytes>>,
+    /// Every tick carries the lanes' observation.
+    pub observe_every: bool,
+    /// Offsets whose observation the driver reads, ascending; the last tick always carries one.
+    pub observe_at: Vec<u32>,
+    /// Every tick carries a render of each lane in `render_lanes`.
+    pub render_every: bool,
+    /// Offsets with a render of each lane in `render_lanes`, ascending.
+    pub render_at: Vec<u32>,
+    pub render_lanes: Vec<u32>,
+    /// Ticks the env holds back are sent once they reach this many bytes.
+    pub pack_bytes: u32,
+    /// The env's chunk (0 or 1: none), handed to its plan a block at a time.
+    pub plan_every: u32,
+}
+
+/// One tick of a play: the env's answer as one step's, its observation empty when the play did
+/// not carry it, and the renders taken right after it, by lane.
+pub struct RuntimeEnvTick {
+    pub offset: u32,
+    pub step: RuntimeEnvStep,
+    pub renders: Vec<(u32, Bytes)>,
+}
+
+/// How a play ended: the ticks it played and why it stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayEnded {
+    pub played: u32,
+    pub stop: rlmesh_protocol::wire::PlayStop,
+}
+
 pub(crate) struct PeerReport {
     pub(crate) endpoint_total_ns: Option<u64>,
     pub(crate) phases: EndpointPhases,
@@ -113,6 +150,34 @@ pub trait RuntimeEnv: Send {
 
     async fn close(&mut self, _timeout: Duration) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Whether the env plays chunks of ticks for one request ([`Self::play`]) and takes plans
+    /// ([`Self::plan`]).
+    fn plays(&self) -> bool {
+        false
+    }
+
+    /// Plays `request`, sending each tick to `ticks` in order as it arrives, and returns how the
+    /// play ended once every tick it played has been sent. Dropping the future cancels the play
+    /// between two ticks; the env runs nothing sent later until it has stopped.
+    async fn play(
+        &mut self,
+        _request: EnvPlayRequest,
+        _ticks: tokio::sync::mpsc::UnboundedSender<RuntimeEnvTick>,
+    ) -> Result<PlayEnded, RuntimeError> {
+        Err(RuntimeError::Protocol(
+            "this env does not play chunks".into(),
+        ))
+    }
+
+    /// Hands the env the next actions of its chunk, one per tick, before the first is stepped.
+    async fn plan(
+        &mut self,
+        _env_indices: Vec<u32>,
+        _actions: Vec<Vec<Bytes>>,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Protocol("this env takes no plans".into()))
     }
 }
 
