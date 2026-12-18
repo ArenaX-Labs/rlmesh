@@ -18,47 +18,44 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 SERVED = textwrap.dedent(
     """
     import gymnasium as gym
-    import rlmesh.numpy
     from rlmesh import EnvFactory
 
 
     class Env(EnvFactory):
         def make(self, **kwargs):
             return gym.make("CartPole-v1")
-
-
-    class Policy(rlmesh.numpy.Model):
-        def predict(self, observation):
-            return 0
     """
 )
 
-TARGETS = {"env": ["--env", "served:Env"], "model": ["served:Policy"]}
+HOST = textwrap.dedent(
+    """
+    import sys
+
+    from rlmesh.realtime import Host
+
+    host = Host(":0")
+    print("RLMesh hosting on", host.address, flush=True)
+    sys.stdin.read()
+    """
+)
 
 
 @final
-class _Served:
-    def __init__(
-        self, tmp: Path, kind: str, address: str, identity: str | None = None
-    ) -> None:
+class _Process:
+    """A child process, ready once it prints a line holding ``ready``."""
+
+    def __init__(self, tmp: Path, argv: list[str], ready: str) -> None:
         env = {
             **os.environ,
             "PYTHONPATH": str(tmp),
             "RLMESH_STATE_DIR": str(tmp / "state"),
         }
-        if identity is not None:
-            env["RLMESH_HOST_IDENTITY"] = identity
+        self.ready = ready
         self.process = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "rlmesh.serve",
-                "--address",
-                address,
-                *TARGETS[kind],
-            ],
+            [sys.executable, *argv],
             cwd=tmp,
             env=env,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -67,19 +64,19 @@ class _Served:
         threading.Thread(target=self._read, daemon=True).start()
         try:
             wait_until(
-                "the server",
-                lambda: self.serving() or self.process.poll() is not None,
+                f"the child to print {ready!r}",
+                lambda: self.at() or self.process.poll() is not None,
                 interval=0.05,
             )
         finally:
-            if not self.serving():
+            if not self.at():
                 self.stop()
                 pytest.fail("".join(self.log))
 
-    def serving(self) -> str | None:
-        """The ``host:port`` this server's serving line names, once printed."""
-        line = next((line for line in self.log if "RLMesh serving" in line), None)
-        return line and line.split(" on ", 1)[1].split("#", 1)[0]
+    def at(self) -> str | None:
+        """What follows `` on `` in its ready line, once printed."""
+        line = next((line for line in self.log if self.ready in line), None)
+        return line and line.split(" on ", 1)[1].strip()
 
     def _read(self) -> None:
         assert self.process.stdout is not None
@@ -92,28 +89,28 @@ class _Served:
             _ = self.process.wait(timeout=20)
 
 
-def _host_and_joined(tmp: Path, host_kind: str) -> tuple[_Served, _Served, str]:
-    from rlmesh import launch
-
+def _host_and_joined(tmp: Path) -> tuple[_Process, _Process, str]:
     _ = (tmp / "served.py").write_text(SERVED, encoding="utf-8")
-    identity, _ = launch.launch_identity()
-    host = _Served(tmp, host_kind, "127.0.0.1:0", identity)
-    at = host.serving()
-    assert at is not None
-    joined_kind = "model" if host_kind == "env" else "env"
+    _ = (tmp / "host.py").write_text(HOST, encoding="utf-8")
+    host = _Process(tmp, ["host.py"], "RLMesh hosting")
+    address = host.at()
+    assert address is not None
     try:
-        joined = _Served(tmp, joined_kind, launch.launched_address(identity, at))
+        joined = _Process(
+            tmp,
+            ["-m", "rlmesh.serve", "--address", address, "--env", "served:Env"],
+            "RLMesh serving",
+        )
     except BaseException:
         host.stop()
         raise
-    return host, joined, at
+    return host, joined, address.split("#", 1)[0]
 
 
-@pytest.mark.parametrize("host_kind", ["model"])
-def test_a_joined_server_exits_with_a_connection_error_when_its_host_is_lost(
-    tmp_path: Path, host_kind: str
+def test_an_env_joined_to_a_session_exits_with_a_connection_error_when_its_host_is_lost(
+    tmp_path: Path,
 ) -> None:
-    host, joined, at = _host_and_joined(tmp_path, host_kind)
+    host, joined, at = _host_and_joined(tmp_path)
     try:
         host.stop()
         status = joined.process.wait(timeout=30)
@@ -128,11 +125,10 @@ def test_a_joined_server_exits_with_a_connection_error_when_its_host_is_lost(
     )
 
 
-@pytest.mark.parametrize("host_kind", ["model"])
-def test_a_joined_server_stopped_by_a_signal_exits_cleanly(
-    tmp_path: Path, host_kind: str
+def test_an_env_joined_to_a_session_stopped_by_a_signal_exits_cleanly(
+    tmp_path: Path,
 ) -> None:
-    host, joined, _ = _host_and_joined(tmp_path, host_kind)
+    host, joined, _ = _host_and_joined(tmp_path)
     try:
         joined.process.send_signal(signal.SIGTERM)
         status = joined.process.wait(timeout=30)
