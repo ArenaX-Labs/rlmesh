@@ -17,7 +17,7 @@ import numpy as np
 from rlmesh import realtime
 
 SECONDS = float(os.environ.get("BENCH_SECONDS", "10"))
-SPEC = Path(__file__).resolve().parents[3] / "crates" / "rlmesh-protocol" / "tests" / "fixtures"
+SPEC = Path(__file__).resolve().parents[2] / "crates" / "rlmesh-protocol" / "tests" / "fixtures"
 UR10E = json.loads((SPEC / "robots" / "ur10e.json").read_text())
 JOINTS = [
     "shoulder_pan_joint",
