@@ -376,13 +376,14 @@ impl PyModel {
     }
 
     /// Binds the model to the env at the session address `env_address`, to
-    /// step by hand.
-    #[pyo3(signature = (env_address, replan_every=1))]
+    /// step by hand, replanning every `replan_every` actions (``None``: the
+    /// model's declared cadence, else the env's chunk).
+    #[pyo3(signature = (env_address, replan_every=None))]
     fn bind(
         &self,
         py: Python<'_>,
         env_address: &str,
-        replan_every: u32,
+        replan_every: Option<u32>,
     ) -> PyResult<crate::bind::PyBinding> {
         crate::bind::PyBinding::connect(
             py,
@@ -602,7 +603,7 @@ class PyModel:
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
-    def bind(self, env_address: str, replan_every: int = 1) -> PyBinding: ...
+    def bind(self, env_address: str, replan_every: int | None = None) -> PyBinding: ...
     def run_facade(self, target: object, relay: object, options: dict[str, typing.Any]) -> dict[str, typing.Any]: ...
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
     def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyBinding: ...

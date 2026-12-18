@@ -65,9 +65,14 @@ pub async fn replan_cadence(
     handler: Option<&mut (dyn ModelHandler + '_)>,
     env: EnvChunk,
 ) -> Result<Option<u32>> {
+    let native_chunk = declared.native_chunk;
     let declared = declared_cadence(replan, declared, handler).await?;
     Ok(match env {
-        EnvChunk::Known(chunk) => Some(default_cadence(declared, chunk)),
+        EnvChunk::Known(chunk) => {
+            let cadence = default_cadence(declared, chunk);
+            check_horizon(cadence, native_chunk)?;
+            Some(cadence)
+        }
         EnvChunk::Unknown => declared,
     })
 }

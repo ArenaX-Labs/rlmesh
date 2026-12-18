@@ -307,3 +307,34 @@ def test_a_latency_alone_runs_at_the_env_chunk_when_the_model_declares_no_cadenc
     assert result.clock is not None
     assert (result.clock.replan_every, result.clock.latency) == (CHUNK, 2)
     assert env.hand_stepped == 0
+
+
+class _CountsChunks(Model):
+    native_chunk = 32
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.chunks = 0
+
+    def predict_chunk(self, observation: Any) -> Any:
+        self.chunks += 1
+        return np.zeros((32, 1), np.float32)
+
+
+def test_the_low_level_bind_with_no_cadence_follows_the_envs_chunk() -> None:
+    server = rlmesh.EnvServer(WorldModel(), ":0/world-model")
+    server.start()
+    model = _CountsChunks()
+    try:
+        binding = model._install_worker().bind(server.address)
+        try:
+            binding.reset(seed=1)
+            for _ in range(CHUNK):
+                binding.step()
+        finally:
+            binding.close()
+    finally:
+        server.shutdown()
+    assert model.chunks == 1, (
+        "16 steps from one chunk: the env's 16, not a cadence of 1"
+    )

@@ -208,4 +208,16 @@ fn a_model_that_declares_no_cadence_leaves_it_to_the_env_chunk() {
         Some(1),
         "declaring 1 is not declaring nothing"
     );
+    let eight = CadenceDecl {
+        native_chunk: Some(8),
+        ..CadenceDecl::default()
+    };
+    let refused = crate::drive::block_on_library(replan_cadence(
+        Replan::Model,
+        eight,
+        None,
+        EnvChunk::Known(16),
+    ))
+    .unwrap_err();
+    assert!(refused.to_string().contains('8'), "{refused}");
 }

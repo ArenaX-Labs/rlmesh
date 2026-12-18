@@ -25,7 +25,7 @@ impl PyBinding {
         model: rlmesh::binding::model::PreparedModel,
         last_error: LastPyError,
         address: &str,
-        replan_every: u32,
+        replan_every: Option<u32>,
     ) -> PyResult<Self> {
         let binding = py
             .detach(|| {
@@ -33,7 +33,7 @@ impl PyBinding {
                     model,
                     address.to_owned().into(),
                     rlmesh::BindOptions {
-                        replan_every: Some(replan_every),
+                        replan_every,
                         ..Default::default()
                     },
                 )
