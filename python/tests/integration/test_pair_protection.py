@@ -166,3 +166,20 @@ def test_a_run_against_an_address_takes_its_suites_from_the_argument(
         assert len(result.episodes) == 1
     finally:
         server.shutdown()
+
+
+def test_a_binding_to_an_address_takes_its_suites_from_the_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = rlmesh.EnvServer(Env(), "127.0.0.1:0")
+    server.start()
+    try:
+        monkeypatch.setenv("RLMESH_PAIR_SUITES", "quantum")
+        model = rlmesh.Model(lambda observation: 0)
+        with pytest.raises(Exception, match="RLMESH_PAIR_SUITES"):
+            model.bind(server.address)
+        with model.bind(server.address, suites=["classical"]) as binding:
+            binding.reset(seed=0)
+            binding.step()
+    finally:
+        server.shutdown()

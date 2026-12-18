@@ -84,6 +84,12 @@ pub struct BindOptions<'h> {
     pub hooks: Option<&'h mut dyn RunHooks>,
     /// Live viewer; the native loop refuses a set view.
     pub view: Option<crate::View>,
+    /// For an env reached by address: the crypto suites the binding's dial may run (`None`: as
+    /// `RLMESH_PAIR_SUITES` names, else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// For an env reached by address: dial even when every allowed suite has a post-quantum
+    /// key exchange while integrity-only payloads are accepted.
+    pub post_quantum_integrity: bool,
 }
 
 impl fmt::Debug for BindOptions<'_> {
@@ -91,6 +97,8 @@ impl fmt::Debug for BindOptions<'_> {
         f.debug_struct("BindOptions")
             .field("close_env", &self.close_env)
             .field("replan_every", &self.replan_every)
+            .field("suites", &self.suites)
+            .field("post_quantum_integrity", &self.post_quantum_integrity)
             .field("hooks", &self.hooks.as_ref().map(|_| "<hooks>"))
             .finish()
     }

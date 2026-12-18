@@ -334,14 +334,17 @@ impl PyModel {
         Ok((outcomes, interrupt))
     }
 
-    #[pyo3(signature = (target, replan_every=None, close_env=false))]
+    #[pyo3(signature = (target, replan_every=None, close_env=false, suites=None, post_quantum_integrity=None))]
     fn bind_facade(
         &self,
         py: Python<'_>,
         target: Py<PyAny>,
         replan_every: Option<&Bound<'_, PyAny>>,
         close_env: bool,
+        suites: Option<Vec<String>>,
+        post_quantum_integrity: Option<bool>,
     ) -> PyResult<crate::bind::PyBinding> {
+        let suites = crate::lifecycle::parse_suites(suites)?;
         let replan_every = replan_every.map(crate::clock::bind_ticks).transpose()?;
         self.last_error
             .lock()
@@ -356,6 +359,8 @@ impl PyModel {
                 rlmesh::BindOptions {
                     replan_every,
                     close_env,
+                    suites,
+                    post_quantum_integrity: post_quantum_integrity.unwrap_or(false),
                     ..Default::default()
                 },
             )
@@ -600,7 +605,7 @@ class PyModel:
     def bind(self, env_address: str, replan_every: int = 1) -> PyBinding: ...
     def run_facade(self, target: object, relay: object, options: dict[str, typing.Any]) -> dict[str, typing.Any]: ...
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
-    def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False) -> PyBinding: ...
+    def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyBinding: ...
     def stop_serving(self) -> None: ...
     def run_local(self, env_address: str, replan_every: int | None = None, latency: int = 0) -> dict[str, typing.Any]: ...
     def run_local_for_episodes(self, env_address: str, episodes: int, replan_every: int | None = None, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, latency: int = 0, hooks: object | None = None) -> dict[str, typing.Any]: ...

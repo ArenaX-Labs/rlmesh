@@ -540,7 +540,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",
@@ -2927,7 +2927,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",
@@ -4271,7 +4271,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",
@@ -9019,7 +9019,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",

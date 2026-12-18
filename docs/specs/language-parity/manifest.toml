@@ -3059,12 +3059,13 @@ params = {}
 ["rlmesh:Model.bind"]
 area = "model"
 rule = ["R-4"]
-parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" } }
+parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:Model.bind".rust]
 status = "present"
 path = "rlmesh::Model::bind"
-params = { "target" = "rlmesh::Model::bind#target", "replan_every" = "rlmesh::BindOptions#replan_every", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
+params = { "target" = "rlmesh::Model::bind#target", "replan_every" = "rlmesh::BindOptions#replan_every", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view", "suites" = "rlmesh::BindOptions#suites", "post_quantum_integrity" = "rlmesh::BindOptions#post_quantum_integrity" }
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = [
   "rlmesh::BindOptions",
   "rlmesh::BindOptions::Debug",
@@ -3079,7 +3080,7 @@ also_rules = { "rlmesh::bind" = ["D-4"] }
 status = "present"
 path = "rlmesh_model_bind"
 params = { "target" = "rlmesh_model_bind#target", "close_env" = "RLMeshBindOptions#close_env", hooks = "RLMeshBindOptions#hooks", view = "RLMeshBindOptions#view" }
-gaps = { "replan_every" = "G-35" }
+gaps = { "replan_every" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMeshBindOptions::execution_horizon",
   "RLMeshBindOptions::has_execution_horizon",
@@ -3103,7 +3104,7 @@ also_rules = { "RLMeshBindOptions::execution_horizon" = [
 status = "present"
 path = "rlmesh::Model::bind"
 params = { "target" = "rlmesh::Model::bind#target", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
-gaps = { "replan_every" = "G-35" }
+gaps = { "replan_every" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "rlmesh::BindOptions::execution_horizon",
   "rlmesh::BindOptions::with_view",
@@ -14018,7 +14019,7 @@ status = "bridge"
 ["rlmesh.numpy:Model.bind"]
 area = "model"
 rule = ["R-24"]
-parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" } }
+parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh.numpy:Model.bind".rust]
 status = "bridge"

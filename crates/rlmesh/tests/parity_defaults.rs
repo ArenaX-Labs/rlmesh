@@ -48,6 +48,7 @@ fn defaults_match_python_literals() {
         "rlmesh:Model.bind.replan_every"
     );
     assert!(!value.close_env, "rlmesh:Model.bind.close_env");
+    assert!(value.suites.is_none(), "rlmesh:Model.bind.suites");
     let value = rlmesh::RunOptions::default();
     assert!(value.seeds.is_none(), "rlmesh:Model.run.seeds");
     assert!(value.episodes.is_none(), "rlmesh:Model.run.episodes");

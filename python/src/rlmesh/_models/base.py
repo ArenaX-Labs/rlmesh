@@ -1633,6 +1633,8 @@ class ModelBase(Generic[ObsT, ActT]):
         view: ViewArg = None,
         replan_every: int | None = None,
         close_env: bool = False,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> Binding[ObsT, ActT]:
         """Bind this model to one env and return a :class:`Binding` to step by hand.
 
@@ -1646,7 +1648,9 @@ class ModelBase(Generic[ObsT, ActT]):
         model predicts before asking it again; ``None`` is the model's own
         cadence. ``hooks`` and ``view`` see each reset and step as a
         run's would. Closing the binding never closes this model; ``close_env``
-        opts a local env into closing with it.
+        opts a local env into closing with it. ``suites`` and
+        ``post_quantum_integrity`` choose, for an env reached by address, the
+        crypto suites the binding's dial may run, as on :meth:`run`.
         """
         from ._binding import Binding
         from ._eval import as_hooks
@@ -1659,7 +1663,11 @@ class ModelBase(Generic[ObsT, ActT]):
         self._workflow_edition()
         target_adapter = EnvTarget(self, target, binding=True)
         native = self._install_worker().bind_facade(
-            target_adapter, replan_every, close_env
+            target_adapter,
+            replan_every,
+            close_env,
+            None if suites is None else list(suites),
+            post_quantum_integrity,
         )
         try:
             return Binding._create(  # pyright: ignore[reportPrivateUsage]
