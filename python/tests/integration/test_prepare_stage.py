@@ -30,21 +30,21 @@ def _spec() -> Any:
 class Drift:
     """A vector env whose observation is the running sum of its actions."""
 
-    def __init__(self) -> None:
-        self.num_envs = NUM_ENVS
+    def __init__(self, lanes: int = NUM_ENVS) -> None:
+        self.num_envs = lanes
         self.single_observation_space = gym.spaces.Dict(
             {"eef_pos": gym.spaces.Box(-np.inf, np.inf, (3,), np.float32)}
         )
         self.single_action_space = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
         self.metadata = {"autoreset_mode": "NextStep"}
-        self._pos = np.zeros((NUM_ENVS, 3), np.float32)
+        self._pos = np.zeros((lanes, 3), np.float32)
         self._t = 0
         self.actions: list[Any] = []
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
         _ = options
         self._t = 0
-        start = np.arange(NUM_ENVS, dtype=np.float32)[:, None] * 0.1
+        start = np.arange(self.num_envs, dtype=np.float32)[:, None] * 0.1
         self._pos = np.repeat(start, 3, axis=1) + np.float32((seed or 0) % 7) * 0.01
         return {"eef_pos": self._pos.copy()}, {}
 
@@ -57,8 +57,8 @@ class Drift:
         return (
             {"eef_pos": self._pos.copy()},
             self._pos.sum(axis=1).tolist(),
-            [done] * NUM_ENVS,
-            [False] * NUM_ENVS,
+            [done] * self.num_envs,
+            [False] * self.num_envs,
             {},
         )
 
@@ -269,3 +269,26 @@ def test_a_wrapped_policy_prepare_is_used() -> None:
     result = rlmesh.Model(policy).run(Counter(), episodes=1)
     assert policy.prepared == 5
     assert result.mean_reward == 5.0
+
+
+def test_a_served_model_prepares_the_batches_its_routes_fuse() -> None:
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from live_support import served_model
+
+    def lanes() -> list[Any]:
+        return [adapt.tag(Drift(1), _tags(), validate=False) for _ in range(3)]
+
+    expected = Plain()
+    with served_model(expected) as address:
+        want = rlmesh.Model(address).run_routes(lanes(), episodes=3)
+    staged = Staged()
+    batching = rlmesh.BatchOptions(max_batch_size=3, batch_window_ms=1000)
+    with served_model(staged, batching=batching) as address:
+        got = rlmesh.Model(address).run_routes(lanes(), episodes=3)
+
+    assert max(shape[0] for shape in staged.prepared) > 1, "routes fused"
+    assert staged.forwards == len(staged.prepared)
+    assert [r.mean_reward for r in got] == [r.mean_reward for r in want]
