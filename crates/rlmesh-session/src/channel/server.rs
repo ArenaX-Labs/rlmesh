@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error};
+use tracing::{debug, error, info};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
 use zenoh::key_expr::KeyExpr;
@@ -35,10 +35,10 @@ use crate::transport::{Transport, segmented_payload};
 use crate::wire::{Answer, CtlError, CtlStatus, Operation, ParticipantId};
 
 /// The most bytes a handshake request may have; a larger one is dropped unread. The core reads
-/// at most `MAX_HANDSHAKE_REQUEST_BYTES` and refuses a larger one readably.
-const MAX_HANDSHAKE_BYTES: usize = 4 << 10;
-/// Handshake bytes queued before the server; more are dropped.
-const HANDSHAKE_QUEUE_BYTES: usize = 64 << 10;
+/// as many and refuses a larger one readably.
+const MAX_HANDSHAKE_BYTES: usize = super::core::MAX_HANDSHAKE_REQUEST_BYTES;
+/// Handshake bytes queued before the server, sixteen of the largest; more are dropped.
+const HANDSHAKE_QUEUE_BYTES: usize = 16 * MAX_HANDSHAKE_BYTES;
 /// Clear replies (handshake answers and hints) on their way out at once; more are dropped
 /// unanswered, so a peer that stops reading cannot fill the blocking pool with them.
 const MAX_CLEAR_REPLIES: usize = 16;
@@ -219,6 +219,19 @@ impl Drop for Answers {
             );
         }
     }
+}
+
+/// One live connection of a [`Serving`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionInfo {
+    /// Its generation.
+    pub generation: u32,
+    /// The client's name.
+    pub client: ParticipantId,
+    /// The crypto suite its handshake ran.
+    pub suite: crate::crypto::Suite,
+    /// Its payload level.
+    pub security: crate::crypto::Security,
 }
 
 /// What a server's transport received and sent.
@@ -640,9 +653,19 @@ fn route(
                 debug!(generation, ?reason, "pair connection ended");
             }
             ServerEvent::Opened {
-                generation, client, ..
+                generation,
+                client,
+                suite,
+                security,
+                ..
             } => {
-                debug!(generation, %client, "pair connection opened");
+                info!(
+                    generation,
+                    %client,
+                    suite = suite.name(),
+                    protection = super::protection_name(security),
+                    "pair connection opened"
+                );
                 if let Some(key) = state.core.down_key_id(generation) {
                     state.keys.insert(generation, key);
                 }
@@ -1050,6 +1073,25 @@ impl Serving {
     /// What the core dropped without answering.
     pub fn counters(&self) -> ServerCounters {
         self.shared.lock().core.counters()
+    }
+
+    /// Its live connections, oldest first: who, under which suite and payload level.
+    pub fn connections(&self) -> Vec<ConnectionInfo> {
+        let state = self.shared.lock();
+        let core = &state.core;
+        let security = core.config().security;
+        core.live()
+            .into_iter()
+            .filter_map(|generation| {
+                let (client, _) = core.client(generation)?;
+                Some(ConnectionInfo {
+                    generation,
+                    client: client.clone(),
+                    suite: core.suite(generation)?,
+                    security,
+                })
+            })
+            .collect()
     }
 
     /// What its transport received and sent.

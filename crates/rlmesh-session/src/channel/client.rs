@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc};
-use tracing::debug;
+use tracing::{debug, info};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
 use zenoh::cancellation::CancellationToken as Queries;
@@ -29,6 +29,7 @@ use super::{
 };
 use crate::auth::Credential;
 use crate::crypto::sealed::OVERHEAD;
+use crate::crypto::suite::{Suite, Suites};
 use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
@@ -67,6 +68,15 @@ pub struct DialOptions {
     pub ride: bool,
     /// How often a request whose replies end without its last is sent again.
     pub retries: u32,
+    /// The crypto suites it allows (`None`: as [`SUITES_VAR`](super::SUITES_VAR) names, else
+    /// classical only): its whole offer.
+    pub suites: Option<Suites>,
+    /// The suite it tries first, the best it believes the server allows, such as the one the
+    /// server's description names (`None`: the best of `suites`).
+    pub suite: Option<Suite>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and it accepts
+    /// integrity-only payloads, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 impl Default for DialOptions {
@@ -81,6 +91,9 @@ impl Default for DialOptions {
             identity: None,
             ride: true,
             retries: 2,
+            suites: None,
+            suite: None,
+            post_quantum_integrity: false,
         }
     }
 }
@@ -744,6 +757,7 @@ async fn keep(inner: Weak<Inner>) {
 pub struct Connection {
     inner: Arc<Inner>,
     accept: ChannelAccept,
+    suite: Suite,
     keeper: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -889,6 +903,9 @@ impl Connection {
         config.supports.clone_from(&options.supports);
         config.requires.clone_from(&options.requires);
         config.build.clone_from(&options.build);
+        config.suites = super::allowed_suites(options.suites.as_ref())?;
+        config.suite = options.suite.filter(|suite| config.suites.contains(*suite));
+        let mut suite_redialled = false;
         let handshake_key = address.handshake_key();
         let waited = options.timeout;
         let no_server = || Error::NoServer {
@@ -923,8 +940,17 @@ impl Connection {
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             };
+            let redial_suite = handshake.redial_suite(&reply);
             let mut core = match handshake.finish(&reply, clock.now_ns()) {
                 Ok(core) => core,
+                Err(ChannelError::Refused(refusal))
+                    if redial_suite.is_some() && !suite_redialled =>
+                {
+                    suite_redialled = true;
+                    debug!(%refusal, suite = ?redial_suite, "pair server refused the suite; dialling once with another of this client's");
+                    config.suite = redial_suite;
+                    continue;
+                }
                 Err(ChannelError::Refused(refusal))
                     if refusal.status == CtlStatus::Unauthenticated
                         && session_host_at(&session, &address).await =>
@@ -956,6 +982,14 @@ impl Connection {
         };
         let accept = core.accept().clone();
         let limits = core.limits();
+        let suite = core.suite();
+        info!(
+            server = %address.server,
+            generation = accept.generation,
+            suite = suite.name(),
+            protection = accept.security.map_or("unset", super::protection_name),
+            "pair connection opened"
+        );
         let (events, arrivals) = mpsc::unbounded_channel();
         let query_key =
             KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
@@ -983,6 +1017,7 @@ impl Connection {
         Ok(Self {
             inner,
             accept,
+            suite,
             keeper: Some(keeper),
         })
     }
@@ -1005,6 +1040,11 @@ impl Connection {
     /// The payload level the server offered.
     pub fn security(&self) -> Option<Security> {
         self.accept.security
+    }
+
+    /// The crypto suite the connection's handshake ran.
+    pub fn suite(&self) -> Suite {
+        self.suite
     }
 
     /// Whether the server welcomed the connection and it is not closed: closed by

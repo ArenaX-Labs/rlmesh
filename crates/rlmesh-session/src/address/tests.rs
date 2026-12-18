@@ -869,6 +869,45 @@ fn redact_text_leaves_every_launch_secret_out_of_log_lines() {
 }
 
 #[test]
+fn every_extension_value_short_or_long_is_redacted_with_the_key() {
+    let (_, key) = launch_identity().unwrap();
+    let short = "nrqweorxgq2do";
+    let long = "mfrggzdf".repeat(30);
+    for fields in [
+        format!(".naa{short}"),
+        format!(".naa{long}"),
+        format!(".naa{short}.nzz{long}"),
+    ] {
+        let keyed = format!("{key}{fields}");
+        let address = format!("127.0.0.1:7447/eval#{keyed}/env");
+        let parsed = Address::participant(&address).expect(&address);
+        assert_eq!(parsed.invite(), address, "the invite keeps the extensions");
+        for shown in [
+            redact(&address),
+            redact_text(&format!("dialling {address} now")),
+            parsed.to_string(),
+            format!("{parsed:?}"),
+        ] {
+            assert!(!shown.contains(short), "{shown}");
+            assert!(!shown.contains(&long[..20]), "{shown}");
+            assert!(!shown.contains(&key.to_string()[..20]), "{shown}");
+        }
+        assert_eq!(redact(&address), "127.0.0.1:7447/eval#…/env");
+        assert_eq!(
+            redact_text(&format!("dialling {address} now")),
+            "dialling 127.0.0.1:7447/eval#…/env now"
+        );
+    }
+    let critical = format!("127.0.0.1:7447/eval#{key}.crl{short}/env");
+    let err = Address::participant(&critical).unwrap_err().to_string();
+    assert!(
+        !err.contains(short) && !err.contains(&key.to_string()[..20]),
+        "{err}"
+    );
+    assert!(err.contains("#…") && err.contains("\"rl\""), "{err}");
+}
+
+#[test]
 fn a_lone_host_and_port_is_short_for_its_default_participant() {
     for (short, full) in [
         ("127.0.0.1:5555", "127.0.0.1:5555/env"),

@@ -26,6 +26,7 @@ use crate::address::{
 use crate::auth::HostIdentity;
 use crate::crypto::Security;
 use crate::crypto::sealed::OVERHEAD;
+use crate::crypto::suite::Suites;
 use crate::error::SessionError;
 use crate::host::OsRng;
 use crate::transport::{Transport, TransportTuning};
@@ -57,6 +58,12 @@ pub struct ListenOptions {
     /// Features it states its clients must implement; a client lacking one refuses it, and its
     /// hello is refused `INCOMPATIBLE` should it not.
     pub requires: Vec<String>,
+    /// The crypto suites it allows (`None`: as [`SUITES_VAR`](super::SUITES_VAR) names, else
+    /// classical only). A client is accepted only on the best suite both allow.
+    pub suites: Option<Suites>,
+    /// Run even though every allowed suite has a post-quantum key exchange and payloads are
+    /// integrity-only, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 pub(super) struct Listening {
@@ -186,8 +193,10 @@ fn channel_address(
 ///
 /// # Errors
 /// [`Error::Session`] for an address that names another machine or a key, a listener that
-/// cannot bind, a non-loopback address without `insecure` or a launched identity, or a
-/// [`PROTECTION_VAR`] that names no level.
+/// cannot bind, a non-loopback address without `insecure` or a launched identity, a
+/// [`PROTECTION_VAR`] that names no level, a [`SUITES_VAR`](super::SUITES_VAR) that names an
+/// unknown suite, or post-quantum suites only with integrity-only payloads
+/// ([`check_suite_policy`](super::check_suite_policy)).
 pub async fn listen<H: Handler>(
     address: &str,
     kind: ServerKind,
@@ -260,6 +269,12 @@ pub async fn listen<H: Handler>(
     }
     config.supports.clone_from(&options.supports);
     config.requires.clone_from(&options.requires);
+    config.suites = super::allowed_suites(options.suites.as_ref())?;
+    super::check_suite_policy(
+        &config.suites,
+        config.security,
+        options.post_quantum_integrity,
+    )?;
     let server_name = config.address.server.to_string();
     let mut serving = Serving::start(
         &transport,
@@ -293,12 +308,19 @@ pub async fn listen<H: Handler>(
 /// [`Error::Busy`] when an exclusive server serves another client, [`Error::NotChannel`] when a
 /// robot session host answers there, [`Error::NoServer`] when nothing answers in time,
 /// [`Error::Channel`] when the server fails a check or the handshake fails, and
-/// [`Error::Session`] for the address, the credential or the link.
+/// [`Error::Session`] for the address, the credential, the link, a
+/// [`SUITES_VAR`](super::SUITES_VAR) that names an unknown suite, or post-quantum suites only
+/// while accepting integrity-only payloads ([`check_suite_policy`](super::check_suite_policy)).
 pub async fn connect(
     address: &str,
     kind: ServerKind,
     options: DialOptions,
 ) -> Result<Connection, Error> {
+    let mut options = options;
+    options.suites = Some(super::allowed_suites(options.suites.as_ref())?);
+    if let Some(suites) = &options.suites {
+        super::check_suite_policy(suites, options.min_security, options.post_quantum_integrity)?;
+    }
     let parsed = Address::participant(address)?;
     let channel = channel_address(address, &parsed, kind)?;
     let mut session = parsed.joining()?;

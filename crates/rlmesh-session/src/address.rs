@@ -24,6 +24,19 @@
 //! `local`. A process joining a host on this machine without the key uses rlmeshd's
 //! ([`LOCAL_KEY`] in [`daemon_dir`], 0600), so one user's scripts meet by name at the
 //! daemon.
+//!
+//! **Key extensions.** After the host key, a key may carry up to eight extension fields,
+//! `#{secret}.{host}.{field}…`, so a later release can add to an address that this one still
+//! reads. A field is `{marker}{tag}{value}`: the marker `c` (critical) or `n` (non-critical),
+//! a two-character tag of `a-z2-7`, and a value that is the lowercase unpadded base32 of up to
+//! 160 bytes (at most 256 characters), so a value can hold any bytes, `host:port` and
+//! `[::1]:7447` included, in characters a shell, a URL and an environment variable all pass
+//! unchanged. Tags are distinct and in ascending order, so each key has one text; the whole key
+//! is at most 1,024 characters. A build ignores a non-critical field it does not know and
+//! refuses a key with a critical one it does not know, naming its tag. No extension is defined
+//! yet. Example: `#{secret}.{host}.naanrqweorxgq2do` (tag `aa`, non-critical, value
+//! `lab:7447`). Everything after `#`, extensions included, is a secret: [`redact`] and
+//! [`redact_text`] leave all of it out.
 
 mod credentials;
 mod host_keys;
@@ -234,7 +247,9 @@ pub fn redact(text: &str) -> String {
 /// Free text (a container's log lines, a traceback) with every secret this
 /// crate makes left out: runs of 52 or more base32 characters, or a dotted
 /// group of them (address keys, [`HOST_IDENTITY_VAR`]'s text, link passwords),
-/// read `…`, as [`redact`] shows an address.
+/// read `…`, as [`redact`] shows an address. A dotted group that starts with an
+/// address key's two parts is left out whole, its extension fields included,
+/// however short.
 pub fn redact_text(text: &str) -> String {
     const SECRET_LEN: usize = 52;
     let secret = |run: &str| {
@@ -252,7 +267,8 @@ pub fn redact_text(text: &str) -> String {
         let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
         let token = &rest[..end];
         let runs: Vec<&str> = token.split('.').collect();
-        if runs.iter().all(|run| secret(run)) {
+        let keyed = runs.len() > 2 && secret(runs[0]) && secret(runs[1]);
+        if keyed || runs.iter().all(|run| secret(run)) {
             out.push('…');
         } else {
             let shown: Vec<&str> = runs
@@ -345,10 +361,12 @@ impl Address {
         }
         let (body, key) = split_key(trimmed.strip_prefix(SCHEME).unwrap_or(trimmed));
         let key = match key {
-            Some(key) => Some(
-                key.parse::<AddressKey>()
-                    .map_err(|_| invalid(text, "the key after # is not {secret}.{host key}"))?,
-            ),
+            Some(key) => Some(key.parse::<AddressKey>().map_err(|err| match err {
+                rlmesh_protocol::auth::address::AddressKeyError::Malformed => {
+                    invalid(text, "the key after # is not {secret}.{host key}")
+                }
+                other => invalid(text, format!("the key after #: {other}")),
+            })?),
             None => None,
         };
         let body = body.as_str();
