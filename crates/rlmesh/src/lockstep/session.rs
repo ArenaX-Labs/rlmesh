@@ -154,10 +154,11 @@ fn local_handler(key: &str) -> Option<Weak<dyn LockstepHandler>> {
 /// no listener, and the run's driver calls it directly. With
 /// [`IN_PROCESS_WIRE_VAR`](crate::lockstep::pair::IN_PROCESS_WIRE_VAR) set it listens on
 /// loopback as a pair server, and with
-/// [`ENV_OVER_SESSION_VAR`](crate::lockstep::pair::ENV_OVER_SESSION_VAR) it is a session on this
-/// process's shared host.
+/// [`ENV_OVER_SESSION_VAR`](crate::lockstep::pair::ENV_OVER_SESSION_VAR), or a recording
+/// (`RLMESH_LOCKSTEP_RECORD`), it is a session on this process's shared host.
 pub fn local_run_session() -> Result<String, GymError> {
-    if crate::lockstep::pair::env_over_session() {
+    // Only the session path records (`RLMESH_LOCKSTEP_RECORD`), so a recorded run takes it.
+    if crate::lockstep::pair::env_over_session() || crate::env::server::recording() {
         return session_run_host();
     }
     if crate::lockstep::pair::in_process_wire() {

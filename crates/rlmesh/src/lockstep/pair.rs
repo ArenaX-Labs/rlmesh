@@ -270,6 +270,12 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
     let parsed = Address::participant(address).map_err(config)?;
     let robot =
         ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
+    // Only the session path records, so a recorded env of a run hosts a session of its own.
+    if record && take_reserved(&parsed).is_some() {
+        return Ok(EnvBinding::Session(Box::new(
+            crate::lockstep::session::bind(address).await?,
+        )));
+    }
     if let Some(key) = take_reserved(&parsed) {
         let (ready, rx) = watch::channel(Phase::Binding);
         lock_in_process().bound.insert(
@@ -350,6 +356,12 @@ impl EnvBinding {
         options: ServeOptions,
         shutdown: CancellationToken,
     ) -> Result<(), GymError> {
+        if options.record.is_some() && !self.is_session() {
+            self.close().await;
+            return Err(GymError::Config(
+                "a recording is made on the robot session: bind the env with `record` set".into(),
+            ));
+        }
         match self {
             Self::Session(binding) => binding.serve(env, options, shutdown).await,
             Self::Pair(server) => {
