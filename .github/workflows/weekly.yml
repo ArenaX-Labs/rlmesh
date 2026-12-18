@@ -1,21 +1,42 @@
-name: Dependency Floors
+name: Weekly
 
 on:
-  workflow_dispatch:
   schedule:
     - cron: "17 6 * * 1"
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
-env:
-  RUSTC_WRAPPER: sccache
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  audit:
+    name: Dependency advisories
+    permissions:
+      contents: read
+    runs-on: depot-ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup
+
+      - name: Audit Rust dependencies
+        run: cargo deny check advisories
+
   floors:
     name: Floor-matrix tests
+    permissions:
+      contents: read
     runs-on: depot-ubuntu-24.04-4
     env:
+      RUSTC_WRAPPER: sccache
       UV_CACHE_DIR: /tmp/.uv-cache
 
     steps:

@@ -156,7 +156,7 @@ The optional framework extras declare the lowest versions they support, in `pyth
 mise run test:python:floors
 ```
 
-It runs weekly in the `Dependency Floors` workflow and in `release:check`, so a release cannot ship with untested floors. It installs Torch 1.13.1, not the declared 1.11, because Torch wheels older than 1.13 fail to load on glibc 2.41 and newer.
+It runs weekly in the `Weekly` workflow and in `release:check`, so a release cannot ship with untested floors. It installs Torch 1.13.1, not the declared 1.11, because Torch wheels older than 1.13 fail to load on glibc 2.41 and newer.
 
 ## System tests
 
