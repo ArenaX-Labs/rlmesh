@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import signal
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 
+from . import program as transport
 from . import reference as ref
 from .program import BindingError, Blocking, Failure, Launch, Session, Unsupported
+
+T = TypeVar("T")
 
 M63 = (1 << 63) - 1
 
@@ -116,7 +119,10 @@ class Trial:
         reply = self.call(
             "env.serve", script=script, address=args.pop("address", ":0/env"), **args
         )
-        served = Served(int(reply["server"]), str(reply["address"]))
+        served = Served(
+            self.field(reply, "server", kind=int),
+            self.field(reply, "address", kind=str),
+        )
         self.later(
             lambda: self.session.call(
                 "server.shutdown", "cleanup", server=served.server
@@ -127,6 +133,55 @@ class Trial:
     def report(self, served: Served) -> dict[str, Any]:
         """Return what the served env's callbacks saw."""
         return self.call("env.report", server=served.server)
+
+    def lane(self, served: Served, lane: int = 0) -> dict[str, Any]:
+        """Return one lane of the served env's report."""
+        return self.field(self.report(served), "lanes", lane, kind=dict)
+
+    def field(self, reply: Any, *path: str | int, kind: type[T] = object) -> T:
+        """Read a field of a program's reply; a missing field or one of the wrong type is `malformed`."""
+        value: Any = reply
+        for i, key in enumerate(path):
+            if isinstance(key, str) and isinstance(value, dict) and key in value:
+                value = value[key]
+            elif (
+                isinstance(key, int)
+                and isinstance(value, list)
+                and 0 <= key < len(value)
+            ):
+                value = value[key]
+            else:
+                raise Failure(
+                    "malformed",
+                    self.current,
+                    f"the reply has no {_where(path[: i + 1])}: {_show(reply)}",
+                )
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise Failure(
+                "malformed",
+                self.current,
+                f"the reply's {_where(path)} is {_show(value)}, not {kind.__name__}",
+            )
+        return value
+
+    def value(self, reply: Any, *path: str | int, kind: type[T] = object) -> T:
+        """Read a tagged-JSON field of a program's reply and decode it; a bad one is `malformed`."""
+        raw = self.field(reply, *path)
+        try:
+            decoded = ref.decode(raw)
+        except Exception as error:
+            raise Failure(
+                "malformed",
+                self.current,
+                f"the reply's {_where(path)} is not tagged JSON: {error}",
+            ) from None
+        if not isinstance(decoded, kind):
+            raise Failure(
+                "malformed",
+                self.current,
+                f"the reply's {_where(path)} is {_show(decoded)}, not {kind.__name__}",
+            )
+        return decoded
 
     def blocking(self, args: Mapping[str, Any]) -> Blocking:
         """Start a blocking serve in its own process."""
@@ -141,7 +196,8 @@ class Trial:
     def stop(self, process: Blocking, sig: signal.Signals) -> dict[str, Any]:
         """Signal a blocking serve and return its report, recording what it touched."""
         report = process.stop(sig, self.current)
-        self.touched.update(report.get("touched", []))
+        if "touched" in report:
+            self.touched.update(self.field(report, "touched", kind=list))
         return report
 
     def later(self, action: Callable[[], object]) -> None:
@@ -164,31 +220,50 @@ class Trial:
 
         cls = rlmesh.numpy.RemoteVectorEnv if vector else rlmesh.numpy.RemoteEnv
         with self.driving("connect"):
-            env = cls(address)
+            env = cls(
+                address,
+                connect_timeout_seconds=transport.CONNECT_SECONDS,
+                request_timeout_seconds=transport.REPLY_SECONDS,
+            )
         try:
             yield env
-        finally:
+        except BaseException:
+            with suppress(Exception):
+                env.close()
+            raise
+        with self.driving("close"):
             env.close()
+
+    def bounded(self, what: str, action: Callable[[], T]) -> T:
+        """Run a Python client call that has no timeout of its own, bounded by the reply deadline."""
+        with self.driving(what):
+            return transport.bounded(
+                action, transport.REPLY_SECONDS, self.current, what
+            )
 
     @contextmanager
     def driving(self, what: str) -> Iterator[None]:
-        """Turn an unexpected exception on the Python side into an `error` failure."""
+        """Turn an exception of the Python client into an `error` failure, or a `timeout` one."""
         try:
             yield
         except Failure:
             raise
         except Exception as error:
-            raise Failure(
-                "error", self.current, f"{what}: {type(error).__name__}: {error}"
-            ) from None
+            raise self._client_failure(what, error) from None
 
     def raises(self, action: Callable[[], Any]) -> BaseException:
         """Run a client action that must raise, and return the exception."""
         try:
             action()
+        except TimeoutError as error:
+            raise self._client_failure("the call", error) from None
         except Exception as error:
             return error
         raise Failure("check", self.current, "the call succeeded; it must raise")
+
+    def _client_failure(self, what: str, error: Exception) -> Failure:
+        kind = "timeout" if isinstance(error, TimeoutError) else "error"
+        return Failure(kind, self.current, f"{what}: {type(error).__name__}: {error}")
 
     def check(self, what: str, got: Any, want: Any) -> None:
         """Fail the step unless `got` equals `want` bit for bit."""
@@ -200,6 +275,10 @@ class Trial:
     def record(self, what: str, value: Any) -> None:
         """Record a value every binding must give as Python does."""
         self.outcome.append((self.current, what, ref.encode(value)))
+
+
+def _where(path: tuple[str | int, ...]) -> str:
+    return "".join(f"[{key!r}]" for key in path)
 
 
 def _show(value: Any) -> str:

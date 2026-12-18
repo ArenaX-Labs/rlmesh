@@ -20,6 +20,7 @@ from .scenario import SCENARIOS, Scenario, Trial
 
 REFERENCE = "python"
 FIXED_SEEDS = (1, 7, 2026)
+#: The failure kinds a binding's expected failures may list; every other kind is fatal.
 ACCEPTABLE = frozenset({"check", "differs", "unsupported", "error"})
 STATES = ("proven", "partly", "unproven", "no scenario", "not applicable")
 
@@ -89,18 +90,33 @@ class Outcome:
     seeds: dict[int, Failure | None] = field(default_factory=dict)
 
     @property
+    def failures(self) -> list[tuple[int, Failure]]:
+        """Every failing seed and its failure, in run order."""
+        return [(s, f) for s, f in self.seeds.items() if f is not None]
+
+    @property
     def failure(self) -> tuple[int, Failure] | None:
-        for seed, failure in self.seeds.items():
-            if failure is not None:
-                return seed, failure
-        return None
+        """The first failing seed, if any."""
+        found = self.failures
+        return found[0] if found else None
+
+    @property
+    def acceptable(self) -> Failure | None:
+        """The failure every failing seed shares, when there is one and its kind may be listed."""
+        found = self.failures
+        if not found:
+            return None
+        first = found[0][1]
+        if first.kind not in ACCEPTABLE or any(
+            (f.step, f.kind) != (first.step, first.kind) for _, f in found
+        ):
+            return None
+        return first
 
     @property
     def status(self) -> str:
-        found = self.failure
-        if found is None:
-            return "pass"
-        return f"{found[1].kind} at {found[1].step}"
+        seen = dict.fromkeys(f"{f.kind} at {f.step}" for _, f in self.failures)
+        return "; ".join(seen) or "pass"
 
 
 @dataclass
@@ -123,7 +139,7 @@ class Programs:
         self._table = registry.get("conformance.programs")
         self._root = Path(registry.root)
         self._trace = trace
-        self._built: set[str] = set()
+        self._built: dict[str, str] = {}
 
     @property
     def names(self) -> list[str]:
@@ -131,16 +147,21 @@ class Programs:
 
     def launch(self, binding: str) -> Launch | None:
         raw = self._table[binding]
-        if "command" not in raw:
+        if "build" in raw:
+            if binding not in self._built:
+                raise RuntimeError(f"{binding}'s program is not built yet")
+            command = [self._built[binding]]
+        elif "command" in raw:
+            command = [
+                sys.executable
+                if part == "python"
+                else str(self._root / part)
+                if "/" in part
+                else part
+                for part in raw["command"]
+            ]
+        else:
             return None
-        command = [
-            sys.executable
-            if part == "python"
-            else str(self._root / part)
-            if "/" in part
-            else part
-            for part in raw["command"]
-        ]
         return Launch(command, {"PYTHONPATH": str(self._root)})
 
     def build(self, binding: str) -> None:
@@ -148,8 +169,10 @@ class Programs:
         if binding in self._built or "build" not in raw:
             return
         self._trace(f"build {binding}: {' '.join(raw['build'])}")
-        subprocess.run(raw["build"], cwd=self._root, check=True)
-        self._built.add(binding)
+        output = subprocess.run(
+            raw["build"], cwd=self._root, check=True, stdout=subprocess.PIPE, text=True
+        ).stdout
+        self._built[binding] = built_executable(output)
 
     def dispatcher(self, binding: str) -> Callable[[], Any] | None:
         target = self._table[binding].get("in_process")
@@ -170,6 +193,27 @@ class Programs:
         paths = [registry.crates[c].dir.as_posix() for c in sorted(crates)]
         paths += [*raw.get("inputs", ()), registry.get("conformance.path")]
         return _tree_hash(self._root, paths)
+
+
+def built_executable(output: str) -> str:
+    """The executable a cargo build reports last in its JSON messages."""
+    found = None
+    for line in output.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(message, dict)
+            and message.get("reason") == "compiler-artifact"
+            and message.get("executable")
+        ):
+            found = str(message["executable"])
+    if found is None:
+        raise RuntimeError(
+            "the build reported no executable; its command must pass --message-format=json"
+        )
+    return found
 
 
 def _tree_hash(root: Path, paths: Iterable[str]) -> str:
@@ -232,7 +276,9 @@ class Runner:
             failure = caught
         except Exception as error:
             failure = Failure(
-                "error", trial.current, f"{type(error).__name__}: {error}"
+                "driver",
+                trial.current,
+                f"the driver raised {type(error).__name__}: {error}",
             )
         finally:
             trial.finish()
@@ -270,10 +316,9 @@ class Runner:
         for step, what, value in reference:
             got = theirs.get((step, what), "<missing>")
             quirk = quirks.get((entry.id, step, what))
-            if quirk is not None:
+            if quirk is not None and got != value and got == json.loads(quirk["value"]):
                 quirk["used"] = True
-                if got == json.loads(quirk["value"]):
-                    continue
+                continue
             if got != value:
                 return Failure(
                     "differs",
@@ -343,20 +388,20 @@ def judge(
     expected = {(e["scenario"], e["step"], e["kind"]): e for e in file.expected}
     used: set[tuple[str, str, str]] = set()
     for sid, outcome in sorted(outcomes.items()):
-        found = outcome.failure
-        capability = outcome.scenario.capability
-        if found is None or capability in not_applicable:
+        if not outcome.failures or outcome.scenario.capability in not_applicable:
             continue
-        seed, failure = found
-        key = (sid, failure.step, failure.kind)
-        if key in expected and failure.kind in ACCEPTABLE and binding != REFERENCE:
-            used.add(key)
-            accepted.append(f"{sid} ({failure.kind} at {failure.step})")
-            continue
-        replay = f"mise run conformance -- --binding {binding} --scenario {sid} --seed {seed} --trace"
-        errors.append(
-            f"FAIL {binding} {sid} seed={seed} {failure.kind} at {failure.step}: {failure.detail}\n    replay: {replay}"
-        )
+        shared = outcome.acceptable
+        if shared is not None and binding != REFERENCE:
+            key = (sid, shared.step, shared.kind)
+            if key in expected:
+                used.add(key)
+                accepted.append(f"{sid} ({shared.kind} at {shared.step})")
+                continue
+        for seed, failure in outcome.failures:
+            replay = f"mise run conformance -- --binding {binding} --scenario {sid} --seed {seed} --trace"
+            errors.append(
+                f"FAIL {binding} {sid} seed={seed} {failure.kind} at {failure.step}: {failure.detail}\n    replay: {replay}"
+            )
     for key in sorted(set(expected) - used):
         errors.append(
             f"{binding}: expected failure {key[0]} ({key[2]} at {key[1]}) did not happen; run the fix command for it"

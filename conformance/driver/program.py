@@ -8,19 +8,20 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 CONNECT_SECONDS = 30.0
 REPLY_SECONDS = 60.0
 EXIT_SECONDS = 30.0
 READY_SECONDS = 60.0
+POLL_SECONDS = 0.05
 
-#: Failure kinds no binding file may accept.
-FATAL = frozenset({"crash", "timeout", "malformed", "reference"})
+T = TypeVar("T")
 
 
 class Failure(Exception):
@@ -47,6 +48,27 @@ class Unsupported(Exception):
 
 
 Dispatch = Callable[[Mapping[str, Any]], dict[str, Any]]
+
+
+def bounded(action: Callable[[], T], seconds: float, step: str, what: str) -> T:
+    """Run `action` in a worker thread; one still running after `seconds` is a `timeout`."""
+    done: list[T] = []
+    raised: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            done.append(action())
+        except BaseException as error:
+            raised.append(error)
+
+    worker = threading.Thread(target=work, name=f"conformance {what}", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise Failure("timeout", step, f"{what} did not return in {seconds:g} s")
+    if raised:
+        raise raised[0]
+    return done[0]
 
 
 def _reply(reply: Mapping[str, Any]) -> dict[str, Any]:
@@ -94,7 +116,9 @@ class Session:
         request = {"id": self._next, "op": op, "args": args}
         self._trace(f"-> {_summary(request)}")
         reply = (
-            self._dispatch(request) if self._dispatch else self._remote(request, step)
+            self._local(self._dispatch, request, step)
+            if self._dispatch
+            else self._remote(request, step)
         )
         self._trace(f"<- {_summary(reply)}")
         if reply.get("id") != request["id"]:
@@ -105,18 +129,34 @@ class Session:
             )
         return _reply(reply)
 
+    def _local(
+        self, dispatch: Dispatch, request: Mapping[str, Any], step: str
+    ) -> dict[str, Any]:
+        try:
+            return bounded(
+                lambda: dispatch(request), REPLY_SECONDS, step, f"{request['op']}"
+            )
+        except Failure:
+            self._broken = True
+            raise
+
     def _remote(self, request: Mapping[str, Any], step: str) -> dict[str, Any]:
         if self._socket is None:
             self._start(step)
         assert self._socket is not None
-        self._socket.sendall(json.dumps(request).encode() + b"\n")
-        self._socket.settimeout(REPLY_SECONDS)
         try:
+            self._socket.sendall(json.dumps(request).encode() + b"\n")
+            self._socket.settimeout(REPLY_SECONDS)
             line = self._reader.readline()
         except TimeoutError:
             self._broken = True
             raise Failure(
-                "timeout", step, f"no reply to {request['op']} in {REPLY_SECONDS:.0f} s"
+                "timeout", step, f"no reply to {request['op']} in {REPLY_SECONDS:g} s"
+            ) from None
+        except OSError as error:
+            self._broken = True
+            raise Failure(
+                "crash", step, f"the connection broke: {error}{self._tail()}"
             ) from None
         if not line:
             self._broken = True
@@ -137,25 +177,45 @@ class Session:
     def _start(self, step: str) -> None:
         assert self._launch is not None
         listener = socket.create_server(("127.0.0.1", 0))
-        listener.settimeout(CONNECT_SECONDS)
+        listener.settimeout(POLL_SECONDS)
         port = listener.getsockname()[1]
-        self._process = subprocess.Popen(
-            [*self._launch.command, "--connect", f"127.0.0.1:{port}"],
-            stdout=self._log,
-            stderr=self._log,
-            env={**os.environ, **self._launch.env},
-        )
         try:
-            self._socket, _ = listener.accept()
-        except TimeoutError:
-            raise Failure(
-                "timeout",
-                step,
-                f"the program did not connect in {CONNECT_SECONDS:.0f} s{self._tail()}",
-            ) from None
+            self._process = subprocess.Popen(
+                [*self._launch.command, "--connect", f"127.0.0.1:{port}"],
+                stdout=self._log,
+                stderr=self._log,
+                env={**os.environ, **self._launch.env},
+            )
+            self._socket = self._accept(listener, self._process, step)
         finally:
             listener.close()
         self._reader = self._socket.makefile("rb")
+
+    def _accept(
+        self, listener: socket.socket, process: subprocess.Popen[bytes], step: str
+    ) -> socket.socket:
+        deadline = time.monotonic() + CONNECT_SECONDS
+        while time.monotonic() < deadline:
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                code = process.poll()
+                if code is not None:
+                    self._broken = True
+                    raise Failure(
+                        "crash",
+                        step,
+                        f"the program exited {code} before it connected{self._tail()}",
+                    ) from None
+                continue
+            connection.settimeout(None)
+            return connection
+        self._broken = True
+        raise Failure(
+            "timeout",
+            step,
+            f"the program did not connect in {CONNECT_SECONDS:g} s{self._tail()}",
+        )
 
     def close(self, step: str = "exit") -> None:
         """End the program, failing on a crash or a hang."""
@@ -167,6 +227,10 @@ class Session:
                 self.call("exit", step)
             except Unsupported:
                 pass
+            except BindingError as error:
+                raise Failure(
+                    "error", step, f"exit raised {error.cls}: {error.text}"
+                ) from None
             finally:
                 self._socket.close()
                 self._socket = None
@@ -239,17 +303,17 @@ class Blocking:
         deadline = time.monotonic() + READY_SECONDS
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
-                raise Failure(
-                    "crash",
-                    step,
-                    f"the program exited {self._process.returncode} before it was ready{self._tail()}",
-                )
+                self._exited_before_ready(step)
             if self.ready_file.exists():
                 try:
                     ready = json.loads(self.ready_file.read_text())
                 except json.JSONDecodeError:
                     ready = None
                 if ready is not None:
+                    if not isinstance(ready, dict) or not all(
+                        key in ready for key in ("address", "participant")
+                    ):
+                        raise Failure("malformed", step, f"ready file {ready!r}")
                     return self._dialable(
                         str(ready["address"]), str(ready["participant"])
                     )
@@ -257,6 +321,18 @@ class Blocking:
         self.kill()
         raise Failure(
             "timeout", step, f"no ready file in {READY_SECONDS:.0f} s{self._tail()}"
+        )
+
+    def _exited_before_ready(self, step: str) -> None:
+        code = self._process.returncode
+        if code == 0:
+            outcome = self._early_outcome()
+            if "unsupported" in outcome:
+                raise Failure("unsupported", step, str(outcome["unsupported"]))
+        raise Failure(
+            "crash",
+            step,
+            f"the program exited {code} before it was ready{self._tail()}",
         )
 
     def _early_outcome(self) -> dict[str, Any]:

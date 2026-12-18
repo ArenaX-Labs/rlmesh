@@ -16,11 +16,13 @@ import tomllib
 from tools.registry import load
 
 from .run import (
+    ACCEPTABLE,
     FIXED_SEEDS,
     REFERENCE,
     BindingFile,
     Catalogue,
     Judgement,
+    Outcome,
     Programs,
     Runner,
     judge,
@@ -30,8 +32,6 @@ from .run import (
     touched_errors,
 )
 from .scenario import SCENARIOS, Scenario
-
-ACCEPTABLE_FIX = ("check", "differs", "unsupported", "error")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,9 +67,13 @@ def main(argv: list[str] | None = None) -> int:
         help="rewrite the expected failures of these scenarios",
     )
     parser.add_argument(
-        "--write", action="store_true", help="write each binding's results file"
+        "--write",
+        action="store_true",
+        help="write each binding's results file (a full run only: no --scenario, --seed or --random)",
     )
     options = parser.parse_args(argv)
+    if options.write and (options.scenario or options.seed or options.random):
+        parser.error("--write needs the full run: drop --scenario, --seed and --random")
 
     registry = load()
     root = Path(registry.root)
@@ -125,17 +129,16 @@ def main(argv: list[str] | None = None) -> int:
         judgements.append(judgement)
         if options.fix:
             _fix(folder, binding, file, outcomes, options.fix)
-        if options.write and fixed:
+        if options.write:
             document = results_document(
                 binding,
                 outcomes,
                 programs.inputs_hash(binding, registry),
                 scenario_hash(),
             )
-            if full:
-                path = folder / "results" / f"{binding}.json"
-                path.parent.mkdir(exist_ok=True)
-                path.write_text(_json(document))
+            path = folder / "results" / f"{binding}.json"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(_json(document))
 
     if full and REFERENCE in bindings:
         metadata = json.loads(
@@ -237,22 +240,33 @@ def _fix(
     folder: Path,
     binding: str,
     file: BindingFile,
-    outcomes: dict[str, Any],
+    outcomes: dict[str, Outcome],
     scenarios: list[str],
 ) -> None:
-    kept = [e for e in file.expected if e["scenario"] not in scenarios]
+    if binding == REFERENCE:
+        print(f"fix: {binding} is the reference; it never has expected failures")
+        return
     for sid in scenarios:
-        outcome = outcomes.get(sid)
-        found = outcome.failure if outcome else None
-        if found is None:
+        if sid not in outcomes:
+            print(f"fix: {binding} did not run {sid}; its entries stay as they are")
+    ran = [sid for sid in scenarios if sid in outcomes]
+    kept = [e for e in file.expected if e["scenario"] not in ran]
+    for sid in ran:
+        outcome = outcomes[sid]
+        if not outcome.failures:
             continue
-        _, failure = found
-        if binding == REFERENCE or failure.kind not in ACCEPTABLE_FIX:
+        shared = outcome.acceptable
+        if shared is None:
+            found = ", ".join(
+                sorted({f"{f.kind} at {f.step}" for _, f in outcome.failures})
+            )
+            accepted = ", ".join(sorted(ACCEPTABLE))
             print(
-                f"fix: {binding} {sid} fails with {failure.kind}, which can never be accepted"
+                f"fix: {binding} {sid} fails with {found}, which can never be accepted: "
+                f"every failing seed must fail at the same step with one of {accepted}"
             )
             continue
-        kept.append({"scenario": sid, "step": failure.step, "kind": failure.kind})
+        kept.append({"scenario": sid, "step": shared.step, "kind": shared.kind})
     kept.sort(key=lambda e: (e["scenario"], e["step"], e["kind"]))
     path = folder / "bindings" / f"{binding}.expected.json"
     path.write_text(_json(kept))
