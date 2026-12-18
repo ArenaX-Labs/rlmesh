@@ -1,8 +1,8 @@
 # C# maintenance
 
 C#, Unity and Unreal distributions are fenced for 0.2, and release publishing
-is disabled. C# and Unity are not built or tested in CI. The packaging commands
-below produce local artifacts.
+is disabled. C# and Unity are not built or tested in CI. The repository has no
+build of the NuGet or Unity package in 0.2. Packaging returns with the binding.
 
 ## Tools
 
@@ -68,18 +68,8 @@ C++ and their ratio against 1.25x. It never fails on time.
 - `rlmesh_env_server_free` is the unbounded native join point. A blocked native
   free is reported as pending and stays on a tracked teardown worker.
 
-## Packaging and NativeAOT
+## Version and NativeAOT
 
-`python csharp/tools/run.py pack` builds both Release assemblies, the nupkg and
-the portable symbol snupkg into `target/csharp-pkg`. Its `upm` mode also
-assembles the Unity package from that nupkg's netstandard2.1 DLL. Native inputs
-come from the C release tarballs in `target/capi-pkg`, with a local Linux build
-as a fallback. `--require-all` refuses a missing RID for a final release
-assembly. The version comes from Cargo's workspace: `csharp/tools/version.py`
-generates it into `obj/` before compilation.
-
-`mise run test:csharp:package` checks importer settings, the four-RID input
-contract with synthetic libraries, the NuGet and UPM file sets and symbols,
-then restores the nupkg into a new net10 console app with a fresh local-only
-feed and package cache. It needs no Unity install. `mise run test:csharp:aot`
-publishes the same serving harness with NativeAOT and drives it from Python.
+The version comes from Cargo's workspace: `csharp/tools/version.py` generates
+it into `obj/` before compilation. `mise run test:csharp:aot` publishes the
+serving harness with NativeAOT and drives it from Python.

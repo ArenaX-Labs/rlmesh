@@ -261,10 +261,6 @@ file = "cpp/tools/test-package.sh"
 description = "Check C# interop and run ABI, ownership and Python interoperability tests"
 run = "python csharp/tools/run.py test"
 
-[tasks."test:csharp:package"]
-description = "Verify package structure and a fresh NuGet consumer driven by Python"
-run = "python csharp/tools/run.py package-test"
-
 [tasks."test:csharp:aot"]
 description = "Publish the serving harness with NativeAOT and drive it from Python"
 run = "python csharp/tools/run.py aot"

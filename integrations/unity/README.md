@@ -1,7 +1,7 @@
 # RLMesh for Unity — Experimental
 
-**Experimental.** Unity is not released with 0.2. The verification Editor is
-pinned in [`ProjectVersion.txt`](ProjectVersion.txt).
+**Experimental.** Unity is not released with 0.2. The Editor version it was
+written against is in [`ProjectVersion.txt`](ProjectVersion.txt).
 
 `com.rlmesh.unity` serves a scene through `EnvServer.Start()`. Python, Rust,
 C and C++ clients can drive it over the same RLMesh wire as the Unreal plugin.
@@ -11,22 +11,13 @@ This integration does not build or distribute that package.
 
 ## Install
 
-Install the matching **core** UPM artifact first: in Package Manager choose
-**Install package from tarball** and select `com.rlmesh.rlmesh` from the same
-RLMesh release (local build: `target/csharp-pkg/com.rlmesh.rlmesh-*.tgz`, or
-**Install package from disk** on `target/csharp-pkg/com.rlmesh.rlmesh/package.json`). A
-directory install needs `package.json` at the package root, beside
-`Runtime/RLMesh.dll` and `Runtime/Plugins/`.
+You cannot install the Unity integration in 0.2. It needs the `com.rlmesh.rlmesh`
+core package, and this repository has no build of that package. Packaging
+returns with the binding.
 
-Then **Install package from disk** on `integrations/unity/package.json`, or
-**Install package from tarball** on the `com.rlmesh.unity` tarball that
-`python integrations/unity/tools/package.py` writes to `target/csharp-pkg/`.
-
-Both packages must have matching versions. The core
-native plugins must be enabled for the Editor and the matching Standalone OS.
 Only desktop 64-bit targets are in scope: Linux x64, Windows x64 and macOS
 (universal). Mobile and WebGL are unsupported. A platform's release gate must
-pass before support for it is claimed; the supplied player gate targets Linux.
+pass before support for it is claimed.
 
 ## Serve your own environment
 
@@ -143,18 +134,12 @@ The core grants internal access to assembly `RLMesh.Unity` (also the Unity asmde
 name and the .NET fixture assembly name), with no public core API additions. These
 are ordinary compiled calls, not reflection; `Runtime/link.xml` preserves the core
 and its callback/context machinery under IL2CPP High stripping. Only the actual
-IL2CPP release gate can establish Unity support.
+IL2CPP release gate can establish Unity support, and 0.2 has none.
 
 ## Verification
 
 `mise run test:csharp` compiles the Unity-free core as C# 9/netstandard2.1 and
 runs dispatcher, reload-coordinator and Python-to-.NET end-to-end tests without
 Unity. Neither `test:affected` nor CI runs them.
-
-`Tests~/Project` contains EditMode reload tests, a PlayMode component test and
-an IL2CPP smoke build script. `Tests~/prepare.py` consumes a separately built
-core UPM directory or tarball, stages the integration/sample and builds the
-native client used to wedge a real served callback. It does not package the
-core.
 
 Passing .NET tests or NativeAOT does not establish Mono Editor or IL2CPP support.

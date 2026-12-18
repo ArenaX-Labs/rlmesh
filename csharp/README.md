@@ -6,36 +6,8 @@ from C# 9. Experimental APIs may change or disappear.
 
 ## Install
 
-Download `RLMesh.<version>.nupkg` from the matching
-[GitHub Release](https://github.com/ArenaX-Labs/rlmesh/releases) into a local feed,
-then install it in a .NET application:
-
-```sh
-dotnet add package RLMesh --version <version> --source /path/to/feed
-```
-
-The package includes `netstandard2.1` and `net10.0` assemblies plus Linux x64,
-Windows x64 and universal macOS arm64/x64 native libraries. NuGet selects the
-native asset automatically. The `.snupkg` is available for portable symbols.
-nuget.org publication activates once the maintainer configures trusted publishing;
-GitHub Release packages remain available as a local feed. When the version is
-available on nuget.org, omit `--source /path/to/feed`.
-
-For Unity 2021.3 or later using .NET Standard 2.1, download
-`com.rlmesh.rlmesh-<version>.tgz` and select **Add package from tarball** in Package
-Manager. The prebuilt DLL is auto-referenced, and native importers select desktop
-Editor/Standalone by OS and CPU. 32-bit, WebGL, iOS and Android are unsupported.
-No asmdef is needed: an asmdef defines compilation of sources; this package
-supplies a prebuilt assembly with its PluginImporter enabled and auto-referenced.
-
-For a git URL installation, unpack the generated `package/` directory into a
-versioned distribution repository and use Package Manager's **Add package from
-git URL**, for example `https://your-host/your-team/rlmesh-upm.git#v<version>`.
-A subdirectory distribution uses `?path=/path/to/package#v<version>`. Pin the
-revision and retain all `.meta` files. The framework source repository does not
-commit generated binaries, so its source URL alone is not an installable UPM
-package. You can also unpack a release tarball and use **Add package from disk**
-with its `package.json`.
+0.2 does not publish the C# package, and this repository has no build of the
+NuGet or Unity package. Packaging returns with the binding.
 
 Source development uses the SDK pinned in `global.json`; `mise run check:csharp`
 installs it on demand. Build the native library and make `rlmesh_capi`
