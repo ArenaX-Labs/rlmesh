@@ -159,6 +159,7 @@ depends = ["test:rust", "test:python", "conformance", "test:cpp"]
 
 [tasks.conformance]
 description = "Run the conformance scenarios for every measured binding, check each binding file, and print the table; --help lists the replay, random-seed, fix and write options"
+wait_for = ["setup:python", "test:rust"]
 run = "uv run python -m conformance.driver"
 
 [tasks."test:affected"]

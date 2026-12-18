@@ -388,3 +388,25 @@ def test_checks_follow_their_crates_in_ci_only() -> None:
     assert plan([".github/workflows/ci.yml"], INVENTORY, ci=True) == Plan(
         rust={}, components=EVERYTHING, checks=("sansio", "windows"), pytest=None
     )
+
+
+def test_a_suite_over_python_sources_runs_with_the_whole_python_suite() -> None:
+    manifest = {
+        **INVENTORY.manifest,
+        "suites": {
+            "conformance": {
+                "crates": ["rlmesh-python"],
+                "inputs": ["conformance", "python/src"],
+                "test": "conformance",
+                "affected": True,
+            }
+        },
+    }
+    inventory = Registry(
+        root=INVENTORY.root, manifest=manifest, crates=INVENTORY.crates
+    )
+    assert plan(["python/src/rlmesh/env.py"], inventory) == Plan(
+        rust={}, components=("python",), pytest=None, suites=("conformance",)
+    )
+    selection = plan(["crates/rlmesh-session/src/lib.rs"], inventory)
+    assert selection.suites == ("conformance",)

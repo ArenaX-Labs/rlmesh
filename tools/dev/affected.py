@@ -14,7 +14,9 @@ binding or integration of `registry.toml` is affected when a file under its
 path or inputs changes or the selection reaches one of its crates. Python runs
 the changed test files, or the directory of a changed `conftest.py`, when
 nothing else in Python changed, and the whole `test:python` otherwise. A
-`[suites.*]` entry is affected when a file under its inputs changes. Affected
+`[suites.*]` entry is affected when a file under its inputs changes or the
+selection reaches one of its crates; a Python test file under a suite's inputs
+runs only there. Affected
 suites marked `affected` run; the other affected bindings and suites are named
 with the task that tests them. Workspace-wide inputs select everything. With
 --ci, the plan also covers the `[checks]` CI runs only when affected.
@@ -170,13 +172,13 @@ def python_tests(
     tests = PurePosixPath(inventory.get(f"bindings.{PYTHON}.tests"))
     targets: set[PurePosixPath] = set()
     for path in changed:
-        if not python.touched_by(path) or any(
-            suite.touched_by(path) for suite in inventory.suites
-        ):
+        if not python.touched_by(path):
             continue
         file = PurePosixPath(path)
         if not file.is_relative_to(tests):
             return None
+        if any(suite.touched_by(path) for suite in inventory.suites):
+            continue
         if file.name == "conftest.py" and file.parent != tests:
             targets.add(file.parent)
         elif file.suffix == ".py" and (

@@ -136,8 +136,10 @@ inputs = ["tools/rlmesh_api_surface", "docs/specs/language-parity"]
 test = "check:parity"
 affected = true
 
+# The programs' crates and inputs (`[conformance.programs.*]`) plus the conformance folder.
 [suites.conformance]
-inputs = ["conformance", "crates/rlmesh/conformance"]
+crates = ["rlmesh-python", "rlmesh"]
+inputs = ["conformance", "crates/rlmesh/conformance", "python/src", "pyproject.toml", "uv.lock"]
 test = "conformance"
 affected = true
 
@@ -201,9 +203,10 @@ no_io = ["crates/rlmesh-session/src/host/state.rs", "crates/rlmesh-session/src/h
 [conformance]
 path = "conformance"
 
-# A measured binding's conformance program: run in this process (`in_process`), or as `command`
-# after `build`. Its results are stale when a file under its crates, their workspace
-# dependencies, `inputs` or the conformance folder changes.
+# A measured binding's conformance program: run in this process (`in_process`), as `command`,
+# or as the executable `build` reports (a cargo build with `--message-format=json*`). Its results
+# are stale when a file under its crates, their workspace dependencies, `inputs` or the
+# conformance folder changes.
 [conformance.programs.python]
 in_process = "conformance.programs.python:Program"
 command = ["python", "-m", "conformance.programs.python"]
@@ -211,8 +214,16 @@ crates = ["rlmesh-python"]
 inputs = ["python/src", "pyproject.toml", "uv.lock"]
 
 [conformance.programs.rust]
-build = ["cargo", "build", "--quiet", "-p", "rlmesh", "--example", "conformance_program"]
-command = ["target/debug/examples/conformance_program"]
+build = [
+  "cargo",
+  "build",
+  "--quiet",
+  "--message-format=json-render-diagnostics",
+  "-p",
+  "rlmesh",
+  "--example",
+  "conformance_program",
+]
 crates = ["rlmesh"]
 inputs = []
 
