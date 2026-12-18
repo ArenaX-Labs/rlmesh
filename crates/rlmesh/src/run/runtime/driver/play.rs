@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use rlmesh_protocol::chunk_schedule::play::{LaneView, PlayPlan, plan_play, ticks_within};
+use rlmesh_protocol::chunk_schedule::play::{LaneView, PlayPlan, PlaySizes, fit_play};
 use rlmesh_protocol::wire::PlayStop;
 use rlmesh_protocol::wire::codec::MAX_PLAY_TICKS;
 use tokio::sync::mpsc;
@@ -34,10 +34,15 @@ use crate::run::runtime::telemetry::Aggregator;
 /// The variable that turns plays off (`0`).
 pub(crate) const PLAY_SWITCH: &str = "RLMESH_ENV_PLAY";
 
-/// The most reply bytes one play may leave for a retry: a quarter of the pair's 64 MiB reply
-/// window, divided between the route's groups, which share one connection.
+/// The reply bytes one play aims to stay within: a quarter of the pair's 64 MiB reply window
+/// (the hard limit a retry can still read), divided between the route's groups, which share
+/// one connection. The rest is headroom for what the estimate cannot know, such as infos.
 const PLAY_REPLY_BUDGET: u64 = 16 << 20;
 const REPLY_WINDOW: u64 = 64 << 20;
+/// The request bytes one play may carry: a quarter of the pair's 64 MiB request limit.
+const PLAY_REQUEST_BUDGET: u64 = 16 << 20;
+/// The bytes a render is taken to weigh, per lane, when the observation is smaller.
+const RENDER_FLOOR: u64 = 64 << 10;
 /// The most bytes one reply of a play holds before the env sends it.
 const REPLY_BYTES: u32 = 256 << 10;
 /// The longest the env may hold a played tick, at most: a tenth of the step deadline below it.
@@ -418,13 +423,19 @@ where
             && lane_step.is_multiple_of(u64::from(env_chunk))
             && !views.iter().any(|view| view.rolling);
         if let Some(stream) = self.stream {
-            let tick_bytes = TICK_OVERHEAD
-                + if stream.observe_every {
-                    groups[gid].obs_bytes
-                } else {
-                    0
-                };
-            let mut max_ticks = MAX_PLAY_TICKS.min(ticks_within(stream.budget, tick_bytes));
+            let width = groups[gid].width().max(1) as u64;
+            let frame_bytes = groups[gid].obs_bytes;
+            let sizes = PlaySizes {
+                reply_budget: stream.budget,
+                request_budget: PLAY_REQUEST_BUDGET,
+                tick_bytes: TICK_OVERHEAD * width,
+                frame_bytes,
+                observe_every: stream.observe_every,
+                action_bytes: leaf_bytes(&dispatched.action),
+                render_every: self.renders.map_or(0, |renders| renders.every_nth),
+                render_bytes: frame_bytes.max(RENDER_FLOOR * width),
+            };
+            let mut max_ticks = MAX_PLAY_TICKS;
             if groups[gid].per_lane.is_empty() && self.needs.transforms_actions {
                 let ok = self
                     .transform_ahead(
@@ -435,7 +446,9 @@ where
                     .await;
                 max_ticks = max_ticks.min(u32::try_from(ok).unwrap_or(u32::MAX).saturating_add(1));
             }
-            if let Some(plan) = plan_play(&views, max_ticks, env_chunk).filter(|p| p.count > 1) {
+            if let Some(plan) =
+                fit_play(&views, max_ticks, env_chunk, &sizes).filter(|p| p.count > 1)
+            {
                 return self
                     .start_play(
                         gid,

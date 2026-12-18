@@ -92,3 +92,67 @@ fn a_reply_budget_gives_at_least_one_tick() {
     assert_eq!(ticks_within(16 << 20, 0), 1024);
     assert_eq!(ticks_within(16 << 20, 10), 1024);
 }
+
+const MIB: u64 = 1 << 20;
+
+fn sizes(frame_bytes: u64, action_bytes: u64) -> PlaySizes {
+    PlaySizes {
+        reply_budget: 16 * MIB,
+        request_budget: 16 * MIB,
+        tick_bytes: 96,
+        frame_bytes,
+        observe_every: false,
+        action_bytes,
+        render_every: 0,
+        render_bytes: 0,
+    }
+}
+
+#[test]
+fn a_play_counts_the_observations_it_must_carry_even_when_sparse() {
+    let lanes = [lane(16, 32, Some(46))];
+    assert_eq!(
+        fit_play(&lanes, 1024, 1, &sizes(MIB, 4)),
+        plan(16, &[13], 0)
+    );
+    assert_eq!(
+        fit_play(&lanes, 1024, 1, &sizes(10 * MIB, 4)),
+        plan(14, &[], 0),
+        "two 10 MiB frames are over 16 MiB: the play ends on the tick the predict reads"
+    );
+    assert_eq!(
+        fit_play(&lanes, 1024, 1, &sizes(20 * MIB, 4)),
+        plan(1, &[], 0)
+    );
+}
+
+#[test]
+fn a_play_carries_no_more_actions_than_one_request_holds() {
+    let lanes = [lane(16, 0, Some(16))];
+    assert_eq!(
+        fit_play(&lanes, 1024, 1, &sizes(64, 5 * MIB)),
+        plan(3, &[], 0)
+    );
+    assert_eq!(
+        fit_play(&lanes, 1024, 4, &sizes(64, 5 * MIB)),
+        None,
+        "an env that chunks itself in 4s gets whole chunks or none"
+    );
+    assert_eq!(
+        fit_play(&lanes, 1024, 4, &sizes(64, 4 * MIB)),
+        plan(4, &[], 4)
+    );
+}
+
+#[test]
+fn renders_and_every_lane_count_toward_a_play_s_replies() {
+    let lanes = [lane(16, 0, Some(16)), lane(16, 0, Some(16))];
+    let mut rendering = sizes(64, 4);
+    rendering.render_every = 1;
+    rendering.render_bytes = 2 * MIB;
+    assert_eq!(fit_play(&lanes, 1024, 1, &rendering), plan(6, &[], 0));
+    let mut wide = sizes(64, 4);
+    wide.tick_bytes = 2 * MIB;
+    wide.observe_every = true;
+    assert_eq!(fit_play(&lanes, 1024, 1, &wide), plan(7, &[], 0));
+}
