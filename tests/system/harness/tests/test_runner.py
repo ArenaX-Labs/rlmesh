@@ -19,6 +19,13 @@ from rlmesh_system.support.reports import compare_reports, regression_exit_code
 PROFILES = Path(__file__).resolve().parents[4] / "tests" / "system" / "profiles"
 
 
+def test_the_default_folders_are_in_the_checkout() -> None:
+    for folder in (runner.DEFAULT_PROFILE_DIR, runner.DEFAULT_TRACE_DIR):
+        assert folder.is_dir(), folder
+    assert (runner.DEFAULT_FIXTURE_DIR / "pyproject.toml").is_file()
+    assert runner.DEFAULT_WHEEL_DIR.parent.joinpath("pyproject.toml").is_file()
+
+
 def test_select_environments_defaults_to_basic() -> None:
     spec = load_specs(PROFILES)
 

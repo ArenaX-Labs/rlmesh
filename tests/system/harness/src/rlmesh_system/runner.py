@@ -35,7 +35,7 @@ from rlmesh_system.support.wheel import inspect_wheel
 ROOT = Path(__file__).resolve().parents[5]
 SYSTEM_DIR = ROOT / "tests" / "system"
 DEFAULT_PROFILE_DIR = SYSTEM_DIR / "profiles"
-DEFAULT_FIXTURE_DIR = ROOT / "tools" / "rlmesh_system_fixtures"
+DEFAULT_FIXTURE_DIR = SYSTEM_DIR / "fixtures"
 DEFAULT_TRACE_DIR = SYSTEM_DIR / "traces"
 DEFAULT_WHEEL_DIR = ROOT / "python" / "dist"
 DEFAULT_WORK_DIR = ROOT / "target" / "python-validation"
