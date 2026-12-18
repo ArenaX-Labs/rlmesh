@@ -210,7 +210,7 @@ A runner relies on these rules:
 
 ## The release check
 
-`mise run release:check` is the local release gate. It includes the sandbox Docker gate with `--require`, so the release machine needs a Docker daemon. It also runs `test:python:wire-previous`, which installs the last release from PyPI and checks that it and this tree refuse each other by name when the session wire revision has changed since. It skips when the revision has not changed.
+`mise run release:check` is the local release gate. It includes the sandbox Docker gate with `--require`, so the release machine needs a Docker daemon. It also runs `test:python:wire-previous`, which installs the last release from PyPI and serves an env on each side for the other to drive. When the session wire revision has changed since, both refuse each other by name over a robot session; on the env path, each side that can tell names both revisions (a release from before the pair channel cannot, so the env server it dials logs them). When the pair revision has changed, both refuse each other by name on the env path, and when only the session wire revision has, the env path connects. It skips when neither revision has changed.
 
 ## When check:parity or conformance fails
 
