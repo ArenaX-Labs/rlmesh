@@ -15,6 +15,12 @@ use rlmesh_protocol::crypto::{Key, Rng, RngError, StaticKeypair};
 use rlmesh_protocol::datagram;
 use rlmesh_protocol::spec::normalise;
 use rlmesh_protocol::wire::version::SPEC_VERSION;
+use rlmesh_protocol::wire::version::{PAIR_REVISION, WIRE_REVISION};
+use rlmesh_protocol::wire::{
+    Answer, ChannelAccept, ChannelBody, ChannelHello, ChannelLimits, ChannelOp, ChannelReply,
+    ChannelRequest, LockstepOp, LockstepRequest, LockstepResponse, LockstepResult, Operation,
+    Profile, ServerKind,
+};
 use rlmesh_protocol::wire::{
     ChannelId, ClockMapping, ClockMode, Demand, DeviceView, Epoch, Fingerprint, Lease, LeaseToken,
     Member, Mode, ParticipantId, Plan, PriorityClass, ReasonCode, ViewGrid, codec,
@@ -138,7 +144,10 @@ lp(keyexpr), integrity-only = header || lp(keyexpr) || body with an empty plaint
 lp(\"rlmesh/v2 signed\") || header || lp(keyexpr) || body; signed_view is a DeviceView (kind 22) whose body is the protobuf rlmesh.session.v2.DeviceView. IK: Noise_IK_25519_ChaChaPoly_BLAKE2s; k_up and \
 k_down are the raw split (first = initiator to responder); sealed_up and sealed_down are one Sealed each way \
 under them, sealed by the crate. Pairing: Noise_XX_25519_ChaChaPoly_BLAKE2s with prologue \
-lp(\"rlmesh/v2 pair\") || exchange and empty payloads; key 1 = laptop to daemon (first split output).";
+lp(\"rlmesh/v2 pair\") || exchange and empty payloads; key 1 = laptop to daemon (first split output). \
+pair: the pair channel's IK handshake, prologue lp(\"rlmesh/v2 handshake\") || lp(tenant) || lp(session) || \
+lp(\"pair\") || lp(server) || lp(client), the accept a HandshakeAccept, and one Sealed of each pair kind (hello, \
+request, welcome, reply) at MAC: kinds 26 and 27 are always encrypted, 24 and 25 follow the accept's level.";
 
 fn sealed_vector(encrypted: bool) -> Value {
     let name = if encrypted {
@@ -444,6 +453,141 @@ fn ik_vector() -> Value {
     })
 }
 
+const PAIR_KEY: &str = "rlmesh/v2/acme/s/demo/l/cartpole";
+
+fn pair_sealed(
+    key: &[u8; 32],
+    key_id: u32,
+    kind: Kind,
+    security: Security,
+    body: &[u8],
+    message: &[u8],
+) -> Value {
+    let encrypted = kind.encrypted(security);
+    json!({
+        "key": hex(key),
+        "key_id": key_id,
+        "kind": kind.as_u8(),
+        "seq": 1,
+        "security": if security == Security::Seal { "seal" } else { "mac" },
+        "encrypted": encrypted,
+        "keyexpr": PAIR_KEY,
+        "body": hex(body),
+        "message": hex(message),
+    })
+}
+
+fn pair_vector() -> Value {
+    let names = [
+        "pair client static",
+        "pair server static",
+        "pair client ephemeral",
+        "pair server ephemeral",
+    ];
+    let [cs, ss, ce, se] = names.map(fixed);
+    let client = StaticKeypair::from_private(&mut { cs });
+    let server = StaticKeypair::from_private(&mut { ss });
+    let (tenant, session, server_name, client_name) = ("acme", "demo", "cartpole", "driver");
+    let prologue =
+        handshake::pair_prologue(tenant, session, server_name, client_name).expect("prologue");
+    let accept = codec::encode_channel_accept(&ChannelAccept {
+        profile: Profile::Pair,
+        server_kind: Some(ServerKind::Env),
+        generation: 1,
+        up_key_id: 1,
+        down_key_id: 2,
+        security: Some(Security::Mac),
+        limits: Some(ChannelLimits {
+            max_message_bytes: 64 << 20,
+            idle_timeout_ms: 30_000,
+            reply_window: 8,
+        }),
+        supports: Vec::new(),
+        requires: Vec::new(),
+        pair_revision: PAIR_REVISION,
+        wire_revision: WIRE_REVISION,
+    });
+    let (init, msg1) =
+        IkInitiator::start(&mut FixedRng(vec![ce]), &client, server.public(), &prologue)
+            .expect("msg1");
+    let resp = IkResponder::read_request(&mut FixedRng(vec![se]), &server, &prologue, &msg1)
+        .expect("read");
+    let (msg2, server_keys) = resp.accept(&accept).expect("msg2");
+    let (got, keys) = init.finish(&msg2).expect("finish");
+    assert_eq!(got, accept);
+    let h = *keys.handshake_hash();
+    let (_, _, _, up, down) = ik_direct(&cs, &ss, ce, se, &prologue, &accept);
+    let (mut c_tx, _) = keys.into_pair_client(1, 2, Security::Mac);
+    let (mut s_tx, _) = server_keys.into_pair_server(1, 2, Security::Mac);
+    let hello = codec::encode_channel_request(&ChannelRequest::new(
+        1,
+        0,
+        ChannelOp::Hello(ChannelHello::default()),
+    ));
+    let call = codec::encode_channel_request(&ChannelRequest::new(
+        2,
+        0,
+        ChannelOp::Call(Operation::Env(LockstepRequest {
+            request_id: 0,
+            op: LockstepOp::Render(0),
+        })),
+    ));
+    let welcome = codec::encode_channel_reply(&ChannelReply {
+        request_id: 1,
+        result: Ok(Some(ChannelBody::Welcome(1))),
+        index: 0,
+        last: true,
+        sent_ns: 0,
+    });
+    let answer = codec::encode_channel_reply(&ChannelReply {
+        request_id: 2,
+        result: Ok(Some(ChannelBody::Answer(Answer::Env(LockstepResponse {
+            request_id: 0,
+            result: LockstepResult::Frame(bytes::Bytes::from_static(b"png")),
+        })))),
+        index: 0,
+        last: true,
+        sent_ns: 0,
+    });
+    let mut sealed = Vec::new();
+    for (kind, body) in [
+        (Kind::ChannelControl, &hello),
+        (Kind::ChannelRequest, &call),
+    ] {
+        let message = c_tx.seal(kind, PAIR_KEY, body).expect("seal");
+        sealed.push(pair_sealed(&up, 1, kind, Security::Mac, body, &message));
+    }
+    for (kind, body) in [
+        (Kind::ChannelNotice, &welcome),
+        (Kind::ChannelReply, &answer),
+    ] {
+        let message = s_tx.seal(kind, PAIR_KEY, body).expect("seal");
+        sealed.push(pair_sealed(&down, 2, kind, Security::Mac, body, &message));
+    }
+    json!({
+        "inputs": {
+            "client_static": names[0], "server_static": names[1],
+            "client_ephemeral": names[2], "server_ephemeral": names[3],
+        },
+        "client_static_private": hex(&cs),
+        "server_static_private": hex(&ss),
+        "client_ephemeral_private": hex(&ce),
+        "server_ephemeral_private": hex(&se),
+        "tenant": tenant,
+        "session": session,
+        "server": server_name,
+        "client": client_name,
+        "prologue": hex(&prologue),
+        "msg1": hex(&msg1),
+        "accept": hex(&accept),
+        "msg2": hex(&msg2),
+        "handshake_hash": hex(&h),
+        "k_up": hex(&up),
+        "k_down": hex(&down),
+        "sealed": sealed,
+    })
+}
+
 fn exchange_id() -> [u8; 16] {
     fixed("pair exchange")[..16].try_into().expect("16")
 }
@@ -520,6 +664,7 @@ fn generate() -> Value {
         "signed_view": signed_view_vector(),
         "ik": ik_vector(),
         "pairing": pairing_vector(),
+        "pair": pair_vector(),
     })
 }
 
@@ -546,7 +691,14 @@ fn this_build_reproduces_the_vectors() {
 
 #[test]
 fn sealed_vectors_match_chacha20poly1305_directly() {
-    for v in load()["sealed"].as_array().expect("array") {
+    let vectors = load();
+    let pair = vectors["pair"]["sealed"].as_array().expect("array");
+    for v in vectors["sealed"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .chain(pair)
+    {
         let key = unhex32(&v["key"]);
         let kind = u8::try_from(int(&v["kind"])).expect("u8");
         let key_id = u32::try_from(int(&v["key_id"])).expect("u32");
@@ -720,6 +872,58 @@ fn the_ik_vector_matches_snow_directly() {
     assert_eq!(
         r.initiator_static().to_vec(),
         unhex(&v["participant_static_public"])
+    );
+}
+
+#[test]
+fn the_pair_vector_matches_snow_directly() {
+    let v = &load()["pair"];
+    let mut prologue = lp(b"rlmesh/v2 handshake");
+    for field in ["tenant", "session"] {
+        prologue.extend_from_slice(&lp(text(&v[field]).as_bytes()));
+    }
+    prologue.extend_from_slice(&lp(b"pair"));
+    for field in ["server", "client"] {
+        prologue.extend_from_slice(&lp(text(&v[field]).as_bytes()));
+    }
+    assert_eq!(prologue, unhex(&v["prologue"]));
+    let (cs, ss) = (
+        unhex32(&v["client_static_private"]),
+        unhex32(&v["server_static_private"]),
+    );
+    let (ce, se) = (
+        unhex32(&v["client_ephemeral_private"]),
+        unhex32(&v["server_ephemeral_private"]),
+    );
+    let accept = unhex(&v["accept"]);
+    let (msg1, msg2, h, up, down) = ik_direct(&cs, &ss, ce, se, &prologue, &accept);
+    assert_eq!(msg1, unhex(&v["msg1"]));
+    assert_eq!(msg2, unhex(&v["msg2"]));
+    assert_eq!(h, unhex(&v["handshake_hash"]));
+    assert_eq!(up, unhex32(&v["k_up"]));
+    assert_eq!(down, unhex32(&v["k_down"]));
+    let accept = codec::decode_channel_accept(&accept).expect("accept");
+    assert_eq!(accept.profile, Profile::Pair);
+    let kinds: Vec<u64> = v["sealed"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|s| int(&s["kind"]))
+        .collect();
+    assert_eq!(kinds, [26, 24, 27, 25]);
+
+    let session_prologue = handshake::prologue(
+        text(&v["tenant"]),
+        text(&v["session"]),
+        0,
+        text(&v["client"]),
+    )
+    .expect("prologue");
+    let server = StaticKeypair::from_private(&mut { ss });
+    assert!(
+        IkResponder::read_request(&mut FixedRng(vec![se]), &server, &session_prologue, &msg1)
+            .is_err(),
+        "a pair msg 1 never authenticates under a session prologue"
     );
 }
 
