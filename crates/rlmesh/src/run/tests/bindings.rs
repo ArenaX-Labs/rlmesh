@@ -488,6 +488,9 @@ impl RunHooks for Transforms {
         };
         Ok(Some(Value::Int(observation + 1)))
     }
+    fn transforms_actions(&self) -> Option<String> {
+        Some("the test's transform".into())
+    }
     fn transform_action(
         &mut self,
         episode: i64,
