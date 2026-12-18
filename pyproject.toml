@@ -60,14 +60,11 @@ executionEnvironments = [
 ]
 
 [tool.pytest.ini_options]
-addopts = "-m 'not perf and not docker' -rs --strict-markers"
+addopts = "-m 'not docker' -rs --strict-markers"
 xfail_strict = true
 timeout = 120
 timeout_method = "signal"
-markers = [
-  "perf: a wall-clock budget (mise run test:python:perf)",
-  "docker: runs real containers on this Docker host (mise run test:sandbox:docker)",
-]
+markers = ["docker: runs real containers on this Docker host (mise run test:sandbox:docker)"]
 pythonpath = [
   ".",
   "tools/rlmesh_api_surface/src",

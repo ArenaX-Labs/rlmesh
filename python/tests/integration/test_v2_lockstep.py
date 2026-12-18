@@ -327,7 +327,6 @@ def test_a_lockstep_robot_holds_its_commands_to_its_declared_limits() -> None:
             robot.close()
 
 
-@pytest.mark.perf
 def test_a_remote_env_view_step_is_not_delayed_by_the_signal_poll() -> None:
     import statistics
 

@@ -16,13 +16,12 @@ CI does not build or test the entries marked `ci = false` in `registry.toml`: th
 
 ## Test sets apart from the default
 
-| Task                      | What it runs                                                                                                                                                                                           |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `test:python:perf`        | The tests marked `perf`, which hold a wall-clock budget. A busy machine fails them whatever the code does, so other runs leave them out (`addopts` in `pyproject.toml`) and `test:ci` runs them alone. |
-| `test:rust:slow`          | The Rust tests that need tens of seconds. They are `#[ignore]`d with a reason that names this task.                                                                                                    |
-| `test:python:conformance` | The gates other code is measured against. See [the Gymnasium gate](#the-gymnasium-gate).                                                                                                               |
-| `test:python:mujoco`      | The Gymnasium gate's two MuJoCo rows, with the `mujoco` dependency group installed for this run only. `release:check` runs it, so a release cannot ship without them.                                  |
-| `check:windows`           | A type check of the extension crate for Windows. See [the Windows check](#the-windows-check).                                                                                                          |
+| Task                      | What it runs                                                                                                                                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test:rust:slow`          | The Rust tests that need tens of seconds. They are `#[ignore]`d with a reason that names this task.                                                                   |
+| `test:python:conformance` | The gates other code is measured against. See [the Gymnasium gate](#the-gymnasium-gate).                                                                              |
+| `test:python:mujoco`      | The Gymnasium gate's two MuJoCo rows, with the `mujoco` dependency group installed for this run only. `release:check` runs it, so a release cannot ship without them. |
+| `check:windows`           | A type check of the extension crate for Windows. See [the Windows check](#the-windows-check).                                                                         |
 
 ### The Gymnasium gate
 
@@ -101,7 +100,7 @@ Each crate's `[mutants.*]` entry lists the nextest arguments its mutants run und
 
 ## What CI runs
 
-`test:ci` is the one test entry point CI runs after `check`. It runs `test` (which includes the conformance run), the API surface tests, the perf budgets, the slow Rust tests, the example programs, and the tool and system harness tests. Then it builds a local wheel and runs the installed-artifact system profile against it.
+`test:ci` is the one test entry point CI runs after `check`. It runs `test` (which includes the conformance run), the API surface tests, the slow Rust tests, the example programs, and the tool and system harness tests. Then it builds a local wheel and runs the installed-artifact system profile against it.
 
 `mise run ci` runs the pull request job's three tasks in order: `check`, `test:ci` and `test:cpp:package`.
 
