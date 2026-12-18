@@ -34,13 +34,15 @@ use crate::run::runtime::telemetry::Aggregator;
 /// The variable that turns plays off (`0`).
 pub(crate) const PLAY_SWITCH: &str = "RLMESH_ENV_PLAY";
 
-/// The reply bytes one play aims to stay within: a quarter of the pair's 64 MiB reply window
-/// (the hard limit a retry can still read), divided between the route's groups, which share
-/// one connection. The rest is headroom for what the estimate cannot know, such as infos.
+/// The reply bytes a route's plays aim to stay within together: a quarter of the pair's 64 MiB
+/// reply window (the hard limit a retry can still read), divided between the route's groups,
+/// which share one connection. The rest is headroom for what the estimate cannot know, such as
+/// infos.
 const PLAY_REPLY_BUDGET: u64 = 16 << 20;
-const REPLY_WINDOW: u64 = 64 << 20;
 /// The request bytes one play may carry: a quarter of the pair's 64 MiB request limit.
 const PLAY_REQUEST_BUDGET: u64 = 16 << 20;
+/// The pair's request limit: no request may carry more.
+const REQUEST_LIMIT: u64 = 64 << 20;
 /// The bytes a render is taken to weigh, per lane, when the observation is smaller.
 const RENDER_FLOOR: u64 = 64 << 10;
 /// The most bytes one reply of a play holds before the env sends it.
@@ -243,7 +245,7 @@ where
         };
         Ok(Transport::Plays(StreamPlan {
             observe_every: needs.every_tick || self.deliver_history,
-            budget: PLAY_REPLY_BUDGET.min(REPLY_WINDOW / groups),
+            budget: PLAY_REPLY_BUDGET / groups,
         }))
     }
 
@@ -494,6 +496,7 @@ where
             }
             let mut actions = vec![dispatched.action.clone()];
             actions.extend(self.upcoming(&groups[gid], count.saturating_sub(1))?);
+            block_fits(count, actions.iter().map(|action| leaf_bytes(action)).sum())?;
             if actions.len() != count {
                 return Err(RuntimeError::Protocol(format!(
                     "step {}: the model's chunk left {} actions for the env's chunk of {count} \
@@ -900,4 +903,31 @@ fn spawn_tick_wait<E: Send + 'static>(
             tick,
         }
     });
+}
+
+/// Refuses, before it is sent, an env's chunk of `count` actions whose plan, `bytes` long, is
+/// more than one request may carry.
+fn block_fits(count: usize, bytes: u64) -> Result<(), RuntimeError> {
+    if bytes <= REQUEST_LIMIT {
+        return Ok(());
+    }
+    Err(RuntimeError::InvalidSpec(format!(
+        "the env takes its chunk of {count} actions in one plan, {bytes} bytes, more than one \
+         request may carry ({REQUEST_LIMIT} bytes): give the env a smaller chunk or smaller \
+         actions"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_chunk_too_big_for_one_request_is_refused_naming_its_size_and_the_limit() {
+        assert!(super::block_fits(16, 64 << 20).is_ok());
+        let refused = super::block_fits(16, 80 << 20).unwrap_err().to_string();
+        assert!(
+            refused.contains("16 actions") && refused.contains("83886080 bytes"),
+            "{refused}"
+        );
+        assert!(refused.contains("67108864 bytes"), "{refused}");
+    }
 }
