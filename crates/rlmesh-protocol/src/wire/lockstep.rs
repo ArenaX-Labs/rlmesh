@@ -88,7 +88,8 @@ pub struct LockstepReply {
 pub struct LockstepPlay {
     /// The lanes; empty is every lane.
     pub lanes: Vec<u32>,
-    /// The ticks these lanes have played since their last reset, as the driver counts them.
+    /// The ticks these lanes have played since their last reset request, as the driver counts
+    /// them.
     pub start: u64,
     /// The ticks the env may play.
     pub count: u32,
@@ -96,19 +97,24 @@ pub struct LockstepPlay {
     pub commands: Vec<PartValues>,
     /// Every tick carries the lanes' observation.
     pub observe_every: bool,
-    /// Offsets that carry an observation and are sent the moment they are played, ascending.
+    /// Offsets whose observation the driver needs at once, ascending.
     pub observe_at: Vec<u32>,
-    /// Every tick carries a render of each lane in `render_lanes`.
-    pub render_every: bool,
-    /// Offsets that carry a render of each lane in `render_lanes`, ascending.
-    pub render_at: Vec<u32>,
-    /// The lanes rendered.
-    pub render_lanes: Vec<u32>,
-    /// Ticks waiting to be sent go once they hold this many bytes (0: every tick on its own).
-    pub pack_bytes: u32,
-    /// The env's chunk (0 or 1: none): each block of this many actions, counted from offset 0,
-    /// is handed to the env's plan before its first tick.
-    pub plan_every: u32,
+    /// The lanes to render right after each listed tick, ascending by tick.
+    pub renders: Vec<TickLanes>,
+    /// The longest the env may hold a played tick before sending it, in microseconds (0: the
+    /// env's own bound).
+    pub max_hold_us: u32,
+    /// The most bytes one reply may hold before it is sent (0: the env's own bound).
+    pub max_reply_bytes: u32,
+}
+
+/// The lanes to render after one tick of a play.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TickLanes {
+    /// Its offset in the play.
+    pub tick: u32,
+    /// The lanes.
+    pub lanes: Vec<u32>,
 }
 
 /// One tick's observation slabs.

@@ -766,6 +766,7 @@ mod play {
             count,
             commands: commands(gym, &vec![1.0; rows], lanes.len().max(1)),
             observe_every: true,
+            max_reply_bytes: 1,
             ..LockstepPlay::default()
         }
     }
@@ -1172,7 +1173,7 @@ mod play {
                 &actions,
                 crate::lockstep::PlayAsks {
                     observe_every: true,
-                    pack_bytes: 1 << 20,
+                    max_reply_bytes: 1 << 20,
                     ..crate::lockstep::PlayAsks::default()
                 },
                 &mut |tick| {

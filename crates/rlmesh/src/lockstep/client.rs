@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh_session::wire::{
     ChannelId, EndpointTiming, Epoch, LeaseToken, LockstepPlan, LockstepPlay, LockstepReset,
-    LockstepStep, LockstepTicks, PartValues, PlayEnd,
+    LockstepStep, LockstepTicks, PartValues, PlayEnd, PlayStop, TickLanes,
 };
 use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{MetaMap, SpaceSpec, SpaceValue};
@@ -91,16 +91,13 @@ pub struct PlayAsks {
     pub observe_every: bool,
     /// Offsets that carry the observation and leave at once, ascending.
     pub observe_at: Vec<u32>,
-    /// Every tick carries a render of each lane in `render_lanes`.
-    pub render_every: bool,
-    /// Offsets that carry a render of each lane in `render_lanes`, ascending.
-    pub render_at: Vec<u32>,
-    /// The lanes rendered.
-    pub render_lanes: Vec<u32>,
-    /// Ticks are sent once they hold this many bytes (0: each on its own).
-    pub pack_bytes: u32,
-    /// The env's chunk (0 or 1: none), handed to its plan a block at a time.
-    pub plan_every: u32,
+    /// The lanes to render right after each listed tick, ascending by tick.
+    pub renders: Vec<TickLanes>,
+    /// The longest the env may hold a played tick before sending it, in microseconds (0: the
+    /// env's own bound).
+    pub max_hold_us: u32,
+    /// The most bytes one reply may hold (0: the env's own bound).
+    pub max_reply_bytes: u32,
 }
 
 /// What a driver holds for its run: the session participant whose lease
@@ -341,17 +338,24 @@ impl LockstepClient {
         })
     }
 
-    /// Whether the env plays chunks of ticks and takes plans, and its actions can be carried
-    /// several ticks to a request (no part of variable size).
+    /// Whether the env plays chunks of ticks, and its actions can be carried several ticks to
+    /// a request (no part of variable size).
     pub fn plays(&self) -> bool {
-        self.inner.link.plays()
-            && self
-                .inner
-                .map
-                .action
-                .parts
-                .iter()
-                .all(|part| part.layout.stride().is_some())
+        self.inner.link.plays() && self.fixed_actions()
+    }
+
+    /// Whether the env takes plans, and its actions can be carried several to a request.
+    pub fn plans(&self) -> bool {
+        self.inner.link.plans() && self.fixed_actions()
+    }
+
+    fn fixed_actions(&self) -> bool {
+        self.inner
+            .map
+            .action
+            .parts
+            .iter()
+            .all(|part| part.layout.stride().is_some())
     }
 
     fn commands(&self, actions: &[Vec<Bytes>], width: usize) -> Result<Vec<PartValues>, GymError> {
@@ -408,23 +412,27 @@ impl LockstepClient {
                 .map_err(|_| GymError::Value(format!("{} actions in a play", actions.len())))?,
             commands: self.commands(actions, width)?,
             observe_every: asks.observe_every,
-            observe_at: asks.observe_at,
-            render_every: asks.render_every,
-            render_at: asks.render_at,
-            render_lanes: asks.render_lanes,
-            pack_bytes: asks.pack_bytes,
-            plan_every: asks.plan_every,
+            observe_at: asks.observe_at.clone(),
+            renders: asks.renders.clone(),
+            max_hold_us: asks.max_hold_us,
+            max_reply_bytes: asks.max_reply_bytes,
         };
+        let count = play.count;
         let mut sink = Ticks {
             client: self,
             width,
             out,
+            asks,
+            next: 0,
+            ended: false,
+            unseen: None,
         };
         let last = self.inner.link.play(play, &mut sink).await?;
         let end = last
             .end
             .ok_or_else(|| GymError::Malformed("a play's last reply has no end".into()))?;
         sink.send(last)?;
+        sink.check_end(end, count)?;
         Ok(end)
     }
 
@@ -492,11 +500,95 @@ struct Ticks<'a, 'o> {
     client: &'a LockstepClient,
     width: usize,
     out: &'o mut (dyn FnMut(LeafTick) -> Result<(), GymError> + Send),
+    asks: PlayAsks,
+    /// The offset the next tick must have.
+    next: u32,
+    /// A tick so far ended an episode.
+    ended: bool,
+    /// The last tick handed on carried no observation.
+    unseen: Option<u32>,
+}
+
+impl Ticks<'_, '_> {
+    fn bad(why: String) -> GymError {
+        GymError::Malformed(format!("a play's reply {why}"))
+    }
+
+    fn check(&mut self, tick: &LeafTick) -> Result<(), GymError> {
+        if tick.offset != self.next {
+            return Err(Self::bad(format!(
+                "carries tick {} where tick {} comes next",
+                tick.offset, self.next
+            )));
+        }
+        if self.ended {
+            return Err(Self::bad(format!(
+                "carries tick {} after an episode ended",
+                tick.offset
+            )));
+        }
+        let needed =
+            self.asks.observe_every || self.asks.observe_at.binary_search(&tick.offset).is_ok();
+        if needed && tick.observation.is_none() {
+            return Err(Self::bad(format!(
+                "leaves out the observation of tick {}, which the driver asked for",
+                tick.offset
+            )));
+        }
+        let asked: &[u32] = self
+            .asks
+            .renders
+            .iter()
+            .find(|ask| ask.tick == tick.offset)
+            .map_or(&[], |ask| ask.lanes.as_slice());
+        if let Some((lane, _)) = tick.renders.iter().find(|(lane, _)| !asked.contains(lane)) {
+            return Err(Self::bad(format!(
+                "renders lane {lane} after tick {}, which the driver did not ask for",
+                tick.offset
+            )));
+        }
+        self.unseen = tick.observation.is_none().then_some(tick.offset);
+        self.ended = tick
+            .terminated
+            .iter()
+            .chain(&tick.truncated)
+            .any(|&done| done);
+        self.next += 1;
+        Ok(())
+    }
+
+    fn check_end(&self, end: PlayEnd, count: u32) -> Result<(), GymError> {
+        if end.played != self.next {
+            return Err(Self::bad(format!(
+                "ends after {} ticks and carried {}",
+                end.played, self.next
+            )));
+        }
+        if let Some(tick) = self.unseen.filter(|_| self.next > 0) {
+            return Err(Self::bad(format!(
+                "leaves out the observation of tick {tick}, the one it stopped at"
+            )));
+        }
+        let consistent = match end.stop {
+            PlayStop::Count => end.played == count && !self.ended,
+            PlayStop::EpisodeEnd => self.ended,
+            PlayStop::NotContinuous => end.played == 0,
+            PlayStop::Unspecified => false,
+        };
+        if !consistent {
+            return Err(Self::bad(format!(
+                "stops with {:?} after {} of {count} ticks",
+                end.stop, end.played
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl TickOut for Ticks<'_, '_> {
     fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError> {
         for tick in self.client.ticks(ticks, self.width)? {
+            self.check(&tick)?;
             (self.out)(tick)?;
         }
         Ok(())

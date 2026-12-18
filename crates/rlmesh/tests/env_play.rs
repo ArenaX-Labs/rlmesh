@@ -57,6 +57,7 @@ struct Playing<E> {
     inner: E,
     asked: Arc<Asked>,
     lane_ticks: Arc<Mutex<Vec<u64>>>,
+    chunk: usize,
 }
 
 impl<E> Playing<E> {
@@ -65,6 +66,7 @@ impl<E> Playing<E> {
             inner,
             asked: Arc::default(),
             lane_ticks: Arc::new(Mutex::new(vec![0; lanes])),
+            chunk: 1,
         }
     }
 
@@ -107,6 +109,10 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
         true
     }
 
+    fn plans(&self) -> bool {
+        true
+    }
+
     async fn play(
         &mut self,
         request: EnvPlayRequest,
@@ -115,9 +121,9 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
         use rlmesh_protocol::wire::PlayStop;
         self.asked.plays.fetch_add(1, Ordering::SeqCst);
         let count = request.actions.len();
-        let every = (request.plan_every as usize).max(1);
+        let every = self.chunk.max(1);
         for (offset, action) in request.actions.iter().enumerate() {
-            if request.plan_every > 1 && offset % every == 0 {
+            if every > 1 && offset % every == 0 {
                 let block = request.actions[offset..count.min(offset + every)].to_vec();
                 self.plan(request.env_indices.clone(), block).await?;
             }
@@ -139,15 +145,12 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
             } else {
                 step.observation = Vec::new();
             }
-            let renders = if request.render_at.contains(&(offset as u32)) {
-                request
-                    .render_lanes
-                    .iter()
-                    .map(|&lane| (lane, self.frame(lane)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let renders = request
+                .renders
+                .iter()
+                .filter(|(tick, _)| *tick == offset as u32)
+                .flat_map(|(_, lanes)| lanes.iter().map(|&lane| (lane, self.frame(lane))))
+                .collect();
             let tick = RuntimeEnvTick {
                 offset: offset as u32,
                 step,
@@ -274,7 +277,8 @@ async fn run(
 ) -> Ran {
     switch(plays);
     let echo = EchoVectorEnv::new(0, shape.lengths.to_vec());
-    let env = Playing::new(echo.clone(), shape.lengths.len());
+    let mut env = Playing::new(echo.clone(), shape.lengths.len());
+    env.chunk = pace.env_chunk as usize;
     let asked = Arc::clone(&env.asked);
     let model = EchoModel {
         chunk: pace.every as usize,

@@ -142,8 +142,25 @@ pub struct GymEnv {
     map: GymMap,
     num_envs: usize,
     tee: Option<Tee>,
-    played: std::sync::Mutex<Vec<u64>>,
+    lanes: std::sync::Mutex<Vec<LaneTicks>>,
+    chunk: usize,
 }
+
+/// One lane's count, as plays are checked against it.
+#[derive(Clone, Copy, Debug, Default)]
+struct LaneTicks {
+    /// Ticks played since the lane's last reset request.
+    played: u64,
+    /// Ticks of the lane's running episode.
+    episode: u64,
+    /// The lane's last tick ended its episode, and no step or reset followed.
+    ended: bool,
+}
+
+/// How long a played tick waits to be sent at most when the driver names no bound.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(10);
+/// The most bytes a reply holds when the driver names no bound.
+const REPLY_BYTES: usize = 4 << 20;
 
 impl GymEnv {
     /// Serves `env` with `map` (channels bound).
@@ -151,10 +168,11 @@ impl GymEnv {
         let num_envs = (map.info.contract.num_envs as usize).max(1);
         Self {
             env,
-            map,
             num_envs,
             tee: None,
-            played: std::sync::Mutex::new(vec![0; num_envs]),
+            lanes: std::sync::Mutex::new(vec![LaneTicks::default(); num_envs]),
+            chunk: crate::clock::declared_env_chunk(&map.info.contract).unwrap_or(1) as usize,
+            map,
         }
     }
 
@@ -230,38 +248,60 @@ impl GymEnv {
         map::pack(&self.map.observation, &leaves, lanes)
     }
 
-    fn played(&self) -> std::sync::MutexGuard<'_, Vec<u64>> {
-        self.played
+    fn ticks(&self) -> std::sync::MutexGuard<'_, Vec<LaneTicks>> {
+        self.lanes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Adds `ticks` to the ticks `lanes` (empty: every lane) played since their reset, or
-    /// zeroes them for `None`.
-    fn count(&self, lanes: &[u32], ticks: Option<u64>) {
-        let mut played = self.played();
-        let mut touch = |lane: usize| {
-            if let Some(count) = played.get_mut(lane) {
-                *count = ticks.map_or(0, |ticks| *count + ticks);
-            }
-        };
+    fn picked(&self, lanes: &[u32]) -> Vec<usize> {
         if lanes.is_empty() {
-            (0..self.num_envs).for_each(&mut touch);
+            (0..self.num_envs).collect()
         } else {
-            lanes.iter().for_each(|&lane| touch(lane as usize));
+            lanes.iter().map(|&lane| lane as usize).collect()
         }
     }
 
-    /// Whether every lane of `lanes` (empty: every lane) played `start` ticks since its reset.
-    fn continues(&self, lanes: &[u32], start: u64) -> bool {
-        let played = self.played();
-        if lanes.is_empty() {
-            played.iter().all(|&count| count == start)
-        } else {
-            lanes
-                .iter()
-                .all(|&lane| played.get(lane as usize) == Some(&start))
+    /// `lanes` (empty: every lane) were reset.
+    fn note_reset(&self, lanes: &[u32]) {
+        let mut ticks = self.ticks();
+        for lane in self.picked(lanes) {
+            if let Some(lane) = ticks.get_mut(lane) {
+                *lane = LaneTicks::default();
+            }
         }
+    }
+
+    /// `lanes` (empty: every lane) played one tick, row `k` ending its episode when `done[k]`.
+    /// A tick after an ended one is the env's own reset of that lane: its episode starts again.
+    fn note_step(&self, lanes: &[u32], done: &[bool]) {
+        let mut ticks = self.ticks();
+        for (row, lane) in self.picked(lanes).into_iter().enumerate() {
+            if let Some(lane) = ticks.get_mut(lane) {
+                lane.played += 1;
+                lane.episode = if lane.ended { 0 } else { lane.episode + 1 };
+                lane.ended = done.get(row).copied().unwrap_or(false);
+            }
+        }
+    }
+
+    /// Whether a play of `lanes` from `start` continues them: their count is there, none ended
+    /// its episode on its last tick, and the play starts on one of the env's chunk boundaries.
+    fn continues(&self, lanes: &[u32], start: u64) -> bool {
+        let ticks = self.ticks();
+        self.picked(lanes).into_iter().all(|lane| {
+            ticks.get(lane).is_some_and(|state| {
+                state.played == start
+                    && !state.ended
+                    && state.episode.is_multiple_of(self.chunk.max(1) as u64)
+            })
+        })
+    }
+
+    /// The tick of the episode the first of `lanes` is at.
+    fn episode_tick(&self, lanes: &[u32]) -> u64 {
+        let first = self.picked(lanes).first().copied().unwrap_or(0);
+        self.ticks().get(first).map_or(0, |lane| lane.episode)
     }
 
     /// `count × lanes` command rows, one action per lane per tick.
@@ -302,6 +342,18 @@ impl GymEnv {
         cancel: &CancellationToken,
     ) -> Result<LockstepTicks, GymError> {
         let lanes = self.width("subset step", &play.lanes, 0)?;
+        let picked = self.picked(&play.lanes);
+        if let Some(lane) = play
+            .renders
+            .iter()
+            .flat_map(|ask| &ask.lanes)
+            .find(|&&lane| !picked.contains(&(lane as usize)))
+        {
+            return Err(refused(
+                ErrorCode::InvalidAction,
+                format!("a play renders lane {lane}, which it does not play"),
+            ));
+        }
         if !self.continues(&play.lanes, play.start) {
             return Ok(LockstepTicks {
                 end: Some(PlayEnd {
@@ -311,72 +363,72 @@ impl GymEnv {
                 ..LockstepTicks::default()
             });
         }
+        let hold = match play.max_hold_us {
+            0 => HOLD,
+            us => std::time::Duration::from_micros(u64::from(us)),
+        };
+        let max_bytes = match play.max_reply_bytes {
+            0 => REPLY_BYTES,
+            bytes => bytes as usize,
+        };
         let decoded = std::time::Instant::now();
         let count = play.count as usize;
         let mut actions = self.actions(&play.commands, count, lanes)?;
         let mut decode_ns = ns(decoded.elapsed());
-        let plan_every = (play.plan_every as usize).max(1);
         let mut batch = Batch::new(0);
         for offset in 0..count {
             if cancel.is_cancelled() {
                 return Err(GymError::Closed("the play was cancelled".into()));
             }
+            if batch.held_past(hold) {
+                batch.flush(out)?;
+            }
             let tick = offset as u32;
             let started = std::time::Instant::now();
-            if play.plan_every > 1 && offset % plan_every == 0 {
-                let block = actions[offset..count.min(offset + plan_every)].to_vec();
-                if let Err(err) = self.env.plan(&play.lanes, block).await {
+            let mut plan_ns = None;
+            let chunk = self.chunk.max(1);
+            if chunk > 1 && self.episode_tick(&play.lanes).is_multiple_of(chunk as u64) {
+                let block = actions[offset..count.min(offset + chunk)].to_vec();
+                let planned = std::time::Instant::now();
+                let result = batch
+                    .hold(hold, out, self.env.plan(&play.lanes, block))
+                    .await?;
+                if let Err(err) = result {
                     batch.flush(out)?;
                     return Err(GymError::Env(err));
                 }
+                plan_ns = ns(planned.elapsed());
             }
             let called = std::time::Instant::now();
-            let step = match self
+            let stepping = self
                 .env
-                .step(&play.lanes, std::mem::take(&mut actions[offset]))
-                .await
-            {
+                .step(&play.lanes, std::mem::take(&mut actions[offset]));
+            let step = match batch.hold(hold, out, stepping).await? {
                 Ok(step) => step,
                 Err(err) => {
                     batch.flush(out)?;
                     return Err(GymError::Env(err));
                 }
             };
-            let user_ns = ns(called.elapsed());
-            self.count(&play.lanes, Some(1));
-            let ended = step
-                .terminated
-                .iter()
-                .chain(&step.truncated)
-                .take(lanes * 2)
-                .any(|&done| done);
+            let user_ns = ns(called.elapsed()).map(|user| user + plan_ns.unwrap_or(0));
+            let done: Vec<bool> = (0..lanes)
+                .map(|row| {
+                    step.terminated.get(row).copied().unwrap_or(false)
+                        || step.truncated.get(row).copied().unwrap_or(false)
+                })
+                .collect();
+            self.note_step(&play.lanes, &done);
+            let ended = done.iter().any(|&d| d);
             let last = ended || offset + 1 == count;
             let encoded = std::time::Instant::now();
-            let mut bytes = lanes * 10;
-            if play.observe_every || last || play.observe_at.binary_search(&tick).is_ok() {
-                let parts = tagged(
-                    &self.map.observation,
-                    self.observations(&step.observations, lanes)?,
-                );
-                bytes += parts.iter().map(|part| part.payload.len()).sum::<usize>();
-                batch.observations.push(TickParts { tick, parts });
-            }
-            let rendered = play.render_every || play.render_at.binary_search(&tick).is_ok();
-            if rendered {
-                for &lane in &play.render_lanes {
-                    let png = match self.env.render(lane).await {
-                        Ok(png) => png.map(Bytes::from).unwrap_or_default(),
-                        Err(err) => {
-                            batch.flush(out)?;
-                            return Err(GymError::Env(err));
-                        }
-                    };
-                    bytes += png.len();
-                    batch.renders.push(TickRender { tick, lane, png });
+            let staged = match self.stage(&play, &step, tick, last, lanes).await {
+                Ok(staged) => staged,
+                Err(err) => {
+                    batch.flush(out)?;
+                    return Err(err);
                 }
-            }
+            };
             let info = meta_json::optional_to_json(step.info.as_ref());
-            bytes += info.len();
             batch.push(
                 &step,
                 lanes,
@@ -388,7 +440,7 @@ impl GymEnv {
                     encode_ns: ns(encoded.elapsed()),
                     ..EndpointTiming::default()
                 },
-                bytes,
+                staged,
             );
             if last {
                 return Ok(batch.finish(
@@ -401,12 +453,45 @@ impl GymEnv {
                 ));
             }
             let waited_on = play.observe_at.binary_search(&tick).is_ok()
-                || play.render_at.binary_search(&tick).is_ok();
-            if waited_on || batch.bytes >= play.pack_bytes as usize {
+                || play.renders.iter().any(|ask| ask.tick == tick);
+            if waited_on || batch.bytes >= max_bytes {
                 batch.flush(out)?;
             }
         }
         Err(GymError::Malformed("a play of no ticks".into()))
+    }
+
+    /// One tick's observation and renders, as the play asks, before any of it is committed.
+    async fn stage(
+        &self,
+        play: &LockstepPlay,
+        step: &Step,
+        tick: u32,
+        last: bool,
+        lanes: usize,
+    ) -> Result<Staged, GymError> {
+        let mut staged = Staged::default();
+        if play.observe_every || last || play.observe_at.binary_search(&tick).is_ok() {
+            let parts = tagged(
+                &self.map.observation,
+                self.observations(&step.observations, lanes)?,
+            );
+            staged.bytes += parts.iter().map(|part| part.payload.len()).sum::<usize>();
+            staged.observation = Some(TickParts { tick, parts });
+        }
+        for ask in play.renders.iter().filter(|ask| ask.tick == tick) {
+            for &lane in &ask.lanes {
+                if let Some(png) = self.env.render(lane).await.map_err(GymError::Env)? {
+                    staged.bytes += png.len();
+                    staged.renders.push(TickRender {
+                        tick,
+                        lane,
+                        png: Bytes::from(png),
+                    });
+                }
+            }
+        }
+        Ok(staged)
     }
 
     async fn reset(&self, reset: LockstepReset) -> Result<LockstepReply, GymError> {
@@ -420,7 +505,7 @@ impl GymEnv {
             .reset(&reset.lanes, seeds, options)
             .await
             .map_err(GymError::Env)?;
-        self.count(&reset.lanes, None);
+        self.note_reset(&reset.lanes);
         let user_ns = ns(called.elapsed());
         let encoded = std::time::Instant::now();
         let slabs = self.observations(&ok.observations, lanes)?;
@@ -459,7 +544,13 @@ impl GymEnv {
             .step(&step.lanes, actions)
             .await
             .map_err(GymError::Env)?;
-        self.count(&step.lanes, Some(1));
+        let done: Vec<bool> = ok
+            .terminated
+            .iter()
+            .zip(&ok.truncated)
+            .map(|(terminated, truncated)| *terminated || *truncated)
+            .collect();
+        self.note_step(&step.lanes, &done);
         let user_ns = ns(called.elapsed());
         let encoded = std::time::Instant::now();
         let slabs = self.observations(&ok.observations, lanes)?;
@@ -529,6 +620,14 @@ impl LockstepHandler for GymEnv {
     }
 }
 
+/// One tick's observation and renders, encoded.
+#[derive(Default)]
+struct Staged {
+    observation: Option<TickParts>,
+    renders: Vec<TickRender>,
+    bytes: usize,
+}
+
 /// Ticks played and not sent yet.
 struct Batch {
     ticks: LockstepTicks,
@@ -538,6 +637,8 @@ struct Batch {
     observations: Vec<TickParts>,
     renders: Vec<TickRender>,
     bytes: usize,
+    /// When the oldest tick here was played.
+    oldest: Option<tokio::time::Instant>,
 }
 
 impl Batch {
@@ -553,6 +654,36 @@ impl Batch {
             observations: Vec::new(),
             renders: Vec::new(),
             bytes: 0,
+            oldest: None,
+        }
+    }
+
+    /// Whether the oldest tick here waited `hold` or longer.
+    fn held_past(&self, hold: std::time::Duration) -> bool {
+        self.oldest.is_some_and(|oldest| oldest.elapsed() >= hold)
+    }
+
+    /// Awaits `work`, sending the ticks here once the oldest has waited `hold`, so no played
+    /// tick waits behind a slow step.
+    async fn hold<T>(
+        &mut self,
+        hold: std::time::Duration,
+        out: &mut (dyn TickOut + '_),
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, GymError> {
+        tokio::pin!(work);
+        loop {
+            let due = self.oldest.map(|oldest| oldest + hold);
+            tokio::select! {
+                biased;
+                done = &mut work => return Ok(done),
+                () = async {
+                    match due {
+                        Some(due) => tokio::time::sleep_until(due).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.flush(out)?,
+            }
         }
     }
 
@@ -562,8 +693,12 @@ impl Batch {
         lanes: usize,
         info: String,
         timing: EndpointTiming,
-        bytes: usize,
+        staged: Staged,
     ) {
+        let bytes = staged.bytes + lanes * 10 + info.len();
+        self.observations.extend(staged.observation);
+        self.renders.extend(staged.renders);
+        self.oldest.get_or_insert_with(tokio::time::Instant::now);
         self.reward
             .extend_from_slice(&rewards_bytes(&step.rewards, lanes));
         self.terminated

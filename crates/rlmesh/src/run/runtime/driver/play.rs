@@ -38,8 +38,10 @@ pub(crate) const PLAY_SWITCH: &str = "RLMESH_ENV_PLAY";
 /// window, divided between the route's groups, which share one connection.
 const PLAY_REPLY_BUDGET: u64 = 16 << 20;
 const REPLY_WINDOW: u64 = 64 << 20;
-/// Ticks the env holds back are sent once they reach this many bytes.
-const PACK_BYTES: u32 = 256 << 10;
+/// The most bytes one reply of a play holds before the env sends it.
+const REPLY_BYTES: u32 = 256 << 10;
+/// The longest the env may hold a played tick, at most: a tenth of the step deadline below it.
+const MAX_HOLD: Duration = Duration::from_millis(10);
 /// The bytes a tick carries besides its observation: rewards, flags, an info and a timing.
 const TICK_OVERHEAD: u64 = 96;
 
@@ -131,7 +133,7 @@ where
                     self.spec.num_envs
                 ));
             }
-            if !self.env.plays() {
+            if !self.env.plans() {
                 return refused(format!(
                     "the env plays {env_chunk} ticks per chunk and needs them ahead, and this \
                      link cannot hand them over: serve it on the pair with a build of this release"
@@ -148,6 +150,7 @@ where
         let seeded = !self.spec.episode_seeds.is_empty() || self.spec.base_seed.is_some();
         let plays = switched_on()
             && self.env.plays()
+            && (env_chunk == 1 || self.env.plans())
             && self.scheduled
             && self.schedule.replan_every() > 1
             && needs.chunk_safe
@@ -470,15 +473,17 @@ where
     ) -> Result<(), RuntimeError> {
         let more = plan.count as usize - 1;
         let views = self.lane_views(&groups[gid], state);
-        let mut render_at = Vec::new();
-        let mut render_rows = std::collections::BTreeSet::new();
-        for offset in 0..plan.count {
-            let rows = self.render_lanes(&views, u64::from(offset));
-            if !rows.is_empty() {
-                render_at.push(offset);
-                render_rows.extend(rows);
-            }
-        }
+        let renders: Vec<(u32, Vec<u32>)> = (0..plan.count)
+            .filter_map(|offset| {
+                let rows = self.render_lanes(&views, u64::from(offset));
+                (!rows.is_empty()).then(|| {
+                    (
+                        offset,
+                        rows.iter().map(|&row| groups[gid].lanes[row]).collect(),
+                    )
+                })
+            })
+            .collect();
         if groups[gid].per_lane.is_empty() && self.hooks.stream_needs().transforms_actions {
             self.transform_ahead(&mut groups[gid], event, more).await?;
         }
@@ -497,11 +502,9 @@ where
             actions: actions.clone(),
             observe_every: stream.observe_every,
             observe_at: plan.observe_at,
-            render_every: false,
-            render_lanes: render_rows.iter().map(|&row| group.lanes[row]).collect(),
-            render_at,
-            pack_bytes: PACK_BYTES,
-            plan_every: plan.plan_every,
+            renders,
+            max_hold: MAX_HOLD.min(self.spec.limits.env_step_timeout / 10),
+            max_reply_bytes: REPLY_BYTES,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         group.play_generation += 1;

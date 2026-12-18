@@ -360,8 +360,13 @@ pub trait LockstepLink: Send + Sync + 'static {
     async fn render(&self, lane: u32, timeout: Option<Duration>)
     -> Result<Option<Bytes>, GymError>;
 
-    /// Whether the env plays chunks of ticks and takes plans.
+    /// Whether the env plays chunks of ticks.
     fn plays(&self) -> bool {
+        false
+    }
+
+    /// Whether the env takes plans.
+    fn plans(&self) -> bool {
         false
     }
 
@@ -426,6 +431,10 @@ impl LockstepLink for DirectLink {
     }
 
     fn plays(&self) -> bool {
+        self.0.upgrade().is_some_and(|handler| handler.plays())
+    }
+
+    fn plans(&self) -> bool {
         self.0.upgrade().is_some_and(|handler| handler.plays())
     }
 

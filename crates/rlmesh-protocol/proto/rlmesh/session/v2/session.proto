@@ -1260,7 +1260,9 @@ message LockstepRequest {
     LockstepProbe probe = 5;
     // What the env is (a pair only: the session's authority state carries it there).
     LockstepDescribe describe = 6;
-    // Plays a chunk of ticks (a pair env that states `env.play` only).
+    // Plays a chunk of ticks (a pair env that states `env.play` only). An env that chunks itself
+    // hands each of its chunks to its plan before the chunk's first tick, counted from the
+    // episode's reset; a play to it starts on such a boundary.
     LockstepPlay play = 7;
     // Hands an env that chunks itself its next actions (a pair env that states `env.chunk`
     // only): answered with an empty `obs`.
@@ -1598,8 +1600,10 @@ message ChannelWorking {}
 message LockstepPlay {
   // The lanes; empty = all. Lane-scoped like LockstepStep.lanes.
   repeated uint32 lanes = 1;
-  // The ticks these lanes have played since their last reset, as the driver counts them. A play
-  // that does not start where the env's count is gets PLAY_STOP_NOT_CONTINUOUS and plays nothing.
+  // The ticks these lanes have played since their last reset request, as the driver counts them
+  // (it does not restart when the env resets a lane itself). The env refuses with
+  // PLAY_STOP_NOT_CONTINUOUS, playing nothing, a play that does not start where its count is, or
+  // that follows a tick on which one of its lanes' episodes ended with no step or reset since.
   uint64 start = 2;
   // The ticks the env may play, 1 to 1024.
   uint32 count = 3;
@@ -1608,19 +1612,27 @@ message LockstepPlay {
   // Every tick carries the lanes' observation. Offset k is the tick of the k-th action
   // (0-based); the tick a play stops at always carries one.
   bool observe_every = 5;
-  // Offsets that carry an observation and are sent the moment they are played, ascending.
+  // Offsets whose observation the driver needs at once, ascending: each is sent the moment it is
+  // played.
   repeated uint32 observe_at = 6;
-  // The same for a PNG render of each lane in `render_lanes`, taken right after the tick.
-  bool render_every = 7;
-  repeated uint32 render_at = 8;
-  repeated uint32 render_lanes = 9;
-  // Ticks waiting to be sent go once they hold this many bytes (0: every tick on its own). A
-  // tick in observe_at or render_at, and the stopping tick, are sent at once.
-  uint32 pack_bytes = 10;
-  // The env's chunk (0 or 1: none). The env hands each block of `plan_every` actions, counted
-  // from offset 0, to its plan before playing the block's first tick; the last block may be
-  // shorter (a step cap).
-  uint32 plan_every = 11;
+  // The lanes to render right after each listed tick, ascending by tick; a render tick is sent at
+  // once. Every lane must be one of the play's lanes. A lane the env renders nothing for is left
+  // out of the reply.
+  repeated TickLanes renders = 7;
+  reserved 8, 9, 11;
+  // The longest the env may hold a played tick before sending it, in microseconds (0: the env's
+  // own bound, at most 10 ms). The env may pack ticks that are ready together, and sends at once
+  // a tick in observe_at or renders and the tick it stops at.
+  uint32 max_hold_us = 10;
+  // The most bytes one reply may hold before it is sent (0: the env's own bound, at most 4 MiB).
+  uint32 max_reply_bytes = 12;
+}
+
+// The lanes to render after one tick of a play.
+message TickLanes {
+  // Its offset in the play.
+  uint32 tick = 1;
+  repeated uint32 lanes = 2;
 }
 
 // One or more consecutive ticks of a play.

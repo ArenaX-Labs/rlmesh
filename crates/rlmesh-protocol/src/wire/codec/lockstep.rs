@@ -13,7 +13,7 @@ use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
 use crate::wire::lockstep::{
     LockstepOp, LockstepPlan, LockstepPlay, LockstepReply, LockstepRequest, LockstepReset,
     LockstepResponse, LockstepResult, LockstepStep, LockstepTicks, PartValues, PlayEnd, PlayStop,
-    TickParts, TickRender,
+    TickLanes, TickParts, TickRender,
 };
 use crate::wire::timing::EndpointTiming;
 
@@ -298,15 +298,25 @@ fn play_to_pb(play: &LockstepPlay) -> pb::LockstepPlay {
         commands: values_to_pb(&play.commands),
         observe_every: play.observe_every,
         observe_at: play.observe_at.clone(),
-        render_every: play.render_every,
-        render_at: play.render_at.clone(),
-        render_lanes: play.render_lanes.clone(),
-        pack_bytes: play.pack_bytes,
-        plan_every: play.plan_every,
+        renders: play
+            .renders
+            .iter()
+            .map(|r| pb::TickLanes {
+                tick: r.tick,
+                lanes: r.lanes.clone(),
+            })
+            .collect(),
+        max_hold_us: play.max_hold_us,
+        max_reply_bytes: play.max_reply_bytes,
     }
 }
 
-fn ascending_offsets(offsets: &[u32], count: u32, what: &str) -> Result<(), WireError> {
+fn ascending_offsets(
+    offsets: impl Iterator<Item = u32>,
+    count: u32,
+    what: &str,
+) -> Result<(), WireError> {
+    let offsets: Vec<u32> = offsets.collect();
     if offsets.windows(2).any(|w| w[0] >= w[1]) || offsets.last().is_some_and(|&o| o >= count) {
         return Err(WireError::malformed(
             "lockstep play",
@@ -323,8 +333,14 @@ fn play_from_pb(play: pb::LockstepPlay) -> Result<LockstepPlay, WireError> {
             format!("{} ticks, outside 1 to {MAX_PLAY_TICKS}", play.count),
         ));
     }
-    ascending_offsets(&play.observe_at, play.count, "observe_at")?;
-    ascending_offsets(&play.render_at, play.count, "render_at")?;
+    ascending_offsets(play.observe_at.iter().copied(), play.count, "observe_at")?;
+    ascending_offsets(play.renders.iter().map(|r| r.tick), play.count, "renders")?;
+    if play.renders.iter().any(|r| r.lanes.is_empty()) {
+        return Err(WireError::malformed(
+            "lockstep play",
+            "a render tick names no lane",
+        ));
+    }
     Ok(LockstepPlay {
         lanes: play.lanes,
         start: play.start,
@@ -332,11 +348,16 @@ fn play_from_pb(play: pb::LockstepPlay) -> Result<LockstepPlay, WireError> {
         commands: values_from_pb(play.commands),
         observe_every: play.observe_every,
         observe_at: play.observe_at,
-        render_every: play.render_every,
-        render_at: play.render_at,
-        render_lanes: play.render_lanes,
-        pack_bytes: play.pack_bytes,
-        plan_every: play.plan_every,
+        renders: play
+            .renders
+            .into_iter()
+            .map(|r| TickLanes {
+                tick: r.tick,
+                lanes: r.lanes,
+            })
+            .collect(),
+        max_hold_us: play.max_hold_us,
+        max_reply_bytes: play.max_reply_bytes,
     })
 }
 

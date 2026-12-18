@@ -335,6 +335,13 @@ impl RuntimeEnv for DrivenEnv {
         }
     }
 
+    fn plans(&self) -> bool {
+        match self {
+            Self::Lockstep(env) => env.plans(),
+            Self::Robot(env) => env.plans(),
+        }
+    }
+
     async fn play(
         &mut self,
         request: EnvPlayRequest,
@@ -497,6 +504,10 @@ impl RuntimeEnv for LockstepEnv {
         self.client.plays()
     }
 
+    fn plans(&self) -> bool {
+        self.client.plans()
+    }
+
     async fn play(
         &mut self,
         request: EnvPlayRequest,
@@ -505,11 +516,15 @@ impl RuntimeEnv for LockstepEnv {
         let asks = crate::lockstep::PlayAsks {
             observe_every: request.observe_every,
             observe_at: request.observe_at,
-            render_every: request.render_every,
-            render_at: request.render_at,
-            render_lanes: request.render_lanes,
-            pack_bytes: request.pack_bytes,
-            plan_every: request.plan_every,
+            renders: request
+                .renders
+                .into_iter()
+                .map(|(tick, lanes)| rlmesh_session::wire::TickLanes { tick, lanes })
+                .collect(),
+            max_hold_us: u32::try_from(request.max_hold.as_micros())
+                .unwrap_or(u32::MAX)
+                .max(1),
+            max_reply_bytes: request.max_reply_bytes,
         };
         let mut out = |tick: crate::lockstep::LeafTick| {
             let timing = tick.timing;

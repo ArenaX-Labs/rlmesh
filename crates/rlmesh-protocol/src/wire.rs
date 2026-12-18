@@ -82,7 +82,7 @@ pub use keys::SessionKeys;
 pub use lockstep::{
     LockstepDescription, LockstepOp, LockstepPlan, LockstepPlay, LockstepReply, LockstepRequest,
     LockstepReset, LockstepResponse, LockstepResult, LockstepStep, LockstepTicks, PartValues,
-    PlayEnd, PlayStop, TickParts, TickRender,
+    PlayEnd, PlayStop, TickLanes, TickParts, TickRender,
 };
 pub use model::{
     ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelOutcome, ModelReply, ModelRequest,

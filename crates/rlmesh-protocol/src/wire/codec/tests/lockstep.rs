@@ -195,11 +195,12 @@ fn plays_ticks_and_plans_round_trip() {
         commands: commands.clone(),
         observe_every: false,
         observe_at: vec![1],
-        render_every: false,
-        render_at: vec![2],
-        render_lanes: vec![2],
-        pack_bytes: 262_144,
-        plan_every: 3,
+        renders: vec![TickLanes {
+            tick: 2,
+            lanes: vec![2],
+        }],
+        max_hold_us: 5_000,
+        max_reply_bytes: 262_144,
     };
     let plan = LockstepPlan {
         lanes: Vec::new(),
@@ -271,7 +272,7 @@ fn plays_ticks_and_plans_round_trip() {
             LockstepPlay {
                 count,
                 observe_at: Vec::new(),
-                render_at: Vec::new(),
+                renders: Vec::new(),
                 ..play.clone()
             },
             "outside 1 to 1024"
@@ -286,10 +287,23 @@ fn plays_ticks_and_plans_round_trip() {
     ));
     assert!(refused(
         LockstepPlay {
-            render_at: vec![3],
+            renders: vec![TickLanes {
+                tick: 3,
+                lanes: vec![2],
+            }],
+            ..play.clone()
+        },
+        "renders must be ascending"
+    ));
+    assert!(refused(
+        LockstepPlay {
+            renders: vec![TickLanes {
+                tick: 1,
+                lanes: Vec::new(),
+            }],
             ..play
         },
-        "render_at must be ascending"
+        "names no lane"
     ));
     let short = |ticks: LockstepTicks, why: &str| {
         let response = LockstepResponse {

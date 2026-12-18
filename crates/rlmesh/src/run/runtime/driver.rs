@@ -110,15 +110,12 @@ pub struct EnvPlayRequest {
     pub observe_every: bool,
     /// Offsets whose observation the driver reads, ascending; the last tick always carries one.
     pub observe_at: Vec<u32>,
-    /// Every tick carries a render of each lane in `render_lanes`.
-    pub render_every: bool,
-    /// Offsets with a render of each lane in `render_lanes`, ascending.
-    pub render_at: Vec<u32>,
-    pub render_lanes: Vec<u32>,
-    /// Ticks the env holds back are sent once they reach this many bytes.
-    pub pack_bytes: u32,
-    /// The env's chunk (0 or 1: none), handed to its plan a block at a time.
-    pub plan_every: u32,
+    /// The lanes to render right after each listed offset, ascending by offset.
+    pub renders: Vec<(u32, Vec<u32>)>,
+    /// The longest the env may hold a played tick before sending it.
+    pub max_hold: Duration,
+    /// The most bytes one reply may hold before it is sent.
+    pub max_reply_bytes: u32,
 }
 
 /// One tick of a play: the env's answer as one step's, its observation empty when the play did
@@ -158,9 +155,13 @@ pub trait RuntimeEnv: Send {
         Ok(())
     }
 
-    /// Whether the env plays chunks of ticks for one request ([`Self::play`]) and takes plans
-    /// ([`Self::plan`]).
+    /// Whether the env plays chunks of ticks for one request ([`Self::play`]).
     fn plays(&self) -> bool {
+        false
+    }
+
+    /// Whether the env takes plans ([`Self::plan`]).
+    fn plans(&self) -> bool {
         false
     }
 

@@ -937,6 +937,7 @@ pub struct PairLink {
     closing: CancellationToken,
     robot: ParticipantId,
     plays: bool,
+    plans: bool,
 }
 
 fn gone(robot: &ParticipantId) -> GymError {
@@ -1156,6 +1157,10 @@ impl LockstepLink for PairLink {
         self.plays
     }
 
+    fn plans(&self) -> bool {
+        self.plans
+    }
+
     async fn play(
         &self,
         play: rlmesh_session::wire::LockstepPlay,
@@ -1241,6 +1246,10 @@ impl LockstepLink for HeldLink {
 
     fn plays(&self) -> bool {
         self.link.plays()
+    }
+
+    fn plans(&self) -> bool {
+        self.link.plans()
     }
 
     async fn play(
@@ -1449,8 +1458,8 @@ pub(crate) async fn reach(
         open: tokio::sync::RwLock::new(Some(connection)),
         closing: CancellationToken::new(),
         robot,
-        plays: supports.iter().any(|f| f == version::PAIR_ENV_PLAY)
-            && supports.iter().any(|f| f == version::PAIR_ENV_CHUNK),
+        plays: supports.iter().any(|f| f == version::PAIR_ENV_PLAY),
+        plans: supports.iter().any(|f| f == version::PAIR_ENV_CHUNK),
     });
     Ok(Some(Paired {
         keep: Some(Box::new(PairKeep(Some(link.clone())))),
