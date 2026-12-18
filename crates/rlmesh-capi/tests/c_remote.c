@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 static atomic_int failures;
 #define CHECK(x)                                                                                \
   do {                                                                                          \
@@ -59,6 +61,22 @@ static void* serve_model(void* arg) {
   o.cancel = s->cancel;
   s->status = rlmesh_model_serve(s->model, s->address, &o);
   return NULL;
+}
+static int ready_port(const char* path) {
+  struct timespec poll = {0, 10000000};
+  for (int tries = 0; tries < 3000; ++tries) {
+    FILE* file = fopen(path, "r");
+    if (file) {
+      char body[1024];
+      size_t got = fread(body, 1, sizeof(body) - 1, file);
+      fclose(file);
+      body[got] = '\0';
+      const char* port = strstr(body, "\"port\":");
+      if (port) return atoi(port + strlen("\"port\":"));
+    }
+    nanosleep(&poll, NULL);
+  }
+  return 0;
 }
 static char* text(RLMeshBytes bytes) {
   char* s = (char*)malloc(bytes.len + 1);
@@ -177,23 +195,20 @@ int main(void) {
   mv.workflow_edition = rlmesh_current_workflow_edition();
   RLMeshModel* model = NULL;
   CHECK(rlmesh_model_new(&mv, NULL, NULL, &model) == RLMESH_OK);
-  State hosting = {0, NULL};
-  RLMeshEnv* host_env = NULL;
-  CHECK(rlmesh_env_new(&ev, &hosting, &attrs, &host_env) == RLMESH_OK);
-  RLMeshEnvServerOptions ho = RLMESH_ENV_SERVER_OPTIONS_INIT;
-  ho.address = ":0/host";
-  RLMeshEnvServer* host = NULL;
-  CHECK(rlmesh_env_server_new(&host_env, 1, &ho, &host) == RLMESH_OK);
-  CHECK(rlmesh_env_server_start(host) == RLMESH_OK);
-  CHECK(rlmesh_env_server_address(host, &bytes) == RLMESH_OK);
-  char* host_address = text(bytes);
-  Serving work = {model, NULL, {0}, RLMESH_OK};
+  Serving work = {model, NULL, "127.0.0.1:0/policy", RLMESH_OK};
   CHECK(rlmesh_ext_cancel_token_new(&work.cancel) == RLMESH_OK);
-  snprintf(work.address, sizeof(work.address), "%.*s/policy",
-           (int)(strrchr(host_address, '/') - host_address), host_address);
+  char ready[256];
+  snprintf(ready, sizeof(ready), "%s/rlmesh-c-remote-%d.json",
+           getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+  CHECK(setenv("RLMESH_READY_FILE", ready, 1) == 0);
   pthread_t thread;
   CHECK(pthread_create(&thread, NULL, serve_model, &work) == 0);
-  CHECK(rlmesh_model_from_address(work.address, &served) == RLMESH_OK);
+  int port = ready_port(ready);
+  CHECK(port > 0);
+  CHECK(unsetenv("RLMESH_READY_FILE") == 0);
+  char served_at[64];
+  snprintf(served_at, sizeof(served_at), "127.0.0.1:%d/policy", port);
+  CHECK(rlmesh_model_from_address(served_at, &served) == RLMESH_OK);
   RLMeshModel* clone = NULL;
   CHECK(rlmesh_model_clone(served, &clone) == RLMESH_OK);
   rlmesh_model_free(served);
@@ -225,9 +240,6 @@ int main(void) {
   CHECK(work.status == RLMESH_ERR_CANCELLED);
   rlmesh_ext_cancel_token_free(work.cancel);
   rlmesh_model_free(model);
-  CHECK(rlmesh_env_server_shutdown(host) == RLMESH_OK);
-  rlmesh_env_server_free(host);
-  free(host_address);
   free(address);
   CHECK(rlmesh_env_server_shutdown(server) == RLMESH_OK);
   rlmesh_env_server_free(server);

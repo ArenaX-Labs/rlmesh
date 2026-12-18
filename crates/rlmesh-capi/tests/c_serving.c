@@ -475,11 +475,23 @@ static volatile sig_atomic_t host_ints;
 static void host_signal(int sig) {
   if (sig == SIGINT) ++host_ints;
 }
-static char served_at[256];
-static atomic_bool hosting;
+static char ready_file[256];
+static int served_port(void) {
+  FILE* file = fopen(ready_file, "r");
+  if (!file) return 0;
+  char text[1024];
+  size_t got = fread(text, 1, sizeof(text) - 1, file);
+  fclose(file);
+  text[got] = '\0';
+  const char* port = strstr(text, "\"port\":");
+  return port ? atoi(port + strlen("\"port\":")) : 0;
+}
 static void wait_served(State* s) {
   struct timespec poll = {0, 10000000};
-  while (!atomic_load(&hosting)) nanosleep(&poll, NULL);
+  int port;
+  while (!(port = served_port())) nanosleep(&poll, NULL);
+  char served_at[64];
+  snprintf(served_at, sizeof(served_at), "127.0.0.1:%d/policy", port);
   RLMeshModel* served = NULL;
   CHECK(rlmesh_model_from_address(served_at, &served) == RLMESH_OK);
   RLMeshEnv* env = NULL;
@@ -536,6 +548,9 @@ int main(int argc, char** argv) {
     start_tests(&state);
   } else {
     CHECK(argc == 3);
+    snprintf(ready_file, sizeof(ready_file), "%s/rlmesh-c-serving-%d.json",
+             getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+    CHECK(setenv("RLMESH_READY_FILE", ready_file, 1) == 0);
     struct sigaction action = {0};
     action.sa_handler = host_signal;
     sigemptyset(&action.sa_mask);
@@ -587,21 +602,7 @@ int main(int argc, char** argv) {
       stop(server);
       rlmesh_env_free(env);
     } else {
-      RLMeshEnv* host_env = NULL;
-      RLMeshVectorEnv* host_vector = NULL;
-      CHECK(make(&state, NULL, &host_env, &host_vector) == RLMESH_OK);
-      RLMeshEnvServerOptions host_opts = RLMESH_ENV_SERVER_OPTIONS_INIT;
-      host_opts.address = argv[2];
-      RLMeshEnvServer* host = NULL;
-      CHECK(rlmesh_env_server_new(&host_env, 1, &host_opts, &host) == RLMESH_OK);
-      CHECK(rlmesh_env_server_start(host) == RLMESH_OK);
-      RLMeshBytes bytes;
-      CHECK(rlmesh_env_server_address(host, &bytes) == RLMESH_OK);
-      size_t session = bytes.len;
-      while (session && bytes.data[session - 1] != '/') --session;
-      snprintf(served_at, sizeof(served_at), "%.*spolicy", (int)session, (const char*)bytes.data);
-      rlmesh_bytes_free(bytes);
-      atomic_store(&hosting, true);
+      const char* served_at = argv[2];
       RLMeshModelVtable vt = RLMESH_MODEL_VTABLE_INIT;
       vt.predict = predict;
       vt.workflow_edition = rlmesh_current_workflow_edition();
@@ -621,8 +622,6 @@ int main(int argc, char** argv) {
       opts.ext = &ext;
       CHECK(rlmesh_model_serve(model, served_at, &opts) == RLMESH_ERR_CANCELLED);
       rlmesh_model_free(model);
-      stop(host);
-      rlmesh_env_free(host_env);
     }
     if (!background) CHECK(pthread_join(reader, NULL) == 0);
     CHECK(sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler == host_signal);

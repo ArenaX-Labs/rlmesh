@@ -1,4 +1,4 @@
-"""Probe C model serve signal modes over sessions."""
+"""Probe C model serve signal modes."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def command(process: subprocess.Popen[str], mode: str) -> None:
 def probe(binary: str, mode: str) -> None:
     if mode in {"no-signals", "signals"}:
         process = subprocess.Popen(
-            [binary, mode, ":0/host"],
+            [binary, mode, ":0/policy"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
