@@ -57,6 +57,8 @@ pub const MIN_IDLE_TIMEOUT_MS: u32 = 5_000;
 pub const DEFAULT_REPLY_WINDOW: u32 = 8;
 /// The bytes of replies a server keeps per connection; the oldest request's go first.
 pub const DEFAULT_REPLY_WINDOW_BYTES: usize = 64 << 20;
+/// The most calls a server runs at once on one connection.
+pub const DEFAULT_MAX_IN_FLIGHT: u32 = 256;
 /// The largest request a server takes.
 pub const DEFAULT_MAX_MESSAGE_BYTES: u32 = 64 << 20;
 /// The largest `HandshakeRequest` a server reads: msg 1 and a client name, with room to spare.
@@ -74,6 +76,7 @@ pub const DEFAULT_LIMITS: ChannelLimits = ChannelLimits {
     max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
     idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
     reply_window: DEFAULT_REPLY_WINDOW,
+    max_in_flight: DEFAULT_MAX_IN_FLIGHT,
 };
 
 /// Why a pair client could not join, send or open.

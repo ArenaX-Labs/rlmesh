@@ -59,6 +59,8 @@ pub struct ChannelLimits {
     pub idle_timeout_ms: u32,
     /// Completed requests whose replies the server keeps for a retry.
     pub reply_window: u32,
+    /// The most calls the server runs at once on one connection; it refuses more `BUSY`, unrun.
+    pub max_in_flight: u32,
 }
 
 /// msg 1 of a pair handshake, on `hs` (the `HandshakeRequest` message with the pair's fields).

@@ -1,6 +1,6 @@
 //! The server's side: handshakes, candidates, live connections and their requests.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use bytes::Bytes;
 
 use super::window::{ReplyWindow, Stored};
@@ -216,10 +216,18 @@ struct Candidate {
 
 struct Running {
     query: QueryId,
+    /// The sealed `seq` of the attempt that owns `query`.
+    seq: u64,
     answers: Vec<Stored>,
+    bytes: usize,
+    /// Whether `answers` holds every reply so far; once a prefix overflows it is dropped.
+    replayable: bool,
     next_index: u32,
     last_sent_ns: u64,
 }
+
+/// Control acknowledgements a connection keeps for a retried keep-alive or cancel.
+const CONTROL_ACKS: usize = 16;
 
 struct Connection {
     generation: u32,
@@ -229,9 +237,75 @@ struct Connection {
     up: SealReceiver,
     down: SealSender,
     last_heard_ns: u64,
-    seen: ReplayWindow,
+    /// Calls run in id order (an env); otherwise within [`ReplayWindow`]'s reach.
+    ordered: bool,
+    calls: ReplayWindow,
+    controls: ReplayWindow,
+    /// Calls cancelled before they arrived.
+    cancelled: BTreeSet<u64>,
+    acks: VecDeque<(u64, Stored)>,
     running: BTreeMap<u64, Running>,
+    /// The bytes of `running`'s kept answers.
+    retained: usize,
     done: ReplyWindow,
+}
+
+impl Connection {
+    /// Records call `id` as arrived: false if it may not run (seen, too old, or below the
+    /// highest call of an ordered connection).
+    fn arrive(&mut self, id: u64) -> bool {
+        if self.ordered && id <= self.calls.high() {
+            return false;
+        }
+        self.calls.insert(id).is_ok()
+    }
+
+    fn cancel(
+        &mut self,
+        id: u64,
+        target: u64,
+        bound: usize,
+        out: &mut Vec<ServerEvent>,
+    ) -> Result<(), CtlError> {
+        if target == 0 || target >= id {
+            return Err(refused(
+                CtlStatus::InvalidRequest,
+                format!("cancel {id} names request {target}, not an earlier one"),
+            ));
+        }
+        if let Some(running) = self.running.remove(&target) {
+            self.retained -= running.bytes;
+            out.push(ServerEvent::Cancel {
+                generation: self.generation,
+                request_id: target,
+            });
+            out.push(ServerEvent::Finish {
+                query: running.query,
+            });
+            return Ok(());
+        }
+        let (calls, ordered) = (self.calls, self.ordered);
+        let may_arrive = |t: u64| calls.check(t).is_ok() && (!ordered || t > calls.high());
+        if !may_arrive(target) {
+            return Ok(());
+        }
+        self.cancelled.retain(|t| may_arrive(*t));
+        if self.cancelled.len() >= bound {
+            return Err(refused(
+                CtlStatus::Busy,
+                format!("{bound} cancels already wait for their requests"),
+            ));
+        }
+        self.cancelled.insert(target);
+        Ok(())
+    }
+
+    fn keep_ack(&mut self, id: u64, ack: Stored) {
+        if self.acks.len() >= CONTROL_ACKS {
+            self.acks.pop_front();
+        }
+        self.acks.push_back((id, ack));
+    }
 }
 
 enum Dropped {
@@ -244,7 +318,7 @@ fn refused(status: CtlStatus, message: impl core::fmt::Display) -> CtlError {
 }
 
 enum Opened {
-    Request(ChannelRequest),
+    Request { request: ChannelRequest, seq: u64 },
     Oversized { request_id: u64, len: usize },
 }
 
@@ -275,7 +349,10 @@ fn open(
     if request_kind(request.op.is_call()) != header.kind {
         return Err(Dropped::Malformed);
     }
-    Ok(Opened::Request(request))
+    Ok(Opened::Request {
+        request,
+        seq: header.seq,
+    })
 }
 
 fn oversized(len: usize, max: u32) -> CtlError {
@@ -610,7 +687,7 @@ impl ChannelServer {
         let max = self.config.limits.max_message_bytes;
         let candidate = &mut self.candidates[at];
         let request = match open(&mut candidate.up, &self.request_key, msg, max) {
-            Ok(Opened::Request(request)) => request,
+            Ok(Opened::Request { request, .. }) => request,
             Ok(Opened::Oversized { request_id, len }) => {
                 let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
                 send(
@@ -665,8 +742,8 @@ impl ChannelServer {
             );
             return;
         }
-        let mut seen = ReplayWindow::new();
-        let _ = seen.insert(id);
+        let mut calls = ReplayWindow::new();
+        let _ = calls.insert(id);
         let mut connection = Connection {
             generation: candidate.generation,
             name: candidate.name,
@@ -675,8 +752,13 @@ impl ChannelServer {
             up: candidate.up,
             down: candidate.down,
             last_heard_ns: now_ns,
-            seen,
+            ordered: self.config.address.kind == ServerKind::Env,
+            calls,
+            controls: ReplayWindow::new(),
+            cancelled: BTreeSet::new(),
+            acks: VecDeque::new(),
             running: BTreeMap::new(),
+            retained: 0,
             done: ReplyWindow::new(
                 self.config.limits.reply_window as usize,
                 self.config.reply_window_bytes,
@@ -749,13 +831,14 @@ impl ChannelServer {
         let key = &self.request_key;
         let kind = self.config.address.kind;
         let max = self.config.limits.max_message_bytes;
+        let max_in_flight = self.config.limits.max_in_flight as usize;
         let connection = &mut self.live[at];
         let opened = open(&mut connection.up, key, msg, max);
         if opened.is_ok() {
             connection.last_heard_ns = now_ns;
         }
-        let request = match opened {
-            Ok(Opened::Request(request)) => request,
+        let (request, seq) = match opened {
+            Ok(Opened::Request { request, seq }) => (request, seq),
             Ok(Opened::Oversized { request_id, len }) => {
                 let reply = stored(&final_reply(request_id, Err(oversized(len, max)), now_ns));
                 send(&mut connection.down, key, query, &reply, true, out);
@@ -775,118 +858,155 @@ impl ChannelServer {
                 connection.done.insert(id, vec![reply]);
             }
         };
-        if id == 0 {
-            refuse(
-                connection,
-                refused(CtlStatus::InvalidRequest, "request ids start at 1"),
-                false,
-                out,
-            );
-            return;
-        }
-        if let Some(running) = connection.running.get_mut(&id) {
-            let old = core::mem::replace(&mut running.query, query);
-            out.push(ServerEvent::Finish { query: old });
-            resend(
-                &mut connection.down,
-                key,
-                query,
-                &running.answers,
-                false,
-                out,
-            );
-            return;
-        }
-        if let Some(replies) = connection.done.get(id) {
-            let replies = replies.to_vec();
-            resend(&mut connection.down, key, query, &replies, true, out);
-            return;
-        }
-        if connection.seen.insert(id).is_err() {
-            refuse(
-                connection,
-                refused(
-                    CtlStatus::Expired,
-                    format!(
-                        "request {id} is older than the reply window: it is not run again, and \
-                         its first outcome is unknown"
-                    ),
+        let stale = || {
+            refused(
+                CtlStatus::Expired,
+                format!(
+                    "request {id} is seen and no longer kept, or out of order: it is not run \
+                     now, and any earlier outcome is unknown"
                 ),
-                false,
-                out,
-            );
+            )
+        };
+        if id == 0 {
+            let err = refused(CtlStatus::InvalidRequest, "request ids start at 1");
+            refuse(connection, err, false, out);
             return;
         }
-        let generation = connection.generation;
-        match request.op {
-            ChannelOp::Hello(_) => refuse(
-                connection,
-                refused(CtlStatus::InvalidRequest, "the connection is already open"),
-                true,
-                out,
-            ),
-            ChannelOp::KeepAlive => {
-                let reply = stored(&final_reply(id, Ok(None), now_ns));
-                send(&mut connection.down, key, query, &reply, true, out);
-            }
+        let operation = match request.op {
             ChannelOp::Close => {
                 let reply = stored(&final_reply(id, Ok(None), now_ns));
                 send(&mut connection.down, key, query, &reply, true, out);
                 self.end(at, EndReason::Closed, out);
+                return;
             }
-            ChannelOp::Cancel(target) => {
-                if let Some(running) = connection.running.remove(&target) {
-                    out.push(ServerEvent::Cancel {
-                        generation,
-                        request_id: target,
-                    });
-                    out.push(ServerEvent::Finish {
-                        query: running.query,
-                    });
+            op @ (ChannelOp::KeepAlive | ChannelOp::Cancel(_)) => {
+                if let Some((_, ack)) = connection.acks.iter().find(|(a, _)| *a == id) {
+                    let ack = ack.clone();
+                    send(&mut connection.down, key, query, &ack, true, out);
+                    return;
                 }
-                let reply = stored(&final_reply(id, Ok(None), now_ns));
-                send(&mut connection.down, key, query, &reply, true, out);
+                if connection.controls.insert(id).is_err() {
+                    refuse(connection, stale(), false, out);
+                    return;
+                }
+                let result = match op {
+                    ChannelOp::Cancel(target) => connection.cancel(id, target, max_in_flight, out),
+                    _ => Ok(()),
+                };
+                let ack = stored(&final_reply(id, result.map(|()| None), now_ns));
+                send(&mut connection.down, key, query, &ack, true, out);
+                connection.keep_ack(id, ack);
+                return;
             }
-            ChannelOp::Call(operation) => {
-                let refusal = match (&operation, kind) {
+            ChannelOp::Hello(_) => None,
+            ChannelOp::Call(operation) => Some(operation),
+        };
+        if let Some(running) = connection.running.get_mut(&id) {
+            if seq <= running.seq {
+                out.push(ServerEvent::Finish { query });
+            } else if running.replayable {
+                let old = core::mem::replace(&mut running.query, query);
+                running.seq = seq;
+                out.push(ServerEvent::Finish { query: old });
+                resend(
+                    &mut connection.down,
+                    key,
+                    query,
+                    &running.answers,
+                    false,
+                    out,
+                );
+            } else {
+                let err = refused(
+                    CtlStatus::Expired,
+                    format!(
+                        "request {id} still runs, but its earlier replies are no longer kept; \
+                         its later replies go to the first query"
+                    ),
+                );
+                refuse(connection, err, false, out);
+            }
+            return;
+        }
+        if let Some(replies) = connection.done.get(id) {
+            if replies.is_empty() {
+                refuse(connection, stale(), false, out);
+            } else {
+                let replies = replies.to_vec();
+                resend(&mut connection.down, key, query, &replies, true, out);
+            }
+            return;
+        }
+        if !connection.arrive(id) {
+            refuse(connection, stale(), false, out);
+            return;
+        }
+        let refusal = if connection.cancelled.remove(&id) {
+            Some(refused(
+                CtlStatus::Expired,
+                format!("request {id} was cancelled before it arrived: it is not run"),
+            ))
+        } else {
+            match &operation {
+                None => Some(refused(
+                    CtlStatus::InvalidRequest,
+                    "the connection is already open",
+                )),
+                Some(operation) => match (operation, kind) {
                     (
                         Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }),
                         _,
-                    ) => Some("a pair has no session for a model to join or leave"),
-                    (Operation::Env(_), ServerKind::Env)
-                    | (Operation::Model(_), ServerKind::Model) => None,
-                    (Operation::Env(_), ServerKind::Model) => {
-                        Some("a model server does not run env requests")
-                    }
-                    (Operation::Model(_), ServerKind::Env) => {
-                        Some("an env server does not run model requests")
-                    }
-                };
-                if let Some(why) = refusal {
-                    refuse(connection, refused(CtlStatus::Unsupported, why), true, out);
-                    return;
-                }
-                connection.running.insert(
-                    id,
-                    Running {
-                        query,
-                        answers: Vec::new(),
-                        next_index: 0,
-                        last_sent_ns: now_ns,
-                    },
-                );
-                out.push(ServerEvent::Run {
-                    generation,
-                    request_id: id,
-                    operation,
-                });
+                    ) => Some(refused(
+                        CtlStatus::Unsupported,
+                        "a pair has no session for a model to join or leave",
+                    )),
+                    (Operation::Env(_), ServerKind::Model) => Some(refused(
+                        CtlStatus::Unsupported,
+                        "a model server does not run env requests",
+                    )),
+                    (Operation::Model(_), ServerKind::Env) => Some(refused(
+                        CtlStatus::Unsupported,
+                        "an env server does not run model requests",
+                    )),
+                    _ if connection.running.len() >= max_in_flight => Some(refused(
+                        CtlStatus::Busy,
+                        format!("{max_in_flight} calls are already in flight"),
+                    )),
+                    _ => None,
+                },
             }
-        }
+        };
+        let (Some(operation), None) = (operation, &refusal) else {
+            if let Some(err) = refusal {
+                refuse(connection, err, true, out);
+            }
+            return;
+        };
+        connection.running.insert(
+            id,
+            Running {
+                query,
+                seq,
+                answers: Vec::new(),
+                bytes: 0,
+                replayable: true,
+                next_index: 0,
+                last_sent_ns: now_ns,
+            },
+        );
+        out.push(ServerEvent::Run {
+            generation: connection.generation,
+            request_id: id,
+            operation,
+        });
     }
 
     /// Answers request `request_id` of connection `generation` at `now_ns` with an answer
     /// (`last` when it is the request's final one) or a refusal (always final). Nothing is
     /// sent for a request that is no longer running: cancelled, or its connection ended.
+    ///
+    /// The answers of a running request are kept for a retry up to the reply window's bytes;
+    /// past that they are dropped and a retry of it is refused `EXPIRED`.
     pub fn reply(
         &mut self,
         generation: u32,
@@ -897,6 +1017,7 @@ impl ChannelServer {
     ) -> Vec<ServerEvent> {
         let mut out = Vec::new();
         let key = &self.request_key;
+        let budget = self.config.reply_window_bytes;
         let Some(connection) = self.live.iter_mut().find(|c| c.generation == generation) else {
             return out;
         };
@@ -921,8 +1042,21 @@ impl ChannelServer {
         );
         running.next_index = running.next_index.saturating_add(1);
         running.last_sent_ns = now_ns;
-        running.answers.push(reply);
+        if running.replayable {
+            let size = reply.plain.len();
+            if connection.retained + size > budget {
+                connection.retained -= running.bytes;
+                running.answers = Vec::new();
+                running.bytes = 0;
+                running.replayable = false;
+            } else {
+                connection.retained += size;
+                running.bytes += size;
+                running.answers.push(reply);
+            }
+        }
         if last && let Some(done) = connection.running.remove(&request_id) {
+            connection.retained -= done.bytes;
             connection.done.insert(request_id, done.answers);
         }
         out

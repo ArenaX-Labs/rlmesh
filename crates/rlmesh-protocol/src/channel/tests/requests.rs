@@ -444,3 +444,147 @@ fn the_largest_limit_takes_requests() {
     let (events, _) = rig.send(&out.message);
     assert_eq!(runs(&events), vec![(1, out.request_id)]);
 }
+
+#[test]
+fn a_retry_takes_the_query_only_from_an_older_attempt() {
+    for retry_first in [false, true] {
+        let mut rig = Rig::new(ServerKind::Env);
+        let mut client = rig.join(2, "driver");
+        let out = client.request(step(1), rig.now).expect("request");
+        let again = client.retry(out.request_id, rig.now).expect("retry");
+        let (early, late) = if retry_first {
+            (&again, &out.message)
+        } else {
+            (&out.message, &again)
+        };
+        let (q_early, q_late) = (QueryId(rig.next_query + 1), QueryId(rig.next_query + 2));
+        let (events, _) = rig.send(early);
+        assert_eq!(runs(&events), vec![(1, out.request_id)]);
+        let (events, _) = rig.send(late);
+        assert!(runs(&events).is_empty());
+        let keeper = if retry_first {
+            assert_eq!(
+                events,
+                vec![ServerEvent::Finish { query: q_late }],
+                "the delayed first attempt is finished alone"
+            );
+            q_early
+        } else {
+            assert_eq!(events, vec![ServerEvent::Finish { query: q_early }]);
+            q_late
+        };
+        let events = rig
+            .server
+            .reply(1, out.request_id, Ok(frame(1)), true, rig.now);
+        assert!(
+            matches!(&events[..], [ServerEvent::Send { query, last: true, .. }] if *query == keeper),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn the_server_refuses_calls_over_its_in_flight_bound_unrun() {
+    let mut config = ServerConfig::new(address(ServerKind::Model), Clients::Any);
+    config.limits.max_in_flight = 2;
+    let mut rig = Rig::with(config);
+    let mut client = rig.join(2, "driver");
+    assert_eq!(client.limits().max_in_flight, 2);
+    for _ in 0..2 {
+        let out = client
+            .request(Operation::Model(ModelRequest::Describe), rig.now)
+            .expect("request");
+        assert_eq!(runs(&rig.send(&out.message).0).len(), 1);
+    }
+    let third = client
+        .request(Operation::Model(ModelRequest::Describe), rig.now)
+        .expect("request");
+    let (events, got) = rig.send(&third.message);
+    assert!(runs(&events).is_empty());
+    assert_eq!(refusal(&rig.take(&mut client, &got)), CtlStatus::Busy);
+}
+
+#[test]
+fn a_running_request_keeps_a_bounded_prefix_and_a_retry_past_it_is_expired() {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.reply_window_bytes = 200;
+    let mut rig = Rig::with(config);
+    let mut client = rig.join(2, "driver");
+    let big = |byte| {
+        Answer::Env(LockstepResponse {
+            request_id: 0,
+            result: LockstepResult::Frame(bytes::Bytes::from(vec![byte; 120])),
+        })
+    };
+    let out = client.request(step(1), rig.now).expect("request");
+    let first = QueryId(rig.next_query + 1);
+    rig.send(&out.message);
+    for byte in 1..=2 {
+        let events = rig
+            .server
+            .reply(1, out.request_id, Ok(big(byte)), false, rig.now);
+        rig.take(&mut client, &answered(&events, first));
+    }
+    let again = client.retry(out.request_id, rig.now).expect("retry");
+    let (events, got) = rig.send(&again);
+    assert!(!answered(&events, first).finished, "{events:?}");
+    assert_eq!(got.messages.len(), 1, "no prefix resent: {events:?}");
+    assert_eq!(
+        client
+            .open_raw(got.messages[0].clone())
+            .result
+            .expect_err("refused")
+            .status,
+        CtlStatus::Expired
+    );
+    let events = rig
+        .server
+        .reply(1, out.request_id, Ok(big(3)), true, rig.now);
+    assert!(answered(&events, first).finished);
+    let again = client.seal_raw(&ChannelRequest::new(
+        out.request_id,
+        rig.now,
+        ChannelOp::Call(step(1)),
+    ));
+    let (events, got) = rig.send(&again);
+    assert!(runs(&events).is_empty());
+    assert_eq!(
+        client
+            .open_raw(got.messages[0].clone())
+            .result
+            .expect_err("refused")
+            .status,
+        CtlStatus::Expired
+    );
+}
+
+#[test]
+fn a_result_too_large_to_keep_still_moves_the_reply_window() {
+    let mut config = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    config.limits.reply_window = 1;
+    config.reply_window_bytes = 200;
+    let mut rig = Rig::with(config);
+    let mut client = rig.join(2, "driver");
+    let small = client.request(step(1), rig.now).expect("request");
+    rig.send(&small.message);
+    rig.server
+        .reply(1, small.request_id, Ok(frame(1)), true, rig.now);
+    let large = client.request(step(2), rig.now).expect("request");
+    rig.send(&large.message);
+    let huge = Answer::Env(LockstepResponse {
+        request_id: 0,
+        result: LockstepResult::Frame(bytes::Bytes::from(vec![0; 300])),
+    });
+    rig.server
+        .reply(1, large.request_id, Ok(huge), true, rig.now);
+    for id in [small.request_id, large.request_id] {
+        let again = client.retry(id, rig.now).expect("retry");
+        let (events, got) = rig.send(&again);
+        assert!(runs(&events).is_empty());
+        assert_eq!(
+            refusal(&rig.take(&mut client, &got)),
+            CtlStatus::Expired,
+            "{id}"
+        );
+    }
+}

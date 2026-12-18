@@ -245,6 +245,9 @@ fn check(
             limits.idle_timeout_ms
         ));
     }
+    if limits.max_in_flight == 0 {
+        return refuse(format!("{server} states no bound on calls in flight"));
+    }
     let missing = missing_features(&accept.requires, &config.supports);
     if !missing.is_empty() {
         return refuse(format!(

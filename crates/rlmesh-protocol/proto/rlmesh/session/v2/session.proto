@@ -1009,6 +1009,8 @@ message ChannelLimits {
   uint32 idle_timeout_ms = 2;
   // Completed requests whose replies the server keeps for a retry.
   uint32 reply_window = 3;
+  // The most calls the server runs at once on one connection; it refuses more `BUSY`, unrun.
+  uint32 max_in_flight = 4;
 }
 
 // The host's datagram path.

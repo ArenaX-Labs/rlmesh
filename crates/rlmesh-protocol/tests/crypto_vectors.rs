@@ -501,6 +501,7 @@ fn pair_vector() -> Value {
             max_message_bytes: 64 << 20,
             idle_timeout_ms: 30_000,
             reply_window: 8,
+            max_in_flight: 256,
         }),
         supports: Vec::new(),
         requires: Vec::new(),

@@ -1,5 +1,6 @@
 mod join;
 mod liveness;
+mod order;
 mod requests;
 
 use super::*;

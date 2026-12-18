@@ -43,12 +43,16 @@ impl ReplyWindow {
             .map(|(_, replies)| replies.as_slice())
     }
 
-    /// Keeps `replies` unless they alone are over the byte bound, dropping the oldest entries
-    /// until both bounds hold.
-    pub(super) fn insert(&mut self, request_id: u64, replies: Vec<Stored>) {
-        let bytes = size(&replies);
-        if self.max == 0 || bytes > self.max_bytes {
+    /// Keeps `replies`, or an empty entry (completed, its replies not kept) when they alone
+    /// are over the byte bound, dropping the oldest entries until both bounds hold.
+    pub(super) fn insert(&mut self, request_id: u64, mut replies: Vec<Stored>) {
+        if self.max == 0 {
             return;
+        }
+        let mut bytes = size(&replies);
+        if bytes > self.max_bytes {
+            replies = Vec::new();
+            bytes = 0;
         }
         while self.entries.len() >= self.max || self.bytes + bytes > self.max_bytes {
             let Some((_, old)) = self.entries.pop_front() else {
@@ -95,11 +99,12 @@ mod tests {
     }
 
     #[test]
-    fn replies_over_the_byte_bound_are_not_kept() {
-        let mut window = ReplyWindow::new(8, 10);
+    fn replies_over_the_byte_bound_are_not_kept_but_still_take_their_place() {
+        let mut window = ReplyWindow::new(1, 10);
         window.insert(1, reply(4));
         window.insert(2, reply(11));
-        assert!(window.get(1).is_some());
-        assert!(window.get(2).is_none());
+        assert!(window.get(1).is_none());
+        assert_eq!(window.get(2), Some(&[][..]));
+        assert_eq!(window.bytes, 0);
     }
 }
