@@ -352,9 +352,10 @@ async fn a_clear_refusal_from_another_answerer_does_not_discard_the_servers_hand
 }
 
 /// An env and a model in one session namespace share `hs`: each dial reaches the server it
-/// names, the other leaves the handshake unanswered, whichever is dialled first.
+/// names, whichever is dialled first and whichever answer arrives first; the other refuses at
+/// once, naming the mismatch, and a dial to a name nobody serves reads that refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_servers_in_one_namespace_each_answer_only_their_own_handshake() {
+async fn two_servers_in_one_namespace_each_accept_only_their_own_handshake() {
     use rlmesh_session::channel::core::{ClientConfig, ClientHandshake};
     use rlmesh_session::wire::{ModelReply, ModelRequest};
     use zenoh::query::{ConsolidationMode, QueryTarget};
@@ -419,13 +420,21 @@ async fn two_servers_in_one_namespace_each_answer_only_their_own_handshake() {
                 .timeout(Duration::from_secs(2))
                 .await
                 .unwrap();
-            let mut answered = 0;
+            let (mut accepted, mut refused) = (0, Vec::new());
             while let Ok(reply) = replies.recv_async().await {
                 let bytes = reply.result().unwrap().payload().to_bytes().into_owned();
-                assert!(matches!(codec::decode_handshake_reply(&bytes), Ok(Ok(_))));
-                answered += 1;
+                match codec::decode_handshake_reply(&bytes).unwrap() {
+                    Ok(_) => accepted += 1,
+                    Err(refusal) => refused.push(refusal),
+                }
             }
-            assert_eq!(answered, 1, "only {} answers its handshake", target.server);
+            assert_eq!(accepted, 1, "only {} accepts its handshake", target.server);
+            assert_eq!(refused.len(), 1, "{refused:?}");
+            assert_eq!(refused[0].status, CtlStatus::Unauthenticated);
+            assert!(
+                refused[0].message.contains("names another server"),
+                "{refused:?}"
+            );
             let after = (named.counters(), other.counters());
             assert_eq!(after.1.elsewhere, before.1.elsewhere + 1);
             assert_eq!(after.1.refused_handshakes, before.1.refused_handshakes);
@@ -451,4 +460,29 @@ async fn two_servers_in_one_namespace_each_answer_only_their_own_handshake() {
             connection.close().await;
         }
     }
+    let nobody = Address {
+        server: ParticipantId::new("nobody").unwrap(),
+        ..address()
+    };
+    let started = Instant::now();
+    let refused = Connection::open(
+        dialler,
+        true,
+        nobody,
+        &credential,
+        &endpoint,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        DialOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Channel(ChannelError::Refused(why)) if why.message.contains("names another server")),
+        "{refused:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }

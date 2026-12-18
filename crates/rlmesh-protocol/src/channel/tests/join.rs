@@ -764,7 +764,7 @@ fn a_server_refuses_a_hello_of_another_pair_revision_naming_both() {
 }
 
 #[test]
-fn a_server_leaves_a_handshake_for_another_server_unanswered() {
+fn a_server_refuses_a_handshake_for_another_server_before_any_key_exchange() {
     let mut rig = Rig::new(ServerKind::Env);
     let mut elsewhere = rig.client_config("driver");
     elsewhere.address.server = pid("policy");
@@ -782,13 +782,17 @@ fn a_server_leaves_a_handshake_for_another_server_unanswered() {
         Some(pid("policy"))
     );
     let answer = rig.server.handshake(&mut rig.rng, &msg1, rig.now);
+    let err = answer.result.expect_err("refused");
+    assert_eq!(err.status, CtlStatus::Unauthenticated);
     assert!(
-        answer.reply.is_empty(),
-        "another server's handshake is answered"
+        err.message.contains("this is cartpole, not policy")
+            && err.message.contains("names another server"),
+        "{}",
+        err.message
     );
     assert_eq!(
-        answer.result.expect_err("silent").status,
-        CtlStatus::NotPresent
+        codec::decode_handshake_reply(&answer.reply).expect("decode"),
+        Err(err)
     );
     let counters = rig.server.counters();
     assert_eq!((counters.elsewhere, counters.refused_handshakes), (1, 0));

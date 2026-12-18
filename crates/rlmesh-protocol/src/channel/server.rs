@@ -240,7 +240,7 @@ pub struct ServerCounters {
     pub retry_hints: u64,
     /// Candidates dropped unconfirmed after the handshake timeout.
     pub candidates_expired: u64,
-    /// Handshakes left unanswered because they named another server on the shared `hs`.
+    /// Handshakes refused unrun because they named another server on the shared `hs`.
     pub elsewhere: u64,
 }
 
@@ -790,20 +790,22 @@ impl ChannelServer {
     /// fails to authenticate or a client key it does not accept, `UNSUPPORTED` once every
     /// generation or key id is used).
     ///
-    /// A request that names another server gets an empty `reply` (and `NOT_PRESENT`): send
-    /// nothing, so the named server's answer is the only one on the shared `hs`.
+    /// A request that names another server is refused `UNAUTHENTICATED` at once, before any key
+    /// exchange: on the shared `hs` the named server's msg 2 is the answer that authenticates,
+    /// and this refusal reaches the client only when no such server answers.
     pub fn handshake(&mut self, rng: &mut dyn Rng, request: &[u8], now_ns: u64) -> HandshakeAnswer {
         if let Some(other) = self.names_another(request) {
             self.counters.elsewhere += 1;
+            let err = refused(
+                CtlStatus::Unauthenticated,
+                format!(
+                    "this is {}, not {other}: the address names another server",
+                    self.config.address.server
+                ),
+            );
             return HandshakeAnswer {
-                reply: Vec::new(),
-                result: Err(refused(
-                    CtlStatus::NotPresent,
-                    format!(
-                        "the handshake is for {other}, not {}",
-                        self.config.address.server
-                    ),
-                )),
+                reply: codec::encode_handshake_reply(&Err(err.clone())),
+                result: Err(err),
             };
         }
         match self.accept(rng, request, now_ns) {

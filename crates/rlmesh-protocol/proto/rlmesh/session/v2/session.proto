@@ -943,10 +943,10 @@ message HandshakeRequest {
   // The pair channel's revision (`PROFILE_PAIR` only).
   uint32 pair_revision = 5;
   // The pair server the handshake is for (`PROFILE_PAIR` only; empty: any). Every pair server
-  // in a session shares `hs`; one that is not the named server leaves the request unanswered,
-  // with no refusal, so the named server's answer is the only one. A routing hint, not a
-  // security property: the prologue already binds the server's name, so another server's msg 2
-  // would fail to authenticate.
+  // in a session shares `hs`; one that is not the named server refuses at once, unrun, and a
+  // client takes the reply that authenticates, reporting a refusal only when none does. A
+  // routing hint, not a security property: the prologue already binds the server's name, so
+  // another server's msg 2 would fail to authenticate.
   string server = 6;
 }
 
