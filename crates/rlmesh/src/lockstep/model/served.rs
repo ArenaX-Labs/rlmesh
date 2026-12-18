@@ -9,7 +9,7 @@ use rlmesh_session::wire::{EndpointTiming, ModelGroup, ModelReply, ModelRequest,
 use rlmesh_spaces::{EnvContract, SpaceSpec};
 use tokio::sync::Mutex;
 
-use super::link::{ModelConnection, ModelLink};
+use super::link::ModelConnection;
 use super::{error_of, link_error};
 use crate::Error;
 use crate::lockstep::error::GymError;
@@ -19,8 +19,9 @@ use crate::model::handler::{
 use crate::model::types::{EpisodeInfo, ModelObservation};
 
 /// A served model as a [`ModelHandler`]: drives the model at a participant
-/// address over one pair connection, dialled on first use and shared by its
-/// routes. Runs and bindings drive a `Model(address)` through it.
+/// address over this process's one pair connection to it, dialled on first use
+/// and shared by every route and driver here. Runs and bindings drive a
+/// `Model(address)` through it.
 pub struct ServedModel {
     remote: Arc<Remote>,
 }
@@ -29,26 +30,23 @@ struct Remote {
     address: String,
     timeout: Duration,
     deadline: std::sync::Mutex<Duration>,
-    connection: Mutex<Option<ModelConnection>>,
+    connection: Mutex<Option<Arc<ModelConnection>>>,
     spaces: std::sync::Mutex<HashMap<String, SpaceSpec>>,
     last: std::sync::Mutex<EndpointTiming>,
     reset_options: std::sync::atomic::AtomicBool,
 }
 
 impl Remote {
-    async fn link(&self) -> Result<ModelLink, Error> {
+    async fn connection(&self) -> Result<Arc<ModelConnection>, Error> {
         let mut connection = self.connection.lock().await;
-        if connection.is_none() {
-            let id = format!("driver-{}", crate::lockstep::session::uuid_suffix());
-            let connected = ModelConnection::connect(&self.address, &id, self.timeout)
-                .await
-                .map_err(link_error)?;
-            *connection = Some(connected);
+        if let Some(open) = connection.as_ref().filter(|c| c.link.is_open()) {
+            return Ok(Arc::clone(open));
         }
-        Ok(connection
-            .as_ref()
-            .map(|c| c.link.clone())
-            .unwrap_or_else(|| unreachable!()))
+        let shared = super::link::shared(&self.address, self.timeout)
+            .await
+            .map_err(link_error)?;
+        *connection = Some(Arc::clone(&shared));
+        Ok(shared)
     }
 
     async fn workflow_edition(&self) -> Result<Option<String>, Error> {
@@ -64,8 +62,10 @@ impl Remote {
             .deadline
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let called = self.link().await?.call(request, Some(deadline)).await;
+        let connection = self.connection().await?;
+        let called = connection.link.call(request, Some(deadline)).await;
         if let Err(GymError::Closed(_)) = &called {
+            super::link::forget(&self.address, &connection).await;
             self.connection.lock().await.take();
         }
         let (reply, timing) = called.map_err(link_error)?;
@@ -82,8 +82,9 @@ impl Remote {
     }
 
     async fn close(&self) {
-        if let Some(connection) = self.connection.lock().await.take() {
-            connection.close().await;
+        let connection = self.connection.lock().await.take();
+        if let Some(last) = connection.and_then(|c| Arc::try_unwrap(c).ok()) {
+            last.close().await;
         }
     }
 }

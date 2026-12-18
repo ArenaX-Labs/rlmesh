@@ -4,8 +4,9 @@
 //! A model server is a pair server of kind model with the shared policy: each driver dials it
 //! over one link, runs one handshake and sends sealed requests, pairwise with its own keys.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -479,6 +480,55 @@ impl ModelConnection {
         if let Ok(connection) = Arc::try_unwrap(self.link.connection) {
             connection.close().await;
         }
+    }
+}
+
+type Dialled = Arc<tokio::sync::Mutex<Weak<ModelConnection>>>;
+
+fn dialled() -> &'static std::sync::Mutex<HashMap<String, Dialled>> {
+    static DIALLED: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Dialled>>> =
+        std::sync::OnceLock::new();
+    DIALLED.get_or_init(Default::default)
+}
+
+fn slot(address: &str) -> Dialled {
+    let mut dialled = dialled().lock().unwrap_or_else(PoisonError::into_inner);
+    dialled.retain(|_, slot| {
+        Arc::strong_count(slot) > 1 || slot.try_lock().is_ok_and(|held| held.strong_count() > 0)
+    });
+    Arc::clone(dialled.entry(address.to_owned()).or_default())
+}
+
+/// This process's connection to the model at `address`, shared by every driver here that uses
+/// it: dialled once (concurrent callers wait on the one dial), and again once it is lost. It
+/// closes when the last holder drops it.
+///
+/// # Errors
+/// As [`ModelConnection::connect`].
+pub(crate) async fn shared(
+    address: &str,
+    timeout: Duration,
+) -> Result<Arc<ModelConnection>, GymError> {
+    let slot = slot(address);
+    let mut held = slot.lock().await;
+    if let Some(connection) = held.upgrade().filter(|c| c.link.is_open()) {
+        return Ok(connection);
+    }
+    let id = format!("driver-{}", crate::lockstep::session::uuid_suffix());
+    let connection = Arc::new(ModelConnection::connect(address, &id, timeout).await?);
+    *held = Arc::downgrade(&connection);
+    Ok(connection)
+}
+
+/// Stops sharing `connection` for `address`, once a call found it gone.
+pub(crate) async fn forget(address: &str, connection: &Arc<ModelConnection>) {
+    let slot = slot(address);
+    let mut held = slot.lock().await;
+    if held
+        .upgrade()
+        .is_some_and(|shared| Arc::ptr_eq(&shared, connection))
+    {
+        *held = Weak::new();
     }
 }
 
