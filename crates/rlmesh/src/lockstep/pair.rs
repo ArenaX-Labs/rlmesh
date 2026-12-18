@@ -619,6 +619,16 @@ pub(crate) fn describe(
     })
 }
 
+async fn plan_ahead(
+    handler: &dyn LockstepHandler,
+    plan: rlmesh_session::wire::LockstepPlan,
+) -> LockstepResult {
+    match handler.plan(plan).await {
+        Ok(()) => LockstepResult::Obs(Box::default()),
+        Err(err) => failure(&err),
+    }
+}
+
 /// Plays `play`, its interim replies as `answers`, and returns its last.
 async fn stream(
     handler: &dyn LockstepHandler,
@@ -663,32 +673,45 @@ fn failure(err: &GymError) -> LockstepResult {
     )
 }
 
+/// What a call asks of the env's handler, taken out of its operation before any await, so a
+/// step's task is sized for a step.
+enum Work {
+    Done(LockstepResult),
+    Render(u32),
+    Plan(rlmesh_session::wire::LockstepPlan),
+    Play(Box<rlmesh_session::wire::LockstepPlay>),
+    Request(Request),
+}
+
+fn work(op: LockstepOp) -> Work {
+    match op {
+        LockstepOp::Probe => Work::Done(LockstepResult::Probe),
+        LockstepOp::Render(lane) => Work::Render(lane),
+        LockstepOp::Plan(plan) => Work::Plan(plan),
+        LockstepOp::Play(play) => Work::Play(play),
+        LockstepOp::Reset(reset) => Work::Request(Request::Reset(reset)),
+        LockstepOp::Step(step) => Work::Request(Request::Step(step)),
+    }
+}
+
 async fn run(
     handler: &dyn LockstepHandler,
-    op: LockstepOp,
+    work: Work,
     arrived: std::time::Instant,
+    answers: &mut Answers,
 ) -> LockstepResult {
-    let request = match op {
-        LockstepOp::Probe => return LockstepResult::Probe,
-        LockstepOp::Render(lane) => {
+    let request = match work {
+        Work::Done(result) => return result,
+        Work::Render(lane) => {
             return match handler.render(lane).await {
                 Ok(frame) => LockstepResult::Frame(frame.unwrap_or_default()),
                 Err(err) => failure(&err),
             };
         }
-        LockstepOp::Plan(plan) => {
-            return match handler.plan(plan).await {
-                Ok(()) => LockstepResult::Obs(Box::default()),
-                Err(err) => failure(&err),
-            };
-        }
-        LockstepOp::Play(_) => {
-            return failure(&GymError::Malformed(
-                "a play is answered as a stream".into(),
-            ));
-        }
-        LockstepOp::Reset(reset) => Request::Reset(reset),
-        LockstepOp::Step(step) => Request::Step(step),
+        // Boxed, so a step's task is not sized for a plan's or a play's state.
+        Work::Plan(plan) => return Box::pin(plan_ahead(handler, plan)).await,
+        Work::Play(play) => return Box::pin(stream(handler, *play, answers)).await,
+        Work::Request(request) => request,
     };
     match timed(handler.handle(request), arrived, Duration::ZERO).await {
         Ok(reply) => LockstepResult::Obs(Box::new(reply)),
@@ -753,7 +776,7 @@ impl PairShared {
             answers.finish(Err(stopped()));
             return;
         };
-        let op = match call.operation {
+        let work = match call.operation {
             Operation::EnvDescribe => {
                 self.describes.fetch_add(1, Ordering::Relaxed);
                 answers.finish(Ok(Answer::EnvDescription(Box::new(
@@ -768,7 +791,7 @@ impl PairShared {
                 )));
                 return;
             }
-            Operation::Env(LockstepRequest { op, .. }) => op,
+            Operation::Env(LockstepRequest { op, .. }) => work(op),
         };
         let Some(ticket) = ticket else {
             answers.finish(Err(stopped()));
@@ -794,11 +817,7 @@ impl PairShared {
             answers.finish(Err(stopped()));
             return;
         };
-        let result = match op {
-            // Boxed, so a step's task is not sized for a play's state.
-            LockstepOp::Play(play) => Box::pin(stream(handler.as_ref(), *play, &mut answers)).await,
-            op => run(handler.as_ref(), op, arrived).await,
-        };
+        let result = run(handler.as_ref(), work, arrived, &mut answers).await;
         // The answer goes out before the ticket ends, so a stopping server that waits for an
         // idle queue has every answer of its last calls.
         answers.finish(Ok(Answer::Env(LockstepResponse {
