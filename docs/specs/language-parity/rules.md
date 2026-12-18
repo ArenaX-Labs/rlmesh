@@ -1424,8 +1424,8 @@ Acceptance criteria. The check fails when:
 5. a C options struct lacks `struct_size` first, its `_INIT` macro, or its
    `_MIN_SIZE` (R-19); an `_INIT` macro's literal or a C++ default member
    initializer (both read by libclang) differs from the manifest's Python
-   default. Rust `Default` values are not in rustdoc JSON; E-3's Defaults
-   family checks them;
+   default. Rust `Default` values are not in rustdoc JSON; the generated
+   defaults test (E-3) checks them;
 6. a C input enum's value 0 is not `*_INVALID` (`RLMeshStatus`, whose 0 is
    `RLMESH_OK`, is exempt, R-9), or a C enum has an
    `*_OTHER` value that R-9 / ADP-4 do not list as tolerant (R-9);
@@ -1434,91 +1434,20 @@ Acceptance criteria. The check fails when:
 
 ### E-3 Behavioural fixtures
 
-Shared fixtures in `tests/parity/fixtures/*.toml` describe scenarios once.
-`tests/parity/python_runner.py`, the Rust integration test
-`crates/rlmesh/tests/parity_fixtures.rs`, and the C11 / C++17 programs in
-`tests/parity/` execute the same deterministic two-step counter env and constant
-model through their language's APIs. Pytest compares Python/C/C++ observations;
-the Rust runner compares the same fixtures via a lossless JSON projection.
-Every specified result, class, inheritance flag, code, recoverability flag and
-error text is checked. Scenarios restricted to a subset of languages declare
-`languages` and a required `why`; pytest includes that reason when skipping.
-`mise run test:parity` runs all four and is a dependency of `test:ci`;
-`test:cpp` also builds and runs the native scenarios with its selected compilers
-at C++17 and C++20. `--repeat 10 --load` repeats the complete gate under one
-additional CPU worker. Endpoints are OS-assigned and synchronization uses
-channels or bounded state/completion waits, without fixed ports or sleeps.
+Behaviour across bindings is measured by the conformance system in
+`conformance/`: the capability catalogue, the program protocol in
+`conformance/protocol.md`, and `mise run conformance`, which runs each
+capability's scenarios against every measured binding. The rules the shared
+fixtures alone pinned are plain tests in `crates/rlmesh` and `python/tests`.
 
 `tests/parity/generate_defaults.py` generates
 `crates/rlmesh/tests/parity_defaults.rs` directly from the reviewed manifest.
 It reads `[symbol.parameters.keyword].default` and the Rust `Type#field`
 parameter mapping, including the inventoried wrapper field for a whole options
 argument. It constructs each mapped options type once, checks every distinct
-Python default (90 fields across 22 types), and rejects conflicting duplicate
-mappings or unsupported literals. The fixture gate checks that the generated
-file is current; generator tests compare the manifest literals with live Python
-signatures. Required parameters, native-only cancellation/extension fields and
-options fields with no Python default are outside this comparison. See
-`tests/parity/README.md` for the runner protocol, CI prerequisites and
-ABI-minimum boundary notes.
-
-Required scenario families:
-
-- **Defaults:** a run with no options executes one episode; `seeds=[0, 1]`
-  alone runs two; `episodes=2, seeds=[0]` raises the ValueError class in every
-  language; each options struct's defaults equal Python's, with a Rust test
-  generated from the manifest comparing every `Default::default()` field to
-  the manifest's Python default (E-2 cannot read them).
-- **Borrowing:** the model works after `run` and is not closed; the env is
-  closed only with `close_env`; a second session on a busy env fails with
-  Python's class, including a run on a remote handle already driven with
-  `reset` / `step` (R-17); freeing a C session leaves borrowed handles valid;
-  dropping a Rust session with an open episode fires `on_episode_end` once,
-  and closes a borrowed env with `close_env` outside a runtime but not inside
-  one (R-17 Session Drop).
-- **Cancellation:** a cancel during a single `step` fails it with the
-  cancellation class, leaves the episode open until the next `reset` and
-  allows another call; a cancel during `Session.run` fires `on_run_end` with
-  the partial result and ends the open episode (`on_episode_end` once); one
-  `cancel()` fails exactly one call, a `cancel()` while idle fails the next
-  call at its start, and the token is armed again afterwards; dropping a Rust
-  `_async` future fires no run hook, no env or model call starts after the
-  drop (the scripted env and model count call starts), and the handle is
-  usable afterwards; only R-17's owned cleanup (a self-dialed connection's
-  close, Session Drop) runs. Serving (ENV-32, ENV-33): dropping a polled
-  `EnvServer::serve_async` stops the server, closes the env with
-  `close_env_on_shutdown` and does not block the dropping task; dropping
-  `wait_async` leaves the server running; dropping a polled
-  `EnvFactoryExt::serve_async` closes the envs it made; a factory serve
-  whose `cancel` fires drains, closes the envs and fails with the
-  cancellation class, and one given an already-fired token runs no
-  `prepare`.
-- **Sync and async (Rust):** a sync call from a tokio task, from a
-  `block_in_place` section, from a `spawn_blocking` closure and from a hook
-  under an `_async` twin fails with `Error::Runtime` naming the twin; from a
-  `std::thread::spawn` thread, from a thread inside `Handle::enter` and from
-  a caller's own `block_on` root future it runs; a hook under the sync call
-  and a model callback the library runs (a policy whose `predict` makes a
-  sync `RemoteModel` call) may make sync calls; dropping a session with
-  `close_env` inside a `spawn_blocking` closure leaves the borrowed env open;
-  nothing panics (R-16, R-17).
-- **Errors:** each R-21 row is produced once (scripted failures for env, model,
-  protocol, transport, timeout, misuse, type, filesystem), checking class,
-  `is_subclass_of`, `code`, `is_recoverable` and text (R-22); the folded
-  subclasses compare by `isinstance` (R-21); a C hook that sets
-  `rlmesh_callback_set_error_class(RLMESH_ERROR_CLASS_TYPE_ERROR, …)` fails
-  the run with the TypeError class, as a Python hook raising `TypeError`
-  does (R-12); a C++ hook or policy throwing its own exception type derived
-  from an R-21 class is rethrown as that same object at the failing call, and
-  with one `Model` serving two sessions on two threads, each failing call
-  rethrows its own session's exception (R-12 error payload channel).
-- **Warnings:** each category is delivered with its name, on the calling
-  thread; a failing handler aborts the call, except RUN-19's recorder
-  warnings; Python under `-W error` raises the warning attributed to the
-  caller's frame.
-- **C sizing:** `= {0}` refused; a struct of `_MIN_SIZE` takes defaults for
-  later fields; a larger struct with zero tail is accepted and with a nonzero
-  tail refused; an out-struct keeps unknown fields at `_INIT`; a lent struct
-  (a callback's `RLMeshStepEvent`, a borrowed spec leaf) reports the
-  library's `sizeof`, and a reader built with a larger header reads the
-  uncovered fields as `_INIT` (R-19).
+Python default, and rejects conflicting duplicate mappings or unsupported
+literals. `mise run check:parity` runs it with `--check`, which fails when the
+generated file is not current, and its generator tests compare the manifest
+literals with live Python signatures. Required parameters, native-only
+cancellation/extension fields and options fields with no Python default are
+outside this comparison.
