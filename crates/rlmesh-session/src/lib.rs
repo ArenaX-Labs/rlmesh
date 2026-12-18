@@ -5,6 +5,8 @@
 //! Zenoh; the sans-IO core ([`wire`], [`spec`], [`authority`], [`lease`],
 //! [`schedule`]) is re-exported from `rlmesh-protocol`.
 //!
+//! - [`channel`]: the pair channel, an evaluation's two-party session over one link: its
+//!   server and client on Zenoh, over the sans-IO core [`channel::core`].
 //! - [`address`]: the address grammar (`[host/][session/]participant`), the
 //!   hosting rule, and joining a session from another process.
 //! - [`auth`] and [`crypto`]: the Noise IK handshake, the `Sealed` envelopes
@@ -47,6 +49,7 @@ pub mod address;
 pub use rlmesh_protocol::auth;
 pub use rlmesh_protocol::authority;
 pub mod cache;
+pub mod channel;
 pub mod chunk;
 pub mod clock;
 pub mod controller;

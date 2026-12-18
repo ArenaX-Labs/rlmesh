@@ -264,7 +264,7 @@ pub(crate) fn not_session(base: SocketAddr, foreign: Foreign) -> SessionError {
 /// Links to the host at `base` as a Zenoh client within `timeout`, with no
 /// password (a LAN host's, as rlmeshd's pairing endpoint is reached).
 pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, SessionError> {
-    open_client(base, None, tokio::time::Instant::now() + timeout)
+    open_client(base, None, tokio::time::Instant::now() + timeout, false)
         .await
         .map_err(|err| match err {
             SessionError::Zenoh(_) => SessionError::Timeout(timeout, format!("a host at {base}")),
@@ -273,10 +273,20 @@ pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, S
         })
 }
 
+/// [`open_client`] with one link for every class: a pair channel's client.
+pub(crate) async fn open_one_link(
+    base: SocketAddr,
+    link: Option<LinkAuth>,
+    deadline: tokio::time::Instant,
+) -> Result<Transport, SessionError> {
+    open_client(base, link, deadline, true).await
+}
+
 pub(super) async fn open_client(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
+    one_link: bool,
 ) -> Result<Transport, SessionError> {
     let delayed = async {
         tokio::time::sleep(PROBE_AFTER).await;
@@ -290,7 +300,7 @@ pub(super) async fn open_client(
     };
     tokio::select! {
         biased;
-        joined = join_client(base, link, deadline) => match joined {
+        joined = join_client(base, link, deadline, one_link) => match joined {
             Ok(transport) => Ok(transport),
             Err(error) => match tokio::time::timeout_at(deadline, foreign_at(base)).await {
                 Ok(Some(foreign)) => Err(not_session(base, foreign)),
@@ -305,6 +315,7 @@ async fn join_client(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
+    one_link: bool,
 ) -> Result<Transport, SessionError> {
     let open = |link, until: tokio::time::Instant| {
         let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -315,7 +326,12 @@ async fn join_client(
             ..TransportTuning::default()
         };
         async move {
-            let config = TransportConfig::per_class_tcp(base).with_tuning(tuning);
+            let config = if one_link {
+                TransportConfig::shared(&[], &[&format!("tcp/{base}")])
+            } else {
+                TransportConfig::per_class_tcp(base)
+            };
+            let config = config.with_tuning(tuning);
             tokio::time::timeout_at(until, Transport::open(&config))
                 .await
                 .unwrap_or_else(|_| Err(SessionError::Zenoh("no answer in time".into())))

@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use crate::address::hosting::runtime_dirs;
 use crate::error::SessionError;
 
-pub(super) struct KeyFile {
+pub(crate) struct KeyFile {
     path: PathBuf,
     /// Open, with the shared lock that says its host runs.
     file: File,
@@ -49,7 +49,7 @@ fn key_dirs() -> Vec<PathBuf> {
 }
 
 impl KeyFile {
-    pub(super) fn write(base: SocketAddr, key: &AddressKey) -> Option<Self> {
+    pub(crate) fn write(base: SocketAddr, key: &AddressKey) -> Option<Self> {
         let mut last = None;
         for dir in key_dirs() {
             match Self::write_in(&dir, base, key) {

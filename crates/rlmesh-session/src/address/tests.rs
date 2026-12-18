@@ -330,7 +330,7 @@ async fn an_embedded_host_stays_on_loopback_and_links_only_with_its_key() {
     }
     let started = std::time::Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let refused = open_client(placed.address.base, wrong.clone(), deadline)
+    let refused = open_client(placed.address.base, wrong.clone(), deadline, false)
         .await
         .expect_err("refused");
     assert_eq!(
@@ -348,7 +348,9 @@ async fn an_embedded_host_stays_on_loopback_and_links_only_with_its_key() {
     let mut lan = host_at(wide, "lan", grace, true).await.expect("insecure");
     let base = lan.address.base;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let offered = open_client(base, wrong, deadline).await.expect("links");
+    let offered = open_client(base, wrong, deadline, false)
+        .await
+        .expect("links");
     offered.close().await.expect("close");
     let transport = Transport::open(&client(base, None))
         .await

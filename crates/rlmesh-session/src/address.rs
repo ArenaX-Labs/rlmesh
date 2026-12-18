@@ -29,6 +29,9 @@ mod credentials;
 mod host_keys;
 mod hosting;
 
+pub(crate) use host_keys::KeyFile;
+pub(crate) use hosting::open_one_link;
+
 pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_auth, write_private};
 #[cfg(feature = "record")]
 pub use hosting::host_recording_at;
@@ -153,7 +156,7 @@ pub fn launched_address(identity: &str, session: &str) -> Result<Address, Sessio
     Ok(address)
 }
 
-fn launched_identity() -> Result<Option<HostIdentity>, SessionError> {
+pub(crate) fn launched_identity() -> Result<Option<HostIdentity>, SessionError> {
     let Ok(text) = std::env::var(HOST_IDENTITY_VAR) else {
         return Ok(None);
     };
@@ -657,7 +660,7 @@ fn resolve(text: &str, host: &str, port: u16) -> Result<SocketAddr, SessionError
         .ok_or_else(|| unresolved(std::io::ErrorKind::NotFound, "resolves to nothing".into()))
 }
 
-fn joinable(base: SocketAddr) -> SocketAddr {
+pub(crate) fn joinable(base: SocketAddr) -> SocketAddr {
     if base.ip().is_unspecified() {
         SocketAddr::from((Ipv4Addr::LOCALHOST, base.port()))
     } else {
@@ -846,15 +849,63 @@ impl SessionAddress {
         config.host_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
         finish(&mut config);
         config.credential = Some(self.credential()?);
-        Participant::attach(transport, config)
-            .await
-            .map_err(|err| match err {
+        let control = transport.control().clone();
+        let client = config.id.clone();
+        let attached = Participant::attach(transport, config);
+        let pair = self.pair_server_refusal(&control, client);
+        tokio::select! {
+            attached = attached => attached.map_err(|err| match err {
                 SessionError::NotServed(why) => SessionError::NotServed(format!(
                     "the host at {} cannot serve session {:?}: {why}",
                     self.base, self.name
                 )),
                 other => other,
-            })
+            }),
+            refusal = pair => Err(refusal),
+        }
+    }
+
+    /// Resolves, once an attach has waited [`hosting::PROBE_AFTER`], only if what answers this
+    /// session's handshake key is a pair channel server, with its refusal of a session's
+    /// handshake.
+    async fn pair_server_refusal(
+        &self,
+        control: &zenoh::Session,
+        client: ParticipantId,
+    ) -> SessionError {
+        use crate::wire::{ChannelHandshake, Profile, codec, keys::SessionKeys};
+        tokio::time::sleep(hosting::PROBE_AFTER).await;
+        let probe = codec::encode_channel_handshake(&ChannelHandshake {
+            client,
+            noise: Vec::new(),
+            profile: Profile::Session,
+            pair_revision: 0,
+            wire_revision: crate::wire::version::WIRE_REVISION,
+        });
+        let key = SessionKeys::new(&self.tenant, self.session).handshake();
+        if let Ok(replies) = control
+            .get(key)
+            .payload(probe)
+            .timeout(Duration::from_millis(500))
+            .await
+        {
+            while let Ok(reply) = replies.recv_async().await {
+                let Ok(sample) = reply.result() else {
+                    continue;
+                };
+                if let Ok(Err(refusal)) =
+                    codec::decode_handshake_reply(&sample.payload().to_bytes())
+                    && refusal.status == CtlStatus::Incompatible
+                {
+                    return SessionError::NotSession(format!(
+                        "the server at {} serves the pair channel an evaluation uses, not a robot \
+                         session: {}. Dial it as a pair client (rlmesh_session::channel)",
+                        self.base, refusal.message
+                    ));
+                }
+            }
+        }
+        std::future::pending().await
     }
 }
 
@@ -879,7 +930,7 @@ impl SessionAddress {
             } else {
                 deadline
             };
-            match open_client(self.base, self.link_auth(), until).await {
+            match open_client(self.base, self.link_auth(), until, false).await {
                 Err(
                     SessionError::Zenoh(_) | SessionError::Rejected(_) | SessionError::Timeout(..),
                 ) if until < deadline => {}
