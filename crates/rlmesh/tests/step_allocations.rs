@@ -25,9 +25,9 @@ const ATTEMPTS: usize = 3;
 /// when a change saves bytes; raising one is a decision.
 const BUDGETS: [(&str, u64, u64); 4] = [
     ("small", 34_574, 63_511),
-    ("image_640x480", 1_083_023, 1_933_928),
-    ("cameras_2x256x256", 466_783, 875_644),
-    ("vector_16x64", 75_866, 110_053),
+    ("image_640x480", 163_115, 1_933_928),
+    ("cameras_2x256x256", 83_099, 875_644),
+    ("vector_16x64", 75_634, 110_053),
 ];
 
 /// Bytes a step allocates on the server and on the client, from one fresh server child.

@@ -1,6 +1,8 @@
 //! Space values as [`Value`]s: the wire `SpaceValue` a space samples and
 //! checks, read and written against its spec.
 
+use std::borrow::Cow;
+
 use rlmesh_spaces::spaces::SpaceKind as WireKind;
 use rlmesh_spaces::{
     DType as CoreDType, Scalar, SpaceSpec as WireSpec, SpaceValue, Tensor as CoreTensor,
@@ -149,14 +151,11 @@ pub(crate) fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValu
 
 fn value_to_space_unchecked(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
     Ok(match spec.spec.as_ref() {
-        Some(WireKind::Box(_)) => {
-            let dtype = resolved(spec.dtype, CoreDType::Float32);
-            let bytes = array_bytes(value, spec, dtype)?;
-            SpaceValue::Box(
-                CoreTensor::from_vec(bytes, spec.shape.clone(), dtype)
-                    .map_err(|err| Error::invalid_argument(format!("invalid box value: {err}")))?,
-            )
-        }
+        Some(WireKind::Box(_)) => SpaceValue::Box(box_tensor(
+            value,
+            spec,
+            resolved(spec.dtype, CoreDType::Float32),
+        )?),
         Some(WireKind::Discrete(_)) => SpaceValue::Discrete(discrete(value)?),
         Some(WireKind::MultiBinary(_)) => {
             let dtype = resolved(spec.dtype, CoreDType::Int8);
@@ -251,7 +250,21 @@ fn integral(number: f64) -> Result<i64> {
     Ok(number as i64)
 }
 
-fn array_bytes(value: &Value, spec: &WireSpec, dtype: CoreDType) -> Result<Vec<u8>> {
+/// A Box value as a tensor of the space's shape. A contiguous tensor that holds the space's
+/// elements shares its storage, so a frame is not copied on its way to the wire.
+fn box_tensor(value: &Value, spec: &WireSpec, dtype: CoreDType) -> Result<CoreTensor> {
+    let bytes = array_bytes(value, spec, dtype)?;
+    if let (Value::Tensor(tensor), Cow::Borrowed(_)) = (value, &bytes)
+        && spec.shape.iter().all(|&dim| dim >= 0)
+        && let Ok(shared) = tensor.core().reshape(&spec.shape)
+    {
+        return Ok(shared);
+    }
+    CoreTensor::from_vec(bytes.into_owned(), spec.shape.clone(), dtype)
+        .map_err(|err| Error::invalid_argument(format!("invalid box value: {err}")))
+}
+
+fn array_bytes<'a>(value: &'a Value, spec: &WireSpec, dtype: CoreDType) -> Result<Cow<'a, [u8]>> {
     if let Value::Tensor(tensor) = value {
         let core = tensor.core();
         if core.dtype() != dtype {
@@ -269,7 +282,7 @@ fn array_bytes(value: &Value, spec: &WireSpec, dtype: CoreDType) -> Result<Vec<u
                 "tensor element count {numel} is not a multiple of the space element count {base}"
             )));
         }
-        return Ok(core.to_contiguous_bytes().into_owned());
+        return Ok(core.to_contiguous_bytes());
     }
     let mut flat = Vec::new();
     flatten(value, &mut flat)?;
@@ -277,7 +290,7 @@ fn array_bytes(value: &Value, spec: &WireSpec, dtype: CoreDType) -> Result<Vec<u
     for item in flat {
         pack(item, dtype, &mut bytes)?;
     }
-    Ok(bytes)
+    Ok(Cow::Owned(bytes))
 }
 
 fn flatten<'a>(value: &'a Value, out: &mut Vec<&'a Value>) -> Result<()> {
@@ -350,186 +363,4 @@ fn pack(value: &Value, dtype: CoreDType, out: &mut Vec<u8>) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use rlmesh_spaces::types::{MultiBinarySpec, MultiDiscreteSpec, TupleSpec};
-
-    use super::*;
-    use crate::{DType, ValueKind};
-
-    fn spec(shape: &[i64], dtype: CoreDType, kind: WireKind) -> WireSpec {
-        WireSpec {
-            shape: shape.to_vec(),
-            dtype,
-            spec: Some(kind),
-        }
-    }
-
-    #[test]
-    fn missing_dict_keys_match_conformance_on_encode_and_are_protocol_errors_on_decode() {
-        use rlmesh_spaces::spaces::{DictSpaceBuilder, DiscreteBuilder};
-        let child = DictSpaceBuilder::new()
-            .insert("choice", DiscreteBuilder::new(3).build().unwrap())
-            .build()
-            .unwrap();
-        let nested = DictSpaceBuilder::new()
-            .insert("nested", child.clone())
-            .build()
-            .unwrap();
-        for (space, value, wire) in [
-            (
-                child,
-                Value::Dict(Metadata::new()),
-                SpaceValue::Dict(Default::default()),
-            ),
-            (
-                nested,
-                Value::Dict(
-                    [("nested", Value::Dict(Metadata::new()))]
-                        .into_iter()
-                        .collect(),
-                ),
-                SpaceValue::Dict(
-                    [("nested".into(), SpaceValue::Dict(Default::default()))]
-                        .into_iter()
-                        .collect(),
-                ),
-            ),
-        ] {
-            let rlmesh_spaces::Conformance::Structural(expected) =
-                rlmesh_spaces::conform(&space, &wire)
-            else {
-                panic!("missing key must be structural");
-            };
-            let err = value_to_space(&space, &value).unwrap_err();
-            assert_eq!(err.class(), crate::ErrorClass::ValueError);
-            assert_eq!(err.to_string(), expected.to_string());
-            let err = value_from_space(&space, wire).unwrap_err();
-            assert_eq!(err.class(), crate::ErrorClass::ProtocolException);
-            assert_eq!(err.to_string(), expected.to_string());
-        }
-    }
-
-    #[test]
-    fn received_extra_keys_and_domain_errors_are_protocol_errors() {
-        use rlmesh_spaces::spaces::{DictSpaceBuilder, DiscreteBuilder, TextBuilder};
-        let child = DictSpaceBuilder::new()
-            .insert("choice", DiscreteBuilder::new(3).build().unwrap())
-            .build()
-            .unwrap();
-        let space = DictSpaceBuilder::new()
-            .insert("nested", child)
-            .build()
-            .unwrap();
-        for fields in [
-            [
-                ("choice".into(), SpaceValue::Discrete(1)),
-                ("extra".into(), SpaceValue::Discrete(0)),
-            ]
-            .into_iter()
-            .collect(),
-            [("choice".into(), SpaceValue::Text("wrong kind".into()))]
-                .into_iter()
-                .collect(),
-            [("choice".into(), SpaceValue::Discrete(3))]
-                .into_iter()
-                .collect(),
-        ] {
-            let value = SpaceValue::Dict(
-                [("nested".into(), SpaceValue::Dict(fields))]
-                    .into_iter()
-                    .collect(),
-            );
-            let rlmesh_spaces::Conformance::Structural(expected) =
-                rlmesh_spaces::conform(&space, &value)
-            else {
-                panic!("expected structural deviation");
-            };
-            let err = value_from_space(&space, value).unwrap_err();
-            assert_eq!(err.class(), crate::ErrorClass::ProtocolException);
-            assert_eq!(err.to_string(), expected.to_string());
-        }
-        let space = TextBuilder::new(1).charset("a").build().unwrap();
-        let value = SpaceValue::Text("bbb".into());
-        assert!(matches!(
-            rlmesh_spaces::conform(&space, &value),
-            rlmesh_spaces::Conformance::Range(_)
-        ));
-        assert!(value_from_space(&space, value).is_ok());
-    }
-
-    #[test]
-    fn array_kinds_read_as_tensors_of_the_space_dtype() {
-        let bits = spec(
-            &[2, 2],
-            CoreDType::Uint8,
-            WireKind::MultiBinary(MultiBinarySpec),
-        );
-        let value = value_from_space(
-            &bits,
-            SpaceValue::MultiBinary(vec![true, false, false, true]),
-        )
-        .unwrap();
-        let tensor = value.as_tensor().unwrap();
-        assert_eq!(
-            (tensor.shape(), tensor.dtype()),
-            (&[2usize, 2][..], DType::Uint8)
-        );
-        assert_eq!(tensor.tobytes(), [1, 0, 0, 1]);
-        assert!(space_contains(&bits, &value));
-        assert!(!space_contains(&bits, &Value::List(vec![Value::Int(1)])));
-        let two = Value::List([1, 0, 2, 1].map(Value::Int).to_vec());
-        assert!(!space_contains(&bits, &two));
-        assert_eq!(
-            value_to_space(&bits, &two).unwrap_err().to_string(),
-            "$: [MultiBinary] element 2 is 2; an element is 0 or 1"
-        );
-
-        let counts = spec(
-            &[2],
-            CoreDType::Int64,
-            WireKind::MultiDiscrete(MultiDiscreteSpec {
-                nvec: vec![3, 4],
-                ..Default::default()
-            }),
-        );
-        let value = value_from_space(&counts, SpaceValue::MultiDiscrete(vec![2, 3])).unwrap();
-        assert_eq!(value.kind(), ValueKind::Tensor);
-        assert!(space_contains(&counts, &value));
-        assert!(space_contains(
-            &counts,
-            &Value::List(vec![Value::Int(0), Value::Int(3)])
-        ));
-        assert!(!space_contains(
-            &counts,
-            &Value::List(vec![Value::Int(3), Value::Int(0)])
-        ));
-    }
-
-    #[test]
-    fn tuples_take_a_tuple_or_a_list() {
-        let child = spec(
-            &[],
-            CoreDType::Int64,
-            WireKind::Discrete(rlmesh_spaces::types::DiscreteSpec { n: 2, start: 0 }),
-        );
-        let pair = spec(
-            &[],
-            CoreDType::Unspecified,
-            WireKind::Tuple(TupleSpec {
-                spaces: vec![child.clone(), child],
-            }),
-        );
-        let value = value_from_space(
-            &pair,
-            SpaceValue::Tuple(vec![SpaceValue::Discrete(1), SpaceValue::Discrete(0)]),
-        )
-        .unwrap();
-        assert_eq!(value, Value::Tuple(vec![Value::Int(1), Value::Int(0)]));
-        assert!(space_contains(&pair, &value));
-        assert!(space_contains(
-            &pair,
-            &Value::List(vec![Value::Int(1), Value::Int(1)])
-        ));
-        assert!(!space_contains(&pair, &Value::List(vec![Value::Int(1)])));
-    }
-}
+mod tests;
