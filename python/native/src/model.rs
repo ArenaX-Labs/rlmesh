@@ -12,7 +12,7 @@ mod functions;
 mod fused;
 mod methods;
 mod predict;
-mod prepare;
+mod preprocess;
 mod route;
 mod worker;
 
@@ -37,7 +37,7 @@ struct PyPredict {
     predict_chunk_fn: Option<Py<PyAny>>,
     predict_batch_fn: Option<Py<PyAny>>,
     predict_chunk_batch_fn: Option<Py<PyAny>>,
-    prepare_fns: prepare::PrepareFns,
+    preprocess_fns: preprocess::PreprocessFns,
     allow_fusion: bool,
     stacks_batches: bool,
     native_chunk: Option<u32>,
@@ -68,7 +68,7 @@ pub struct PyModel {
     predict_chunk_fn: Option<Py<PyAny>>,
     predict_batch_fn: Option<Py<PyAny>>,
     predict_chunk_batch_fn: Option<Py<PyAny>>,
-    prepare_fns: prepare::PrepareFns,
+    preprocess_fns: preprocess::PreprocessFns,
     allow_fusion: bool,
     stacks_batches: bool,
     native_chunk: Option<u32>,

@@ -18,21 +18,21 @@ Corner = Callable[..., object]
 
 
 class Split:
-    """A corner split into a prepare stage and a forward.
+    """A corner split into a preprocess stage and a forward.
 
-    Called whole it is ``forward(prepare(observation), *rest)``; the native
-    runtime instead calls the two halves apart, so ``prepare`` runs outside the
+    Called whole it is ``forward(preprocess(observation), *rest)``; the native
+    runtime instead calls the two halves apart, so ``preprocess`` runs outside the
     model's lock while another batch is in its forward.
     """
 
-    __slots__ = ("forward", "prepare")
+    __slots__ = ("forward", "preprocess")
 
-    def __init__(self, prepare: Callable[[Any], Any], forward: Corner) -> None:
-        self.prepare = prepare
+    def __init__(self, preprocess: Callable[[Any], Any], forward: Corner) -> None:
+        self.preprocess = preprocess
         self.forward = forward
 
     def __call__(self, observation: object, *rest: object) -> object:
-        return self.forward(self.prepare(observation), *rest)
+        return self.forward(self.preprocess(observation), *rest)
 
 
 def _forward_of(fn: Corner) -> Corner:
@@ -171,36 +171,36 @@ def _debatch(
 def _debatch_split(
     bridge: ValueBridge, batched: Split, *, arity: Literal[1, 2], takes_context: bool
 ) -> Split:
-    """:func:`_debatch` of a split corner: the batch of one is built before its prepare."""
-    prepare_batch = batched.prepare
+    """:func:`_debatch` of a split corner: the batch of one is built before its preprocess."""
+    preprocess_batch = batched.preprocess
     forward = batched.forward
 
-    def prepare_one(observation: object) -> object:
-        return prepare_batch(bridge.tree_stack([observation]))
+    def preprocess_one(observation: object) -> object:
+        return preprocess_batch(bridge.tree_stack([observation]))
 
     if arity == 1:
 
-        def forward_one(prepared: object, context: object = None) -> object:
+        def forward_one(preprocessed: object, context: object = None) -> object:
             args = (
-                (prepared, [context])
+                (preprocessed, [context])
                 if takes_context and context is not None
-                else (prepared,)
+                else (preprocessed,)
             )
             return bridge.tree_unstack(forward(*args), 1)[0]
 
-        return Split(prepare_one, forward_one)
+        return Split(preprocess_one, forward_one)
 
     def forward_chunk_one(
-        prepared: object, horizon: object, context: object = None
+        preprocessed: object, horizon: object, context: object = None
     ) -> object:
         args = (
-            (prepared, horizon, [context])
+            (preprocessed, horizon, [context])
             if takes_context and context is not None
-            else (prepared, horizon)
+            else (preprocessed, horizon)
         )
         return bridge.tree_unstack(forward(*args), 1, chunks=True)[0]
 
-    return Split(prepare_one, forward_chunk_one)
+    return Split(preprocess_one, forward_chunk_one)
 
 
 def _first_frame(chunk: object) -> object:
@@ -269,7 +269,7 @@ def _dechunk(
     takes_context = accepts_context(chunk_fn, 2)
     if isinstance(chunk_fn, Split):
         return Split(
-            chunk_fn.prepare,
+            chunk_fn.preprocess,
             _dechunk(chunk_fn.forward, batched=batched, native_chunk=native_chunk),
         )
 

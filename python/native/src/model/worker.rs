@@ -38,7 +38,7 @@ impl PyModel {
                 .predict_chunk_batch_fn
                 .as_ref()
                 .map(|cb| cb.clone_ref(py)),
-            prepare_fns: self.prepare_fns.clone_ref(py),
+            preprocess_fns: self.preprocess_fns.clone_ref(py),
             allow_fusion: self.allow_fusion,
             stacks_batches: self.stacks_batches,
             native_chunk: self.native_chunk,

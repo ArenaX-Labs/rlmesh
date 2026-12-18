@@ -66,7 +66,7 @@ class Drift:
         return None
 
 
-class Prepared:
+class Preprocessed:
     def __init__(self, state: Any) -> None:
         self.state = state
 
@@ -91,20 +91,20 @@ class Staged(Model):
 
     def __init__(self) -> None:
         super().__init__()
-        self.prepared: list[tuple[int, ...]] = []
+        self.preprocessed: list[tuple[int, ...]] = []
         self.forwards = 0
 
-    def prepare_batch(self, observations: Any) -> Any:
-        self.prepared.append(observations["state"].shape)
-        return Prepared(observations["state"])
+    def preprocess_batch(self, observations: Any) -> Any:
+        self.preprocessed.append(observations["state"].shape)
+        return Preprocessed(observations["state"])
 
     def predict_batch(self, observations: Any) -> Any:
-        assert isinstance(observations, Prepared)
+        assert isinstance(observations, Preprocessed)
         self.forwards += 1
         return _act(observations.state)
 
     def predict_chunk_batch(self, observations: Any) -> Any:
-        assert isinstance(observations, Prepared)
+        assert isinstance(observations, Preprocessed)
         self.forwards += 1
         first = _act(observations.state)
         return np.stack([first, first * 0.5], axis=1)
@@ -119,7 +119,7 @@ def _run(model: Model, clock: Any = None) -> tuple[Any, list[Any]]:
 
 
 @pytest.mark.parametrize("replan_every", [1, 2])
-def test_a_batched_prepare_feeds_the_forward_and_changes_no_action(
+def test_a_batched_preprocess_feeds_the_forward_and_changes_no_action(
     replan_every: int,
 ) -> None:
     clock = rlmesh.Clock.stepped(replan_every=replan_every)
@@ -127,9 +127,9 @@ def test_a_batched_prepare_feeds_the_forward_and_changes_no_action(
     staged = Staged()
     result, actions = _run(staged, clock)
 
-    assert staged.prepared, "prepare_batch ran"
-    assert all(shape == (NUM_ENVS, 3) for shape in staged.prepared)
-    assert staged.forwards == len(staged.prepared)
+    assert staged.preprocessed, "preprocess_batch ran"
+    assert all(shape == (NUM_ENVS, 3) for shape in staged.preprocessed)
+    assert staged.forwards == len(staged.preprocessed)
     assert result.mean_reward == expected.mean_reward
     assert len(actions) == len(expected_actions)
     for got, want in zip(actions, expected_actions, strict=True):
@@ -141,21 +141,21 @@ class RowStaged(Model):
 
     def __init__(self) -> None:
         super().__init__()
-        self.prepared = 0
+        self.preprocessed = 0
 
-    def prepare(self, observation: Any) -> Any:
-        self.prepared += 1
-        return Prepared(observation["state"])
+    def preprocess(self, observation: Any) -> Any:
+        self.preprocessed += 1
+        return Preprocessed(observation["state"])
 
     def predict(self, observation: Any) -> Any:
-        assert isinstance(observation, Prepared)
+        assert isinstance(observation, Preprocessed)
         return _act(observation.state)
 
 
-def test_a_row_prepare_feeds_each_lanes_predict() -> None:
+def test_a_row_preprocess_feeds_each_lanes_predict() -> None:
     model = RowStaged()
     result, actions = _run(model)
-    assert model.prepared == EPISODE_STEPS * NUM_ENVS
+    assert model.preprocessed == EPISODE_STEPS * NUM_ENVS
     expected, expected_actions = _run(Plain())
     assert result.mean_reward == expected.mean_reward
     np.testing.assert_array_equal(actions[0], expected_actions[0])
@@ -182,96 +182,96 @@ class Counter(gym.Env[Any, Any]):
 class SpecLessStaged(Model):
     def __init__(self) -> None:
         super().__init__()
-        self.prepared = 0
+        self.preprocessed = 0
 
-    def prepare(self, observation: Any) -> Any:
-        self.prepared += 1
-        return Prepared(observation)
+    def preprocess(self, observation: Any) -> Any:
+        self.preprocessed += 1
+        return Preprocessed(observation)
 
     def predict(self, observation: Any) -> Any:
-        assert isinstance(observation, Prepared)
+        assert isinstance(observation, Preprocessed)
         return int(observation.state[0]) % 2
 
 
-def test_a_model_without_a_spec_prepares_too() -> None:
+def test_a_model_without_a_spec_preprocesses_too() -> None:
     model = SpecLessStaged()
     result = model.run(Counter(), episodes=1)
-    assert model.prepared == 5
+    assert model.preprocessed == 5
     assert result.mean_reward == 2.0
 
 
-class BadPrepare(Staged):
-    def prepare_batch(self, observations: Any) -> Any:
-        raise ValueError("this batch cannot be prepared")
+class BadPreprocess(Staged):
+    def preprocess_batch(self, observations: Any) -> Any:
+        raise ValueError("this batch cannot be preprocessed")
 
 
-def test_a_prepare_error_fails_the_run_as_a_predict_error_would() -> None:
-    with pytest.raises(ValueError, match="this batch cannot be prepared"):
-        _run(BadPrepare())
+def test_a_preprocess_error_fails_the_run_as_a_predict_error_would() -> None:
+    with pytest.raises(ValueError, match="this batch cannot be preprocessed"):
+        _run(BadPreprocess())
 
 
-def test_a_prepare_no_forward_receives_is_refused() -> None:
+def test_a_preprocess_no_forward_receives_is_refused() -> None:
     class Orphan(Model):
         def predict(self, observation: Any) -> Any:
             return 0
 
-        def prepare_batch(self, observations: Any) -> Any:
+        def preprocess_batch(self, observations: Any) -> Any:
             return observations
 
-    with pytest.raises(TypeError, match="prepare_batch prepares the batch"):
+    with pytest.raises(TypeError, match="preprocess_batch preprocesses the batch"):
         Orphan()
 
     class OrphanRow(Model):
         def predict_batch(self, observations: Any) -> Any:
             return observations
 
-        def prepare(self, observation: Any) -> Any:
+        def preprocess(self, observation: Any) -> Any:
             return observation
 
-    with pytest.raises(TypeError, match="prepare prepares the observation"):
+    with pytest.raises(TypeError, match="preprocess preprocesses the observation"):
         OrphanRow()
 
 
-def test_an_async_prepare_is_refused() -> None:
-    class AsyncPrepare(Model):
-        async def prepare(self, observation: Any) -> Any:
+def test_an_async_preprocess_is_refused() -> None:
+    class AsyncPreprocess(Model):
+        async def preprocess(self, observation: Any) -> Any:
             return observation
 
         def predict(self, observation: Any) -> Any:
             return 0
 
     with pytest.raises(TypeError, match="cannot be async"):
-        AsyncPrepare()
+        AsyncPreprocess()
 
 
-def test_prepare_with_overlapping_predicts_is_refused() -> None:
+def test_preprocess_with_overlapping_predicts_is_refused() -> None:
     class Overlapping(SpecLessStaged):
         concurrency = 4
 
-    with pytest.raises(TypeError, match="overlaps its prepare with one forward"):
+    with pytest.raises(TypeError, match="overlaps its preprocess with one forward"):
         Overlapping().run(Counter(), episodes=1)
 
 
-def test_a_wrapped_policy_prepare_is_used() -> None:
+def test_a_wrapped_policy_preprocess_is_used() -> None:
     class Policy:
         def __init__(self) -> None:
-            self.prepared = 0
+            self.preprocessed = 0
 
-        def prepare(self, observation: Any) -> Any:
-            self.prepared += 1
-            return Prepared(observation)
+        def preprocess(self, observation: Any) -> Any:
+            self.preprocessed += 1
+            return Preprocessed(observation)
 
         def predict(self, observation: Any) -> Any:
-            assert isinstance(observation, Prepared)
+            assert isinstance(observation, Preprocessed)
             return 1
 
     policy = Policy()
     result = rlmesh.Model(policy).run(Counter(), episodes=1)
-    assert policy.prepared == 5
+    assert policy.preprocessed == 5
     assert result.mean_reward == 5.0
 
 
-def test_a_served_model_prepares_the_batches_its_routes_fuse() -> None:
+def test_a_served_model_preprocesses_the_batches_its_routes_fuse() -> None:
     import sys
     from pathlib import Path
 
@@ -289,6 +289,6 @@ def test_a_served_model_prepares_the_batches_its_routes_fuse() -> None:
     with served_model(staged, batching=batching) as address:
         got = rlmesh.Model(address).run_routes(lanes(), episodes=3)
 
-    assert max(shape[0] for shape in staged.prepared) > 1, "routes fused"
-    assert staged.forwards == len(staged.prepared)
+    assert max(shape[0] for shape in staged.preprocessed) > 1, "routes fused"
+    assert staged.forwards == len(staged.preprocessed)
     assert [r.mean_reward for r in got] == [r.mean_reward for r in want]

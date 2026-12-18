@@ -181,7 +181,7 @@ impl PredictFn for PyPredict {
                 context.set_item("env_contract", self.envs.get(py, env_id))?;
             }
             let contract = observation.env_contract.as_ref();
-            let obs = self.prepared_arg(py, Corner::Predict, obs)?;
+            let obs = self.preprocessed_arg(py, Corner::Predict, obs)?;
             let action = crate::nested::scoped(self.nested.as_ref(), episode, contract, || {
                 self.predict_fn.call1(py, (obs, context))
             })?;
@@ -331,7 +331,7 @@ impl PredictFn for PyPredict {
             let obs = space_value_to_py_neutral(py, lane, observation_space)?;
             let episode = observation.route.episodes.first();
             let context = episode_context_dict(py, episode, &self.envs)?;
-            let obs = self.prepared_arg(py, Corner::PredictChunk, obs)?;
+            let obs = self.preprocessed_arg(py, Corner::PredictChunk, obs)?;
             let chunk = crate::nested::scoped(self.nested.as_ref(), episode, contract, || {
                 predict_chunk_fn.call1(py, (obs, horizon as u32, context))
             })?;
@@ -387,11 +387,11 @@ impl PredictFn for PyPredict {
     }
 
     fn has_preprocess(&self) -> bool {
-        self.prepare_fns.any()
+        self.preprocess_fns.any()
     }
 
     fn preprocesses(&self, corner: Corner) -> bool {
-        self.prepare_fns.get(corner).is_some()
+        self.preprocess_fns.get(corner).is_some()
     }
 
     fn preprocess(
@@ -400,17 +400,17 @@ impl PredictFn for PyPredict {
         inputs: Vec<Value>,
         _episodes: &[EpisodeInfo],
     ) -> rlmesh::Result<Preprocessed> {
-        self.prepare_inputs(corner, inputs)
+        self.preprocess_inputs(corner, inputs)
     }
 
     fn predict_preprocessed(
         &self,
         corner: Corner,
-        prepared: Preprocessed,
+        preprocessed: Preprocessed,
         execution_horizon: u32,
         episodes: &[EpisodeInfo],
     ) -> rlmesh::Result<Vec<Value>> {
-        self.forward_prepared(corner, prepared, execution_horizon, episodes)
+        self.forward_preprocessed(corner, preprocessed, execution_horizon, episodes)
     }
 
     fn has_reset_options(&self) -> bool {
@@ -538,7 +538,7 @@ mod tests {
                 predict_chunk_fn: None,
                 predict_batch_fn: Some(fail.clone_ref(py)),
                 predict_chunk_batch_fn: Some(fail),
-                prepare_fns: Default::default(),
+                preprocess_fns: Default::default(),
                 allow_fusion: true,
                 stacks_batches: true,
                 native_chunk: None,

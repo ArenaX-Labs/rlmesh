@@ -7,17 +7,17 @@ use super::PyPredict;
 use super::predict::{decode_rows, episode_context_dict};
 use crate::adapters::{decode_value, encode_value};
 
-/// A model's prepare callables, one per corner they prepare for. A corner with one takes
+/// A model's preprocess callables, one per corner they preprocess for. A corner with one takes
 /// what it returns in place of its observations.
 #[derive(Default)]
-pub(crate) struct PrepareFns {
+pub(crate) struct PreprocessFns {
     pub(crate) predict: Option<Py<PyAny>>,
     pub(crate) chunk: Option<Py<PyAny>>,
     pub(crate) batch: Option<Py<PyAny>>,
     pub(crate) chunk_batch: Option<Py<PyAny>>,
 }
 
-impl PrepareFns {
+impl PreprocessFns {
     pub(crate) fn clone_ref(&self, py: Python<'_>) -> Self {
         let copy = |f: &Option<Py<PyAny>>| f.as_ref().map(|f| f.clone_ref(py));
         Self {
@@ -45,32 +45,32 @@ impl PrepareFns {
     }
 }
 
-struct PyPrepared(Py<PyAny>);
+struct PyPreprocessed(Py<PyAny>);
 
 impl PyPredict {
-    /// What `corner`'s forward receives for `observation`: its prepare's result, else the
+    /// What `corner`'s forward receives for `observation`: its preprocess's result, else the
     /// observation itself.
-    pub(super) fn prepared_arg<'py>(
+    pub(super) fn preprocessed_arg<'py>(
         &self,
         py: Python<'py>,
         corner: Corner,
         observation: Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        match self.prepare_fns.get(corner) {
-            Some(prepare) => prepare.bind(py).call1((observation,)),
+        match self.preprocess_fns.get(corner) {
+            Some(preprocess) => preprocess.bind(py).call1((observation,)),
             None => Ok(observation),
         }
     }
 
-    pub(super) fn prepare_inputs(
+    pub(super) fn preprocess_inputs(
         &self,
         corner: Corner,
         inputs: Vec<Value>,
     ) -> rlmesh::Result<Preprocessed> {
         rlmesh::binding::check_model_call()?;
-        let Some(prepare) = self.prepare_fns.get(corner) else {
+        let Some(preprocess) = self.preprocess_fns.get(corner) else {
             return Err(RLMeshError::Internal(format!(
-                "{} has no prepare stage",
+                "{} has no preprocess stage",
                 corner.name()
             )));
         };
@@ -83,27 +83,27 @@ impl PyPredict {
                 list.into_any()
             } else {
                 let input = inputs.first().ok_or_else(|| {
-                    pyo3::exceptions::PyRuntimeError::new_err("prepare received no lane")
+                    pyo3::exceptions::PyRuntimeError::new_err("preprocess received no lane")
                 })?;
                 encode_value(py, input)?
             };
-            prepare.call1(py, (argument,))
+            preprocess.call1(py, (argument,))
         })
-        .map(|prepared| Preprocessed::new(PyPrepared(prepared)))
+        .map(|preprocessed| Preprocessed::new(PyPreprocessed(preprocessed)))
         .map_err(|err| self.internal(err))
     }
 
-    pub(super) fn forward_prepared(
+    pub(super) fn forward_preprocessed(
         &self,
         corner: Corner,
-        prepared: Preprocessed,
+        preprocessed: Preprocessed,
         horizon: u32,
         episodes: &[EpisodeInfo],
     ) -> rlmesh::Result<Vec<Value>> {
         rlmesh::binding::check_model_call()?;
-        let Ok(PyPrepared(prepared)) = prepared.downcast::<PyPrepared>() else {
+        let Ok(PyPreprocessed(preprocessed)) = preprocessed.downcast::<PyPreprocessed>() else {
             return Err(RLMeshError::Internal(format!(
-                "{} received a value its prepare did not return",
+                "{} received a value its preprocess did not return",
                 corner.name()
             )));
         };
@@ -121,17 +121,17 @@ impl PyPredict {
                     contexts.append(episode_context_dict(py, Some(episode), &self.envs)?)?;
                 }
                 let result = if corner == Corner::PredictChunkBatch {
-                    forward.call1(py, (prepared, horizon, contexts))?
+                    forward.call1(py, (preprocessed, horizon, contexts))?
                 } else {
-                    forward.call1(py, (prepared, contexts))?
+                    forward.call1(py, (preprocessed, contexts))?
                 };
                 return decode_rows(result.bind(py), episodes.len());
             }
             let context = episode_context_dict(py, episodes.first(), &self.envs)?;
             let result = if corner == Corner::PredictChunk {
-                forward.call1(py, (prepared, horizon, context))?
+                forward.call1(py, (preprocessed, horizon, context))?
             } else {
-                forward.call1(py, (prepared, context))?
+                forward.call1(py, (preprocessed, context))?
             };
             Ok(vec![decode_value(result.bind(py))?])
         })

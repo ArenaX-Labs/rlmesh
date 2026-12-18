@@ -603,13 +603,13 @@
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
           },
-          "prepare": {
+          "preprocess": {
             "kind": "function",
-            "signature": "prepare(observation: ObsT) -> object"
+            "signature": "preprocess(observation: ObsT) -> object"
           },
-          "prepare_batch": {
+          "preprocess_batch": {
             "kind": "function",
-            "signature": "prepare_batch(observations: ObsT) -> object"
+            "signature": "preprocess_batch(observations: ObsT) -> object"
           },
           "reset_options": {
             "kind": "function",
@@ -2981,13 +2981,13 @@
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
           },
-          "prepare": {
+          "preprocess": {
             "kind": "function",
-            "signature": "prepare(observation: ObsT) -> object"
+            "signature": "preprocess(observation: ObsT) -> object"
           },
-          "prepare_batch": {
+          "preprocess_batch": {
             "kind": "function",
-            "signature": "prepare_batch(observations: ObsT) -> object"
+            "signature": "preprocess_batch(observations: ObsT) -> object"
           },
           "reset_options": {
             "kind": "function",
@@ -4326,13 +4326,13 @@
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
           },
-          "prepare": {
+          "preprocess": {
             "kind": "function",
-            "signature": "prepare(observation: ObsT) -> object"
+            "signature": "preprocess(observation: ObsT) -> object"
           },
-          "prepare_batch": {
+          "preprocess_batch": {
             "kind": "function",
-            "signature": "prepare_batch(observations: ObsT) -> object"
+            "signature": "preprocess_batch(observations: ObsT) -> object"
           },
           "reset_options": {
             "kind": "function",
@@ -9073,13 +9073,13 @@
             "kind": "function",
             "signature": "predict_chunk_batch(observations: ObsT) -> ActT"
           },
-          "prepare": {
+          "preprocess": {
             "kind": "function",
-            "signature": "prepare(observation: ObsT) -> object"
+            "signature": "preprocess(observation: ObsT) -> object"
           },
-          "prepare_batch": {
+          "preprocess_batch": {
             "kind": "function",
-            "signature": "prepare_batch(observations: ObsT) -> object"
+            "signature": "preprocess_batch(observations: ObsT) -> object"
           },
           "reset_options": {
             "kind": "function",

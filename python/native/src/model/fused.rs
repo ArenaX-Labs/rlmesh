@@ -51,7 +51,7 @@ impl PyPredict {
                     rlmesh::binding::model::Corner::PredictBatch
                 };
                 let called = self
-                    .prepared_arg(py, corner, inputs.into_any())
+                    .preprocessed_arg(py, corner, inputs.into_any())
                     .and_then(|inputs| match horizon {
                         Some(h) => self
                             .predict_chunk_batch_fn
