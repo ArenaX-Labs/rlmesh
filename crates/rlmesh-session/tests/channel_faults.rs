@@ -150,7 +150,7 @@ async fn raw_server(fault: Fault, client: [u8; 32]) -> Raw {
                                 held.remove(&query);
                             }
                         }
-                        ServerEvent::Finish { query } => {
+                        ServerEvent::Finish { query } | ServerEvent::Hint { query, .. } => {
                             held.remove(&query);
                         }
                         ServerEvent::Run {

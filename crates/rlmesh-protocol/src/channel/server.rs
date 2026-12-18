@@ -7,8 +7,9 @@ use bytes::Bytes;
 use super::window::{ReplyWindow, Stored};
 use super::{
     Address, DEFAULT_CANDIDATES, DEFAULT_HANDSHAKE_TIMEOUT_NS, DEFAULT_LIMITS, DEFAULT_MAX_SHARED,
-    DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS,
-    Outgoing, Plain, Received, read, reply_kind, request_kind,
+    DEFAULT_REPLY_WINDOW_BYTES, DEFAULT_SECURITY, EVICTED_REMEMBERED, MAX_CANDIDATES,
+    MAX_HANDSHAKE_REQUEST_BYTES, MIN_IDLE_TIMEOUT_MS, Outgoing, Plain, Received, read, reply_kind,
+    request_kind, retry_hint,
 };
 use crate::crypto::handshake::IkResponder;
 use crate::crypto::handshake::MSG1_LEN;
@@ -44,6 +45,20 @@ pub enum Policy {
         /// The most live connections.
         max: usize,
     },
+}
+
+impl Policy {
+    /// The unconfirmed handshakes a server of this policy holds by default: a few for an
+    /// exclusive server, four for each connection a shared one may hold, so every client of a
+    /// shared server dialling at once keeps its handshake.
+    pub fn candidates(self) -> usize {
+        match self {
+            Self::Exclusive => DEFAULT_CANDIDATES,
+            Self::Shared { max } => max
+                .saturating_mul(4)
+                .clamp(DEFAULT_CANDIDATES, MAX_CANDIDATES),
+        }
+    }
 }
 
 /// Which clients' static keys a server accepts handshakes from.
@@ -82,7 +97,9 @@ pub struct ServerConfig {
     pub limits: ChannelLimits,
     /// The bytes of replies it keeps per connection.
     pub reply_window_bytes: usize,
-    /// How many unconfirmed handshakes it holds (at least 1).
+    /// How many unconfirmed handshakes it holds (at least 1): when another arrives, the oldest
+    /// is dropped, and a hello under it is answered with the clear hint to redial
+    /// ([`read_retry_hint`](super::read_retry_hint)).
     pub candidates: usize,
     /// How long it holds an unconfirmed handshake.
     pub handshake_timeout_ns: u64,
@@ -94,7 +111,8 @@ pub struct ServerConfig {
 
 impl ServerConfig {
     /// The defaults for a server at `address` accepting `clients`: exclusive for an env, shared
-    /// up to [`DEFAULT_MAX_SHARED`] for a model.
+    /// up to [`DEFAULT_MAX_SHARED`] for a model, holding as many unconfirmed handshakes as its
+    /// policy suits ([`Policy::candidates`]).
     pub fn new(address: Address, clients: Clients) -> Self {
         let policy = match address.kind {
             ServerKind::Env => Policy::Exclusive,
@@ -109,7 +127,7 @@ impl ServerConfig {
             security: DEFAULT_SECURITY,
             limits: DEFAULT_LIMITS,
             reply_window_bytes: DEFAULT_REPLY_WINDOW_BYTES,
-            candidates: DEFAULT_CANDIDATES,
+            candidates: policy.candidates(),
             handshake_timeout_ns: DEFAULT_HANDSHAKE_TIMEOUT_NS,
             supports: Vec::new(),
             requires: Vec::new(),
@@ -172,6 +190,14 @@ pub enum ServerEvent {
         /// The query's final reply.
         last: bool,
     },
+    /// Reply the clear `reply` on `query` and end it: the unauthenticated hint that the
+    /// handshake a hello confirms was dropped, so its client redials.
+    Hint {
+        /// The query.
+        query: QueryId,
+        /// The encoded hint, sent as it is.
+        reply: Vec<u8>,
+    },
     /// The query is done with no further reply: drop it.
     Finish {
         /// The query.
@@ -210,6 +236,8 @@ pub struct ServerCounters {
     pub refused_handshakes: u64,
     /// Candidates dropped for a newer one at the bound.
     pub candidates_evicted: u64,
+    /// Hellos under a dropped candidate answered with the clear hint to redial.
+    pub retry_hints: u64,
     /// Candidates dropped unconfirmed after the handshake timeout.
     pub candidates_expired: u64,
 }
@@ -422,7 +450,7 @@ pub struct Inbound {
 
 enum Step {
     Malformed,
-    UnknownKey,
+    UnknownKey(Header),
     Unauthenticated,
     Opening {
         msg: Vec<u8>,
@@ -446,7 +474,7 @@ impl core::fmt::Debug for Inbound {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let step = match &self.step {
             Step::Malformed => "malformed",
-            Step::UnknownKey => "unknown key",
+            Step::UnknownKey(_) => "unknown key",
             Step::Unauthenticated => "unauthenticated",
             Step::Opening { .. } | Step::OpeningReceived { .. } => "opening",
             Step::Opened { .. } => "opened",
@@ -464,7 +492,7 @@ impl Inbound {
                 Some((opening.header().key_id, opening.header().kind))
             }
             Step::Opened { header, .. } => Some((header.key_id, header.kind)),
-            Step::Malformed | Step::UnknownKey | Step::Unauthenticated => None,
+            Step::Malformed | Step::UnknownKey(_) | Step::Unauthenticated => None,
         }
     }
 
@@ -629,6 +657,9 @@ pub struct ChannelServer {
     last_generation: u32,
     last_key_id: u32,
     candidates: VecDeque<Candidate>,
+    /// The up key ids of candidates dropped at the bound, newest last, each answered with one
+    /// hint at most.
+    evicted: VecDeque<u32>,
     live: Vec<Connection>,
     counters: ServerCounters,
 }
@@ -659,6 +690,7 @@ impl ChannelServer {
             last_generation: 0,
             last_key_id: 0,
             candidates: VecDeque::new(),
+            evicted: VecDeque::new(),
             live: Vec::new(),
             counters: ServerCounters::default(),
         }
@@ -871,7 +903,9 @@ impl ChannelServer {
         self.last_key_id = down_key_id;
         let (down, up) = keys.into_pair_server(up_key_id, down_key_id, self.config.security);
         while self.candidates.len() >= self.config.candidates {
-            self.candidates.pop_front();
+            if let Some(evicted) = self.candidates.pop_front() {
+                self.remember_evicted(evicted.up_key_id);
+            }
             self.counters.candidates_evicted += 1;
         }
         self.candidates.push_back(Candidate {
@@ -898,6 +932,32 @@ impl ChannelServer {
         {
             self.end(at, EndReason::Idle, out);
         }
+    }
+
+    fn remember_evicted(&mut self, up_key_id: u32) {
+        if self.evicted.len() >= EVICTED_REMEMBERED {
+            self.evicted.pop_front();
+        }
+        self.evicted.push_back(up_key_id);
+    }
+
+    /// A hello under a candidate dropped at the bound: the clear hint to redial, once. Any
+    /// other message under a key id it does not hold is dropped unanswered.
+    fn unknown(&mut self, header: Option<Header>, query: QueryId, out: &mut Vec<ServerEvent>) {
+        let evicted = header
+            .filter(|header| header.kind == Kind::ChannelControl)
+            .and_then(|header| self.evicted.iter().position(|id| *id == header.key_id));
+        let Some(at) = evicted else {
+            self.counters.unknown_key += 1;
+            out.push(ServerEvent::Finish { query });
+            return;
+        };
+        self.evicted.remove(at);
+        self.counters.retry_hints += 1;
+        out.push(ServerEvent::Hint {
+            query,
+            reply: retry_hint(&self.config.address.server),
+        });
     }
 
     fn expire(&mut self, now_ns: u64) {
@@ -938,7 +998,7 @@ impl ChannelServer {
                     .map(|c| &c.up)
             });
         let step = match up.map(|up| up.begin_parsed(header)) {
-            None => Step::UnknownKey,
+            None => Step::UnknownKey(header),
             Some(Err(_)) => Step::Unauthenticated,
             Some(Ok(opening)) => Step::Opening {
                 msg,
@@ -970,7 +1030,7 @@ impl ChannelServer {
                     .map(|c| &c.up)
             });
         let step = match up.map(|up| up.begin_parsed(header)) {
-            None => Step::UnknownKey,
+            None => Step::UnknownKey(header),
             Some(Err(_)) => Step::Unauthenticated,
             Some(Ok(opening)) => Step::OpeningReceived {
                 msg,
@@ -1021,9 +1081,8 @@ impl ChannelServer {
             Step::Unauthenticated | Step::Opening { .. } | Step::OpeningReceived { .. } => {
                 return self.drop_query(Dropped::Unauthenticated, query, out);
             }
-            Step::UnknownKey => {
-                self.counters.unknown_key += 1;
-                out.push(ServerEvent::Finish { query });
+            Step::UnknownKey(header) => {
+                self.unknown(Some(header), query, &mut out);
                 return out;
             }
         };
@@ -1039,8 +1098,7 @@ impl ChannelServer {
             }
             self.on_candidate(at, query, decoded, now_ns, &mut out);
         } else {
-            self.counters.unknown_key += 1;
-            out.push(ServerEvent::Finish { query });
+            self.unknown(Some(header), query, &mut out);
         }
         out
     }

@@ -779,6 +779,45 @@ async fn a_listening_server_states_its_features_and_a_client_lacking_one_it_requ
     );
 }
 
+/// Twelve clients dial a model holding two unconfirmed handshakes at once: a client whose
+/// handshake is dropped for a newer one is told so and dials again, so every client joins
+/// within its deadline instead of waiting it out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_clients_dialling_at_once_than_pending_handshakes_all_join_by_dialling_again() {
+    const CLIENTS: usize = 12;
+    let serving = listen(
+        "127.0.0.1:0/eval/policy",
+        ServerKind::Model,
+        handler_fn(|_call: Call| async { Ok(Answer::Model(Box::new(ModelReply::Done), None)) }),
+        ListenOptions {
+            pending_handshakes: Some(2),
+            ..options()
+        },
+    )
+    .await
+    .unwrap();
+    let invite = serving.invite().unwrap();
+    let mut dials = tokio::task::JoinSet::new();
+    for _ in 0..CLIENTS {
+        let invite = invite.clone();
+        dials.spawn(async move { connect(&invite, ServerKind::Model, dial()).await });
+    }
+    let mut clients = Vec::new();
+    while let Some(dialled) = dials.join_next().await {
+        clients.push(dialled.unwrap().unwrap());
+    }
+    let counters = serving.counters();
+    assert!(counters.candidates_evicted > 0, "{counters:?}");
+    assert!(counters.retry_hints > 0, "{counters:?}");
+    assert_eq!(serving.live().len(), CLIENTS);
+    for client in &clients {
+        client
+            .call(Operation::Model(ModelRequest::Describe))
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_reconnects_under_its_zenoh_id_keeps_its_new_connection() {
     let (serving, _) = env_server(options()).await;

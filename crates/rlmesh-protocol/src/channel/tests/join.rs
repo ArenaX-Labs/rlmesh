@@ -171,8 +171,87 @@ fn the_server_bounds_its_candidates_and_drops_the_oldest() {
     assert_eq!(rig.server.counters().candidates_evicted, 1);
     let hello = first.hello(rig.now).expect("hello");
     let (_, got) = rig.send(&hello.message);
-    assert!(got.finished && got.messages.is_empty());
+    assert!(got.finished);
+    let [hint] = got.messages.as_slice() else {
+        panic!("one hint: {got:?}");
+    };
+    assert!(matches!(
+        first.open(hint.clone(), rig.now),
+        Err(ChannelError::Open(_))
+    ));
+    let hint = read_retry_hint(hint).expect("the hint to redial");
+    assert_eq!(hint.status, CtlStatus::Expired);
+    assert!(hint.message.contains("dial again"), "{hint:?}");
+    assert_eq!(rig.server.counters().retry_hints, 1);
+    assert_eq!(rig.server.counters().unknown_key, 0);
+
+    let (_, again) = rig.send(&hello.message);
+    assert!(again.finished && again.messages.is_empty(), "one hint each");
     assert_eq!(rig.server.counters().unknown_key, 1);
+    assert_eq!(rig.server.counters().retry_hints, 1);
+}
+
+#[test]
+fn only_a_hello_under_an_evicted_candidate_is_hinted_and_a_redial_joins() {
+    let mut config = ServerConfig::new(address(ServerKind::Model), Clients::Any);
+    config.candidates = 1;
+    let mut rig = Rig::with(config);
+    let mut evicted = rig.dial(2, rig.client_config("a")).0.expect("handshake");
+    let mut holder = rig.dial(3, rig.client_config("b")).0.expect("handshake");
+    assert_eq!(rig.server.counters().candidates_evicted, 1);
+    let request = evicted.seal_bytes(Kind::ChannelRequest, b"not a hello");
+    let (_, got) = rig.send(&request);
+    assert!(got.finished && got.messages.is_empty(), "{got:?}");
+    let hello = evicted.hello(rig.now).expect("hello");
+    let (_, got) = rig.send(&hello.message);
+    assert_eq!(got.messages.len(), 1);
+    assert!(read_retry_hint(&got.messages[0]).is_some());
+
+    let hello = holder.hello(rig.now).expect("hello");
+    let (_, got) = rig.send(&hello.message);
+    assert_eq!(
+        rig.take(&mut holder, &got),
+        vec![Incoming::Welcome {
+            generation: holder.generation()
+        }]
+    );
+    let redialled = rig.join(2, "a");
+    assert_eq!(
+        rig.server.live(),
+        vec![holder.generation(), redialled.generation()]
+    );
+}
+
+#[test]
+fn a_shared_server_holds_four_handshakes_for_each_connection_it_may_hold() {
+    let env = ServerConfig::new(address(ServerKind::Env), Clients::Any);
+    assert_eq!(env.candidates, DEFAULT_CANDIDATES);
+    let model = ServerConfig::new(address(ServerKind::Model), Clients::Any);
+    assert_eq!(model.candidates, 4 * DEFAULT_MAX_SHARED);
+    assert_eq!(Policy::Shared { max: 1 }.candidates(), DEFAULT_CANDIDATES);
+    assert_eq!(
+        Policy::Shared { max: usize::MAX }.candidates(),
+        MAX_CANDIDATES
+    );
+}
+
+#[test]
+fn a_client_reads_only_a_small_expired_refusal_as_the_hint_to_redial() {
+    let hint = retry_hint(&pid("policy"));
+    assert_eq!(
+        read_retry_hint(&hint).map(|h| h.status),
+        Some(CtlStatus::Expired)
+    );
+    let busy = codec::encode_handshake_reply(&Err(CtlError::new(CtlStatus::Busy, "busy")));
+    assert!(read_retry_hint(&busy).is_none());
+    let noise = codec::encode_handshake_reply(&Ok(vec![1; 48]));
+    assert!(read_retry_hint(&noise).is_none());
+    let long = codec::encode_handshake_reply(&Err(CtlError::new(
+        CtlStatus::Expired,
+        "x".repeat(2 * MAX_HINT_BYTES),
+    )));
+    assert!(read_retry_hint(&long).is_none());
+    assert!(read_retry_hint(b"\xff\xff").is_none());
 }
 
 #[test]

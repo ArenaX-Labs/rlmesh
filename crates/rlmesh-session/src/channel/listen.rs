@@ -45,6 +45,10 @@ pub struct ListenOptions {
     pub limits: Option<ChannelLimits>,
     /// How many clients it serves at once (`None`: exclusive for an env, shared for a model).
     pub policy: Option<Policy>,
+    /// How many handshakes it holds unconfirmed at once (`None`: as its policy suits, see
+    /// [`Policy::candidates`]). A hello under one dropped for a newer one is answered with the
+    /// hint to dial again.
+    pub pending_handshakes: Option<usize>,
     /// Features it states in its accept; a client that requires one it lacks refuses it.
     pub supports: Vec<String>,
     /// Features it states its clients must implement; a client lacking one refuses it, and its
@@ -243,6 +247,10 @@ pub async fn listen<H: Handler>(
     }
     if let Some(policy) = options.policy {
         config.policy = policy;
+        config.candidates = policy.candidates();
+    }
+    if let Some(pending) = options.pending_handshakes {
+        config.candidates = pending;
     }
     config.supports.clone_from(&options.supports);
     config.requires.clone_from(&options.requires);

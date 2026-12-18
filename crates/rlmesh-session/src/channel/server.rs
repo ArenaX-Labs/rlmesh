@@ -435,12 +435,7 @@ impl Shared {
             }
             answer.reply
         };
-        let key = key.to_string();
-        tokio::task::spawn_blocking(move || {
-            if let Err(err) = query.reply(key, ZBytes::from(reply)).express(true).wait() {
-                debug!(%err, "pair handshake reply not sent");
-            }
-        });
+        reply_clear(query, key.to_string(), reply);
     }
 
     fn tick(self: &Arc<Self>) {
@@ -480,6 +475,20 @@ impl Shared {
     }
 }
 
+/// Answers `query` with the clear `reply` under `key` from a blocking thread, so a peer that
+/// stops reading never holds the serve loop.
+fn reply_clear<K>(query: Query, key: K, reply: Vec<u8>)
+where
+    K: TryInto<KeyExpr<'static>> + Send + 'static,
+    <K as TryInto<KeyExpr<'static>>>::Error: Into<zenoh::Error>,
+{
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = query.reply(key, ZBytes::from(reply)).express(true).wait() {
+            debug!(%err, "pair clear reply not sent");
+        }
+    });
+}
+
 /// A request query on its way to the core.
 struct Arrival {
     query: Query,
@@ -509,6 +518,11 @@ fn route(
                 if let Some(held) = held {
                     state.stats.replies += 1;
                     send(shared, state, held, message);
+                }
+            }
+            ServerEvent::Hint { query, reply } => {
+                if let Some(held) = state.queries.remove(&query) {
+                    reply_clear(held.query, shared.reply_key.clone(), reply);
                 }
             }
             ServerEvent::Finish { query } => {

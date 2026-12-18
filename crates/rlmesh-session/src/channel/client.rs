@@ -21,7 +21,7 @@ use zenoh::sample::SourceInfo;
 
 use super::core::{
     Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake,
-    InboundReply, Incoming, Outgoing,
+    InboundReply, Incoming, Outgoing, read_retry_hint,
 };
 use super::{
     BULK_INLINE, CALL_PRIORITY, CONTROL_PRIORITY, Clock, Error, Payload, QUERY_TIMEOUT, Sequencer,
@@ -34,7 +34,9 @@ use crate::error::SessionError;
 use crate::host::OsRng;
 use crate::transport::{Transport, segmented_payload};
 use crate::wire::keys::SessionKeys;
-use crate::wire::{Answer, ChannelAccept, ChannelLimits, CtlStatus, Operation, ParticipantId};
+use crate::wire::{
+    Answer, ChannelAccept, ChannelLimits, CtlError, CtlStatus, Operation, ParticipantId,
+};
 
 /// How long one handshake query waits before it is asked again.
 const HANDSHAKE_ASK: Duration = Duration::from_secs(2);
@@ -761,6 +763,69 @@ async fn first_reply(replies: FifoChannelHandler<Reply>) -> Option<Vec<u8>> {
     None
 }
 
+/// How a hello ended.
+enum Hello {
+    Welcomed,
+    /// Its query ended with no welcome: the server shed it, no longer held its handshake or
+    /// did not answer by the deadline.
+    Unanswered,
+    /// The server's clear, unauthenticated hint that it dropped the handshake.
+    Redial(CtlError),
+}
+
+/// Sends `core`'s hello and waits for its welcome until `deadline`.
+async fn hello(
+    session: &zenoh::Session,
+    core: &mut ChannelClient,
+    clock: &Clock,
+    deadline: tokio::time::Instant,
+) -> Result<Hello, Error> {
+    let hello = core.hello(clock.now_ns())?;
+    let querier = session
+        .declare_querier(core.request_key())
+        .await
+        .map_err(SessionError::from)?;
+    let replies = session
+        .get(core.request_key())
+        .payload(ZBytes::from(hello.message))
+        .priority(CONTROL_PRIORITY)
+        .express(true)
+        .consolidation(ConsolidationMode::None)
+        .source_info(SourceInfo::new(querier.id(), 0))
+        .timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
+        .await
+        .map_err(SessionError::from)?;
+    drop(querier);
+    while let Ok(reply) = replies.recv_async().await {
+        let Ok(sample) = reply.result() else {
+            continue;
+        };
+        let payload = sample.payload();
+        match core.open(payload.to_bytes().into_owned(), clock.now_ns()) {
+            Ok(Incoming::Welcome { .. }) => return Ok(Hello::Welcomed),
+            Err(ChannelError::Refused(refusal)) if refusal.status == CtlStatus::Busy => {
+                return Err(Error::Busy(refusal));
+            }
+            Err(ChannelError::Open(_)) => {
+                if let Some(hint) = read_retry_hint(&payload.to_bytes()) {
+                    return Ok(Hello::Redial(hint));
+                }
+            }
+            Ok(_) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(Hello::Unanswered)
+}
+
+/// How long a client waits to dial again on the hint: a random 20 to 100 ms, times the redials
+/// so far up to four, so clients dropped together spread out.
+fn redial_pause(redials: u32) -> Duration {
+    let mut byte = [0_u8; 1];
+    let drawn = crate::crypto::Rng::fill_bytes(&mut OsRng, &mut byte).map_or(0, |()| byte[0]);
+    Duration::from_millis(20 + u64::from(drawn) * 80 / 255) * redials.clamp(1, 4)
+}
+
 async fn session_host_at(session: &zenoh::Session, address: &ChannelAddress) -> bool {
     let key = SessionKeys::new(&address.tenant, address.session).host_liveliness();
     let Ok(replies) = session
@@ -800,87 +865,70 @@ impl Connection {
         config.supports.clone_from(&options.supports);
         config.requires.clone_from(&options.requires);
         config.build.clone_from(&options.build);
-        let (handshake, request) = ClientHandshake::start(
-            &mut OsRng,
-            credential.device(),
-            credential.host_static(),
-            config,
-        )?;
         let handshake_key = address.handshake_key();
         let waited = options.timeout;
         let no_server = || Error::NoServer {
             what: dialled.to_string(),
             waited,
         };
-        let reply = loop {
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if left.is_zero() {
-                return Err(no_server());
-            }
-            let replies = session
-                .get(&handshake_key)
-                .payload(ZBytes::from(request.clone()))
-                .priority(CONTROL_PRIORITY)
-                .express(true)
-                .consolidation(ConsolidationMode::None)
-                .timeout(left.min(HANDSHAKE_ASK))
-                .await
-                .map_err(SessionError::from)?;
-            if let Some(reply) = first_reply(replies).await {
-                break reply;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
-        let mut core = match handshake.finish(&reply, clock.now_ns()) {
-            Ok(core) => core,
-            Err(ChannelError::Refused(refusal))
-                if refusal.status == CtlStatus::Unauthenticated
-                    && session_host_at(&session, &address).await =>
-            {
-                return Err(Error::NotChannel(format!(
-                    "{dialled} is a robot session's host, not a pair server: it refused the pair \
-                     handshake ({refusal}). Dial the address a pair server printed, or join the \
-                     session as a participant"
-                )));
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let hello = core.hello(clock.now_ns())?;
-        let querier = session
-            .declare_querier(core.request_key())
-            .await
-            .map_err(SessionError::from)?;
-        let replies = session
-            .get(core.request_key())
-            .payload(ZBytes::from(hello.message))
-            .priority(CONTROL_PRIORITY)
-            .express(true)
-            .consolidation(ConsolidationMode::None)
-            .source_info(SourceInfo::new(querier.id(), 0))
-            .timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
-            .await
-            .map_err(SessionError::from)?;
-        drop(querier);
-        let mut welcomed = false;
-        while let Ok(reply) = replies.recv_async().await {
-            let Ok(sample) = reply.result() else {
-                continue;
+        let mut redials = 0_u32;
+        let core = loop {
+            let (handshake, request) = ClientHandshake::start(
+                &mut OsRng,
+                credential.device(),
+                credential.host_static(),
+                config.clone(),
+            )?;
+            let reply = loop {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    return Err(no_server());
+                }
+                let replies = session
+                    .get(&handshake_key)
+                    .payload(ZBytes::from(request.clone()))
+                    .priority(CONTROL_PRIORITY)
+                    .express(true)
+                    .consolidation(ConsolidationMode::None)
+                    .timeout(left.min(HANDSHAKE_ASK))
+                    .await
+                    .map_err(SessionError::from)?;
+                if let Some(reply) = first_reply(replies).await {
+                    break reply;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             };
-            match core.open(sample.payload().to_bytes().into_owned(), clock.now_ns()) {
-                Ok(Incoming::Welcome { .. }) => {
-                    welcomed = true;
-                    break;
+            let mut core = match handshake.finish(&reply, clock.now_ns()) {
+                Ok(core) => core,
+                Err(ChannelError::Refused(refusal))
+                    if refusal.status == CtlStatus::Unauthenticated
+                        && session_host_at(&session, &address).await =>
+                {
+                    return Err(Error::NotChannel(format!(
+                        "{dialled} is a robot session's host, not a pair server: it refused the \
+                         pair handshake ({refusal}). Dial the address a pair server printed, or \
+                         join the session as a participant"
+                    )));
                 }
-                Err(ChannelError::Refused(refusal)) if refusal.status == CtlStatus::Busy => {
-                    return Err(Error::Busy(refusal));
-                }
-                Err(ChannelError::Open(_)) | Ok(_) => {}
                 Err(err) => return Err(err.into()),
+            };
+            match hello(&session, &mut core, &clock, deadline).await? {
+                Hello::Welcomed => break core,
+                Hello::Unanswered if tokio::time::Instant::now() >= deadline => {
+                    return Err(no_server());
+                }
+                Hello::Unanswered => {
+                    redials += 1;
+                    debug!(redials, "pair hello unanswered; dialling again");
+                    tokio::time::sleep(redial_pause(redials)).await;
+                }
+                Hello::Redial(hint) => {
+                    redials += 1;
+                    debug!(%hint, redials, "pair server dropped the handshake; dialling again");
+                    tokio::time::sleep(redial_pause(redials)).await;
+                }
             }
-        }
-        if !welcomed {
-            return Err(no_server());
-        }
+        };
         let accept = core.accept().clone();
         let limits = core.limits();
         let (events, arrivals) = mpsc::unbounded_channel();

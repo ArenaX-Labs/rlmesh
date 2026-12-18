@@ -53,8 +53,16 @@ pub use server::{
     ServerCounters, ServerEvent,
 };
 
-/// How many handshakes a server holds unconfirmed at once; the oldest goes first.
+/// How many handshakes an exclusive server holds unconfirmed at once; the oldest goes first.
 pub const DEFAULT_CANDIDATES: usize = 8;
+/// The most unconfirmed handshakes a shared server holds by default, however many connections
+/// it may hold.
+pub const MAX_CANDIDATES: usize = 4096;
+/// Candidates dropped at the bound whose hellos a server answers with the hint to redial, the
+/// newest kept.
+const EVICTED_REMEMBERED: usize = 1024;
+/// The largest clear hint a client reads.
+const MAX_HINT_BYTES: usize = 1024;
 /// How long a server holds an unconfirmed handshake.
 pub const DEFAULT_HANDSHAKE_TIMEOUT_NS: u64 = 10_000_000_000;
 /// A connection with no authenticated message for this long is closed.
@@ -78,6 +86,28 @@ pub const DEFAULT_MAX_SHARED: usize = 64;
 /// The payload level a server offers and a client requires by default: integrity only, as the
 /// session's lockstep path.
 pub const DEFAULT_SECURITY: Security = Security::Mac;
+
+/// The clear answer to a hello under a handshake `server` no longer holds: an encoded
+/// `HandshakeReply` refusal, `EXPIRED`.
+fn retry_hint(server: &ParticipantId) -> Vec<u8> {
+    codec::encode_handshake_reply(&Err(CtlError::new(
+        crate::wire::CtlStatus::Expired,
+        format!("server {server} dropped this handshake for newer ones; dial again"),
+    )))
+}
+
+/// Reads a reply to a hello that did not open as the server's clear hint that it dropped the
+/// handshake the hello confirms. It is unauthenticated: a reason to dial again within the
+/// dial's deadline, and nothing more.
+pub fn read_retry_hint(msg: &[u8]) -> Option<CtlError> {
+    if msg.len() > MAX_HINT_BYTES {
+        return None;
+    }
+    match codec::decode_handshake_reply(msg) {
+        Ok(Err(refusal)) if refusal.status == crate::wire::CtlStatus::Expired => Some(refusal),
+        _ => None,
+    }
+}
 
 /// The limits a server states by default.
 pub const DEFAULT_LIMITS: ChannelLimits = ChannelLimits {

@@ -166,6 +166,10 @@ fn answered(events: &[ServerEvent], query: QueryId) -> Answered {
                 got.messages.push(message.seal().expect("seal"));
                 got.finished |= *last;
             }
+            ServerEvent::Hint { query: q, reply } if *q == query => {
+                got.messages.push(reply.clone());
+                got.finished = true;
+            }
             ServerEvent::Finish { query: q } if *q == query => got.finished = true,
             _ => {}
         }
