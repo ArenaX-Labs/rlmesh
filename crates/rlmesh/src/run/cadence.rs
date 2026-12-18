@@ -53,22 +53,47 @@ pub async fn replan_cadence(
     declared: CadenceDecl,
     handler: Option<&mut (dyn ModelHandler + '_)>,
 ) -> Result<u32> {
+    Ok(declared_cadence(replan, declared, handler)
+        .await?
+        .unwrap_or(1))
+}
+
+/// [`replan_cadence`] before the env is known: `None` when the model names who decides and
+/// declares no cadence, so the run follows the env's chunk ([`default_cadence`]).
+///
+/// # Errors
+/// As [`replan_cadence`].
+pub async fn declared_cadence(
+    replan: Replan,
+    declared: CadenceDecl,
+    handler: Option<&mut (dyn ModelHandler + '_)>,
+) -> Result<Option<u32>> {
     let horizon = match replan {
         Replan::Ticks(ticks) => ticks,
-        Replan::Clock => return Ok(1),
+        Replan::Clock => return Ok(Some(1)),
         Replan::Model => {
             let reported = match handler {
                 Some(handler) => handler.reported_execution_horizon().await?,
                 None => None,
             };
+            let loaded = reported.map(i128::from).or(declared.execution_horizon);
+            if loaded.is_none() && declared.timing_execution.is_none() {
+                return Ok(None);
+            }
             resolve_execution_horizon(
                 None,
-                reported.map(i128::from).or(declared.execution_horizon),
+                loaded,
                 declared.timing_execution,
                 declared.native_chunk,
             )?
         }
     };
     check_horizon(horizon, declared.native_chunk)?;
-    Ok(horizon)
+    Ok(Some(horizon))
+}
+
+/// The cadence a run follows when its clock names none: the model's declared cadence, else
+/// the env's chunk (1 for an env that declares none).
+pub fn default_cadence(model: Option<u32>, env_chunk: u32) -> u32 {
+    model.unwrap_or(env_chunk.max(1))
 }

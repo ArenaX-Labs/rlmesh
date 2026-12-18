@@ -177,3 +177,24 @@ fn the_caller_names_the_cadence_else_the_model_its_server_first_then_its_declara
         );
     }
 }
+
+#[test]
+fn a_model_that_declares_no_cadence_leaves_it_to_the_env_chunk() {
+    use crate::binding::{declared_cadence, default_cadence};
+    let nothing = CadenceDecl::default();
+    let open = crate::drive::block_on_library(declared_cadence(Replan::Model, nothing, None));
+    assert_eq!(open.unwrap(), None);
+    let named = CadenceDecl {
+        execution_horizon: Some(1),
+        ..CadenceDecl::default()
+    };
+    let one = crate::drive::block_on_library(declared_cadence(Replan::Model, named, None));
+    assert_eq!(
+        one.unwrap(),
+        Some(1),
+        "declaring 1 is not declaring nothing"
+    );
+    assert_eq!(default_cadence(None, 16), 16);
+    assert_eq!(default_cadence(None, 1), 1);
+    assert_eq!(default_cadence(Some(32), 16), 32);
+}

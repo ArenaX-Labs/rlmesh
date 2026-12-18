@@ -169,7 +169,7 @@ fn the_tick_rate_is_the_declared_step_rate_and_never_render_fps() {
 fn plan(stepped: Stepped, has_chunk: Option<bool>) -> ClockPlan {
     ClockPlan {
         stepped,
-        default_replan: 1,
+        default_replan: Some(1),
         model_chunk: None,
         has_chunk,
     }
@@ -536,4 +536,48 @@ fn a_whole_tick_count_too_large_for_a_setting_is_refused_as_too_large() {
         .unwrap_err()
         .to_string();
     assert!(!refused.contains("replan_every=0"), "{refused}");
+}
+
+#[test]
+fn an_envs_chunk_sets_the_cadence_a_model_leaves_open_and_must_divide_one_it_declares() {
+    use rlmesh_spaces::meta::MetaValue;
+    let chunked = contract_with(crate::ENV_CHUNK_KEY, MetaValue::Int(16));
+    let open = ClockPlan {
+        stepped: Clock::stepped(),
+        default_replan: None,
+        model_chunk: Some(32),
+        has_chunk: Some(true),
+    };
+    let (schedule, summary) = open.resolve(&chunked).unwrap();
+    assert_eq!((schedule.replan_every(), summary.env_chunk), (16, 16));
+    let plain = contract_with("render_fps", MetaValue::Int(30));
+    assert_eq!(open.resolve(&plain).unwrap().0.replan_every(), 1);
+    let declared = ClockPlan {
+        default_replan: Some(32),
+        ..open
+    };
+    assert_eq!(declared.resolve(&chunked).unwrap().0.replan_every(), 32);
+    let uneven = ClockPlan {
+        default_replan: Some(8),
+        ..open
+    };
+    let refused = uneven.resolve(&chunked).unwrap_err().to_string();
+    assert!(refused.contains("16"), "{refused}");
+    let unchunked = ClockPlan {
+        has_chunk: Some(false),
+        ..open
+    };
+    let refused = unchunked.resolve(&chunked).unwrap_err().to_string();
+    assert!(
+        refused.contains("predict_chunk()") && refused.contains("16 ticks"),
+        "{refused}"
+    );
+    for bad in [
+        MetaValue::Int(0),
+        MetaValue::Float(16.0),
+        MetaValue::Int(2048),
+    ] {
+        let why = declared_env_chunk(&contract_with(crate::ENV_CHUNK_KEY, bad)).unwrap_err();
+        assert!(why.contains("whole number of actions"), "{why}");
+    }
 }

@@ -529,7 +529,8 @@ pub fn merge_clocks<'c>(
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClockPlan {
     pub(crate) stepped: Stepped,
-    pub(crate) default_replan: u32,
+    /// The model's own cadence, `None` when it declares none (the env's chunk then decides).
+    pub(crate) default_replan: Option<u32>,
     pub(crate) model_chunk: Option<u32>,
     /// `Some(false)` for a model that defines no chunked predict: it replans every tick.
     pub(crate) has_chunk: Option<bool>,
@@ -542,11 +543,19 @@ impl ClockPlan {
         &self,
         contract: &rlmesh_spaces::EnvContract,
     ) -> Result<(ChunkSchedule, ClockSummary)> {
+        let env_chunk = declared_env_chunk(contract).map_err(Error::invalid_argument)?;
+        if env_chunk > 1 && self.has_chunk == Some(false) {
+            return Err(Error::invalid_argument(format!(
+                "the model defines no predict_chunk() and replans every tick; the env plays \
+                 {env_chunk} ticks per call and needs them ahead: give the model a \
+                 predict_chunk() of at least {env_chunk} actions"
+            )));
+        }
         let (schedule, mut summary) = self.stepped.resolve(&ClockInputs {
             declared_hz: declared_tick_hz(contract),
-            env_chunk: 1,
+            env_chunk,
             model_chunk: self.model_chunk,
-            default_replan: self.default_replan,
+            default_replan: crate::run::default_cadence(self.default_replan, env_chunk),
         })?;
         if self.has_chunk == Some(false) && schedule.replan_every() > 1 {
             if self.known_replan().is_none() {
@@ -661,7 +670,7 @@ impl ClockPlan {
                 declared_hz: Ok(None),
                 env_chunk: 1,
                 model_chunk: self.model_chunk,
-                default_replan: self.default_replan,
+                default_replan: self.default_replan.unwrap_or(1),
             })
             .map(|_| ())
     }
@@ -669,7 +678,7 @@ impl ClockPlan {
     /// The replan cadence when it is already known in ticks before the run connects.
     pub(crate) fn known_replan(&self) -> Option<u32> {
         match self.stepped.replan_every {
-            None => Some(self.default_replan),
+            None => self.default_replan,
             Some(Span::Ticks(ticks)) => Some(ticks),
             Some(span @ Span::Time(_)) => {
                 let hz = self.stepped.tick_hz_given()?;

@@ -156,7 +156,7 @@ pub(crate) async fn run_route(
     };
     let decided = async {
         tokio::select! {
-            horizon = super::cadence::replan_cadence(replan, declared, reporter) => horizon,
+            horizon = super::cadence::declared_cadence(replan, declared, reporter) => horizon,
             () = driver.cancelled() => Err(Error::Cancelled),
         }
     };
@@ -166,7 +166,7 @@ pub(crate) async fn run_route(
     }?;
     let default_replan = match replan {
         super::cadence::Replan::Model => decided,
-        _ => 1,
+        _ => Some(1),
     };
     let clock = crate::clock::ClockPlan {
         stepped,

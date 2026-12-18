@@ -15,7 +15,7 @@ pub mod runtime;
 mod targets;
 
 pub use bind::Binding;
-pub use cadence::{CadenceDecl, Replan, replan_cadence};
+pub use cadence::{CadenceDecl, Replan, declared_cadence, default_cadence, replan_cadence};
 pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
 pub use options::{BindOptions, RunOptions, resolve_execution_horizon};

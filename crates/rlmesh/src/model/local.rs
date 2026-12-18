@@ -66,7 +66,7 @@ where
     };
     let clock = crate::clock::ClockPlan {
         stepped,
-        default_replan: 1,
+        default_replan: None,
         model_chunk: declared.model_chunk,
         has_chunk: declared.has_chunk,
     };
