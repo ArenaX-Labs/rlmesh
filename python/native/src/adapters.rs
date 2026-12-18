@@ -67,6 +67,7 @@ const WIRE_CONSTANTS: &[(&str, &str)] = &[
     ),
     ("ENV_RESET_OPTIONS_KEY", rlmesh::ENV_RESET_OPTIONS_KEY),
     ("ENV_TICK_HZ_KEY", rlmesh::ENV_TICK_HZ_KEY),
+    ("ENV_CHUNK_KEY", rlmesh::ENV_CHUNK_KEY),
     (
         "ENV_RENDER_PARAMS_KEY",
         rlmesh::binding::runtime::ENV_RENDER_PARAMS_KEY,
@@ -115,6 +116,7 @@ mod stub_constants {
     pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "MODEL_METADATA_KEY", String);
     pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_RESET_OPTIONS_KEY", String);
     pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_TICK_HZ_KEY", String);
+    pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_CHUNK_KEY", String);
     pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_RENDER_PARAMS_KEY", String);
     pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "ENV_REQUIRES_EPISODE_CAP_KEY", String);
     pyo3_stub_gen::module_variable!("rlmesh._rlmesh", "DESCRIBE_METADATA_KEY", String);

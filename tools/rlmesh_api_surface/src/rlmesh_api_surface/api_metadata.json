@@ -373,6 +373,9 @@
     "rlmesh.ENV_TICK_HZ_KEY": {
       "description": "Metadata key under which an env declares its step rate, the steps it takes per second of the world it simulates (rlmesh.env.v1.tick_hz); a run's clock turns a time into ticks at it."
     },
+    "rlmesh.ENV_CHUNK_KEY": {
+      "description": "Metadata key under which an env declares its chunk, the upcoming actions it wants handed over at once (rlmesh.env.v1.chunk); a run hands each chunk to the env's plan before stepping it and replans on a multiple of it."
+    },
     "rlmesh.DESCRIBE_METADATA_KEY": {
       "description": "Metadata/OCI-label key under which the versioned describe envelope is stored (rlmesh.describe.v1)."
     },
@@ -787,6 +790,10 @@
           "stability": "Experimental",
           "capability": "env.factory.params"
         },
+        "chunk": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
         "tag_params": {
           "capability": "env.factory.variants",
           "conformance_exempt": "Read only with tag_params, which needs discriminated tags; that scenario comes with the factory variants rework."
@@ -842,6 +849,10 @@
           "capability": "env.factory.params"
         },
         "tick_hz": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
+        "chunk": {
           "stability": "Experimental",
           "capability": "env.factory.params"
         },
@@ -1067,7 +1078,7 @@
     "rlmesh.adapters.specs.vocabularies",
     "rlmesh.adapters.tag"
   ],
-  "capability_pending_max": 386,
+  "capability_pending_max": 387,
   "capability_pending": [
     "rlmesh.BatchOptions",
     "rlmesh.Binding",
@@ -1075,6 +1086,7 @@
     "rlmesh.Clock",
     "rlmesh.ClockSummary",
     "rlmesh.ENV_TICK_HZ_KEY",
+    "rlmesh.ENV_CHUNK_KEY",
     "rlmesh.DESCRIBE_METADATA_KEY",
     "rlmesh.DESCRIBE_SCHEMA_VERSION",
     "rlmesh.EndEpisode",

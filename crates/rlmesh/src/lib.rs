@@ -200,6 +200,7 @@ pub const DESCRIBE_METADATA_KEY: &str = rlmesh_adapters::v1::DESCRIBE_METADATA_K
 
 /// The describe envelope's schema version.
 pub const DESCRIBE_SCHEMA_VERSION: i64 = rlmesh_adapters::v1::DESCRIBE_SCHEMA_VERSION as i64;
+pub use crate::run::runtime::ENV_CHUNK_KEY;
 #[doc(no_inline)]
 pub use crate::run::runtime::ENV_RESET_OPTIONS_KEY;
 pub use crate::run::runtime::ENV_TICK_HZ_KEY;
@@ -271,6 +272,7 @@ mod tests {
         assert_eq!(crate::DESCRIBE_SCHEMA_VERSION, 1);
         assert_eq!(crate::ENV_RESET_OPTIONS_KEY, "rlmesh.env.v1.reset_options");
         assert_eq!(crate::ENV_TICK_HZ_KEY, "rlmesh.env.v1.tick_hz");
+        assert_eq!(crate::ENV_CHUNK_KEY, "rlmesh.env.v1.chunk");
     }
 
     #[test]

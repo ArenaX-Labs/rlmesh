@@ -42,6 +42,7 @@ __all__ = [
     "EEF_ROT",
     "EEF_WRENCH",
     "ENV_BRANCH_METADATA_KEY",
+    "ENV_CHUNK_KEY",
     "ENV_METADATA_KEY",
     "ENV_RENDER_PARAMS_KEY",
     "ENV_REQUIRES_EPISODE_CAP_KEY",
@@ -159,6 +160,7 @@ EEF_POS: builtins.str
 EEF_ROT: builtins.str
 EEF_WRENCH: builtins.str
 ENV_BRANCH_METADATA_KEY: builtins.str
+ENV_CHUNK_KEY: builtins.str
 ENV_METADATA_KEY: builtins.str
 ENV_RENDER_PARAMS_KEY: builtins.str
 ENV_REQUIRES_EPISODE_CAP_KEY: builtins.str

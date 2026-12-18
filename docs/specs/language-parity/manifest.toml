@@ -1368,6 +1368,24 @@ gap = "G-35"
 status = "missing"
 gap = "G-35"
 
+["rlmesh:ENV_CHUNK_KEY"]
+area = "core"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ENV_CHUNK_KEY".rust]
+status = "present"
+path = "rlmesh::ENV_CHUNK_KEY"
+params = {}
+
+["rlmesh:ENV_CHUNK_KEY".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ENV_CHUNK_KEY".cpp]
+status = "missing"
+gap = "G-35"
+
 ["rlmesh:EndEpisode"]
 area = "running"
 rule = ["R-4"]

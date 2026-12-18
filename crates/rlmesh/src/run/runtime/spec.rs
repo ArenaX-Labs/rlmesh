@@ -30,6 +30,12 @@ pub const ENV_RENDER_PARAMS_KEY: &str = "rlmesh.env.v1.render_params";
 /// `render_fps` is not it. Mirrored in Python as `rlmesh.ENV_TICK_HZ_KEY`.
 pub const ENV_TICK_HZ_KEY: &str = "rlmesh.env.v1.tick_hz";
 
+/// Contract metadata key under which an env declares its chunk: how many upcoming actions it
+/// wants handed over at once (a positive integer; absent is 1). A run hands an env that declares
+/// more than 1 each chunk of actions through its `plan` before stepping them one tick at a time,
+/// and replans on a multiple of it. Mirrored in Python as `rlmesh.ENV_CHUNK_KEY`.
+pub const ENV_CHUNK_KEY: &str = "rlmesh.env.v1.chunk";
+
 /// Whether `contract` declared [`ENV_REQUIRES_EPISODE_CAP_KEY`] as `true`.
 pub fn requires_episode_cap(contract: &EnvContract) -> bool {
     contract

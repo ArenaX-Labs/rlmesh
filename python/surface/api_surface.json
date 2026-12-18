@@ -3,6 +3,7 @@
     "exports": [
       "DESCRIBE_METADATA_KEY",
       "DESCRIBE_SCHEMA_VERSION",
+      "ENV_CHUNK_KEY",
       "ENV_RESET_OPTIONS_KEY",
       "ENV_TICK_HZ_KEY",
       "NO_ADAPTER",
@@ -235,6 +236,11 @@
         "signature": "DESCRIBE_SCHEMA_VERSION = int",
         "stability": "Stable"
       },
+      "ENV_CHUNK_KEY": {
+        "kind": "type alias",
+        "signature": "ENV_CHUNK_KEY = str",
+        "stability": "Stable"
+      },
       "ENV_RESET_OPTIONS_KEY": {
         "capability": [
           "env.reset_options"
@@ -265,6 +271,14 @@
         ],
         "kind": "class",
         "members": {
+          "chunk": {
+            "capability": [
+              "env.factory.params"
+            ],
+            "kind": "attribute",
+            "signature": "chunk: int | None",
+            "stability": "Experimental"
+          },
           "close": {
             "kind": "function",
             "signature": "close() -> None"
@@ -2842,6 +2856,10 @@
       "EnvFactory": {
         "kind": "class",
         "members": {
+          "chunk": {
+            "kind": "attribute",
+            "signature": "chunk: int | None"
+          },
           "close": {
             "kind": "function",
             "signature": "close() -> None"
@@ -4154,6 +4172,14 @@
         ],
         "kind": "class",
         "members": {
+          "chunk": {
+            "capability": [
+              "env.factory.params"
+            ],
+            "kind": "attribute",
+            "signature": "chunk: int | None",
+            "stability": "Experimental"
+          },
           "close": {
             "kind": "function",
             "signature": "close() -> None"
@@ -8939,6 +8965,10 @@
       "EnvFactory": {
         "kind": "class",
         "members": {
+          "chunk": {
+            "kind": "attribute",
+            "signature": "chunk: int | None"
+          },
           "close": {
             "kind": "function",
             "signature": "close() -> None"

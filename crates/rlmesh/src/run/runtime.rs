@@ -30,7 +30,7 @@ pub use rlmesh_protocol::chunk_schedule::{
 };
 pub use seeding::episode_seed;
 pub use spec::{
-    ENV_RENDER_PARAMS_KEY, ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY, ENV_TICK_HZ_KEY,
-    RuntimeLimits, RuntimeReport, RuntimeSessionSpec, TRIAL_INDEX_OPTION, declares_reset_option,
-    requires_episode_cap, reset_options_for,
+    ENV_CHUNK_KEY, ENV_RENDER_PARAMS_KEY, ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY,
+    ENV_TICK_HZ_KEY, RuntimeLimits, RuntimeReport, RuntimeSessionSpec, TRIAL_INDEX_OPTION,
+    declares_reset_option, requires_episode_cap, reset_options_for,
 };

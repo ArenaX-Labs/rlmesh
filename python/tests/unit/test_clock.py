@@ -209,6 +209,25 @@ def test_an_env_factory_declares_its_step_rate_as_tick_hz() -> None:
                 return gym.make("Pendulum-v1")
 
 
+def test_an_env_factory_declares_its_chunk() -> None:
+    class Chunked(rlmesh.EnvFactory):
+        chunk: ClassVar[int | None] = 16
+
+        def make(self) -> Any:
+            return gym.make("Pendulum-v1")
+
+    assert Chunked().make().metadata[rlmesh.ENV_CHUNK_KEY] == 16
+    for bad in (0, 2.0, True):
+        with pytest.raises(
+            TypeError, match="chunk must be a positive number of actions"
+        ):
+            type(
+                "_Bad",
+                (rlmesh.EnvFactory,),
+                {"chunk": bad, "make": lambda self: gym.make("Pendulum-v1")},
+            )
+
+
 def test_a_served_env_carries_its_step_rate_to_the_driver() -> None:
     pendulum = gym.make("Pendulum-v1")
     pendulum.metadata = {**pendulum.metadata, rlmesh.ENV_TICK_HZ_KEY: 20}

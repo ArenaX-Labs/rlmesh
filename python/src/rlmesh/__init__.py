@@ -66,6 +66,7 @@ from ._peer_info import register_python_peer_info as _register_python_peer_info
 from ._rlmesh import (
     DESCRIBE_METADATA_KEY,
     DESCRIBE_SCHEMA_VERSION,
+    ENV_CHUNK_KEY,
     ENV_RESET_OPTIONS_KEY,
     ENV_TICK_HZ_KEY,
     BuildInfo,
@@ -120,6 +121,7 @@ def __dir__() -> list[str]:
 __all__ = [
     "DESCRIBE_METADATA_KEY",
     "DESCRIBE_SCHEMA_VERSION",
+    "ENV_CHUNK_KEY",
     "ENV_RESET_OPTIONS_KEY",
     "ENV_TICK_HZ_KEY",
     "NO_ADAPTER",
