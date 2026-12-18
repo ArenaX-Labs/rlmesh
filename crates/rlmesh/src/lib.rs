@@ -43,6 +43,8 @@
 //!   payloads, observations and actions travel readable whatever the suite. It does not
 //!   authenticate against a quantum attacker: both sides still prove who they are with X25519
 //!   keys. Its ML-KEM implementation, RustCrypto `ml-kem`, has not been independently audited.
+//!   This crate wipes its own copies of the ML-KEM secrets, but `snow` 0.10 leaves its stack
+//!   copies of the shared secret and its key-derivation temporaries unwiped.
 //!   Not frozen: its wire may change in any release.
 //!
 //! # Errors

@@ -57,7 +57,8 @@ pub enum Suite {
     /// `Noise_IKhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s`: the classical suite with an ML-KEM-768
     /// encapsulation mixed into the key schedule, so a recording stays confidential unless both
     /// X25519 and ML-KEM-768 are broken. Authentication stays X25519. Experimental and never
-    /// frozen; its ML-KEM implementation (RustCrypto `ml-kem`) is not independently audited.
+    /// frozen; its ML-KEM implementation (RustCrypto `ml-kem`) is not independently audited, and
+    /// `snow` 0.10 leaves its stack copies of the shared secret unwiped.
     #[cfg(feature = "x25519-mlkem768-experimental")]
     HybridMlKem768Experimental,
 }

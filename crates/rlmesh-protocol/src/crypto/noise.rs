@@ -78,7 +78,8 @@ impl CryptoResolver for Resolver {
     }
     #[cfg(feature = "x25519-mlkem768-experimental")]
     fn resolve_kem(&self, choice: &snow::params::KemChoice) -> Option<Box<dyn snow::types::Kem>> {
-        // snow's only KEM tag is how it asks for the suite's KEM; the name it hashes is ours.
+        // snow's `KemChoice` has one value, `Kyber1024`: only the key by which it asks for the
+        // suite's KEM, never hashed or sent. The KEM is ML-KEM-768, and the hashed name says so.
         matches!(choice, snow::params::KemChoice::Kyber1024)
             .then(|| self.kem.take())
             .flatten()
