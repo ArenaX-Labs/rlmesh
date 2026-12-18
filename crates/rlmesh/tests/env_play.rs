@@ -43,6 +43,7 @@ type Plan = (Vec<u32>, Vec<Vec<Bytes>>);
 /// What the wrapped env was asked: plays, steps, ticks played, observations carried, plans.
 #[derive(Default)]
 struct Asked {
+    resets: AtomicU64,
     plays: AtomicU64,
     steps: AtomicU64,
     ticks: AtomicU64,
@@ -111,6 +112,7 @@ impl<E> Playing<E> {
 #[async_trait]
 impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
     async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        self.asked.resets.fetch_add(1, Ordering::SeqCst);
         self.count(&request.env_indices, true);
         self.inner.reset(request).await
     }
@@ -834,6 +836,30 @@ async fn a_step_failing_mid_play_fails_the_run_at_that_step_as_it_does_tick_by_t
     assert_eq!(why[1], why[0], "the same step either way");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_env_without_plays_takes_one_request_per_tick_and_says_why() {
+    let _env = lock();
+    switch(true);
+    let echo = EchoVectorEnv::new(0, vec![6]);
+    let mut spec = vector_spec(1, 3);
+    spec.base_seed = Some(7);
+    let contract = contract(&spec);
+    let model = EchoModel {
+        chunk: 4,
+        ..Default::default()
+    };
+    let report = RuntimeDriver::new(spec, echo.clone(), model, contract, noop())
+        .with_schedule(ChunkSchedule::new(4, 0, 1, None).unwrap())
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(report.total_episodes, 3);
+    assert_eq!(
+        report.transport.as_deref(),
+        Some("one request per tick: the env does not play chunks")
+    );
+}
+
 /// Hooks that read every tick and take a second over each.
 struct Slow;
 
@@ -1046,11 +1072,12 @@ async fn a_run_that_cannot_hand_a_chunking_env_its_chunks_ahead_is_refused_befor
     let vector = run(VECTOR, pace, noop(), &|_| {}, true).await;
     let why = vector.outcome.unwrap_err();
     assert!(why.contains("RLMesh lanes"), "{why}");
+    assert_eq!(vector.asked.resets.load(Ordering::SeqCst), 0);
     let undeclared: Arc<dyn RuntimeHooks> = Arc::new(RecordingHooks::default());
     let hooked = run(SINGLE_DRIVER_RESET, pace, undeclared, &|_| {}, true).await;
     let why = hooked.outcome.unwrap_err();
     assert!(why.contains("transform_action"), "{why}");
-    assert_eq!(hooked.asked.steps.load(Ordering::SeqCst), 0);
+    assert_eq!(hooked.asked.resets.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1132,8 +1159,9 @@ impl rlmesh::RunHooks for SafeSteps {
 fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
     use rlmesh::{Clock, EnvServer, EnvServerOptions, Model, ModelOptions, RunOptions};
     let _env = lock();
+    let counted = Counted::default();
     let server = EnvServer::new(
-        toy::Toy::new(),
+        counted.clone(),
         EnvServerOptions {
             address: Some("127.0.0.1:0/toy".into()),
             ..Default::default()
@@ -1144,6 +1172,7 @@ fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
     let model = Model::new(Chunked, ModelOptions::default()).unwrap();
     let run = |plays: bool, hooked: bool| {
         switch(plays);
+        let before = counted.counts();
         let mut steps = SafeSteps::default();
         let result = model
             .run(
@@ -1156,10 +1185,21 @@ fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
                 },
             )
             .unwrap();
-        let played = result
-            .telemetry
-            .iter()
-            .any(|row| row.op == "env.play" && row.metric == "rpc.total");
+        let count = |op: &str| {
+            result
+                .telemetry
+                .iter()
+                .find(|row| row.op == op && row.metric == "rpc.total")
+                .map_or(0, |row| u64::try_from(row.count).unwrap_or(0))
+        };
+        let after = counted.counts();
+        let env = (
+            after.0 - before.0,
+            after.1 - before.1,
+            count("env.play"),
+            count("env.step"),
+        );
+        let played = env.2 > 0;
         let episodes: Vec<String> = result
             .episodes
             .iter()
@@ -1170,7 +1210,7 @@ fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
                 )
             })
             .collect();
-        (episodes, steps.0.rows, played)
+        (episodes, steps.0.rows, played, env)
     };
     for hooked in [false, true] {
         let off = run(false, hooked);
@@ -1179,11 +1219,70 @@ fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
             !off.2 && on.2,
             "hooked {hooked}: plays only when switched on"
         );
+        let ((resets, steps, _, stepped), (on_resets, on_steps, _, on_stepped)) = (off.3, on.3);
+        assert_eq!(
+            (on_resets, on_steps),
+            (resets, steps),
+            "the env reset and stepped alike"
+        );
+        assert_eq!(stepped, steps, "off: one request per step");
+        assert!(
+            on_stepped < steps,
+            "on: plays carried steps, {on_stepped} of {steps} alone"
+        );
         assert_eq!(on.0, off.0, "hooked {hooked}: episodes");
         assert_eq!(on.1, off.1, "hooked {hooked}: every step event");
         assert_eq!(off.0.len(), 5);
     }
     server.shutdown().unwrap();
+}
+
+/// The toy, counting the resets and steps it is asked for.
+#[derive(Clone, Default)]
+struct Counted {
+    toy: Arc<Mutex<Option<toy::Toy>>>,
+    resets: Arc<AtomicU64>,
+    steps: Arc<AtomicU64>,
+}
+
+impl Counted {
+    fn counts(&self) -> (u64, u64) {
+        (
+            self.resets.load(Ordering::SeqCst),
+            self.steps.load(Ordering::SeqCst),
+        )
+    }
+
+    fn with<T>(&self, call: impl FnOnce(&mut toy::Toy) -> T) -> T {
+        call(self.toy.lock().unwrap().get_or_insert_with(toy::Toy::new))
+    }
+}
+
+impl rlmesh::Env for Counted {
+    fn observation_space(&self) -> rlmesh::spaces::Space {
+        self.with(|toy| toy.observation_space())
+    }
+
+    fn action_space(&self) -> rlmesh::spaces::Space {
+        self.with(|toy| toy.action_space())
+    }
+
+    fn reset(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&rlmesh::InfoDict>,
+    ) -> rlmesh::Result<(rlmesh::Value, rlmesh::InfoDict)> {
+        self.resets.fetch_add(1, Ordering::SeqCst);
+        self.with(|toy| toy.reset(seed, options))
+    }
+
+    fn step(
+        &mut self,
+        action: Option<rlmesh::Value>,
+    ) -> rlmesh::Result<(rlmesh::Value, f64, bool, bool, rlmesh::InfoDict)> {
+        self.steps.fetch_add(1, Ordering::SeqCst);
+        self.with(|toy| toy.step(action))
+    }
 }
 
 /// The toy, declaring a chunk of 2 and recording the length of every plan it is handed.

@@ -30,7 +30,8 @@ class Counter(gym.Env[np.ndarray, np.ndarray]):
 
     def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
         super().reset(seed=seed)
-        self.steps, self.seed, self.total = 0, seed or 0, 0.0
+        bonus = float((options or {}).get("bonus", 0.0))
+        self.steps, self.seed, self.total = 0, seed or 0, bonus
         self.resets += 1
         return self._obs(), {}
 
@@ -50,6 +51,9 @@ class Counter(gym.Env[np.ndarray, np.ndarray]):
 class Steering(Model):
     native_chunk = 16
 
+    def reset_options(self, episode: Any) -> Any:
+        return {"bonus": float(episode["seed"] or 0) / 10.0}
+
     def predict_chunk(self, observation: Any) -> Any:
         seen = float(np.asarray(observation)[0])
         return np.array([[((seen + k) % 5) / 10.0] for k in range(16)], np.float32)
@@ -61,11 +65,20 @@ class Reads(rlmesh.RunHooks):
 
     def __init__(self, env: Counter | None = None, end: tuple[int, int] | None = None):
         self.env, self.end = env, end
+        self.shifts = False
         self.log: list[tuple[Any, ...]] = []
         self.ahead: list[tuple[int, int, int]] = []
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
         self.log.append(("reset", episode, seed))
+
+    def transform_observation(
+        self, observation: Any, *, episode: int, step: int
+    ) -> Any | None:
+        if not self.shifts:
+            return None
+        self.log.append(("shown", episode, step, np.asarray(observation).tolist()))
+        return np.asarray(observation) + np.float32(0.25)
 
     def on_step(self, event: Any) -> None:
         self.log.append(
@@ -132,6 +145,7 @@ def test_a_hook_sees_the_same_run_both_ways_over_a_served_env(
         server.start()
         try:
             hooks = Reads(end=(1, 7))
+            hooks.shifts = True
             result = _run(server.address, hooks, monkeypatch, plays)
         finally:
             server.shutdown()
@@ -146,3 +160,6 @@ def test_a_hook_sees_the_same_run_both_ways_over_a_served_env(
     assert ran[1][0] == ran[0][0], "the same episodes"
     assert ran[1][1] == ran[0][1], "the hook saw the same ticks in the same order"
     assert ran[0][0][1][2] == 8 and ran[0][0][1][5] == "seen enough"
+    assert any(entry[0] == "shown" for entry in ran[0][1]), "the transform ran"
+    first = next(entry for entry in ran[0][1] if entry[0] == "shown")
+    assert first[3][1] == SEEDS[0] / 10.0, "the model's reset options reached the env"
