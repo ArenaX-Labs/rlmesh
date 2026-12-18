@@ -149,6 +149,8 @@ pub(super) struct Play {
     applied: u32,
     /// The step of the tick the loop awaits: a failure of the play is that step's.
     awaited: i64,
+    /// The longest the env may hold one of its ticks.
+    hold: Duration,
     /// The play's round trip, timed by its task, and the ticks the env said it ran.
     rpc: Option<Duration>,
     ran: Option<u32>,
@@ -240,6 +242,12 @@ where
             observe_every: needs.every_tick || self.deliver_history,
             budget: PLAY_REPLY_BUDGET.min(REPLY_WINDOW / groups),
         }))
+    }
+
+    /// The longest the env may hold a played tick: small against the step deadline, which each
+    /// tick's wait extends by it, since a tick may leave that long after it was played.
+    fn max_hold(&self) -> Duration {
+        MAX_HOLD.min(self.spec.limits.env_step_timeout / 10)
     }
 
     /// The tick a run caps lane episodes at, on the driver's count: the step the driver
@@ -419,7 +427,8 @@ where
             play.awaited = dispatched.step;
             let generation = play.generation;
             groups[gid].phase = EnvPhase::Stepping;
-            spawn_tick_wait(env_ops, gid, generation, rx, timeout, timeout_error);
+            let wait = timeout + play.hold;
+            spawn_tick_wait(env_ops, gid, generation, rx, wait, timeout_error);
             return Ok(());
         }
         let env_chunk = self.schedule.env_chunk();
@@ -626,7 +635,7 @@ where
             observe_every: stream.observe_every,
             observe_at: plan.observe_at,
             renders,
-            max_hold: MAX_HOLD.min(self.spec.limits.env_step_timeout / 10),
+            max_hold: self.max_hold(),
             max_reply_bytes: REPLY_BYTES,
         };
         let (tx, rx) = mpsc::unbounded_channel();
@@ -648,6 +657,7 @@ where
             received_bytes: 0,
             applied: 0,
             awaited: dispatched.step,
+            hold: self.max_hold(),
             rpc: None,
             ran: None,
         });
@@ -670,8 +680,8 @@ where
                 result,
             }
         });
-        let timeout = self.spec.limits.env_step_timeout;
-        spawn_tick_wait(env_ops, gid, generation, rx, timeout, timeout_error);
+        let wait = self.spec.limits.env_step_timeout + self.max_hold();
+        spawn_tick_wait(env_ops, gid, generation, rx, wait, timeout_error);
         Ok(())
     }
 

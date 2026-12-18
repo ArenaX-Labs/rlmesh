@@ -1166,9 +1166,9 @@ mod play {
         }
     }
 
-    /// Hooks that read no tick and count the steps applied.
+    /// Hooks that read no tick, count the steps applied and keep the route's transport line.
     #[derive(Default)]
-    struct Applied(std::sync::atomic::AtomicUsize);
+    struct Applied(std::sync::atomic::AtomicUsize, std::sync::Mutex<String>);
 
     #[async_trait::async_trait]
     impl crate::run::runtime::RuntimeHooks for Applied {
@@ -1177,6 +1177,16 @@ mod play {
             _event: crate::run::runtime::hooks::StepCompletedEvent,
         ) -> Result<(), crate::run::runtime::hooks::HookError> {
             self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn log(
+            &self,
+            event: crate::run::runtime::hooks::LogEvent,
+        ) -> Result<(), crate::run::runtime::hooks::HookError> {
+            if event.message.starts_with("env transport") {
+                *self.1.lock().unwrap() = event.message;
+            }
             Ok(())
         }
 
@@ -1193,8 +1203,27 @@ mod play {
     async fn drive_lying(reply: LockstepTicks) -> (Result<(), String>, usize) {
         let gym = served(Arc::new(Ticker::new(1, 100)));
         let map = gym.map().clone();
-        let contract = map.info.contract.clone();
         let handler: Arc<dyn LockstepHandler> = Arc::new(Lying(gym, reply));
+        let hooks = Arc::new(Applied::default());
+        let ran = drive(
+            handler,
+            map,
+            Duration::from_secs(600),
+            Arc::clone(&hooks) as _,
+        )
+        .await;
+        (ran.map(drop), hooks.0.load(Ordering::SeqCst))
+    }
+
+    /// Runs a driver at a cadence of 4 for one 8-step episode on the env behind `handler`, each
+    /// step's tick due within `step_timeout`.
+    async fn drive(
+        handler: Arc<dyn LockstepHandler>,
+        map: crate::lockstep::GymMap,
+        step_timeout: Duration,
+        hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
+    ) -> Result<String, String> {
+        let contract = map.info.contract.clone();
         let client = crate::lockstep::LockstepClient::new(
             Arc::new(DirectLink::new(Arc::downgrade(&handler))),
             map,
@@ -1221,24 +1250,140 @@ mod play {
             close_env_on_end: false,
             close_model_on_end: false,
             subset_step: false,
-            limits: Default::default(),
+            limits: crate::run::runtime::RuntimeLimits {
+                env_step_timeout: step_timeout,
+                ..Default::default()
+            },
         };
-        let hooks = Arc::new(Applied::default());
         let ran = crate::run::runtime::RuntimeDriver::new(
             spec,
             crate::model::local::LockstepEnv::new(client),
             Fours,
             contract,
-            Arc::clone(&hooks) as Arc<dyn crate::run::runtime::RuntimeHooks>,
+            hooks,
         )
         .with_schedule(crate::run::runtime::ChunkSchedule::new(4, 0, 1, None).unwrap())
         .run()
         .await;
         drop(handler);
-        (
-            ran.map(drop).map_err(|err| err.to_string()),
+        ran.map(|report| report.transport.unwrap_or_default())
+            .map_err(|err| err.to_string())
+    }
+
+    /// Hooks that read every second step's render, count the steps applied and keep the
+    /// route's transport line.
+    #[derive(Default)]
+    struct Rendering(std::sync::atomic::AtomicUsize, std::sync::Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl crate::run::runtime::RuntimeHooks for Rendering {
+        async fn step_completed(
+            &self,
+            _event: crate::run::runtime::hooks::StepCompletedEvent,
+        ) -> Result<(), crate::run::runtime::hooks::HookError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn log(
+            &self,
+            event: crate::run::runtime::hooks::LogEvent,
+        ) -> Result<(), crate::run::runtime::hooks::HookError> {
+            if event.message.starts_with("env transport") {
+                *self.1.lock().unwrap() = event.message;
+            }
+            Ok(())
+        }
+
+        fn stream_needs(
+            &self,
+            _route: &crate::run::runtime::hooks::RuntimeEnvContext,
+        ) -> crate::run::runtime::StreamNeeds {
+            let mut needs = crate::run::runtime::StreamNeeds::none();
+            needs.renders = Some(crate::run::runtime::hooks::RenderNeeds::every(2));
+            needs
+        }
+    }
+
+    async fn drive_ticker(
+        env: Ticker,
+        step_timeout: Duration,
+        hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
+    ) -> Result<String, String> {
+        let gym = served(Arc::new(env));
+        let map = gym.map().clone();
+        drive(Arc::new(gym), map, step_timeout, hooks).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_play_longer_than_the_step_timeout_runs_when_each_tick_is_within_it() {
+        let mut env = Ticker::new(1, 100);
+        env.pause = Duration::from_millis(40);
+        let hooks = Arc::new(Applied::default());
+        let ran = drive_ticker(env, Duration::from_millis(100), Arc::clone(&hooks) as _).await;
+        assert!(
+            ran.as_ref().is_ok_and(|t| t.starts_with("plays chunks")),
+            "{ran:?}"
+        );
+        assert_eq!(
             hooks.0.load(Ordering::SeqCst),
-        )
+            8,
+            "two plays of 4 ticks, 160 ms each"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_just_under_the_timeout_is_not_failed_by_the_hold_after_it() {
+        let mut env = Ticker::new(1, 100);
+        env.pause = Duration::from_millis(95);
+        let hooks = Arc::new(Applied::default());
+        let ran = drive_ticker(env, Duration::from_millis(100), Arc::clone(&hooks) as _).await;
+        assert!(
+            ran.as_ref().is_ok_and(|t| t.starts_with("plays chunks")),
+            "{ran:?}"
+        );
+        assert_eq!(hooks.0.load(Ordering::SeqCst), 8);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_render_does_not_withhold_the_tick_before_it() {
+        let mut env = Ticker::new(1, 100);
+        env.render_pause = Duration::from_millis(150);
+        let hooks = Arc::new(Rendering::default());
+        let ran = drive_ticker(env, Duration::from_millis(100), Arc::clone(&hooks) as _).await;
+        let err = ran.expect_err("the render after step 2 takes longer than its tick may");
+        assert!(err.contains("at runtime step 2 "), "{err}");
+        assert_eq!(
+            hooks.0.load(Ordering::SeqCst),
+            1,
+            "step 1's tick left before the render"
+        );
+        assert_eq!(
+            *hooks.1.lock().unwrap(),
+            "env transport: plays chunks: one request per replan"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_step_times_out_at_its_own_tick() {
+        let mut env = Ticker::new(1, 100);
+        env.stall_at = Some((3, Duration::from_secs(10)));
+        let hooks = Arc::new(Applied::default());
+        let ran = drive_ticker(env, Duration::from_millis(100), Arc::clone(&hooks) as _).await;
+        let err = ran.expect_err("step 3 stalls");
+        assert!(
+            err.contains("env.step timed out") && err.contains("at runtime step 3 "),
+            "{err}"
+        );
+        assert_eq!(
+            hooks.0.load(Ordering::SeqCst),
+            2,
+            "steps 1 and 2 were applied"
+        );
+        assert_eq!(
+            *hooks.1.lock().unwrap(),
+            "env transport: plays chunks: one request per replan"
+        );
     }
 
     /// An env handler whose plays answer with `ticks` as the last reply.

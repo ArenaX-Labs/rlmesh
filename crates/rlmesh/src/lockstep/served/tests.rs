@@ -44,6 +44,9 @@ pub(crate) struct Ticker {
     pub(crate) subset: bool,
     pub(crate) ends_at: u64,
     pub(crate) pause: Duration,
+    /// Step `n` (1-based) takes this long instead of `pause`.
+    pub(crate) stall_at: Option<(u64, Duration)>,
+    pub(crate) render_pause: Duration,
     pub(crate) fail_at: Option<u64>,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
@@ -60,6 +63,8 @@ impl Ticker {
             subset: lanes > 1,
             ends_at,
             pause: Duration::ZERO,
+            stall_at: None,
+            render_pause: Duration::ZERO,
             fail_at: None,
             state: Mutex::new(vec![(0, 0.0); lanes as usize]),
             steps: AtomicU64::new(0),
@@ -143,9 +148,12 @@ impl Served for Ticker {
         lanes: &[u32],
         actions: Vec<SpaceValue>,
     ) -> Result<Step, EnvironmentError> {
-        if !self.pause.is_zero() {
-            tokio::time::sleep(self.pause).await;
-        }
+        let next = self.steps.load(Ordering::SeqCst) + 1;
+        let pause = match self.stall_at {
+            Some((at, pause)) if at == next => pause,
+            _ => self.pause,
+        };
+        nap(pause).await;
         let n = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
         self.stepped.notify_waiters();
         if self.fail_at == Some(n) {
@@ -172,6 +180,7 @@ impl Served for Ticker {
     }
 
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
+        nap(self.render_pause).await;
         self.renders.fetch_add(1, Ordering::SeqCst);
         let ticks = self.state.lock().unwrap()[lane as usize].0;
         Ok(Some(format!("frame {lane} {ticks}").into_bytes()))
@@ -192,6 +201,13 @@ impl Served for Ticker {
 
     async fn close(&self) -> Result<(), EnvironmentError> {
         Ok(())
+    }
+}
+
+/// Waits `pause` on the test's (paused) clock; nothing for zero.
+async fn nap(pause: Duration) {
+    if !pause.is_zero() {
+        tokio::time::sleep(pause).await;
     }
 }
 
@@ -378,9 +394,13 @@ async fn ticks_are_packed_to_a_size_and_sent_at_once_when_waited_on() {
         .await
         .unwrap();
     let firsts: Vec<(u32, u32)> = sent.0.iter().map(|t| (t.first, t.count)).collect();
-    assert_eq!(firsts, vec![(0, 3), (3, 2)]);
+    assert_eq!(
+        firsts,
+        vec![(0, 3), (3, 1), (4, 1)],
+        "tick 3 leaves before tick 4's render, which could block"
+    );
     assert_eq!(observed(&sent.0), vec![2]);
-    assert_eq!(sent.0[1].renders[0].png, Bytes::from_static(b"frame 0 11"));
+    assert_eq!(sent.0[2].renders[0].png, Bytes::from_static(b"frame 0 11"));
     assert_eq!((last.first, last.count, observed(&[last])), (5, 1, vec![5]));
 }
 
@@ -407,6 +427,42 @@ async fn a_cancelled_play_stops_between_ticks() {
         .await;
     assert!(matches!(stopped, Err(GymError::Closed(_))), "{stopped:?}");
     assert_eq!(env.steps.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_that_fails_mid_step_lets_the_step_finish_and_stops_before_the_next() {
+    struct Gone;
+    impl TickOut for Gone {
+        fn send(&mut self, _ticks: LockstepTicks) -> Result<(), GymError> {
+            Err(GymError::Closed("the reader went away".into()))
+        }
+    }
+    let mut toy = Ticker::new(1, 100);
+    toy.stall_at = Some((2, Duration::from_millis(50)));
+    let env = Arc::new(toy);
+    let gym = served(Arc::clone(&env));
+    let mut slow = play(&gym, 0, &[1.0; 4]);
+    slow.max_hold_us = 5_000;
+    let stopped = gym.play(slow, &mut Gone, &CancellationToken::new()).await;
+    assert!(matches!(stopped, Err(GymError::Closed(_))), "{stopped:?}");
+    assert_eq!(
+        env.steps.load(Ordering::SeqCst),
+        2,
+        "step 2 ran to its end after tick 1's send failed during it, and no step 3 began"
+    );
+    let next = gym
+        .play(
+            play(&gym, 2, &[1.0]),
+            &mut Sent::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        next.end.map(|end| end.stop),
+        Some(PlayStop::Count),
+        "the env counted step 2, so a play from 2 continues"
+    );
 }
 
 #[tokio::test]

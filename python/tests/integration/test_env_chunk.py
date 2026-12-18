@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import socket
 import threading
 from typing import Any, ClassVar
 
@@ -238,10 +237,7 @@ class _PredictOnly(Model):
         return np.zeros(1, np.float32)
 
 
-def _serve(model: Any) -> tuple[str, threading.Thread]:
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+def _serve(model: Any, port: int) -> tuple[str, threading.Thread]:
     thread = threading.Thread(
         target=model.serve, args=(f"127.0.0.1:{port}",), kwargs={"name": "policy"}
     )
@@ -261,10 +257,10 @@ def _serve(model: Any) -> tuple[str, threading.Thread]:
     ids=["predict-only", "no-corners"],
 )
 def test_a_served_model_that_cannot_be_known_to_chunk_is_refused_before_a_reset(
-    served: Any, refusal: str
+    served: Any, refusal: str, session_port: int
 ) -> None:
     model = served()
-    address, thread = _serve(model)
+    address, thread = _serve(model, session_port)
     try:
         env = WorldModel()
         with pytest.raises(ValueError, match=refusal):
@@ -275,9 +271,9 @@ def test_a_served_model_that_cannot_be_known_to_chunk_is_refused_before_a_reset(
         thread.join()
 
 
-def test_a_served_model_that_lists_its_chunk_corner_runs() -> None:
+def test_a_served_model_that_lists_its_chunk_corner_runs(session_port: int) -> None:
     model = Chunked()
-    address, thread = _serve(model)
+    address, thread = _serve(model, session_port)
     try:
         env = WorldModel()
         result = rlmesh.Model(address).run(env, seeds=[1], max_episode_steps=CAP)

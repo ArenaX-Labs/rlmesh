@@ -392,7 +392,10 @@ impl GymEnv {
                 let planned = std::time::Instant::now();
                 let result = batch
                     .hold(hold, out, self.env.plan(&play.lanes, block))
-                    .await?;
+                    .await;
+                if let Some(err) = batch.failed.take() {
+                    return Err(err);
+                }
                 if let Err(err) = result {
                     batch.flush(out)?;
                     return Err(GymError::Env(err));
@@ -403,9 +406,14 @@ impl GymEnv {
             let stepping = self
                 .env
                 .step(&play.lanes, std::mem::take(&mut actions[offset]));
-            let step = match batch.hold(hold, out, stepping).await? {
+            let stepped = batch.hold(hold, out, stepping).await;
+            let completed = tokio::time::Instant::now();
+            let step = match stepped {
                 Ok(step) => step,
                 Err(err) => {
+                    if let Some(lost) = batch.failed.take() {
+                        return Err(lost);
+                    }
                     batch.flush(out)?;
                     return Err(GymError::Env(err));
                 }
@@ -418,10 +426,21 @@ impl GymEnv {
                 })
                 .collect();
             self.note_step(&play.lanes, &done);
+            if let Some(err) = batch.failed.take() {
+                return Err(err);
+            }
             let ended = done.iter().any(|&d| d);
             let last = ended || offset + 1 == count;
+            if play.renders.iter().any(|ask| ask.tick == tick) {
+                batch.flush(out)?;
+            }
             let encoded = std::time::Instant::now();
-            let staged = match self.stage(&play, &step, tick, last, lanes).await {
+            let staging = self.stage(&play, &step, tick, last, lanes);
+            let staged = batch.hold(hold, out, staging).await;
+            if let Some(err) = batch.failed.take() {
+                return Err(err);
+            }
+            let staged = match staged {
                 Ok(staged) => staged,
                 Err(err) => {
                     batch.flush(out)?;
@@ -441,6 +460,7 @@ impl GymEnv {
                     ..EndpointTiming::default()
                 },
                 staged,
+                completed,
             );
             if last {
                 return Ok(batch.finish(
@@ -639,6 +659,9 @@ struct Batch {
     bytes: usize,
     /// When the oldest tick here was played.
     oldest: Option<tokio::time::Instant>,
+    /// A send that failed while an env call was running: the play stops once that call and
+    /// its bookkeeping are done, before another tick.
+    failed: Option<GymError>,
 }
 
 impl Batch {
@@ -655,6 +678,7 @@ impl Batch {
             renders: Vec::new(),
             bytes: 0,
             oldest: None,
+            failed: None,
         }
     }
 
@@ -664,25 +688,33 @@ impl Batch {
     }
 
     /// Awaits `work`, sending the ticks here once the oldest has waited `hold`, so no played
-    /// tick waits behind a slow step.
+    /// tick waits behind a slow step. A send that fails is kept in `failed` and `work` still
+    /// runs to its end: an env call is never dropped halfway.
     async fn hold<T>(
         &mut self,
         hold: std::time::Duration,
         out: &mut (dyn TickOut + '_),
         work: impl std::future::Future<Output = T>,
-    ) -> Result<T, GymError> {
+    ) -> T {
         tokio::pin!(work);
         loop {
-            let due = self.oldest.map(|oldest| oldest + hold);
+            let due = self
+                .oldest
+                .filter(|_| self.failed.is_none())
+                .map(|oldest| oldest + hold);
             tokio::select! {
                 biased;
-                done = &mut work => return Ok(done),
+                done = &mut work => return done,
                 () = async {
                     match due {
                         Some(due) => tokio::time::sleep_until(due).await,
                         None => std::future::pending().await,
                     }
-                } => self.flush(out)?,
+                } => {
+                    if let Err(err) = self.flush(out) {
+                        self.failed = Some(err);
+                    }
+                }
             }
         }
     }
@@ -694,11 +726,12 @@ impl Batch {
         info: String,
         timing: EndpointTiming,
         staged: Staged,
+        completed: tokio::time::Instant,
     ) {
         let bytes = staged.bytes + lanes * 10 + info.len();
         self.observations.extend(staged.observation);
         self.renders.extend(staged.renders);
-        self.oldest.get_or_insert_with(tokio::time::Instant::now);
+        self.oldest.get_or_insert(completed);
         self.reward
             .extend_from_slice(&rewards_bytes(&step.rewards, lanes));
         self.terminated
