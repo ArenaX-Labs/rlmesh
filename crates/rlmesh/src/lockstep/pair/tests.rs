@@ -13,6 +13,18 @@ fn a_reserved_session_binds_once_and_only_its_env_is_in_process() {
     assert!(in_process_slot(&format!("{session}/env")).is_none());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pair_bindings_debug_shows_its_address_without_the_key() {
+    let binding = bind_env("127.0.0.1:0/shown", false).await.unwrap();
+    let invite = binding.address();
+    let key = invite.split_once('#').unwrap().1.split('/').next().unwrap();
+    assert!(key.len() > 16, "{invite}");
+    let shown = format!("{binding:?}");
+    assert!(!shown.contains(key), "{shown}");
+    assert!(shown.contains("/shown"), "{shown}");
+    binding.close().await;
+}
+
 #[test]
 fn the_switches_read_their_variables() {
     assert!(!flag("RLMESH_TEST_UNSET_SWITCH"));

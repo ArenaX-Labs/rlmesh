@@ -182,7 +182,10 @@ pub enum EnvBinding {
 impl std::fmt::Debug for EnvBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Pair(server) => f.debug_tuple("Pair").field(&server.invite).finish(),
+            Self::Pair(server) => f
+                .debug_tuple("Pair")
+                .field(&rlmesh_session::address::redact(&server.invite))
+                .finish(),
             Self::InProcess(server) => f.debug_tuple("InProcess").field(&server.address).finish(),
             Self::Session(binding) => f.debug_tuple("Session").field(binding).finish(),
         }

@@ -325,9 +325,11 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         outcomes
     }
 
-    pub(super) fn serving_as(&self, name: &str, address: String) {
+    /// Names the endpoint in batch records: `address` without its key.
+    pub(super) fn serving_as(&self, name: &str, address: &str) {
         if let Some(batching) = &self.batching {
-            let _ = batching.serving.set((name.to_string(), address));
+            let shown = rlmesh_session::address::redact(address);
+            let _ = batching.serving.set((name.to_string(), shown));
         }
     }
 

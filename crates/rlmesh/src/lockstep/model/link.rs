@@ -226,7 +226,7 @@ impl ModelBinding {
             invite,
             requested,
         } = self;
-        service.serving_as(name.as_str(), invite.clone());
+        service.serving_as(name.as_str(), &invite);
         let answering: Answering = {
             let service = Arc::clone(&service);
             Arc::new(move |request| {

@@ -453,6 +453,22 @@ async fn predicts_from_several_drivers_coalesce_into_one_handler_call() {
         ]
     );
     assert_eq!(record["size"], 2);
+    let key = address
+        .split_once('#')
+        .unwrap()
+        .1
+        .split('/')
+        .next()
+        .unwrap();
+    assert!(key.len() > 16, "{address}");
+    assert!(
+        !text.contains(key),
+        "the invite's key is in a batch record: {text}"
+    );
+    assert_eq!(
+        record["endpoint"],
+        rlmesh_session::address::redact(&address).as_str()
+    );
     assert_eq!(record["componentId"], "fused");
     assert_eq!(record["ok"], true);
     assert!(record["queueWaitMs"]["max"].as_f64().unwrap() > 0.0);
