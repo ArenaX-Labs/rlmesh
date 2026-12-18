@@ -239,6 +239,13 @@ pub trait ModelHandler: Send {
         Ok(None)
     }
 
+    /// The execution horizon a model served elsewhere reports in its describe envelope: the one
+    /// its `load` chose, else its spec's `timing.execution`. `None` (the default) for a handler
+    /// answering in process, whose declarations its caller holds.
+    async fn reported_execution_horizon(&mut self) -> Result<Option<u32>> {
+        Ok(None)
+    }
+
     /// The options this model adds to the env resets that start its episodes, obtained once
     /// when a run begins and called off the predict lock (see [`ModelResetOptions`]).
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {
@@ -388,6 +395,10 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
 
     async fn workflow_edition(&mut self) -> Result<Option<String>> {
         (**self).workflow_edition().await
+    }
+
+    async fn reported_execution_horizon(&mut self) -> Result<Option<u32>> {
+        (**self).reported_execution_horizon().await
     }
 
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {

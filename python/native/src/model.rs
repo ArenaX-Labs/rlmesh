@@ -56,7 +56,6 @@ pub(crate) type LastPyError = Arc<std::sync::Mutex<Option<PyErr>>>;
 
 struct ParsedRunOptions {
     options: rlmesh::RunOptions<'static>,
-    default_horizon: Option<u32>,
     base_seed: Option<i64>,
     seed_key: Option<String>,
 }
@@ -72,6 +71,8 @@ pub struct PyModel {
     allow_fusion: bool,
     stacks_batches: bool,
     native_chunk: Option<u32>,
+    /// What the model declares about its replan cadence; a run or bind decides from it.
+    cadence: rlmesh::binding::CadenceDecl,
     configure_fn: Option<Py<PyAny>>,
     on_episode_end: Option<Py<PyAny>>,
     on_close: Option<Py<PyAny>>,
