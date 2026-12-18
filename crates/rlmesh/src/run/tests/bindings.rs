@@ -616,3 +616,123 @@ fn a_binding_runs_only_the_cadence_of_a_longer_chunk() {
     assert_eq!(*sent.lock().unwrap(), vec![1, 0, 1]);
     assert_eq!(predicts.load(Ordering::SeqCst), 2);
 }
+
+#[derive(Default)]
+struct DeclaresFour {
+    releases: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::model::handler::ModelRouteSetup for DeclaresFour {
+    async fn resolve_adapter(
+        &self,
+        _: &str,
+        _: &rlmesh_spaces::EnvContract,
+        _: crate::model::handler::ResolveOptions,
+    ) -> Result<crate::model::handler::RouteNeeds> {
+        Ok(crate::model::handler::RouteNeeds {
+            native_chunk: Some(4),
+            ..Default::default()
+        })
+    }
+
+    async fn release_adapter(&self, _: &str) -> Result<()> {
+        self.releases.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct RouteDeclared(Arc<DeclaresFour>);
+
+#[async_trait::async_trait]
+impl crate::model::handler::ModelHandler for RouteDeclared {
+    async fn predict(
+        &mut self,
+        _: crate::model::types::ModelObservation,
+    ) -> Result<Vec<rlmesh_spaces::SpaceValue>> {
+        Ok(vec![rlmesh_spaces::SpaceValue::Discrete(1)])
+    }
+
+    async fn predict_chunked(
+        &mut self,
+        _: crate::model::types::ModelObservation,
+    ) -> Result<crate::model::handler::PredictFrames> {
+        Ok(crate::model::handler::PredictFrames {
+            actions: vec![rlmesh_spaces::SpaceValue::Discrete(1)],
+            replay: vec![vec![rlmesh_spaces::SpaceValue::Discrete(0)]; 3],
+        })
+    }
+
+    fn route_setup(&self) -> Option<Arc<dyn crate::model::handler::ModelRouteSetup>> {
+        Some(Arc::clone(&self.0) as _)
+    }
+}
+
+fn route_declared(setup: &Arc<DeclaresFour>) -> crate::binding::model::PreparedModel {
+    crate::binding::model::PreparedModel {
+        handler: Box::new(RouteDeclared(Arc::clone(setup))),
+        presentation: None,
+        run_gate: Arc::default(),
+        run_lease: None,
+        native_chunk: None,
+        execution_horizon: None,
+        workflow_edition: None,
+        has_chunk: None,
+    }
+}
+
+#[test]
+fn a_chunk_the_route_declares_is_checked_and_reported_by_a_run_and_a_binding() {
+    let setup = Arc::new(DeclaresFour::default());
+    let mut env = Shifted::default();
+    let result = crate::binding::model::run_prepared(
+        route_declared(&setup),
+        (&mut env).into(),
+        RunOptions {
+            clock: Clock::stepped().replan_every(2).into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let clock = result.clock.expect("a run reports its clock");
+    assert_eq!(clock.model_chunk, Some(4));
+    assert!(clock.to_string().contains("model chunk 4;"), "{clock}");
+
+    let releases = Arc::clone(&setup.releases);
+    let before = releases.load(Ordering::SeqCst);
+    let refused = crate::binding::model::run_prepared(
+        route_declared(&setup),
+        (&mut env).into(),
+        RunOptions {
+            clock: Clock::stepped().replan_every(8).into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("replan_every=8 ticks exceeds the model's chunk of 4 actions"),
+        "{refused}"
+    );
+    assert_eq!(releases.load(Ordering::SeqCst), before + 1);
+
+    let before = releases.load(Ordering::SeqCst);
+    let refused = crate::binding::model::bind_prepared(
+        route_declared(&setup),
+        (&mut env).into(),
+        BindOptions {
+            replan_every: Some(8),
+            ..Default::default()
+        },
+    )
+    .map(drop)
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("replan_every=8 ticks exceeds the model's chunk of 4 actions"),
+        "{refused}"
+    );
+    assert_eq!(releases.load(Ordering::SeqCst), before + 1);
+}

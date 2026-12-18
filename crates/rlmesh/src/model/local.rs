@@ -123,7 +123,7 @@ where
         ));
     }
     connected(&env_contract);
-    let (schedule, clock) = options.clock.resolve(&env_contract)?;
+    let (mut schedule, mut clock) = options.clock.resolve(&env_contract)?;
     let env_id = crate::mint_id();
     let session_id = format!("local-{}", std::process::id());
 
@@ -142,11 +142,21 @@ where
             .await?;
         wants_history = needs.history.is_some();
         advisories = needs.advisories;
-        if let Err(refused) = options.clock.check_route(schedule, &clock, wants_history) {
-            if let Err(err) = route_setup.release_adapter(&env_id).await {
-                tracing::debug!("{err}");
+        let checked = options
+            .clock
+            .with_route_chunk(schedule, clock, needs.native_chunk)
+            .and_then(|(schedule, clock)| {
+                options.clock.check_route(schedule, &clock, wants_history)?;
+                Ok((schedule, clock))
+            });
+        match checked {
+            Ok(route) => (schedule, clock) = route,
+            Err(refused) => {
+                if let Err(err) = route_setup.release_adapter(&env_id).await {
+                    tracing::debug!("{err}");
+                }
+                return Err(refused);
             }
-            return Err(refused);
         }
     }
 

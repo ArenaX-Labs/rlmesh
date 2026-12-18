@@ -102,6 +102,17 @@ impl Binding {
                 )
                 .await?;
             history = needs.history.is_some();
+            if let Err(refused) = rlmesh_protocol::chunk_schedule::ChunkSchedule::new(
+                execution_horizon,
+                0,
+                1,
+                needs.native_chunk,
+            ) {
+                if let Err(err) = setup.release_adapter(&env_id).await {
+                    tracing::debug!("{err}");
+                }
+                return Err(Error::invalid_argument(refused.to_string()));
+            }
         }
         Ok(Self {
             reset_options: handler.reset_options(),

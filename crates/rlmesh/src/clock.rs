@@ -560,6 +560,32 @@ impl ClockPlan {
         Ok((schedule, summary))
     }
 
+    /// `schedule` and `summary` checked against the chunk length the route declared when it
+    /// resolved, for a model whose length the run did not know or knew otherwise.
+    pub(crate) fn with_route_chunk(
+        &self,
+        schedule: ChunkSchedule,
+        summary: ClockSummary,
+        route_chunk: Option<u32>,
+    ) -> Result<(ChunkSchedule, ClockSummary)> {
+        let Some(chunk) = route_chunk.filter(|chunk| schedule.model_chunk() != Some(*chunk)) else {
+            return Ok((schedule, summary));
+        };
+        let (replan_every, latency) = (schedule.replan_every(), schedule.latency());
+        let schedule = ChunkSchedule::new(replan_every, latency, schedule.env_chunk(), Some(chunk))
+            .map_err(|refused| {
+                self.stepped
+                    .refusal(&refused, replan_every, latency, summary.tick_hz)
+            })?;
+        Ok((
+            schedule,
+            ClockSummary {
+                model_chunk: Some(chunk),
+                ..summary
+            },
+        ))
+    }
+
     /// Refuses `schedule` for a route that reads observation history when the run would
     /// compute one observation twice, judged on the schedule the model actually follows: a
     /// model with no chunked predict replans every tick and is charged at most one tick.
