@@ -6,8 +6,8 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::echo_contract;
@@ -25,12 +25,9 @@ use rlmesh_spaces::leaves::encode_leaf_slab;
 use rlmesh_spaces::{DType, SpaceValue, Tensor};
 use tokio_util::sync::CancellationToken;
 
-static ENV: Mutex<()> = Mutex::new(());
+static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn wire(on: bool) -> std::sync::MutexGuard<'static, ()> {
-    let held = ENV
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+fn set_wire(on: bool) {
     // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
     unsafe {
         if on {
@@ -39,6 +36,17 @@ fn wire(on: bool) -> std::sync::MutexGuard<'static, ()> {
             std::env::remove_var(IN_PROCESS_WIRE_VAR);
         }
     }
+}
+
+async fn wired() -> tokio::sync::MutexGuard<'static, ()> {
+    let held = ENV.lock().await;
+    set_wire(true);
+    held
+}
+
+fn wire(on: bool) -> tokio::sync::MutexGuard<'static, ()> {
+    let held = ENV.blocking_lock();
+    set_wire(on);
     held
 }
 
@@ -143,7 +151,7 @@ async fn resolved(model: ServedModel, route: &str) -> ServedModel {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cold_driver_reaches_its_first_predict_with_one_link_one_handshake_and_one_hello() {
-    let _wire = wire(true);
+    let _wire = wired().await;
     let (address, probe, cancel) = serve("count", Slow::default()).await;
     let port = probe.port().unwrap();
     assert_eq!(probe.stats().unwrap(), Default::default());
@@ -176,7 +184,7 @@ async fn a_cold_driver_reaches_its_first_predict_with_one_link_one_handshake_and
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_drivers_use_one_model_on_their_own_connections_and_one_failing_leaves_the_other() {
-    let _wire = wire(true);
+    let _wire = wired().await;
     let slow = Slow::default();
     slow.pause(400);
     let (address, probe, cancel) = serve("shared", slow).await;
@@ -228,7 +236,7 @@ async fn two_drivers_use_one_model_on_their_own_connections_and_one_failing_leav
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_model_rests_silent_and_a_slow_predict_keeps_its_connection_until_its_deadline() {
-    let _wire = wire(true);
+    let _wire = wired().await;
     let slow = Slow::default();
     let (address, probe, cancel) = serve("quiet", slow.clone()).await;
     let port = probe.port().unwrap();
