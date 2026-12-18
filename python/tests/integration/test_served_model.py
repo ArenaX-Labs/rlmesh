@@ -576,8 +576,7 @@ def test_horizon_defaults_use_rust_selection_and_preserve_action_bytes(
 
 
 SERVE_IN_ITS_OWN_PROCESS = """
-import sys, rlmesh
-from rlmesh.realtime import Host
+import socket, rlmesh
 
 class Policy(rlmesh.Model):
     workflow_edition = "2026.12"
@@ -585,10 +584,12 @@ class Policy(rlmesh.Model):
     def predict(self, observation):
         return 1
 
-# The host's address, with its key, is the invite the driver joins by.
-host = Host(sys.argv[1])
-print(host.address, flush=True)
-Policy().serve(host.address, name="policy")
+# A loopback server keeps its key in the runtime directory, where the driver finds it.
+with socket.socket() as probe:
+    probe.bind(("127.0.0.1", 0))
+    base = f"127.0.0.1:{probe.getsockname()[1]}"
+print(base, flush=True)
+Policy().serve(base, name="policy")
 """
 
 DRIVE_MANY_ROUTES = """
@@ -622,7 +623,7 @@ def test_many_routes_of_one_process_drive_a_model_another_process_hosts() -> Non
     import sys
 
     host = subprocess.Popen(
-        [sys.executable, "-c", SERVE_IN_ITS_OWN_PROCESS, ":0"],
+        [sys.executable, "-c", SERVE_IN_ITS_OWN_PROCESS],
         stdout=subprocess.PIPE,
         text=True,
     )

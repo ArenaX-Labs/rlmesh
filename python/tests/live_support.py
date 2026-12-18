@@ -1,7 +1,8 @@
-"""Waiting on a condition, and serving a model on a session the OS picks a port for."""
+"""Waiting on a condition, and serving a model at a loopback port of its own."""
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -43,19 +44,28 @@ def session_of(address: str) -> str:
     return address.rsplit("/", 1)[0]
 
 
+def free_base() -> str:
+    """A loopback ``host:port`` nothing listens on yet.
+
+    A server listening there keeps its key in the runtime directory, so a dial
+    on this machine needs none.
+    """
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{probe.getsockname()[1]}"
+
+
 @contextmanager
 def served_model(model: Any, name: str = "policy", **options: Any) -> Iterator[str]:
-    """Serve ``model`` as ``name`` on a session hosted here, and yield its address."""
-    from rlmesh.realtime import Host
-
-    with Host() as host:
-        thread = threading.Thread(
-            target=model.serve, args=(host.address,), kwargs={"name": name, **options}
-        )
-        thread.start()
-        try:
-            yield participant(host.address, name)
-        finally:
-            model.close()
-            thread.join(10)
-            assert not thread.is_alive()
+    """Serve ``model`` as ``name`` at a loopback port of its own, and yield its address."""
+    base = free_base()
+    thread = threading.Thread(
+        target=model.serve, args=(base,), kwargs={"name": name, **options}
+    )
+    thread.start()
+    try:
+        yield f"{base}/{name}"
+    finally:
+        model.close()
+        thread.join(10)
+        assert not thread.is_alive()

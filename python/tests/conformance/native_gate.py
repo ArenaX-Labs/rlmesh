@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -214,9 +215,15 @@ def test_a_native_client_drives_a_python_env(verb: str, name: str) -> None:
     assert_echoed(env)
 
 
+def free_base() -> str:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{probe.getsockname()[1]}"
+
+
 @contextmanager
-def native_model(session: str) -> Iterator[str]:
-    address = f"{session}/policy"
+def native_model() -> Iterator[str]:
+    address = f"{free_base()}/policy"
     child = program("model", address)
     try:
         assert first_line(child) == "serving"
@@ -228,15 +235,11 @@ def native_model(session: str) -> Iterator[str]:
             child.wait()
 
 
-def session_of(address: str) -> str:
-    return address.rsplit("/", 1)[0]
-
-
 @pytest.mark.parametrize("name", CLIENT_SPACES)
 def test_python_runs_a_native_model(name: str) -> None:
     with (
         python_env(name) as (env, server),
-        native_model(session_of(server.address)) as address,
+        native_model() as address,
     ):
         result = rlmesh.Model(address).run(server.address, episodes=2)
     assert len(result.episodes) == 2
@@ -246,7 +249,7 @@ def test_python_runs_a_native_model(name: str) -> None:
 def test_python_binds_a_native_model() -> None:
     with (
         python_env("dict_nested") as (env, server),
-        native_model(session_of(server.address)) as address,
+        native_model() as address,
         rlmesh.Model(address).bind(server.address) as binding,
     ):
         for seed in (0, 1):
@@ -259,14 +262,14 @@ def test_python_binds_a_native_model() -> None:
 @pytest.mark.parametrize("name", CLIENT_SPACES)
 def test_a_native_client_runs_a_python_model(name: str) -> None:
     with python_env(name) as (env, server):
-        session = session_of(server.address)
+        base = free_base()
         model = rlmesh.Model(lambda observation: observation)
         serving = threading.Thread(
-            target=model.serve, args=(session,), kwargs={"name": "policy"}
+            target=model.serve, args=(base,), kwargs={"name": "policy"}
         )
         serving.start()
         try:
-            out = call("remote-model", f"{session}/policy", server.address)
+            out = call("remote-model", f"{base}/policy", server.address)
         finally:
             model.close()
             serving.join(timeout=30)
