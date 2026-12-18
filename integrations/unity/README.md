@@ -13,7 +13,7 @@ This integration does not build or distribute that package.
 
 You cannot install the Unity integration in 0.2. It needs the `com.rlmesh.rlmesh`
 core package, and this repository has no build of that package. Packaging
-returns with the binding.
+returns when the C# and Unity packages are released.
 
 Only desktop 64-bit targets are in scope: Linux x64, Windows x64 and macOS
 (universal). Mobile and WebGL are unsupported. A platform's release gate must

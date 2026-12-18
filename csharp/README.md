@@ -7,7 +7,8 @@ from C# 9. Experimental APIs may change or disappear.
 ## Install
 
 0.2 does not publish the C# package, and this repository has no build of the
-NuGet or Unity package. Packaging returns with the binding.
+NuGet or Unity package. Packaging returns when the C# and Unity packages are
+released.
 
 Source development uses the SDK pinned in `global.json`; `mise run check:csharp`
 installs it on demand. Build the native library and make `rlmesh_capi`

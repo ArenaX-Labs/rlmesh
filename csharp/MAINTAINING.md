@@ -2,7 +2,8 @@
 
 C#, Unity and Unreal distributions are fenced for 0.2, and release publishing
 is disabled. C# and Unity are not built or tested in CI. The repository has no
-build of the NuGet or Unity package in 0.2. Packaging returns with the binding.
+build of the NuGet or Unity package in 0.2. Packaging returns when the C# and
+Unity packages are released.
 
 ## Tools
 
