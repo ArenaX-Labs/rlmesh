@@ -168,8 +168,13 @@ impl PyModel {
             run_lease: None,
             cadence: self.cadence,
             workflow_edition: None,
-            has_chunk: (self.served.is_none() && !self.random)
-                .then_some(self.predict_chunk_fn.is_some()),
+            has_chunk: if self.random {
+                Some(false)
+            } else {
+                self.served
+                    .is_none()
+                    .then_some(self.predict_chunk_fn.is_some())
+            },
         }
     }
 

@@ -151,18 +151,32 @@ pub(crate) async fn run_route(
         }
         _ => None,
     };
-    let reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served) {
+    let has_chunk = match &model {
+        Driven::Random => Some(false),
+        _ => has_chunk,
+    };
+    let mut reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served)
+    {
         (_, Some(served)) => Some(served),
         (Driven::Prepared(model), None) => Some(&mut *model.handler),
         _ => None,
     };
+    let reported = async {
+        let horizon =
+            super::cadence::declared_cadence(replan, declared, reporter.as_deref_mut()).await?;
+        let chunks = match reporter {
+            Some(reporter) if has_chunk.is_none() => reporter.reported_chunks().await?,
+            _ => has_chunk,
+        };
+        Ok((horizon, chunks))
+    };
     let decided = async {
         tokio::select! {
-            horizon = super::cadence::declared_cadence(replan, declared, reporter) => horizon,
+            reported = reported => reported,
             () = driver.cancelled() => Err(Error::Cancelled),
         }
     };
-    let decided = match mode {
+    let (decided, has_chunk) = match mode {
         Mode::Sync => drive::block_on_library(decided),
         Mode::Async => decided.await,
     }?;

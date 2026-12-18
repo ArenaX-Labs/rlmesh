@@ -246,6 +246,13 @@ pub trait ModelHandler: Send {
         Ok(None)
     }
 
+    /// Whether a model served elsewhere computes chunks of actions, from the corners its
+    /// describe envelope lists. `None` (the default) when it lists none, and for a handler
+    /// answering in process, whose declarations its caller holds.
+    async fn reported_chunks(&mut self) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
     /// The options this model adds to the env resets that start its episodes, obtained once
     /// when a run begins and called off the predict lock (see [`ModelResetOptions`]).
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {

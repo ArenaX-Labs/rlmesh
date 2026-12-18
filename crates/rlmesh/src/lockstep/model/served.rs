@@ -300,6 +300,31 @@ impl ServedModel {
     pub async fn execution_horizon(&self) -> Result<Option<u32>, Error> {
         envelope_execution_horizon(&self.describe().await?)
     }
+
+    /// Whether the model computes chunks of actions, from the corners its describe envelope
+    /// lists; `None` when it lists none.
+    pub(crate) async fn chunks(&self) -> Result<Option<bool>, Error> {
+        envelope_chunks(&self.describe().await?)
+    }
+}
+
+/// Whether a describe envelope's model computes chunks of actions (a `predict_chunk` or
+/// `predict_chunk_batch` corner); `None` when it lists no corners.
+pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
+    if envelope.trim().is_empty() {
+        return Ok(None);
+    }
+    let envelope: serde_json::Value = serde_json::from_str(envelope)
+        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    Ok(envelope
+        .get("corners")
+        .and_then(serde_json::Value::as_array)
+        .map(|corners| {
+            corners
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|corner| corner == "predict_chunk" || corner == "predict_chunk_batch")
+        }))
 }
 
 /// The workflow edition a describe envelope's runtime declares (`None`: it declares none).
@@ -510,6 +535,10 @@ impl ModelHandler for ServedModel {
 
     async fn reported_execution_horizon(&mut self) -> crate::Result<Option<u32>> {
         Ok(ServedModel::execution_horizon(self).await?)
+    }
+
+    async fn reported_chunks(&mut self) -> crate::Result<Option<bool>> {
+        Ok(ServedModel::chunks(self).await?)
     }
 
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {

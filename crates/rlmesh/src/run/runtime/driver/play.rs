@@ -465,8 +465,9 @@ where
             actions.extend(self.upcoming(&groups[gid], count.saturating_sub(1))?);
             if actions.len() != count {
                 return Err(RuntimeError::Protocol(format!(
-                    "step {}: the env's chunk of {count} actions starts here and only {} are \
-                     known",
+                    "step {}: the model's chunk left {} actions for the env's chunk of {count} \
+                     that starts here, which the env needs before the first is stepped: give \
+                     the model a predict_chunk() that returns at least {env_chunk} actions",
                     dispatched.step,
                     actions.len()
                 )));

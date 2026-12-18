@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import socket
+import threading
+import time
 from typing import Any, ClassVar
 
 import gymnasium as gym
@@ -30,9 +33,11 @@ class WorldModel(gym.Env[np.ndarray, np.ndarray]):
         self.playback: list[float] = []
         self.steps = 0
         self.hand_stepped = 0
+        self.resets = 0
 
     def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
         super().reset(seed=seed)
+        self.resets += 1
         self.playback, self.steps = [], 0
         return np.zeros(2, np.float32), {}
 
@@ -159,6 +164,7 @@ def _plays(result: Any) -> bool:
     )
 
 
+@pytest.mark.filterwarnings("ignore:recorder. no render")
 @pytest.mark.parametrize("served", [False, True])
 @pytest.mark.parametrize("observer", ["recorder", "viewer", "observations"])
 def test_a_chunking_env_runs_with_a_recorder_a_viewer_or_an_observation_transform(
@@ -219,3 +225,57 @@ def test_a_per_tick_action_transform_on_a_chunking_env_is_refused_naming_the_hoo
         if server is not None:
             server.shutdown()
     assert env.calls == [] and env.steps == 0
+
+
+def test_the_random_policy_on_a_chunking_env_is_refused_before_a_reset() -> None:
+    env = WorldModel()
+    with pytest.raises(ValueError, match="predict_chunk"):
+        rlmesh.run(rlmesh.RANDOM_SAMPLE, env, seeds=[1], max_episode_steps=CAP)
+    assert env.resets == 0
+
+
+def _listening(port: int) -> bool:
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+class _PredictOnly(Model):
+    def predict(self, observation: Any) -> Any:
+        return np.zeros(1, np.float32)
+
+
+def test_a_served_model_with_no_chunked_predict_is_refused_before_a_reset() -> None:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    served = _PredictOnly()
+    thread = threading.Thread(
+        target=served.serve, args=(f"127.0.0.1:{port}",), kwargs={"name": "policy"}
+    )
+    thread.start()
+    try:
+        while not _listening(port):
+            time.sleep(0.01)
+        env = WorldModel()
+        with pytest.raises(ValueError, match="predict_chunk"):
+            rlmesh.Model(f"127.0.0.1:{port}/policy").run(
+                env, seeds=[1], max_episode_steps=CAP
+            )
+        assert env.resets == 0
+    finally:
+        served.close()
+        thread.join()
+
+
+class _ShortChunks(Model):
+    def predict_chunk(self, observation: Any) -> Any:
+        return np.zeros((4, 1), np.float32)
+
+
+@pytest.mark.filterwarnings("ignore:the model returned 4 actions")
+def test_a_model_whose_chunk_falls_short_of_the_envs_fails_naming_both() -> None:
+    env = WorldModel()
+    short = _ShortChunks()
+    with pytest.raises(rlmesh.ProtocolException, match="at least 16 actions"):
+        short.run(env, seeds=[1], max_episode_steps=CAP)
+    assert env.calls == []
