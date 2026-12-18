@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import socket
 import threading
-import time
 from typing import Any, ClassVar
 
 import gymnasium as gym
@@ -234,11 +233,6 @@ def test_the_random_policy_on_a_chunking_env_is_refused_before_a_reset() -> None
     assert env.resets == 0
 
 
-def _listening(port: int) -> bool:
-    with socket.socket() as probe:
-        return probe.connect_ex(("127.0.0.1", port)) == 0
-
-
 class _PredictOnly(Model):
     def predict(self, observation: Any) -> Any:
         return np.zeros(1, np.float32)
@@ -254,8 +248,6 @@ def test_a_served_model_with_no_chunked_predict_is_refused_before_a_reset() -> N
     )
     thread.start()
     try:
-        while not _listening(port):
-            time.sleep(0.01)
         env = WorldModel()
         with pytest.raises(ValueError, match="predict_chunk"):
             rlmesh.Model(f"127.0.0.1:{port}/policy").run(

@@ -869,7 +869,7 @@ impl RuntimeHooks for Slow {
         &self,
         _event: rlmesh::binding::runtime::StepCompletedEvent,
     ) -> Result<(), rlmesh::binding::runtime::HookError> {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
         Ok(())
     }
 
