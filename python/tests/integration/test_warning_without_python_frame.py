@@ -1,18 +1,22 @@
+import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 SCRIPT = textwrap.dedent(
     """
+    import json
+    import os
     import sys
     import threading
+    import time
 
     import numpy as np
     import rlmesh
     from rlmesh import adapters as adapt
     from rlmesh import spaces
     from rlmesh.numpy import Model
-    from rlmesh.realtime import Host
 
     # Any audit hook: `filelock`, which `transformers` imports, installs one.
     sys.addaudithook(lambda *args: None)
@@ -48,13 +52,17 @@ SCRIPT = textwrap.dedent(
             return np.zeros((2, 2), np.float32)
 
 
-    host = Host()
     served = ShortChunk()
     threading.Thread(
-        target=served.serve, args=(host.address,), kwargs={"name": "policy"}, daemon=True
+        target=served.serve, args=(":0",), kwargs={"name": "policy"}, daemon=True
     ).start()
-    session = host.address.partition("#")[0]
-    result = Model(f"{session}/policy").run(
+    ready = os.environ["RLMESH_READY_FILE"]
+    deadline = time.monotonic() + 60
+    while not os.path.exists(ready) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    with open(ready, encoding="utf-8") as file:
+        port = json.load(file)["port"]
+    result = Model(f"127.0.0.1:{port}/policy").run(
         adapt.tag(Env(), tags), episodes=1, clock=rlmesh.Clock.stepped(replan_every=3)
     )
     print("OK", result.total_steps, flush=True)
@@ -62,13 +70,16 @@ SCRIPT = textwrap.dedent(
 )
 
 
-def test_short_chunk_warning_from_a_served_model_survives_an_audit_hook():
+def test_short_chunk_warning_from_a_served_model_survives_an_audit_hook(
+    tmp_path: Path,
+):
     done = subprocess.run(
         [sys.executable, "-X", "faulthandler", "-c", SCRIPT],
         capture_output=True,
         text=True,
         timeout=120,
         check=False,
+        env={**os.environ, "RLMESH_READY_FILE": str(tmp_path / "ready.json")},
     )
     assert done.returncode == 0, done.stderr[-2000:]
     assert "OK 6" in done.stdout
