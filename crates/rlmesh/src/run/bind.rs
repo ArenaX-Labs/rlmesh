@@ -193,18 +193,14 @@ impl<'a> Binding<'a> {
                 if let Some(horizon) = execution_horizon {
                     check_horizon(horizon, None)?;
                 }
+                let handler = model.served(timeout);
                 let execution_horizon = match execution_horizon {
                     Some(horizon) => horizon,
-                    None => crate::drive::block_on_library(
-                        crate::lockstep::ServedModel::default_execution_horizon(
-                            model.address(),
-                            timeout,
-                        ),
-                    )?
-                    .unwrap_or(1),
+                    None => {
+                        crate::drive::block_on_library(handler.execution_horizon())?.unwrap_or(1)
+                    }
                 };
                 check_horizon(execution_horizon, None)?;
-                let handler = model.served(timeout);
                 (Box::new(handler), execution_horizon)
             }
             ModelKind::Prepared(model) => {

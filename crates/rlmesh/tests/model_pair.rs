@@ -371,6 +371,23 @@ impl ServedPolicy {
 }
 
 #[test]
+fn a_default_run_of_a_served_model_dials_it_once_through_its_first_predict() {
+    let _wire = wire(true);
+    let served = serve_policy();
+    let remote = served.remote();
+    let dials = model_dials();
+    let ran = ran(|options| rlmesh::run(&remote, &mut Toy::new(), options).unwrap());
+    assert!(!ran.rows.is_empty(), "the run predicted");
+    assert_eq!(
+        model_dials() - dials,
+        1,
+        "the horizon's describe and the run share one connection"
+    );
+    drop(remote);
+    served.stop();
+}
+
+#[test]
 fn one_seeded_evaluation_is_the_same_with_the_model_served_on_the_pair_or_called_directly() {
     let held = wire(false);
     let dials = model_dials();

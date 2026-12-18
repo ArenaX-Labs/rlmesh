@@ -143,22 +143,35 @@ pub(crate) async fn run_route(
         check_horizon(horizon, native_chunk)?;
     }
     let caps = check_caps(max_episode_steps, max_episode)?;
-    let default_replan = match (stepped.replan_every_span(), &model) {
-        (Some(_), _) => 1,
-        (None, Driven::Local(model)) => model.shared().decl.resolve_horizon(None)?,
-        (None, Driven::Served(model)) => {
-            let probe = crate::lockstep::ServedModel::default_execution_horizon(
-                model.address(),
-                model.connect_timeout().unwrap_or(SERVED_CONNECT),
-            );
+    let driver = CancellationToken::new();
+    let watch = CancelWatch::start(cancel.into_iter().collect(), driver.clone())?;
+    // One handler for a served model, so its describe and its routes share one connection.
+    let served = match &model {
+        Driven::Served(model) => {
+            served_options(trust_entrypoints, instruction.as_deref())?;
+            Some(model.served(model.connect_timeout().unwrap_or(SERVED_CONNECT)))
+        }
+        _ => None,
+    };
+    let default_replan = match (stepped.replan_every_span(), &model, &served) {
+        (Some(_), _, _) => 1,
+        (None, Driven::Local(model), _) => model.shared().decl.resolve_horizon(None)?,
+        (None, Driven::Served(_), Some(served)) => {
+            let probe = async {
+                tokio::select! {
+                    horizon = served.execution_horizon() => horizon,
+                    () = driver.cancelled() => Err(Error::Cancelled),
+                }
+            };
             match mode {
                 Mode::Sync => drive::block_on_library(probe),
                 Mode::Async => probe.await,
             }?
             .unwrap_or(1)
         }
-        (None, Driven::Random) => 1,
-        (None, Driven::Prepared(model)) => super::options::resolve_execution_horizon(
+        (None, Driven::Served(_), None) => unreachable!("a served model has its handler"),
+        (None, Driven::Random, _) => 1,
+        (None, Driven::Prepared(model), _) => super::options::resolve_execution_horizon(
             None,
             model.execution_horizon.map(i128::from),
             None,
@@ -186,9 +199,8 @@ pub(crate) async fn run_route(
                 ))
             })
         }
-        Driven::Served(model) => {
-            served_options(trust_entrypoints, instruction.as_deref())?;
-            let served = model.served(model.connect_timeout().unwrap_or(SERVED_CONNECT));
+        Driven::Served(_) => {
+            let served = served.unwrap_or_else(|| unreachable!("a served model has its handler"));
             Box::new(move |_| Box::new(served))
         }
         Driven::Random => {
@@ -201,8 +213,6 @@ pub(crate) async fn run_route(
         }
     };
     let _slot = shared.map(|shared| shared.claim_run()).transpose()?;
-    let driver = CancellationToken::new();
-    let watch = CancelWatch::start(cancel.into_iter().collect(), driver.clone())?;
     let context = LibraryContext::new();
     context.set_presentation(presentation);
     let relay = hooks

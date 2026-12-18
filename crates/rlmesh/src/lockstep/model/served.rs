@@ -246,9 +246,16 @@ impl ServedModel {
         timeout: Duration,
     ) -> Result<Option<u32>, Error> {
         let probe = Self::new(address, timeout);
-        let described = probe.describe().await;
+        let horizon = probe.execution_horizon().await;
         probe.remote.close().await;
-        envelope_execution_horizon(&described?)
+        horizon
+    }
+
+    /// The execution horizon this model runs at when a run names none, read from its describe
+    /// envelope ([`default_execution_horizon`](Self::default_execution_horizon)), over the
+    /// connection its later requests share.
+    pub async fn execution_horizon(&self) -> Result<Option<u32>, Error> {
+        envelope_execution_horizon(&self.describe().await?)
     }
 }
 
