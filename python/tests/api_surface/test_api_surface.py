@@ -8,6 +8,7 @@ def test_root_namespace_is_small() -> None:
         "DESCRIBE_METADATA_KEY",
         "DESCRIBE_SCHEMA_VERSION",
         "ENV_RESET_OPTIONS_KEY",
+        "ENV_TICK_HZ_KEY",
         "NO_ADAPTER",
         "RANDOM_SAMPLE",
         "BatchOptions",
