@@ -477,9 +477,9 @@ fn a_server_refuses_another_profile_or_pair_revision_naming_both() {
 #[test]
 fn a_server_refuses_a_hello_requiring_a_feature_it_lacks() {
     let mut rig = Rig::new(ServerKind::Env);
-    let mut config = rig.client_config("driver");
-    config.requires = vec!["stream.chunks".into()];
+    let config = rig.client_config("driver");
     let mut client = rig.dial(2, config).0.expect("joined");
+    client.hello_mut().requires = vec!["stream.chunks".into()];
     let hello = client.hello(rig.now).expect("hello");
     let (_, got) = rig.send(&hello.message);
     match client.open(got.messages[0].clone(), rig.now) {

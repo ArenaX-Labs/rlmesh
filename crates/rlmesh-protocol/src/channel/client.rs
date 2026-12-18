@@ -543,6 +543,11 @@ impl ChannelClient {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn hello_mut(&mut self) -> &mut ChannelHello {
+        &mut self.hello
+    }
+
     /// The hello that confirms the connection, sent once at `now_ns`.
     ///
     /// # Errors
