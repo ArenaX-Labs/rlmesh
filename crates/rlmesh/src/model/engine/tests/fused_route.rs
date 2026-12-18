@@ -1625,6 +1625,43 @@ fn g_predict(
     }
 }
 
+/// Two lanes' observation, `a` and `b`, one row each.
+fn g_pair(env_id: &str, step: i64, g: (f32, f32), rows: &[(i64, (f32, f32))]) -> ModelObservation {
+    let lanes = |g: (f32, f32)| {
+        let lane = |g: f32| {
+            SpaceValue::Dict(BTreeMap::from([(
+                "g".to_string(),
+                SpaceValue::Box(
+                    Tensor::from_vec(g.to_le_bytes().to_vec(), vec![1], DType::Float32).unwrap(),
+                ),
+            )]))
+        };
+        rlmesh_spaces::leaves::encode_leaf_slab(&[lane(g.0), lane(g.1)], &g_obs_space()).unwrap()
+    };
+    let both = || [episode("a"), episode("b")].concat();
+    ModelObservation {
+        observation: Some(lanes(g)),
+        route: ModelRouteContext {
+            env_id: env_id.to_string(),
+            episodes: both(),
+            ..Default::default()
+        },
+        num_envs: 2,
+        env_contract: Some(g_contract(env_id)),
+        history: rows
+            .iter()
+            .map(|&(step, g)| crate::model::types::HistoryFrame {
+                observation: Some(lanes(g)),
+                episodes: both(),
+                step,
+            })
+            .collect(),
+        step: Some(step),
+        starts: Vec::new(),
+    }
+}
+
+/// Answers a chunk of 4 frames, or 2 for an observation `g` of 50 or more.
 struct PreviousRecorder {
     inputs: Mutex<Vec<Vec<f32>>>,
     calls: AtomicUsize,
@@ -1668,9 +1705,18 @@ impl PredictFn for PreviousRecorder {
         _horizon: u32,
         _episode: Option<&EpisodeInfo>,
     ) -> Result<Option<Value>> {
+        let g = match &model_input {
+            Value::Tensor(state) => f32::from_le_bytes(
+                state.to_contiguous_bytes()[..4]
+                    .try_into()
+                    .expect("a 4-byte g"),
+            ),
+            _ => 0.0,
+        };
         let call = self.record(&model_input);
+        let frames = if g >= 50.0 { 2 } else { 4 };
         Ok(Some(Value::List(
-            (0..4).map(|k| Self::frame(call, k)).collect(),
+            (0..frames).map(|k| Self::frame(call, k)).collect(),
         )))
     }
 
@@ -1815,6 +1861,33 @@ async fn a_previous_action_part_after_a_cut_chunk_reads_the_frame_that_executed(
             vec![6.0, 113.0, 123.0]
         ],
         "the second chunk ran from step 1, so step 4 played its last frame"
+    );
+}
+
+#[tokio::test]
+async fn rows_of_unequal_length_record_only_the_common_prefix_the_driver_runs() {
+    let (mut handler, recorder, _) = previous_handler("env-rows", PREVIOUS_MODEL_SPEC, true, 4)
+        .await
+        .unwrap();
+    let first = handler
+        .predict_chunked(g_pair("env-rows", 0, (1.0, 60.0), &[]))
+        .await
+        .expect("lane a answers 4 frames, lane b 2");
+    assert_eq!(first.replay.len(), 1, "both lanes run the common 2");
+    handler
+        .predict_chunked(g_pair("env-rows", 2, (3.0, 62.0), &[(1, (2.0, 61.0))]))
+        .await
+        .expect("the next chunk, from step 2");
+    handler
+        .predict_chunked(g_pair("env-rows", 4, (5.0, 64.0), &[(3, (4.0, 63.0))]))
+        .await
+        .expect("the chunk after");
+    let inputs = recorder.inputs.lock().unwrap().clone();
+    assert_eq!(
+        inputs[4],
+        vec![5.0, 211.0, 221.0],
+        "lane a's step 3 ran the second frame of its second chunk (call 2), not the fourth of \
+         its first"
     );
 }
 

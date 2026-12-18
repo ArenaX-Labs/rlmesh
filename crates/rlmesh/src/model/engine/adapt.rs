@@ -235,7 +235,10 @@ fn finish_route_frames_inner(
     let encodings: &dyn rlmesh_adapters::v1::EncodingTransform = config.encodings.as_ref();
     let mut frame0 = Vec::with_capacity(num_envs);
     let mut lane_replays: Vec<Vec<SpaceValue>> = Vec::with_capacity(num_envs);
-    for (lane, raw_steps) in lane_raw_steps.into_iter().enumerate() {
+    // Rows run only their common prefix, so a row records no action past it.
+    let common = lane_raw_steps.iter().map(Vec::len).min().unwrap_or(0);
+    for (lane, mut raw_steps) in lane_raw_steps.into_iter().enumerate() {
+        raw_steps.truncate(common.max(1));
         let episode_id = episodes
             .get(lane)
             .map_or("", |episode| episode.episode_id.as_str());
