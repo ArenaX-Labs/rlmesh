@@ -114,6 +114,8 @@ inputs = [
   ".mise/tasks/test/esp32",
 ]
 test = "test:esp32:host"
+ci = false
+ci_reason = "0.2 does not publish the ESP32 board library, so only the manual Boards workflow (.github/workflows/boards.yml) builds and tests it"
 
 # CI checks that run only when their crates or inputs change (tools/dev/affected.py --ci).
 [checks.sansio]

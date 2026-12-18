@@ -243,7 +243,7 @@ fork, and nightly Cargo. `build:zenoh-pico` fetches zenoh-pico 1.10.1, the
 version of the host's Zenoh, into `target/zenoh-pico`; the build patches it
 (`transport/patch_zenoh_pico.py`) and stops on any other version. The C6 uses upstream Rust; classic ESP32 and S3 use
 Espressif's Xtensa targets. Without the fork, local builds explicitly skip
-Xtensa; CI and releases set `RLMESH_ESP32_REQUIRE_XTENSA=1` to fail instead.
+Xtensa; the `Boards` workflow sets `RLMESH_ESP32_REQUIRE_XTENSA=1` to fail instead.
 Other chips are unsupported; the C3 lacks the atomics the runtime needs.
 
 Pass `ARDUINO_CLI=/path/to/arduino-cli` to use another Arduino CLI, and

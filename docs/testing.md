@@ -12,7 +12,7 @@ mise run test:affected
 
 It compares against `--base`, else `RLMESH_AFFECTED_BASE`, else the branch's upstream, else `origin/main`. It runs the tests of the crates changed since then and the crates that depend on changed sources, the changed Python test files or the whole Python suite, and the `[suites.*]` marked `affected` that the changed paths belong to. For every other binding, integration or suite the change reaches, it prints the task that tests it, taken from `registry.toml`.
 
-CI does not build or test the entries marked `ci = false` in `registry.toml`: the C# binding, the Unity integration and the JavaScript binding, for Node and the browser. Run `test:csharp` and `test:javascript` yourself.
+CI does not build or test the entries marked `ci = false` in `registry.toml`: the C# binding, the Unity and ESP32 integrations and the JavaScript binding, for Node and the browser. Run `test:csharp`, `test:javascript` and `test:esp32:host` yourself.
 
 ## Test sets apart from the default
 
@@ -109,12 +109,9 @@ Each crate's `[mutants.*]` entry lists the nextest arguments its mutants run und
 mise run ci
 ```
 
-CI runs two jobs on pull requests that are ready for review, on pushes to `main` and on manual runs:
+CI runs one job, Fast Checks, on pull requests that are ready for review, on pushes to `main` and on manual runs. It runs `check`, then `check:sans-io` when its inputs change, then `test:ci` and the C/C++ packages under clang. On pushes to `main` and manual runs, it also verifies the Rust packages and runs `test:cpp` again under clang.
 
-| Job                | What it runs                                                                                                                                                               |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fast Checks        | `check` and `test:ci`, then the C/C++ packages under clang. On pushes to `main` and manual runs, it also verifies the Rust packages and runs `test:cpp` again under clang. |
-| Boards and sans-IO | `check:sans-io`, the ESP32 builds and `test:esp32:host` when their inputs change, and all of them on a manual run.                                                         |
+The `Boards` workflow runs only when you start it by hand. It builds the ESP32 libraries and examples and runs `test:esp32:host`.
 
 Toolchain setup installs the committed `mise.lock` with `--locked`, so CI never regenerates it against changing upstream metadata. Refresh the lock yourself when you update tools.
 

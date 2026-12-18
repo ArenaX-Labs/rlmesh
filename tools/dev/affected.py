@@ -212,15 +212,12 @@ def resolve_base(
 
 
 def write_github_output(selection: Plan, inventory: Registry, path: Path) -> None:
-    """Append `name=true|false` for each check, binding and integration to a GitHub Actions output file."""
+    """Append `name=true|false` for each CI check to a GitHub Actions output file."""
     with path.open("a") as output:
         for check in inventory.checks:
             output.write(
                 f"{check.name}={str(check.name in selection.checks).lower()}\n"
             )
-        for component in inventory.components:
-            affected = component.name in selection.components
-            output.write(f"{component.name}={str(affected).lower()}\n")
 
 
 def git(*args: str) -> str:

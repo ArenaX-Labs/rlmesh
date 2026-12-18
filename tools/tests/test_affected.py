@@ -357,14 +357,12 @@ def test_base_is_the_first_rule_that_applies() -> None:
     assert base(branch=None) == ("origin/main", "default branch")
 
 
-def test_ci_output_names_every_check_and_component_and_appends(tmp_path: Path) -> None:
+def test_ci_output_names_every_check_and_appends(tmp_path: Path) -> None:
     output = tmp_path / "github-output"
     output.write_text("existing=value\n")
     selection = plan(["crates/rlmesh-protocol/src/wire.rs"], INVENTORY, ci=True)
     write_github_output(selection, INVENTORY, output)
-    assert output.read_text() == (
-        "existing=value\nsansio=true\nwindows=false\npython=false\ncpp=false\nesp32=true\n"
-    )
+    assert output.read_text() == "existing=value\nsansio=true\nwindows=false\n"
 
 
 def test_checks_follow_their_crates_in_ci_only() -> None:
