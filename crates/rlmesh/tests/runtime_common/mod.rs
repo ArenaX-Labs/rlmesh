@@ -1025,12 +1025,27 @@ pub struct EchoModel {
     pub rows: Arc<Mutex<Vec<usize>>>,
     pub shown: Arc<Mutex<Vec<(String, i64, u8)>>>,
     pub ledger: Arc<Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<i64, u8>>>>,
+    /// Episodes the driver evicted, and those a later predict carried again.
+    pub evicted: Arc<Mutex<Vec<String>>>,
+    pub revived: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
 impl ModelHandler for EchoModel {
     async fn predict(&mut self, observation: ModelObservation) -> rlmesh::Result<Vec<SpaceValue>> {
         Ok(self.predict_chunked(observation).await?.actions)
+    }
+
+    async fn reset_adapter(
+        &mut self,
+        _env_id: &str,
+        episode_ids: Vec<String>,
+    ) -> rlmesh::Result<()> {
+        self.evicted
+            .lock()
+            .expect("evicted poisoned")
+            .extend(episode_ids);
+        Ok(())
     }
 
     async fn predict_chunked(
@@ -1047,6 +1062,19 @@ impl ModelHandler for EchoModel {
                 .expect("an observation leaf")
                 .to_vec()
         };
+        {
+            let evicted = self.evicted.lock().expect("evicted poisoned");
+            let carried = observation
+                .history
+                .iter()
+                .flat_map(|frame| &frame.episodes)
+                .chain(&observation.route.episodes);
+            self.revived.lock().expect("revived poisoned").extend(
+                carried
+                    .filter(|episode| evicted.contains(&episode.episode_id))
+                    .map(|episode| episode.episode_id.clone()),
+            );
+        }
         let mut shown = self.shown.lock().expect("shown recorder poisoned");
         for frame in &observation.history {
             let rows = first_leaf(frame.observation.as_ref());

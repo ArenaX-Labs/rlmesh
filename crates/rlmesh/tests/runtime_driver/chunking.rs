@@ -810,6 +810,29 @@ async fn a_model_that_keeps_its_frames_by_step_sees_only_the_frames_each_lane_ra
 }
 
 #[tokio::test]
+async fn a_lane_that_rolls_in_phase_never_brings_back_the_episode_the_driver_evicted() {
+    let lengths = [2, 7, 5];
+    for delay in [0, 1] {
+        let env = EchoVectorEnv::new(0, lengths.to_vec());
+        let model = EchoModel {
+            chunk: 4,
+            wants_history: true,
+            ..Default::default()
+        };
+        echo_run_delayed(env.clone(), model.clone(), 12, false, delay).await;
+        assert!(
+            model.evicted.lock().unwrap().len() >= 6,
+            "delay {delay}: the lanes rolled"
+        );
+        assert_eq!(
+            *model.revived.lock().unwrap(),
+            Vec::<String>::new(),
+            "delay {delay}: no predict carries an evicted episode"
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_lane_runs_only_the_cadence_of_a_longer_chunk() {
     let lengths = [4, 7, 5];
     let chunk = 3;
