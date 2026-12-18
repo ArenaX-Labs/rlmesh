@@ -531,6 +531,7 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
 struct Throttle {
     address: SocketAddr,
     cut: Arc<Mutex<CancellationToken>>,
+    carried: Arc<AtomicUsize>,
 }
 
 impl Throttle {
@@ -539,6 +540,8 @@ impl Throttle {
         let address = listener.local_addr().unwrap();
         let cut = Arc::new(Mutex::new(CancellationToken::new()));
         let cuts = cut.clone();
+        let carried = Arc::new(AtomicUsize::new(0));
+        let counted = carried.clone();
         tokio::spawn(async move {
             while let Ok((inbound, _)) = listener.accept().await {
                 let Ok(outbound) = TcpStream::connect(target).await else {
@@ -547,11 +550,26 @@ impl Throttle {
                 let token = cuts.lock().unwrap().clone();
                 let (from_client, to_client) = inbound.into_split();
                 let (from_server, to_server) = outbound.into_split();
-                tokio::spawn(pump(from_client, to_server, rate, token.clone()));
-                tokio::spawn(pump(from_server, to_client, rate, token));
+                tokio::spawn(pump(
+                    from_client,
+                    to_server,
+                    rate,
+                    token.clone(),
+                    counted.clone(),
+                ));
+                tokio::spawn(pump(from_server, to_client, rate, token, counted.clone()));
             }
         });
-        Self { address, cut }
+        Self {
+            address,
+            cut,
+            carried,
+        }
+    }
+
+    /// Bytes it has carried so far, both ways.
+    fn carried(&self) -> usize {
+        self.carried.load(Ordering::SeqCst)
     }
 
     /// Closes every connection it carries now; later ones go through.
@@ -575,6 +593,7 @@ async fn pump(
     mut to: tokio::net::tcp::OwnedWriteHalf,
     rate: usize,
     cut: CancellationToken,
+    carried: Arc<AtomicUsize>,
 ) {
     const TICKS_PER_SECOND: usize = 100;
     let mut ticks = tokio::time::interval(Duration::from_secs(1) / TICKS_PER_SECOND as u32);
@@ -593,6 +612,7 @@ async fn pump(
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
+        carried.fetch_add(n, Ordering::SeqCst);
         if to.write_all(&buf[..n]).await.is_err() {
             return;
         }
@@ -1160,9 +1180,42 @@ fn a_servers_failure_can_be_awaited_from_a_spawned_task() {
         let failed = serving.failed();
         spawnable(&failed);
         let waiting = tokio::spawn(failed);
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
         assert!(!waiting.is_finished());
         waiting.abort();
         serving.close().await;
     });
+}
+
+/// A call queued behind a large request's send on a slow link times out at its own deadline,
+/// counted from the call, still queued, rather than being sent once the large send lets it
+/// through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_calls_deadline_covers_its_wait_behind_another_requests_send() {
+    let (serving, _) = env_server(options()).await;
+    let proxy = Throttle::start(serving.address().unwrap().base, 2 << 20).await;
+    let client = Arc::new(
+        connect(&proxy.invite(&serving), ServerKind::Env, dial())
+            .await
+            .unwrap(),
+    );
+    let big = Bytes::from(vec![1_u8; 8 << 20]);
+    let sending = tokio::spawn({
+        let client = client.clone();
+        async move { client.call(step(1, big)).await }
+    });
+    until(Duration::from_secs(5), || proxy.carried() > 64 << 10)
+        .await
+        .expect("the large request is on the link");
+    let queued = client
+        .call_within(step(2, Bytes::new()), Duration::from_millis(500))
+        .await;
+    assert!(
+        matches!(
+            &queued,
+            Err(Error::Channel(ChannelError::TimedOut { request_id: 0, .. }))
+        ),
+        "the call timed out still queued, never sent: {queued:?}"
+    );
+    assert!(sending.await.unwrap().is_ok());
 }

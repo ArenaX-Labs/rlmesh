@@ -421,10 +421,22 @@ impl Inner {
         operation: Operation,
         within: Option<Duration>,
     ) -> Result<Replies, Error> {
-        let order = self.calls.lock().await;
+        // The deadline runs from the call, so time queued behind another request's send counts.
+        let started_ns = self.clock.now_ns();
+        let deadline = within.map(|within| tokio::time::Instant::now() + within);
+        let order = match (deadline, within) {
+            (Some(at), Some(after)) => tokio::time::timeout_at(at, self.calls.lock())
+                .await
+                .map_err(|_| {
+                    Error::Channel(ChannelError::TimedOut {
+                        request_id: 0,
+                        after,
+                    })
+                })?,
+            _ => self.calls.lock().await,
+        };
         let rx = self.lock().mailboxes.pop().unwrap_or_else(Mailbox::empty);
         let tx = Sink(rx.clone());
-        let deadline = within.map(|within| tokio::time::Instant::now() + within);
         let prepared = {
             let now = self.clock.now_ns();
             let mut state = self.lock();
@@ -445,7 +457,8 @@ impl Inner {
                 });
             }
             if let Some(within) = within {
-                let at = now.saturating_add(u64::try_from(within.as_nanos()).unwrap_or(u64::MAX));
+                let at =
+                    started_ns.saturating_add(u64::try_from(within.as_nanos()).unwrap_or(u64::MAX));
                 state.core.set_deadline(request_id, at)?;
             }
             state.requests.insert(
@@ -1015,9 +1028,11 @@ impl Connection {
         self.inner.request(operation, None).await
     }
 
-    /// [`request`](Self::request) with a deadline `within` from now: once it passes, the
-    /// request is cancelled on the server and its [`Replies`] end with
+    /// [`request`](Self::request) with a deadline `within` from now, time spent queued behind
+    /// another request's send included: once it passes, the request is cancelled on the server
+    /// and its [`Replies`] end with
     /// [`ChannelError::TimedOut`](super::core::ChannelError::TimedOut) (as [`Error::Channel`]).
+    /// One still queued then is never sent and fails with that error, request id 0.
     ///
     /// # Errors
     /// As [`request`](Self::request).
