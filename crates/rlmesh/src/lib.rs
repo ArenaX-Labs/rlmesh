@@ -212,7 +212,7 @@ pub use error::{
     ModelErrorCode, Result,
 };
 pub use model::{
-    Corners, Model, ModelOptions, ModelServeOptions, NO_ADAPTER, Policy, RemoteModel,
+    Corners, Model, ModelOptions, ModelServeOptions, NO_ADAPTER, Policy, Prepare, RemoteModel,
     RemoteModelOptions, WithContext, predict_seed, with_context,
 };
 pub use recorder::{

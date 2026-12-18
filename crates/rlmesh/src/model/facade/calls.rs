@@ -43,6 +43,21 @@ pub(crate) struct Resolved {
     pub(crate) trust_entrypoints: bool,
     pub(crate) reset_options: bool,
     pub(crate) execution_horizon: Option<u32>,
+    pub(crate) preparer: Preparer,
+}
+
+/// A policy's prepare stage, read once after `load`.
+#[derive(Clone, Default)]
+pub(crate) struct Preparer(pub(crate) Option<std::sync::Arc<dyn crate::model::Prepare>>);
+
+impl std::fmt::Debug for Preparer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Preparer(..)"
+        } else {
+            "None"
+        })
+    }
 }
 
 impl Resolved {

@@ -20,7 +20,9 @@ pub(crate) mod worker;
 pub use context::{BatchPredictContext, EpisodeState, PredictContext};
 pub use facade::{DynPolicy, Model, ModelOptions, ModelServeOptions, PolicyDecl};
 pub(crate) use facade::{construct, run_local};
-pub use policy::{Corners, LoadKey, NO_ADAPTER, Policy, SpecArg, WithContext, with_context};
+pub use policy::{
+    Corners, LoadKey, NO_ADAPTER, Policy, Prepare, SpecArg, WithContext, with_context,
+};
 pub use remote::{RemoteModel, RemoteModelOptions};
 pub use types::predict_seed;
 
