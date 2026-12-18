@@ -184,21 +184,23 @@ def measure(
     with served([str(binary), "serve", name, *window]) as address:
         row["rust"] = run([str(binary), "drive", name, address, *window])
         row["rust_phases"] = run([str(binary), "phases", name, address, *window])
-    env = {
-        **os.environ,
-        "LD_PRELOAD": str(counter),
-        "RLMESH_PROFILE_PHASES": "1",
-        "RUST_LOG": "info",
-    }
     program = [python, str(ROOT / CONFIG["python"])]
+    timed = {**os.environ, "RLMESH_PROFILE_PHASES": "1", "RUST_LOG": "info"}
     with tempfile.TemporaryDirectory() as logs:
         server_log, client_log = Path(logs) / "server", Path(logs) / "client"
         with (
-            served([*program, "serve", name, *window], env, server_log) as address,
+            served([*program, "serve", name, *window], timed, server_log) as address,
             open(client_log, "w") as err,
         ):
-            row["python"] = run([*program, "drive", name, address, *window], env, err)
+            row["python"] = run([*program, "drive", name, address, *window], timed, err)
         row["python_phases"] = {**phase_log(server_log), **phase_log(client_log)}
+    # Counted apart: the preloaded counter and the system malloc would slow the timed run.
+    counted = {**os.environ, "LD_PRELOAD": str(counter), "PYTHONMALLOC": "malloc"}
+    with served([*program, "serve", name, *window], counted) as address:
+        allocations = run([*program, "drive", name, address, *window], counted)
+    row["python"].update(
+        {k: v for k, v in allocations.items() if k.endswith(("_bytes", "_blocks"))}
+    )
     row["load"] = max(row["load"], os.getloadavg()[0])
     return row
 
@@ -340,7 +342,7 @@ def machine(
         f"- Protocol `{version[2]}`, session wire revision {version[3]}.",
         f"- {model}, governor `{governor.read_text().strip() if governor.exists() else 'unknown'}`; server on CPUs {SERVER_CPUS}, client on {CLIENT_CPUS}"
         f"{'' if shutil.which('taskset') else ' (not pinned: taskset is missing)'}.",
-        f"- Median of {args.runs} run{'s' if args.runs != 1 else ''} of {args.steps} steps after {args.warmup} warm-up steps; 1-minute load {loads[0]:.2f} at the start, at most {loads[1]:.2f} during a run.",
+        f"- Recorded {time.strftime('%Y-%m-%d')}. Median of {args.runs} run{'s' if args.runs != 1 else ''} of {args.steps} steps after {args.warmup} warm-up steps; 1-minute load {loads[0]:.2f} at the start, at most {loads[1]:.2f} during a run.",
     ]
 
 
@@ -381,7 +383,7 @@ def profile(
     else:
         program = [python, str(ROOT / CONFIG["python"])]
         serve, drive = [*program, "serve", name, *window], [*program, "drive", name]
-        env = {**os.environ, "LD_PRELOAD": str(counter)}
+        env = {**os.environ, "LD_PRELOAD": str(counter), "PYTHONMALLOC": "malloc"}
     data = {
         side: OUT / f"perf-{layer}-{name}-{side}.data" for side in ("server", "client")
     }
@@ -418,6 +420,40 @@ def profile(
         print("\n".join(line for line in lines if line and not line.startswith("#")))
 
 
+QUIET_LOAD = 2.0
+SETTLE_SECONDS = 180
+
+
+def preflight(python: str, force: bool) -> tuple[float, list[str]]:
+    """Refuse, unless forced, to time a stale extension or a busy machine; the load is the
+    1-minute average, given up to SETTLE_SECONDS to fall after the build."""
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    built = subprocess.run(
+        [python, "-c", "import rlmesh; print(rlmesh.build_info().git or '')"],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    problems = []
+    if not built or not head.startswith(built):
+        problems.append(
+            f"the extension was built from {built or 'an unknown commit'}, not the checkout's {head[:12]}; "
+            "run `mise run setup:python`"
+        )
+    deadline = time.monotonic() + (SETTLE_SECONDS if force or not problems else 0)
+    while os.getloadavg()[0] > QUIET_LOAD and time.monotonic() < deadline:
+        time.sleep(5)
+    load = os.getloadavg()[0]
+    if load > QUIET_LOAD:
+        problems.append(f"the 1-minute load is {load:.2f}, above {QUIET_LOAD}")
+    for problem in problems:
+        print(f"{'warning' if force else 'refusing'}: {problem}", file=sys.stderr)
+    if problems and not force:
+        sys.exit("pass --force to time anyway")
+    return load, problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--runs", type=int, default=3)
@@ -439,6 +475,11 @@ def main() -> int:
         help="record WORKLOAD under perf instead of timing",
     )
     parser.add_argument("--layer", choices=["rust", "python"], default="rust")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help=f"time even on a busy machine (1-minute load above {QUIET_LOAD}) or against an extension built from another commit",
+    )
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         sys.exit(
@@ -460,7 +501,7 @@ def main() -> int:
         sys.exit(
             f"no workload named {', '.join(unknown)}; there are {', '.join(payloads)}"
         )
-    start = os.getloadavg()[0]
+    start, forced = preflight(args.python, args.force)
     runs: dict[str, list[dict[str, Any]]] = {name: [] for name in names}
     raw = OUT / "env-step.jsonl"
     with open(raw, "w") as log:
@@ -480,6 +521,7 @@ def main() -> int:
     rows = [median_rows(runs[name]) for name in names]
     peak = max(row["load"] for rs in runs.values() for row in rs)
     header = machine(args.python, args, (start, peak))
+    header += [f"- Timed with --force although {problem}." for problem in forced]
     table = markdown([cells(row) for row in rows])
     print("\n" + "\n".join(header) + "\n\n" + table)
     print(f"\nevery run: {raw.relative_to(ROOT)}")
