@@ -9,7 +9,10 @@ mod common;
 use std::sync::Mutex;
 
 use common::toy::{Steps, Toy, model, sockets};
-use rlmesh::lockstep::pair::{ENV_OVER_SESSION_VAR, IN_PROCESS_WIRE_VAR, env_path_counts};
+use rlmesh::lockstep::pair::{
+    ENV_OVER_SESSION_VAR, EnvPathCounts, IN_PROCESS_WIRE_VAR, env_over_session, env_path_counts,
+    in_process_wire,
+};
 use rlmesh::{EnvServer, EnvServerOptions, RunOptions};
 
 static ENV: Mutex<()> = Mutex::new(());
@@ -67,6 +70,19 @@ fn run(target: impl FnOnce(&rlmesh::Model, RunOptions<'_>) -> rlmesh::RunResult)
     }
 }
 
+/// `ran`'s result, and what it did on the env path.
+fn counted(ran: impl FnOnce() -> Ran) -> (Ran, EnvPathCounts) {
+    let before = env_path_counts();
+    let result = ran();
+    let after = env_path_counts();
+    let took = EnvPathCounts {
+        listens: after.listens - before.listens,
+        dials: after.dials - before.dials,
+        direct: after.direct - before.direct,
+    };
+    (result, took)
+}
+
 fn in_process() -> Ran {
     run(|model, options| model.run(&mut Toy::new(), options).unwrap())
 }
@@ -93,14 +109,30 @@ fn one_seeded_evaluation_is_the_same_over_the_pair_the_session_and_a_direct_call
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     set(ENV_OVER_SESSION_VAR, false);
     set(IN_PROCESS_WIRE_VAR, false);
-    let direct = in_process();
-    let pair = served();
+    assert!(!env_over_session() && !in_process_wire());
+    let (direct, took) = counted(in_process);
+    assert_eq!((took.direct, took.listens), (1, 0), "a direct call");
+    let (pair, took) = counted(served);
+    assert_eq!((took.direct, took.listens), (0, 1), "a pair server");
     set(IN_PROCESS_WIRE_VAR, true);
-    let wired = in_process();
+    assert!(in_process_wire());
+    let (wired, took) = counted(in_process);
+    assert_eq!(
+        (took.direct, took.listens),
+        (0, 1),
+        "a pair server in this process"
+    );
     set(IN_PROCESS_WIRE_VAR, false);
     set(ENV_OVER_SESSION_VAR, true);
-    let session = served();
-    let session_in_process = in_process();
+    assert!(env_over_session());
+    let (session, took) = counted(served);
+    assert_eq!((took.direct, took.listens), (0, 0), "the session");
+    let (session_in_process, took) = counted(in_process);
+    assert_eq!(
+        (took.direct, took.listens),
+        (0, 0),
+        "the session in this process"
+    );
     set(ENV_OVER_SESSION_VAR, false);
 
     assert_eq!(direct.episodes.len(), SEEDS.len());

@@ -494,6 +494,62 @@ async fn predicts_from_several_drivers_coalesce_into_one_handler_call() {
     assert!(record["queueWaitMs"]["max"].as_f64().unwrap() > 0.0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn predicts_from_two_connections_coalesce_into_one_handler_call() {
+    let binding = ModelBinding::bind(":0/fused2").await.unwrap();
+    let probe = binding.probe();
+    let address = binding.address();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let fused = Fused::default();
+    let service = batched(
+        fused.clone(),
+        rlmesh::BatchOptions {
+            batch_window_ms: 500,
+            ..Default::default()
+        },
+    );
+    let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
+
+    let mut connections = Vec::new();
+    for (route, driver) in [("a", "driver-a"), ("b", "driver-b")] {
+        let connection = ModelConnection::connect(&address, driver, Duration::from_secs(10))
+            .await
+            .unwrap();
+        connection.link.call(resolve(route, 1), None).await.unwrap();
+        connections.push((route, connection));
+    }
+    assert_eq!(probe.live().len(), 2, "two connections");
+    let predicts = connections.iter().map(|(route, connection)| {
+        let link = connection.link.clone();
+        let seen = if *route == "a" { 1.0 } else { 2.0 };
+        let request = ModelRequest::Predict(vec![group(route, &[seen])]);
+        tokio::spawn(async move { (seen, link.call(request, None).await.unwrap().0) })
+    });
+    let space = echo_contract().action_space.unwrap();
+    for predict in predicts.collect::<Vec<_>>() {
+        let (seen, reply) = predict.await.unwrap();
+        let ModelReply::Predicted(outcomes) = reply else {
+            panic!("a predict: {reply:?}");
+        };
+        let frames = outcomes.into_iter().next().unwrap().unwrap();
+        assert_eq!(
+            decode_leaf_slab(&frames[0], &space, 1).unwrap(),
+            vec![value(seen)],
+            "each connection gets its own action"
+        );
+    }
+    assert_eq!(
+        fused.calls(),
+        vec![2],
+        "one handler call for both connections"
+    );
+    for (_, connection) in connections {
+        connection.close().await;
+    }
+    cancel.cancel();
+    served.await.unwrap().unwrap();
+}
+
 #[derive(Default)]
 struct Proxy(Option<rlmesh::binding::env::EndpointPhases>);
 

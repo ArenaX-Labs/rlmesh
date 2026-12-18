@@ -67,7 +67,7 @@ async fn a_driver_waits_for_a_starting_envs_key_while_another_program_holds_its_
 }
 
 #[test]
-fn the_switches_read_their_variables() {
+fn a_switch_is_off_unless_its_variable_says_yes() {
     assert!(!flag("RLMESH_TEST_UNSET_SWITCH"));
 }
 
