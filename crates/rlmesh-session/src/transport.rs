@@ -226,6 +226,9 @@ pub struct TransportTuning {
     /// `None` keeps Zenoh's 5 s. The wait covers the whole message, not each batch, so a
     /// large message on a slow link needs at least its size over the link's rate.
     pub block_wait: Option<Duration>,
+    /// The largest message this side reassembles from a link's fragments; `None` keeps Zenoh's
+    /// 1 GiB. Zenoh drops a larger one fragment by fragment, never buffering it whole.
+    pub max_message_bytes: Option<usize>,
 }
 
 /// The `usrpwd` gate of an embedded host's links: the password
@@ -262,6 +265,7 @@ impl Default for TransportTuning {
             open_timeout: None,
             link: None,
             block_wait: None,
+            max_message_bytes: None,
         }
     }
 }
@@ -458,6 +462,13 @@ pub fn zenoh_config(
             i64::try_from(wait.as_micros())
                 .unwrap_or(i64::MAX)
                 .to_string(),
+        )?;
+    }
+    if let Some(max) = tuning.max_message_bytes {
+        set(
+            &mut config,
+            "transport/link/rx/max_message_size",
+            max.to_string(),
         )?;
     }
     if let Some(link) = &tuning.link {
@@ -918,6 +929,7 @@ mod tests {
             open_timeout: Some(Duration::from_secs(25)),
             link: None,
             block_wait: Some(Duration::from_secs(70)),
+            max_message_bytes: Some(1 << 20),
         };
         let endpoints = Endpoints {
             listen: vec!["tcp/127.0.0.1:0".into()],
@@ -940,6 +952,7 @@ mod tests {
             get("transport/link/tx/queue/congestion_control/block/wait_before_close"),
             "70000000"
         );
+        assert_eq!(get("transport/link/rx/max_message_size"), "1048576");
         for other in ["control", "real_time", "data", "data_low"] {
             assert_eq!(
                 get(&format!("transport/link/tx/queue/size/{other}")),
@@ -962,6 +975,11 @@ mod tests {
         assert_eq!(
             get("transport/link/tx/queue/congestion_control/block/wait_before_close"),
             "5000000",
+            "keeps Zenoh's default"
+        );
+        assert_eq!(
+            get("transport/link/rx/max_message_size"),
+            (1_usize << 30).to_string(),
             "keeps Zenoh's default"
         );
     }

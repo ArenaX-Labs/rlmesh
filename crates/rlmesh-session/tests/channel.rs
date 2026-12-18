@@ -689,6 +689,60 @@ async fn a_large_request_on_a_slow_link_keeps_the_link() {
     assert!(client.is_open());
 }
 
+/// A request over the server's limit is dropped by Zenoh as its fragments arrive: the server's
+/// queryable never sees it, and the next request on the link arrives as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn zenoh_drops_a_request_over_the_limit_before_the_server_sees_it() {
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
+        ListenOptions {
+            limits: Some(ChannelLimits {
+                max_message_bytes: 1 << 20,
+                ..limits()
+            }),
+            ..ListenOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let address = serving.address().unwrap();
+    let transport = Transport::open(
+        &TransportConfig::shared(&[], &[&format!("tcp/{}", address.base)]).with_tuning(
+            TransportTuning {
+                client: true,
+                link: address.link_auth(),
+                ..TransportTuning::default()
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let session = transport.control();
+    let before = serving.stats();
+    let _large = session
+        .get(serving.request_key())
+        .payload(vec![0_u8; 3 << 20])
+        .timeout(Duration::from_secs(1))
+        .await
+        .unwrap();
+    let _small = session
+        .get(serving.request_key())
+        .payload(vec![0_u8; 8])
+        .timeout(Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert!(
+        until(IDLE, || serving.stats().requests > before.requests)
+            .await
+            .is_some()
+    );
+    let after = serving.stats();
+    assert_eq!(after.oversized, before.oversized, "{after:?}");
+    assert_eq!(after.requests, before.requests + 1, "{after:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_reconnects_under_its_zenoh_id_keeps_its_new_connection() {
     let (serving, _) = env_server(options()).await;

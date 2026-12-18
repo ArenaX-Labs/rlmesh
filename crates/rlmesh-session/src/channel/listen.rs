@@ -86,6 +86,8 @@ const FLOOR_RATE: u64 = 1 << 20;
 const BLOCK_MARGIN: Duration = Duration::from_secs(5);
 /// The longest a pair's link waits on one message, whatever its limit.
 const MAX_BLOCK_WAIT: Duration = Duration::from_secs(600);
+/// Room for Zenoh's own framing of a request (its key, source and extensions).
+const ZENOH_FRAMING: usize = 64 << 10;
 
 /// How long a pair's link lets one message of `limit` bytes take to be pushed: the transfer at
 /// [`FLOOR_RATE`] and a margin, at most [`MAX_BLOCK_WAIT`].
@@ -95,16 +97,24 @@ pub(super) fn block_wait(limit: u32) -> Duration {
     (BLOCK_MARGIN + transfer).min(MAX_BLOCK_WAIT)
 }
 
-/// A pair server's link settings: room on its sends for its largest message on a slow link.
+/// The largest message a pair server's link reassembles for a request limit of `limit`.
+fn receive_limit(limit: u32) -> usize {
+    (limit as usize).saturating_add(OVERHEAD + ZENOH_FRAMING)
+}
+
+/// A pair server's link settings: room on its sends for its largest message on a slow link,
+/// and nothing over its request limit reassembled.
 pub(super) fn server_tuning(limit: u32) -> TransportTuning {
     TransportTuning {
         block_wait: Some(block_wait(limit)),
+        max_message_bytes: Some(receive_limit(limit)),
         ..TransportTuning::default()
     }
 }
 
 /// A pair client's link settings: it learns the server's limit only in the accept, after the
-/// link is up, so its sends get room for the default limit.
+/// link is up, so its sends get room for the default limit and the answers it takes are bounded
+/// only by Zenoh.
 pub(super) fn client_tuning() -> TransportTuning {
     TransportTuning {
         block_wait: Some(block_wait(DEFAULT_MAX_MESSAGE_BYTES)),
@@ -327,6 +337,12 @@ mod tests {
         assert_eq!(block_wait(u32::MAX), MAX_BLOCK_WAIT);
         let server = server_tuning(DEFAULT_MAX_MESSAGE_BYTES);
         assert_eq!(server.block_wait, Some(default));
+        assert_eq!(
+            server.max_message_bytes,
+            Some(DEFAULT_MAX_MESSAGE_BYTES as usize + OVERHEAD + ZENOH_FRAMING)
+        );
+        assert_eq!(client_tuning().max_message_bytes, None);
+        assert_eq!(TransportTuning::default().max_message_bytes, None);
         assert_eq!(client_tuning().block_wait, Some(default));
         assert_eq!(
             TransportTuning::default().block_wait,
