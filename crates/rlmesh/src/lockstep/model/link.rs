@@ -26,13 +26,11 @@ use tracing::info;
 
 use super::ModelService;
 use crate::lockstep::error::GymError;
+use crate::lockstep::stop;
 use crate::model::handler::ModelHandler;
 
 /// How long a model query waits when the request sets no deadline.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// How long a stopping server waits for the answers its last calls gave to leave.
-const REPLY_GRACE: Duration = Duration::from_millis(50);
 
 /// How long a driver redials a model that is at its limit of drivers or ended the dial.
 const BUSY_GRACE: Duration = Duration::from_secs(1);
@@ -74,15 +72,6 @@ impl PairModel {
             Phase::Serving(answering) => Some(answering),
             Phase::Binding | Phase::Stopped => None,
         }
-    }
-
-    /// Waits for the calls in flight to be answered, so a stop never drops an answer.
-    async fn drain(&self) {
-        if self.order.try_write().is_ok() {
-            return;
-        }
-        drop(self.order.write().await);
-        tokio::time::sleep(REPLY_GRACE).await;
     }
 }
 
@@ -207,10 +196,14 @@ impl ModelBinding {
         }
     }
 
-    /// Answers `service` until `shutdown` fires, then refuses new requests, closes it waiting
-    /// up to `timeout` for its accepted requests, and stops listening.
+    /// Answers `service` until `shutdown` fires, then stops within `timeout`: it stops
+    /// announcing at once, refuses new requests, closes the service (whose requests already
+    /// running finish in the background), waits for the answers already given to leave and
+    /// stops listening.
     ///
     /// # Errors
+    /// [`GymError::Timeout`] when the service's requests did not end by the deadline,
+    /// [`GymError::Closed`] when the server stopped answering on its own, and
     /// [`GymError::Config`] when the service's close fails.
     pub async fn serve<H: ModelHandler + 'static>(
         self,
@@ -243,18 +236,32 @@ impl ModelBinding {
         );
         let announced =
             crate::binding::Announce::from_env(&requested).ready("model", name.as_str(), &invite);
-        shutdown.cancelled().await;
+        let ended = stop::until_stopped(&shutdown, stop::failure_of(&serving)).await;
+        let deadline = tokio::time::Instant::now() + timeout;
+        drop(announced);
         ready.send_replace(Phase::Stopped);
-        let closed = service.close(timeout).await;
-        model.drain().await;
+        let closed = service
+            .close(deadline.saturating_duration_since(tokio::time::Instant::now()))
+            .await;
+        let drained = stop::drain(&model.order, deadline).await;
         match Arc::try_unwrap(serving) {
-            Ok(serving) => serving.close().await,
+            Ok(serving) => stop::by(deadline + CLOSE_GRACE, serving.close()).await,
             Err(serving) => drop(serving),
         }
-        drop(announced);
-        closed.map_err(|e| GymError::Config(e.to_string()))
+        if let stop::Ended::Failed(why) = ended {
+            return Err(GymError::Closed(why));
+        }
+        match closed {
+            Err(crate::Error::Timeout(..)) => Err(GymError::Timeout(timeout)),
+            Err(err) => Err(GymError::Config(err.to_string())),
+            Ok(()) if !drained => Err(GymError::Timeout(timeout)),
+            Ok(()) => Ok(()),
+        }
     }
 }
+
+/// How long past its deadline a stopping server waits for its transport to close.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 /// What a model's pair server has seen, for tests.
 #[doc(hidden)]
