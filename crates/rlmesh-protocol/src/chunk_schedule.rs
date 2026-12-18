@@ -329,6 +329,29 @@ impl ChunkSchedule {
         late.min(self.model_chunk.unwrap_or(self.replan_every))
     }
 
+    /// The group tick a lane's first chunk ends on, for a lane of a group that steps every lane in
+    /// one call and keeps them in phase, whose episode reset on group tick `reset`. The group
+    /// replans on the multiples of `replan_every`; the first chunk is cut so the lane joins the
+    /// group's next replan whose observation is the lane's own (strictly after its reset for a
+    /// route that reads history, which may not read the reset observation twice). When that
+    /// replan is beyond the model's chunk, the chunk ends on the last replan tick within it.
+    pub fn first_chunk_end(&self, reset: u64, reads_history: bool) -> u64 {
+        let every = u64::from(self.replan_every);
+        let latency = u64::from(self.latency);
+        let earliest = reset + latency + u64::from(latency > 0 && reads_history);
+        let mut end = (earliest / every + 1) * every;
+        if earliest.is_multiple_of(every) && earliest > reset {
+            end = earliest;
+        }
+        if let Some(chunk) = self.model_chunk {
+            let limit = reset + u64::from(chunk);
+            if end > limit {
+                end = (limit / every) * every;
+            }
+        }
+        end
+    }
+
     /// A lane at its episode's reset observation, following this schedule.
     pub fn lane(&self) -> LaneChunks {
         LaneChunks::new(self.latency)
@@ -397,6 +420,12 @@ impl LaneChunks {
         self.in_flight
     }
 
+    /// The next chunk to request: the tick it takes effect on and the observation it reads, once
+    /// the chunk in inference (if any) has arrived.
+    pub fn next(&self) -> ChunkPlan {
+        self.next
+    }
+
     /// The chunk in inference arrived with `executed` actions to run: returns its plan and plans
     /// the one after it. `None` when no chunk is in inference (a restart dropped it), so the
     /// arrival is discarded.
@@ -412,6 +441,8 @@ impl LaneChunks {
         Some(plan)
     }
 }
+
+pub mod play;
 
 #[cfg(test)]
 mod tests;

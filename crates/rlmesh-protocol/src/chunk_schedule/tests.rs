@@ -279,3 +279,51 @@ fn a_chunk_beyond_the_last_tick_is_none_and_a_late_head_loses_at_most_the_chunk(
     let undeclared = ChunkSchedule::new(3, 0, 1, None).unwrap();
     assert_eq!(undeclared.head_lost(0, 10), 3);
 }
+
+#[test]
+fn a_lanes_first_chunk_is_cut_to_join_the_groups_next_replan() {
+    let schedule = |every, latency, chunk| ChunkSchedule::new(every, latency, 1, chunk).unwrap();
+    let table: &[(u32, u32, Option<u32>, u64, bool, u64)] = &[
+        (4, 0, None, 7, false, 8),
+        (4, 0, None, 8, false, 12),
+        (4, 0, None, 0, true, 4),
+        (4, 2, None, 7, false, 12),
+        (4, 2, None, 6, false, 8),
+        (4, 2, None, 6, true, 12),
+        (4, 1, None, 7, true, 12),
+        (4, 1, None, 7, false, 8),
+        (16, 2, Some(16), 15, false, 16),
+        (16, 2, Some(16), 14, false, 16),
+        (16, 2, Some(16), 13, false, 16),
+        (16, 2, Some(32), 15, false, 32),
+        (16, 16, Some(16), 3, false, 16),
+    ];
+    for &(every, latency, chunk, reset, history, end) in table {
+        assert_eq!(
+            schedule(every, latency, chunk).first_chunk_end(reset, history),
+            end,
+            "R {every}, d {latency}, chunk {chunk:?}, reset {reset}, history {history}"
+        );
+    }
+}
+
+#[test]
+fn a_lane_names_its_next_chunk() {
+    let mut lane = ChunkSchedule::new(4, 1, 1, None).unwrap().lane();
+    assert_eq!(
+        lane.next(),
+        ChunkPlan {
+            start: 0,
+            observed: 0
+        }
+    );
+    lane.issue();
+    lane.receive(4);
+    assert_eq!(
+        lane.next(),
+        ChunkPlan {
+            start: 4,
+            observed: 3
+        }
+    );
+}
