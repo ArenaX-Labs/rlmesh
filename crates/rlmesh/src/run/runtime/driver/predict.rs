@@ -85,6 +85,7 @@ where
                     .collect();
                 state.mark_predicted(&positions);
             }
+            groups[gid].predict_step = msg.step;
             metas.push((gid, observation_bytes(&msg)));
             requests.push(msg);
         }
@@ -188,6 +189,7 @@ where
             } else {
                 let lanes = std::mem::take(&mut group.predict_lanes);
                 let every = u64::from(self.schedule.replan_every());
+                let observed = group.predict_step;
                 let live: Vec<(usize, usize, usize)> = lanes
                     .iter()
                     .enumerate()
@@ -208,6 +210,10 @@ where
                         .min(executed);
                         let plan = state.chunks.receive(length)?;
                         delays.push(plan.delay());
+                        if length < executed {
+                            state.cut_start =
+                                observed.map(|step| step + (plan.delay() + length) as i64);
+                        }
                         Some((row, lane, length as usize))
                     })
                     .collect();

@@ -712,6 +712,7 @@ pub(super) fn drop_lane_replays<E>(group: &mut Group<E>, env_indices: impl Itera
             lane.replay.clear();
             lane.chunks.restart();
             lane.reset_tick = u64::try_from(group.steps).unwrap_or(0);
+            lane.cut_start = None;
         }
     }
 }

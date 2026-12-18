@@ -99,6 +99,9 @@ pub struct ModelObservation {
     /// The producer's per-group env-step counter at `observation`; required
     /// once history is negotiated (a gap or repeat is a rejected request).
     pub step: Option<i64>,
+    /// Rows whose last chunk the driver cut short, each with the step its next chunk starts
+    /// executing at: the model drops the actions it recorded for the row's episode from there.
+    pub starts: Vec<(u32, i64)>,
 }
 
 /// One replayed env step delivered as history: the batched observation and
@@ -240,6 +243,7 @@ mod tests {
             route: ModelRouteContext::default(),
             num_envs: values.len(),
             env_contract: Some(Arc::new(contract)),
+            starts: Vec::new(),
         }
     }
 

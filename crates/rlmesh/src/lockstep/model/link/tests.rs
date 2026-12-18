@@ -87,6 +87,7 @@ fn predict() -> Operation {
         observation: encode_leaf_slab(&[row], &space()).unwrap(),
         history: Vec::new(),
         step: Some(0),
+        starts: Vec::new(),
     }]))
 }
 

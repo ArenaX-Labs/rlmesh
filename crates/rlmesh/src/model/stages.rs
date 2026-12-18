@@ -176,6 +176,7 @@ mod tests {
             env_contract: None,
             history: Vec::new(),
             step: None,
+            starts: Vec::new(),
         }
     }
 

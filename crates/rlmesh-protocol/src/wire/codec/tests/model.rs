@@ -26,6 +26,7 @@ fn model_messages_round_trip() {
                 step: 3,
             }],
             step: Some(4),
+            starts: Vec::new(),
         }]),
         ModelRequest::Reset {
             route: "cartpole".into(),
@@ -40,6 +41,14 @@ fn model_messages_round_trip() {
             episode: episode("a"),
             trial_index: Some(2),
         },
+        ModelRequest::Predict(vec![ModelGroup {
+            route: "lanes".into(),
+            episodes: vec![episode("a"), episode("b")],
+            observation: slab(6),
+            history: Vec::new(),
+            step: Some(9),
+            starts: vec![ModelChunkStart { row: 1, step: 8 }],
+        }]),
     ] {
         let decoded = decode_model_request(Bytes::copy_from_slice(
             g.add("model_request", &encode_model_request(&request)),
@@ -93,6 +102,16 @@ fn model_messages_round_trip() {
         "model request",
         "no kind"
     ));
+    let past_the_rows = ModelRequest::Predict(vec![ModelGroup {
+        episodes: vec![episode("a")],
+        starts: vec![ModelChunkStart { row: 1, step: 8 }],
+        ..ModelGroup::default()
+    }]);
+    assert!(malformed(
+        decode_model_request(Bytes::from(encode_model_request(&past_the_rows))),
+        "model predict",
+        "a chunk start for row 1 of 1"
+    ));
     g.check();
 }
 
@@ -114,6 +133,7 @@ fn a_predict_request_written_in_segments_is_the_same_bytes_with_its_large_slabs_
             step: 3,
         }],
         step: Some(4),
+        starts: Vec::new(),
     }]);
     let want = encode_model_request(&request);
     let mut out = Segments::new();

@@ -118,6 +118,7 @@ fn predict(route: &str) -> ModelRequest {
         observation: encoded(),
         history: Vec::new(),
         step: Some(0),
+        starts: Vec::new(),
     }])
 }
 

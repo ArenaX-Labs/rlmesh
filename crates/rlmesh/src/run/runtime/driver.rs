@@ -277,6 +277,9 @@ struct Lane {
     /// The lane's last action played, which fills its row on a roll tick when lanes keep in
     /// phase.
     last: Option<LaneAction>,
+    /// The step the lane's next chunk starts executing at, when its last chunk was cut short
+    /// of what the model returned: the next predict tells the model.
+    cut_start: Option<i64>,
 }
 
 enum PredictState {
@@ -306,6 +309,8 @@ struct Group<E> {
     instructions: Vec<Option<(String, String)>>,
     per_lane: Vec<Lane>,
     predict_lanes: Vec<usize>,
+    /// The step stamped on the group's predict in flight.
+    predict_step: Option<i64>,
     chunks: LaneChunks,
     /// The play in flight, which holds the env until it returns.
     play: Option<play::Play>,
@@ -516,6 +521,7 @@ where
                             chunks: chunks.clone(),
                             reset_tick: 0,
                             last: None,
+                            cut_start: None,
                         })
                         .collect()
                 } else {
@@ -523,6 +529,7 @@ where
                 },
                 chunks: chunks.clone(),
                 predict_lanes: Vec::new(),
+                predict_step: None,
                 positions: lanes.iter().map(|&lane| lane as usize).collect(),
                 instructions: vec![None; lanes.len()],
                 whole: !lane_group,

@@ -341,6 +341,28 @@ fn a_chunk_starts_past_the_last_recorded_action_or_at_the_last_observed_step() {
     assert_eq!(buffers.chunk_start("other"), 0);
 }
 
+#[test]
+fn a_cut_chunk_forgets_the_actions_that_never_ran_and_the_next_starts_where_it_was_cut() {
+    let adapter = previous_adapter();
+    let mut buffers = FrameBuffers::new();
+    buffers.advance_step("ep", 7).unwrap();
+    for (step, value) in (7..11).zip([1.0, 2.0, 3.0, 4.0]) {
+        record_action(
+            &adapter,
+            &vector(&[value, 0.0, 0.0]),
+            &mut buffers,
+            "ep",
+            step,
+        )
+        .unwrap();
+    }
+    assert_eq!(buffers.chunk_start("ep"), 11);
+    buffers.forget_actions_from("ep", 8);
+    buffers.forget_actions_from("other", 8);
+    buffers.advance_step("ep", 8).unwrap();
+    assert_eq!(buffers.chunk_start("ep"), 8);
+}
+
 fn stacked_adapter(stack: u32) -> ResolvedAdapter {
     strided_adapter(stack, None, StackPad::First, None)
 }

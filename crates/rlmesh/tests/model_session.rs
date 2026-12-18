@@ -67,6 +67,7 @@ fn group(route: &str, values: &[f32]) -> ModelGroup {
             .unwrap(),
         history: Vec::new(),
         step: Some(0),
+        starts: Vec::new(),
     }
 }
 

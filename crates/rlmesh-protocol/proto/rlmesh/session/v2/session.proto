@@ -1424,6 +1424,15 @@ message ModelGroup {
   Leaves observation = 3;
   repeated ModelHistoryRow history = 4;
   optional int64 step = 5;
+  // Rows whose last chunk the driver cut short: each row's next chunk starts executing at its
+  // step, so the model drops any action it recorded for the row's episode from that step on.
+  repeated ModelChunkStart starts = 6;
+}
+
+// Where a row's next chunk starts executing.
+message ModelChunkStart {
+  uint32 row = 1;
+  int64 step = 2;
 }
 
 message ModelPredict {

@@ -770,6 +770,46 @@ async fn a_scheduled_driver_runs_only_the_cadence_of_a_longer_chunk() {
 }
 
 #[tokio::test]
+async fn a_model_that_keeps_its_frames_by_step_sees_only_the_frames_each_lane_ran() {
+    let lengths = [4, 7, 5];
+    let chunk = 3;
+    for delay in [0, 1] {
+        let env = EchoVectorEnv::new(0, lengths.to_vec());
+        let model = EchoModel {
+            chunk,
+            surplus: 2,
+            wants_history: true,
+            ..Default::default()
+        };
+        echo_run_delayed(env.clone(), model.clone(), 12, false, delay).await;
+        let mut kept: Vec<Vec<u8>> = model
+            .ledger
+            .lock()
+            .unwrap()
+            .values()
+            .map(|frames| frames.values().copied().collect())
+            .collect();
+        let mut checked = 0;
+        for (lane, &length) in lengths.iter().enumerate() {
+            for episode in env.lane_played(lane) {
+                if episode.len() != length {
+                    continue;
+                }
+                checked += 1;
+                let Some(at) = kept.iter().position(|frames| frames.starts_with(&episode)) else {
+                    panic!(
+                        "delay {delay}, lane {lane}: the model keeps the frames the lane ran, \
+                         {episode:?}, by step: {kept:?}"
+                    );
+                };
+                kept.remove(at);
+            }
+        }
+        assert!(checked >= 6, "every lane rolled");
+    }
+}
+
+#[tokio::test]
 async fn every_lane_runs_only_the_cadence_of_a_longer_chunk() {
     let lengths = [4, 7, 5];
     let chunk = 3;

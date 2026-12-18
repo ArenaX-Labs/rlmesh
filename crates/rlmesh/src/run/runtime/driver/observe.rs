@@ -215,6 +215,14 @@ where
             }
         };
         request.history = history;
+        request.starts = lanes
+            .iter()
+            .enumerate()
+            .filter_map(|(row, &lane)| {
+                let start = group.per_lane[lane].cut_start.take()?;
+                Some((row as u32, start))
+            })
+            .collect();
         Ok(request)
     }
 

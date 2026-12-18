@@ -370,6 +370,11 @@ fn group_of(observation: ModelObservation) -> ModelGroup {
             })
             .collect(),
         step: observation.step,
+        starts: observation
+            .starts
+            .into_iter()
+            .map(|(row, step)| rlmesh_session::wire::ModelChunkStart { row, step })
+            .collect(),
     }
 }
 

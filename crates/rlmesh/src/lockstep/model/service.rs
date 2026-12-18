@@ -310,6 +310,11 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                 })
                 .collect(),
             step: group.step,
+            starts: group
+                .starts
+                .iter()
+                .map(|start| (start.row, start.step))
+                .collect(),
         };
         Ok((observation, route))
     }

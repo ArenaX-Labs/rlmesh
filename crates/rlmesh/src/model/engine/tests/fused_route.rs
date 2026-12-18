@@ -256,6 +256,7 @@ pub(super) fn grouped_obs(
         },
         num_envs: values.len(),
         env_contract: Some(Arc::clone(env_contract)),
+        starts: Vec::new(),
     }
 }
 
@@ -283,6 +284,7 @@ pub(super) fn single_obs_with_episode(
         },
         num_envs: 1,
         env_contract: Some(Arc::clone(env_contract)),
+        starts: Vec::new(),
     }
 }
 
@@ -598,6 +600,7 @@ fn grouped_image_obs(env_id: &str, seed: u32, value: f32) -> ModelObservation {
         },
         num_envs: 1,
         env_contract: Some(Arc::new(image_contract(env_id))),
+        starts: Vec::new(),
     }
 }
 
@@ -1347,6 +1350,7 @@ fn cam_predict(
             })
             .collect(),
         step,
+        starts: Vec::new(),
     }
 }
 
@@ -1617,6 +1621,7 @@ fn g_predict(
             })
             .collect(),
         step,
+        starts: Vec::new(),
     }
 }
 
@@ -1778,6 +1783,42 @@ async fn a_previous_action_part_under_an_inference_delay_reads_the_frame_that_ex
 }
 
 #[tokio::test]
+async fn a_previous_action_part_after_a_cut_chunk_reads_the_frame_that_executed() {
+    let (mut handler, recorder, _) = previous_handler("env-cut", PREVIOUS_MODEL_SPEC, true, 4)
+        .await
+        .unwrap();
+    handler
+        .predict_chunked(g_predict("env-cut", "ep", Some(0), 1.0, &[]))
+        .await
+        .expect("first predict");
+    let mut cut = g_predict("env-cut", "ep", Some(1), 2.0, &[]);
+    cut.starts = vec![(0, 1)];
+    handler
+        .predict_chunked(cut)
+        .await
+        .expect("the predict after a chunk cut to its first frame");
+    handler
+        .predict_chunked(g_predict(
+            "env-cut",
+            "ep",
+            Some(5),
+            6.0,
+            &[(2, 3.0), (3, 4.0), (4, 5.0)],
+        ))
+        .await
+        .expect("the next replan");
+    assert_eq!(
+        recorder.inputs.lock().unwrap().clone(),
+        vec![
+            vec![1.0, 0.0, 0.0],
+            vec![2.0, 10.0, 20.0],
+            vec![6.0, 113.0, 123.0]
+        ],
+        "the second chunk ran from step 1, so step 4 played its last frame"
+    );
+}
+
+#[tokio::test]
 async fn a_previous_action_route_counts_its_own_steps_when_none_are_stamped() {
     let (mut handler, recorder, needs) =
         previous_handler("env-count", PREVIOUS_MODEL_SPEC, false, 1)
@@ -1912,6 +1953,7 @@ fn cam_predict_lanes(env_id: &str, episode_ids: &[&str], step: i64) -> ModelObse
         env_contract: Some(cam_contract(env_id)),
         history: Vec::new(),
         step: Some(step),
+        starts: Vec::new(),
     }
 }
 

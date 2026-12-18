@@ -28,8 +28,8 @@ use crate::wire::lockstep::{
     TickLanes, TickParts, TickRender,
 };
 use crate::wire::model::{
-    ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelReply, ModelRequest, ModelResolve,
-    ModelResolved,
+    ModelChunkStart, ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelReply,
+    ModelRequest, ModelResolve, ModelResolved,
 };
 use crate::wire::part::{MAX_BATCH, MAX_CHUNK_ACTIONS};
 use crate::wire::report::{ParticipantReport, PublisherCounters, RunCounters};

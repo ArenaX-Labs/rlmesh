@@ -120,6 +120,7 @@ fn observation(route: &str) -> ModelObservation {
             .unwrap(),
         history: Vec::new(),
         step: Some(0),
+        starts: Vec::new(),
     };
     ModelObservation {
         observation: Some(group.observation),

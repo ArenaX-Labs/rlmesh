@@ -84,6 +84,18 @@ pub struct ModelGroup {
     pub history: Vec<ModelHistoryRow>,
     /// The step this predict decides.
     pub step: Option<i64>,
+    /// Rows whose last chunk the driver cut short, each with the step its next chunk starts
+    /// executing at: the model drops the actions it recorded for the row's episode from there.
+    pub starts: Vec<ModelChunkStart>,
+}
+
+/// Where a row's next chunk starts executing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelChunkStart {
+    /// The row.
+    pub row: u32,
+    /// The step.
+    pub step: i64,
 }
 
 /// A refusal or failure.

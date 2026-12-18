@@ -340,6 +340,7 @@ async fn grouped_predict_serves_spec_less_groups_per_group() {
             },
             num_envs: 1,
             env_contract: None,
+            starts: Vec::new(),
         })
         .collect();
 

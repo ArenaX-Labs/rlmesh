@@ -63,6 +63,7 @@ fn group(route: &str, v: f32) -> ModelGroup {
         observation: encode_leaf_slab(&[value(v)], &space()).unwrap(),
         history: Vec::new(),
         step: Some(0),
+        starts: Vec::new(),
     }
 }
 

@@ -152,6 +152,14 @@ impl FrameBuffers {
             .map_or(observed, |last| observed.max(last + 1))
     }
 
+    /// Forgets the actions recorded for the episode at `step` and after: the caller cut the
+    /// chunk they came from before they ran, so the next chunk starts executing at `step`.
+    pub fn forget_actions_from(&mut self, episode_id: &str, step: i64) {
+        if let Some(episode) = self.inner.get_mut(episode_id) {
+            episode.actions.retain(|&recorded, _| recorded < step);
+        }
+    }
+
     /// The step the episode's next frame carries when the caller counts
     /// steps itself: one past the last, or `0` for an episode not yet held.
     #[must_use]

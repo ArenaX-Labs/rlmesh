@@ -209,6 +209,7 @@ impl Binding {
             env_contract: Some(Arc::clone(&self.contract)),
             history: std::mem::take(&mut episode.history),
             step: Some(episode.step),
+            starts: Vec::new(),
         };
         let started = std::time::Instant::now();
         let frames = self.handler.predict_chunked(observation).await?;

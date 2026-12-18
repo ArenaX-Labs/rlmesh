@@ -426,6 +426,7 @@ impl RouteState {
             env_contract: Some(Arc::clone(contract)),
             history: Vec::new(),
             step: None,
+            starts: Vec::new(),
         }
     }
 

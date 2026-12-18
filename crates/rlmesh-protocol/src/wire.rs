@@ -85,8 +85,8 @@ pub use lockstep::{
     PlayEnd, PlayStop, TickLanes, TickParts, TickRender,
 };
 pub use model::{
-    ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelOutcome, ModelReply, ModelRequest,
-    ModelResolve, ModelResolved,
+    ModelChunkStart, ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelOutcome,
+    ModelReply, ModelRequest, ModelResolve, ModelResolved,
 };
 pub use pair::{PAIR_KEY, PairInfo, PairNonce, PairReply, PairRequest, PairStep};
 pub use part::{

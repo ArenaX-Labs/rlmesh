@@ -108,6 +108,11 @@ fn assemble_route_inputs_inner(
     let customs: &dyn rlmesh_adapters::v1::CustomTransform = config.customs.as_ref();
     let encodings: &dyn rlmesh_adapters::v1::EncodingTransform = config.encodings.as_ref();
 
+    for &(row, step) in &observation.starts {
+        if let Some(episode) = episodes.get(row as usize) {
+            buffers.forget_actions_from(&episode.episode_id, step);
+        }
+    }
     let stamped = if config.delivers_history {
         ingest_history(config, buffers, observation, &referenced)?;
         Some(observation.step.ok_or_else(|| {

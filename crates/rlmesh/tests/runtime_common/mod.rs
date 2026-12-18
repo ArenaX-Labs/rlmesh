@@ -1014,7 +1014,9 @@ impl RuntimeEnv for EchoVectorEnv {
 
 /// Answers every row with a chunk derived from its own observation byte: frame `j` is
 /// `observation + j`. Records each predict's row count and, per episode, the steps it was shown.
-/// It answers `chunk + surplus` frames; a run replans every `chunk`.
+/// It answers `chunk + surplus` frames; a run replans every `chunk`. On a stamped route it keeps
+/// each episode's frames by the step they run at, as a previous-action adapter does: from one
+/// past its last frame or the request's step, after forgetting those the request's starts cut.
 #[derive(Clone, Default)]
 pub struct EchoModel {
     pub chunk: usize,
@@ -1022,6 +1024,7 @@ pub struct EchoModel {
     pub wants_history: bool,
     pub rows: Arc<Mutex<Vec<usize>>>,
     pub shown: Arc<Mutex<Vec<(String, i64, u8)>>>,
+    pub ledger: Arc<Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<i64, u8>>>>,
 }
 
 #[async_trait]
@@ -1060,6 +1063,25 @@ impl ModelHandler for EchoModel {
             ));
         }
         assert_eq!(bytes.len(), observation.num_envs, "one byte per row");
+        if let Some(step) = observation.step {
+            let mut ledger = self.ledger.lock().expect("ledger poisoned");
+            for &(row, start) in &observation.starts {
+                let episode = &observation.route.episodes[row as usize].episode_id;
+                if let Some(frames) = ledger.get_mut(episode) {
+                    frames.retain(|&at, _| at < start);
+                }
+            }
+            for (episode, &byte) in observation.route.episodes.iter().zip(&bytes) {
+                let frames = ledger.entry(episode.episode_id.clone()).or_default();
+                let from = frames
+                    .keys()
+                    .next_back()
+                    .map_or(step, |last| step.max(last + 1));
+                for offset in 0..self.chunk + self.surplus {
+                    frames.insert(from + offset as i64, byte.wrapping_add(offset as u8));
+                }
+            }
+        }
         let frame = |offset: usize| -> Vec<SpaceValue> {
             bytes
                 .iter()

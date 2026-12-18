@@ -11,8 +11,8 @@ use crate::segments::Segments;
 
 use crate::wire::error::WireError;
 use crate::wire::model::{
-    ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelReply, ModelRequest, ModelResolve,
-    ModelResolved,
+    ModelChunkStart, ModelEpisode, ModelFault, ModelGroup, ModelHistoryRow, ModelReply,
+    ModelRequest, ModelResolve, ModelResolved,
 };
 use crate::wire::timing::EndpointTiming;
 
@@ -100,6 +100,14 @@ pub(super) fn model_request_to_pb(request: &ModelRequest) -> pb::ModelRequest {
                         })
                         .collect(),
                     step: g.step,
+                    starts: g
+                        .starts
+                        .iter()
+                        .map(|s| pb::ModelChunkStart {
+                            row: s.row,
+                            step: s.step,
+                        })
+                        .collect(),
                 })
                 .collect(),
         }),
@@ -146,22 +154,44 @@ pub(super) fn model_request_from_pb(request: pb::ModelRequest) -> Result<ModelRe
         Kind::Predict(p) => ModelRequest::Predict(
             p.groups
                 .into_iter()
-                .map(|g| ModelGroup {
-                    route: g.route,
-                    episodes: episodes_from_pb(g.episodes),
-                    observation: leaves_from_pb(g.observation),
-                    history: g
-                        .history
-                        .into_iter()
-                        .map(|h| ModelHistoryRow {
-                            observation: leaves_from_pb(h.observation),
-                            episodes: episodes_from_pb(h.episodes),
-                            step: h.step,
-                        })
-                        .collect(),
-                    step: g.step,
+                .map(|g| {
+                    if let Some(start) =
+                        g.starts.iter().find(|s| s.row as usize >= g.episodes.len())
+                    {
+                        return Err(WireError::malformed(
+                            "model predict",
+                            format!(
+                                "a chunk start for row {} of {}",
+                                start.row,
+                                g.episodes.len()
+                            ),
+                        ));
+                    }
+                    Ok(ModelGroup {
+                        starts: g
+                            .starts
+                            .iter()
+                            .map(|s| ModelChunkStart {
+                                row: s.row,
+                                step: s.step,
+                            })
+                            .collect(),
+                        route: g.route,
+                        episodes: episodes_from_pb(g.episodes),
+                        observation: leaves_from_pb(g.observation),
+                        history: g
+                            .history
+                            .into_iter()
+                            .map(|h| ModelHistoryRow {
+                                observation: leaves_from_pb(h.observation),
+                                episodes: episodes_from_pb(h.episodes),
+                                step: h.step,
+                            })
+                            .collect(),
+                        step: g.step,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
         ),
         Kind::Reset(r) => ModelRequest::Reset {
             route: r.route,
