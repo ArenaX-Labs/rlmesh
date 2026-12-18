@@ -187,6 +187,18 @@ test = "lint:proto"
 inputs = ["deny.toml"]
 test = "lint:deps"
 
+# `mise run bench` (tools/bench/env_step.py): the env step between two pinned processes, as the
+# Rust `example` and through the `python` program, whose allocations `counter` counts. Timing
+# runs hold `lock` exclusively and builds take it shared; `results` is the committed table.
+[bench.env-step]
+example = { package = "rlmesh", name = "env_step" }
+python = "python/bench/env_step.py"
+counter = "python/bench/count_allocations.c"
+results = "docs/bench/env-step.md"
+lock = "/tmp/xfer-bench.lock"
+server_cpus = "0-5"
+client_cpus = "6-11"
+
 # check:policy's rules beyond this file. A binding's or integration's `test` runs in
 # `ci_workflow` (through the tasks it runs) unless it sets `ci = false` and a `ci_reason`.
 # The test-code rules are in tools/policy/hygiene.py; `baseline` holds the counts that may

@@ -22,8 +22,9 @@ The Rust tests also need `ffmpeg` and `ffprobe` with libx264 on `PATH`, for the 
 | `mise run fix`           | The safe clippy and ruff fixes, then formatting |
 | `mise run deps:outdated` | Newer tools, crates and Python dependencies     |
 | `mise watch <task>`      | The task again on every file change             |
+| `mise run bench`         | The env step benchmark, before a pre-release    |
 
-[Testing](testing.md) describes the test sets.
+[Testing](testing.md) describes the test sets. [`python/bench/README.md`](../python/bench/README.md) describes the benchmark and how to read its table.
 
 `test:affected` compares against `-- --base <ref>`, else `RLMESH_AFFECTED_BASE`, else the branch's upstream, else `origin/main`. `-- --dry-run` prints the base and what it selected. `mise run test:mutants` takes the same base and mutates the Rust lines your change touched, as [mutation testing](testing.md#mutation-testing) describes.
 

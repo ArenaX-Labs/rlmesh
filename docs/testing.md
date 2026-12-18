@@ -75,6 +75,10 @@ A bare `cargo test` sets none. Its hosts write to your real runtime directory an
 
 The Docker gate and the previous-release test set a longer limit with `pytest.mark.timeout`. The limit works by signal, so it cannot end a native call that never returns to Python. A bare `uv run pytest` runs in one process. Add `-n 4 --dist loadfile` to match the tasks.
 
+## Allocations per env step
+
+`crates/rlmesh/tests/step_allocations.rs` and `python/tests/integration/test_step_allocations.py` step a few workloads between two processes and count the bytes each process allocates per step. Each fails when a side goes over its budget in the test file. The budgets are a ratchet: lower one when a change saves bytes, and treat raising one as a decision. The Python check preloads `python/bench/count_allocations.c` over glibc's `malloc`, so it skips off Linux. Times are never checked: `mise run bench` reports them ([`python/bench/README.md`](../python/bench/README.md)).
+
 ## Mutation testing
 
 `test:mutants` checks that the tests notice what a change does. It takes the base `test:affected` takes. For each crate of `[mutants.*]` in `registry.toml` whose Rust source the change touched, it runs [cargo-mutants](https://mutants.rs) on the changed lines only (`--in-diff`). It plants one small bug at a time, such as a function returning a default or a flipped comparison, and runs that crate's tests against it. It works on a scratch copy of the tree, uncommitted files included, and never edits the checkout. A change only to tests makes no mutants.

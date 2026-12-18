@@ -269,6 +269,11 @@ run = "python csharp/tools/run.py package-test"
 description = "Publish the serving harness with NativeAOT and drive it from Python"
 run = "python csharp/tools/run.py aot"
 
+[tasks.bench]
+description = "Time the env step between two pinned processes, in Rust and through Python, against a raw socket floor; print the table and rewrite docs/bench/env-step.md (pass -- --help for subsets and --profile)"
+depends = ["setup:python"]
+run = "python tools/bench/env_step.py"
+
 [tasks."bench:csharp"]
 description = "Measure C# allocation gates and five interleaved advisory C++ timing batches"
 run = "python csharp/tools/run.py bench --timing"

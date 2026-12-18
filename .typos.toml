@@ -1,3 +1,7 @@
+[default]
+# Commit hashes, as docs/bench/env-step.md prints them.
+extend-ignore-re = ["`[0-9a-f]{7,40}`"]
+
 [default.extend-words]
 ND = "ND"
 arange = "arange"
