@@ -53,7 +53,7 @@ def test_engine_short_chunk_warning_keeps_category_and_call_site(as_error):
                     model._run_local_for_episodes(
                         server.address,
                         episodes=1,
-                        execution_horizon=2,
+                        replan_every=2,
                     )
             else:
                 frame = inspect.currentframe()
@@ -61,7 +61,7 @@ def test_engine_short_chunk_warning_keeps_category_and_call_site(as_error):
                 model._run_local_for_episodes(
                     server.address,
                     episodes=1,
-                    execution_horizon=2,
+                    replan_every=2,
                 )
                 warning = next(
                     w for w in caught if issubclass(w.category, RuntimeWarning)

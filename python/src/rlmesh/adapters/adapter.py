@@ -197,9 +197,10 @@ class AdapterBase(ABC, Generic[ActionT]):
         bare array/leaf for a flat (non-Dict) env -- and returns an env-ready
         action, suitable for :class:`rlmesh.numpy.Model`.
 
-        The execution horizon is a runtime decision (``execution_horizon`` on
-        ``ResolveAdapter``, owned by the runtime driver) and the served engine
-        emits the chunk. This direct wrapper applies one action per step.
+        The replan cadence is the run's (``Clock.stepped(replan_every=...)``,
+        carried as ``execution_horizon`` on ``ResolveAdapter`` and owned by the
+        runtime driver) and the served engine emits the chunk. This direct
+        wrapper applies one action per step.
         """
 
         def predict(raw_obs: Any) -> ActionT:

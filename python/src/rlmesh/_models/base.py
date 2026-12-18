@@ -188,8 +188,8 @@ class ModelBase(Generic[ObsT, ActT]):
     #: forward assumes same-route, fixed-size batches.
     allow_fusion: bool = True
     #: This model's native chunk length K, read once after ``load()``. ``None`` leaves it
-    #: undeclared; declaring it makes the runtime refuse an ``execution_horizon`` above K and
-    #: fail a predict whose chunk is not exactly K long.
+    #: undeclared; declaring it makes the runtime refuse a ``replan_every`` (or a declared
+    #: ``execution_horizon``) above K and fail a predict whose chunk is not exactly K long.
     native_chunk: int | None = None
     #: How many :meth:`predict` calls may run at once, for a model that waits on I/O (an
     #: LLM or a remote API) rather than computing. An ``async def predict`` overlaps up to
@@ -1730,8 +1730,8 @@ class ModelBase(Generic[ObsT, ActT]):
         self,
         env_address: str,
         *,
-        execution_horizon: int | None = None,
-        inference_delay: int = 0,
+        replan_every: int | None = None,
+        latency: int = 0,
     ) -> dict[str, Any]:
         """Native worker loop against a remote env, for one episode.
 
@@ -1742,13 +1742,12 @@ class ModelBase(Generic[ObsT, ActT]):
         ``EpisodeResult``-shaped dict per completed episode, plus the session
         metric aggregate (``TelemetryRow``-shaped dicts). Drives vectorized (``num_envs > 1``) envs through the
         native engine: the route resolves at connect (adapter + batched
-        predict corners), ``execution_horizon`` (> 1) enables action
-        chunking exactly as the served path's ``ResolveAdapter`` pin does, and
-        ``inference_delay`` (> 0) simulates an inference delay of that many
-        steps (see :meth:`run`).
+        predict corners), and the run follows ``Clock.stepped(replan_every=,
+        latency=)`` in ticks (see :meth:`run`); ``replan_every=None`` is the
+        model's own cadence.
         """
         return self._install_worker().run_local(
-            env_address, self._execution_horizon(execution_horizon), inference_delay
+            env_address, self._execution_horizon(replan_every), latency
         )
 
     def _run_local_for_episodes(
@@ -1756,32 +1755,32 @@ class ModelBase(Generic[ObsT, ActT]):
         env_address: str,
         *,
         episodes: int,
-        execution_horizon: int | None = None,
+        replan_every: int | None = None,
         seeds: list[int] | None = None,
         max_episode_steps: int | None = None,
         max_episode_seconds: float | None = None,
         close_env: bool = False,
         trial_index_base: int = 0,
-        inference_delay: int = 0,
+        latency: int = 0,
         hooks: object | None = None,
     ) -> dict[str, Any]:
         """Native worker loop against a remote env for a fixed episode count.
 
         Returns the report; see :meth:`_run_local` for the shape and what
-        ``execution_horizon`` / ``inference_delay`` do. ``seeds`` / the episode caps /
+        ``replan_every`` / ``latency`` do. ``seeds`` / the episode caps /
         ``trial_index_base`` mirror :meth:`run` (explicit seeds, caps, and a
         non-zero base need runtime-owned resets, i.e. autoreset disabled).
         """
         return self._install_worker().run_local_for_episodes(
             env_address,
             episodes,
-            self._execution_horizon(execution_horizon),
+            self._execution_horizon(replan_every),
             seeds,
             max_episode_steps,
             max_episode_seconds,
             close_env,
             trial_index_base,
-            inference_delay,
+            latency,
             hooks,
         )
 

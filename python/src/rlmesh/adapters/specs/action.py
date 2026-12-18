@@ -224,8 +224,9 @@ class Action:
         components: Action actuators in vector order.
         clip: Optional ``(low, high)`` clip applied to the final vector.
 
-    The execution horizon is chosen by the runtime (``execution_horizon`` on
-    ``ResolveAdapter``), and a chunked policy implements ``predict_chunk``.
+    The replan cadence is the run's (``Clock.stepped(replan_every=...)``, carried
+    as ``execution_horizon`` on ``ResolveAdapter``), and a chunked policy
+    implements ``predict_chunk``.
     """
 
     components: tuple[Actuator, ...]

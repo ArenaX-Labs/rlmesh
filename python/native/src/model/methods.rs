@@ -395,25 +395,25 @@ impl PyModel {
         }
     }
 
-    #[pyo3(signature = (env_address, execution_horizon=1, inference_delay=0))]
+    #[pyo3(signature = (env_address, replan_every=1, latency=0))]
     fn run_local(
         &self,
         py: Python<'_>,
         env_address: &str,
-        execution_horizon: u32,
-        inference_delay: u32,
+        replan_every: u32,
+        latency: u32,
     ) -> PyResult<Py<PyAny>> {
         self.run_local_for_episodes(
             py,
             env_address,
             1,
-            execution_horizon,
+            replan_every,
             None,
             None,
             None,
             false,
             None,
-            inference_delay,
+            latency,
             None,
         )
     }
@@ -425,20 +425,20 @@ impl PyModel {
     /// and `episode_completed(episode_id, index, env_index, seed, trial, steps,
     /// reward, terminated, truncated, success, duration_s)`. An exception it
     /// raises aborts the run and is re-raised as-is.
-    #[pyo3(signature = (env_address, episodes, execution_horizon=1, seeds=None, max_episode_steps=None, max_episode_seconds=None, close_env=false, trial_index_base=None, inference_delay=0, hooks=None))]
+    #[pyo3(signature = (env_address, episodes, replan_every=1, seeds=None, max_episode_steps=None, max_episode_seconds=None, close_env=false, trial_index_base=None, latency=0, hooks=None))]
     #[allow(clippy::too_many_arguments)]
     fn run_local_for_episodes(
         &self,
         py: Python<'_>,
         env_address: &str,
         episodes: u64,
-        execution_horizon: u32,
+        replan_every: u32,
         seeds: Option<Vec<i64>>,
         max_episode_steps: Option<i64>,
         max_episode_seconds: Option<f64>,
         close_env: bool,
         trial_index_base: Option<u64>,
-        inference_delay: u32,
+        latency: u32,
         hooks: Option<Py<PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let lease = rlmesh::binding::model::claim_run(self.run_gate.clone()).map_err(to_py_err)?;
@@ -471,8 +471,8 @@ impl PyModel {
             max_episode_steps,
             max_episode,
             clock: rlmesh::Clock::stepped()
-                .replan_every(execution_horizon)
-                .latency(inference_delay)
+                .replan_every(replan_every)
+                .latency(latency)
                 .into(),
             trial_index_base: trial_index_base.unwrap_or(0),
             close_env,
@@ -590,8 +590,8 @@ class PyModel:
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
     def bind_facade(self, target: object, replan_every: int = 1, close_env: bool = False) -> PyBinding: ...
     def stop_serving(self) -> None: ...
-    def run_local(self, env_address: str, execution_horizon: int = 1, inference_delay: int = 0) -> dict[str, typing.Any]: ...
-    def run_local_for_episodes(self, env_address: str, episodes: int, execution_horizon: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, inference_delay: int = 0, hooks: object | None = None) -> dict[str, typing.Any]: ...
+    def run_local(self, env_address: str, replan_every: int = 1, latency: int = 0) -> dict[str, typing.Any]: ...
+    def run_local_for_episodes(self, env_address: str, episodes: int, replan_every: int = 1, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, latency: int = 0, hooks: object | None = None) -> dict[str, typing.Any]: ...
     def serve(self, address: str, name: str, options: ServeOptions | None = None, envelope: str | None = None, max_batch_size: int | None = None, batch_window_ms: int | None = None, batch_byte_budget: int | None = None, max_in_flight_batches: int | None = None, batch_records: str | os.PathLike[str] | None = None, workflow_edition: str | None = None) -> None: ...
 "#
     }
