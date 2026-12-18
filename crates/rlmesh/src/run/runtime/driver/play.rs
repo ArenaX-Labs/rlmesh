@@ -43,8 +43,29 @@ const PACK_BYTES: u32 = 256 << 10;
 /// The bytes a tick carries besides its observation: rewards, flags, an info and a timing.
 const TICK_OVERHEAD: u64 = 96;
 
+#[cfg(test)]
+static OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Turns plays on or off for this process's routes, in place of the switch (`None`: the
+/// switch decides), for tests that compare both.
+#[cfg(test)]
+pub(crate) fn override_plays(on: Option<bool>) {
+    let value = match on {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    OVERRIDE.store(value, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Whether plays are on: unless the switch says `0`.
 fn switched_on() -> bool {
+    #[cfg(test)]
+    match OVERRIDE.load(std::sync::atomic::Ordering::SeqCst) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     std::env::var(PLAY_SWITCH).map_or(true, |value| value.trim() != "0")
 }
 

@@ -15,6 +15,8 @@ mod state;
 
 pub use crate::editions::DriverDefaults;
 pub use crate::timing::EndpointPhases;
+#[cfg(test)]
+pub(crate) use driver::override_plays;
 pub use driver::{
     EagerScheduler, EnvPlayRequest, EnvResetRequest, EnvStepRequest, PlayEnded, PredictScheduler,
     RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep, RuntimeEnvTick, RuntimeError,

@@ -53,6 +53,9 @@ mod model_calls;
 mod observe;
 mod play;
 mod predict;
+
+#[cfg(test)]
+pub(crate) use play::override_plays;
 mod run;
 mod telemetry;
 
