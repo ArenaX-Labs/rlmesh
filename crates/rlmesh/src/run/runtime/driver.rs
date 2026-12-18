@@ -361,6 +361,7 @@ enum EnvOutcome<E> {
         env: E,
         request_bytes: u64,
         rpc: Duration,
+        aux: telemetry::AuxCalls,
         result: Result<(RuntimeEnvStep, Vec<(u32, Bytes)>), RuntimeError>,
     },
     Tick {
@@ -373,6 +374,7 @@ enum EnvOutcome<E> {
         group: usize,
         generation: u64,
         env: E,
+        rpc: Duration,
         result: Result<PlayEnded, RuntimeError>,
     },
 }

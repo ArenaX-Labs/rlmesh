@@ -410,10 +410,16 @@ where
                 env,
                 request_bytes,
                 rpc,
+                aux,
                 result,
             } => {
                 groups[gid].env = Some(env);
                 let (step, renders) = result?;
+                super::telemetry::record_aux(telemetry, aux);
+                let took = match (self.stream, step.endpoint_total_ns) {
+                    (Some(_), Some(ns)) => Duration::from_nanos(ns),
+                    _ => rpc,
+                };
                 record_op(
                     telemetry,
                     SRC_STEP,
@@ -433,7 +439,7 @@ where
                     env_ops,
                     telemetry,
                     (step, renders),
-                    rpc,
+                    took,
                     true,
                 )
                 .await
@@ -453,8 +459,11 @@ where
                 group,
                 generation,
                 env,
+                rpc,
                 result,
-            } => self.on_play_end(group, generation, env, result, groups, env_ops, telemetry),
+            } => self.on_play_end(
+                group, generation, env, rpc, result, groups, env_ops, telemetry,
+            ),
         }
     }
 

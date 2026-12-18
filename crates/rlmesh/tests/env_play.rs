@@ -543,7 +543,13 @@ async fn a_single_env_takes_one_request_per_replan_and_carries_only_the_observat
         .iter()
         .map(|row| (row.source.op.to_string(), row.metric.name.to_string()))
         .collect();
-    for metric in ["rpc.total", "request.bytes", "response.bytes", "play.ticks"] {
+    for metric in [
+        "rpc.total",
+        "request.bytes",
+        "response.bytes",
+        "play.ticks",
+        "play.delivered",
+    ] {
         assert!(
             ops.contains(&("env.play".to_string(), metric.to_string())),
             "env.play {metric}: {ops:?}"
@@ -826,6 +832,77 @@ async fn a_step_failing_mid_play_fails_the_run_at_that_step_as_it_does_tick_by_t
     }
     assert!(why[0].contains("tick 2 failed"), "{}", why[0]);
     assert_eq!(why[1], why[0], "the same step either way");
+}
+
+/// Hooks that read every tick and take a second over each.
+struct Slow;
+
+#[async_trait]
+impl RuntimeHooks for Slow {
+    async fn step_completed(
+        &self,
+        _event: rlmesh::binding::runtime::StepCompletedEvent,
+    ) -> Result<(), rlmesh::binding::runtime::HookError> {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Ok(())
+    }
+
+    fn stream_needs(&self, _route: &rlmesh::binding::runtime::RuntimeEnvContext) -> StreamNeeds {
+        let mut needs = StreamNeeds::none();
+        needs.every_tick = true;
+        needs
+    }
+}
+
+fn row(report: &RuntimeReport, op: &str, metric: &str) -> Option<(u64, f64)> {
+    report
+        .telemetry
+        .rows
+        .iter()
+        .find(|row| row.source.op == op && row.metric.name == metric)
+        .map(|row| (row.count, row.avg))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_play_s_round_trip_leaves_out_the_time_hooks_take() {
+    let _env = lock();
+    let ran = run(SINGLE_DRIVER_RESET, PACES[0], Arc::new(Slow), &|_| {}, true).await;
+    let report = ran.report.expect("a report");
+    let (plays, round_trip) = row(&report, "env.play", "rpc.total").expect("plays");
+    assert!(plays > 0);
+    assert!(
+        round_trip < 1000.0,
+        "the env answers at once and each hook takes a second: {round_trip} ms"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_by_tick_route_times_its_plans_and_renders_apart_from_its_steps() {
+    let _env = lock();
+    let pace = Pace {
+        env_chunk: 4,
+        ..PACES[0]
+    };
+    let mut hooks = Watching::new(None);
+    hooks.renders = Some(1);
+    let ran = run(SINGLE_DRIVER_RESET, pace, Arc::new(hooks), &|_| {}, false).await;
+    let report = ran.report.expect("a report");
+    let plans = ran.asked.plans.lock().unwrap().len() as u64;
+    assert_eq!(
+        row(&report, "env.plan", "rpc.total").map(|row| row.0),
+        Some(plans)
+    );
+    assert!(row(&report, "env.plan", "request.bytes").is_some());
+    let steps = ran.asked.steps.load(Ordering::SeqCst);
+    assert_eq!(
+        row(&report, "env.render", "rpc.total").map(|row| row.0),
+        Some(steps)
+    );
+    assert!(row(&report, "env.render", "response.bytes").is_some());
+    assert_eq!(
+        row(&report, "env.step", "rpc.total").map(|row| row.0),
+        Some(steps)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

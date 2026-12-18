@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::telemetry::{SRC_PLAY, SRC_STEP, leaf_bytes, record_op, record_peer};
+use super::telemetry::{AuxCalls, SRC_PLAY, SRC_STEP, leaf_bytes, record_op, record_peer};
 use super::{
     EnvOutcome, EnvPhase, EnvPlayRequest, EnvStepRequest, Group, LaneAction, PeerReport, PlayEnded,
     RuntimeDriver, RuntimeEnv, RuntimeEnvTick, RuntimeError,
@@ -149,6 +149,9 @@ pub(super) struct Play {
     applied: u32,
     /// The step of the tick the loop awaits: a failure of the play is that step's.
     awaited: i64,
+    /// The play's round trip, timed by its task, and the ticks the env said it ran.
+    rpc: Option<Duration>,
+    ran: Option<u32>,
 }
 
 impl Play {
@@ -512,18 +515,29 @@ where
         let render_rows = self.render_lanes(&views, 0);
         let lanes = group.lanes.clone();
         env_ops.spawn(async move {
-            let started = Instant::now();
+            let mut aux = AuxCalls::default();
+            let mut rpc = Duration::ZERO;
             let stepped = async {
                 if let Some(actions) = plan {
+                    let bytes = actions.iter().map(|action| leaf_bytes(action)).sum();
+                    let started = Instant::now();
                     env.plan(env_indices, actions).await?;
+                    aux.plan = Some((started.elapsed(), bytes));
                 }
+                let started = Instant::now();
                 let step = env.step(request).await?;
+                rpc = started.elapsed();
                 let mut renders = Vec::new();
-                for row in render_rows {
-                    let lane = lanes[row];
-                    if let Some(png) = env.render(lane).await? {
-                        renders.push((lane, png));
+                if !render_rows.is_empty() {
+                    let started = Instant::now();
+                    for row in render_rows {
+                        let lane = lanes[row];
+                        if let Some(png) = env.render(lane).await? {
+                            renders.push((lane, png));
+                        }
                     }
+                    let bytes = renders.iter().map(|(_, png)| png.len() as u64).sum();
+                    aux.render = Some((started.elapsed(), bytes));
                 }
                 Ok::<_, RuntimeError>((step, renders))
             };
@@ -535,7 +549,8 @@ where
                 group: gid,
                 env,
                 request_bytes,
-                rpc: started.elapsed(),
+                rpc,
+                aux,
                 result,
             }
         });
@@ -633,6 +648,8 @@ where
             received_bytes: 0,
             applied: 0,
             awaited: dispatched.step,
+            rpc: None,
+            ran: None,
         });
         let mut env = group
             .env
@@ -640,6 +657,7 @@ where
             .expect("group env handle present while ready");
         group.phase = EnvPhase::Stepping;
         env_ops.spawn(async move {
+            let started = Instant::now();
             let result = tokio::select! {
                 result = env.play(request, tx) => result,
                 () = cancel.cancelled() => Err(RuntimeError::Protocol("the play was cancelled".into())),
@@ -648,6 +666,7 @@ where
                 group: gid,
                 generation,
                 env,
+                rpc: started.elapsed(),
                 result,
             }
         });
@@ -740,6 +759,7 @@ where
         gid: usize,
         generation: u64,
         env: E,
+        rpc: Duration,
         result: Result<PlayEnded, RuntimeError>,
         groups: &mut [Group<E>],
         env_ops: &mut JoinSet<EnvOutcome<E>>,
@@ -754,6 +774,8 @@ where
             .filter(|play| play.generation == generation)
         {
             play.returned = true;
+            play.rpc = Some(rpc);
+            play.ran = result.as_ref().ok().map(|end| end.played);
         }
         if let Some(play) = group
             .play
@@ -798,7 +820,7 @@ where
         record_op(
             telemetry,
             SRC_PLAY,
-            play.started.elapsed(),
+            play.rpc.unwrap_or_else(|| play.started.elapsed()),
             PeerReport {
                 endpoint_total_ns: None,
                 phases: crate::timing::EndpointPhases::default(),
@@ -807,7 +829,11 @@ where
             play.request_bytes,
             play.received_bytes,
         );
-        super::telemetry::record_play_ticks(telemetry, u64::from(play.applied));
+        super::telemetry::record_play_ticks(
+            telemetry,
+            u64::from(play.applied),
+            play.ran.map(u64::from),
+        );
     }
 }
 

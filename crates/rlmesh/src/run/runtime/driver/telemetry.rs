@@ -27,6 +27,14 @@ pub(super) const SRC_PLAY: Source = Source {
     op: "env.play",
     component: "env",
 };
+pub(super) const SRC_PLAN: Source = Source {
+    op: "env.plan",
+    component: "env",
+};
+pub(super) const SRC_RENDER: Source = Source {
+    op: "env.render",
+    component: "env",
+};
 pub(super) const SRC_RESET: Source = Source {
     op: "env.reset",
     component: "env",
@@ -105,9 +113,34 @@ pub(super) fn record_peer(telemetry: &Mutex<Aggregator>, src: Source, peer: Peer
     record_peer_into(&mut lock_agg(telemetry), src, peer);
 }
 
-/// Records how many ticks a play carried.
-pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, ticks: u64) {
-    lock_agg(telemetry).record(Sample::count(SRC_PLAY, metrics::PLAY_TICKS, ticks));
+/// Records how many ticks of a play the driver applied and, when the env said, how many it ran.
+pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, applied: u64, ran: Option<u64>) {
+    let mut agg = lock_agg(telemetry);
+    agg.record(Sample::count(SRC_PLAY, metrics::PLAY_TICKS, applied));
+    if let Some(ran) = ran {
+        agg.record(Sample::count(SRC_PLAY, metrics::PLAY_DELIVERED, ran));
+    }
+}
+
+/// The calls a per-tick step made besides the step: the env's plan before it, and renders
+/// after it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AuxCalls {
+    pub(super) plan: Option<(Duration, u64)>,
+    pub(super) render: Option<(Duration, u64)>,
+}
+
+/// Records a per-tick step's plan and renders, each its own op with its time and bytes.
+pub(super) fn record_aux(telemetry: &Mutex<Aggregator>, aux: AuxCalls) {
+    let mut agg = lock_agg(telemetry);
+    if let Some((took, bytes)) = aux.plan {
+        agg.record(Sample::dur(SRC_PLAN, metrics::RPC_TOTAL, took));
+        agg.record(Sample::bytes(SRC_PLAN, metrics::REQUEST_BYTES, bytes));
+    }
+    if let Some((took, bytes)) = aux.render {
+        agg.record(Sample::dur(SRC_RENDER, metrics::RPC_TOTAL, took));
+        agg.record(Sample::bytes(SRC_RENDER, metrics::RESPONSE_BYTES, bytes));
+    }
 }
 
 fn record_peer_into(agg: &mut Aggregator, src: Source, peer: PeerReport) {
