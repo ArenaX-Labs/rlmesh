@@ -344,6 +344,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::wire::CtlStatus;
 
@@ -368,5 +370,43 @@ mod tests {
         let at = clock.instant(now);
         let back = at.duration_since(clock.instant(0));
         assert_eq!(u64::try_from(back.as_nanos()).expect("small"), now);
+    }
+
+    #[tokio::test]
+    async fn a_sequencer_releases_each_lane_in_arrival_order_and_barriers_after_all_before() {
+        let mut order: Sequencer<u8, u32, u32> = Sequencer::new();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let held = gate.clone();
+        order.push(1, 10, BULK_INLINE, move || {
+            held.wait();
+            100
+        });
+        order.push(1, 11, 0, || 110);
+        order.push(2, 20, 0, || 200);
+        order.barrier(30);
+        order.push(2, 21, 0, || 210);
+        assert_eq!(
+            order.ready(),
+            vec![(20, Some(200)), (21, Some(210))],
+            "lane 2 passes lane 1's large one; the barrier waits for what came before it"
+        );
+        gate.wait();
+        order.passed().await;
+        assert_eq!(
+            order.ready(),
+            vec![(10, Some(100)), (11, Some(110)), (30, None)]
+        );
+        assert!(order.ready().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sequencer_hands_on_an_arrival_whose_pass_panicked_as_none() {
+        let mut order: Sequencer<u8, u32, u32> = Sequencer::new();
+        order.push(1, 1, 0, || panic!("small"));
+        order.push(1, 2, BULK_INLINE, || panic!("large"));
+        order.push(1, 3, 0, || 30);
+        assert_eq!(order.ready(), vec![(1, None)]);
+        order.passed().await;
+        assert_eq!(order.ready(), vec![(2, None), (3, Some(30))]);
     }
 }

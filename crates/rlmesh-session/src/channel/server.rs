@@ -683,8 +683,7 @@ async fn serve(
                 shared.handshake(&mut rng, query, &handshake_key);
             }
             Some(query) = queues.requests.recv() => {
-                let len = query.payload().map_or(0, ZBytes::len);
-                queues.queued.fetch_sub(len, Ordering::Relaxed);
+                queues.queued.fetch_sub(payload_len(&query), Ordering::Relaxed);
                 shared.arrive(&mut order, query);
             }
             () = order.passed() => {}
@@ -763,31 +762,51 @@ impl std::fmt::Debug for Serving {
     }
 }
 
-/// Queues `query` for the serve loop unless the queue is full; counts what it drops.
-fn intake(
-    queue: &mpsc::Sender<Query>,
-    query: Query,
+/// What a queryable's callback counts as it drops queries.
+struct Dropped<'a> {
+    oversized: &'a AtomicU64,
+    shed: &'a AtomicU64,
+}
+
+/// Queues `item` (`len` bytes) for the serve loop unless it is over `limit`, or the queue, or
+/// its byte budget (`queued` against a budget), is full; counts what it drops.
+fn intake<T>(
+    queue: &mpsc::Sender<T>,
+    item: T,
+    len: usize,
     limit: usize,
     queued: Option<(&AtomicUsize, usize)>,
-    shared: &Shared,
+    dropped: &Dropped<'_>,
 ) {
-    let len = query.payload().map_or(0, ZBytes::len);
     if len > limit {
-        shared.oversized.fetch_add(1, Ordering::Relaxed);
+        dropped.oversized.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    if let Some((queued, budget)) = queued {
-        if queued.fetch_add(len, Ordering::Relaxed) + len > budget {
+    if let Some((queued, budget)) = queued
+        && queued.fetch_add(len, Ordering::Relaxed) + len > budget
+    {
+        queued.fetch_sub(len, Ordering::Relaxed);
+        dropped.shed.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if queue.try_send(item).is_err() {
+        if let Some((queued, _)) = queued {
             queued.fetch_sub(len, Ordering::Relaxed);
-            shared.shed.fetch_add(1, Ordering::Relaxed);
-            return;
         }
-        if queue.try_send(query).is_err() {
-            queued.fetch_sub(len, Ordering::Relaxed);
-            shared.shed.fetch_add(1, Ordering::Relaxed);
+        dropped.shed.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn payload_len(query: &Query) -> usize {
+    query.payload().map_or(0, ZBytes::len)
+}
+
+impl Shared {
+    fn dropped(&self) -> Dropped<'_> {
+        Dropped {
+            oversized: &self.oversized,
+            shed: &self.shed,
         }
-    } else if queue.try_send(query).is_err() {
-        shared.shed.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -843,7 +862,17 @@ impl Serving {
         let handshake_queryable = session
             .declare_queryable(&handshake_key)
             .complete(true)
-            .callback(move |query| intake(&hs_tx, query, MAX_HANDSHAKE_BYTES, None, &gate))
+            .callback(move |query| {
+                let len = payload_len(&query);
+                intake(
+                    &hs_tx,
+                    query,
+                    len,
+                    MAX_HANDSHAKE_BYTES,
+                    None,
+                    &gate.dropped(),
+                );
+            })
             .await
             .map_err(SessionError::from)?;
         let (request_tx, requests) = mpsc::channel(REQUEST_QUEUE);
@@ -854,7 +883,9 @@ impl Serving {
             .declare_queryable(&request_key)
             .complete(true)
             .callback(move |query| {
-                intake(&request_tx, query, limit, Some((&counted, budget)), &gate);
+                let len = payload_len(&query);
+                let queued = Some((counted.as_ref(), budget));
+                intake(&request_tx, query, len, limit, queued, &gate.dropped());
             })
             .await
             .map_err(SessionError::from)?;

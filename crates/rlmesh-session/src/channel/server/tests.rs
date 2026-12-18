@@ -3,7 +3,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::Semaphore;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::channel::{DialOptions, ListenOptions, connect, listen};
@@ -161,4 +164,47 @@ async fn another_connections_call_is_answered_while_a_large_answer_waits_to_be_s
     assert!(matches!(*reply, ModelReply::Described(text) if text.len() == 8 << 20));
     assert_eq!(serving.stats().sealed, serving.stats().replies);
     *SEAL_GATE.lock().unwrap() = None;
+}
+
+#[test]
+fn intake_drops_an_oversized_query_and_sheds_past_its_queue_or_byte_budget() {
+    let (oversized, shed) = (AtomicU64::new(0), AtomicU64::new(0));
+    let dropped = Dropped {
+        oversized: &oversized,
+        shed: &shed,
+    };
+    let (queue, mut queued_items) = mpsc::channel(2);
+    let queued = AtomicUsize::new(0);
+    let budget = Some((&queued, 100));
+    intake(&queue, 1, 101, 100, budget, &dropped);
+    assert_eq!(oversized.load(Ordering::Relaxed), 1);
+    intake(&queue, 2, 60, 100, budget, &dropped);
+    intake(&queue, 3, 60, 100, budget, &dropped);
+    assert_eq!(shed.load(Ordering::Relaxed), 1, "over the byte budget");
+    intake(&queue, 4, 30, 100, budget, &dropped);
+    intake(&queue, 5, 5, 100, budget, &dropped);
+    assert_eq!(shed.load(Ordering::Relaxed), 2, "over the queue's length");
+    assert_eq!(queued.load(Ordering::Relaxed), 90);
+    assert_eq!(queued_items.try_recv().ok(), Some(2));
+    assert_eq!(queued_items.try_recv().ok(), Some(4));
+    assert!(queued_items.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_server_task_that_panics_is_logged_and_stated() {
+    let (status, mut watched) = watch::channel(None);
+    let cancel = CancellationToken::new();
+    supervise("serve", async { panic!("boom") }, status, cancel).await;
+    watched.changed().await.unwrap();
+    let why = watched.borrow().clone().unwrap();
+    assert!(why.contains("serve task panicked: boom"), "{why}");
+}
+
+#[tokio::test]
+async fn a_server_task_stopped_on_purpose_states_nothing() {
+    let (status, watched) = watch::channel(None);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    supervise("dispatch", async {}, status, cancel).await;
+    assert!(watched.borrow().is_none());
 }
