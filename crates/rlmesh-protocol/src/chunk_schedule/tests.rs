@@ -226,7 +226,7 @@ fn the_schedule_gives_each_chunk_its_request_observation_and_effect() {
     let schedule = ChunkSchedule::new(8, 2, 1, Some(16)).unwrap();
     let timings: Vec<(u64, u64, u64, u32)> = (0..3)
         .map(|index| {
-            let chunk = schedule.chunk(index);
+            let chunk = schedule.chunk(index).unwrap();
             (
                 chunk.requested,
                 chunk.observed,
@@ -236,8 +236,8 @@ fn the_schedule_gives_each_chunk_its_request_observation_and_effect() {
         })
         .collect();
     assert_eq!(timings, vec![(0, 0, 0, 0), (6, 6, 8, 0), (14, 14, 16, 0)]);
-    assert_eq!(schedule.chunk(0).latency(), 0);
-    assert_eq!(schedule.chunk(5).latency(), 2);
+    assert_eq!(schedule.chunk(0).unwrap().latency(), 0);
+    assert_eq!(schedule.chunk(5).unwrap().latency(), 2);
     assert_eq!(schedule.head_lost(8, 11), 3);
 }
 
@@ -247,7 +247,7 @@ fn a_lane_follows_the_schedule_chunk_for_chunk() {
         let schedule = ChunkSchedule::new(replan_every, latency, 1, None).unwrap();
         let issued = episode(replan_every, latency, 40);
         for (index, &(start, observed, at)) in issued.iter().enumerate() {
-            let chunk = schedule.chunk(index as u64);
+            let chunk = schedule.chunk(index as u64).unwrap();
             assert_eq!(
                 (start, observed, at),
                 (chunk.effective, chunk.observed, chunk.requested),
@@ -262,4 +262,20 @@ fn the_synchronous_schedule_predicts_every_tick_from_its_own_observation() {
     let schedule = ChunkSchedule::synchronous();
     assert_eq!(schedule, ChunkSchedule::new(1, 0, 1, None).unwrap());
     assert_eq!(episode(1, 0, 3), vec![(0, 0, 0), (1, 1, 1), (2, 2, 2)]);
+}
+
+#[test]
+fn a_chunk_beyond_the_last_tick_is_none_and_a_late_head_loses_at_most_the_chunk() {
+    let schedule = ChunkSchedule::new(2, 1, 1, Some(4)).unwrap();
+    assert_eq!(schedule.chunk(1_u64 << 63), None);
+    let last = schedule.chunk((1_u64 << 63) - 1).unwrap();
+    assert_eq!(
+        (last.effective, last.observed),
+        (u64::MAX - 1, u64::MAX - 2)
+    );
+    assert_eq!(schedule.head_lost(8, 11), 3);
+    assert_eq!(schedule.head_lost(8, 18), 4);
+    assert_eq!(schedule.head_lost(8, u64::MAX), 4);
+    let undeclared = ChunkSchedule::new(3, 0, 1, None).unwrap();
+    assert_eq!(undeclared.head_lost(0, 10), 3);
 }

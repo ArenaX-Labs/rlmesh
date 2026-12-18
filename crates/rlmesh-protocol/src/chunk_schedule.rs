@@ -303,27 +303,30 @@ impl ChunkSchedule {
         self.model_chunk
     }
 
-    /// Chunk `index` of an episode in which every chunk runs `replan_every` actions.
-    pub fn chunk(&self, index: u64) -> ChunkTiming {
-        let effective = index * u64::from(self.replan_every);
+    /// Chunk `index` of an episode in which every chunk runs `replan_every` actions: `None`
+    /// when its tick is beyond the last a `u64` counts.
+    pub fn chunk(&self, index: u64) -> Option<ChunkTiming> {
+        let effective = index.checked_mul(u64::from(self.replan_every))?;
         let latency = if index == 0 {
             0
         } else {
             u64::from(self.latency)
         };
         let observed = effective - latency;
-        ChunkTiming {
+        Some(ChunkTiming {
             requested: observed,
             observed,
             effective,
             head_lost: self.head_lost(effective, observed),
-        }
+        })
     }
 
     /// The actions at a chunk's head whose ticks passed before it arrived on tick `arrived`,
-    /// for a chunk that takes effect on tick `effective`: none when it arrived in time.
+    /// for a chunk that takes effect on tick `effective`: none when it arrived in time, and at
+    /// most the chunk's actions (the model's chunk, else `replan_every`) however late.
     pub fn head_lost(&self, effective: u64, arrived: u64) -> u32 {
-        u32::try_from(arrived.saturating_sub(effective)).unwrap_or(u32::MAX)
+        let late = u32::try_from(arrived.saturating_sub(effective)).unwrap_or(u32::MAX);
+        late.min(self.model_chunk.unwrap_or(self.replan_every))
     }
 
     /// A lane at its episode's reset observation, following this schedule.
