@@ -38,11 +38,11 @@ impl Corner {
     }
 }
 
-/// What a model's prepare stage returned for one forward call, opaque to the
+/// What a model's preprocess stage returned for one forward call, opaque to the
 /// runtime and handed unchanged to that forward.
-pub struct Prepared(Box<dyn std::any::Any + Send>);
+pub struct Preprocessed(Box<dyn std::any::Any + Send>);
 
-impl Prepared {
+impl Preprocessed {
     /// Wrap `value`.
     pub fn new<T: std::any::Any + Send>(value: T) -> Self {
         Self(Box::new(value))
@@ -58,9 +58,9 @@ impl Prepared {
     }
 }
 
-impl std::fmt::Debug for Prepared {
+impl std::fmt::Debug for Preprocessed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Prepared(..)")
+        f.write_str("Preprocessed(..)")
     }
 }
 
@@ -238,80 +238,80 @@ pub trait PredictFn: Send + Sync {
         Ok(())
     }
 
-    /// Whether the model splits a predict into a prepare stage and a forward, so the
-    /// engine runs [`prepare`](Self::prepare) and
-    /// [`prepare_spec_less`](Self::prepare_spec_less) outside the model's lock, while
+    /// Whether the model splits a predict into a preprocess stage and a forward, so the
+    /// engine runs [`preprocess`](Self::preprocess) and
+    /// [`preprocess_spec_less`](Self::preprocess_spec_less) outside the model's lock, while
     /// another batch is in its forward. `false` (the default) keeps one call per predict.
-    fn has_prepare(&self) -> bool {
+    fn has_preprocess(&self) -> bool {
         false
     }
 
-    /// Whether a call of `corner` has a prepare stage; its forward then runs through
-    /// [`predict_prepared`](Self::predict_prepared). Only asked when
-    /// [`has_prepare`](Self::has_prepare) is true.
-    fn prepares(&self, _corner: Corner) -> bool {
+    /// Whether a call of `corner` has a preprocess stage; its forward then runs through
+    /// [`predict_preprocessed`](Self::predict_preprocessed). Only asked when
+    /// [`has_preprocess`](Self::has_preprocess) is true.
+    fn preprocesses(&self, _corner: Corner) -> bool {
         false
     }
 
-    /// The prepare stage of one `corner` call: a per-lane corner gets one lane's input and
+    /// The preprocess stage of one `corner` call: a per-lane corner gets one lane's input and
     /// its episode row, a batched corner every lane's. Runs outside the model's lock, at
     /// most one at a time, and must not read or change per-episode model state.
     ///
     /// # Errors
     ///
     /// An error fails every lane of the call, as the forward's error would.
-    fn prepare(
+    fn preprocess(
         &self,
         corner: Corner,
         _inputs: Vec<Value>,
         _episodes: &[EpisodeInfo],
-    ) -> Result<Prepared> {
+    ) -> Result<Preprocessed> {
         Err(crate::Error::model(format!(
-            "{} has no prepare stage",
+            "{} has no preprocess stage",
             corner.name()
         )))
     }
 
-    /// The forward of one `corner` call on what [`prepare`](Self::prepare) returned for
+    /// The forward of one `corner` call on what [`preprocess`](Self::preprocess) returned for
     /// it: one action (or chunk) for a per-lane corner, one per row for a batched one.
     /// `execution_horizon` and `episodes` are as for the corner itself.
     ///
     /// # Errors
     ///
     /// The forward's own error, as the corner would return it.
-    fn predict_prepared(
+    fn predict_preprocessed(
         &self,
         corner: Corner,
-        _prepared: Prepared,
+        _preprocessed: Preprocessed,
         _execution_horizon: u32,
         _episodes: &[EpisodeInfo],
     ) -> Result<Vec<Value>> {
         Err(crate::Error::model(format!(
-            "{} has no prepare stage",
+            "{} has no preprocess stage",
             corner.name()
         )))
     }
 
-    /// The prepare stage of a grouped predict's spec-less groups, run outside the model's
-    /// lock. The default prepares nothing: the forward serves every group.
-    fn prepare_spec_less(&self, groups: Vec<SpecLessGroup>) -> Prepared {
-        Prepared::new(groups)
+    /// The preprocess stage of a grouped predict's spec-less groups, run outside the model's
+    /// lock. The default preprocesses nothing: the forward serves every group.
+    fn preprocess_spec_less(&self, groups: Vec<SpecLessGroup>) -> Preprocessed {
+        Preprocessed::new(groups)
     }
 
-    /// The forward of the spec-less groups [`prepare_spec_less`](Self::prepare_spec_less)
-    /// prepared: one outcome per group, in order. The default serves each unfused group
+    /// The forward of the spec-less groups [`preprocess_spec_less`](Self::preprocess_spec_less)
+    /// preprocessed: one outcome per group, in order. The default serves each unfused group
     /// through [`predict_spec_less_chunked`](Self::predict_spec_less_chunked) and the fused
     /// ones together through [`predict_spec_less_grouped`](Self::predict_spec_less_grouped).
-    fn predict_spec_less_prepared(
+    fn predict_spec_less_preprocessed(
         &self,
-        prepared: Prepared,
+        preprocessed: Preprocessed,
         groups: usize,
     ) -> Vec<Result<super::handler::PredictFrames>> {
-        let Ok(spec_less) = prepared.downcast::<Vec<SpecLessGroup>>() else {
+        let Ok(spec_less) = preprocessed.downcast::<Vec<SpecLessGroup>>() else {
             return (0..groups)
                 .map(|_| {
                     Err(crate::Error::Internal(
-                        "spec-less prepare returned a value its forward does not take".into(),
+                        "spec-less preprocess returned a value its forward does not take".into(),
                     ))
                 })
                 .collect();

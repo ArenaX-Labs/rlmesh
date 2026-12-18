@@ -1,6 +1,6 @@
 use pyo3::prelude::*;
 use rlmesh::Error as RLMeshError;
-use rlmesh::binding::model::{Corner, EpisodeInfo, Prepared};
+use rlmesh::binding::model::{Corner, EpisodeInfo, Preprocessed};
 use rlmesh_adapters::v1::Value;
 
 use super::PyPredict;
@@ -66,7 +66,7 @@ impl PyPredict {
         &self,
         corner: Corner,
         inputs: Vec<Value>,
-    ) -> rlmesh::Result<Prepared> {
+    ) -> rlmesh::Result<Preprocessed> {
         rlmesh::binding::check_model_call()?;
         let Some(prepare) = self.prepare_fns.get(corner) else {
             return Err(RLMeshError::Internal(format!(
@@ -89,14 +89,14 @@ impl PyPredict {
             };
             prepare.call1(py, (argument,))
         })
-        .map(|prepared| Prepared::new(PyPrepared(prepared)))
+        .map(|prepared| Preprocessed::new(PyPrepared(prepared)))
         .map_err(|err| self.internal(err))
     }
 
     pub(super) fn forward_prepared(
         &self,
         corner: Corner,
-        prepared: Prepared,
+        prepared: Preprocessed,
         horizon: u32,
         episodes: &[EpisodeInfo],
     ) -> rlmesh::Result<Vec<Value>> {

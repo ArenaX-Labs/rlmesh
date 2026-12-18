@@ -13,7 +13,7 @@ use super::engine::{AdaptedModelHandler, ShortChunkWarned, short_chunk_text};
 use super::facade::{Row, Shared};
 use super::handler::PredictFrames;
 use super::policy::{Corners, SpecArg};
-use super::predict_fn::{Corner, PredictFn, Prepared, RouteConfig, RouteResolver};
+use super::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::binding::spaces::{EnvContract, SpaceValue};
 use crate::ext::TensorExt;
@@ -478,7 +478,7 @@ impl ModelPredict {
             split.push((keys, group.action_space));
         }
         let total = inputs.len();
-        let inputs = match self.prepare_batch(inputs) {
+        let inputs = match self.preprocess_batch(inputs) {
             Ok(inputs) => inputs,
             Err(error) => return split.iter().map(|_| Err(error.clone())).collect(),
         };
@@ -576,20 +576,20 @@ impl ModelPredict {
 }
 
 impl ModelPredict {
-    fn preparer(&self) -> Option<&Arc<dyn super::Prepare>> {
-        self.shared.decl.preparer.0.as_ref()
+    fn preprocessor(&self) -> Option<&Arc<dyn super::Preprocess>> {
+        self.shared.decl.preprocessor.0.as_ref()
     }
 
-    fn prepare_row(&self, value: Value) -> Result<Value> {
-        match self.preparer() {
-            Some(preparer) => preparer.prepare(value),
+    fn preprocess_row(&self, value: Value) -> Result<Value> {
+        match self.preprocessor() {
+            Some(preprocessor) => preprocessor.preprocess(value),
             None => Ok(value),
         }
     }
 
-    fn prepare_batch(&self, values: Vec<Value>) -> Result<Vec<Value>> {
-        match self.preparer() {
-            Some(preparer) => preparer.prepare_batch(values),
+    fn preprocess_batch(&self, values: Vec<Value>) -> Result<Vec<Value>> {
+        match self.preprocessor() {
+            Some(preprocessor) => preprocessor.preprocess_batch(values),
             None => Ok(values),
         }
     }
@@ -685,45 +685,45 @@ impl PredictFn for ModelPredict {
         self.shared.decl.allow_fusion && (self.has_batch() || self.has_chunk_batch())
     }
 
-    fn has_prepare(&self) -> bool {
-        self.preparer().is_some()
+    fn has_preprocess(&self) -> bool {
+        self.preprocessor().is_some()
     }
 
-    fn prepares(&self, _corner: Corner) -> bool {
-        self.has_prepare()
+    fn preprocesses(&self, _corner: Corner) -> bool {
+        self.has_preprocess()
     }
 
-    fn prepare(
+    fn preprocess(
         &self,
         corner: Corner,
         inputs: Vec<AdapterValue>,
         _episodes: &[EpisodeInfo],
-    ) -> Result<Prepared> {
+    ) -> Result<Preprocessed> {
         let inputs = inputs
             .into_iter()
             .map(|v| self.input(v))
             .collect::<Result<Vec<_>>>()?;
-        let prepared = if corner.is_batched() {
-            self.prepare_batch(inputs)?
+        let preprocessed = if corner.is_batched() {
+            self.preprocess_batch(inputs)?
         } else {
             inputs
                 .into_iter()
-                .map(|input| self.prepare_row(input))
+                .map(|input| self.preprocess_row(input))
                 .collect::<Result<_>>()?
         };
-        Ok(Prepared::new(prepared))
+        Ok(Preprocessed::new(preprocessed))
     }
 
-    fn predict_prepared(
+    fn predict_preprocessed(
         &self,
         corner: Corner,
-        prepared: Prepared,
+        preprocessed: Preprocessed,
         execution_horizon: u32,
         episodes: &[EpisodeInfo],
     ) -> Result<Vec<AdapterValue>> {
-        let Ok(mut inputs) = prepared.downcast::<Vec<Value>>() else {
+        let Ok(mut inputs) = preprocessed.downcast::<Vec<Value>>() else {
             return Err(Error::Internal(format!(
-                "{} received a value its prepare did not return",
+                "{} received a value its preprocess did not return",
                 corner.name()
             )));
         };
@@ -781,7 +781,7 @@ impl PredictFn for ModelPredict {
                 route,
                 ..
             } = staged;
-            let input = self.prepare_row(lanes.into_iter().next().unwrap_or(Value::None))?;
+            let input = self.preprocess_row(lanes.into_iter().next().unwrap_or(Value::None))?;
             let row = rows.into_iter().next().unwrap_or_default();
             if horizon > 1 && self.shared.decl.has_chunk() {
                 let warn_key = spec_less_warn_key(&row, &route);
@@ -815,7 +815,7 @@ impl PredictFn for ModelPredict {
             route,
             ..
         } = staged;
-        let batched = self.prepare_row(stack_values(lanes)?)?;
+        let batched = self.preprocess_row(stack_values(lanes)?)?;
         let row = Row {
             env: self.envs.get(&route),
             ..Row::default()

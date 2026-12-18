@@ -43,17 +43,17 @@ pub(crate) struct Resolved {
     pub(crate) trust_entrypoints: bool,
     pub(crate) reset_options: bool,
     pub(crate) execution_horizon: Option<u32>,
-    pub(crate) preparer: Preparer,
+    pub(crate) preprocessor: Preprocessor,
 }
 
-/// A policy's prepare stage, read once after `load`.
+/// A policy's preprocess stage, read once after `load`.
 #[derive(Clone, Default)]
-pub(crate) struct Preparer(pub(crate) Option<std::sync::Arc<dyn crate::model::Prepare>>);
+pub(crate) struct Preprocessor(pub(crate) Option<std::sync::Arc<dyn crate::model::Preprocess>>);
 
-impl std::fmt::Debug for Preparer {
+impl std::fmt::Debug for Preprocessor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(if self.0.is_some() {
-            "Preparer(..)"
+            "Preprocessor(..)"
         } else {
             "None"
         })

@@ -323,7 +323,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         let mut frames = frames.into_iter();
         timing.queue_ns = Some(stages.lock_wait_ns).filter(|ns| *ns != 0);
         timing.user_ns = Some(stages.user_ns()).filter(|ns| *ns != 0);
-        timing.preprocess_ns = Some(stages.prepare_ns).filter(|ns| *ns != 0);
+        timing.preprocess_ns = Some(stages.preprocess_ns).filter(|ns| *ns != 0);
         timing.lock_wait_ns = Some(stages.lock_wait_ns).filter(|ns| *ns != 0);
         timing.forward_ns = Some(stages.forward_ns).filter(|ns| *ns != 0);
         timing.rows = Some(u32::try_from(stages.rows).unwrap_or(u32::MAX)).filter(|n| *n != 0);

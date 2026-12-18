@@ -21,7 +21,7 @@ pub use context::{BatchPredictContext, EpisodeState, PredictContext};
 pub use facade::{DynPolicy, Model, ModelOptions, ModelServeOptions, PolicyDecl};
 pub(crate) use facade::{construct, run_local};
 pub use policy::{
-    Corners, LoadKey, NO_ADAPTER, Policy, Prepare, SpecArg, WithContext, with_context,
+    Corners, LoadKey, NO_ADAPTER, Policy, Preprocess, SpecArg, WithContext, with_context,
 };
 pub use remote::{RemoteModel, RemoteModelOptions};
 pub use types::predict_seed;
@@ -30,8 +30,8 @@ pub use types::predict_seed;
 pub(crate) use engine::AdaptedModelHandler;
 #[allow(unused_imports)]
 pub(crate) use handler::{
-    HeldState, HistoryNeeds, ModelHandler, ModelPrepare, ModelResetOptions, ModelRouteSetup,
-    PredictFrames, PreparedBatch, ResolveOptions, RouteNeeds,
+    HeldState, HistoryNeeds, ModelHandler, ModelPreprocess, ModelResetOptions, ModelRouteSetup,
+    PredictFrames, PreprocessedBatch, ResolveOptions, RouteNeeds,
 };
 #[allow(unused_imports)]
 pub(crate) use predict_fn::{PredictFn, RouteConfig, RouteResolver};

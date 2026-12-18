@@ -62,33 +62,33 @@ impl Corners {
 /// forwards then run. It must not read or change per-episode policy state.
 ///
 /// [`predict`](Policy::predict) and [`predict_chunk`](Policy::predict_chunk) receive what
-/// [`prepare`](Prepare::prepare) returned; [`predict_batch`](Policy::predict_batch) and
+/// [`preprocess`](Preprocess::preprocess) returned; [`predict_batch`](Policy::predict_batch) and
 /// [`predict_chunk_batch`](Policy::predict_chunk_batch) receive what
-/// [`prepare_batch`](Prepare::prepare_batch) returned. An error fails the call as the
+/// [`preprocess_batch`](Preprocess::preprocess_batch) returned. An error fails the call as the
 /// corner's own error would. On a route without a spec the runtime calls it right before
 /// the forward, in the same call.
-pub trait Prepare: Send + Sync {
+pub trait Preprocess: Send + Sync {
     /// One observation (after the adapter) to what the per-row corners take. The default
     /// passes it through.
     ///
     /// # Errors
     ///
     /// An error fails the predict.
-    fn prepare(&self, observation: Value) -> Result<Value> {
+    fn preprocess(&self, observation: Value) -> Result<Value> {
         Ok(observation)
     }
 
     /// Every row's observation to what the batched corners take; they still return one
-    /// action (or chunk) per row. The default prepares each row with
-    /// [`prepare`](Prepare::prepare).
+    /// action (or chunk) per row. The default preprocesses each row with
+    /// [`preprocess`](Preprocess::preprocess).
     ///
     /// # Errors
     ///
     /// An error fails every row of the call.
-    fn prepare_batch(&self, observations: Vec<Value>) -> Result<Vec<Value>> {
+    fn preprocess_batch(&self, observations: Vec<Value>) -> Result<Vec<Value>> {
         observations
             .into_iter()
-            .map(|observation| self.prepare(observation))
+            .map(|observation| self.preprocess(observation))
             .collect()
     }
 }
@@ -231,9 +231,9 @@ pub trait Policy: Send + 'static {
         None
     }
 
-    /// The policy's prepare stage, read once after `load`: each corner then receives what
-    /// [`Prepare`] returned in place of its observations. `None` (the default) has none.
-    fn preparer(&self) -> Option<std::sync::Arc<dyn Prepare>> {
+    /// The policy's preprocess stage, read once after `load`: each corner then receives what
+    /// [`Preprocess`] returned in place of its observations. `None` (the default) has none.
+    fn preprocessor(&self) -> Option<std::sync::Arc<dyn Preprocess>> {
         None
     }
 

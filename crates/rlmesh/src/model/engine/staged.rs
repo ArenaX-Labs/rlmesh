@@ -1,5 +1,5 @@
-//! The split predict of a model with a prepare stage: adapter assembly and the
-//! model's prepare outside the handler's lock, then the forward and the action
+//! The split predict of a model with a preprocess stage: adapter assembly and the
+//! model's preprocess outside the handler's lock, then the forward and the action
 //! apply under it.
 
 use std::collections::BTreeMap;
@@ -14,16 +14,16 @@ use super::adapt::{
     annotate_predict_error, assemble_route_inputs, finish_route_frames, inputs_summary,
 };
 use super::corners::{
-    Inputs, ShortChunkWarned, bucket_fuses, call_corner, corner_for, prepare_corner,
+    Inputs, ShortChunkWarned, bucket_fuses, call_corner, corner_for, preprocess_corner,
 };
 use super::predict::{GroupLane, assembles_in_parallel, charge_wall, fuses_spec_less};
 use super::route::{RouteEntry, Routes, SpecLessHorizons};
-use crate::model::handler::{ModelPrepare, PredictFrames, PreparedBatch};
-use crate::model::predict_fn::{Corner, PredictFn, Prepared, RouteConfig, SpecLessGroup};
+use crate::model::handler::{ModelPreprocess, PredictFrames, PreprocessedBatch};
+use crate::model::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, SpecLessGroup};
 use crate::model::types::{EpisodeInfo, ModelObservation};
 use crate::{Error, Result};
 
-pub(super) struct EnginePrepare {
+pub(super) struct EnginePreprocess {
     pub(super) predict: Arc<dyn PredictFn>,
     pub(super) routes: Routes,
     pub(super) spec_less_horizons: SpecLessHorizons,
@@ -49,7 +49,7 @@ struct Call {
 
 pub(super) struct Plan {
     results: Vec<Option<Result<PredictFrames>>>,
-    spec_less: Option<(Vec<usize>, Prepared)>,
+    spec_less: Option<(Vec<usize>, Preprocessed)>,
     calls: Vec<Call>,
     parallel: bool,
     adapter_ns: u64,
@@ -74,7 +74,7 @@ struct Assembled {
     num_envs: usize,
 }
 
-impl EnginePrepare {
+impl EnginePreprocess {
     fn lane(&self, env_id: &str) -> GroupLane {
         let entry = self
             .routes
@@ -162,8 +162,12 @@ impl EnginePrepare {
             }
         }
 
-        let spec_less = (!spec_less.is_empty())
-            .then(|| (spec_less_indices, self.predict.prepare_spec_less(spec_less)));
+        let spec_less = (!spec_less.is_empty()).then(|| {
+            (
+                spec_less_indices,
+                self.predict.preprocess_spec_less(spec_less),
+            )
+        });
         let mut calls = Vec::new();
         if fused {
             let mut buckets: BTreeMap<u32, Vec<Assembled>> = BTreeMap::new();
@@ -224,7 +228,7 @@ impl EnginePrepare {
             inputs.len()
         };
         let corner = corner_for(self.predict.as_ref(), horizon);
-        let inputs = prepare_corner(&self.predict, corner, inputs, &episodes, num_envs);
+        let inputs = preprocess_corner(&self.predict, corner, inputs, &episodes, num_envs);
         Call {
             corner,
             horizon,
@@ -236,8 +240,8 @@ impl EnginePrepare {
 }
 
 #[async_trait]
-impl ModelPrepare for EnginePrepare {
-    async fn prepare(&self, observations: Vec<ModelObservation>) -> PreparedBatch {
+impl ModelPreprocess for EnginePreprocess {
+    async fn preprocess(&self, observations: Vec<ModelObservation>) -> PreprocessedBatch {
         let groups = observations.len();
         let lanes: Vec<GroupLane> = observations
             .iter()
@@ -250,7 +254,7 @@ impl ModelPrepare for EnginePrepare {
             fuses: self.fuses,
         };
         let planned = crate::warnings::blocking(move || stage.plan(lanes, observations)).await;
-        PreparedBatch::new(groups, planned)
+        PreprocessedBatch::new(groups, planned)
     }
 }
 
@@ -272,8 +276,8 @@ pub(super) fn forward(
         Err(error) => return (0..groups).map(|_| Err(error.clone())).collect(),
     };
     adapter_ns.fetch_add(assembled_ns, Ordering::Relaxed);
-    if let Some((indices, prepared)) = spec_less {
-        let served = predict.predict_spec_less_prepared(prepared, indices.len());
+    if let Some((indices, preprocessed)) = spec_less {
+        let served = predict.predict_spec_less_preprocessed(preprocessed, indices.len());
         if served.len() == indices.len() {
             for (index, outcome) in indices.into_iter().zip(served) {
                 results[index] = Some(outcome);
@@ -346,18 +350,18 @@ pub(super) fn forward(
         .map(|result| {
             result.unwrap_or_else(|| {
                 Err(Error::Internal(
-                    "grouped predict left a prepared group unserved".to_string(),
+                    "grouped predict left a preprocessed group unserved".to_string(),
                 ))
             })
         })
         .collect()
 }
 
-pub(super) fn take_plan(prepared: PreparedBatch) -> (usize, Result<Plan>) {
-    let groups = prepared.groups();
-    let plan = prepared.downcast::<Result<Plan>>().unwrap_or_else(|_| {
+pub(super) fn take_plan(preprocessed: PreprocessedBatch) -> (usize, Result<Plan>) {
+    let groups = preprocessed.groups();
+    let plan = preprocessed.downcast::<Result<Plan>>().unwrap_or_else(|_| {
         Err(Error::Internal(
-            "a predict was prepared by another model".to_string(),
+            "a predict was preprocessed by another model".to_string(),
         ))
     });
     (groups, plan)

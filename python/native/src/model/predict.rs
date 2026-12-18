@@ -1,7 +1,7 @@
 use pyo3::prelude::*;
 use rlmesh::Error as RLMeshError;
 use rlmesh::binding::model::{
-    Corner, EpisodeInfo, ModelObservation, PredictFn, PredictFrames, Prepared,
+    Corner, EpisodeInfo, ModelObservation, PredictFn, PredictFrames, Preprocessed,
 };
 use rlmesh_adapters::v1::Value;
 use rlmesh_spaces::SpaceValue;
@@ -386,27 +386,27 @@ impl PredictFn for PyPredict {
         self.on_route_reset(env_id)
     }
 
-    fn has_prepare(&self) -> bool {
+    fn has_preprocess(&self) -> bool {
         self.prepare_fns.any()
     }
 
-    fn prepares(&self, corner: Corner) -> bool {
+    fn preprocesses(&self, corner: Corner) -> bool {
         self.prepare_fns.get(corner).is_some()
     }
 
-    fn prepare(
+    fn preprocess(
         &self,
         corner: Corner,
         inputs: Vec<Value>,
         _episodes: &[EpisodeInfo],
-    ) -> rlmesh::Result<Prepared> {
+    ) -> rlmesh::Result<Preprocessed> {
         self.prepare_inputs(corner, inputs)
     }
 
-    fn predict_prepared(
+    fn predict_preprocessed(
         &self,
         corner: Corner,
-        prepared: Prepared,
+        prepared: Preprocessed,
         execution_horizon: u32,
         episodes: &[EpisodeInfo],
     ) -> rlmesh::Result<Vec<Value>> {

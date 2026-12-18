@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use rlmesh_adapters::v1::{Value, split_chunk};
 
 use super::adapt::{annotate_predict_error, inputs_summary};
-use crate::model::predict_fn::{Corner, PredictFn, Prepared};
+use crate::model::predict_fn::{Corner, PredictFn, Preprocessed};
 use crate::model::types::EpisodeInfo;
 use crate::{Error, Result};
 
@@ -46,11 +46,11 @@ pub(super) fn corner_for(predict: &dyn PredictFn, horizon: u32) -> Corner {
     }
 }
 
-/// One corner call's inputs: as assembled, or as the model's prepare stage left them.
+/// One corner call's inputs: as assembled, or as the model's preprocess stage left them.
 pub(super) enum Inputs {
     Raw(Vec<Value>),
-    Batch(Prepared),
-    Lanes(Vec<Prepared>),
+    Batch(Preprocessed),
+    Lanes(Vec<Preprocessed>),
 }
 
 fn check_rows(episodes: &[EpisodeInfo], num_envs: usize) -> Result<()> {
@@ -64,8 +64,8 @@ fn check_rows(episodes: &[EpisodeInfo], num_envs: usize) -> Result<()> {
     Ok(())
 }
 
-/// The prepare stage of one corner call, when the model has one for `corner`.
-pub(super) fn prepare_corner(
+/// The preprocess stage of one corner call, when the model has one for `corner`.
+pub(super) fn preprocess_corner(
     predict: &Arc<dyn PredictFn>,
     corner: Corner,
     inputs: Vec<Value>,
@@ -73,17 +73,19 @@ pub(super) fn prepare_corner(
     num_envs: usize,
 ) -> Result<Inputs> {
     check_rows(episodes, num_envs)?;
-    if !predict.prepares(corner) {
+    if !predict.preprocesses(corner) {
         return Ok(Inputs::Raw(inputs));
     }
     if corner.is_batched() {
-        return predict.prepare(corner, inputs, episodes).map(Inputs::Batch);
+        return predict
+            .preprocess(corner, inputs, episodes)
+            .map(Inputs::Batch);
     }
     inputs
         .into_iter()
         .enumerate()
         .map(|(index, input)| {
-            predict.prepare(
+            predict.preprocess(
                 corner,
                 vec![input],
                 episodes.get(index..=index).unwrap_or(&[]),
@@ -152,12 +154,12 @@ pub(super) fn call_corner(
                     predict.predict_chunk_batch(inputs, horizon, episodes)?
                 }
                 Inputs::Raw(inputs) => predict.predict_batch(inputs, episodes)?,
-                Inputs::Batch(prepared) => {
-                    predict.predict_prepared(corner, prepared, horizon, episodes)?
+                Inputs::Batch(preprocessed) => {
+                    predict.predict_preprocessed(corner, preprocessed, horizon, episodes)?
                 }
                 Inputs::Lanes(_) => {
                     return Err(Error::Internal(format!(
-                        "{} was prepared per lane",
+                        "{} was preprocessed per lane",
                         corner.name()
                     )));
                 }
@@ -214,18 +216,23 @@ pub(super) fn call_corner(
                         finish(index, output)
                     })
                     .collect(),
-                Inputs::Lanes(prepared) => prepared
+                Inputs::Lanes(preprocessed) => preprocessed
                     .into_iter()
                     .enumerate()
-                    .map(|(index, prepared)| {
+                    .map(|(index, preprocessed)| {
                         let output = predict
-                            .predict_prepared(corner, prepared, horizon, lane_episodes(index))
+                            .predict_preprocessed(
+                                corner,
+                                preprocessed,
+                                horizon,
+                                lane_episodes(index),
+                            )
                             .and_then(|values| one(values, corner));
                         finish(index, output)
                     })
                     .collect(),
                 Inputs::Batch(_) => Err(Error::Internal(format!(
-                    "{} was prepared as a batch",
+                    "{} was preprocessed as a batch",
                     corner.name()
                 ))),
             }

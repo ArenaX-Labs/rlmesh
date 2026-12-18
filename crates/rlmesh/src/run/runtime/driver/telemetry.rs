@@ -103,7 +103,7 @@ pub(super) fn record_op(
         (metrics::ENDPOINT_ENCODE, peer.phases.encode_ns),
         (metrics::ENDPOINT_QUEUE, peer.phases.queue_ns),
         (metrics::PREDICT_ADAPTER, peer.phases.adapter_ns),
-        (metrics::PREDICT_PREPARE, peer.phases.prepare_ns),
+        (metrics::PREDICT_PREPROCESS, peer.phases.preprocess_ns),
         (metrics::PREDICT_LOCK_WAIT, peer.phases.lock_wait_ns),
         (metrics::PREDICT_FORWARD, peer.phases.forward_ns),
     ] {

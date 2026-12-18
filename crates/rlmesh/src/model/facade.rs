@@ -169,7 +169,7 @@ pub(crate) fn construct(
     let allow_fusion = policy.allow_fusion();
     let reset_options = policy.has_reset_options();
     let execution_horizon = policy.execution_horizon();
-    let preparer = calls::Preparer(policy.preparer());
+    let preprocessor = calls::Preprocessor(policy.preprocessor());
     if let Some(horizon) = execution_horizon {
         crate::run::check_horizon(horizon, native_chunk)?;
     }
@@ -192,7 +192,7 @@ pub(crate) fn construct(
         trust_entrypoints,
         reset_options,
         execution_horizon,
-        preparer,
+        preprocessor,
     };
     let shared = Shared::start(policy, resolved, on_episode_end, on_close)?;
     Ok(Model {

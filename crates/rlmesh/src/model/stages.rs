@@ -1,4 +1,4 @@
-//! A handler's two predict stages: its prepare stage outside the handler's
+//! A handler's two predict stages: its preprocess stage outside the handler's
 //! lock, then its forward under it, timed.
 
 use std::sync::Arc;
@@ -6,16 +6,16 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::Instant;
 
-use super::handler::{ModelHandler, ModelPrepare, PredictFrames};
+use super::handler::{ModelHandler, ModelPreprocess, PredictFrames};
 use super::types::ModelObservation;
 use crate::Result;
 
 /// What one predict call spent in each stage, measured where the model runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StageTimes {
-    /// Time in the model's prepare stage, outside its lock (0 without one).
-    pub prepare_ns: u64,
-    /// Time waiting to run: for the prepare stage to be free, then for the lock.
+    /// Time in the model's preprocess stage, outside its lock (0 without one).
+    pub preprocess_ns: u64,
+    /// Time waiting to run: for the preprocess stage to be free, then for the lock.
     pub lock_wait_ns: u64,
     /// Time in the forward, under the lock.
     pub forward_ns: u64,
@@ -26,21 +26,23 @@ pub struct StageTimes {
 impl StageTimes {
     /// Time in the model's own code: both stages.
     pub fn user_ns(&self) -> u64 {
-        self.prepare_ns.saturating_add(self.forward_ns)
+        self.preprocess_ns.saturating_add(self.forward_ns)
     }
 }
 
-/// The stages one handler's predicts run through. At most one batch is in the prepare stage
+/// The stages one handler's predicts run through. At most one batch is in the preprocess stage
 /// while one is in the forward, and batches reach the forward in the order they entered
-/// the prepare stage.
+/// the preprocess stage.
 pub(crate) struct Stages {
-    prepare: Option<(Arc<dyn ModelPrepare>, Mutex<()>)>,
+    preprocess: Option<(Arc<dyn ModelPreprocess>, Mutex<()>)>,
 }
 
 impl Stages {
     pub(crate) fn of<H: ModelHandler + ?Sized>(handler: &H) -> Self {
         Self {
-            prepare: handler.prepare_stage().map(|stage| (stage, Mutex::new(()))),
+            preprocess: handler
+                .preprocess_stage()
+                .map(|stage| (stage, Mutex::new(()))),
         }
     }
 
@@ -56,22 +58,22 @@ impl Stages {
             ..StageTimes::default()
         };
         let waited = Instant::now();
-        let mut guard = match &self.prepare {
+        let mut guard = match &self.preprocess {
             Some((stage, slot)) if !observations.is_empty() => {
                 let slot = slot.lock().await;
                 let mut waits = elapsed_ns(waited);
                 let started = Instant::now();
-                let prepared = stage.prepare(observations).await;
-                times.prepare_ns = elapsed_ns(started);
+                let preprocessed = stage.preprocess(observations).await;
+                times.preprocess_ns = elapsed_ns(started);
                 let locking = Instant::now();
-                // Taken before the slot is released: the next batch's prepare overlaps this
+                // Taken before the slot is released: the next batch's preprocess overlaps this
                 // forward, and never overtakes it to the lock.
                 let mut guard = handler.lock().await;
                 waits = waits.saturating_add(elapsed_ns(locking));
                 drop(slot);
                 times.lock_wait_ns = waits;
                 let called = Instant::now();
-                let results = guard.predict_prepared(prepared).await;
+                let results = guard.predict_preprocessed(preprocessed).await;
                 times.forward_ns = elapsed_ns(called);
                 return (guard, results, times);
             }
@@ -101,7 +103,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::model::handler::PreparedBatch;
+    use crate::model::handler::PreprocessedBatch;
     use crate::model::types::ModelRouteContext;
 
     type Log = Arc<StdMutex<Vec<(&'static str, String, Instant)>>>;
@@ -109,19 +111,19 @@ mod tests {
     struct Stage(Log);
 
     #[async_trait]
-    impl ModelPrepare for Stage {
-        async fn prepare(&self, observations: Vec<ModelObservation>) -> PreparedBatch {
+    impl ModelPreprocess for Stage {
+        async fn preprocess(&self, observations: Vec<ModelObservation>) -> PreprocessedBatch {
             let id = observations[0].route.env_id.clone();
             self.0
                 .lock()
                 .unwrap()
-                .push(("prepare+", id.clone(), Instant::now()));
+                .push(("preprocess+", id.clone(), Instant::now()));
             tokio::time::sleep(Duration::from_millis(40)).await;
             self.0
                 .lock()
                 .unwrap()
-                .push(("prepare-", id.clone(), Instant::now()));
-            PreparedBatch::new(observations.len(), id)
+                .push(("preprocess-", id.clone(), Instant::now()));
+            PreprocessedBatch::new(observations.len(), id)
         }
     }
 
@@ -136,15 +138,17 @@ mod tests {
             Err(crate::Error::Internal("unsplit".into()))
         }
 
-        fn prepare_stage(&self) -> Option<Arc<dyn ModelPrepare>> {
+        fn preprocess_stage(&self) -> Option<Arc<dyn ModelPreprocess>> {
             Some(Arc::new(Stage(Arc::clone(&self.0))))
         }
 
-        async fn predict_prepared(
+        async fn predict_preprocessed(
             &mut self,
-            prepared: PreparedBatch,
+            preprocessed: PreprocessedBatch,
         ) -> Vec<Result<PredictFrames>> {
-            let id = prepared.downcast::<String>().expect("this model's batch");
+            let id = preprocessed
+                .downcast::<String>()
+                .expect("this model's batch");
             self.0
                 .lock()
                 .unwrap()
@@ -176,7 +180,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_batch_prepares_while_another_forwards_and_order_holds() {
+    async fn one_batch_preprocesses_while_another_forwards_and_order_holds() {
         let log = Log::default();
         let model = Model(Arc::clone(&log));
         let stages = Arc::new(Stages::of(&model));
@@ -194,7 +198,7 @@ mod tests {
             let (results, times) = call.await.unwrap();
             assert_eq!(results, 1);
             assert_eq!(times.rows, 2);
-            assert!(times.prepare_ns >= 40_000_000 && times.forward_ns >= 40_000_000);
+            assert!(times.preprocess_ns >= 40_000_000 && times.forward_ns >= 40_000_000);
         }
         let log = log.lock().unwrap().clone();
         let order = |kind: &str| -> Vec<String> {
@@ -203,17 +207,17 @@ mod tests {
                 .map(|(_, id, _)| id.clone())
                 .collect()
         };
-        assert_eq!(order("prepare+"), order("forward+"));
-        let mut preparing = 0;
+        assert_eq!(order("preprocess+"), order("forward+"));
+        let mut preprocessing = 0;
         let mut forwarding = 0;
         for (kind, ..) in &log {
             match *kind {
-                "prepare+" => preparing += 1,
-                "prepare-" => preparing -= 1,
+                "preprocess+" => preprocessing += 1,
+                "preprocess-" => preprocessing -= 1,
                 "forward+" => forwarding += 1,
                 _ => forwarding -= 1,
             }
-            assert!(preparing <= 1 && forwarding <= 1, "{log:?}");
+            assert!(preprocessing <= 1 && forwarding <= 1, "{log:?}");
         }
         let at = |kind: &str, id: &str| {
             log.iter()
@@ -223,6 +227,6 @@ mod tests {
         };
         let second = &order("forward+")[1];
         let first = &order("forward+")[0];
-        assert!(at("prepare+", second) < at("forward-", first), "{log:?}");
+        assert!(at("preprocess+", second) < at("forward-", first), "{log:?}");
     }
 }

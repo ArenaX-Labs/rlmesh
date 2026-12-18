@@ -245,21 +245,24 @@ pub trait ModelHandler: Send {
         None
     }
 
-    /// The prepare stage of this handler's predicts, when it splits them: obtained once and
-    /// run outside the predict lock (see [`ModelPrepare`]), its result then forwarded through
-    /// [`predict_prepared`](Self::predict_prepared) under the lock. `None` (the default)
+    /// The preprocess stage of this handler's predicts, when it splits them: obtained once and
+    /// run outside the predict lock (see [`ModelPreprocess`]), its result then forwarded through
+    /// [`predict_preprocessed`](Self::predict_preprocessed) under the lock. `None` (the default)
     /// answers every predict through [`predict_grouped`](Self::predict_grouped).
-    fn prepare_stage(&self) -> Option<Arc<dyn ModelPrepare>> {
+    fn preprocess_stage(&self) -> Option<Arc<dyn ModelPreprocess>> {
         None
     }
 
-    /// The forward of a grouped predict whose groups [`ModelPrepare::prepare`] prepared: one
+    /// The forward of a grouped predict whose groups [`ModelPreprocess::preprocess`] preprocessed: one
     /// result per group, in order, as [`predict_grouped`](Self::predict_grouped) answers.
-    async fn predict_prepared(&mut self, prepared: PreparedBatch) -> Vec<Result<PredictFrames>> {
-        (0..prepared.groups())
+    async fn predict_preprocessed(
+        &mut self,
+        preprocessed: PreprocessedBatch,
+    ) -> Vec<Result<PredictFrames>> {
+        (0..preprocessed.groups())
             .map(|_| {
                 Err(crate::Error::Internal(
-                    "this model has no prepare stage".to_string(),
+                    "this model has no preprocess stage".to_string(),
                 ))
             })
             .collect()
@@ -269,22 +272,22 @@ pub trait ModelHandler: Send {
 /// The part of a grouped predict that runs before the model's forward and outside its lock:
 /// one batch at a time, while the batch before it is in its forward.
 #[async_trait]
-pub trait ModelPrepare: Send + Sync {
-    /// Prepare `observations` for one forward through
-    /// [`ModelHandler::predict_prepared`]. A group whose preparation fails carries the error
+pub trait ModelPreprocess: Send + Sync {
+    /// Preprocess `observations` for one forward through
+    /// [`ModelHandler::predict_preprocessed`]. A group whose preprocessing fails carries the error
     /// to its result there.
-    async fn prepare(&self, observations: Vec<ModelObservation>) -> PreparedBatch;
+    async fn preprocess(&self, observations: Vec<ModelObservation>) -> PreprocessedBatch;
 }
 
-/// A grouped predict after its prepare stage, opaque to everything but the handler that
-/// prepared it.
-pub struct PreparedBatch {
+/// A grouped predict after its preprocess stage, opaque to everything but the handler that
+/// preprocessed it.
+pub struct PreprocessedBatch {
     groups: usize,
     value: Box<dyn std::any::Any + Send>,
 }
 
-impl PreparedBatch {
-    /// `value` prepared for a predict of `groups` groups.
+impl PreprocessedBatch {
+    /// `value` preprocessed for a predict of `groups` groups.
     pub fn new<T: std::any::Any + Send>(groups: usize, value: T) -> Self {
         Self {
             groups,
@@ -311,9 +314,9 @@ impl PreparedBatch {
     }
 }
 
-impl std::fmt::Debug for PreparedBatch {
+impl std::fmt::Debug for PreprocessedBatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PreparedBatch")
+        f.debug_struct("PreprocessedBatch")
             .field("groups", &self.groups)
             .finish_non_exhaustive()
     }
@@ -391,12 +394,12 @@ impl<H: ModelHandler + ?Sized> ModelHandler for $ty {
         (**self).reset_options()
     }
 
-    fn prepare_stage(&self) -> Option<Arc<dyn ModelPrepare>> {
-        (**self).prepare_stage()
+    fn preprocess_stage(&self) -> Option<Arc<dyn ModelPreprocess>> {
+        (**self).preprocess_stage()
     }
 
-    async fn predict_prepared(&mut self, prepared: PreparedBatch) -> Vec<Result<PredictFrames>> {
-        (**self).predict_prepared(prepared).await
+    async fn predict_preprocessed(&mut self, preprocessed: PreprocessedBatch) -> Vec<Result<PredictFrames>> {
+        (**self).predict_preprocessed(preprocessed).await
     }
 }
     )*};

@@ -87,23 +87,23 @@ fn jitter(calls: &AtomicU64) {
 
 #[derive(Clone, Default)]
 struct Knobs {
-    prepare: bool,
+    preprocess: bool,
     delay: bool,
     calls: Arc<AtomicU64>,
     widest: Arc<AtomicUsize>,
-    prepared: Arc<AtomicUsize>,
+    preprocessed: Arc<AtomicUsize>,
 }
 
 struct Marked(Knobs);
 
-impl crate::Prepare for Marked {
-    fn prepare(&self, observation: Value) -> Result<Value> {
+impl crate::Preprocess for Marked {
+    fn preprocess(&self, observation: Value) -> Result<Value> {
         if self.0.delay {
             jitter(&self.0.calls);
         }
-        self.0.prepared.fetch_add(1, Ordering::Relaxed);
+        self.0.preprocessed.fetch_add(1, Ordering::Relaxed);
         Ok(Value::List(vec![
-            Value::Text("prepared".into()),
+            Value::Text("preprocessed".into()),
             observation,
         ]))
     }
@@ -113,14 +113,14 @@ struct Steer(Knobs);
 
 impl Steer {
     fn act(&self, observation: Value) -> Value {
-        let observation = if self.0.prepare {
+        let observation = if self.0.preprocess {
             match observation {
                 Value::List(mut items)
-                    if items.first() == Some(&Value::Text("prepared".into())) =>
+                    if items.first() == Some(&Value::Text("preprocessed".into())) =>
                 {
                     items.pop().unwrap()
                 }
-                other => panic!("the forward received unprepared input: {other:?}"),
+                other => panic!("the forward received unpreprocessed input: {other:?}"),
             }
         } else {
             observation
@@ -146,9 +146,9 @@ impl crate::Policy for Steer {
         Ok(observations.into_iter().map(|o| self.act(o)).collect())
     }
 
-    fn preparer(&self) -> Option<Arc<dyn crate::Prepare>> {
+    fn preprocessor(&self) -> Option<Arc<dyn crate::Preprocess>> {
         self.0
-            .prepare
+            .preprocess
             .then(|| Arc::new(Marked(self.0.clone())) as _)
     }
 }
@@ -200,7 +200,7 @@ struct Outcome {
     episodes: Vec<Episode>,
     actions: BTreeMap<i64, Vec<u64>>,
     widest: usize,
-    prepared: usize,
+    preprocessed: usize,
 }
 
 /// Runs four routes against one model: in this process, or served with predicts coalesced
@@ -279,45 +279,49 @@ fn evaluate(served: Option<usize>, knobs: Knobs) -> Outcome {
         episodes,
         actions,
         widest: knobs.widest.load(Ordering::Relaxed),
-        prepared: knobs.prepared.load(Ordering::Relaxed),
+        preprocessed: knobs.preprocessed.load(Ordering::Relaxed),
     }
 }
 
 #[test]
-fn a_stepped_runs_results_do_not_depend_on_batching_the_prepare_stage_or_delays() {
+fn a_stepped_runs_results_do_not_depend_on_batching_the_preprocess_stage_or_delays() {
     let reference = evaluate(None, Knobs::default());
     assert_eq!(reference.episodes.len(), ROUTES * EPISODES as usize);
     assert_eq!(reference.actions.len(), ROUTES * EPISODES as usize);
     assert_eq!(reference.widest, 1);
 
     let variants = [
-        ("local, prepare", None, true, false),
-        ("local, prepare, delays", None, true, true),
+        ("local, preprocess", None, true, false),
+        ("local, preprocess, delays", None, true, true),
         ("served, batch 1", Some(1), false, false),
         ("served, full batch", Some(ROUTES), false, false),
-        ("served, full batch, prepare", Some(ROUTES), true, false),
-        ("served, batch 1, prepare, delays", Some(1), true, true),
+        ("served, full batch, preprocess", Some(ROUTES), true, false),
+        ("served, batch 1, preprocess, delays", Some(1), true, true),
         ("served, full batch, delays", Some(ROUTES), false, true),
         (
-            "served, full batch, prepare, delays",
+            "served, full batch, preprocess, delays",
             Some(ROUTES),
             true,
             true,
         ),
     ];
     let mut widest_full_batch = 0;
-    for (name, served, prepare, delay) in variants {
+    for (name, served, preprocess, delay) in variants {
         let outcome = evaluate(
             served,
             Knobs {
-                prepare,
+                preprocess,
                 delay,
                 ..Knobs::default()
             },
         );
         assert_eq!(outcome.episodes, reference.episodes, "{name}: episodes");
         assert_eq!(outcome.actions, reference.actions, "{name}: actions");
-        assert_eq!(prepare, outcome.prepared > 0, "{name}: prepare ran");
+        assert_eq!(
+            preprocess,
+            outcome.preprocessed > 0,
+            "{name}: preprocess ran"
+        );
         let has = |op: &str, metric: &str| {
             outcome
                 .telemetry
@@ -326,7 +330,11 @@ fn a_stepped_runs_results_do_not_depend_on_batching_the_prepare_stage_or_delays(
         for metric in ["predict.forward", "predict.lock_wait", "predict.rows"] {
             assert!(has("model.predict", metric), "{name}: {metric}");
         }
-        assert_eq!(has("model.predict", "predict.prepare"), prepare, "{name}");
+        assert_eq!(
+            has("model.predict", "predict.preprocess"),
+            preprocess,
+            "{name}"
+        );
         for op in ["model.predict", "env.step", "env.reset"] {
             for metric in ["request.bytes", "response.bytes"] {
                 assert!(has(op, metric), "{name}: {op} {metric}");

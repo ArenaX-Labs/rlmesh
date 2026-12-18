@@ -121,7 +121,7 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
             let phases = endpoint.unwrap_or(EndpointPhases {
                 user_ns,
                 encode_ns: elapsed_ns(encode_started),
-                prepare_ns: stages.prepare_ns,
+                preprocess_ns: stages.preprocess_ns,
                 lock_wait_ns: stages.lock_wait_ns,
                 forward_ns: stages.forward_ns,
                 rows: stages.rows,

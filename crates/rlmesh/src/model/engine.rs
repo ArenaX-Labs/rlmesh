@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::handler::{
-    HeldState, ModelHandler, ModelPrepare, ModelResetOptions, ModelRouteSetup, PredictFrames,
-    PreparedBatch,
+    HeldState, ModelHandler, ModelPreprocess, ModelResetOptions, ModelRouteSetup, PredictFrames,
+    PreprocessedBatch,
 };
 use super::predict_fn::{PredictFn, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
@@ -97,7 +97,7 @@ impl ModelHandler for AdaptedModelHandler {
     }
 
     async fn predict_chunked(&mut self, observation: ModelObservation) -> Result<PredictFrames> {
-        if self.predict.has_prepare() {
+        if self.predict.has_preprocess() {
             return self
                 .predict_grouped(vec![observation])
                 .await
@@ -132,9 +132,9 @@ impl ModelHandler for AdaptedModelHandler {
         &mut self,
         observations: Vec<ModelObservation>,
     ) -> Vec<Result<PredictFrames>> {
-        if let Some(stage) = self.prepare_stage() {
-            let prepared = stage.prepare(observations).await;
-            return self.predict_prepared(prepared).await;
+        if let Some(stage) = self.preprocess_stage() {
+            let preprocessed = stage.preprocess(observations).await;
+            return self.predict_preprocessed(preprocessed).await;
         }
         if observations.len() <= 1 || !self.fuses_groups() {
             let mut results = Vec::with_capacity(observations.len());
@@ -177,9 +177,9 @@ impl ModelHandler for AdaptedModelHandler {
         self.adapter_ns.swap(0, Ordering::Relaxed)
     }
 
-    fn prepare_stage(&self) -> Option<Arc<dyn ModelPrepare>> {
-        self.predict.has_prepare().then(|| {
-            Arc::new(staged::EnginePrepare {
+    fn preprocess_stage(&self) -> Option<Arc<dyn ModelPreprocess>> {
+        self.predict.has_preprocess().then(|| {
+            Arc::new(staged::EnginePreprocess {
                 predict: Arc::clone(&self.predict),
                 routes: Arc::clone(&self.routes),
                 spec_less_horizons: Arc::clone(&self.spec_less_horizons),
@@ -188,8 +188,11 @@ impl ModelHandler for AdaptedModelHandler {
         })
     }
 
-    async fn predict_prepared(&mut self, prepared: PreparedBatch) -> Vec<Result<PredictFrames>> {
-        let (groups, plan) = staged::take_plan(prepared);
+    async fn predict_preprocessed(
+        &mut self,
+        preprocessed: PreprocessedBatch,
+    ) -> Vec<Result<PredictFrames>> {
+        let (groups, plan) = staged::take_plan(preprocessed);
         let predict = Arc::clone(&self.predict);
         let adapter_ns = Arc::clone(&self.adapter_ns);
         let short_chunk_warned = Arc::clone(&self.short_chunk_warned);
