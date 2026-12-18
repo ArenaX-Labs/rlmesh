@@ -54,10 +54,12 @@ fn hybrid_handshake_cost_through_the_cores() {
         let public = *server_key.public();
         let mut config = ServerConfig::new(address(), Clients::Any);
         config.suites = allowed.clone();
+        config.post_quantum_integrity = true;
         config.candidates = 1;
         let mut server = ChannelServer::new(server_key, config);
         let mut client_config = ClientConfig::new(address(), ParticipantId::new("driver").unwrap());
         client_config.suites = allowed;
+        client_config.post_quantum_integrity = true;
         let (mut start, mut answer, mut finish) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         let mut sizes = (0, 0, 0, 0);
         for round in 0..(N + 20) {
