@@ -17,6 +17,28 @@ if TYPE_CHECKING:
 Corner = Callable[..., object]
 
 
+class Split:
+    """A corner split into a prepare stage and a forward.
+
+    Called whole it is ``forward(prepare(observation), *rest)``; the native
+    runtime instead calls the two halves apart, so ``prepare`` runs outside the
+    model's lock while another batch is in its forward.
+    """
+
+    __slots__ = ("forward", "prepare")
+
+    def __init__(self, prepare: Callable[[Any], Any], forward: Corner) -> None:
+        self.prepare = prepare
+        self.forward = forward
+
+    def __call__(self, observation: object, *rest: object) -> object:
+        return self.forward(self.prepare(observation), *rest)
+
+
+def _forward_of(fn: Corner) -> Corner:
+    return fn.forward if isinstance(fn, Split) else fn
+
+
 def accepts_context(fn: Corner, base_arity: int) -> bool:
     """Whether ``fn``'s ``base_arity``-th positional parameter is a trailing ``context``.
 
@@ -27,7 +49,7 @@ def accepts_context(fn: Corner, base_arity: int) -> bool:
     ``*args`` is assumed to accept anything, including a context.
     """
     try:
-        params = list(inspect.signature(fn).parameters.values())
+        params = list(inspect.signature(_forward_of(fn)).parameters.values())
     except (TypeError, ValueError):
         return False
     if any(p.kind is p.VAR_POSITIONAL for p in params):
@@ -114,6 +136,10 @@ def _debatch(
     one-element list -- the batch of one it is being run as.
     """
     takes_context = accepts_context(batched_fn, arity)
+    if isinstance(batched_fn, Split):
+        return _debatch_split(
+            bridge, batched_fn, arity=arity, takes_context=takes_context
+        )
 
     if arity == 1:
 
@@ -140,6 +166,41 @@ def _debatch(
         return bridge.tree_unstack(batched_fn(*args), 1, chunks=True)[0]
 
     return derived_predict_chunk
+
+
+def _debatch_split(
+    bridge: ValueBridge, batched: Split, *, arity: Literal[1, 2], takes_context: bool
+) -> Split:
+    """:func:`_debatch` of a split corner: the batch of one is built before its prepare."""
+    prepare_batch = batched.prepare
+    forward = batched.forward
+
+    def prepare_one(observation: object) -> object:
+        return prepare_batch(bridge.tree_stack([observation]))
+
+    if arity == 1:
+
+        def forward_one(prepared: object, context: object = None) -> object:
+            args = (
+                (prepared, [context])
+                if takes_context and context is not None
+                else (prepared,)
+            )
+            return bridge.tree_unstack(forward(*args), 1)[0]
+
+        return Split(prepare_one, forward_one)
+
+    def forward_chunk_one(
+        prepared: object, horizon: object, context: object = None
+    ) -> object:
+        args = (
+            (prepared, horizon, [context])
+            if takes_context and context is not None
+            else (prepared, horizon)
+        )
+        return bridge.tree_unstack(forward(*args), 1, chunks=True)[0]
+
+    return Split(prepare_one, forward_chunk_one)
 
 
 def _first_frame(chunk: object) -> object:
@@ -206,6 +267,11 @@ def _dechunk(
     actually runs through.
     """
     takes_context = accepts_context(chunk_fn, 2)
+    if isinstance(chunk_fn, Split):
+        return Split(
+            chunk_fn.prepare,
+            _dechunk(chunk_fn.forward, batched=batched, native_chunk=native_chunk),
+        )
 
     def derived(observation: object, context: object = None) -> object:
         args = (

@@ -7,6 +7,7 @@ import dataclasses
 import functools
 import inspect
 import os
+import threading
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import (
     TYPE_CHECKING,
@@ -22,7 +23,7 @@ from .._load_native import load_native
 from .._upgrade import PREFETCH_LEAD, model_session, removed, removed_keyword
 from .._value_conversion import ValueBridge
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
-from ._calls import ModelCalls
+from ._calls import CLOSED_TEXT, ModelCalls
 from ._concurrency import Concurrency, check_limit, is_async, resolve_limit
 from ._construct import (
     _episode_end_hook,  # pyright: ignore[reportPrivateUsage]
@@ -33,6 +34,8 @@ from ._construct import accepts_episode_id as accepts_episode_id
 from ._construct import suppress_autoload as suppress_autoload
 from ._corners import (
     Corner,
+    Split,
+    _forward_of,  # pyright: ignore[reportPrivateUsage]
     _normalize_chunk,  # pyright: ignore[reportPrivateUsage]
     _refusing_coroutines,  # pyright: ignore[reportPrivateUsage]
     _synthesize_corners,  # pyright: ignore[reportPrivateUsage]
@@ -59,6 +62,11 @@ ActT = TypeVar("ActT")
 #: An episode-end / close hook; ``on_episode_end`` may take the ended episode's id.
 LifecycleCallback = Callable[..., None]
 PredictFn = Callable[[ObsT], ActT]
+
+
+def _split(prepare: Callable[[Any], Any], corner: Corner | None) -> Corner | None:
+    return None if corner is None else Split(prepare, corner)
+
 
 #: The four predict corners, ordered general -> specific.
 _CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
@@ -196,6 +204,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
     #: A checkpoint may set this in load(); Rust selects and validates it.
     execution_horizon: int | None = None
+    _prepares: bool = False
 
     def _overlap(
         self,
@@ -243,6 +252,57 @@ class ModelBase(Generic[ObsT, ActT]):
             cast("Callable[..., Coroutine[Any, Any, Any]]", predict)
         )
 
+    def _check_prepares(
+        self,
+        prepare: Callable[[Any], Any] | None,
+        prepare_batch: Callable[[Any], Any] | None,
+        rows: tuple[Corner | None, Corner | None],
+        batches: tuple[Corner | None, Corner | None],
+    ) -> None:
+        """Refuse a prepare stage no forward would receive, or one that cannot run alone."""
+        owner = type(self).__name__ if type(self) is not ModelBase else "Model"
+        for name, fn in (("prepare", prepare), ("prepare_batch", prepare_batch)):
+            if fn is not None and is_async(fn):
+                raise TypeError(
+                    f"{owner}.{name} cannot be async: it runs on its own thread, "
+                    "outside the model's lock"
+                )
+        if prepare is not None and all(corner is None for corner in rows):
+            raise TypeError(
+                f"{owner}.prepare prepares the observation of predict() or "
+                "predict_chunk(), and the model defines neither; define "
+                "prepare_batch() for predict_batch() or predict_chunk_batch()"
+            )
+        if prepare_batch is not None and all(corner is None for corner in batches):
+            raise TypeError(
+                f"{owner}.prepare_batch prepares the batch of predict_batch() or "
+                "predict_chunk_batch(), and the model defines neither; define "
+                "prepare() for predict() or predict_chunk()"
+            )
+        self._prepares = prepare is not None or prepare_batch is not None
+        if self._prepares and self._concurrency is not None:
+            raise TypeError(
+                f"{owner}: an async predict overlaps predict() calls, and a model with "
+                "prepare or prepare_batch overlaps its prepare with one forward "
+                "instead; define one or the other"
+            )
+
+    def _gated(self, corner: Corner | None) -> Corner | None:
+        """``corner`` with its calls through the model's gate; a prepare stage stays outside it."""
+        if not isinstance(corner, Split):
+            return self._calls.gated(corner)
+        prepare = corner.prepare
+        calls = self._calls
+        lock = self._prepare_lock
+
+        def gated_prepare(observation: object) -> object:
+            if calls.closed:
+                raise RuntimeError(CLOSED_TEXT)
+            with lock:
+                return prepare(observation)
+
+        return Split(gated_prepare, cast("Corner", calls.gated(corner.forward)))
+
     def _check_overlap(
         self, owner: str, limit: int | None, *, asynchronous: bool
     ) -> None:
@@ -270,6 +330,12 @@ class ModelBase(Generic[ObsT, ActT]):
         asynchronous = concurrency is not None and concurrency.asynchronous
         limit = resolve_limit(declared, asynchronous=asynchronous, owner=owner)
         self._check_overlap(owner, limit, asynchronous=asynchronous)
+        if self._prepares and limit > 1:
+            raise TypeError(
+                f"{owner}: concurrency overlaps predict() calls, and a model with "
+                "prepare or prepare_batch overlaps its prepare with one forward instead; "
+                "define one or the other"
+            )
         if inner_models and (asynchronous or limit > 1):
             raise TypeError(
                 f"{owner} calls inner models, which run inside one predict at a time: "
@@ -399,6 +465,8 @@ class ModelBase(Generic[ObsT, ActT]):
         # One call gate: every corner and hook call on this model runs through
         # it one at a time.
         self._calls = ModelCalls()
+        #: One prepare at a time, whichever run, bind or serve calls it.
+        self._prepare_lock = threading.Lock()
         self._bridge.ensure_available()
 
         def _overridden(method_name: str) -> Corner | None:
@@ -436,6 +504,8 @@ class ModelBase(Generic[ObsT, ActT]):
             raw_predict_chunk = corners["predict_chunk"]
             raw_predict_batch = corners["predict_batch"]
             raw_predict_chunk_batch = corners["predict_chunk_batch"]
+            raw_prepare = _overridden("prepare")
+            raw_prepare_batch = _overridden("prepare_batch")
         elif source is None:
             raise TypeError(
                 "Model() needs a predict callable, e.g. Model(lambda obs: ...), or "
@@ -460,6 +530,8 @@ class ModelBase(Generic[ObsT, ActT]):
             raw_predict_chunk = coerced.predict_chunk
             raw_predict_batch = coerced.predict_batch
             raw_predict_chunk_batch = coerced.predict_chunk_batch
+            raw_prepare = coerced.prepare
+            raw_prepare_batch = coerced.prepare_batch
             resolved_spec = coerced.spec
             coerced_on_episode_end = coerced.on_episode_end
             coerced_on_close = coerced.on_close
@@ -471,6 +543,12 @@ class ModelBase(Generic[ObsT, ActT]):
             raw_predict_batch,
             raw_predict_chunk_batch,
             concurrency,
+        )
+        self._check_prepares(
+            raw_prepare,
+            raw_prepare_batch,
+            (raw_predict, raw_predict_chunk),
+            (raw_predict_batch, raw_predict_chunk_batch),
         )
         raw_predict_chunk = _normalize_chunk(raw_predict_chunk)
         raw_predict_chunk_batch = _normalize_chunk(raw_predict_chunk_batch)
@@ -493,6 +571,13 @@ class ModelBase(Generic[ObsT, ActT]):
         raw_predict_chunk_batch = _with_episode_state(
             self._episodes, raw_predict_chunk_batch, arity=2, batched=True
         )
+
+        if raw_prepare is not None:
+            raw_predict = _split(raw_prepare, raw_predict)
+            raw_predict_chunk = _split(raw_prepare, raw_predict_chunk)
+        if raw_prepare_batch is not None:
+            raw_predict_batch = _split(raw_prepare_batch, raw_predict_batch)
+            raw_predict_chunk_batch = _split(raw_prepare_batch, raw_predict_chunk_batch)
 
         raw_predict, raw_predict_chunk, raw_predict_batch, raw_predict_chunk_batch = (
             _synthesize_corners(
@@ -519,12 +604,10 @@ class ModelBase(Generic[ObsT, ActT]):
         ):
             raise TypeError(_NATIVE_CHUNK_WITHOUT_CORNER)
 
-        self._raw_predict = cast(
-            "PredictFn[ObsT, ActT]", self._calls.gated(raw_predict)
-        )
-        self._raw_predict_chunk = self._calls.gated(raw_predict_chunk)
-        self._raw_predict_batch = self._calls.gated(raw_predict_batch)
-        self._raw_predict_chunk_batch = self._calls.gated(raw_predict_chunk_batch)
+        self._raw_predict = cast("PredictFn[ObsT, ActT]", self._gated(raw_predict))
+        self._raw_predict_chunk = self._gated(raw_predict_chunk)
+        self._raw_predict_batch = self._gated(raw_predict_batch)
+        self._raw_predict_chunk_batch = self._gated(raw_predict_chunk_batch)
         self.spec = resolved_spec
         self._policy = policy
         #: A bare predict callable, whose own attribute is its edition declaration.
@@ -772,6 +855,43 @@ class ModelBase(Generic[ObsT, ActT]):
             "predict_chunk() (per lane) or predict_batch()."
         )
 
+    def prepare(self, observation: ObsT) -> object:
+        """Optional: the CPU half of :meth:`predict` / :meth:`predict_chunk`, run apart from it.
+
+        Receives the observation :meth:`predict` would (after the adapter) and
+        returns whatever your forward takes; :meth:`predict` and
+        :meth:`predict_chunk` then receive that value in place of the
+        observation. Use it for preprocessing (tokenizing, image transforms)
+        so the runtime can run it while another call is in its forward.
+
+        It runs outside the model's lock, on its own thread: at most one batch
+        is in ``prepare`` while one is in its forward, and batches reach the
+        forward in the order they were prepared. A thread overlaps the forward
+        only while the forward releases Python's interpreter lock, which
+        PyTorch, JAX and NumPy kernels do. It must not read or change
+        per-episode model state, and it cannot be ``async``. An error here
+        fails the call as an error in :meth:`predict` would. A model with
+        ``concurrency`` or an ``async def predict`` cannot define it.
+        A run's results do not depend on whether a model defines it.
+
+        On a route without a ``spec`` (``NO_ADAPTER``, or none declared) the
+        runtime calls it right before the forward, inside the same call.
+        """
+        raise NotImplementedError("this model defines no prepare stage")
+
+    def prepare_batch(self, observations: ObsT) -> object:
+        """Optional: the CPU half of :meth:`predict_batch` / :meth:`predict_chunk_batch`.
+
+        Receives the fused batched observation :meth:`predict_batch` would
+        (leaves ``[N, ...]``) and returns whatever your batched forward takes;
+        :meth:`predict_batch` and :meth:`predict_chunk_batch` then receive that
+        value in place of the batch, and still return one action (or chunk)
+        per row. It runs like :meth:`prepare`: outside the model's lock, one
+        batch at a time, while the batch before it is in its forward, under the
+        same rules.
+        """
+        raise NotImplementedError("this model defines no batched prepare stage")
+
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         from .._editions import declared_on
@@ -958,22 +1078,49 @@ class ModelBase(Generic[ObsT, ActT]):
                     payload = tree_set(payload, placement.segments, value)
             return payload
 
-        raw_predict_takes_context = accepts_context(raw_predict, 1)
+        def prepare_of(
+            corner: Corner | None, batched: bool
+        ) -> Callable[[Any], object] | None:
+            """The neutral prepare of a split corner: its input observed, then prepared."""
+            if not isinstance(corner, Split):
+                return None
+            prepare = corner.prepare
+            if batched:
+                return lambda observations: prepare(
+                    bridge.tree_stack([observe(o) for o in observations])
+                )
+            return lambda observation: prepare(observe(observation))
+
+        prepare_fns = {
+            "prepare_fn": prepare_of(raw_predict, False),
+            "prepare_chunk_fn": prepare_of(self._raw_predict_chunk, False),
+            "prepare_batch_fn": prepare_of(self._raw_predict_batch, True),
+            "prepare_chunk_batch_fn": prepare_of(self._raw_predict_chunk_batch, True),
+        }
+
+        def forward_of(corner: Corner) -> tuple[Corner, Callable[[Any], Any]]:
+            """The call a neutral wrapper makes, and what it applies to its input first."""
+            if isinstance(corner, Split):
+                return corner.forward, lambda prepared: prepared
+            return corner, observe
+
+        predict_call, predict_input = forward_of(cast("Corner", raw_predict))
+        raw_predict_takes_context = accepts_context(predict_call, 1)
 
         def predict_neutral(
             observation: Value, context: Mapping[str, Any] | None = None
         ) -> Value:
-            decoded = cast(ObsT, observe(observation))
+            decoded = predict_input(observation)
             if context is not None and raw_predict_takes_context:
-                action = cast("Corner", raw_predict)(decoded, context)
+                action = predict_call(decoded, context)
             else:
-                action = raw_predict(decoded)
+                action = predict_call(decoded)
             return bridge.encode(action)
 
         raw_predict_chunk = self._raw_predict_chunk
         predict_chunk_neutral: Callable[..., Value] | None = None
         if raw_predict_chunk is not None:
-            chunk_fn = raw_predict_chunk
+            chunk_fn, chunk_input = forward_of(raw_predict_chunk)
             chunk_fn_takes_context = accepts_context(chunk_fn, 2)
 
             def _predict_chunk_neutral(
@@ -981,7 +1128,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 horizon: int,
                 context: Mapping[str, Any] | None = None,
             ) -> Value:
-                decoded = cast(ObsT, observe(observation))
+                decoded = chunk_input(observation)
                 if context is not None and chunk_fn_takes_context:
                     chunk = chunk_fn(decoded, horizon, context)
                 else:
@@ -990,28 +1137,47 @@ class ModelBase(Generic[ObsT, ActT]):
 
             predict_chunk_neutral = _predict_chunk_neutral
 
+        def batch_input(
+            corner: Corner,
+        ) -> Callable[[Any, list[Mapping[str, Any]]], tuple[object, int] | None]:
+            """The fused batch a batched wrapper passes on, with its row count."""
+            if isinstance(corner, Split):
+                return lambda prepared, context: (prepared, len(context))
+
+            def fused(
+                observations: Any, _context: list[Mapping[str, Any]]
+            ) -> tuple[object, int] | None:
+                if not observations:
+                    return None
+                rows = cast("list[Value]", observations)
+                return bridge.tree_stack([observe(o) for o in rows]), len(rows)
+
+            return fused
+
         raw_predict_batch = self._raw_predict_batch
         predict_batch_neutral: (
-            Callable[[list[Value], list[Mapping[str, Any]]], list[Value]] | None
+            Callable[[Any, list[Mapping[str, Any]]], list[Value]] | None
         ) = None
         if raw_predict_batch is not None:
-            batch_fn = raw_predict_batch
+            batch_fn = _forward_of(raw_predict_batch)
+            batch_fused = batch_input(raw_predict_batch)
             batch_fn_takes_context = accepts_context(batch_fn, 1)
 
             def _predict_batch_neutral(
-                observations: list[Value], context: list[Mapping[str, Any]]
+                observations: Any, context: list[Mapping[str, Any]]
             ) -> list[Value]:
-                if not observations:
+                fused = batch_fused(observations, context)
+                if fused is None:
                     return []
-                fused = bridge.tree_stack([observe(o) for o in observations])
+                batch, rows = fused
                 # `context` is row-aligned with `observations`; a
                 # fused batch may span independent episodes.
                 actions = (
-                    batch_fn(fused, context)
+                    batch_fn(batch, context)
                     if batch_fn_takes_context
-                    else batch_fn(fused)
+                    else batch_fn(batch)
                 )
-                parts = bridge.tree_unstack(actions, len(observations))
+                parts = bridge.tree_unstack(actions, rows)
                 return [bridge.encode(a) for a in parts]
 
             predict_batch_neutral = _predict_batch_neutral
@@ -1030,26 +1196,28 @@ class ModelBase(Generic[ObsT, ActT]):
 
         raw_predict_chunk_batch = self._raw_predict_chunk_batch
         predict_chunk_batch_neutral: (
-            Callable[[list[Value], int, list[Mapping[str, Any]]], list[Value]] | None
+            Callable[[Any, int, list[Mapping[str, Any]]], list[Value]] | None
         ) = None
         if raw_predict_chunk_batch is not None:
-            chunk_batch_fn = raw_predict_chunk_batch
+            chunk_batch_fn = _forward_of(raw_predict_chunk_batch)
+            chunk_batch_fused = batch_input(raw_predict_chunk_batch)
             chunk_batch_fn_takes_context = accepts_context(chunk_batch_fn, 2)
 
             def _predict_chunk_batch_neutral(
-                observations: list[Value],
+                observations: Any,
                 horizon: int,
                 context: list[Mapping[str, Any]],
             ) -> list[Value]:
-                if not observations:
+                fused = chunk_batch_fused(observations, context)
+                if fused is None:
                     return []
-                fused = bridge.tree_stack([observe(o) for o in observations])
+                batch, rows = fused
                 chunks = (
-                    chunk_batch_fn(fused, horizon, context)
+                    chunk_batch_fn(batch, horizon, context)
                     if chunk_batch_fn_takes_context
-                    else chunk_batch_fn(fused, horizon)
+                    else chunk_batch_fn(batch, horizon)
                 )
-                parts = bridge.tree_unstack(chunks, len(observations), chunks=True)
+                parts = bridge.tree_unstack(chunks, rows, chunks=True)
                 return [bridge.encode(c) for c in parts]
 
             predict_chunk_batch_neutral = _predict_chunk_batch_neutral
@@ -1073,6 +1241,7 @@ class ModelBase(Generic[ObsT, ActT]):
             native_chunk=self._native_chunk(),
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
+            **prepare_fns,
         )
         inners = [(id(part), part._install_worker()) for part in parts]
         if inners:

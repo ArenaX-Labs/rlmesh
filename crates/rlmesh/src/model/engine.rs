@@ -97,6 +97,15 @@ impl ModelHandler for AdaptedModelHandler {
     }
 
     async fn predict_chunked(&mut self, observation: ModelObservation) -> Result<PredictFrames> {
+        if self.predict.has_prepare() {
+            return self
+                .predict_grouped(vec![observation])
+                .await
+                .pop()
+                .unwrap_or_else(|| {
+                    Err(crate::Error::Internal("a predict went unanswered".into()))
+                });
+        }
         let entry = self.entry(&observation.route.env_id);
         let spec_less_horizon = if entry.is_none() {
             self.spec_less_horizon(&observation.route.env_id)
@@ -123,6 +132,10 @@ impl ModelHandler for AdaptedModelHandler {
         &mut self,
         observations: Vec<ModelObservation>,
     ) -> Vec<Result<PredictFrames>> {
+        if let Some(stage) = self.prepare_stage() {
+            let prepared = stage.prepare(observations).await;
+            return self.predict_prepared(prepared).await;
+        }
         if observations.len() <= 1 || !self.fuses_groups() {
             let mut results = Vec::with_capacity(observations.len());
             for observation in observations {

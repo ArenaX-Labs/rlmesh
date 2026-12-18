@@ -1,6 +1,8 @@
 use pyo3::prelude::*;
 use rlmesh::Error as RLMeshError;
-use rlmesh::binding::model::{EpisodeInfo, ModelObservation, PredictFn, PredictFrames};
+use rlmesh::binding::model::{
+    Corner, EpisodeInfo, ModelObservation, PredictFn, PredictFrames, Prepared,
+};
 use rlmesh_adapters::v1::Value;
 use rlmesh_spaces::SpaceValue;
 
@@ -179,6 +181,7 @@ impl PredictFn for PyPredict {
                 context.set_item("env_contract", self.envs.get(py, env_id))?;
             }
             let contract = observation.env_contract.as_ref();
+            let obs = self.prepared_arg(py, Corner::Predict, obs)?;
             let action = crate::nested::scoped(self.nested.as_ref(), episode, contract, || {
                 self.predict_fn.call1(py, (obs, context))
             })?;
@@ -328,6 +331,7 @@ impl PredictFn for PyPredict {
             let obs = space_value_to_py_neutral(py, lane, observation_space)?;
             let episode = observation.route.episodes.first();
             let context = episode_context_dict(py, episode, &self.envs)?;
+            let obs = self.prepared_arg(py, Corner::PredictChunk, obs)?;
             let chunk = crate::nested::scoped(self.nested.as_ref(), episode, contract, || {
                 predict_chunk_fn.call1(py, (obs, horizon as u32, context))
             })?;
@@ -380,6 +384,33 @@ impl PredictFn for PyPredict {
     fn on_route_release(&self, env_id: &str) -> rlmesh::Result<()> {
         self.envs.forget(env_id);
         self.on_route_reset(env_id)
+    }
+
+    fn has_prepare(&self) -> bool {
+        self.prepare_fns.any()
+    }
+
+    fn prepares(&self, corner: Corner) -> bool {
+        self.prepare_fns.get(corner).is_some()
+    }
+
+    fn prepare(
+        &self,
+        corner: Corner,
+        inputs: Vec<Value>,
+        _episodes: &[EpisodeInfo],
+    ) -> rlmesh::Result<Prepared> {
+        self.prepare_inputs(corner, inputs)
+    }
+
+    fn predict_prepared(
+        &self,
+        corner: Corner,
+        prepared: Prepared,
+        execution_horizon: u32,
+        episodes: &[EpisodeInfo],
+    ) -> rlmesh::Result<Vec<Value>> {
+        self.forward_prepared(corner, prepared, execution_horizon, episodes)
     }
 
     fn has_reset_options(&self) -> bool {
@@ -471,16 +502,20 @@ fn call_batched(
             Some(h) => fn_obj.call1(py, (list, h, contexts))?,
             None => fn_obj.call1(py, (list, contexts))?,
         };
-        let mut out = Vec::with_capacity(inputs.len());
-        for item in result.bind(py).try_iter()? {
-            let item = item?;
-            if item.is_instance_of::<pyo3::exceptions::PyBaseException>() {
-                return Err(PyErr::from_value(item));
-            }
-            out.push(decode_value(&item)?);
-        }
-        Ok(out)
+        decode_rows(result.bind(py), inputs.len())
     })
+}
+
+pub(super) fn decode_rows(result: &Bound<'_, PyAny>, rows: usize) -> PyResult<Vec<Value>> {
+    let mut out = Vec::with_capacity(rows);
+    for item in result.try_iter()? {
+        let item = item?;
+        if item.is_instance_of::<pyo3::exceptions::PyBaseException>() {
+            return Err(PyErr::from_value(item));
+        }
+        out.push(decode_value(&item)?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -503,6 +538,7 @@ mod tests {
                 predict_chunk_fn: None,
                 predict_batch_fn: Some(fail.clone_ref(py)),
                 predict_chunk_batch_fn: Some(fail),
+                prepare_fns: Default::default(),
                 allow_fusion: true,
                 stacks_batches: true,
                 native_chunk: None,

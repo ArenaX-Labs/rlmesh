@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+from typing import Any
+
+import gymnasium as gym
+import numpy as np
+import pytest
+import rlmesh
+import rlmesh.adapters as adapt
+from rlmesh.numpy import Model
+
+EPISODE_STEPS = 6
+NUM_ENVS = 3
+
+
+def _tags() -> Any:
+    return adapt.EnvTags(
+        observation={"eef_pos": adapt.StateTag(role=adapt.EEF_POS)},
+        action=adapt.Action(adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3)),
+    )
+
+
+def _spec() -> Any:
+    return adapt.ModelSpec(
+        input={"state": adapt.State(role=adapt.EEF_POS)},
+        output=adapt.Action(adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3)),
+    )
+
+
+class Drift:
+    """A vector env whose observation is the running sum of its actions."""
+
+    def __init__(self) -> None:
+        self.num_envs = NUM_ENVS
+        self.single_observation_space = gym.spaces.Dict(
+            {"eef_pos": gym.spaces.Box(-np.inf, np.inf, (3,), np.float32)}
+        )
+        self.single_action_space = gym.spaces.Box(-1.0, 1.0, (3,), np.float32)
+        self.metadata = {"autoreset_mode": "NextStep"}
+        self._pos = np.zeros((NUM_ENVS, 3), np.float32)
+        self._t = 0
+        self.actions: list[Any] = []
+
+    def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
+        _ = options
+        self._t = 0
+        start = np.arange(NUM_ENVS, dtype=np.float32)[:, None] * 0.1
+        self._pos = np.repeat(start, 3, axis=1) + np.float32((seed or 0) % 7) * 0.01
+        return {"eef_pos": self._pos.copy()}, {}
+
+    def step(self, actions: Any) -> tuple[Any, Any, Any, Any, Any]:
+        actions = np.asarray(actions, np.float32)
+        self.actions.append(actions.copy())
+        self._pos = self._pos + actions
+        self._t += 1
+        done = self._t >= EPISODE_STEPS
+        return (
+            {"eef_pos": self._pos.copy()},
+            self._pos.sum(axis=1).tolist(),
+            [done] * NUM_ENVS,
+            [False] * NUM_ENVS,
+            {},
+        )
+
+    def close(self) -> None:
+        return None
+
+
+class Prepared:
+    def __init__(self, state: Any) -> None:
+        self.state = state
+
+
+def _act(state: Any) -> Any:
+    return np.tanh(state * 0.5 - 0.1).astype(np.float32)
+
+
+class Plain(Model):
+    spec = _spec()
+
+    def predict_batch(self, observations: Any) -> Any:
+        return _act(observations["state"])
+
+    def predict_chunk_batch(self, observations: Any) -> Any:
+        first = _act(observations["state"])
+        return np.stack([first, first * 0.5], axis=1)
+
+
+class Staged(Model):
+    spec = _spec()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepared: list[tuple[int, ...]] = []
+        self.forwards = 0
+
+    def prepare_batch(self, observations: Any) -> Any:
+        self.prepared.append(observations["state"].shape)
+        return Prepared(observations["state"])
+
+    def predict_batch(self, observations: Any) -> Any:
+        assert isinstance(observations, Prepared)
+        self.forwards += 1
+        return _act(observations.state)
+
+    def predict_chunk_batch(self, observations: Any) -> Any:
+        assert isinstance(observations, Prepared)
+        self.forwards += 1
+        first = _act(observations.state)
+        return np.stack([first, first * 0.5], axis=1)
+
+
+def _run(model: Model, clock: Any = None) -> tuple[Any, list[Any]]:
+    env = Drift()
+    result = model.run(
+        adapt.tag(env, _tags(), validate=False), episodes=NUM_ENVS, clock=clock
+    )
+    return result, env.actions
+
+
+@pytest.mark.parametrize("replan_every", [1, 2])
+def test_a_batched_prepare_feeds_the_forward_and_changes_no_action(
+    replan_every: int,
+) -> None:
+    clock = rlmesh.Clock.stepped(replan_every=replan_every)
+    expected, expected_actions = _run(Plain(), clock)
+    staged = Staged()
+    result, actions = _run(staged, clock)
+
+    assert staged.prepared, "prepare_batch ran"
+    assert all(shape == (NUM_ENVS, 3) for shape in staged.prepared)
+    assert staged.forwards == len(staged.prepared)
+    assert result.mean_reward == expected.mean_reward
+    assert len(actions) == len(expected_actions)
+    for got, want in zip(actions, expected_actions, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+class RowStaged(Model):
+    spec = _spec()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepared = 0
+
+    def prepare(self, observation: Any) -> Any:
+        self.prepared += 1
+        return Prepared(observation["state"])
+
+    def predict(self, observation: Any) -> Any:
+        assert isinstance(observation, Prepared)
+        return _act(observation.state)
+
+
+def test_a_row_prepare_feeds_each_lanes_predict() -> None:
+    model = RowStaged()
+    result, actions = _run(model)
+    assert model.prepared == EPISODE_STEPS * NUM_ENVS
+    expected, expected_actions = _run(Plain())
+    assert result.mean_reward == expected.mean_reward
+    np.testing.assert_array_equal(actions[0], expected_actions[0])
+
+
+class Counter(gym.Env[Any, Any]):
+    observation_space = gym.spaces.Box(-np.inf, np.inf, (2,), np.float32)
+    action_space = gym.spaces.Discrete(2)
+
+    def __init__(self) -> None:
+        self._t = 0
+
+    def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
+        super().reset(seed=seed)
+        self._t = 0
+        return np.zeros(2, np.float32), {}
+
+    def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
+        self._t += 1
+        obs = np.array([self._t, int(action)], np.float32)
+        return obs, float(action), self._t >= 5, False, {}
+
+
+class SpecLessStaged(Model):
+    def __init__(self) -> None:
+        super().__init__()
+        self.prepared = 0
+
+    def prepare(self, observation: Any) -> Any:
+        self.prepared += 1
+        return Prepared(observation)
+
+    def predict(self, observation: Any) -> Any:
+        assert isinstance(observation, Prepared)
+        return int(observation.state[0]) % 2
+
+
+def test_a_model_without_a_spec_prepares_too() -> None:
+    model = SpecLessStaged()
+    result = model.run(Counter(), episodes=1)
+    assert model.prepared == 5
+    assert result.mean_reward == 2.0
+
+
+class BadPrepare(Staged):
+    def prepare_batch(self, observations: Any) -> Any:
+        raise ValueError("this batch cannot be prepared")
+
+
+def test_a_prepare_error_fails_the_run_as_a_predict_error_would() -> None:
+    with pytest.raises(ValueError, match="this batch cannot be prepared"):
+        _run(BadPrepare())
+
+
+def test_a_prepare_no_forward_receives_is_refused() -> None:
+    class Orphan(Model):
+        def predict(self, observation: Any) -> Any:
+            return 0
+
+        def prepare_batch(self, observations: Any) -> Any:
+            return observations
+
+    with pytest.raises(TypeError, match="prepare_batch prepares the batch"):
+        Orphan()
+
+    class OrphanRow(Model):
+        def predict_batch(self, observations: Any) -> Any:
+            return observations
+
+        def prepare(self, observation: Any) -> Any:
+            return observation
+
+    with pytest.raises(TypeError, match="prepare prepares the observation"):
+        OrphanRow()
+
+
+def test_an_async_prepare_is_refused() -> None:
+    class AsyncPrepare(Model):
+        async def prepare(self, observation: Any) -> Any:
+            return observation
+
+        def predict(self, observation: Any) -> Any:
+            return 0
+
+    with pytest.raises(TypeError, match="cannot be async"):
+        AsyncPrepare()
+
+
+def test_prepare_with_overlapping_predicts_is_refused() -> None:
+    class Overlapping(SpecLessStaged):
+        concurrency = 4
+
+    with pytest.raises(TypeError, match="overlaps its prepare with one forward"):
+        Overlapping().run(Counter(), episodes=1)
+
+
+def test_a_wrapped_policy_prepare_is_used() -> None:
+    class Policy:
+        def __init__(self) -> None:
+            self.prepared = 0
+
+        def prepare(self, observation: Any) -> Any:
+            self.prepared += 1
+            return Prepared(observation)
+
+        def predict(self, observation: Any) -> Any:
+            assert isinstance(observation, Prepared)
+            return 1
+
+    policy = Policy()
+    result = rlmesh.Model(policy).run(Counter(), episodes=1)
+    assert policy.prepared == 5
+    assert result.mean_reward == 5.0

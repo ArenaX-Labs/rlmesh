@@ -45,40 +45,47 @@ impl PyPredict {
             }
             if !served.is_empty() {
                 let total: usize = served.iter().map(|(_, lanes, _)| lanes).sum();
-                let called = match horizon {
-                    Some(h) => self
-                        .predict_chunk_batch_fn
-                        .as_ref()
-                        .expect("chunk bucket needs predict_chunk_batch")
-                        .call1(py, (inputs, h, contexts)),
-                    None => self
-                        .predict_batch_fn
-                        .as_ref()
-                        .expect("batch bucket needs predict_batch")
-                        .call1(py, (inputs, contexts)),
-                }
-                .and_then(|result| {
-                    result
-                        .bind(py)
-                        .try_iter()?
-                        .collect::<PyResult<Vec<Bound<'_, PyAny>>>>()
-                })
-                .map_err(|err| self.internal(err))
-                .and_then(|items| {
-                    let corner = if horizon.is_some() {
-                        "predict_chunk_batch"
-                    } else {
-                        "predict_batch"
-                    };
-                    if items.len() == total {
-                        Ok(items)
-                    } else {
-                        Err(RLMeshError::model(format!(
-                            "{corner} returned {} results for {total} lanes",
-                            items.len()
-                        )))
-                    }
-                });
+                let corner = if horizon.is_some() {
+                    rlmesh::binding::model::Corner::PredictChunkBatch
+                } else {
+                    rlmesh::binding::model::Corner::PredictBatch
+                };
+                let called = self
+                    .prepared_arg(py, corner, inputs.into_any())
+                    .and_then(|inputs| match horizon {
+                        Some(h) => self
+                            .predict_chunk_batch_fn
+                            .as_ref()
+                            .expect("chunk bucket needs predict_chunk_batch")
+                            .call1(py, (inputs, h, contexts)),
+                        None => self
+                            .predict_batch_fn
+                            .as_ref()
+                            .expect("batch bucket needs predict_batch")
+                            .call1(py, (inputs, contexts)),
+                    })
+                    .and_then(|result| {
+                        result
+                            .bind(py)
+                            .try_iter()?
+                            .collect::<PyResult<Vec<Bound<'_, PyAny>>>>()
+                    })
+                    .map_err(|err| self.internal(err))
+                    .and_then(|items| {
+                        let corner = if horizon.is_some() {
+                            "predict_chunk_batch"
+                        } else {
+                            "predict_batch"
+                        };
+                        if items.len() == total {
+                            Ok(items)
+                        } else {
+                            Err(RLMeshError::model(format!(
+                                "{corner} returned {} results for {total} lanes",
+                                items.len()
+                            )))
+                        }
+                    });
                 match called {
                     Ok(items) => {
                         let mut items = items.into_iter();

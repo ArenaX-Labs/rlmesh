@@ -33,8 +33,9 @@ class CoercedModel(NamedTuple):
     called with the ended episode's id when its signature takes one
     (``reset(self, episode_id)``), and with nothing when it does not. The
     three optional corners (``predict_chunk`` / ``predict_batch`` /
-    ``predict_chunk_batch``) are picked up from a duck-typed policy when it
-    defines them, so they feed the same corner synthesis a ``Model`` subclass's do.
+    ``predict_chunk_batch``) and the prepare stages (``prepare`` /
+    ``prepare_batch``) are picked up from a duck-typed policy when it defines
+    them, so they feed the same corner synthesis a ``Model`` subclass's do.
     """
 
     predict: Callable[[Any], Any]
@@ -45,6 +46,8 @@ class CoercedModel(NamedTuple):
     predict_chunk: Callable[..., Any] | None = None
     predict_batch: Callable[..., Any] | None = None
     predict_chunk_batch: Callable[..., Any] | None = None
+    prepare: Callable[[Any], Any] | None = None
+    prepare_batch: Callable[[Any], Any] | None = None
 
 
 def coerce_model(
@@ -74,6 +77,8 @@ def coerce_model(
             predict_chunk=getattr(inst, "predict_chunk", None),
             predict_batch=getattr(inst, "predict_batch", None),
             predict_chunk_batch=getattr(inst, "predict_chunk_batch", None),
+            prepare=getattr(inst, "prepare", None),
+            prepare_batch=getattr(inst, "prepare_batch", None),
         )
     if callable(source):
         return CoercedModel(
