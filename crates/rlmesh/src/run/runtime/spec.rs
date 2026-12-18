@@ -24,6 +24,12 @@ pub const ENV_REQUIRES_EPISODE_CAP_KEY: &str = "rlmesh.env.v1.requires_episode_c
 /// runtime never reads it.
 pub const ENV_RENDER_PARAMS_KEY: &str = "rlmesh.env.v1.render_params";
 
+/// Contract metadata key under which an env declares its step rate: how many times it steps per
+/// second of the world it simulates, a positive number. A run turns a time-valued clock setting
+/// (`replan_every="100ms"`) into ticks at this rate. A display rate such as Gymnasium's
+/// `render_fps` is not it. Mirrored in Python as `rlmesh.ENV_TICK_HZ_KEY`.
+pub const ENV_TICK_HZ_KEY: &str = "rlmesh.env.v1.tick_hz";
+
 /// Whether `contract` declared [`ENV_REQUIRES_EPISODE_CAP_KEY`] as `true`.
 pub fn requires_episode_cap(contract: &EnvContract) -> bool {
     contract

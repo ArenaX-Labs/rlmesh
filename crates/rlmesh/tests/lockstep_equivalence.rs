@@ -470,3 +470,48 @@ fn a_stacked_model_runs_under_an_inference_delay_below_the_horizon_and_refuses_o
         );
     }
 }
+
+struct SingleCatalogPolicy;
+
+impl Policy for SingleCatalogPolicy {
+    const CORNERS: Corners = Corners::PREDICT;
+
+    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
+        CatalogPolicy {
+            log: Arc::default(),
+        }
+        .action(&observation, 1)
+    }
+}
+
+#[test]
+#[ignore = "expected failure: a model with no predict_chunk replans every tick, so a latency \
+            below replan_every still reads the reset observation for its second chunk, and the \
+            run fails mid-episode (observation history is not consecutive: step 0 arrived after \
+            step 0) because the history rule checks the asked schedule, not the one run"]
+fn an_unchunked_stacked_model_is_refused_a_latency_that_rereads_the_reset() {
+    let rt = runtime();
+    let address = serve(&rt, CatalogEnv::new(1, AutoresetMode::Disabled, false));
+    let spec = CATALOG_MODEL_SPEC.replacen(r#""width": 4}"#, r#""width": 4, "stack": 2}"#, 1);
+    let model = Model::new(
+        SingleCatalogPolicy,
+        ModelOptions {
+            spec: Some(ModelSpec::from_json(&spec).unwrap().into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let result = model.run(
+        address.as_str(),
+        RunOptions {
+            episodes: Some(1),
+            seeds: Some(vec![1]),
+            clock: Clock::stepped().replan_every(8).latency(2).into(),
+            ..Default::default()
+        },
+    );
+    model.close().unwrap();
+    drop(rt);
+    let refused = result.unwrap_err().to_string();
+    assert!(refused.contains("reads observation history"), "{refused}");
+}

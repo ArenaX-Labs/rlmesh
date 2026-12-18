@@ -696,6 +696,16 @@ class ModelBase(Generic[ObsT, ActT]):
             explicit, loaded, timing, self._native_chunk()
         )
 
+    def _default_horizon(self, clock: Clock | None) -> int | None:
+        """The model's own cadence for a run on ``clock``, else ``None``.
+
+        ``None`` when the clock names its own: an explicit ``replan_every``
+        wins, and a served model is not asked for its default.
+        """
+        if clock is not None and not clock._follows_model_cadence:
+            return None
+        return self._execution_horizon(None)
+
     def _native_chunk(self) -> int | None:
         """The native chunk K, read once after ``load()`` (see :meth:`_finish_load`)."""
         return self._loaded_native_chunk
@@ -1402,7 +1412,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     max_episode_steps=max_episode_steps,
                     max_episode_seconds=max_episode_seconds,
                     clock=clock,
-                    default_horizon=self._execution_horizon(None),
+                    default_horizon=self._default_horizon(clock),
                     trial_index_base=trial_index_base,
                     close_env=close_env,
                 ),
@@ -1525,7 +1535,11 @@ class ModelBase(Generic[ObsT, ActT]):
 
         self._calls.check_open("run_routes()")
         self._require_device_support()
-        horizon = self._execution_horizon(None)
+        own_cadence = [
+            options.get("clock") is None or options["clock"]._follows_model_cadence
+            for _, options in routes
+        ]
+        horizon = self._execution_horizon(None) if any(own_cadence) else None
         self._workflow_edition()
         native_routes: list[tuple[object, dict[str, Any]]] = [
             (
@@ -1534,9 +1548,9 @@ class ModelBase(Generic[ObsT, ActT]):
                     env,
                     NativeRunContext(trust=bool(self._trust_entrypoints)),
                 ),
-                {**options, "default_horizon": horizon},
+                {**options, "default_horizon": horizon if own else None},
             )
-            for env, options in routes
+            for (env, options), own in zip(routes, own_cadence, strict=True)
         ]
         # Each route's target swaps the model's run state on its own thread;
         # the state from before the call stays.

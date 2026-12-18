@@ -297,10 +297,11 @@ class RunResult:
         Experimental. The episodes in order, indexed afresh from 0 (each keeps
         its seed, trial ordinal and end reason), the telemetry merged per series
         as :meth:`load` merges workloads, each advisory once, the first stop
-        reason and the first route's clock. Joins the per-route results of :meth:`Model.run_routes
-        <rlmesh.Model.run_routes>`.
+        reason, and the routes' clock: theirs when every route followed the same
+        one, else the first route's with a note naming each route's. Joins the
+        per-route results of :meth:`Model.run_routes <rlmesh.Model.run_routes>`.
         """
-        from .._rlmesh import merge_telemetry
+        from .._rlmesh import merge_clocks, merge_telemetry
 
         results = list(results)
         episodes = [e for result in results for e in result.episodes]
@@ -316,7 +317,7 @@ class RunResult:
             stop_reason=next(
                 (r.stop_reason for r in results if r.stop_reason is not None), None
             ),
-            clock=next((r.clock for r in results if r.clock is not None), None),
+            clock=merge_clocks([r.clock for r in results]),
         )
 
     def __repr__(self) -> str:

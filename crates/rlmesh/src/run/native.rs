@@ -169,6 +169,7 @@ pub(crate) async fn run_route(
         stepped,
         default_replan,
         model_chunk: native_chunk,
+        has_chunk,
     };
     clock.check_known()?;
     let make_handler: MakeHandler = match model {
@@ -213,13 +214,7 @@ pub(crate) async fn run_route(
             && replan_every > 1
             && has_chunk == Some(false)
         {
-            crate::warnings::warn(
-                crate::WarningCategory::UserWarning,
-                format!(
-                    "replan_every={replan_every} was requested but the model defines no \
-                     predict_chunk(); running un-chunked."
-                ),
-            )?;
+            crate::clock::unchunked_warning(replan_every)?;
         }
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let plan = Plan {

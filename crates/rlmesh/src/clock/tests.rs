@@ -4,7 +4,7 @@ use super::*;
 
 fn inputs(tick_hz: Option<f64>) -> ClockInputs {
     ClockInputs {
-        tick_hz,
+        declared_hz: Ok(tick_hz),
         env_chunk: 1,
         model_chunk: Some(16),
         default_replan: 4,
@@ -40,8 +40,10 @@ fn a_time_without_a_declared_tick_rate_is_refused_naming_the_setting() {
     assert!(refused.contains(
         "replan_every=100 ms is a time, but the env declares no tick rate to turn it into ticks"
     ));
-    assert!(refused.contains("latency=20 ms is a time"));
-    assert!(refused.contains("metadata[\"render_fps\"]"));
+    assert!(refused.contains("Ticks always work: give replan_every in ticks"));
+    assert!(refused.contains("metadata[\"rlmesh.env.v1.tick_hz\"]"));
+    assert!(refused.contains("Clock.stepped(..., tick_hz=...)"));
+    assert!(refused.ends_with("latency=20 ms is a time too; give it in ticks"));
 }
 
 #[test]
@@ -115,22 +117,316 @@ fn a_clock_prints_as_it_was_built() {
         "Clock.wall(replan_every=\"100ms\")"
     );
     assert_eq!(Clock::from(Clock::wall()).name(), "wall");
+    assert_eq!(
+        Clock::from(
+            Clock::stepped()
+                .replan_every(Duration::from_millis(100))
+                .tick_hz(20.0)
+        )
+        .to_string(),
+        "Clock.stepped(replan_every=\"100ms\", tick_hz=20)"
+    );
+}
+
+fn contract_with(key: &str, value: rlmesh_spaces::meta::MetaValue) -> rlmesh_spaces::EnvContract {
+    rlmesh_spaces::EnvContract {
+        metadata: Some([(key.to_string(), value)].into_iter().collect()),
+        ..Default::default()
+    }
 }
 
 #[test]
-fn the_tick_rate_is_a_positive_render_fps() {
+fn the_tick_rate_is_the_declared_step_rate_and_never_render_fps() {
     use rlmesh_spaces::meta::MetaValue;
-    let mut contract = rlmesh_spaces::EnvContract::default();
-    assert_eq!(tick_rate(&contract), None);
+    assert_eq!(
+        declared_tick_hz(&rlmesh_spaces::EnvContract::default()),
+        Ok(None)
+    );
+    assert_eq!(
+        declared_tick_hz(&contract_with("render_fps", MetaValue::Int(30))),
+        Ok(None)
+    );
     for (value, expected) in [
-        (MetaValue::Int(50), Some(50.0)),
-        (MetaValue::Float(12.5), Some(12.5)),
-        (MetaValue::Int(0), None),
-        (MetaValue::String("50".into()), None),
+        (MetaValue::Int(20), Some(20.0)),
+        (MetaValue::Float(66.5), Some(66.5)),
     ] {
-        contract.metadata = Some([(TICK_RATE_KEY.to_string(), value)].into_iter().collect());
-        assert_eq!(tick_rate(&contract), expected);
+        let contract = contract_with(crate::ENV_TICK_HZ_KEY, value);
+        assert_eq!(declared_tick_hz(&contract), Ok(expected));
     }
+    for bad in [
+        MetaValue::Int(0),
+        MetaValue::Float(-5.0),
+        MetaValue::String("20".into()),
+    ] {
+        let why = declared_tick_hz(&contract_with(crate::ENV_TICK_HZ_KEY, bad)).unwrap_err();
+        assert!(
+            why.contains("not a positive number of steps per second"),
+            "{why}"
+        );
+    }
+}
+
+fn plan(stepped: Stepped, has_chunk: Option<bool>) -> ClockPlan {
+    ClockPlan {
+        stepped,
+        default_replan: 1,
+        model_chunk: None,
+        has_chunk,
+    }
+}
+
+#[test]
+fn a_render_fps_env_refuses_a_time_and_a_declared_one_resolves_it_at_its_step_rate() {
+    use rlmesh_spaces::meta::MetaValue;
+    let clock = plan(
+        Clock::stepped().replan_every(Duration::from_millis(100)),
+        None,
+    );
+    let pendulum = contract_with("render_fps", MetaValue::Int(30));
+    let refused = clock.resolve(&pendulum).unwrap_err().to_string();
+    assert!(
+        refused.contains("the env declares no tick rate"),
+        "{refused}"
+    );
+    let declared = contract_with(crate::ENV_TICK_HZ_KEY, MetaValue::Int(20));
+    let summary = clock.resolve(&declared).unwrap().1;
+    assert_eq!((summary.replan_every, summary.tick_hz), (2, Some(20.0)));
+    assert!(
+        summary
+            .to_string()
+            .starts_with("clock     stepped, 20 Hz ticks (env)\n")
+    );
+}
+
+#[test]
+fn a_given_tick_rate_stands_in_for_an_env_that_declares_none_and_never_contradicts_one() {
+    use rlmesh_spaces::meta::MetaValue;
+    let given = Clock::stepped()
+        .replan_every(Duration::from_millis(100))
+        .tick_hz(20.0);
+    let summary = plan(given, None)
+        .resolve(&rlmesh_spaces::EnvContract::default())
+        .unwrap()
+        .1;
+    assert_eq!((summary.replan_every, summary.tick_hz_given), (2, true));
+    assert!(
+        summary
+            .to_string()
+            .starts_with("clock     stepped, 20 Hz ticks (given)\n")
+    );
+    let agrees = contract_with(crate::ENV_TICK_HZ_KEY, MetaValue::Float(20.0));
+    let summary = plan(given, None).resolve(&agrees).unwrap().1;
+    assert!(!summary.tick_hz_given);
+    let contradicts = contract_with(crate::ENV_TICK_HZ_KEY, MetaValue::Int(30));
+    let refused = plan(given, None)
+        .resolve(&contradicts)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        refused,
+        "tick_hz=20 contradicts the env's declared step rate of 30 Hz \
+         (metadata[\"rlmesh.env.v1.tick_hz\"]); drop tick_hz, which only stands in for an env \
+         that declares none"
+    );
+    let ticks_only = plan(Clock::stepped().replan_every(3).tick_hz(20.0), None);
+    assert!(
+        ticks_only
+            .resolve(&contradicts)
+            .unwrap_err()
+            .to_string()
+            .contains("contradicts")
+    );
+    for bad in [0.0, -1.0, f64::NAN] {
+        let refused = plan(Clock::stepped().tick_hz(bad), None)
+            .resolve(&rlmesh_spaces::EnvContract::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("is not a positive number of steps per second"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_declaration_refuses_only_a_run_that_needs_the_rate() {
+    use rlmesh_spaces::meta::MetaValue;
+    let bad = contract_with(crate::ENV_TICK_HZ_KEY, MetaValue::String("fast".into()));
+    let ticks = plan(Clock::stepped().replan_every(1), None).resolve(&bad);
+    assert_eq!(ticks.unwrap().1.tick_hz, None);
+    let refused = plan(Clock::stepped().latency(Duration::from_millis(10)), None)
+        .resolve(&bad)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.starts_with("the env declares metadata"),
+        "{refused}"
+    );
+    assert!(!refused.contains("declares no tick rate"), "{refused}");
+}
+
+#[test]
+fn a_time_within_half_a_microsecond_of_a_tick_count_is_that_count() {
+    let resolve = |time: Duration, hz: f64| {
+        Clock::stepped()
+            .replan_every(time)
+            .resolve(&inputs(Some(hz)))
+            .map(|(schedule, _)| schedule.replan_every())
+    };
+    assert_eq!(resolve(Duration::from_micros(33_333), 30.0).unwrap(), 1);
+    assert_eq!(resolve(Duration::from_micros(333_333), 30.0).unwrap(), 10);
+    assert_eq!(resolve(Duration::from_millis(15), 1.0 / 0.015).unwrap(), 1);
+    assert_eq!(
+        resolve(Duration::from_millis(150), 1.0 / 0.015).unwrap(),
+        10
+    );
+    assert!(resolve(Duration::from_micros(33_330), 30.0).is_err());
+}
+
+#[test]
+fn a_refused_time_suggests_tick_counts_that_are_themselves_accepted() {
+    let refused = |name: &str, time: Duration, hz: f64| {
+        let clock = match name {
+            "replan_every" => Clock::stepped().replan_every(time),
+            _ => Clock::stepped().replan_every(4).latency(time),
+        };
+        clock.resolve(&inputs(Some(hz))).unwrap_err().to_string()
+    };
+    assert_eq!(
+        refused("replan_every", Duration::from_millis(20), 30.0),
+        "replan_every=20 ms is shorter than one tick at 30 Hz; give replan_every=1 (33.333 ms)"
+    );
+    assert_eq!(
+        refused("latency", Duration::from_micros(1), 50.0),
+        "latency=0.001 ms is shorter than one tick at 50 Hz; give latency=0 (0 ms) or \
+         latency=1 (20 ms)"
+    );
+    assert_eq!(
+        refused("replan_every", Duration::from_secs(100_000_000), 50.0),
+        "replan_every=100000000000 ms is 5000000000 ticks at 50 Hz, more than the 4294967295 \
+         ticks a setting holds"
+    );
+    let message = refused("replan_every", Duration::from_millis(150), 15.0);
+    for suggestion in ["replan_every=2", "replan_every=3"] {
+        assert!(message.contains(suggestion), "{message}");
+        let ticks: u32 = suggestion["replan_every=".len()..].parse().unwrap();
+        assert!(
+            Clock::stepped()
+                .replan_every(ticks)
+                .resolve(&inputs(Some(15.0)))
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn a_model_with_no_chunked_predict_reports_the_cadence_it_ran_and_why() {
+    let summary = plan(Clock::stepped().replan_every(8).latency(2), Some(false))
+        .resolve(&contract_with(
+            crate::ENV_TICK_HZ_KEY,
+            rlmesh_spaces::meta::MetaValue::Int(50),
+        ))
+        .unwrap()
+        .1;
+    assert_eq!((summary.replan_every, summary.latency), (1, 1));
+    assert_eq!(
+        summary.to_string(),
+        "clock     stepped, 50 Hz ticks (env)\n\
+         replan    every 1 tick (20 ms); model chunk not declared; env chunk 1\n\
+         latency   1 tick simulated (20 ms)\n\
+         late      never (the world waits)\n\
+         note      the model defines no predict_chunk(), so it replanned every tick: \
+         replan_every=8 ran as 1 and latency=2 as 1"
+    );
+    let chunked = plan(Clock::stepped().replan_every(8).latency(2), Some(true))
+        .resolve(&rlmesh_spaces::EnvContract::default())
+        .unwrap()
+        .1;
+    assert_eq!(
+        (chunked.replan_every, chunked.latency, chunked.note),
+        (8, 2, None)
+    );
+}
+
+#[test]
+fn a_time_with_a_given_rate_is_checked_before_the_run_connects() {
+    let clock = Clock::stepped()
+        .replan_every(Duration::from_millis(200))
+        .latency(Duration::from_millis(300))
+        .tick_hz(20.0);
+    let early = ClockPlan {
+        model_chunk: Some(16),
+        ..plan(clock, Some(true))
+    };
+    assert_eq!(early.known_replan(), Some(4));
+    let refused = early.check_known().unwrap_err().to_string();
+    assert!(
+        refused.starts_with("latency=6 ticks exceeds replan_every=4 ticks"),
+        "{refused}"
+    );
+    let declared = plan(
+        Clock::stepped().replan_every(Duration::from_millis(200)),
+        None,
+    );
+    assert_eq!(declared.known_replan(), None);
+    assert!(declared.check_known().is_ok());
+}
+
+#[test]
+fn a_refusal_names_what_the_caller_wrote() {
+    let refused = Clock::stepped()
+        .replan_every(Duration::from_millis(100))
+        .latency(Duration::from_millis(150))
+        .resolve(&inputs(Some(20.0)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.ends_with(
+            "(replan_every=\"100ms\" is 2 ticks at 20 Hz; latency=\"150ms\" is 3 ticks at 20 Hz)"
+        ),
+        "{refused}"
+    );
+    let unset = Clock::stepped()
+        .latency(5)
+        .resolve(&inputs(None))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        unset
+            .ends_with("(replan_every was not given, so it is the model's own cadence of 4 ticks)"),
+        "{unset}"
+    );
+    let written = Clock::stepped()
+        .replan_every(2)
+        .latency(3)
+        .resolve(&inputs(None))
+        .unwrap_err()
+        .to_string();
+    assert!(!written.contains('('), "{written}");
+}
+
+#[test]
+fn merged_clocks_keep_a_shared_clock_and_name_each_one_that_differs() {
+    let at = |replan_every: u32, hz: f64| {
+        Clock::stepped()
+            .replan_every(replan_every)
+            .resolve(&inputs(Some(hz)))
+            .unwrap()
+            .1
+    };
+    let (a, b) = (at(2, 20.0), at(3, 30.0));
+    assert_eq!(merge_clocks([Some(&a), Some(&a)]), Some(a.clone()));
+    assert_eq!(merge_clocks([None, None]), None);
+    let merged = merge_clocks([Some(&a), Some(&b), None]).unwrap();
+    assert_eq!(merged.replan_every, 2);
+    assert_eq!(
+        merged.note.as_deref(),
+        Some(
+            "the routes followed different clocks, so this is the first one's: route 0: \
+             replan every 2 ticks, latency 0 ticks at 20 Hz; route 1: replan every 3 ticks, \
+             latency 0 ticks at 30 Hz; route 2: no clock"
+        )
+    );
 }
 
 #[test]
@@ -156,4 +452,17 @@ fn a_span_parses_ticks_or_a_time_with_its_unit() {
             "{bad}: {refused}"
         );
     }
+}
+
+#[test]
+fn a_described_rate_fills_a_contract_that_declares_none_and_never_overrides_one() {
+    use rlmesh_spaces::meta::MetaValue;
+    let mut bare = rlmesh_spaces::EnvContract::default();
+    adopt_tick_hz(&mut bare, 0.0);
+    assert_eq!(declared_tick_hz(&bare), Ok(None));
+    adopt_tick_hz(&mut bare, 20.0);
+    assert_eq!(declared_tick_hz(&bare), Ok(Some(20.0)));
+    let mut own = contract_with(crate::ENV_TICK_HZ_KEY, MetaValue::Int(30));
+    adopt_tick_hz(&mut own, 20.0);
+    assert_eq!(declared_tick_hz(&own), Ok(Some(30.0)));
 }

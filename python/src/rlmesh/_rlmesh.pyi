@@ -46,6 +46,7 @@ __all__ = [
     "ENV_RENDER_PARAMS_KEY",
     "ENV_REQUIRES_EPISODE_CAP_KEY",
     "ENV_RESET_OPTIONS_KEY",
+    "ENV_TICK_HZ_KEY",
     "EnvContract",
     "GRIPPER_POS",
     "HEAD",
@@ -110,6 +111,7 @@ __all__ = [
     "launch_identity",
     "launched_address",
     "load_run_result",
+    "merge_clocks",
     "merge_telemetry",
     "model_answers",
     "model_describe",
@@ -161,6 +163,7 @@ ENV_METADATA_KEY: builtins.str
 ENV_RENDER_PARAMS_KEY: builtins.str
 ENV_REQUIRES_EPISODE_CAP_KEY: builtins.str
 ENV_RESET_OPTIONS_KEY: builtins.str
+ENV_TICK_HZ_KEY: builtins.str
 GRIPPER_POS: builtins.str
 HEAD: builtins.str
 IMAGE_LAYOUTS: builtins.list[builtins.str]
@@ -387,20 +390,30 @@ class Clock:
     its clock gives a meaning to.
     
     ``replan_every`` and ``latency`` take ticks (an ``int``) or a time (a
-    string such as ``"100ms"`` or ``"0.1s"``, or a ``datetime.timedelta``). A
-    time is turned into ticks at the env's tick rate when the run connects,
-    and refused when the env declares none; an env declares its tick rate as
-    ``metadata["render_fps"]``.
+    string such as ``"100ms"`` or ``"0.1s"``, or a ``datetime.timedelta``).
+    Ticks always work. A time is turned into ticks at the env's tick rate, its
+    step rate: the env declares it as ``metadata[rlmesh.ENV_TICK_HZ_KEY]``
+    (``tick_hz`` on an :class:`~rlmesh.EnvFactory`), or the clock gives it as
+    ``tick_hz`` for an env that declares none. A display rate such as
+    Gymnasium's ``render_fps`` is not it.
+    
+    ``Clock.wall`` is experimental: no entry point accepts it yet.
     """
     @property
     def name(self) -> builtins.str:
         r"""
         ``"stepped"`` or ``"wall"``.
         """
+    @property
+    def _follows_model_cadence(self) -> builtins.bool:
+        r"""
+        Whether a run on this clock replans at the model's own cadence: a
+        stepped clock that leaves ``replan_every`` unset.
+        """
     def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
     def __hash__(self) -> builtins.int: ...
     @staticmethod
-    def stepped(*, replan_every: int | str | datetime.timedelta | None = None, latency: int | str | datetime.timedelta | None = None) -> Clock:
+    def stepped(*, replan_every: int | str | datetime.timedelta | None = None, latency: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None) -> Clock:
         r"""
         The stepped clock: the runner advances the ticks and the world waits
         for the model.
@@ -413,17 +426,19 @@ class Clock:
         takes effect, while the chunk before it plays. Unset, 0. It may not
         exceed ``replan_every``, nor equal it for a model that reads
         observation history. A run with a latency is not comparable to one
-        without.
+        without. ``tick_hz`` is the env's step rate, in steps per second, for an
+        env that declares none: a run refuses one that contradicts the env's.
         """
     @staticmethod
-    def wall(*, replan_every: int | str | datetime.timedelta | None = None) -> Clock:
+    def wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: typing.Optional[builtins.float] = None) -> Clock:
         r"""
         The wall clock: the world advances the ticks whether or not the model
         has answered, so latency is real and a chunk that arrives late loses
         its elapsed head. ``replan_every`` is how often a chunk starts.
         
-        :meth:`Model.run` does not run it yet: a wall-clock robot runs through
-        :class:`rlmesh.realtime.Controller`, an opt-in preview.
+        Experimental: accepted by no entry point yet. :meth:`Model.run` refuses
+        it; a wall-clock robot runs through :class:`rlmesh.realtime.Controller`,
+        an opt-in preview.
         """
     def __repr__(self) -> builtins.str: ...
 
@@ -442,13 +457,27 @@ class ClockSummary:
     @property
     def tick_hz(self) -> typing.Optional[builtins.float]:
         r"""
-        The env's tick rate in ticks per second, or ``None`` when it declares
-        none.
+        The tick rate in ticks per second, or ``None`` when the env declares
+        none and the clock gives none.
+        """
+    @property
+    def tick_hz_given(self) -> builtins.bool:
+        r"""
+        ``True`` when the clock gave the tick rate (``tick_hz``) for an env
+        that declares none.
+        """
+    @property
+    def note(self) -> typing.Optional[builtins.str]:
+        r"""
+        Why the run followed other settings than the clock asked for (a model
+        with no ``predict_chunk`` replans every tick), or how merged runs'
+        clocks differ; ``None`` otherwise.
         """
     @property
     def replan_every(self) -> builtins.int:
         r"""
-        Ticks between replans: the actions run from each chunk.
+        Ticks between replans, as the run followed them: the actions run from
+        each chunk.
         """
     @property
     def model_chunk(self) -> typing.Optional[builtins.int]:
@@ -463,7 +492,8 @@ class ClockSummary:
     @property
     def latency(self) -> builtins.int:
         r"""
-        Ticks each chunk after an episode's first was charged.
+        Ticks each chunk after an episode's first was charged, as the run
+        followed them.
         """
     def __str__(self) -> builtins.str: ...
     def __repr__(self) -> builtins.str: ...
@@ -1445,6 +1475,12 @@ def launch_identity() -> tuple[str, str]: ...
 def launched_address(identity: str, session: str, participant: str | None = None) -> str: ...
 
 def load_run_result(paths: list[str]) -> dict[str, typing.Any]: ...
+
+def merge_clocks(clocks: typing.Sequence[typing.Optional[ClockSummary]]) -> typing.Optional[ClockSummary]:
+    r"""
+    The clock of several results merged into one: theirs when every result
+    followed the same clock, else the first's with a note naming each.
+    """
 
 def merge_telemetry(rows: list[dict[str, typing.Any]]) -> list[dict[str, typing.Any]]: ...
 

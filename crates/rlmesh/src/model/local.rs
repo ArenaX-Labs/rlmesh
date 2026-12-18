@@ -47,6 +47,7 @@ where
         stepped,
         default_replan: 1,
         model_chunk: None,
+        has_chunk: None,
     };
     clock.check_known()?;
     if episodes == 0 {

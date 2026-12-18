@@ -33,7 +33,7 @@ pub struct Route<'a> {
     /// The env this route drives.
     pub env: EnvTarget<'a>,
     /// This route's options: its episode budget or seeds, step and time
-    /// caps, execution horizon, first trial ordinal, hooks and cancellation.
+    /// caps, clock, first trial ordinal, hooks and cancellation.
     pub options: RunOptions<'a>,
     /// Derive each episode's reset seed from this base, the seed key and the
     /// episode's trial slot (`trial_index_base` + the route's slot), so
@@ -130,7 +130,7 @@ pub fn run_routes_prepared(
 /// Several results as one: episodes in order, indexed afresh from 0 (each
 /// keeps its seed, trial ordinal and end reason), telemetry merged per series as
 /// [`RunResult::load`] merges workloads, advisories once each, the first
-/// stop reason, and the first route's clock.
+/// stop reason, and the routes' clock ([`merge_clocks`](crate::clock::merge_clocks)).
 pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> RunResult {
     let results: Vec<&RunResult> = results.into_iter().collect();
     let episodes = results
@@ -153,7 +153,7 @@ pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> Ru
         telemetry: super::report::merge_telemetry(results.iter().flat_map(|r| &r.telemetry)),
         advisories,
         stop_reason: results.iter().find_map(|r| r.stop_reason.clone()),
-        clock: results.iter().find_map(|r| r.clock.clone()),
+        clock: crate::clock::merge_clocks(results.iter().map(|r| r.clock.as_ref())),
     }
 }
 

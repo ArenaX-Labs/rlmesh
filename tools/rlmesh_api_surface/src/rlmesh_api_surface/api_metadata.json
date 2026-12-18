@@ -346,7 +346,12 @@
       "description": "This build's identity: package version, protocol generation, session wire revision, workflow edition, and how the build was made."
     },
     "rlmesh.Clock": {
-      "description": "Who advances a run's ticks, how often the model replans, and what lateness costs: Clock.stepped(replan_every=, latency=) or Clock.wall(replan_every=), passed to Model.run as clock=."
+      "description": "Who advances a run's ticks, how often the model replans, and what lateness costs: Clock.stepped(replan_every=, latency=, tick_hz=), passed to Model.run as clock=; Clock.wall is experimental and accepted by no entry point yet.",
+      "members": {
+        "wall": {
+          "stability": "Experimental"
+        }
+      }
     },
     "rlmesh.ClockSummary": {
       "description": "The clock a run followed, resolved against its env and model; RunResult.clock, printed as a four-line summary."
@@ -772,6 +777,10 @@
           "stability": "Experimental",
           "capability": "env.factory.params"
         },
+        "tick_hz": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
         "tag_params": {
           "capability": "env.factory.variants",
           "conformance_exempt": "Read only with tag_params, which needs discriminated tags; that scenario comes with the factory variants rework."
@@ -823,6 +832,10 @@
           "capability": "env.factory.params"
         },
         "requires_episode_cap": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
+        "tick_hz": {
           "stability": "Experimental",
           "capability": "env.factory.params"
         },
@@ -1048,13 +1061,14 @@
     "rlmesh.adapters.specs.vocabularies",
     "rlmesh.adapters.tag"
   ],
-  "capability_pending_max": 385,
+  "capability_pending_max": 386,
   "capability_pending": [
     "rlmesh.BatchOptions",
     "rlmesh.Binding",
     "rlmesh.BuildInfo",
     "rlmesh.Clock",
     "rlmesh.ClockSummary",
+    "rlmesh.ENV_TICK_HZ_KEY",
     "rlmesh.DESCRIBE_METADATA_KEY",
     "rlmesh.DESCRIBE_SCHEMA_VERSION",
     "rlmesh.EndEpisode",

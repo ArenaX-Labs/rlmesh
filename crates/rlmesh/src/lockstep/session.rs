@@ -1107,12 +1107,20 @@ async fn gym_client(
     robot: ParticipantId,
     options: ConnectOptions,
 ) -> Result<LockstepClient, GymError> {
+    let described_hz = match &reached {
+        Reached::Pair(paired) => paired.description.tick_hz,
+        Reached::Session(_) => 0.0,
+    };
     let info = reached
         .parts()
         .iter()
         .find_map(|p| p.attrs.get(rlmesh_session::spec::normalise::attrs::GYM_ENV))
         .ok_or_else(|| GymError::Map(format!("robot {robot} is not a Gym env")))
-        .and_then(|text| GymEnvInfo::from_attr(text));
+        .and_then(|text| GymEnvInfo::from_attr(text))
+        .map(|mut info| {
+            crate::clock::adopt_tick_hz(&mut info.contract, described_hz);
+            info
+        });
     let map = info.and_then(|info| {
         let mut map = GymMap::new(info, GYM_HZ)?;
         map.bind_channels(reached.parts())?;

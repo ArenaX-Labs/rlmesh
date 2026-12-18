@@ -4,6 +4,7 @@
       "DESCRIBE_METADATA_KEY",
       "DESCRIBE_SCHEMA_VERSION",
       "ENV_RESET_OPTIONS_KEY",
+      "ENV_TICK_HZ_KEY",
       "NO_ADAPTER",
       "RANDOM_SAMPLE",
       "BatchOptions",
@@ -176,11 +177,12 @@
           },
           "stepped": {
             "kind": "function",
-            "signature": "stepped(*, replan_every: int | str | datetime.timedelta | None = None, latency: int | str | datetime.timedelta | None = None) -> Clock"
+            "signature": "stepped(*, replan_every: int | str | datetime.timedelta | None = None, latency: int | str | datetime.timedelta | None = None, tick_hz: Optional[float] = None) -> Clock"
           },
           "wall": {
             "kind": "function",
-            "signature": "wall(*, replan_every: int | str | datetime.timedelta | None = None) -> Clock"
+            "signature": "wall(*, replan_every: int | str | datetime.timedelta | None = None, tick_hz: Optional[float] = None) -> Clock",
+            "stability": "Experimental"
           }
         },
         "stability": "Stable"
@@ -204,6 +206,10 @@
             "kind": "property",
             "signature": "property model_chunk: Optional[int]"
           },
+          "note": {
+            "kind": "property",
+            "signature": "property note: Optional[str]"
+          },
           "replan_every": {
             "kind": "property",
             "signature": "property replan_every: int"
@@ -211,6 +217,10 @@
           "tick_hz": {
             "kind": "property",
             "signature": "property tick_hz: Optional[float]"
+          },
+          "tick_hz_given": {
+            "kind": "property",
+            "signature": "property tick_hz_given: bool"
           }
         },
         "stability": "Stable"
@@ -231,6 +241,11 @@
         ],
         "kind": "type alias",
         "signature": "ENV_RESET_OPTIONS_KEY = str",
+        "stability": "Stable"
+      },
+      "ENV_TICK_HZ_KEY": {
+        "kind": "type alias",
+        "signature": "ENV_TICK_HZ_KEY = str",
         "stability": "Stable"
       },
       "EndEpisode": {
@@ -331,6 +346,14 @@
             ],
             "kind": "function",
             "signature": "tags_for(**params: Any) -> EnvTags | None"
+          },
+          "tick_hz": {
+            "capability": [
+              "env.factory.params"
+            ],
+            "kind": "attribute",
+            "signature": "tick_hz: float | None",
+            "stability": "Experimental"
           },
           "workflow_edition": {
             "capability": [
@@ -2867,6 +2890,10 @@
             "kind": "function",
             "signature": "tags_for(**params: Any) -> EnvTags | None"
           },
+          "tick_hz": {
+            "kind": "attribute",
+            "signature": "tick_hz: float | None"
+          },
           "workflow_edition": {
             "kind": "attribute",
             "signature": "workflow_edition: str | None"
@@ -4204,6 +4231,14 @@
             ],
             "kind": "function",
             "signature": "tags_for(**params: Any) -> EnvTags | None"
+          },
+          "tick_hz": {
+            "capability": [
+              "env.factory.params"
+            ],
+            "kind": "attribute",
+            "signature": "tick_hz: float | None",
+            "stability": "Experimental"
           },
           "workflow_edition": {
             "capability": [
@@ -8951,6 +8986,10 @@
           "tags_for": {
             "kind": "function",
             "signature": "tags_for(**params: Any) -> EnvTags | None"
+          },
+          "tick_hz": {
+            "kind": "attribute",
+            "signature": "tick_hz: float | None"
           },
           "workflow_edition": {
             "kind": "attribute",

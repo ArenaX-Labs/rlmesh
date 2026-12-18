@@ -15,10 +15,14 @@ use rlmesh::clock::{ClockKind, ClockSummary, Span};
 /// its clock gives a meaning to.
 ///
 /// ``replan_every`` and ``latency`` take ticks (an ``int``) or a time (a
-/// string such as ``"100ms"`` or ``"0.1s"``, or a ``datetime.timedelta``). A
-/// time is turned into ticks at the env's tick rate when the run connects,
-/// and refused when the env declares none; an env declares its tick rate as
-/// ``metadata["render_fps"]``.
+/// string such as ``"100ms"`` or ``"0.1s"``, or a ``datetime.timedelta``).
+/// Ticks always work. A time is turned into ticks at the env's tick rate, its
+/// step rate: the env declares it as ``metadata[rlmesh.ENV_TICK_HZ_KEY]``
+/// (``tick_hz`` on an :class:`~rlmesh.EnvFactory`), or the clock gives it as
+/// ``tick_hz`` for an env that declares none. A display rate such as
+/// Gymnasium's ``render_fps`` is not it.
+///
+/// ``Clock.wall`` is experimental: no entry point accepts it yet.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(
     module = "rlmesh._rlmesh",
@@ -48,9 +52,10 @@ impl PyClock {
     /// takes effect, while the chunk before it plays. Unset, 0. It may not
     /// exceed ``replan_every``, nor equal it for a model that reads
     /// observation history. A run with a latency is not comparable to one
-    /// without.
+    /// without. ``tick_hz`` is the env's step rate, in steps per second, for an
+    /// env that declares none: a run refuses one that contradicts the env's.
     #[staticmethod]
-    #[pyo3(signature = (*, replan_every=None, latency=None))]
+    #[pyo3(signature = (*, replan_every=None, latency=None, tick_hz=None))]
     fn stepped(
         #[gen_stub(override_type(
             type_repr = "int | str | datetime.timedelta | None",
@@ -62,8 +67,12 @@ impl PyClock {
             imports = ("datetime",)
         ))]
         latency: Option<&Bound<'_, PyAny>>,
+        tick_hz: Option<f64>,
     ) -> PyResult<Self> {
         let mut stepped = rlmesh::Clock::stepped();
+        if let Some(hz) = tick_hz {
+            stepped = stepped.tick_hz(rate(hz)?);
+        }
         if let Some(every) = replan_every {
             stepped = stepped.replan_every(span("replan_every", every)?);
         }
@@ -79,18 +88,23 @@ impl PyClock {
     /// has answered, so latency is real and a chunk that arrives late loses
     /// its elapsed head. ``replan_every`` is how often a chunk starts.
     ///
-    /// :meth:`Model.run` does not run it yet: a wall-clock robot runs through
-    /// :class:`rlmesh.realtime.Controller`, an opt-in preview.
+    /// Experimental: accepted by no entry point yet. :meth:`Model.run` refuses
+    /// it; a wall-clock robot runs through :class:`rlmesh.realtime.Controller`,
+    /// an opt-in preview.
     #[staticmethod]
-    #[pyo3(signature = (*, replan_every=None))]
+    #[pyo3(signature = (*, replan_every=None, tick_hz=None))]
     fn wall(
         #[gen_stub(override_type(
             type_repr = "int | str | datetime.timedelta | None",
             imports = ("datetime",)
         ))]
         replan_every: Option<&Bound<'_, PyAny>>,
+        tick_hz: Option<f64>,
     ) -> PyResult<Self> {
         let mut wall = rlmesh::Clock::wall();
+        if let Some(hz) = tick_hz {
+            wall = wall.tick_hz(rate(hz)?);
+        }
         if let Some(every) = replan_every {
             wall = wall.replan_every(span("replan_every", every)?);
         }
@@ -105,6 +119,23 @@ impl PyClock {
 
     fn __repr__(&self) -> String {
         self.clock.to_string()
+    }
+
+    /// Whether a run on this clock replans at the model's own cadence: a
+    /// stepped clock that leaves ``replan_every`` unset.
+    #[getter]
+    fn _follows_model_cadence(&self) -> bool {
+        matches!(&self.clock, rlmesh::Clock::Stepped(stepped) if stepped.replan_every_span().is_none())
+    }
+}
+
+fn rate(tick_hz: f64) -> PyResult<f64> {
+    if tick_hz.is_finite() && tick_hz > 0.0 {
+        Ok(tick_hz)
+    } else {
+        Err(PyValueError::new_err(format!(
+            "tick_hz must be a positive number of steps per second, got {tick_hz}"
+        )))
     }
 }
 
@@ -163,14 +194,30 @@ impl PyClockSummary {
         }
     }
 
-    /// The env's tick rate in ticks per second, or ``None`` when it declares
-    /// none.
+    /// The tick rate in ticks per second, or ``None`` when the env declares
+    /// none and the clock gives none.
     #[getter]
     fn tick_hz(&self) -> Option<f64> {
         self.summary.tick_hz
     }
 
-    /// Ticks between replans: the actions run from each chunk.
+    /// ``True`` when the clock gave the tick rate (``tick_hz``) for an env
+    /// that declares none.
+    #[getter]
+    fn tick_hz_given(&self) -> bool {
+        self.summary.tick_hz_given
+    }
+
+    /// Why the run followed other settings than the clock asked for (a model
+    /// with no ``predict_chunk`` replans every tick), or how merged runs'
+    /// clocks differ; ``None`` otherwise.
+    #[getter]
+    fn note(&self) -> Option<String> {
+        self.summary.note.clone()
+    }
+
+    /// Ticks between replans, as the run followed them: the actions run from
+    /// each chunk.
     #[getter]
     fn replan_every(&self) -> u32 {
         self.summary.replan_every
@@ -188,7 +235,8 @@ impl PyClockSummary {
         self.summary.env_chunk
     }
 
-    /// Ticks each chunk after an episode's first was charged.
+    /// Ticks each chunk after an episode's first was charged, as the run
+    /// followed them.
     #[getter]
     fn latency(&self) -> u32 {
         self.summary.latency
@@ -201,7 +249,7 @@ impl PyClockSummary {
     fn __repr__(&self) -> String {
         format!(
             "ClockSummary(kind={:?}, tick_hz={}, replan_every={}, model_chunk={}, \
-             env_chunk={}, latency={})",
+             env_chunk={}, latency={}, note={})",
             self.kind(),
             self.summary
                 .tick_hz
@@ -211,7 +259,11 @@ impl PyClockSummary {
                 .model_chunk
                 .map_or_else(|| "None".to_string(), |chunk| chunk.to_string()),
             self.summary.env_chunk,
-            self.summary.latency
+            self.summary.latency,
+            self.summary
+                .note
+                .as_ref()
+                .map_or_else(|| "None".to_string(), |note| format!("{note:?}"))
         )
     }
 
@@ -220,4 +272,24 @@ impl PyClockSummary {
             .cast::<PyClockSummary>()
             .is_ok_and(|other| other.get().summary == self.summary)
     }
+}
+
+/// The clock of several results merged into one: theirs when every result
+/// followed the same clock, else the first's with a note naming each.
+#[cfg_attr(
+    feature = "stub-gen",
+    pyo3_stub_gen::derive::gen_stub_pyfunction(module = "rlmesh._rlmesh")
+)]
+#[pyfunction]
+pub(crate) fn merge_clocks(
+    py: Python<'_>,
+    clocks: Vec<Option<Py<PyClockSummary>>>,
+) -> PyResult<Option<Py<PyClockSummary>>> {
+    let summaries: Vec<Option<ClockSummary>> = clocks
+        .iter()
+        .map(|clock| clock.as_ref().map(|clock| clock.get().summary.clone()))
+        .collect();
+    rlmesh::clock::merge_clocks(summaries.iter().map(Option::as_ref))
+        .map(|summary| Py::new(py, PyClockSummary { summary }))
+        .transpose()
 }

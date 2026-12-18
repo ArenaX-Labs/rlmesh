@@ -439,7 +439,10 @@ pub(crate) fn describe(
         spec_version: SPEC_VERSION,
         clocks: vec![ClockMode::Virtual],
         chunk_ticks: 0,
-        tick_hz: 0.0,
+        tick_hz: crate::clock::declared_tick_hz(&map.info.contract)
+            .ok()
+            .flatten()
+            .unwrap_or(0.0),
         lanes: map.info.contract.num_envs.max(1),
         participant: Some(ParticipantInfo {
             id: robot.clone(),

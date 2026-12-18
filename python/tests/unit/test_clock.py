@@ -1,20 +1,21 @@
 from __future__ import annotations
 
 import datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
+from rlmesh import adapters as adapt
 from rlmesh.numpy import Model
 
 
 class _Env(gym.Env[Any, Any]):
-    def __init__(self, render_fps: int | None = 50) -> None:
+    def __init__(self, tick_hz: float | None = 50) -> None:
         self.observation_space = gym.spaces.Box(0.0, 100.0, (1,), np.float32)
         self.action_space = gym.spaces.Discrete(2)
-        self.metadata = {} if render_fps is None else {"render_fps": render_fps}
+        self.metadata = {} if tick_hz is None else {rlmesh.ENV_TICK_HZ_KEY: tick_hz}
         self._t = 0
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
@@ -112,12 +113,12 @@ def test_a_time_resolves_at_the_env_tick_rate() -> None:
 def test_a_time_is_refused_against_an_env_with_no_tick_rate() -> None:
     with pytest.raises(ValueError, match="the env declares no tick rate"):
         _Chunks().run(
-            _Env(render_fps=None), clock=rlmesh.Clock.stepped(replan_every="100ms")
+            _Env(tick_hz=None), clock=rlmesh.Clock.stepped(replan_every="100ms")
         )
 
 
 def test_no_clock_is_a_stepped_run_at_the_model_cadence_with_no_latency() -> None:
-    result = _Chunks().run(_Env(render_fps=None))
+    result = _Chunks().run(_Env(tick_hz=None))
     assert result.clock is not None
     assert str(result.clock) == (
         "clock     stepped, ticks at no declared rate\n"
@@ -146,3 +147,243 @@ def test_the_old_run_settings_are_gone() -> None:
         _Chunks().run(_Env(), execution_horizon=2)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         _Chunks().run(_Env(), inference_delay=1)  # type: ignore[call-arg]
+
+
+class _Swing(Model):
+    native_chunk = 4
+
+    def predict_chunk(self, observation: Any) -> Any:
+        return np.zeros((4, 1), np.float32)
+
+
+def test_render_fps_is_a_display_rate_and_never_turns_a_time_into_ticks() -> None:
+    pendulum = gym.make("Pendulum-v1")
+    assert pendulum.metadata["render_fps"] == 30
+    with pytest.raises(ValueError, match="the env declares no tick rate") as refused:
+        _Swing().run(
+            pendulum,
+            episodes=1,
+            max_episode_steps=4,
+            clock=rlmesh.Clock.stepped(replan_every="100ms"),
+        )
+    assert "Ticks always work" in str(refused.value)
+    assert rlmesh.ENV_TICK_HZ_KEY in str(refused.value)
+
+
+def test_a_wrapped_gymnasium_env_declares_its_step_rate_in_its_metadata() -> None:
+    pendulum = gym.make("Pendulum-v1")
+    pendulum.metadata = {**pendulum.metadata, rlmesh.ENV_TICK_HZ_KEY: 20}
+    result = _Swing().run(
+        pendulum,
+        episodes=1,
+        max_episode_steps=4,
+        clock=rlmesh.Clock.stepped(replan_every="100ms"),
+    )
+    assert result.clock is not None
+    assert (result.clock.replan_every, result.clock.tick_hz) == (2, 20.0)
+
+
+def test_an_env_factory_declares_its_step_rate_as_tick_hz() -> None:
+    class Pendulum(rlmesh.EnvFactory):
+        tick_hz: ClassVar[float | None] = 20
+
+        def make(self) -> Any:
+            return gym.make("Pendulum-v1")
+
+    env = Pendulum().make()
+    assert env.metadata[rlmesh.ENV_TICK_HZ_KEY] == 20.0
+    result = _Swing().run(
+        Pendulum(),
+        episodes=1,
+        max_episode_steps=4,
+        clock=rlmesh.Clock.stepped(replan_every="100ms"),
+    )
+    assert result.clock is not None
+    assert result.clock.replan_every == 2
+    with pytest.raises(TypeError, match="tick_hz must be a positive number"):
+
+        class _Bad(rlmesh.EnvFactory):
+            tick_hz: ClassVar[float | None] = 0
+
+            def make(self) -> Any:
+                return gym.make("Pendulum-v1")
+
+
+def test_a_served_env_carries_its_step_rate_to_the_driver() -> None:
+    pendulum = gym.make("Pendulum-v1")
+    pendulum.metadata = {**pendulum.metadata, rlmesh.ENV_TICK_HZ_KEY: 20}
+    server = rlmesh.EnvServer(pendulum, ":0/env")
+    server.start()
+    try:
+        result = _Swing().run(
+            server.address,
+            episodes=1,
+            max_episode_steps=4,
+            clock=rlmesh.Clock.stepped(replan_every="100ms"),
+        )
+    finally:
+        server.shutdown()
+    assert result.clock is not None
+    assert (result.clock.replan_every, result.clock.tick_hz) == (2, 20.0)
+
+
+def test_a_run_gives_the_step_rate_of_an_env_that_declares_none() -> None:
+    clock = rlmesh.Clock.stepped(replan_every="100ms", tick_hz=20)
+    assert repr(clock) == 'Clock.stepped(replan_every="100ms", tick_hz=20)'
+    result = _Chunks().run(_Env(tick_hz=None), clock=clock)
+    assert result.clock is not None
+    assert (result.clock.replan_every, result.clock.tick_hz_given) == (2, True)
+    assert str(result.clock).startswith("clock     stepped, 20 Hz ticks (given)\n")
+    with pytest.raises(ValueError, match="tick_hz=20 contradicts the env's declared"):
+        _Chunks().run(_Env(tick_hz=30), clock=clock)
+    with pytest.raises(ValueError, match="tick_hz must be a positive number"):
+        rlmesh.Clock.stepped(tick_hz=0)
+
+
+def test_a_time_a_caller_can_type_resolves_and_a_refusal_suggests_ticks() -> None:
+    clock = rlmesh.Clock.stepped(replan_every="33.333ms")
+    result = _Chunks().run(_Env(tick_hz=30), clock=clock)
+    assert result.clock is not None
+    assert result.clock.replan_every == 1
+    third = rlmesh.Clock.stepped(replan_every=datetime.timedelta(seconds=1 / 3))
+    result = _Chunks().run(_Env(tick_hz=30), clock=third)
+    assert result.clock is not None
+    assert result.clock.replan_every == 10
+    with pytest.raises(ValueError) as refused:
+        _Chunks().run(_Env(tick_hz=30), clock=rlmesh.Clock.stepped(replan_every="20ms"))
+    assert str(refused.value) == (
+        "replan_every=20 ms is shorter than one tick at 30 Hz; "
+        "give replan_every=1 (33.333 ms)"
+    )
+
+
+_ACTION = adapt.Action(adapt.Actuator(adapt.ACTION_JOINT_POS, dim=1))
+_TAGS = adapt.EnvTags(adapt.StateTag(adapt.JOINT_POS), _ACTION)
+
+
+class _Joint(gym.Env[Any, Any]):
+    metadata: ClassVar[dict[str, Any]] = {rlmesh.ENV_TICK_HZ_KEY: 50}
+
+    def __init__(self) -> None:
+        self.observation_space = gym.spaces.Box(-10.0, 10.0, (1,), np.float32)
+        self.action_space = gym.spaces.Box(-10.0, 10.0, (1,), np.float32)
+        self._t = 0
+
+    def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
+        super().reset(seed=seed)
+        self._t = 0
+        return np.zeros(1, np.float32), {}
+
+    def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
+        self._t += 1
+        return np.zeros(1, np.float32), 0.0, self._t >= 16, False, {}
+
+
+def _declared(execution: int) -> Model:
+    class Declared(Model):
+        native_chunk = 8
+        spec = adapt.ModelSpec(
+            adapt.State(adapt.JOINT_POS, dim=1),
+            _ACTION,
+            timing=adapt.Timing(execution=execution),
+        )
+
+        def predict_chunk(self, observation: Any, execution_horizon: int) -> Any:
+            return np.zeros((8, 1), np.float32)
+
+    return Declared()
+
+
+def test_with_no_clock_a_run_follows_the_model_declared_cadence() -> None:
+    result = _declared(4).run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    assert result.clock is not None
+    assert result.clock.replan_every == 4
+
+
+def test_an_explicit_replan_every_wins_over_an_invalid_declared_cadence() -> None:
+    model = _declared(16)
+    with pytest.raises(ValueError, match="exceeds the model's declared native_chunk=8"):
+        model.run(adapt.tag(_Joint(), _TAGS), episodes=1)
+    result = model.run(
+        adapt.tag(_Joint(), _TAGS),
+        episodes=1,
+        clock=rlmesh.Clock.stepped(replan_every=4),
+    )
+    assert result.clock is not None
+    assert result.clock.replan_every == 4
+
+
+class _Single(Model):
+    def predict(self, observation: Any) -> Any:
+        return 0
+
+
+def test_a_model_with_no_chunked_predict_reports_the_cadence_it_ran() -> None:
+    with pytest.warns(UserWarning, match="replan_every=8 was requested"):
+        result = _Single().run(
+            _Env(), clock=rlmesh.Clock.stepped(replan_every=8, latency=2)
+        )
+    assert result.clock is not None
+    assert (result.clock.replan_every, result.clock.latency) == (1, 1)
+    assert result.clock.note == (
+        "the model defines no predict_chunk(), so it replanned every tick: "
+        "replan_every=8 ran as 1 and latency=2 as 1"
+    )
+    assert str(result.clock).endswith("\nnote      " + result.clock.note)
+
+
+def test_a_time_gets_the_same_warning_and_checks_as_ticks() -> None:
+    with pytest.warns(UserWarning, match="replan_every=8 was requested"):
+        _Single().run(_Env(), clock=rlmesh.Clock.stepped(replan_every="160ms"))
+    with pytest.raises(ValueError, match="exceeds the model's chunk of 16"):
+        _Chunks().run(_Env(), clock=rlmesh.Clock.stepped(replan_every="400ms"))
+
+
+def test_a_refused_time_closes_the_env_when_asked() -> None:
+    closed: list[bool] = []
+
+    class Closing(_Env):
+        def close(self) -> None:
+            closed.append(True)
+
+    with pytest.raises(ValueError, match="exceeds the model's chunk of 16"):
+        _Chunks().run(
+            Closing(),
+            close_env=True,
+            clock=rlmesh.Clock.stepped(replan_every="400ms"),
+        )
+    assert closed == [True]
+
+
+def test_close_env_on_an_address_is_refused_before_the_clock_is_resolved() -> None:
+    server = rlmesh.EnvServer(_Env(), ":0/env")
+    server.start()
+    try:
+        with pytest.raises(
+            ValueError, match="close_env=True on a session address is gone"
+        ):
+            _Chunks().run(
+                server.address,
+                close_env=True,
+                clock=rlmesh.Clock.stepped(replan_every="400ms"),
+            )
+    finally:
+        server.shutdown()
+
+
+def test_merged_results_keep_each_route_clock() -> None:
+    a = _Chunks().run(_Env(tick_hz=20), clock=rlmesh.Clock.stepped(replan_every=2))
+    b = _Chunks().run(_Env(tick_hz=30), clock=rlmesh.Clock.stepped(replan_every=3))
+    assert rlmesh.RunResult.merge([a, a]).clock == a.clock
+    merged = rlmesh.RunResult.merge([a, b]).clock
+    assert merged is not None
+    assert merged.replan_every == 2
+    assert merged.note == (
+        "the routes followed different clocks, so this is the first one's: "
+        "route 0: replan every 2 ticks, latency 0 ticks at 20 Hz; "
+        "route 1: replan every 3 ticks, latency 0 ticks at 30 Hz"
+    )
+
+
+def test_the_wall_clock_is_experimental() -> None:
+    assert "Experimental" in (rlmesh.Clock.wall.__doc__ or "")

@@ -298,4 +298,29 @@ mod retry {
             "the first step's answer"
         );
     }
+
+    #[test]
+    fn a_pair_env_describes_its_declared_step_rate_and_zero_for_none() {
+        let robot = ParticipantId::new("counting").unwrap();
+        assert_eq!(mapped(&robot).1.tick_hz, 0.0);
+        let declared = EnvContract {
+            metadata: Some(
+                [(
+                    crate::ENV_TICK_HZ_KEY.to_string(),
+                    rlmesh_spaces::meta::MetaValue::Int(20),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..contract()
+        };
+        let info = GymEnvInfo {
+            contract: declared,
+            workflow_edition: String::new(),
+            capabilities: Vec::new(),
+            driver_defaults: None,
+        };
+        let mut map = GymMap::new(info, GYM_HZ).unwrap();
+        assert_eq!(describe(&robot, &mut map).unwrap().tick_hz, 20.0);
+    }
 }

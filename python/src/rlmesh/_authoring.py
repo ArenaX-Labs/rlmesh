@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import itertools
+import math
 import numbers
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -63,6 +64,11 @@ class EnvFactory(ABC):
     #: ``True`` for an env with no episode horizon of its own; a run without
     #: ``max_episode_steps`` is refused before its first reset.
     requires_episode_cap: ClassVar[bool] = False
+    #: The env's step rate: how many times it steps per second of the world it
+    #: simulates, stamped as ``metadata[rlmesh.ENV_TICK_HZ_KEY]``. A run's clock
+    #: turns a time (``replan_every="100ms"``) into ticks at it; ``None`` declares
+    #: none, and the clock then takes ticks only.
+    tick_hz: ClassVar[float | None] = None
     #: Workflow edition this env was authored against (see :func:`rlmesh.current_workflow_edition`).
     #: ``None`` runs at the oldest edition this build knows; nothing at deploy time overrides it.
     edition: ClassVar[str | None] = None
@@ -79,6 +85,7 @@ class EnvFactory(ABC):
         declared_on(cls)
         _check_tag_params(cls)
         _check_render_params(cls)
+        _check_tick_hz(cls)
         user_make = cls.__dict__.get("make")
         if user_make is None or getattr(user_make, "_rlmesh_tag_stamped", False):
             return
@@ -116,6 +123,10 @@ class EnvFactory(ABC):
                 from ._rlmesh import ENV_REQUIRES_EPISODE_CAP_KEY
 
                 fragment[ENV_REQUIRES_EPISODE_CAP_KEY] = True
+            if cls.tick_hz is not None:
+                from ._rlmesh import ENV_TICK_HZ_KEY
+
+                fragment[ENV_TICK_HZ_KEY] = float(cls.tick_hz)
             if fragment:
                 _stamp_metadata(env, fragment)
             if cls._bridge is not None and getattr(env, "_bridge", None) is None:
@@ -338,6 +349,23 @@ def _tag_branches(cls: type[EnvFactory]) -> list[dict[str, Any]]:
     ]
     branches.sort(key=lambda binding: binding != defaults)
     return branches
+
+
+def _check_tick_hz(cls: type[EnvFactory]) -> None:
+    """Reject a step rate that is not a positive number."""
+    rate = cast("object", cls.tick_hz)
+    if rate is None:
+        return
+    if (
+        isinstance(rate, bool)
+        or not isinstance(rate, (int, float))
+        or not math.isfinite(rate)
+        or rate <= 0
+    ):
+        raise TypeError(
+            f"{cls.__name__}.tick_hz must be a positive number of steps per second, "
+            f"got {rate!r}"
+        )
 
 
 def _check_render_params(cls: type[EnvFactory]) -> None:

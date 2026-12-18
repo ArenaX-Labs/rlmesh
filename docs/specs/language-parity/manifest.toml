@@ -671,7 +671,11 @@ also = [
   "rlmesh::clock::Span::From<Duration>",
   "rlmesh::clock::Span::FromStr",
   "rlmesh::clock::Span::Display",
-  "rlmesh::clock::TICK_RATE_KEY",
+  "rlmesh::clock::Stepped::tick_hz",
+  "rlmesh::clock::Stepped::tick_hz_given",
+  "rlmesh::clock::Wall::tick_hz",
+  "rlmesh::clock::Wall::tick_hz_given",
+  "rlmesh::clock::merge_clocks",
 ]
 rule = ["R-3"]
 
@@ -823,7 +827,15 @@ also_rules = { "rlmesh::clock::Stepped" = [
   "RUN-38",
 ], "rlmesh::clock::Span::Display" = [
   "RUN-38",
-], "rlmesh::clock::TICK_RATE_KEY" = [
+], "rlmesh::clock::Stepped::tick_hz" = [
+  "RUN-38",
+], "rlmesh::clock::Stepped::tick_hz_given" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::tick_hz" = [
+  "RUN-38",
+], "rlmesh::clock::Wall::tick_hz_given" = [
+  "RUN-38",
+], "rlmesh::clock::merge_clocks" = [
   "RUN-38",
 ] }
 
@@ -857,14 +869,14 @@ gap = "G-35"
 ["rlmesh:Clock.stepped"]
 area = "running"
 rule = ["R-4"]
-parameters = { "replan_every" = { "default" = "None" }, "latency" = { "default" = "None" } }
+parameters = { "replan_every" = { "default" = "None" }, "latency" = { "default" = "None" }, "tick_hz" = { "default" = "None" } }
 
 ["rlmesh:Clock.stepped".rust]
 status = "present"
 path = "rlmesh::clock::Clock::stepped"
-params = { "replan_every" = "rlmesh::clock::Stepped::replan_every#replan_every", "latency" = "rlmesh::clock::Stepped::latency#latency" }
-default_skip = { "replan_every" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38).", "latency" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38)." }
-translations = { "replan_every" = ["RUN-38"], "latency" = ["RUN-38"] }
+params = { "replan_every" = "rlmesh::clock::Stepped::replan_every#replan_every", "latency" = "rlmesh::clock::Stepped::latency#latency", "tick_hz" = "rlmesh::clock::Stepped::tick_hz#tick_hz" }
+default_skip = { "replan_every" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38).", "latency" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38).", "tick_hz" = "Python's None leaves the setting unset; Rust leaves the builder method uncalled (RUN-38)." }
+translations = { "replan_every" = ["RUN-38"], "latency" = ["RUN-38"], "tick_hz" = ["RUN-38"] }
 rule = ["R-3"]
 
 ["rlmesh:Clock.stepped".c]
@@ -1010,6 +1022,25 @@ gap = "G-35"
 status = "missing"
 gap = "G-35"
 
+["rlmesh:ClockSummary.note"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.note".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::note"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.note".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.note".cpp]
+status = "missing"
+gap = "G-35"
+
 ["rlmesh:ClockSummary.replan_every"]
 area = "running"
 rule = ["R-4"]
@@ -1045,6 +1076,25 @@ status = "missing"
 gap = "G-35"
 
 ["rlmesh:ClockSummary.tick_hz".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.tick_hz_given"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ClockSummary.tick_hz_given".rust]
+status = "present"
+path = "rlmesh::clock::ClockSummary::tick_hz_given"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:ClockSummary.tick_hz_given".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ClockSummary.tick_hz_given".cpp]
 status = "missing"
 gap = "G-35"
 
@@ -1299,6 +1349,24 @@ params = {}
 status = "present"
 path = "rlmesh::ENV_RESET_OPTIONS_KEY"
 params = {}
+
+["rlmesh:ENV_TICK_HZ_KEY"]
+area = "core"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ENV_TICK_HZ_KEY".rust]
+status = "present"
+path = "rlmesh::ENV_TICK_HZ_KEY"
+params = {}
+
+["rlmesh:ENV_TICK_HZ_KEY".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:ENV_TICK_HZ_KEY".cpp]
+status = "missing"
+gap = "G-35"
 
 ["rlmesh:EndEpisode"]
 area = "running"

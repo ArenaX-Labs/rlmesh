@@ -202,6 +202,7 @@ pub const DESCRIBE_METADATA_KEY: &str = rlmesh_adapters::v1::DESCRIBE_METADATA_K
 pub const DESCRIBE_SCHEMA_VERSION: i64 = rlmesh_adapters::v1::DESCRIBE_SCHEMA_VERSION as i64;
 #[doc(no_inline)]
 pub use crate::run::runtime::ENV_RESET_OPTIONS_KEY;
+pub use crate::run::runtime::ENV_TICK_HZ_KEY;
 pub use env::{
     Env, EnvFactory, EnvFactoryExt, EnvFactoryServeOptions, EnvServer, EnvServerOptions, MadeEnv,
     RemoteEnv, RemoteEnvOptions, RemoteVectorEnv, ServedEnv, TagParam, Variant, VariantOptions,
@@ -269,6 +270,7 @@ mod tests {
         assert_eq!(crate::DESCRIBE_METADATA_KEY, "rlmesh.describe.v1");
         assert_eq!(crate::DESCRIBE_SCHEMA_VERSION, 1);
         assert_eq!(crate::ENV_RESET_OPTIONS_KEY, "rlmesh.env.v1.reset_options");
+        assert_eq!(crate::ENV_TICK_HZ_KEY, "rlmesh.env.v1.tick_hz");
     }
 
     #[test]
