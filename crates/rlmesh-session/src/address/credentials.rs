@@ -31,8 +31,12 @@ pub fn credential(base: SocketAddr, key: Option<&AddressKey>) -> Result<Credenti
         Some(key) => Some(key),
         None => filed_key(base)?.map(|filed| filed.key),
     };
+    let filed = match filed {
+        Some(key) => Some(key),
+        None if base.ip().is_loopback() => daemon_key()?,
+        None => None,
+    };
     filed
-        .or_else(|| base.ip().is_loopback().then(daemon_key).flatten())
         .map(|key| key.credential())
         .or_else(|| paired(base))
         .ok_or_else(|| {
@@ -92,9 +96,25 @@ pub fn daemon_dir() -> Option<std::path::PathBuf> {
     Some(dir.join("rlmesh").join("daemon"))
 }
 
-fn daemon_key() -> Option<AddressKey> {
-    let text = Zeroizing::new(std::fs::read_to_string(daemon_dir()?.join(LOCAL_KEY)).ok()?);
-    text.parse().ok()
+/// rlmeshd's local key: `None` when it has none. A key file that does not parse is an error,
+/// never passed over for another credential.
+fn daemon_key() -> Result<Option<AddressKey>, SessionError> {
+    let Some(path) = daemon_dir().map(|dir| dir.join(LOCAL_KEY)) else {
+        return Ok(None);
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => Zeroizing::new(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(SessionError::Config(format!(
+                "rlmeshd's key {}: {err}",
+                path.display()
+            )));
+        }
+    };
+    text.parse()
+        .map(Some)
+        .map_err(|err| SessionError::Config(format!("rlmeshd's key {}: {err}", path.display())))
 }
 
 /// Writes `contents` to `path` for this user only: the directory 0700 and

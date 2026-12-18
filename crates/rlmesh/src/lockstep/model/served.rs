@@ -28,6 +28,9 @@ pub struct ServedModel {
 struct Remote {
     address: String,
     timeout: Duration,
+    suites: std::sync::Mutex<Option<rlmesh_session::crypto::Suites>>,
+    post_quantum_integrity: std::sync::atomic::AtomicBool,
+    policy: std::sync::Mutex<Option<super::link::PairPolicy>>,
     deadline: std::sync::Mutex<Duration>,
     connection: std::sync::Mutex<Option<Arc<ModelConnection>>>,
     spaces: std::sync::Mutex<HashMap<String, SpaceSpec>>,
@@ -64,7 +67,8 @@ impl Remote {
         {
             return Ok(Arc::clone(open));
         }
-        let shared = super::link::shared(&self.address, self.timeout).await?;
+        let policy = self.policy()?;
+        let shared = super::link::shared(&self.address, self.timeout, &policy).await?;
         let mut held = locked(&self.connection);
         if held.as_ref().is_none_or(|c| !c.link.is_open()) {
             *held = Some(Arc::clone(&shared));
@@ -72,8 +76,29 @@ impl Remote {
         Ok(shared)
     }
 
+    /// The pair policy its connection is dialled under, resolved on first use and kept, so a
+    /// later change to the environment never moves this driver to another connection.
+    fn policy(&self) -> Result<super::link::PairPolicy, Error> {
+        let mut held = locked(&self.policy);
+        if let Some(policy) = held.as_ref() {
+            return Ok(policy.clone());
+        }
+        let policy = super::link::PairPolicy::resolve(
+            locked(&self.suites).as_ref(),
+            self.post_quantum_integrity
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+        .map_err(link_error)?;
+        *held = Some(policy.clone());
+        Ok(policy)
+    }
+
     fn lost(&self, connection: &Arc<ModelConnection>) {
-        super::link::forget(&self.address, connection);
+        if let Some(policy) = locked(&self.policy).clone() {
+            super::link::forget(&self.address, &policy, connection);
+        } else {
+            connection.link.invalidate();
+        }
         let mut held = locked(&self.connection);
         if held.as_ref().is_some_and(|c| Arc::ptr_eq(c, connection)) {
             held.take();
@@ -201,6 +226,9 @@ impl ServedModel {
             remote: Arc::new(Remote {
                 address: address.into(),
                 timeout,
+                suites: std::sync::Mutex::default(),
+                post_quantum_integrity: std::sync::atomic::AtomicBool::new(false),
+                policy: std::sync::Mutex::default(),
                 deadline: std::sync::Mutex::new(super::DEFAULT_TIMEOUT),
                 connection: std::sync::Mutex::default(),
                 spaces: std::sync::Mutex::default(),
@@ -209,6 +237,24 @@ impl ServedModel {
                 reset_options: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Dials only under these crypto suites (`None`: as `RLMESH_PAIR_SUITES` names, else
+    /// classical), and with `post_quantum_integrity`, even when every one has a post-quantum
+    /// key exchange and payloads may be integrity-only. A connection this process already holds
+    /// to the model is shared only by drivers with the same suites, least protection and
+    /// override.
+    #[must_use]
+    pub fn with_suites(
+        self,
+        suites: Option<rlmesh_session::crypto::Suites>,
+        post_quantum_integrity: bool,
+    ) -> Self {
+        *locked(&self.remote.suites) = suites;
+        self.remote
+            .post_quantum_integrity
+            .store(post_quantum_integrity, std::sync::atomic::Ordering::Relaxed);
+        self
     }
 
     /// Bounds each request to the model once connected (a predict, a route's

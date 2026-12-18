@@ -1,0 +1,70 @@
+{
+  "about": "The pair vector as it stood before a suite id and an offer entered the pair prologue. The classical suite (id 1) must reproduce every byte here under this prologue: the suite fields change the prologue and nothing else. Never regenerated.",
+  "accept": "08013001380248035002580160016a0e088080802010b0ea011808208002800101",
+  "client": "driver",
+  "client_ephemeral_private": "ffe18d1a94edb32455404468b830710463038df74301fbb6b954c7c711af53fa",
+  "client_static_private": "de0e4dcaf71d39ea281249483229e4fd6b12f46df247a20485eb3bfa5086d10e",
+  "handshake_hash": "663964faad763721dd816b1adf2ee66028552c80bffa10fbae4d4f3ee043305a",
+  "inputs": {
+    "client_ephemeral": "pair client ephemeral",
+    "client_static": "pair client static",
+    "server_ephemeral": "pair server ephemeral",
+    "server_static": "pair server static"
+  },
+  "k_down": "b40cbcb55cdc365785184fe67768b81c4a82a836a255ca206119aa088711ef25",
+  "k_up": "5d3c78c31805e4c5ef6a750cb37a23191f853a26a013ddab35e6140d71562ea3",
+  "msg1": "d52eb0d329c2024d8365ca1b0379fc504f4cc72026b65553abece48fbaef5d2119c5342d915abe6070e4d0044745b5f64ac5a7893e587251a1fb8aa290ce940b16f32934e1d14f55b583ba866479820ce3bab9d1d5a1dfa07d8bb383f17f94c5",
+  "msg2": "fef82c0157bf07b29a1957c47a052f70f1f5fb3f70a921e449e5d002a336f6672cd19ed8abfe3324a1ad0fde1d3dd6bf529d974e23712e74cb94f5fadff4bc408d32ad8f284210bdf6c03aeb9ff0005c1d",
+  "prologue": "1300726c6d6573682f76322068616e647368616b65040061636d65040064656d6f040070616972080063617274706f6c650600647269766572",
+  "sealed": [
+    {
+      "body": "08015200",
+      "encrypted": true,
+      "key": "5d3c78c31805e4c5ef6a750cb37a23191f853a26a013ddab35e6140d71562ea3",
+      "key_id": 1,
+      "keyexpr": "rlmesh/v2/acme/s/demo/l/cartpole",
+      "kind": 26,
+      "message": "01011a01000000010000000000000027cb3f0b4c3ce5a2e77f0bf8d00db3e695652d6b",
+      "security": "mac",
+      "seq": 1
+    },
+    {
+      "body": "0802a201022000",
+      "encrypted": false,
+      "key": "5d3c78c31805e4c5ef6a750cb37a23191f853a26a013ddab35e6140d71562ea3",
+      "key_id": 1,
+      "keyexpr": "rlmesh/v2/acme/s/demo/l/cartpole",
+      "kind": 24,
+      "message": "0100180100000001000000000000000802a20102200000cf08a37d2729dfa550177c5dee544f",
+      "security": "mac",
+      "seq": 1
+    },
+    {
+      "body": "08011001280152020801",
+      "encrypted": true,
+      "key": "b40cbcb55cdc365785184fe67768b81c4a82a836a255ca206119aa088711ef25",
+      "key_id": 2,
+      "keyexpr": "rlmesh/v2/acme/s/demo/l/cartpole",
+      "kind": 27,
+      "message": "01011b0200000001000000000000004294e7e178456e258694c7e5737eef9ffd934b0dfed70da3731e",
+      "security": "mac",
+      "seq": 1
+    },
+    {
+      "body": "080210012801a201051a03706e67",
+      "encrypted": false,
+      "key": "b40cbcb55cdc365785184fe67768b81c4a82a836a255ca206119aa088711ef25",
+      "key_id": 2,
+      "keyexpr": "rlmesh/v2/acme/s/demo/l/cartpole",
+      "kind": 25,
+      "message": "010019020000000100000000000000080210012801a201051a03706e678a9a326a03bcdd5171abed03a11f843f",
+      "security": "mac",
+      "seq": 1
+    }
+  ],
+  "server": "cartpole",
+  "server_ephemeral_private": "755c627d92aed15f866494b661bf8adf83e8d41d6c8556af691ee285b974bc64",
+  "server_static_private": "ac8b8b212e65a68120b97d31a79d1763f9163a5ad530bc450c162a5a58d69981",
+  "session": "demo",
+  "tenant": "acme"
+}

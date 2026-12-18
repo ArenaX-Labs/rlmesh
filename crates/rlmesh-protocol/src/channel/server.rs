@@ -12,9 +12,9 @@ use super::{
     request_kind, retry_hint,
 };
 use crate::crypto::handshake::IkResponder;
-use crate::crypto::handshake::MSG1_LEN;
 use crate::crypto::replay::ReplayWindow;
 use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::suite::{self, Suite, Suites};
 use crate::crypto::{Kind, Rng, SealReceiver, SealSender, Security, StaticKeypair};
 use crate::prelude::*;
 use crate::wire::channel::{
@@ -95,7 +95,7 @@ pub struct ServerConfig {
     pub limits: ChannelLimits,
     /// The bytes of replies it keeps per connection.
     pub reply_window_bytes: usize,
-    /// How many unconfirmed handshakes it holds (at least 1): when another arrives, the oldest
+    /// How many unconfirmed handshakes it holds (1 to [`MAX_CANDIDATES`]): when another arrives, the oldest
     /// is dropped, and a hello under it is answered with the clear hint to redial
     /// ([`read_retry_hint`](super::read_retry_hint)).
     pub candidates: usize,
@@ -105,6 +105,11 @@ pub struct ServerConfig {
     pub supports: Vec<String>,
     /// Features its clients must implement.
     pub requires: Vec<String>,
+    /// The crypto suites it allows; each handshake reads this list once.
+    pub suites: Suites,
+    /// Serve even though every allowed suite has a post-quantum key exchange and `security` is
+    /// integrity-only, which such a key exchange does not protect ([`ServerConfig::check`]).
+    pub post_quantum_integrity: bool,
 }
 
 impl ServerConfig {
@@ -129,7 +134,40 @@ impl ServerConfig {
             handshake_timeout_ns: DEFAULT_HANDSHAKE_TIMEOUT_NS,
             supports: Vec::new(),
             requires: Vec::new(),
+            suites: Suites::default(),
+            post_quantum_integrity: false,
         }
+    }
+
+    /// Whether its suites and payload level may run together: a list whose every suite has a
+    /// post-quantum key exchange protects nothing integrity-only payloads carry, so it needs
+    /// `post_quantum_integrity`. A server whose configuration fails refuses every handshake.
+    ///
+    /// # Errors
+    /// The reason, for an operator.
+    pub fn check(&self) -> Result<(), String> {
+        let features = self.supports.len() + self.requires.len();
+        if features > MAX_FEATURES {
+            return Err(format!(
+                "{features} supported and required features; a server states at most {MAX_FEATURES}"
+            ));
+        }
+        if let Some(long) = self
+            .supports
+            .iter()
+            .chain(&self.requires)
+            .find(|feature| feature.len() > MAX_FEATURE_BYTES)
+        {
+            return Err(format!(
+                "a feature of {} bytes; each is at most {MAX_FEATURE_BYTES}",
+                long.len()
+            ));
+        }
+        suite::check_policy(
+            &self.suites,
+            self.security == Security::Seal,
+            self.post_quantum_integrity,
+        )
     }
 }
 
@@ -168,6 +206,10 @@ pub enum ServerEvent {
         client: ParticipantId,
         /// The client's static key.
         key: [u8; 32],
+        /// The crypto suite its handshake ran.
+        suite: Suite,
+        /// Its payload level.
+        security: Security,
     },
     /// Run `operation` for request `request_id` of connection `generation`, then answer it
     /// with [`ChannelServer::reply`].
@@ -246,6 +288,9 @@ struct Candidate {
     generation: u32,
     name: ParticipantId,
     key: [u8; 32],
+    suite: Suite,
+    /// The offer its handshake carried, for an exact replay.
+    offer: Vec<u32>,
     /// Its msg 1 and the msg 2 that answered it, for an exact replay.
     msg1: Vec<u8>,
     msg2: Vec<u8>,
@@ -274,6 +319,7 @@ struct Connection {
     generation: u32,
     name: ParticipantId,
     key: [u8; 32],
+    suite: Suite,
     up_key_id: u32,
     up: SealReceiver,
     down: SealSender,
@@ -352,6 +398,65 @@ impl Connection {
 enum Dropped {
     Unauthenticated,
     Malformed,
+}
+
+/// The most features (supported and required together) a server states in its accept.
+pub const MAX_FEATURES: usize = 32;
+/// The longest feature a server states, in bytes.
+pub const MAX_FEATURE_BYTES: usize = 128;
+
+/// A handshake refused: the refusal, and whether its reply names the server's suites.
+struct Refusal {
+    err: CtlError,
+    name_suites: bool,
+}
+
+impl From<CtlError> for Refusal {
+    fn from(err: CtlError) -> Self {
+        Self {
+            err,
+            name_suites: false,
+        }
+    }
+}
+
+/// The suite of a pair handshake: its choice, when the offer is canonical and the choice is the
+/// best suite of the offer that `allowed` holds; otherwise the refusal, naming `allowed`.
+fn choose(
+    address: &Address,
+    request: &crate::wire::channel::ChannelHandshake,
+    allowed: &Suites,
+) -> Result<Suite, Refusal> {
+    let server = &address.server;
+    let incompatible = |message: String| Refusal {
+        err: refused(CtlStatus::Incompatible, message),
+        name_suites: true,
+    };
+    if let Err(err) = suite::check_offer(request.suite, &request.offered_suites) {
+        if request.suite == 0 {
+            return Err(incompatible(format!(
+                "{err}; server {server} allows the suites {allowed}"
+            )));
+        }
+        return Err(refused(CtlStatus::InvalidRequest, err).into());
+    }
+    let best = suite::best_common(&request.offered_suites, allowed);
+    match best {
+        Some(best) if best.id() == request.suite => Ok(best),
+        Some(best) => Err(incompatible(format!(
+            "client {} chose {} from its offer {}; server {server} allows {allowed}, so the \
+             best both allow is {best}",
+            request.client,
+            suite::describe_ids(&[request.suite]),
+            suite::describe_ids(&request.offered_suites),
+        ))),
+        None => Err(incompatible(format!(
+            "client {} offers the suites {}; server {server} allows {allowed}, and they share \
+             none",
+            request.client,
+            suite::describe_ids(&request.offered_suites),
+        ))),
+    }
 }
 
 fn refused(status: CtlStatus, message: impl core::fmt::Display) -> CtlError {
@@ -684,7 +789,7 @@ impl ChannelServer {
     /// A server with static key `identity`, serving as `config` says.
     pub fn new(identity: StaticKeypair, mut config: ServerConfig) -> Self {
         config.limits.idle_timeout_ms = config.limits.idle_timeout_ms.max(MIN_IDLE_TIMEOUT_MS);
-        config.candidates = config.candidates.max(1);
+        config.candidates = config.candidates.clamp(1, MAX_CANDIDATES);
         let request_key = Arc::from(config.address.request_key());
         Self {
             identity,
@@ -722,6 +827,11 @@ impl ChannelServer {
     /// The name and static key of live connection `generation`'s client.
     pub fn client(&self, generation: u32) -> Option<(&ParticipantId, &[u8; 32])> {
         self.connection(generation).map(|c| (&c.name, &c.key))
+    }
+
+    /// The crypto suite live connection `generation`'s handshake ran.
+    pub fn suite(&self, generation: u32) -> Option<Suite> {
+        self.connection(generation).map(|c| c.suite)
     }
 
     /// The key live connection `generation`'s replies are sealed under
@@ -795,7 +905,14 @@ impl ChannelServer {
     /// exchange: on the shared `hs` the named server's msg 2 is the answer that authenticates,
     /// and this refusal reaches the client only when no such server answers.
     pub fn handshake(&mut self, rng: &mut dyn Rng, request: &[u8], now_ns: u64) -> HandshakeAnswer {
-        if let Some(other) = self.names_another(request) {
+        let suites = self.config.suites.clone();
+        let decoded = Self::read_handshake(request);
+        if let Ok(decoded) = &decoded
+            && let Some(other) = decoded
+                .server
+                .as_ref()
+                .filter(|named| **named != self.config.address.server)
+        {
             self.counters.elsewhere += 1;
             let err = refused(
                 CtlStatus::Unauthenticated,
@@ -809,47 +926,53 @@ impl ChannelServer {
                 result: Err(err),
             };
         }
-        match self.accept(rng, request, now_ns) {
+        match decoded.and_then(|decoded| self.accept(rng, decoded, &suites, now_ns)) {
             Ok((msg2, generation)) => HandshakeAnswer {
                 reply: codec::encode_handshake_reply(&Ok(msg2)),
                 result: Ok(generation),
             },
-            Err(err) => {
+            Err(Refusal { err, name_suites }) => {
                 self.counters.refused_handshakes += 1;
+                let reply = if name_suites {
+                    codec::encode_handshake_refusal_with_suites(&err, &suites.ids())
+                } else {
+                    codec::encode_handshake_reply(&Err(err.clone()))
+                };
                 HandshakeAnswer {
-                    reply: codec::encode_handshake_reply(&Err(err.clone())),
+                    reply,
                     result: Err(err),
                 }
             }
         }
     }
 
-    fn names_another(&self, request: &[u8]) -> Option<ParticipantId> {
-        if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
-            return None;
-        }
-        codec::decode_channel_handshake(request)
-            .ok()?
-            .server
-            .filter(|named| *named != self.config.address.server)
-    }
-
-    fn accept(
-        &mut self,
-        rng: &mut dyn Rng,
-        request: &[u8],
-        now_ns: u64,
-    ) -> Result<(Vec<u8>, u32), CtlError> {
-        self.expire(now_ns);
-        let address = &self.config.address;
+    /// The size bound, then one decoding whose repeated fields are bounded before they are read.
+    fn read_handshake(request: &[u8]) -> Result<crate::wire::channel::ChannelHandshake, Refusal> {
         if request.len() > MAX_HANDSHAKE_REQUEST_BYTES {
             return Err(refused(
                 CtlStatus::InvalidRequest,
                 format!("a handshake over {MAX_HANDSHAKE_REQUEST_BYTES} bytes"),
-            ));
+            )
+            .into());
         }
-        let request = codec::decode_channel_handshake(request)
-            .map_err(|err| refused(CtlStatus::InvalidRequest, err))?;
+        codec::decode_channel_handshake(request)
+            .map_err(|err| refused(CtlStatus::InvalidRequest, err).into())
+    }
+
+    /// Checks, after the size bound, the decoding and the named server: the profile, the pair
+    /// revision, the suite rule, the suite's msg 1 length, then the handshake.
+    fn accept(
+        &mut self,
+        rng: &mut dyn Rng,
+        request: crate::wire::channel::ChannelHandshake,
+        allowed: &Suites,
+        now_ns: u64,
+    ) -> Result<(Vec<u8>, u32), Refusal> {
+        self.expire(now_ns);
+        if let Err(why) = self.config.check() {
+            return Err(refused(CtlStatus::Unsupported, why).into());
+        }
+        let address = &self.config.address;
         if request.profile != Profile::Pair {
             return Err(refused(
                 CtlStatus::Incompatible,
@@ -857,7 +980,8 @@ impl ChannelServer {
                     "{} is a pair server ({}); the handshake asks for profile {:?}",
                     address.server, address.kind, request.profile
                 ),
-            ));
+            )
+            .into());
         }
         if request.pair_revision != PAIR_REVISION {
             return Err(refused(
@@ -867,43 +991,50 @@ impl ChannelServer {
                      {PAIR_REVISION}; rebuild both from the same release",
                     request.client, request.pair_revision, address.server
                 ),
-            ));
+            )
+            .into());
         }
-        if request.noise.len() != MSG1_LEN {
+        let suite = choose(address, &request, allowed)?;
+        if request.noise.len() != suite.msg1_len() {
             return Err(refused(
                 CtlStatus::InvalidRequest,
                 format!(
-                    "msg 1 is {} bytes; an IK msg 1 is {MSG1_LEN}",
-                    request.noise.len()
+                    "msg 1 is {} bytes; a {suite} msg 1 is {}",
+                    request.noise.len(),
+                    suite.msg1_len()
                 ),
-            ));
+            )
+            .into());
         }
-        if let Some(held) = self
-            .candidates
-            .iter()
-            .find(|c| c.msg1 == request.noise && c.name == request.client)
-        {
+        if let Some(held) = self.candidates.iter().find(|c| {
+            c.msg1 == request.noise
+                && c.name == request.client
+                && c.suite == suite
+                && c.offer == request.offered_suites
+        }) {
             return Ok((held.msg2.clone(), held.generation));
         }
         let prologue = address
-            .prologue(&request.client)
+            .prologue(&request.client, suite.id(), &request.offered_suites)
             .map_err(|_| refused(CtlStatus::InvalidRequest, "a name over 65535 bytes"))?;
-        let responder = IkResponder::read_request(rng, &self.identity, &prologue, &request.noise)
-            .map_err(|err| {
-            refused(
-                CtlStatus::Unauthenticated,
-                format!(
-                    "the handshake failed ({err}): the address is stale or names another \
+        let responder =
+            IkResponder::read_request_suite(suite, rng, &self.identity, &prologue, &request.noise)
+                .map_err(|err| {
+                    refused(
+                        CtlStatus::Unauthenticated,
+                        format!(
+                            "the handshake failed ({err}): the address is stale or names another \
                          server"
-                ),
-            )
-        })?;
+                        ),
+                    )
+                })?;
         let key = *responder.initiator_static();
         if !self.config.clients.admits(&key) {
             return Err(refused(
                 CtlStatus::Unauthenticated,
                 "this client's key is not accepted",
-            ));
+            )
+            .into());
         }
         let exhausted = || {
             refused(
@@ -926,6 +1057,7 @@ impl ChannelServer {
             requires: self.config.requires.clone(),
             pair_revision: PAIR_REVISION,
             wire_revision: WIRE_REVISION,
+            suites: allowed.ids(),
         };
         let (msg2, keys) = responder
             .accept(&codec::encode_channel_accept(&accept))
@@ -943,6 +1075,8 @@ impl ChannelServer {
             generation,
             name: request.client,
             key,
+            suite,
+            offer: request.offered_suites,
             msg1: request.noise,
             msg2: msg2.clone(),
             up_key_id,
@@ -1235,6 +1369,7 @@ impl ChannelServer {
             generation: candidate.generation,
             name: candidate.name,
             key: candidate.key,
+            suite: candidate.suite,
             up_key_id: candidate.up_key_id,
             up: candidate.up,
             down: candidate.down,
@@ -1255,6 +1390,8 @@ impl ChannelServer {
             generation: connection.generation,
             client: connection.name.clone(),
             key: connection.key,
+            suite: connection.suite,
+            security: self.config.security,
         });
         let welcome = stored(&final_reply(
             id,

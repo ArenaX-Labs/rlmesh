@@ -198,6 +198,9 @@ pub(crate) fn describe_run_args(
     if let Some(platform) = platform {
         args.extend(["--platform".to_owned(), platform.to_owned()]);
     }
+    if let Some(suites) = &command.suites {
+        args.extend(["-e".to_owned(), format!("RLMESH_PAIR_SUITES={suites}")]);
+    }
     args.extend(["--entrypoint", python, image, "-m", DESCRIBE_MODULE].map(str::to_owned));
     args.push(if command.env { "--env" } else { "--model" }.to_owned());
     args.push(target);
@@ -374,6 +377,7 @@ fn render(
     stdout: &mut impl Write,
     style: Style,
 ) -> Result<i32> {
+    let report = &report.redacted();
     if json {
         writeln!(stdout, "{}", serde_json::to_string_pretty(report)?)?;
         return Ok(i32::from(!report.ok()));

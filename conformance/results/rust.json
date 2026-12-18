@@ -1,6 +1,6 @@
 {
   "binding": "rust",
-  "inputs": "a1c166e91f9dc43a",
+  "inputs": "1599ba11196edd1f",
   "outcomes": {
     "env.attributes/attributes_arrive": "pass",
     "env.author/close_runs_once": "pass",

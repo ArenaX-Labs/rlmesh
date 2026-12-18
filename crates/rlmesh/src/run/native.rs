@@ -112,6 +112,8 @@ pub(crate) async fn run_route(
         clock,
         trial_index_base,
         cancel,
+        suites,
+        post_quantum_integrity,
     } = options;
     let stepped = match clock.unwrap_or_default() {
         crate::Clock::Stepped(stepped) => stepped,
@@ -222,6 +224,7 @@ pub(crate) async fn run_route(
             clock,
             trial_index_base,
             route,
+            pair: (suites, post_quantum_integrity),
         };
         let outcome = run_body(
             plan,
@@ -322,6 +325,7 @@ struct Plan {
     clock: crate::clock::ClockPlan,
     trial_index_base: u64,
     route: RouteSpec,
+    pair: (Option<crate::PairSuites>, bool),
 }
 
 struct Dial<'e> {
@@ -453,6 +457,7 @@ async fn run_body(
         max_episode_seconds: plan.caps.max_episode_seconds,
         close_env: plan.close_env && over_wire,
         clock: plan.clock,
+        pair: plan.pair,
     };
     let runtime_hooks: Arc<dyn RuntimeHooks> = match &relay {
         Some(relay) => {

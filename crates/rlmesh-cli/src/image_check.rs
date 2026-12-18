@@ -48,6 +48,24 @@ impl CheckReport {
         self.failed.is_empty()
     }
 
+    /// The report with every address key, and every other secret the session layer makes, left
+    /// out of its messages ([`rlmesh_session::address::redact_text`]): a command or an `ENV` an
+    /// image bakes may carry an invite.
+    pub fn redacted(&self) -> CheckReport {
+        let clean = |messages: &[String]| -> Vec<String> {
+            messages
+                .iter()
+                .map(|m| rlmesh_session::address::redact_text(m))
+                .collect()
+        };
+        CheckReport {
+            failed: clean(&self.failed),
+            warnings: clean(&self.warnings),
+            not_checked: clean(&self.not_checked),
+            passed: clean(&self.passed),
+        }
+    }
+
     /// Append another report's findings, bucket by bucket.
     pub fn extend(&mut self, other: CheckReport) {
         self.failed.extend(other.failed);

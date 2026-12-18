@@ -43,6 +43,11 @@ snow = { version = "0.10", default-features = false, features = [
   "risky-raw-split",
 ] }
 poly1305 = { version = "0.8", default-features = false, features = ["zeroize"] }
+# The experimental hybrid suite's ML-KEM-768 (FIPS 203). Not independently audited.
+ml-kem = { version = "=0.3.8", default-features = false, features = [
+  "hazmat",
+  "zeroize",
+], optional = true }
 subtle = { version = "2.6", default-features = false }
 x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
@@ -51,6 +56,9 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 default = ["std"]
 # Unreleased: the browser pairing kind, for the session's browser gateway.
 gateway = []
+# Experimental, unfrozen: the pair suite `x25519-mlkem768-hfs-experimental`, X25519 and
+# ML-KEM-768 under Noise's `hfs` modifier. Std only.
+x25519-mlkem768-experimental = ["std", "snow/hfs", "dep:ml-kem"]
 std = [
   "blake2/std",
   "blake3/std",

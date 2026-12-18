@@ -35,7 +35,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
             reset_options,
             routes: Mutex::default(),
             released: tokio::sync::Notify::new(),
-            describe,
+            describe: std::sync::RwLock::new(describe),
             workflow_edition: crate::editions::Edition::undeclared().name().to_string(),
             flights: Arc::default(),
             closing: std::sync::atomic::AtomicBool::new(false),
@@ -90,7 +90,12 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         let Some(declared) = declared else {
             return Ok(self);
         };
-        let mut envelope = match self.describe.trim() {
+        let current = self
+            .describe
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut envelope = match current.trim() {
             "" => serde_json::json!({}),
             text => serde_json::from_str::<serde_json::Value>(text).map_err(|e| {
                 Error::invalid_argument(format!("the model's describe envelope: {e}"))
@@ -120,7 +125,10 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                 runtime.insert("workflow_edition".into(), declared.into());
             }
         }
-        self.describe = envelope.to_string();
+        *self
+            .describe
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = envelope.to_string();
         Ok(self)
     }
 
@@ -170,7 +178,12 @@ impl<H: ModelHandler + 'static> ModelService<H> {
             ModelRequest::Release { route } => {
                 self.release(&route).await.map(|()| ModelReply::Done)
             }
-            ModelRequest::Describe => Ok(ModelReply::Described(self.describe.clone())),
+            ModelRequest::Describe => Ok(ModelReply::Described(
+                self.describe
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            )),
             ModelRequest::ResetOptions {
                 route,
                 episode,
@@ -363,7 +376,23 @@ impl<H: ModelHandler + 'static> ModelService<H> {
     }
 
     /// Names the endpoint in batch records: `address` without its key.
-    pub(super) fn serving_as(&self, name: &str, address: &str) {
+    /// Records where it serves, and states in its describe envelope the suites its listener
+    /// enforces (`suites`), not what the environment says.
+    pub(super) fn serving_as(
+        &self,
+        name: &str,
+        address: &str,
+        suites: Option<&rlmesh_session::crypto::Suites>,
+    ) {
+        {
+            let mut describe = self
+                .describe
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !describe.trim().is_empty() {
+                *describe = crate::serve_options::with_pair_suites(&describe, suites);
+            }
+        }
         if let Some(batching) = &self.batching {
             let shown = rlmesh_session::address::redact(address);
             let _ = batching.serving.set((name.to_string(), shown));

@@ -8,7 +8,8 @@
 //! - [`sealed`]: the `Sealed` envelope, with a sender's per-kind `seq` counters and a
 //!   receiver's replay windows ([`replay`]).
 //! - [`signed`]: the host's `Signed` broadcasts.
-//! - [`handshake`]: the `Noise_IK_25519_ChaChaPoly_BLAKE2s` handshake.
+//! - [`handshake`]: the IK handshake, under the suite a connection chose ([`suite`]).
+//! - [`suite`]: the pair channel's crypto suites and the rule that picks one.
 //! - [`pairing`]: Noise XX, then commit-reveal and the SAS.
 //!
 //! Interop vectors are in `tests/vectors/crypto.json`.
@@ -23,18 +24,20 @@ pub mod pairing;
 pub mod replay;
 pub mod sealed;
 pub mod signed;
+pub mod suite;
 
 pub use handshake::{HandshakeError, HostKeys, IkInitiator, IkResponder, ParticipantKeys};
 pub use lp::{LpTooLong, lp};
 pub use pairing::{PairLink, PairingError, Sas};
 pub use replay::ReplayWindow;
 pub use sealed::{
-    Body, Kind, KindSet, OpenError, Opened, Opening, SealError, SealReceiver, SealSender, Sealing,
-    Security,
+    Body, Envelope, Kind, KindSet, OpenError, Opened, Opening, SealError, SealReceiver, SealSender,
+    Sealing, Security,
 };
 pub use signed::{
     Checked, SignError, SignedChecker, SignedError, SignedKind, SignedReceiver, SignedSender,
 };
+pub use suite::{Stability, Suite, SuiteError, Suites};
 
 /// A source of cryptographic randomness, implemented by the caller: the OS on a host, the
 /// hardware RNG on a board, a fixed stream in tests.

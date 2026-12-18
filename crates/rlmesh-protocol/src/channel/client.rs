@@ -12,6 +12,7 @@ use super::{
 use super::{Received, read};
 use crate::crypto::handshake::IkInitiator;
 use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::suite::{self, Suite, Suites};
 use crate::crypto::{
     Kind, OpenError, Rng, SealError, SealReceiver, SealSender, Security, StaticKeypair,
 };
@@ -40,6 +41,14 @@ pub struct ClientConfig {
     pub requires: Vec<String>,
     /// Its build, for the server's logs.
     pub build: String,
+    /// The crypto suites it allows: its whole offer.
+    pub suites: Suites,
+    /// The suite it chooses from `suites`, the best it believes the server allows (`None`: the
+    /// best of `suites`).
+    pub suite: Option<Suite>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and `min_security`
+    /// accepts integrity-only payloads, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 impl ClientConfig {
@@ -52,6 +61,32 @@ impl ClientConfig {
             supports: Vec::new(),
             requires: Vec::new(),
             build: String::new(),
+            suites: Suites::default(),
+            suite: None,
+            post_quantum_integrity: false,
+        }
+    }
+
+    /// The suite it chooses.
+    ///
+    /// # Errors
+    /// [`ChannelError::Incompatible`] for a chosen suite outside its allow-list, or for an
+    /// allow-list of post-quantum suites only beside an integrity-only minimum without
+    /// `post_quantum_integrity`.
+    pub fn chosen(&self) -> Result<Suite, ChannelError> {
+        suite::check_policy(
+            &self.suites,
+            self.min_security == Security::Seal,
+            self.post_quantum_integrity,
+        )
+        .map_err(ChannelError::Incompatible)?;
+        match self.suite {
+            Some(suite) if self.suites.contains(suite) => Ok(suite),
+            Some(suite) => Err(ChannelError::Incompatible(format!(
+                "this client chose the suite {suite}, which its allowed suites {} leave out",
+                self.suites
+            ))),
+            None => Ok(self.suites.best()),
         }
     }
 }
@@ -247,12 +282,14 @@ pub struct Expired {
 pub struct ClientHandshake {
     initiator: IkInitiator,
     config: ClientConfig,
+    suite: Suite,
 }
 
 impl core::fmt::Debug for ClientHandshake {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ClientHandshake")
             .field("config", &self.config)
+            .field("suite", &self.suite)
             .finish_non_exhaustive()
     }
 }
@@ -263,15 +300,18 @@ impl ClientHandshake {
     ///
     /// # Errors
     /// [`ChannelError::Handshake`] if `rng` failed, [`ChannelError::TooLong`] for a name over
-    /// 65,535 bytes.
+    /// 65,535 bytes, [`ChannelError::Incompatible`] for a chosen suite outside its allow-list.
     pub fn start(
         rng: &mut dyn Rng,
         local: &StaticKeypair,
         server_static: &[u8; 32],
         config: ClientConfig,
     ) -> Result<(Self, Vec<u8>), ChannelError> {
-        let prologue = config.address.prologue(&config.name)?;
-        let (initiator, noise) = IkInitiator::start(rng, local, server_static, &prologue)?;
+        let suite = config.chosen()?;
+        let offer = config.suites.ids();
+        let prologue = config.address.prologue(&config.name, suite.id(), &offer)?;
+        let (initiator, noise) =
+            IkInitiator::start_suite(suite, rng, local, server_static, &prologue)?;
         let request = codec::encode_channel_handshake(&ChannelHandshake {
             client: config.name.clone(),
             noise,
@@ -279,8 +319,38 @@ impl ClientHandshake {
             pair_revision: PAIR_REVISION,
             wire_revision: WIRE_REVISION,
             server: Some(config.address.server.clone()),
+            suite: suite.id(),
+            offered_suites: offer,
         });
-        Ok((Self { initiator, config }, request))
+        Ok((
+            Self {
+                initiator,
+                config,
+                suite,
+            },
+            request,
+        ))
+    }
+
+    /// The suite this handshake chose.
+    pub fn suite(&self) -> Suite {
+        self.suite
+    }
+
+    /// The suite to dial again with after `reply`, the server's clear refusal over suites: the
+    /// best suite of this client's own offer among those the refusal names, when that is not
+    /// the suite just tried. Unauthenticated, so only a reason to dial once more; it never
+    /// widens the offer, and the next accept decides.
+    pub fn redial_suite(&self, reply: &[u8]) -> Option<Suite> {
+        if reply.len() > MAX_HANDSHAKE_REPLY_BYTES {
+            return None;
+        }
+        match codec::decode_handshake_reply(reply) {
+            Ok(Err(refusal)) if refusal.status == crate::wire::CtlStatus::Incompatible => {}
+            _ => return None,
+        }
+        let named = codec::decode_handshake_reply_suites(reply);
+        suite::best_common(&named, &self.config.suites).filter(|next| *next != self.suite)
     }
 
     /// Reads the server's `HandshakeReply` at `now_ns` and checks its accept: the connection,
@@ -304,6 +374,7 @@ impl ClientHandshake {
         let (accept, keys) = self.initiator.finish(&msg2)?;
         let accept = codec::decode_channel_accept(&accept)?;
         let (security, limits) = check(&self.config, &accept)?;
+        check_suites(&self.config, self.suite, &accept)?;
         let (up, down) = keys.into_pair_client(accept.up_key_id, accept.down_key_id, security);
         Ok(ChannelClient {
             keyexpr: Arc::from(self.config.address.request_key()),
@@ -314,6 +385,7 @@ impl ClientHandshake {
                 pair_revision: PAIR_REVISION,
             },
             config: self.config,
+            suite: self.suite,
             accept,
             limits,
             up,
@@ -395,6 +467,39 @@ fn check(
     Ok((security, limits))
 }
 
+/// Checks the server's authenticated suites: the suite this client chose must be the best of
+/// its offer that the server allows, or an attacker steered the choice.
+fn check_suites(
+    config: &ClientConfig,
+    chosen: Suite,
+    accept: &ChannelAccept,
+) -> Result<(), ChannelError> {
+    let server = &config.address.server;
+    if accept.suites.len() > suite::MAX_SUITES {
+        return Err(ChannelError::Incompatible(format!(
+            "{server} states {} suites; at most {}",
+            accept.suites.len(),
+            suite::MAX_SUITES
+        )));
+    }
+    if accept.suites.first() == Some(&0) || accept.suites.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(ChannelError::Incompatible(format!(
+            "{server} states the suites {:?}, which are not ascending, distinct and nonzero",
+            accept.suites
+        )));
+    }
+    match suite::best_common(&accept.suites, &config.suites) {
+        Some(best) if best == chosen => Ok(()),
+        best => Err(ChannelError::Incompatible(format!(
+            "this connection ran the suite {chosen}, but {server} allows {} and this client \
+             allows {}, so the best both allow is {}: the choice was steered",
+            suite::describe_ids(&accept.suites),
+            config.suites,
+            best.map_or("none", Suite::name)
+        ))),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Joined,
@@ -423,6 +528,7 @@ struct Pending {
 /// A pair client's connection: see the [module docs](super).
 pub struct ChannelClient {
     config: ClientConfig,
+    suite: Suite,
     accept: ChannelAccept,
     limits: ChannelLimits,
     keyexpr: Arc<str>,
@@ -451,6 +557,11 @@ impl ChannelClient {
     /// The server's accept.
     pub fn accept(&self) -> &ChannelAccept {
         &self.accept
+    }
+
+    /// The crypto suite the handshake ran.
+    pub fn suite(&self) -> Suite {
+        self.suite
     }
 
     /// The connection's generation.

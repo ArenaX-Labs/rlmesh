@@ -91,6 +91,8 @@ impl EnvServer {
             Some(&resources.workflow_edition),
             matches!(resources.served, Served::Vector(_)),
         )?;
+        let envelope =
+            crate::serve_options::with_pair_suites(&envelope, self.shared.pair_suites.as_ref());
         *lock(&self.shared.binding_description) = Some(envelope.clone());
         Ok(())
     }
@@ -258,7 +260,11 @@ impl EnvServer {
             .thread_name("rlmesh-env-server")
             .build()
             .map_err(|err| Error::Internal(format!("failed to create tokio runtime: {err}")))?;
-        let (listener, address) = Listener::bind(&address, &runtime, &contract, serve.protection)?;
+        let (listener, address) = Listener::bind(&address, &runtime, &contract, &serve)?;
+        let pair_suites = listener.pair_suites();
+        let binding_description = binding_description.map(|envelope| {
+            crate::serve_options::with_pair_suites(&envelope, pair_suites.as_ref())
+        });
 
         let close_timeout = serve.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE);
         let close_env_on_shutdown = options.close_env_on_shutdown;
@@ -269,6 +275,7 @@ impl EnvServer {
                 address,
                 contract,
                 binding_description: Mutex::new(binding_description),
+                pair_suites,
                 shutdown: ShutdownTrigger::new(),
                 background_cancel: Mutex::new(std::sync::Weak::new()),
                 state: Mutex::new(State::Ready(Box::new(Resources {

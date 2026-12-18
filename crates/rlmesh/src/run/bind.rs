@@ -144,6 +144,8 @@ impl<'a> Binding<'a> {
             replan_every,
             hooks,
             view,
+            suites,
+            post_quantum_integrity,
         } = options;
         if view.is_some() {
             return Err(Error::Type(
@@ -277,6 +279,11 @@ impl<'a> Binding<'a> {
             handler,
             &address,
             execution_horizon,
+            crate::lockstep::ConnectOptions {
+                suites,
+                post_quantum_integrity,
+                ..crate::lockstep::ConnectOptions::default()
+            },
         ))?;
         let contract = EnvContract::from_wire(inner.contract())?;
         binding.context.connect(contract.clone());

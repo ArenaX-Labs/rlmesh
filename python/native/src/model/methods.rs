@@ -79,16 +79,24 @@ impl PyModel {
 
     /// A worker that drives the model served at the participant address
     /// `address`, waiting up to `timeout_s` seconds to reach it. `timing_execution` is the
-    /// cadence a spec given here declares, followed when the server reports none.
+    /// cadence a spec given here declares, followed when the server reports none. It dials
+    /// under `suites` (`None`: `RLMESH_PAIR_SUITES`, else classical) and
+    /// `post_quantum_integrity`.
     #[staticmethod]
-    #[pyo3(signature = (address, timeout_s=30.0, timing_execution=None))]
+    #[pyo3(signature = (address, timeout_s=30.0, timing_execution=None, suites=None, post_quantum_integrity=None))]
     fn served(
         py: Python<'_>,
         address: &str,
         timeout_s: f64,
         timing_execution: Option<i128>,
+        suites: Option<Vec<String>>,
+        post_quantum_integrity: Option<bool>,
     ) -> PyResult<Self> {
         init_tracing("model_worker");
+        let pair = (
+            crate::lifecycle::parse_suites(suites)?,
+            post_quantum_integrity.unwrap_or(false),
+        );
         Ok(Self {
             predict_fn: py.None(),
             predict_chunk_fn: None,
@@ -109,7 +117,11 @@ impl PyModel {
             profiler: ProfileCollector::new("model_worker"),
             last_error: LastPyError::default(),
             serving: Arc::default(),
-            served: Some((address.to_string(), crate::session::timeout(timeout_s)?)),
+            served: Some((
+                address.to_string(),
+                crate::session::timeout(timeout_s)?,
+                pair,
+            )),
             reset_options_fn: None,
             inners: Default::default(),
             random: false,
@@ -322,14 +334,17 @@ impl PyModel {
         Ok((outcomes, interrupt))
     }
 
-    #[pyo3(signature = (target, replan_every=None, close_env=false))]
+    #[pyo3(signature = (target, replan_every=None, close_env=false, suites=None, post_quantum_integrity=None))]
     fn bind_facade(
         &self,
         py: Python<'_>,
         target: Py<PyAny>,
         replan_every: Option<&Bound<'_, PyAny>>,
         close_env: bool,
+        suites: Option<Vec<String>>,
+        post_quantum_integrity: Option<bool>,
     ) -> PyResult<crate::bind::PyBinding> {
+        let suites = crate::lifecycle::parse_suites(suites)?;
         let replan_every = replan_every.map(crate::clock::bind_ticks).transpose()?;
         self.last_error
             .lock()
@@ -344,6 +359,8 @@ impl PyModel {
                 rlmesh::BindOptions {
                     replan_every,
                     close_env,
+                    suites,
+                    post_quantum_integrity: post_quantum_integrity.unwrap_or(false),
                     ..Default::default()
                 },
             )
@@ -563,7 +580,7 @@ impl PyModel {
             batching,
             close,
             envelope,
-            options.protection,
+            options,
         )?;
         let _ = total_guard.finish(0);
         Ok(())
@@ -581,14 +598,14 @@ import typing
 class PyModel:
     def __init__(self, predict_fn: collections.abc.Callable[[Value], Value], configure_fn: collections.abc.Callable[[EnvContract], object] | None = None, on_episode_end: collections.abc.Callable[[str], None] | None = None, on_close: collections.abc.Callable[[], None] | None = None, predict_chunk_fn: collections.abc.Callable[[Value, int], Value] | None = None, predict_batch_fn: collections.abc.Callable[[list[Value], list[dict[str, typing.Any]]], list[Value]] | None = None, predict_chunk_batch_fn: collections.abc.Callable[[list[Value], int, list[dict[str, typing.Any]]], list[Value]] | None = None, allow_fusion: bool = True, stacks_batches: bool = True, native_chunk: int | None = None, on_route_drop: collections.abc.Callable[[str], None] | None = None, reset_options_fn: collections.abc.Callable[[dict[str, typing.Any]], typing.Any] | None = None, name: str | None = None, preprocess_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_chunk_fn: collections.abc.Callable[[Value], typing.Any] | None = None, preprocess_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, preprocess_chunk_batch_fn: collections.abc.Callable[[list[Value]], typing.Any] | None = None, execution_horizon: int | None = None, timing_execution: int | None = None) -> None: ...
     @staticmethod
-    def served(address: str, timeout_s: float = 30.0, timing_execution: int | None = None) -> PyModel: ...
+    def served(address: str, timeout_s: float = 30.0, timing_execution: int | None = None, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyModel: ...
     def set_inner_models(self, inners: list[tuple[int, PyModel]]) -> None: ...
     @staticmethod
     def random_sample() -> PyModel: ...
     def bind(self, env_address: str, replan_every: int = 1) -> PyBinding: ...
     def run_facade(self, target: object, relay: object, options: dict[str, typing.Any]) -> dict[str, typing.Any]: ...
     def run_routes_facade(self, routes: list[tuple[object, dict[str, typing.Any]]]) -> tuple[list[typing.Any], BaseException | None]: ...
-    def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False) -> PyBinding: ...
+    def bind_facade(self, target: object, replan_every: int | None = None, close_env: bool = False, suites: list[str] | None = None, post_quantum_integrity: bool | None = None) -> PyBinding: ...
     def stop_serving(self) -> None: ...
     def run_local(self, env_address: str, replan_every: int | None = None, latency: int = 0) -> dict[str, typing.Any]: ...
     def run_local_for_episodes(self, env_address: str, episodes: int, replan_every: int | None = None, seeds: list[int] | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, close_env: bool = False, trial_index_base: int | None = None, latency: int = 0, hooks: object | None = None) -> dict[str, typing.Any]: ...

@@ -554,7 +554,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",
@@ -631,7 +631,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -655,7 +655,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "ModelException": {
@@ -861,7 +861,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "RemoteVectorEnv": {
@@ -940,7 +940,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "RunContext": {
@@ -1326,12 +1326,20 @@
             "kind": "property",
             "signature": "property close_timeout_seconds: Optional[float]"
           },
+          "post_quantum_integrity": {
+            "kind": "property",
+            "signature": "property post_quantum_integrity: bool"
+          },
           "protection": {
             "kind": "property",
             "signature": "property protection: Optional[str]"
+          },
+          "suites": {
+            "kind": "property",
+            "signature": "property suites: Optional[list[str]]"
           }
         },
-        "signature": "ServeOptions(*, close_timeout_seconds: Optional[float] = None, protection: Optional[str] = None) -> ServeOptions",
+        "signature": "ServeOptions(*, close_timeout_seconds: Optional[float] = None, protection: Optional[str] = None, suites: Optional[Sequence[str]] = None, post_quantum_integrity: Optional[bool] = None) -> ServeOptions",
         "stability": "Stable"
       },
       "StepEvent": {
@@ -1629,7 +1637,7 @@
       },
       "run": {
         "kind": "function",
-        "signature": "run(model: object, env: EnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, view: ViewArg = None, trial_index_base: int = 0)",
+        "signature": "run(model: object, env: EnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, view: ViewArg = None, trial_index_base: int = 0, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None)",
         "stability": "Stable"
       },
       "sanitize_metadata": {
@@ -2937,7 +2945,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",
@@ -3013,7 +3021,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -3036,7 +3044,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteEnv": {
@@ -3099,7 +3107,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteModel": {
@@ -3183,7 +3191,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "SandboxBuild": {
@@ -4289,7 +4297,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",
@@ -4366,7 +4374,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -4390,7 +4398,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "NumpyValue": {
@@ -4461,7 +4469,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "RemoteModel": {
@@ -4545,7 +4553,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Stable"
       },
       "SandboxBuild": {
@@ -9041,7 +9049,7 @@
           },
           "bind": {
             "kind": "function",
-            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False) -> Binding[ObsT, ActT]"
+            "signature": "bind(target: LocalEnvTarget, *, hooks: HooksArg = None, view: ViewArg = None, replan_every: int | None = None, close_env: bool = False, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> Binding[ObsT, ActT]"
           },
           "close": {
             "kind": "function",
@@ -9117,7 +9125,7 @@
           },
           "run": {
             "kind": "function",
-            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None) -> RunResult"
+            "signature": "run(env_or_address: LocalEnvTarget, *, seeds: Sequence[int] | None = None, episodes: int | None = None, max_episode_steps: int | None = None, max_episode_seconds: float | None = None, hooks: HooksArg = None, instruction: str | None = None, close_env: bool = False, trust_entrypoints: bool | None = None, clock: Clock | None = None, trial_index_base: int = 0, view: ViewArg = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> RunResult"
           },
           "run_routes": {
             "kind": "function",
@@ -9140,7 +9148,7 @@
             "signature": "workflow_edition: str | None"
           }
         },
-        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None) -> None",
+        "signature": "Model(source: Callable[..., object] | object | None = None, *, spec: object | None = None, on_episode_end: LifecycleCallback | None = None, on_close: LifecycleCallback | None = None, trust_entrypoints: bool = False, concurrency: int | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteEnv": {
@@ -9203,7 +9211,7 @@
             "signature": "step(action: ActionT) -> tuple[ValueT, float, bool, bool, StepInfo]"
           }
         },
-        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "RemoteModel": {
@@ -9287,7 +9295,7 @@
             "signature": "step(actions: ActionT) -> tuple[ValueT, ValueT, ValueT, ValueT, StepInfo]"
           }
         },
-        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None) -> None",
+        "signature": "RemoteVectorEnv(address: str | None = None, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, suites: Sequence[str] | None = None, post_quantum_integrity: bool | None = None) -> None",
         "stability": "Experimental"
       },
       "SandboxBuild": {

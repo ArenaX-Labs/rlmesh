@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, cast
 
@@ -26,6 +26,12 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
         address: Endpoint address such as ``"localhost:5555"`` (short for ``"localhost:5555/env"``).
         connect_timeout_seconds: Optional dial timeout in seconds.
         request_timeout_seconds: Optional per-request timeout in seconds.
+        suites: The crypto suites the handshake may run, such as ``["classical"]``;
+            ``None`` follows ``RLMESH_PAIR_SUITES``, else classical only. A server
+            sharing none is refused, naming both lists.
+        post_quantum_integrity: ``True`` dials even when every allowed suite has a
+            post-quantum key exchange while integrity-only payloads are accepted,
+            which such a key exchange does not protect.
     """
 
     _observation_space: Space[ValueT] | None = None
@@ -37,6 +43,8 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
         address: str,
         connect_timeout_seconds: float | None,
         request_timeout_seconds: float | None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> Any:
         from .._load_native import load_native
 
@@ -45,6 +53,12 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
             connect_timeout_seconds=connect_timeout_seconds,
             request_timeout_seconds=request_timeout_seconds,
             **({"runtime_info": False} if self._gym_active else {}),
+            **({} if suites is None else {"suites": list(suites)}),
+            **(
+                {}
+                if post_quantum_integrity is None
+                else {"post_quantum_integrity": post_quantum_integrity}
+            ),
         )
 
     @property

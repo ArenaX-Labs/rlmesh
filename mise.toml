@@ -67,6 +67,7 @@ env = { CARGO_TARGET_DIR = "target/clippy", CARGO_INCREMENTAL = "0" }
 run = [
   "cargo clippy --workspace --all-targets -- -D warnings",
   "cargo clippy --workspace --all-targets --features $(python tools/registry.py get fenced.gateway.features --sep ,) -- -D warnings",
+  "cargo clippy --workspace --all-targets --features $(python tools/registry.py get fenced.hybrid.features --sep ,) -- -D warnings",
   "CARGO_TARGET_DIR=target RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --lib",
 ]
 
@@ -195,6 +196,7 @@ run = """
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" &&
   cargo nextest run --workspace --all-targets &&
   cargo nextest run $(python tools/registry.py get fenced.gateway.crates --flag=-p) --all-targets --features $(python tools/registry.py get fenced.gateway.features --sep ,) --no-tests=fail -E "$(python tools/registry.py get fenced.gateway.filter)" &&
+  cargo nextest run $(python tools/registry.py get fenced.hybrid.crates --flag=-p) --all-targets --features $(python tools/registry.py get fenced.hybrid.features --sep ,) --no-tests=fail -E "$(python tools/registry.py get fenced.hybrid.filter)" &&
   cargo test --workspace --doc
 """
 
@@ -224,7 +226,7 @@ description = "Run Python API surface tests"
 run = "uv run pytest python/tests/api_surface -q"
 
 [tasks."test:python:wire-previous"]
-description = "Run a live session between this tree and the last release (from PyPI) and check that a wire revision change refuses both ways by name"
+description = "Run this tree against the last release (from PyPI) and check that a session wire or pair revision change is named by each side that can tell, on the robot session and the env path"
 run = "uv run pytest python/tests/release -q"
 
 [tasks."test:python:mujoco"]

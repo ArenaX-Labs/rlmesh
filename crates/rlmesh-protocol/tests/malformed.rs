@@ -493,7 +493,7 @@ fn every_decoder_refuses_or_round_trips_any_mangling_of_a_valid_message() {
         ),
         target(
             "decode_handshake_reply",
-            take(&["handshake_reply"]),
+            take(&["handshake_reply", "handshake_refusal"]),
             codec(codec::decode_handshake_reply, codec::encode_handshake_reply),
         ),
         target(

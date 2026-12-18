@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error};
+use tracing::{debug, error, info};
 use zenoh::Wait;
 use zenoh::bytes::ZBytes;
 use zenoh::key_expr::KeyExpr;
@@ -35,10 +35,11 @@ use crate::transport::{Transport, segmented_payload};
 use crate::wire::{Answer, CtlError, CtlStatus, Operation, ParticipantId};
 
 /// The most bytes a handshake request may have; a larger one is dropped unread. The core reads
-/// at most `MAX_HANDSHAKE_REQUEST_BYTES` and refuses a larger one readably.
-const MAX_HANDSHAKE_BYTES: usize = 4 << 10;
-/// Handshake bytes queued before the server; more are dropped.
-const HANDSHAKE_QUEUE_BYTES: usize = 64 << 10;
+/// as many and refuses a larger one readably.
+const MAX_HANDSHAKE_BYTES: usize = super::core::MAX_HANDSHAKE_REQUEST_BYTES;
+/// Handshake bytes held from the callback until their answer has gone out, sixteen of the
+/// largest; more are dropped.
+const HANDSHAKE_QUEUE_BYTES: usize = 16 * MAX_HANDSHAKE_BYTES;
 /// Clear replies (handshake answers and hints) on their way out at once; more are dropped
 /// unanswered, so a peer that stops reading cannot fill the blocking pool with them.
 const MAX_CLEAR_REPLIES: usize = 16;
@@ -219,6 +220,19 @@ impl Drop for Answers {
             );
         }
     }
+}
+
+/// One live connection of a [`Serving`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionInfo {
+    /// Its generation.
+    pub generation: u32,
+    /// The client's name.
+    pub client: ParticipantId,
+    /// The crypto suite its handshake ran.
+    pub suite: crate::crypto::Suite,
+    /// Its payload level.
+    pub security: crate::crypto::Security,
 }
 
 /// What a server's transport received and sent.
@@ -447,7 +461,9 @@ impl Shared {
     }
 
     /// Answers a handshake query, the reply sent as [`reply_clear`](Self::reply_clear) does.
-    fn handshake(&self, rng: &mut OsRng, query: Query, key: &str) {
+    /// Answers a handshake query; its `permit` (its bytes in the intake budget) is held until
+    /// the clear answer has gone out, so the budget covers every handshake still held.
+    fn handshake(&self, rng: &mut OsRng, query: Query, key: &str, permit: Permit) {
         let Some(payload) = query.payload() else {
             return;
         };
@@ -462,13 +478,13 @@ impl Shared {
             }
             answer.reply
         };
-        self.reply_clear(query, key.to_string(), reply);
+        self.reply_clear(query, key.to_string(), reply, Some(permit));
     }
 
     /// Answers `query` with the clear `reply` under `key` from a blocking thread, so a peer
     /// that stops reading never holds the serve loop; past [`MAX_CLEAR_REPLIES`] on their way
     /// out, it drops the query unanswered and counts it shed.
-    fn reply_clear<K>(&self, query: Query, key: K, reply: Vec<u8>)
+    fn reply_clear<K>(&self, query: Query, key: K, reply: Vec<u8>, permit: Option<Permit>)
     where
         K: TryInto<KeyExpr<'static>> + Send + 'static,
         <K as TryInto<KeyExpr<'static>>>::Error: Into<zenoh::Error>,
@@ -478,7 +494,7 @@ impl Shared {
             return;
         };
         tokio::task::spawn_blocking(move || {
-            let _slot = slot;
+            let (_slot, _permit) = (slot, permit);
             if let Err(err) = query.reply(key, ZBytes::from(reply)).express(true).wait() {
                 debug!(%err, "pair clear reply not sent");
             }
@@ -588,7 +604,7 @@ fn route(
             }
             ServerEvent::Hint { query, reply } => {
                 if let Some(held) = state.queries.remove(&query) {
-                    shared.reply_clear(held.query, shared.reply_key.clone(), reply);
+                    shared.reply_clear(held.query, shared.reply_key.clone(), reply, None);
                 }
             }
             ServerEvent::Finish { query } => {
@@ -640,9 +656,19 @@ fn route(
                 debug!(generation, ?reason, "pair connection ended");
             }
             ServerEvent::Opened {
-                generation, client, ..
+                generation,
+                client,
+                suite,
+                security,
+                ..
             } => {
-                debug!(generation, %client, "pair connection opened");
+                info!(
+                    generation,
+                    %client,
+                    suite = suite.name(),
+                    protection = super::protection_name(security),
+                    "pair connection opened"
+                );
                 if let Some(key) = state.core.down_key_id(generation) {
                     state.keys.insert(generation, key);
                 }
@@ -747,6 +773,39 @@ async fn dispatch<H: Handler>(
     }
 }
 
+/// Handshakes the server answers in one burst, before [`HANDSHAKE_RATE`] paces it.
+const HANDSHAKE_BURST: f64 = 64.0;
+/// Handshakes a second the server answers once a burst is spent; more are dropped unanswered
+/// and counted shed. Every handshake costs Noise work before it authenticates, and Zenoh bounds
+/// a link's reassembly only as a whole, not per key.
+const HANDSHAKE_RATE: f64 = 256.0;
+
+/// A token bucket over the handshakes every source sends together.
+struct HandshakeRate {
+    tokens: f64,
+    last: tokio::time::Instant,
+}
+
+impl HandshakeRate {
+    fn new(now: tokio::time::Instant) -> Self {
+        Self {
+            tokens: HANDSHAKE_BURST,
+            last: now,
+        }
+    }
+
+    fn take(&mut self, now: tokio::time::Instant) -> bool {
+        let refill = now.duration_since(self.last).as_secs_f64() * HANDSHAKE_RATE;
+        self.tokens = (self.tokens + refill).min(HANDSHAKE_BURST);
+        self.last = now;
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
 struct Queues {
     handshakes: mpsc::Receiver<(Query, Permit)>,
     requests: mpsc::Receiver<(Query, Permit)>,
@@ -762,6 +821,7 @@ async fn serve(
     let mut rng = OsRng;
     let mut order = Sequencer::new();
     let mut ready = Vec::new();
+    let mut rate = HandshakeRate::new(tokio::time::Instant::now());
     loop {
         let deadline = shared.deadline();
         let due = async {
@@ -775,8 +835,12 @@ async fn serve(
             () = cancel.cancelled() => break,
             Some((zid, open)) = queues.transports.recv() => shared.transport(zid, open),
             () = due => shared.tick(),
-            Some((query, _permit)) = queues.handshakes.recv() => {
-                shared.handshake(&mut rng, query, &handshake_key);
+            Some((query, permit)) = queues.handshakes.recv() => {
+                if rate.take(tokio::time::Instant::now()) {
+                    shared.handshake(&mut rng, query, &handshake_key, permit);
+                } else {
+                    shared.shed.fetch_add(1, Ordering::Relaxed);
+                }
             }
             Some((query, permit)) = queues.requests.recv() => {
                 shared.arrive(&mut order, query, permit);
@@ -923,6 +987,11 @@ impl Serving {
         config: ServerConfig,
         handler: H,
     ) -> Result<Self, Error> {
+        let mut config = config;
+        config.post_quantum_integrity |= super::pq_integrity_from_env()?;
+        config.check().map_err(|why| {
+            SessionError::Config(format!("{why} ({}=1 allows it)", super::PQ_INTEGRITY_VAR))
+        })?;
         let session = transport.control();
         let handshake_key = config.address.handshake_key();
         let limit = config.limits.max_message_bytes as usize + OVERHEAD;
@@ -1050,6 +1119,25 @@ impl Serving {
     /// What the core dropped without answering.
     pub fn counters(&self) -> ServerCounters {
         self.shared.lock().core.counters()
+    }
+
+    /// Its live connections, oldest first: who, under which suite and payload level.
+    pub fn connections(&self) -> Vec<ConnectionInfo> {
+        let state = self.shared.lock();
+        let core = &state.core;
+        let security = core.config().security;
+        core.live()
+            .into_iter()
+            .filter_map(|generation| {
+                let (client, _) = core.client(generation)?;
+                Some(ConnectionInfo {
+                    generation,
+                    client: client.clone(),
+                    suite: core.suite(generation)?,
+                    security,
+                })
+            })
+            .collect()
     }
 
     /// What its transport received and sent.

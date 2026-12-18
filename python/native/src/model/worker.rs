@@ -12,11 +12,11 @@ impl PyModel {
         if self.random {
             return Box::<rlmesh::binding::model::RandomSampleHandler>::default();
         }
-        if let Some((address, timeout)) = &self.served {
-            return Box::new(rlmesh::lockstep::ServedModel::new(
-                address.clone(),
-                *timeout,
-            ));
+        if let Some((address, timeout, (suites, post_quantum_integrity))) = &self.served {
+            return Box::new(
+                rlmesh::lockstep::ServedModel::new(address.clone(), *timeout)
+                    .with_suites(suites.clone(), *post_quantum_integrity),
+            );
         }
         let nested = Python::attach(|py| {
             let inners = self.inners.lock().expect("inner models lock poisoned");
@@ -147,6 +147,8 @@ impl PyModel {
                 clock,
                 trial_index_base,
                 close_env: option!("close_env", bool).unwrap_or(false),
+                suites: crate::lifecycle::parse_suites(option!("suites", Vec<String>))?,
+                post_quantum_integrity: option!("post_quantum_integrity", bool).unwrap_or(false),
                 ..Default::default()
             },
             base_seed: option!("base_seed", i64),
@@ -181,7 +183,7 @@ impl PyModel {
         batching: rlmesh::BatchOptions,
         close: Duration,
         envelope: Option<&str>,
-        protection: Option<rlmesh::Protection>,
+        serve: rlmesh::ServeOptions,
     ) -> PyResult<()> {
         let participant = if address.trim().is_empty() {
             name.to_string()
@@ -204,7 +206,7 @@ impl PyModel {
         let _sigterm = rlmesh::binding::foreground_sigterm_scope(shutdown.clone());
         py.detach(|| {
             model_runtime().block_on(async move {
-                let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, protection)
+                let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, &serve)
                     .await
                     .map_err(crate::lockstep::gym_err)?;
                 {

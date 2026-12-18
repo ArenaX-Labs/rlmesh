@@ -239,3 +239,20 @@ async fn a_server_task_stopped_on_purpose_states_nothing() {
     supervise("dispatch", async {}, status, cancel).await;
     assert!(watched.borrow().is_none());
 }
+
+#[test]
+fn handshakes_past_a_burst_are_paced_at_the_rate() {
+    let start = tokio::time::Instant::now();
+    let mut rate = HandshakeRate::new(start);
+    let burst = (0..200).filter(|_| rate.take(start)).count();
+    assert_eq!(burst, HANDSHAKE_BURST as usize);
+    let later = start + Duration::from_millis(500);
+    let refilled = (0..1000).filter(|_| rate.take(later)).count();
+    assert_eq!(
+        refilled, HANDSHAKE_BURST as usize,
+        "a full bucket holds one burst"
+    );
+    let then = later + Duration::from_millis(100);
+    let paced = (0..1000).filter(|_| rate.take(then)).count();
+    assert_eq!(paced, (HANDSHAKE_RATE / 10.0) as usize);
+}

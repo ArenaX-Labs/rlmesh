@@ -206,20 +206,24 @@ impl ModelBinding {
     /// [`GymError::Config`] for an address that does not parse, names another machine or a
     /// key, or cannot be listened at.
     pub async fn bind(address: &str) -> Result<Self, GymError> {
-        Self::bind_with(address, None).await
+        Self::bind_with(address, &crate::ServeOptions::default()).await
     }
 
-    /// [`bind`](Self::bind), offering `protection` to its drivers (`None`: as
-    /// `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address and encrypted on
-    /// any other).
+    /// [`bind`](Self::bind), protecting its drivers' connections as `serve` says: its
+    /// `protection` (`None`: as `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback
+    /// address and encrypted on any other) and its `suites` (`None`: as `RLMESH_PAIR_SUITES`
+    /// names, else classical only).
     ///
     /// # Errors
-    /// As [`bind`](Self::bind), and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` that
-    /// names no level.
-    pub async fn bind_with(
-        address: &str,
-        protection: Option<crate::Protection>,
-    ) -> Result<Self, GymError> {
+    /// As [`bind`](Self::bind), and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` or
+    /// `RLMESH_PAIR_SUITES` that names no level or an unknown suite, or post-quantum suites only
+    /// with integrity-only payloads.
+    pub async fn bind_with(address: &str, serve: &crate::ServeOptions) -> Result<Self, GymError> {
+        let (protection, suites, post_quantum_integrity) = (
+            serve.protection,
+            serve.suites.clone(),
+            serve.post_quantum_integrity,
+        );
         let parsed = Address::participant(address).map_err(config)?;
         let name =
             ParticipantId::new(parsed.participant.clone().unwrap_or_default()).map_err(config)?;
@@ -237,6 +241,8 @@ impl ModelBinding {
             let options = ListenOptions {
                 supports: pair_server_features(ServerKind::Model),
                 security: protection.map(crate::Protection::security),
+                suites,
+                post_quantum_integrity,
                 ..ListenOptions::default()
             };
             channel::listen(&owned, ServerKind::Model, handler, options).await
@@ -295,7 +301,7 @@ impl ModelBinding {
             invite,
             requested,
         } = self;
-        service.serving_as(name.as_str(), &invite);
+        service.serving_as(name.as_str(), &invite, Some(&serving.config().suites));
         let answering: Answering = {
             let service = Arc::clone(&service);
             Arc::new(move |request| {
@@ -570,8 +576,9 @@ impl ModelConnection {
     /// [`GymError::Session`] when no model answers in time or the address or its key is
     /// refused, and [`GymError::Config`] when a robot session's host answers there.
     pub async fn connect(address: &str, id: &str, timeout: Duration) -> Result<Self, GymError> {
+        let policy = PairPolicy::resolve(None, false)?;
         let deadline = tokio::time::Instant::now() + timeout;
-        Self::connect_by(address, id, deadline, timeout).await
+        Self::connect_by(address, id, deadline, timeout, &policy).await
     }
 
     async fn connect_by(
@@ -579,6 +586,7 @@ impl ModelConnection {
         id: &str,
         deadline: tokio::time::Instant,
         timeout: Duration,
+        policy: &PairPolicy,
     ) -> Result<Self, GymError> {
         let parsed = Address::participant(address).map_err(config)?;
         let model =
@@ -601,6 +609,7 @@ impl ModelConnection {
         }
         let busy_until = deadline.min(tokio::time::Instant::now() + BUSY_GRACE);
         let mut busy = None;
+        let budget = channel::DialBudget::new();
         let connection = loop {
             let now = tokio::time::Instant::now();
             let until = match busy {
@@ -619,7 +628,10 @@ impl ModelConnection {
                 ride: !crate::lockstep::pair::in_process_wire(),
                 build: format!("rlmesh {}", env!("CARGO_PKG_VERSION")),
                 supports: pair_client_features(),
-                min_security: crate::lockstep::pair::least(None)?,
+                min_security: policy.min_security,
+                suites: Some(policy.suites.clone()),
+                post_quantum_integrity: policy.post_quantum_integrity,
+                budget: Some(budget.clone()),
                 ..DialOptions::default()
             };
             let dialled = channel::connect(address, ServerKind::Model, options).await;
@@ -634,7 +646,7 @@ impl ModelConnection {
                 }
                 Err(err @ (channel::Error::Busy(_) | channel::Error::Gone { .. })) => {
                     let refused = connect_error(err, &model, Some(timeout));
-                    if now + REDIAL_EVERY >= busy_until {
+                    if now + REDIAL_EVERY >= busy_until || !budget.spend() {
                         return Err(refused);
                     }
                     busy = Some(refused);
@@ -644,7 +656,7 @@ impl ModelConnection {
                     if let Some(refused) = busy.take_if(|_| now >= busy_until) {
                         return Err(refused);
                     }
-                    if now >= deadline {
+                    if now >= deadline || !budget.spend() {
                         let err = channel::Error::NoServer {
                             what,
                             waited: timeout,
@@ -674,6 +686,68 @@ impl ModelConnection {
     }
 }
 
+/// A model dial's pair policy, resolved from its options and the environment: what a shared
+/// connection was negotiated under, so a caller with another policy never shares it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PairPolicy {
+    suites: rlmesh_session::crypto::Suites,
+    min_security: rlmesh_session::crypto::Security,
+    post_quantum_integrity: bool,
+}
+
+impl PairPolicy {
+    /// `suites` (`None`: as `RLMESH_PAIR_SUITES` names, else classical), the least protection
+    /// `RLMESH_PAIR_MIN_PROTECTION` names, and the post-quantum integrity override, checked.
+    ///
+    /// # Errors
+    /// [`GymError`] naming the variable for an unknown suite or level, and for post-quantum
+    /// suites only beside an integrity-only minimum without the override.
+    pub(crate) fn resolve(
+        suites: Option<&rlmesh_session::crypto::Suites>,
+        post_quantum_integrity: bool,
+    ) -> Result<Self, GymError> {
+        let suites = channel::allowed_suites(suites)?;
+        let min_security = crate::lockstep::pair::least(None)?;
+        let post_quantum_integrity = post_quantum_integrity || channel::pq_integrity_from_env()?;
+        channel::check_suite_policy(&suites, min_security, post_quantum_integrity)?;
+        Ok(Self {
+            suites,
+            min_security,
+            post_quantum_integrity,
+        })
+    }
+}
+
+/// What a shared connection is kept under: the server the address reaches (its host, session
+/// and name, and its key's identity, not the key's text, so an ignored extension changes
+/// nothing) and the policy the connection was negotiated under.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SharedKey {
+    server: String,
+    key: Option<([u8; 32], [u8; 32])>,
+    policy: PairPolicy,
+}
+
+impl SharedKey {
+    fn of(address: &str, policy: &PairPolicy) -> Result<Self, GymError> {
+        let parsed = Address::participant(address).map_err(config)?;
+        Ok(Self {
+            server: format!(
+                "{}/{}/{}",
+                parsed
+                    .host
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                parsed.session_name(),
+                parsed.participant.as_deref().unwrap_or_default(),
+            ),
+            key: parsed.key.as_ref().map(|key| key.identity()),
+            policy: policy.clone(),
+        })
+    }
+}
+
 type Dialled = Result<Arc<ModelConnection>, crate::Error>;
 
 enum Cached {
@@ -681,8 +755,8 @@ enum Cached {
     Dialling(u64, watch::Receiver<Option<Dialled>>),
 }
 
-fn cache() -> std::sync::MutexGuard<'static, HashMap<String, Cached>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Cached>>> =
+fn cache() -> std::sync::MutexGuard<'static, HashMap<SharedKey, Cached>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<SharedKey, Cached>>> =
         std::sync::OnceLock::new();
     CACHE
         .get_or_init(Default::default)
@@ -694,24 +768,26 @@ static DIALS_STARTED: AtomicU64 = AtomicU64::new(1);
 
 async fn dial_shared(
     address: String,
+    key: SharedKey,
     timeout: Duration,
     dial: u64,
     done: watch::Sender<Option<Dialled>>,
 ) {
     let id = format!("driver-{}", crate::lockstep::session::uuid_suffix());
-    let dialled = ModelConnection::connect(&address, &id, timeout)
+    let deadline = tokio::time::Instant::now() + timeout;
+    let dialled = ModelConnection::connect_by(&address, &id, deadline, timeout, &key.policy)
         .await
         .map(Arc::new)
         .map_err(super::link_error);
     {
         let mut cache = cache();
-        if matches!(cache.get(&address), Some(Cached::Dialling(at, _)) if *at == dial) {
+        if matches!(cache.get(&key), Some(Cached::Dialling(at, _)) if *at == dial) {
             match &dialled {
                 Ok(connection) => {
-                    cache.insert(address, Cached::Open(Arc::downgrade(connection)));
+                    cache.insert(key, Cached::Open(Arc::downgrade(connection)));
                 }
                 Err(_) => {
-                    cache.remove(&address);
+                    cache.remove(&key);
                 }
             }
         }
@@ -719,10 +795,12 @@ async fn dial_shared(
     done.send_replace(Some(dialled));
 }
 
-/// This process's connection to the model at `address`, shared by every driver here that uses
-/// it: dialled once on the library's runtime (concurrent callers wait on the one dial and share
-/// its outcome), and again once it is lost. It closes when the last holder drops it. The wait,
-/// queueing behind a dial another caller started included, ends `timeout` from this call.
+/// This process's connection to the model at `address` under `policy`, shared by every driver
+/// here that reaches the same server under the same policy: dialled once on the library's
+/// runtime (concurrent callers wait on the one dial and share its outcome), and again once it
+/// is lost. A caller with another policy gets a connection of its own. It closes when the last
+/// holder drops it. The wait, queueing behind a dial another caller started included, ends
+/// `timeout` from this call.
 ///
 /// # Errors
 /// As [`ModelConnection::connect`], and [`crate::Error::Timeout`] when this caller's own
@@ -730,13 +808,15 @@ async fn dial_shared(
 pub(crate) async fn shared(
     address: &str,
     timeout: Duration,
+    policy: &PairPolicy,
 ) -> Result<Arc<ModelConnection>, crate::Error> {
     let deadline = tokio::time::Instant::now() + timeout;
     rlmesh_session::transport::refuse_forked_child()
         .map_err(|err| crate::Error::Runtime(err.to_string()))?;
+    let key = SharedKey::of(address, policy).map_err(super::link_error)?;
     let mut pending = {
         let mut cache = cache();
-        match cache.get(address) {
+        match cache.get(&key) {
             Some(Cached::Open(open)) => match open.upgrade().filter(|c| c.link.is_open()) {
                 Some(connection) => return Ok(connection),
                 None => None,
@@ -747,8 +827,14 @@ pub(crate) async fn shared(
         .unwrap_or_else(|| {
             let dial = DIALS_STARTED.fetch_add(1, Ordering::Relaxed);
             let (done, pending) = watch::channel(None);
-            cache.insert(address.to_owned(), Cached::Dialling(dial, pending.clone()));
-            crate::drive::runtime().spawn(dial_shared(address.to_owned(), timeout, dial, done));
+            cache.insert(key.clone(), Cached::Dialling(dial, pending.clone()));
+            crate::drive::runtime().spawn(dial_shared(
+                address.to_owned(),
+                key.clone(),
+                timeout,
+                dial,
+                done,
+            ));
             pending
         })
     };
@@ -770,15 +856,18 @@ pub(crate) async fn shared(
     }
 }
 
-/// Marks `connection` gone for every holder and stops sharing it for `address`, once a call
-/// found it gone.
-pub(crate) fn forget(address: &str, connection: &Arc<ModelConnection>) {
+/// Marks `connection` gone for every holder and stops sharing it for `address` under
+/// `policy`, once a call found it gone.
+pub(crate) fn forget(address: &str, policy: &PairPolicy, connection: &Arc<ModelConnection>) {
     connection.link.invalidate();
+    let Ok(key) = SharedKey::of(address, policy) else {
+        return;
+    };
     let mut cache = cache();
-    if let Some(Cached::Open(open)) = cache.get(address)
+    if let Some(Cached::Open(open)) = cache.get(&key)
         && open.as_ptr() == Arc::as_ptr(connection)
     {
-        cache.remove(address);
+        cache.remove(&key);
     }
 }
 

@@ -14,6 +14,12 @@ pub struct RemoteModelOptions {
     /// Bound on each `predict` and route close of sessions off this handle
     /// (zero: none).
     pub request_timeout: Option<Duration>,
+    /// The crypto suites the dial's handshake may run; a connection this process already holds to the model is shared only by handles with the same suites, least protection and override (`None`: as `RLMESH_PAIR_SUITES` names,
+    /// else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and integrity-only
+    /// payloads are accepted, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 impl std::fmt::Debug for RemoteModelOptions {
@@ -25,6 +31,8 @@ impl std::fmt::Debug for RemoteModelOptions {
             )
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
+            .field("suites", &self.suites)
+            .field("post_quantum_integrity", &self.post_quantum_integrity)
             .finish()
     }
 }
@@ -53,6 +61,8 @@ struct RemoteModelInner {
     address: String,
     connect_timeout: Option<Duration>,
     request_timeout: Option<Duration>,
+    suites: Option<crate::PairSuites>,
+    post_quantum_integrity: bool,
 }
 
 /// A served model (policy) to bind envs to.
@@ -75,6 +85,8 @@ impl RemoteModel {
             address,
             connect_timeout,
             request_timeout,
+            suites: options.suites,
+            post_quantum_integrity: options.post_quantum_integrity,
         })))
     }
 
@@ -89,7 +101,8 @@ impl RemoteModel {
     }
 
     pub(crate) fn served(&self, connect_timeout: Duration) -> crate::lockstep::ServedModel {
-        let served = crate::lockstep::ServedModel::new(self.address(), connect_timeout);
+        let served = crate::lockstep::ServedModel::new(self.address(), connect_timeout)
+            .with_suites(self.0.suites.clone(), self.0.post_quantum_integrity);
         match self.0.request_timeout {
             Some(deadline) => served.with_request_timeout(deadline),
             None => served,

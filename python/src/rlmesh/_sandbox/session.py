@@ -339,6 +339,8 @@ class SandboxLifecycle:
             *,
             connect_timeout_seconds: float | None,
             request_timeout_seconds: float | None = None,
+            suites: Sequence[str] | None = None,
+            post_quantum_integrity: bool | None = None,
         ) -> None: ...
 
     def _detach(self) -> None:

@@ -159,6 +159,13 @@ class ModelBase(Generic[ObsT, ActT]):
             served behave the same.
         trust_entrypoints: Allow ``module:callable`` custom-input entrypoints in a
             spec to be imported during adapter resolution.
+        suites / post_quantum_integrity: For a model served elsewhere
+            (``Model("lab:7447/openpi")``): the crypto suites its connection's
+            handshake may run (``None`` follows ``RLMESH_PAIR_SUITES``, else classical
+            only), and ``True`` to dial even when every one has a post-quantum key
+            exchange while integrity-only payloads are accepted. A connection this
+            process already holds to the model is shared only by models with the same
+            suites, least protection and override. Refused for any other source.
 
     Example::
 
@@ -423,6 +430,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None: ...
     @overload
     def __init__(
@@ -434,6 +443,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None: ...
     @overload
     def __init__(
@@ -445,6 +456,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None: ...
     def __init__(
         self,
@@ -455,6 +468,8 @@ class ModelBase(Generic[ObsT, ActT]):
         on_close: LifecycleCallback | None = None,
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None:
         """Build the model from ``source`` (see the class docstring for the modes).
 
@@ -489,6 +504,14 @@ class ModelBase(Generic[ObsT, ActT]):
             source = _random_only
         if isinstance(source, str):
             source = self._served(source)
+        elif suites is not None or post_quantum_integrity is not None:
+            raise TypeError(
+                "suites and post_quantum_integrity choose how a model served elsewhere "
+                "is dialled: pass them with the model's address, Model('host:port/name', ...)"
+            )
+        #: The pair policy a served model is dialled under.
+        self._served_suites = None if suites is None else list(suites)
+        self._served_post_quantum_integrity = post_quantum_integrity
         #: Whether this subclass loads in ``__init__``; the served path suppresses it.
         autoload = False
 
@@ -1030,7 +1053,10 @@ class ModelBase(Generic[ObsT, ActT]):
 
         if self._served_address is not None:
             served: PyModel = load_native("PyModel").served(
-                self._served_address, timing_execution=self._timing_execution()
+                self._served_address,
+                timing_execution=self._timing_execution(),
+                suites=self._served_suites,
+                post_quantum_integrity=self._served_post_quantum_integrity,
             )
             self._worker = served
             return served
@@ -1269,6 +1295,8 @@ class ModelBase(Generic[ObsT, ActT]):
         clock: Clock | None = None,
         trial_index_base: int = 0,
         view: ViewArg = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> RunResult:
         """Drive this model against an env on the native runtime loop.
 
@@ -1373,6 +1401,11 @@ class ModelBase(Generic[ObsT, ActT]):
         :class:`~rlmesh.View`), the first lane of a vectorized env: skipping
         truncates the episodes in flight and the run goes on, and quitting
         truncates them and returns the partial result.
+
+        ``suites`` and ``post_quantum_integrity``, for an env reached by address,
+        choose the crypto suites the run's dial may run (``None`` follows
+        ``RLMESH_PAIR_SUITES``, else classical only), and dial even when every one
+        has a post-quantum key exchange while integrity-only payloads are accepted.
         """
         from ._eval import Interrupted, NativeRunContext, as_hooks
         from ._facade import EnvTarget, FacadeHookRelay, result_from_native
@@ -1411,6 +1444,8 @@ class ModelBase(Generic[ObsT, ActT]):
                     clock=clock,
                     trial_index_base=trial_index_base,
                     close_env=close_env,
+                    suites=None if suites is None else list(suites),
+                    post_quantum_integrity=post_quantum_integrity,
                 ),
             )
             failed = False
@@ -1598,6 +1633,8 @@ class ModelBase(Generic[ObsT, ActT]):
         view: ViewArg = None,
         replan_every: int | None = None,
         close_env: bool = False,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> Binding[ObsT, ActT]:
         """Bind this model to one env and return a :class:`Binding` to step by hand.
 
@@ -1611,7 +1648,9 @@ class ModelBase(Generic[ObsT, ActT]):
         model predicts before asking it again; ``None`` is the model's own
         cadence. ``hooks`` and ``view`` see each reset and step as a
         run's would. Closing the binding never closes this model; ``close_env``
-        opts a local env into closing with it.
+        opts a local env into closing with it. ``suites`` and
+        ``post_quantum_integrity`` choose, for an env reached by address, the
+        crypto suites the binding's dial may run, as on :meth:`run`.
         """
         from ._binding import Binding
         from ._eval import as_hooks
@@ -1624,7 +1663,11 @@ class ModelBase(Generic[ObsT, ActT]):
         self._workflow_edition()
         target_adapter = EnvTarget(self, target, binding=True)
         native = self._install_worker().bind_facade(
-            target_adapter, replan_every, close_env
+            target_adapter,
+            replan_every,
+            close_env,
+            None if suites is None else list(suites),
+            post_quantum_integrity,
         )
         try:
             return Binding._create(  # pyright: ignore[reportPrivateUsage]
@@ -1881,6 +1924,8 @@ def run(
     clock: Clock | None = None,
     view: ViewArg = None,
     trial_index_base: int = 0,
+    suites: Sequence[str] | None = None,
+    post_quantum_integrity: bool | None = None,
 ) -> RunResult:
     """Drive ``model`` against ``env`` to completion and return a :class:`RunResult`.
 
@@ -1918,6 +1963,8 @@ def run(
             clock=clock,
             trial_index_base=trial_index_base,
             view=view,
+            suites=suites,
+            post_quantum_integrity=post_quantum_integrity,
         )
     finally:
         # A model built here is this call's own; an instance is the caller's

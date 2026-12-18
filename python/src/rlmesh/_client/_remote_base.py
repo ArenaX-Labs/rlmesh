@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar, Generic, Literal, TypeVar, cast
 
 from .._upgrade import refuse_v1_address
@@ -42,11 +42,15 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         *,
         connect_timeout_seconds: float | None = None,
         request_timeout_seconds: float | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None:
         self._initialize(
             address,
             connect_timeout_seconds=connect_timeout_seconds,
             request_timeout_seconds=request_timeout_seconds,
+            suites=suites,
+            post_quantum_integrity=post_quantum_integrity,
         )
 
     def _initialize(
@@ -55,16 +59,25 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         *,
         connect_timeout_seconds: float | None,
         request_timeout_seconds: float | None = None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> None:
         self._bridge.ensure_available()
         normalized_address = normalize_connect_address(
             address,
         )
         refuse_v1_address(type(self).__name__, normalized_address)
+        # Only what a caller set reaches the client, so a client built without them still fits.
+        pair: dict[str, Any] = {}
+        if suites is not None:
+            pair["suites"] = suites
+        if post_quantum_integrity is not None:
+            pair["post_quantum_integrity"] = post_quantum_integrity
         self._client = self._make_client(
             normalized_address,
             connect_timeout_seconds,
             request_timeout_seconds,
+            **pair,
         )
         self._address = self._client.address()
         self._env_contract: EnvContract = self._client.handshake()
@@ -76,6 +89,8 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         address: str,
         connect_timeout_seconds: float | None,
         request_timeout_seconds: float | None,
+        suites: Sequence[str] | None = None,
+        post_quantum_integrity: bool | None = None,
     ) -> Any:
         raise NotImplementedError
 

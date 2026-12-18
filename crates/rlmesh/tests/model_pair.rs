@@ -428,3 +428,86 @@ fn one_seeded_evaluation_is_the_same_with_the_model_served_on_the_pair_or_called
         assert_eq!(direct.rows, other.rows, "steps with {name}");
     }
 }
+
+/// Drivers in one process share a connection to a served model only under the same pair
+/// policy, and an address spelled with an ignored extension shares it with the plain one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drivers_share_a_model_connection_only_under_one_policy_whatever_ignored_extension() {
+    let _wire = wired().await;
+    let (address, probe, cancel) = serve("shared", Slow::default()).await;
+    let extended = address.replacen("/shared", ".naa/shared", 1);
+    assert_ne!(extended, address);
+    let dials = model_dials();
+    let classical = rlmesh::PairSuites::parse("classical").unwrap();
+    let mut models = Vec::new();
+    let dial = |address: &String, suites: Option<rlmesh::PairSuites>, override_: bool| {
+        ServedModel::new(address.clone(), Duration::from_secs(10)).with_suites(suites, override_)
+    };
+    for model in [
+        dial(&address, None, false),
+        dial(&extended, None, false),
+        dial(&address, Some(classical.clone()), false),
+    ] {
+        models.push(resolved(model, &format!("r{}", models.len())).await);
+    }
+    assert_eq!(
+        model_dials(),
+        dials + 1,
+        "one server, one policy: an ignored extension and an explicit classical list that \
+         resolves as the default share the connection"
+    );
+    for model in [
+        dial(&address, Some(classical.clone()), true),
+        dial(&extended, Some(classical), true),
+    ] {
+        models.push(resolved(model, &format!("r{}", models.len())).await);
+    }
+    assert_eq!(
+        model_dials(),
+        dials + 2,
+        "another override, another connection"
+    );
+    assert_eq!(probe.live().len(), 2);
+    for mut model in models {
+        model.on_close().await.unwrap();
+    }
+    cancel.cancel();
+}
+
+/// A served model's describe answer states the suites its listener enforces, from its options,
+/// not what the environment would give a server started without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_served_models_describe_states_the_suites_its_listener_enforces() {
+    let _wire = wired().await;
+    // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+    unsafe { std::env::set_var("RLMESH_PAIR_SUITES", "quantum") };
+    assert_eq!(
+        rlmesh::pair_suites(),
+        Vec::<&str>::new(),
+        "unbound: nothing to serve"
+    );
+    let serve = rlmesh::ServeOptions {
+        suites: Some(rlmesh::PairSuites::parse("classical").unwrap()),
+        ..rlmesh::ServeOptions::default()
+    };
+    let binding = ModelBinding::bind_with("127.0.0.1:0/described", &serve).await;
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("RLMESH_PAIR_SUITES") };
+    let binding = binding.unwrap();
+    let address = binding.address();
+    let cancel = CancellationToken::new();
+    let service = Arc::new(ModelService::new(
+        Slow::default(),
+        r#"{"runtime":{"pair_suites":["stale"]}}"#.into(),
+    ));
+    tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
+    let mut model = ServedModel::new(address, Duration::from_secs(10));
+    let described: serde_json::Value =
+        serde_json::from_str(&model.describe().await.unwrap()).unwrap();
+    assert_eq!(
+        described["runtime"]["pair_suites"],
+        serde_json::json!(["classical"])
+    );
+    model.on_close().await.unwrap();
+    cancel.cancel();
+}

@@ -7,9 +7,12 @@
 //! heartbeats or clock exchange, and nothing in it sends unless asked, except a client's
 //! keep-alive and a server's working notices.
 //!
-//! - Join: one handshake on `hs` ([`ClientHandshake`], [`ChannelServer::handshake`]). The
-//!   accept states the profile, the server kind, the connection's generation, its key ids,
-//!   payload level, limits and features; the client checks each.
+//! - Join: one handshake on `hs` ([`ClientHandshake`], [`ChannelServer::handshake`]), under a
+//!   crypto suite ([`crate::crypto::suite`]): the client chooses one from its allow-list and
+//!   sends both, the prologue binds both, and the server accepts only the best suite of the
+//!   offer that its own allow-list holds. The accept states the profile, the server kind, the
+//!   connection's generation, its key ids, payload level, limits, features and the server's
+//!   suites; the client checks each.
 //! - Confirm: a connection takes effect when its first sealed request, a hello, authenticates
 //!   under its up key. A replayed msg 1 makes a candidate nobody can confirm.
 //! - Requests: one sealed request path on the server's request key (`l/{name}` or
@@ -49,8 +52,8 @@ pub use client::{
     Prepared,
 };
 pub use server::{
-    ChannelServer, Clients, EndReason, HandshakeAnswer, Inbound, Policy, QueryId, ServerConfig,
-    ServerCounters, ServerEvent,
+    ChannelServer, Clients, EndReason, HandshakeAnswer, Inbound, MAX_FEATURE_BYTES, MAX_FEATURES,
+    Policy, QueryId, ServerConfig, ServerCounters, ServerEvent,
 };
 
 /// How many handshakes an exclusive server holds unconfirmed at once; the oldest goes first.
@@ -77,8 +80,9 @@ pub const DEFAULT_REPLY_WINDOW_BYTES: usize = 64 << 20;
 pub const DEFAULT_MAX_IN_FLIGHT: u32 = 256;
 /// The largest request a server takes.
 pub const DEFAULT_MAX_MESSAGE_BYTES: u32 = 64 << 20;
-/// The largest `HandshakeRequest` a server reads: msg 1 and a client name, with room to spare.
-pub const MAX_HANDSHAKE_REQUEST_BYTES: usize = 512;
+/// The largest `HandshakeRequest` a server reads: room for a later suite's msg 1, so a build
+/// that lacks the suite still reads the request and refuses it readably.
+pub const MAX_HANDSHAKE_REQUEST_BYTES: usize = 16 << 10;
 /// The largest `HandshakeReply` a client reads: the largest Noise message and its framing.
 pub const MAX_HANDSHAKE_REPLY_BYTES: usize = 65_535 + 1_024;
 /// The most live connections a shared server holds.
@@ -106,6 +110,31 @@ pub fn read_retry_hint(msg: &[u8]) -> Option<CtlError> {
     match codec::decode_handshake_reply(msg) {
         Ok(Err(refusal)) if refusal.status == crate::wire::CtlStatus::Expired => Some(refusal),
         _ => None,
+    }
+}
+
+/// How strongly one answer to a pair handshake, on the shared `hs`, speaks for the server the
+/// handshake named: 0 for msg 2, 1 for a refusal over suites that names the server's suites,
+/// 2 for any other refusal but `UNAUTHENTICATED`, 3 for `UNAUTHENTICATED` (what a server that is
+/// not the named one, or a robot session's host, answers), `None` for bytes that are not a reply
+/// or are over [`MAX_HANDSHAKE_REPLY_BYTES`]. A client keeps the lowest, the first among equals.
+/// Every refusal is unauthenticated: the rank picks the error to report and the one redial, and
+/// nothing else.
+pub fn handshake_reply_rank(reply: &[u8]) -> Option<u8> {
+    if reply.len() > MAX_HANDSHAKE_REPLY_BYTES {
+        return None;
+    }
+    match codec::decode_handshake_reply(reply).ok()? {
+        Ok(_) => Some(0),
+        Err(refusal) => Some(match refusal.status {
+            crate::wire::CtlStatus::Incompatible
+                if !codec::decode_handshake_reply_suites(reply).is_empty() =>
+            {
+                1
+            }
+            crate::wire::CtlStatus::Unauthenticated => 3,
+            _ => 2,
+        }),
     }
 }
 
@@ -204,12 +233,19 @@ impl Address {
         }
     }
 
-    pub(crate) fn prologue(&self, client: &ParticipantId) -> Result<Vec<u8>, LpTooLong> {
+    pub(crate) fn prologue(
+        &self,
+        client: &ParticipantId,
+        suite: u32,
+        offer: &[u32],
+    ) -> Result<Vec<u8>, LpTooLong> {
         handshake::pair_prologue(
             self.tenant.as_str(),
             &self.session.to_string(),
             self.server.as_str(),
             client.as_str(),
+            suite,
+            offer,
         )
     }
 }

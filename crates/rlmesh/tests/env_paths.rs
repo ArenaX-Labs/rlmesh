@@ -171,3 +171,73 @@ fn a_run_of_an_env_in_this_process_opens_no_socket_listener_or_link() {
     );
     assert_eq!(sockets(), open);
 }
+
+/// Pair suite settings never touch the robot session: settings no pair dial could use still
+/// attach to an env served over the session, and a pair server is refused under them, naming
+/// the variable.
+#[test]
+fn pair_suite_settings_neither_reach_nor_block_the_robot_session() {
+    let _env = ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set(IN_PROCESS_WIRE_VAR, false);
+    let quantum = |on: bool| {
+        // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+        unsafe {
+            if on {
+                std::env::set_var("RLMESH_PAIR_SUITES", "quantum");
+            } else {
+                std::env::remove_var("RLMESH_PAIR_SUITES");
+            }
+        }
+    };
+    for over_session in [true, false] {
+        set(ENV_OVER_SESSION_VAR, over_session);
+        let server = EnvServer::new(
+            Toy::new(),
+            EnvServerOptions {
+                address: Some("127.0.0.1:0/toy".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        server.start().unwrap();
+        quantum(true);
+        let ran = model().run(
+            server.address(),
+            RunOptions {
+                seeds: Some(vec![3]),
+                ..Default::default()
+            },
+        );
+        quantum(false);
+        set(ENV_OVER_SESSION_VAR, false);
+        server.shutdown().unwrap();
+        match (over_session, ran) {
+            (true, Ok(result)) => assert_eq!(result.episodes.len(), 1),
+            (false, Err(err)) => {
+                let text = err.to_string();
+                assert!(
+                    text.contains("RLMESH_PAIR_SUITES") && text.contains("quantum"),
+                    "{text}"
+                );
+            }
+            (over_session, other) => panic!("over the session: {over_session}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_run_of_an_env_in_this_process_reads_no_pair_suite_setting() {
+    let _env = ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set(ENV_OVER_SESSION_VAR, false);
+    set(IN_PROCESS_WIRE_VAR, false);
+    // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+    unsafe { std::env::set_var("RLMESH_PAIR_SUITES", "quantum") };
+    let ran = in_process();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("RLMESH_PAIR_SUITES") };
+    assert_eq!(ran.episodes.len(), SEEDS.len());
+}

@@ -1,21 +1,23 @@
 //! The participant's handshake: `Noise_IK_25519_ChaChaPoly_BLAKE2s`, participant as
 //! initiator, host as responder. A pair channel's client and server run the same handshake under
-//! their own prologue ([`pair_prologue`]) and kinds ([`PAIR_UP`], [`PAIR_DOWN`]).
+//! the suite they chose ([`Suite`]), their own prologue ([`pair_prologue`]) and kinds
+//! ([`PAIR_UP`], [`PAIR_DOWN`]); the robot session always runs the classical suite.
 
 use super::lp::{LpTooLong, push_lp};
-use super::noise::{self, Ephemeral};
-use super::sealed::{KindSet, SealReceiver, SealSender, Security};
+use super::noise::{self, Coins};
+use super::sealed::{Envelope, KindSet, SealReceiver, SealSender, Security};
+use super::suite::Suite;
 use super::{Key, Rng, StaticKeypair};
 use crate::prelude::*;
 
-/// The Noise protocol name.
-pub const PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
+/// The classical suite's Noise protocol name, the robot session's.
+pub const PATTERN: &str = Suite::Classical.noise();
 /// The label the prologue starts with.
 pub const PROLOGUE_LABEL: &[u8] = b"rlmesh/v2 handshake";
-/// Length of msg 1 (`e, es, s, ss` with an empty payload).
-pub const MSG1_LEN: usize = 32 + 48 + 16;
-/// msg 2's length over its payload (`e, ee, se` and the payload's tag).
-pub const MSG2_OVERHEAD: usize = 32 + 16;
+/// Length of the classical suite's msg 1 (`e, es, s, ss` with an empty payload).
+pub const MSG1_LEN: usize = Suite::Classical.msg1_len();
+/// The classical suite's msg 2 length over its payload (`e, ee, se` and the payload's tag).
+pub const MSG2_OVERHEAD: usize = Suite::Classical.msg2_overhead();
 
 /// The prologue: `lp("rlmesh/v2 handshake") ‖ lp(tenant) ‖ lp(session) ‖ u64 host_instance
 /// ‖ lp(participant)`.
@@ -41,7 +43,9 @@ pub fn prologue(
 pub const PAIR_PROFILE: &[u8] = b"pair";
 
 /// A pair channel's prologue: `lp("rlmesh/v2 handshake") ‖ lp(tenant) ‖ lp(session) ‖
-/// lp("pair") ‖ lp(server) ‖ lp(client)`.
+/// lp("pair") ‖ lp(server) ‖ lp(client) ‖ lp(suite) ‖ lp(offer)`, where `suite` is the chosen
+/// suite's id as a `u32` LE (so `lp` of 4 bytes) and `offer` the offered ids, ascending, each a
+/// `u32` LE, concatenated (so `lp` of 4 bytes per id).
 ///
 /// # Errors
 /// [`LpTooLong`] if a field is over 65,535 bytes.
@@ -50,6 +54,8 @@ pub fn pair_prologue(
     session: &str,
     server: &str,
     client: &str,
+    suite: u32,
+    offer: &[u32],
 ) -> Result<Vec<u8>, LpTooLong> {
     let mut out = Vec::new();
     push_lp(&mut out, PROLOGUE_LABEL)?;
@@ -58,6 +64,9 @@ pub fn pair_prologue(
     push_lp(&mut out, PAIR_PROFILE)?;
     push_lp(&mut out, server.as_bytes())?;
     push_lp(&mut out, client.as_bytes())?;
+    push_lp(&mut out, &suite.to_le_bytes())?;
+    let ids: Vec<u8> = offer.iter().flat_map(|id| id.to_le_bytes()).collect();
+    push_lp(&mut out, &ids)?;
     Ok(out)
 }
 
@@ -116,6 +125,7 @@ pub struct ParticipantKeys {
     up: Key,
     down: Key,
     handshake_hash: [u8; 32],
+    envelope: Envelope,
 }
 
 impl ParticipantKeys {
@@ -142,8 +152,8 @@ impl ParticipantKeys {
         security: Security,
     ) -> (SealSender, SealReceiver) {
         (
-            SealSender::new(up_key_id, self.up, PAIR_UP, security),
-            SealReceiver::new(down_key_id, self.down, PAIR_DOWN, security),
+            SealSender::with_envelope(up_key_id, self.up, PAIR_UP, security, self.envelope),
+            SealReceiver::with_envelope(down_key_id, self.down, PAIR_DOWN, security, self.envelope),
         )
     }
 }
@@ -160,6 +170,7 @@ pub struct HostKeys {
     up: Key,
     down: Key,
     handshake_hash: [u8; 32],
+    envelope: Envelope,
 }
 
 impl HostKeys {
@@ -186,8 +197,8 @@ impl HostKeys {
         security: Security,
     ) -> (SealSender, SealReceiver) {
         (
-            SealSender::new(down_key_id, self.down, PAIR_DOWN, security),
-            SealReceiver::new(up_key_id, self.up, PAIR_UP, security),
+            SealSender::with_envelope(down_key_id, self.down, PAIR_DOWN, security, self.envelope),
+            SealReceiver::with_envelope(up_key_id, self.up, PAIR_UP, security, self.envelope),
         )
     }
 }
@@ -201,6 +212,7 @@ fn split(hs: &mut snow::HandshakeState) -> Result<([u8; 32], Key, Key), Handshak
 /// The participant's side, after sending msg 1.
 pub struct IkInitiator {
     hs: Box<snow::HandshakeState>,
+    suite: Suite,
 }
 
 impl core::fmt::Debug for IkInitiator {
@@ -221,15 +233,38 @@ impl IkInitiator {
         host_static: &[u8; 32],
         prologue: &[u8],
     ) -> Result<(Self, Vec<u8>), HandshakeError> {
-        let ephemeral = Ephemeral::draw(rng)?;
-        let mut hs = noise::builder(PATTERN, &ephemeral)?
+        Self::start_suite(Suite::Classical, rng, local, host_static, prologue)
+    }
+
+    /// [`start`](Self::start) under `suite`: msg 1 is [`Suite::msg1_len`] bytes.
+    ///
+    /// # Errors
+    /// [`HandshakeError`].
+    pub fn start_suite(
+        suite: Suite,
+        rng: &mut dyn Rng,
+        local: &StaticKeypair,
+        host_static: &[u8; 32],
+        prologue: &[u8],
+    ) -> Result<(Self, Vec<u8>), HandshakeError> {
+        let coins = Coins::draw(suite, true, rng)?;
+        let mut hs = noise::suite_builder(suite, coins)?
             .local_private_key(local.private())
             .and_then(|b| b.remote_public_key(host_static))
             .and_then(|b| b.prologue(prologue))
             .and_then(|b| b.build_initiator())
             .map_err(|_| HandshakeError::Internal)?;
-        let msg1 = noise::write(&mut hs, &[], MSG1_LEN)?;
-        Ok((Self { hs: Box::new(hs) }, msg1))
+        let msg1 = noise::write(&mut hs, &[], suite.msg1_len())?;
+        if msg1.len() != suite.msg1_len() {
+            return Err(HandshakeError::Internal);
+        }
+        Ok((
+            Self {
+                hs: Box::new(hs),
+                suite,
+            },
+            msg1,
+        ))
     }
 
     /// Read msg 2: the `HandshakeAccept` bytes and the keys.
@@ -248,6 +283,7 @@ impl IkInitiator {
                 up,
                 down,
                 handshake_hash,
+                envelope: self.suite.envelope(),
             },
         ))
     }
@@ -258,6 +294,7 @@ impl IkInitiator {
 pub struct IkResponder {
     hs: snow::HandshakeState,
     initiator_static: [u8; 32],
+    suite: Suite,
 }
 
 impl core::fmt::Debug for IkResponder {
@@ -280,8 +317,22 @@ impl IkResponder {
         prologue: &[u8],
         msg1: &[u8],
     ) -> Result<Self, HandshakeError> {
-        let ephemeral = Ephemeral::draw(rng)?;
-        let mut hs = noise::builder(PATTERN, &ephemeral)?
+        Self::read_request_suite(Suite::Classical, rng, local, prologue, msg1)
+    }
+
+    /// [`read_request`](Self::read_request) under `suite`.
+    ///
+    /// # Errors
+    /// [`HandshakeError`]; `UnexpectedPayload` if msg 1 has a payload.
+    pub fn read_request_suite(
+        suite: Suite,
+        rng: &mut dyn Rng,
+        local: &StaticKeypair,
+        prologue: &[u8],
+        msg1: &[u8],
+    ) -> Result<Self, HandshakeError> {
+        let coins = Coins::draw(suite, false, rng)?;
+        let mut hs = noise::suite_builder(suite, coins)?
             .local_private_key(local.private())
             .and_then(|b| b.prologue(prologue))
             .and_then(|b| b.build_responder())
@@ -291,6 +342,7 @@ impl IkResponder {
         Ok(Self {
             hs,
             initiator_static,
+            suite,
         })
     }
 
@@ -304,7 +356,7 @@ impl IkResponder {
     /// # Errors
     /// [`HandshakeError`].
     pub fn accept(mut self, accept: &[u8]) -> Result<(Vec<u8>, HostKeys), HandshakeError> {
-        let msg2 = noise::write(&mut self.hs, accept, MSG2_OVERHEAD)?;
+        let msg2 = noise::write(&mut self.hs, accept, self.suite.msg2_overhead())?;
         let (handshake_hash, up, down) = split(&mut self.hs)?;
         Ok((
             msg2,
@@ -312,6 +364,7 @@ impl IkResponder {
                 up,
                 down,
                 handshake_hash,
+                envelope: self.suite.envelope(),
             },
         ))
     }

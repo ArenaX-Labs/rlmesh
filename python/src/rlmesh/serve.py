@@ -178,6 +178,7 @@ _HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 _READY_FILE_VAR = "RLMESH_READY_FILE"
 _PROTECTION_VAR = "RLMESH_PAIR_PROTECTION"
 _PROTECTIONS = ("integrity", "encrypted")
+_SUITES_VAR = "RLMESH_PAIR_SUITES"
 
 
 class _NoHostIdentityError(ValueError):
@@ -466,6 +467,14 @@ def _parser() -> argparse.ArgumentParser:
             "address and encrypted on any other, such as 0.0.0.0."
         ),
     )
+    parser.add_argument(
+        "--suites",
+        help=(
+            "The crypto suites its drivers' handshakes may run, comma-separated "
+            "(such as 'classical'); a driver is accepted only on the best suite "
+            f"both sides allow. Defaults to {_SUITES_VAR}, else classical only."
+        ),
+    )
     _add_batching_arguments(parser)
     return parser
 
@@ -489,6 +498,8 @@ class _ServePlan:
     host_identity: bool
     # The payload protection the server offers; None leaves RLMESH_PAIR_PROTECTION to decide.
     protection: str | None = None
+    # The crypto suites the server allows; None leaves RLMESH_PAIR_SUITES to decide.
+    suites: str | None = None
 
 
 def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
@@ -549,6 +560,19 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
         parser.error(
             f"{_PROTECTION_VAR} must be one of {', '.join(_PROTECTIONS)}, got {protection!r}"
         )
+    # The flag is explicit, so an empty one is refused; the variable empty or only whitespace
+    # is unset, as every other entry point reads it.
+    suites = args.suites
+    if suites is None:
+        suites = environ.get(_SUITES_VAR, "").strip() or None
+    if suites is not None:
+        from ._rlmesh import ServeOptions
+
+        names = [name for name in suites.split(",") if name.strip()]
+        try:
+            ServeOptions(suites=names)
+        except ValueError as exc:
+            parser.error(f"{_SUITES_VAR}: {exc}")
     host_identity = bool(environ.get(_HOST_IDENTITY_VAR))
     if not env:
         return _ServePlan(
@@ -566,6 +590,7 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
             render_size=None,
             host_identity=host_identity,
             protection=protection,
+            suites=suites,
         )
 
     # These are serve controls, not make() kwargs; a binding key of the same name would collide as an opaque
@@ -604,6 +629,7 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
         render_size=render_size,
         host_identity=host_identity,
         protection=protection,
+        suites=suites,
     )
 
 
@@ -884,6 +910,8 @@ def _execute(
     if plan.protection is not None:
         # The servers read the level from here when their options name none.
         os.environ[_PROTECTION_VAR] = plan.protection.strip().lower()
+    if plan.suites is not None:
+        os.environ[_SUITES_VAR] = plan.suites
     try:
         if plan.kind == "env":
             env = resolve(plan.target, label="env entrypoint")

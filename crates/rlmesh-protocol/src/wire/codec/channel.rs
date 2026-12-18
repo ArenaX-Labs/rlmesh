@@ -141,6 +141,8 @@ pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default(),
+        suite: request.suite,
+        offered_suites: request.offered_suites.clone(),
     }
     .encode_to_vec()
 }
@@ -150,6 +152,7 @@ pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
 /// # Errors
 /// [`WireError`] for bytes that are not one, an invalid client name or an unknown profile.
 pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireError> {
+    super::bound::check(buf, &super::bound::HANDSHAKE_REQUEST)?;
     let request = pb::HandshakeRequest::decode(buf)?;
     let client = ParticipantId::new(request.participant)
         .map_err(|_| WireError::malformed("handshake request", "the client name is not an id"))?;
@@ -164,6 +167,8 @@ pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireErro
         pair_revision: request.pair_revision,
         wire_revision: request.wire_revision,
         server,
+        suite: request.suite,
+        offered_suites: request.offered_suites,
     })
 }
 
@@ -186,6 +191,7 @@ pub fn encode_channel_accept(accept: &ChannelAccept) -> Vec<u8> {
         supports: accept.supports.clone(),
         requires: accept.requires.clone(),
         pair_revision: accept.pair_revision,
+        suites: accept.suites.clone(),
         ..pb::HandshakeAccept::default()
     }
     .encode_to_vec()
@@ -196,6 +202,7 @@ pub fn encode_channel_accept(accept: &ChannelAccept) -> Vec<u8> {
 /// # Errors
 /// [`WireError`] for bytes that are not one, or an unknown profile, server kind or level.
 pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
+    super::bound::check(buf, &super::bound::HANDSHAKE_ACCEPT)?;
     let accept = pb::HandshakeAccept::decode(buf)?;
     Ok(ChannelAccept {
         profile: profile_from_pb("handshake accept", accept.profile)?,
@@ -214,6 +221,7 @@ pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
         requires: accept.requires,
         pair_revision: accept.pair_revision,
         wire_revision: accept.wire_revision,
+        suites: accept.suites,
     })
 }
 

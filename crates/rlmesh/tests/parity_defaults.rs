@@ -38,6 +38,8 @@ fn defaults_match_python_literals() {
     );
     assert!(value.on_close.is_none(), "rlmesh:Model.on_close");
     assert!(!value.trust_entrypoints, "rlmesh:Model.trust_entrypoints");
+    let value = rlmesh::RemoteModelOptions::default();
+    assert!(value.suites.is_none(), "rlmesh:Model.suites");
     let value = rlmesh::BindOptions::default();
     assert!(value.hooks.is_none(), "rlmesh:Model.bind.hooks");
     assert!(value.view.is_none(), "rlmesh:Model.bind.view");
@@ -46,6 +48,7 @@ fn defaults_match_python_literals() {
         "rlmesh:Model.bind.replan_every"
     );
     assert!(!value.close_env, "rlmesh:Model.bind.close_env");
+    assert!(value.suites.is_none(), "rlmesh:Model.bind.suites");
     let value = rlmesh::RunOptions::default();
     assert!(value.seeds.is_none(), "rlmesh:Model.run.seeds");
     assert!(value.episodes.is_none(), "rlmesh:Model.run.episodes");
@@ -70,6 +73,7 @@ fn defaults_match_python_literals() {
         "rlmesh:Model.run.trial_index_base"
     );
     assert!(value.view.is_none(), "rlmesh:Model.run.view");
+    assert!(value.suites.is_none(), "rlmesh:Model.run.suites");
     let value = rlmesh::ModelServeOptions::default();
     assert!(value.options.is_none(), "rlmesh:Model.serve.options");
     assert!(value.name.is_none(), "rlmesh:Model.serve.name");
@@ -125,6 +129,7 @@ fn defaults_match_python_literals() {
         value.request_timeout.is_none(),
         "rlmesh:RemoteEnv.request_timeout_seconds"
     );
+    assert!(value.suites.is_none(), "rlmesh:RemoteEnv.suites");
     let value = rlmesh::RunResult::default();
     assert!(value.episodes.is_empty(), "rlmesh:RunResult.episodes");
     assert!(value.telemetry.is_empty(), "rlmesh:RunResult.telemetry");
@@ -145,6 +150,7 @@ fn defaults_match_python_literals() {
         "rlmesh:ServeOptions.close_timeout_seconds"
     );
     assert!(value.protection.is_none(), "rlmesh:ServeOptions.protection");
+    assert!(value.suites.is_none(), "rlmesh:ServeOptions.suites");
     let value = rlmesh::View::default();
     assert_eq!(value.backend.to_string(), "terminal", "rlmesh:View.backend");
     assert_eq!(value.port, 8008, "rlmesh:View.port");

@@ -75,11 +75,9 @@ fn serve_session(
             .declaring(Some(&edition))?
             .batching(batching)?,
     );
-    let binding = crate::drive::block_on_library(crate::lockstep::ModelBinding::bind_with(
-        address,
-        serve.protection,
-    ))
-    .map_err(crate::env::client::lockstep_error)?;
+    let binding =
+        crate::drive::block_on_library(crate::lockstep::ModelBinding::bind_with(address, serve))
+            .map_err(crate::env::client::lockstep_error)?;
     tracing::info!(address = %crate::address::redact(&binding.address()), "model serving");
     let trigger = ShutdownTrigger::new();
     let stopped = trigger.clone();

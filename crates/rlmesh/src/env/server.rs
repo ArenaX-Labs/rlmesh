@@ -92,11 +92,17 @@ enum Listener {
 }
 
 impl Listener {
+    fn pair_suites(&self) -> Option<rlmesh_session::crypto::Suites> {
+        match self {
+            Self::Lockstep(binding) => binding.pair_suites(),
+        }
+    }
+
     fn bind(
         address: &str,
         runtime: &tokio::runtime::Runtime,
         contract: &crate::EnvContract,
-        protection: Option<crate::Protection>,
+        serve: &crate::ServeOptions,
     ) -> Result<(Self, String)> {
         if !crate::address::is_v2(address) {
             return Err(crate::address::refusal(address));
@@ -109,7 +115,7 @@ impl Listener {
                     runtime.block_on(crate::lockstep::pair::bind_env_with(
                         address,
                         recording(),
-                        protection,
+                        serve,
                     ))
                 })
                 .join()
@@ -155,6 +161,7 @@ struct Shared {
     address: String,
     contract: EnvContract,
     binding_description: Mutex<Option<String>>,
+    pair_suites: Option<rlmesh_session::crypto::Suites>,
     shutdown: ShutdownTrigger,
     background_cancel: Mutex<std::sync::Weak<CancelProbe>>,
     state: Mutex<State>,

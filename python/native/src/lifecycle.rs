@@ -26,20 +26,33 @@ impl PyServeOptions {
     /// network can read observations and actions either, at about twice the cost on payloads
     /// of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
     /// the server listens on loopback and encrypted on any other address.
+    ///
+    /// `suites` names the crypto suites its drivers' handshakes may run (`["classical"]`); a
+    /// driver is accepted only on the best suite both sides allow. `None` follows
+    /// `RLMESH_PAIR_SUITES`, else classical only. An experimental suite runs only when named.
+    ///
+    /// `post_quantum_integrity=True` lets it serve when every allowed suite has a post-quantum
+    /// key exchange yet payloads are integrity-only, which such a key exchange does not protect
+    /// (`None`: it refuses to start then, unless `RLMESH_PAIR_ALLOW_PQ_INTEGRITY=1`).
     #[new]
-    #[pyo3(signature = (*, close_timeout_seconds=None, protection=None))]
+    #[pyo3(signature = (*, close_timeout_seconds=None, protection=None, suites=None, post_quantum_integrity=None))]
     fn new(
         close_timeout_seconds: Option<f64>,
         protection: Option<&str>,
+        suites: Option<Vec<String>>,
+        post_quantum_integrity: Option<bool>,
     ) -> PyResult<PyServeOptions> {
         let protection = protection
             .map(str::parse::<rlmesh::Protection>)
             .transpose()
             .map_err(|err| pyo3::exceptions::PyValueError::new_err(format!("protection: {err}")))?;
+        let suites = parse_suites(suites)?;
         Ok(PyServeOptions {
             options: ServeOptions {
                 close_timeout: optional_duration("close_timeout_seconds", close_timeout_seconds)?,
                 protection,
+                suites,
+                post_quantum_integrity: post_quantum_integrity.unwrap_or(false),
             },
         })
     }
@@ -54,6 +67,45 @@ impl PyServeOptions {
     fn protection(&self) -> Option<&'static str> {
         self.options.protection.map(rlmesh::Protection::name)
     }
+
+    /// The allowed suites' names, or `None` for the default.
+    #[getter]
+    fn suites(&self) -> Option<Vec<&'static str>> {
+        self.options
+            .suites
+            .as_ref()
+            .map(|suites| suites.suites().iter().map(|s| s.name()).collect())
+    }
+
+    /// Whether it serves post-quantum suites with integrity-only payloads.
+    #[getter]
+    fn post_quantum_integrity(&self) -> bool {
+        self.options.post_quantum_integrity
+    }
+}
+
+/// The suites `names` lists (`None`: none given), refused with `ValueError` naming the argument
+/// for an unknown name or an empty or oversized list.
+pub(crate) fn parse_suites(names: Option<Vec<String>>) -> PyResult<Option<rlmesh::PairSuites>> {
+    names
+        .map(|names| {
+            let suites = names
+                .iter()
+                .map(|name| rlmesh::PairSuite::parse(name))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(rlmesh::PairSuites::new);
+            suites.map_err(|err| pyo3::exceptions::PyValueError::new_err(format!("suites: {err}")))
+        })
+        .transpose()
+}
+
+/// The names of the crypto suites a server in this process allows when its options name none:
+/// as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable names an unknown
+/// suite.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn pair_suites() -> Vec<&'static str> {
+    rlmesh::pair_suites()
 }
 
 /// The newest `YYYY.MM` workflow edition this build knows: the value to paste

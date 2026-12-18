@@ -70,6 +70,10 @@ fn a_model_type_describes_its_declarations_without_constructing() {
         runtime["session_wire_revision"],
         rlmesh_session::wire::version::WIRE_REVISION
     );
+    assert_eq!(
+        runtime["pair_suites"],
+        serde_json::json!(crate::pair_suites())
+    );
     let metadata = Model::describe::<Planner>().unwrap();
     assert_eq!(metadata.get("kind"), Some(&Value::Text("model".into())));
 }

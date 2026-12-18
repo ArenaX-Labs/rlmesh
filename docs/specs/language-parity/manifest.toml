@@ -2766,12 +2766,12 @@ params = {}
 ["rlmesh:Model"]
 area = "model"
 rule = ["R-4"]
-parameters = { "source" = { "default" = "None" }, "spec" = { "default" = "None" }, "on_episode_end" = { "default" = "None" }, "on_close" = { "default" = "None" }, "trust_entrypoints" = { "default" = "False" }, "concurrency" = { "default" = "None" } }
+parameters = { "source" = { "default" = "None" }, "spec" = { "default" = "None" }, "on_episode_end" = { "default" = "None" }, "on_close" = { "default" = "None" }, "trust_entrypoints" = { "default" = "False" }, "concurrency" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:Model".rust]
 status = "present"
 path = "rlmesh::Model"
-params = { "source" = "rlmesh::Model::new#source", "spec" = "rlmesh::ModelOptions#spec", "on_episode_end" = "rlmesh::ModelOptions#on_episode_end", "on_close" = "rlmesh::ModelOptions#on_close", "trust_entrypoints" = "rlmesh::ModelOptions#trust_entrypoints" }
+params = { "source" = "rlmesh::Model::new#source", "spec" = "rlmesh::ModelOptions#spec", "on_episode_end" = "rlmesh::ModelOptions#on_episode_end", "on_close" = "rlmesh::ModelOptions#on_close", "trust_entrypoints" = "rlmesh::ModelOptions#trust_entrypoints", "suites" = "rlmesh::RemoteModelOptions#suites", "post_quantum_integrity" = "rlmesh::RemoteModelOptions#post_quantum_integrity" }
 refused = { concurrency = ["D-48"] }
 also = [
   "rlmesh::Corners",
@@ -2927,12 +2927,13 @@ also_rules = { "rlmesh::Corners::NONE" = [
   "D-4",
 ] }
 
-default_skip = { "source" = "Positional or authored callable parameter, not a data field; R-7/R-12 defaults are exercised by behavioural fixtures." }
+default_skip = { "source" = "Positional or authored callable parameter, not a data field; R-7/R-12 defaults are exercised by behavioural fixtures.", "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 
 ["rlmesh:Model".c]
 status = "present"
 path = "RLMeshModel"
 params = { "source" = "rlmesh_model_new#vtable", "spec" = "RLMeshModelOptions#spec", "on_episode_end" = "RLMeshModelOptions#on_episode_end", "on_close" = "RLMeshModelOptions#on_close", "trust_entrypoints" = "RLMeshModelOptions#trust_entrypoints" }
+gaps = { "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 refused = { concurrency = ["D-48"] }
 translations = { "source" = ["MDL-1"] }
 also = [
@@ -3027,6 +3028,7 @@ also_rules = { "rlmesh_model_from_address" = [
 status = "present"
 path = "rlmesh::Model"
 params = { "source" = "rlmesh::Model::Model#source", "spec" = "rlmesh::ModelOptions#spec", "on_episode_end" = "rlmesh::ModelOptions#on_episode_end", "on_close" = "rlmesh::ModelOptions#on_close", "trust_entrypoints" = "rlmesh::ModelOptions#trust_entrypoints" }
+gaps = { "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 refused = { concurrency = ["D-48"] }
 also = [
   "rlmesh::Model::from_address",
@@ -3075,12 +3077,13 @@ params = {}
 ["rlmesh:Model.bind"]
 area = "model"
 rule = ["R-4"]
-parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" } }
+parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:Model.bind".rust]
 status = "present"
 path = "rlmesh::Model::bind"
-params = { "target" = "rlmesh::Model::bind#target", "replan_every" = "rlmesh::BindOptions#replan_every", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
+params = { "target" = "rlmesh::Model::bind#target", "replan_every" = "rlmesh::BindOptions#replan_every", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view", "suites" = "rlmesh::BindOptions#suites", "post_quantum_integrity" = "rlmesh::BindOptions#post_quantum_integrity" }
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = [
   "rlmesh::BindOptions",
   "rlmesh::BindOptions::Debug",
@@ -3095,7 +3098,7 @@ also_rules = { "rlmesh::bind" = ["D-4"] }
 status = "present"
 path = "rlmesh_model_bind"
 params = { "target" = "rlmesh_model_bind#target", "close_env" = "RLMeshBindOptions#close_env", hooks = "RLMeshBindOptions#hooks", view = "RLMeshBindOptions#view" }
-gaps = { "replan_every" = "G-35" }
+gaps = { "replan_every" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMeshBindOptions::execution_horizon",
   "RLMeshBindOptions::has_execution_horizon",
@@ -3119,7 +3122,7 @@ also_rules = { "RLMeshBindOptions::execution_horizon" = [
 status = "present"
 path = "rlmesh::Model::bind"
 params = { "target" = "rlmesh::Model::bind#target", "close_env" = "rlmesh::BindOptions#close_env", hooks = "rlmesh::BindOptions#hooks", view = "rlmesh::BindOptions#view" }
-gaps = { "replan_every" = "G-35" }
+gaps = { "replan_every" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "rlmesh::BindOptions::execution_horizon",
   "rlmesh::BindOptions::with_view",
@@ -3522,12 +3525,13 @@ protocol = "reset_options"
 ["rlmesh:Model.run"]
 area = "model"
 rule = ["R-4"]
-parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" } }
+parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:Model.run".rust]
 status = "present"
 path = "rlmesh::Model::run"
-params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view" }
+params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity" }
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = ["rlmesh::RunOptions", "rlmesh::RunOptions::Debug", "rlmesh::RunOptions::Default"]
 rule = ["R-3"]
 
@@ -3535,7 +3539,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh_model_run"
 params = { "env_or_address" = "rlmesh_model_run#env_or_address", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "trial_index_base" = "RLMeshRunOptions#trial_index_base", view = "RLMeshRunOptions#view" }
-gaps = { "clock" = "G-35" }
+gaps = { "clock" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMeshRunOptions::has_execution_horizon",
   "RLMESH_RUN_OPTIONS_INIT",
@@ -3557,7 +3561,7 @@ also_rules = { "RLMeshRunOptions::has_execution_horizon" = ["R-4"] }
 status = "present"
 path = "rlmesh::Model::run"
 params = { "env_or_address" = "rlmesh::Model::run#env_or_address", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", view = "rlmesh::RunOptions#view" }
-gaps = { "clock" = "G-35" }
+gaps = { "clock" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "rlmesh::RunOptions",
   "rlmesh::RunOptions::with_close_env",
@@ -4554,12 +4558,13 @@ params = {}
 ["rlmesh:RemoteEnv"]
 area = "remote"
 rule = ["R-4"]
-parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" } }
+parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:RemoteEnv".rust]
 status = "present"
 path = "rlmesh::env::RemoteEnv"
-params = { "address" = "rlmesh::env::RemoteEnvOptions#address", "connect_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#connect_timeout", "request_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#request_timeout" }
+params = { "address" = "rlmesh::env::RemoteEnvOptions#address", "connect_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#connect_timeout", "request_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#request_timeout", "suites" = "rlmesh::env::RemoteEnvOptions#suites", "post_quantum_integrity" = "rlmesh::env::RemoteEnvOptions#post_quantum_integrity" }
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = [
   "rlmesh::RemoteEnv",
   "rlmesh::RemoteEnvOptions",
@@ -4597,6 +4602,7 @@ also_rules = { "rlmesh::env::RemoteEnv::close_async" = [
 status = "present"
 path = "RLMeshRemoteEnv"
 params = { "address" = "RLMeshRemoteEnvOptions#address", "connect_timeout_seconds" = "RLMeshRemoteEnvOptions#connect_timeout_seconds", "request_timeout_seconds" = "RLMeshRemoteEnvOptions#request_timeout_seconds" }
+gaps = { "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMESH_REMOTE_ENV_OPTIONS_INIT",
   "RLMESH_REMOTE_ENV_OPTIONS_MIN_SIZE",
@@ -4622,6 +4628,7 @@ also_rules = { "rlmesh_remote_env_free" = [
 status = "present"
 path = "rlmesh::RemoteEnv"
 params = { "address" = "rlmesh::RemoteEnvOptions#address", "connect_timeout_seconds" = "rlmesh::RemoteEnvOptions#connect_timeout", "request_timeout_seconds" = "rlmesh::RemoteEnvOptions#request_timeout" }
+gaps = { "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "rlmesh::RemoteEnv::RemoteEnv",
   "rlmesh::RemoteEnv::raw",
@@ -4951,12 +4958,13 @@ rule = ["D-4"]
 ["rlmesh:RemoteVectorEnv"]
 area = "remote"
 rule = ["R-4"]
-parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" } }
+parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:RemoteVectorEnv".rust]
 status = "present"
 path = "rlmesh::env::RemoteVectorEnv"
-params = { "address" = "rlmesh::env::RemoteEnvOptions#address", "connect_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#connect_timeout", "request_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#request_timeout" }
+params = { "address" = "rlmesh::env::RemoteEnvOptions#address", "connect_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#connect_timeout", "request_timeout_seconds" = "rlmesh::env::RemoteEnvOptions#request_timeout", "suites" = "rlmesh::env::RemoteEnvOptions#suites", "post_quantum_integrity" = "rlmesh::env::RemoteEnvOptions#post_quantum_integrity" }
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = [
   "rlmesh::RemoteVectorEnv",
   "rlmesh::env::RemoteEnvOptions::address",
@@ -4992,6 +5000,7 @@ also_rules = { "rlmesh::env::RemoteVectorEnv::close_async" = [
 status = "present"
 path = "RLMeshRemoteVectorEnv"
 params = { "address" = "RLMeshRemoteEnvOptions#address", "connect_timeout_seconds" = "RLMeshRemoteEnvOptions#connect_timeout_seconds", "request_timeout_seconds" = "RLMeshRemoteEnvOptions#request_timeout_seconds" }
+gaps = { "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMeshRemoteEnvOptions::address",
   "RLMeshRemoteEnvOptions::connect_timeout_seconds",
@@ -5014,6 +5023,7 @@ also_rules = { "rlmesh_remote_vector_env_free" = [
 status = "present"
 path = "rlmesh::RemoteVectorEnv"
 params = { "address" = "rlmesh::RemoteEnvOptions#address", "connect_timeout_seconds" = "rlmesh::RemoteEnvOptions#connect_timeout", "request_timeout_seconds" = "rlmesh::RemoteEnvOptions#request_timeout" }
+gaps = { "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "rlmesh::RemoteEnvOptions::address",
   "rlmesh::RemoteEnvOptions::connect_timeout",
@@ -6030,12 +6040,12 @@ params = {}
 ["rlmesh:ServeOptions"]
 area = "env"
 rule = ["R-4"]
-parameters = { "close_timeout_seconds" = { "default" = "None" }, "protection" = { "default" = "None" } }
+parameters = { "close_timeout_seconds" = { "default" = "None" }, "protection" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:ServeOptions".rust]
 status = "present"
 path = "rlmesh::serve_options::ServeOptions"
-params = { "close_timeout_seconds" = "rlmesh::serve_options::ServeOptions#close_timeout", "protection" = "rlmesh::serve_options::ServeOptions#protection" }
+params = { "close_timeout_seconds" = "rlmesh::serve_options::ServeOptions#close_timeout", "protection" = "rlmesh::serve_options::ServeOptions#protection", "suites" = "rlmesh::serve_options::ServeOptions#suites", "post_quantum_integrity" = "rlmesh::serve_options::ServeOptions#post_quantum_integrity" }
 also = [
   "rlmesh::ServeOptions",
   "rlmesh::serve_options::ServeOptions::Clone",
@@ -6055,14 +6065,83 @@ also = [
   "rlmesh::serve_options::Protection::Eq",
   "rlmesh::serve_options::Protection::FromStr",
   "rlmesh::serve_options::Protection::Display",
+  "rlmesh::serve_options::PairSuites",
+  "rlmesh::PairSuites",
+  "rlmesh::serve_options::PairSuites::new",
+  "rlmesh::serve_options::PairSuites::parse",
+  "rlmesh::serve_options::PairSuites::suites",
+  "rlmesh::serve_options::PairSuites::ids",
+  "rlmesh::serve_options::PairSuites::contains",
+  "rlmesh::serve_options::PairSuites::best",
+  "rlmesh::serve_options::PairSuites::requires_post_quantum",
+  "rlmesh::serve_options::PairSuites::names",
+  "rlmesh::serve_options::PairSuites::Clone",
+  "rlmesh::serve_options::PairSuites::Debug",
+  "rlmesh::serve_options::PairSuites::StructuralPartialEq",
+  "rlmesh::serve_options::PairSuites::PartialEq",
+  "rlmesh::serve_options::PairSuites::Eq",
+  "rlmesh::serve_options::PairSuites::Hash",
+  "rlmesh::serve_options::PairSuites::Default",
+  "rlmesh::serve_options::PairSuites::Display",
+  "rlmesh::serve_options::PairSuite",
+  "rlmesh::PairSuite",
+  "rlmesh::serve_options::PairSuite::Classical",
+  "rlmesh::serve_options::PairSuite::BUILT",
+  "rlmesh::serve_options::PairSuite::id",
+  "rlmesh::serve_options::PairSuite::from_id",
+  "rlmesh::serve_options::PairSuite::name",
+  "rlmesh::serve_options::PairSuite::noise",
+  "rlmesh::serve_options::PairSuite::rank",
+  "rlmesh::serve_options::PairSuite::stability",
+  "rlmesh::serve_options::PairSuite::post_quantum",
+  "rlmesh::serve_options::PairSuite::msg1_len",
+  "rlmesh::serve_options::PairSuite::msg2_overhead",
+  "rlmesh::serve_options::PairSuite::envelope",
+  "rlmesh::serve_options::PairSuite::parse",
+  "rlmesh::serve_options::PairSuite::TrivialClone",
+  "rlmesh::serve_options::PairSuite::Clone",
+  "rlmesh::serve_options::PairSuite::Copy",
+  "rlmesh::serve_options::PairSuite::Debug",
+  "rlmesh::serve_options::PairSuite::StructuralPartialEq",
+  "rlmesh::serve_options::PairSuite::PartialEq",
+  "rlmesh::serve_options::PairSuite::Eq",
+  "rlmesh::serve_options::PairSuite::Hash",
+  "rlmesh::serve_options::PairSuite::PartialOrd",
+  "rlmesh::serve_options::PairSuite::Ord",
+  "rlmesh::serve_options::PairSuite::Display",
+  "rlmesh::serve_options::pair_suites",
+  "rlmesh::serve_options::with_pair_suites",
+  "rlmesh::pair_suites",
 ]
 rule = ["R-3"]
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
+also_rules = { "rlmesh::serve_options::PairSuites::new" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::parse" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::suites" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::ids" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::contains" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::best" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::requires_post_quantum" = [
+  "R-25",
+], "rlmesh::serve_options::PairSuites::names" = [
+  "R-25",
+], "rlmesh::serve_options::pair_suites" = [
+  "R-25",
+], "rlmesh::serve_options::with_pair_suites" = [
+  "R-25",
+] }
 
 ["rlmesh:ServeOptions".c]
 status = "present"
 path = "RLMeshServeOptions"
 params = { "close_timeout_seconds" = "RLMeshServeOptions#close_timeout_seconds" }
-gaps = { "protection" = "G-37" }
+gaps = { "protection" = "G-37", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMESH_SERVE_OPTIONS_INIT",
   "RLMESH_SERVE_OPTIONS_MIN_SIZE",
@@ -6076,7 +6155,7 @@ rule = ["R-3"]
 status = "present"
 path = "rlmesh::ServeOptions"
 params = { "close_timeout_seconds" = "rlmesh::ServeOptions#close_timeout" }
-gaps = { "protection" = "G-37" }
+gaps = { "protection" = "G-37", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = ["rlmesh::Duration", "rlmesh::ServeOptions::raw", "rlmesh::ServeOptions::with_close_timeout"]
 rule = ["R-3"]
 
@@ -6119,6 +6198,42 @@ gap = "G-37"
 ["rlmesh:ServeOptions.protection".cpp]
 status = "missing"
 gap = "G-37"
+
+["rlmesh:ServeOptions.suites"]
+area = "env"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ServeOptions.suites".rust]
+status = "present"
+path = "rlmesh::serve_options::ServeOptions::suites"
+params = {}
+
+["rlmesh:ServeOptions.suites".c]
+status = "missing"
+gap = "G-38"
+
+["rlmesh:ServeOptions.suites".cpp]
+status = "missing"
+gap = "G-38"
+
+["rlmesh:ServeOptions.post_quantum_integrity"]
+area = "env"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:ServeOptions.post_quantum_integrity".rust]
+status = "present"
+path = "rlmesh::serve_options::ServeOptions::post_quantum_integrity"
+params = {}
+
+["rlmesh:ServeOptions.post_quantum_integrity".c]
+status = "missing"
+gap = "G-38"
+
+["rlmesh:ServeOptions.post_quantum_integrity".cpp]
+status = "missing"
+gap = "G-38"
 
 ["rlmesh:ServeOptions.workflow_edition"]
 area = "env"
@@ -8578,12 +8693,13 @@ params = { "episode_seed" = "rlmesh::predict_seed#episode_seed", "predict_index"
 ["rlmesh:run"]
 area = "running"
 rule = ["R-4"]
-parameters = { "model" = {}, "env" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "view" = { "default" = "None" }, "trial_index_base" = { "default" = "0" } }
+parameters = { "model" = {}, "env" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "view" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh:run".rust]
 status = "present"
 path = "rlmesh::run"
-params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base" }
+params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "clock" = "rlmesh::RunOptions#clock", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base", "suites" = "rlmesh::RunOptions#suites", "post_quantum_integrity" = "rlmesh::RunOptions#post_quantum_integrity" }
+default_skip = { "post_quantum_integrity" = "Python's None is Rust's false: the override is off unless set." }
 also = [
   "rlmesh::EnvTarget",
   "rlmesh::EnvTarget::Debug",
@@ -8627,7 +8743,7 @@ also_rules = { "rlmesh::EnvTarget::factory" = [
 status = "present"
 path = "rlmesh_run"
 params = { "model" = "rlmesh_run#model", "env" = "rlmesh_run#env", "seeds" = "RLMeshRunOptions#seeds", "episodes" = "RLMeshRunOptions#episodes", "max_episode_steps" = "RLMeshRunOptions#max_episode_steps", "max_episode_seconds" = "RLMeshRunOptions#max_episode_seconds", "hooks" = "RLMeshRunOptions#hooks", "instruction" = "RLMeshRunOptions#instruction", "close_env" = "RLMeshRunOptions#close_env", "trust_entrypoints" = "RLMeshRunOptions#trust_entrypoints", "view" = "RLMeshRunOptions#view", "trial_index_base" = "RLMeshRunOptions#trial_index_base" }
-gaps = { "clock" = "G-35" }
+gaps = { "clock" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "RLMeshEnvTarget",
   "RLMeshEnvTarget::address",
@@ -8693,7 +8809,7 @@ also_rules = { "RLMeshRunOptions::execution_horizon" = [
 status = "present"
 path = "rlmesh::run"
 params = { "model" = "rlmesh::run#model", "env" = "rlmesh::run#env", "seeds" = "rlmesh::RunOptions#seeds", "episodes" = "rlmesh::RunOptions#episodes", "max_episode_steps" = "rlmesh::RunOptions#max_episode_steps", "max_episode_seconds" = "rlmesh::RunOptions#max_episode", "hooks" = "rlmesh::RunOptions#hooks", "instruction" = "rlmesh::RunOptions#instruction", "close_env" = "rlmesh::RunOptions#close_env", "trust_entrypoints" = "rlmesh::RunOptions#trust_entrypoints", "view" = "rlmesh::RunOptions#view", "trial_index_base" = "rlmesh::RunOptions#trial_index_base" }
-gaps = { "clock" = "G-35" }
+gaps = { "clock" = "G-35", "suites" = "G-38", "post_quantum_integrity" = "G-38" }
 also = [
   "rlmesh::EnvTarget",
   "rlmesh::EnvTarget::EnvTarget",
@@ -13893,7 +14009,7 @@ status = "bridge"
 ["rlmesh.numpy:Model"]
 area = "model"
 rule = ["R-24"]
-parameters = { "source" = { "default" = "None" }, "spec" = { "default" = "None" }, "on_episode_end" = { "default" = "None" }, "on_close" = { "default" = "None" }, "trust_entrypoints" = { "default" = "False" }, "concurrency" = { "default" = "None" } }
+parameters = { "source" = { "default" = "None" }, "spec" = { "default" = "None" }, "on_episode_end" = { "default" = "None" }, "on_close" = { "default" = "None" }, "trust_entrypoints" = { "default" = "False" }, "concurrency" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh.numpy:Model".rust]
 status = "bridge"
@@ -13921,7 +14037,7 @@ status = "bridge"
 ["rlmesh.numpy:Model.bind"]
 area = "model"
 rule = ["R-24"]
-parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" } }
+parameters = { "target" = {}, "hooks" = { "default" = "None" }, "view" = { "default" = "None" }, "replan_every" = { "default" = "None" }, "close_env" = { "default" = "False" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh.numpy:Model.bind".rust]
 status = "bridge"
@@ -14106,7 +14222,7 @@ status = "bridge"
 ["rlmesh.numpy:Model.run"]
 area = "model"
 rule = ["R-24"]
-parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" } }
+parameters = { "env_or_address" = {}, "seeds" = { "default" = "None" }, "episodes" = { "default" = "None" }, "max_episode_steps" = { "default" = "None" }, "max_episode_seconds" = { "default" = "None" }, "hooks" = { "default" = "None" }, "instruction" = { "default" = "None" }, "close_env" = { "default" = "False" }, "trust_entrypoints" = { "default" = "None" }, "clock" = { "default" = "None" }, "trial_index_base" = { "default" = "0" }, view = { default = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh.numpy:Model.run".rust]
 status = "bridge"
@@ -14207,7 +14323,7 @@ status = "bridge"
 ["rlmesh.numpy:RemoteEnv"]
 area = "remote"
 rule = ["R-24"]
-parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" } }
+parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh.numpy:RemoteEnv".rust]
 status = "bridge"
@@ -14434,7 +14550,7 @@ rule = ["D-4"]
 ["rlmesh.numpy:RemoteVectorEnv"]
 area = "remote"
 rule = ["R-24"]
-parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" } }
+parameters = { "address" = { "default" = "None" }, "connect_timeout_seconds" = { "default" = "None" }, "request_timeout_seconds" = { "default" = "None" }, "suites" = { "default" = "None" }, "post_quantum_integrity" = { "default" = "None" } }
 
 ["rlmesh.numpy:RemoteVectorEnv".rust]
 status = "bridge"

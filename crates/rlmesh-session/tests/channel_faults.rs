@@ -486,3 +486,261 @@ async fn two_servers_in_one_namespace_each_accept_only_their_own_handshake() {
         started.elapsed()
     );
 }
+
+/// The guard on post-quantum suites with integrity-only payloads holds at the lowest public
+/// entry points, `Serving::start` and `Connection::open`, against a peer allowing both suites.
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_only_side_started_directly_refuses_integrity_payloads_without_the_override() {
+    use rlmesh_session::crypto::Security;
+    use rlmesh_session::crypto::suite::{Suite, Suites};
+    let hybrid = Suites::new([Suite::HybridMlKem768Experimental]).unwrap();
+    let both = Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap();
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let client = StaticKeypair::generate(&mut OsRng).unwrap();
+    let handler = || handler_fn(|_call: Call| async { Ok(answer(1)) });
+    let mut config = ServerConfig::new(address(), Clients::Only(vec![*client.public()]));
+    config.security = Security::Mac;
+    config.suites = hybrid.clone();
+    let refused = Serving::start(&transport, identity.clone(), config.clone(), handler()).await;
+    let Err(err) = refused else {
+        panic!("a hybrid-only integrity server started")
+    };
+    assert!(
+        err.to_string().contains("RLMESH_PAIR_ALLOW_PQ_INTEGRITY"),
+        "{err}"
+    );
+    config.suites = both;
+    let _serving = Serving::start(&transport, identity.clone(), config, handler())
+        .await
+        .unwrap();
+
+    let raw = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let dial = |suites: Suites, post_quantum_integrity: bool| DialOptions {
+        suites: Some(suites),
+        post_quantum_integrity,
+        ..DialOptions::default()
+    };
+    let credential = Credential::new(client.clone(), *identity.public());
+    let deadline = || tokio::time::Instant::now() + Duration::from_secs(10);
+    let refused = Connection::open(
+        raw.clone(),
+        false,
+        address(),
+        &credential,
+        &endpoint,
+        deadline(),
+        dial(hybrid.clone(), false),
+    )
+    .await;
+    let Err(err) = refused else {
+        panic!("a hybrid-only client accepting integrity dialled")
+    };
+    assert!(
+        err.to_string().contains("RLMESH_PAIR_ALLOW_PQ_INTEGRITY"),
+        "{err}"
+    );
+    let joined = Connection::open(
+        raw,
+        false,
+        address(),
+        &credential,
+        &endpoint,
+        deadline(),
+        dial(hybrid, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined.suite(), Suite::HybridMlKem768Experimental);
+}
+
+/// An env allowing classical only shares `hs` with a model. A client offering both suites and
+/// guessing hybrid hears the model's "not this server" beside the env's refusal over suites, in
+/// whichever order: the env's refusal decides, and the client redials onto classical. With
+/// lists that share nothing, the env's refusal, naming both lists, is the error.
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sibling_servers_refusal_hides_neither_the_suite_redial_nor_the_hybrid_refusal() {
+    use rlmesh_session::channel::core::ChannelError;
+    use rlmesh_session::crypto::Security;
+    use rlmesh_session::crypto::suite::{Suite, Suites};
+    use rlmesh_session::wire::ModelReply;
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let client = StaticKeypair::generate(&mut OsRng).unwrap();
+    let model_address = Address {
+        server: ParticipantId::new("policy").unwrap(),
+        kind: ServerKind::Model,
+        ..address()
+    };
+    let mut env_config = ServerConfig::new(address(), Clients::Only(vec![*client.public()]));
+    env_config.security = Security::Seal;
+    let _env = Serving::start(
+        &transport,
+        identity.clone(),
+        env_config,
+        handler_fn(|_call: Call| async { Ok(answer(7)) }),
+    )
+    .await
+    .unwrap();
+    let _model = Serving::start(
+        &transport,
+        identity.clone(),
+        ServerConfig::new(model_address, Clients::Only(vec![*client.public()])),
+        handler_fn(|_call: Call| async { Ok(Answer::Model(Box::new(ModelReply::Done), None)) }),
+    )
+    .await
+    .unwrap();
+    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let credential = Credential::new(client, *identity.public());
+    let both = Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap();
+    for _ in 0..4 {
+        let joined = Connection::open(
+            dialler.clone(),
+            false,
+            address(),
+            &credential,
+            &endpoint,
+            tokio::time::Instant::now() + Duration::from_secs(10),
+            DialOptions {
+                suites: Some(both.clone()),
+                suite: Some(Suite::HybridMlKem768Experimental),
+                min_security: Security::Seal,
+                ..DialOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(joined.suite(), Suite::Classical);
+        joined.close().await;
+    }
+    let refused = Connection::open(
+        dialler,
+        false,
+        address(),
+        &credential,
+        &endpoint,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        DialOptions {
+            suites: Some(Suites::new([Suite::HybridMlKem768Experimental]).unwrap()),
+            min_security: Security::Seal,
+            ..DialOptions::default()
+        },
+    )
+    .await;
+    let Err(Error::Channel(ChannelError::Refused(refusal))) = refused else {
+        panic!(
+            "the env's refusal over suites: {:?}",
+            refused.map(|c| c.suite())
+        )
+    };
+    assert_eq!(refusal.status, CtlStatus::Incompatible, "{refusal:?}");
+    assert!(refusal.message.contains("share none"), "{refusal:?}");
+}
+
+/// A busy classical-only env: a client offering both suites and guessing hybrid redials onto
+/// classical once, and a caller dialling again with the same budget keeps that suite instead of
+/// starting over with two handshakes.
+#[cfg(feature = "x25519-mlkem768-experimental")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_hybrid_dial_keeps_its_suite_redial_across_attempts_of_one_budget() {
+    use rlmesh_session::channel::DialBudget;
+    use rlmesh_session::crypto::Security;
+    use rlmesh_session::crypto::suite::{Suite, Suites};
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let transport = Transport::open(&TransportConfig::shared(&[&endpoint], &[]))
+        .await
+        .unwrap();
+    let identity = StaticKeypair::generate(&mut OsRng).unwrap();
+    let (holder, waiter) = (
+        StaticKeypair::generate(&mut OsRng).unwrap(),
+        StaticKeypair::generate(&mut OsRng).unwrap(),
+    );
+    let mut config = ServerConfig::new(
+        address(),
+        Clients::Only(vec![*holder.public(), *waiter.public()]),
+    );
+    config.security = Security::Seal;
+    let serving = Serving::start(
+        &transport,
+        identity.clone(),
+        config,
+        handler_fn(|_call: Call| async { Ok(answer(1)) }),
+    )
+    .await
+    .unwrap();
+    let dialler = Transport::open(&TransportConfig::shared(&[], &[&endpoint]).with_tuning(
+        TransportTuning {
+            client: true,
+            ..TransportTuning::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let holder_credential = Credential::new(holder.clone(), *identity.public());
+    let waiter_credential = Credential::new(waiter.clone(), *identity.public());
+    let open = |credential: &Credential, options: DialOptions| {
+        let (dialler, endpoint, credential) =
+            (dialler.clone(), endpoint.clone(), credential.clone());
+        async move {
+            Connection::open(
+                dialler,
+                false,
+                address(),
+                &credential,
+                &endpoint,
+                tokio::time::Instant::now() + Duration::from_secs(10),
+                DialOptions {
+                    min_security: Security::Seal,
+                    ..options
+                },
+            )
+            .await
+        }
+    };
+    let _held = open(&holder_credential, DialOptions::default())
+        .await
+        .unwrap();
+    let budget = DialBudget::new();
+    let both = DialOptions {
+        suites: Some(Suites::new([Suite::Classical, Suite::HybridMlKem768Experimental]).unwrap()),
+        suite: Some(Suite::HybridMlKem768Experimental),
+        budget: Some(budget.clone()),
+        ..DialOptions::default()
+    };
+    let before = serving.stats().handshakes;
+    for attempt in 0..3 {
+        let refused = open(&waiter_credential, both.clone()).await;
+        assert!(
+            matches!(refused, Err(Error::Busy(_))),
+            "attempt {attempt}: busy"
+        );
+    }
+    assert_eq!(
+        serving.stats().handshakes - before,
+        4,
+        "hybrid, then classical, then classical twice more: the suite redial is not replenished"
+    );
+    assert_eq!(budget.spent(), 1);
+}

@@ -250,6 +250,12 @@ crates = ["rlmesh-cli", "rlmesh-session", "rlmesh-protocol"]
 # selects no test.
 filter = "test(/gateway/) | binary_id(rlmesh-session::handshake) | binary_id(rlmesh-session::bridge)"
 
+# The experimental hybrid pair suite: its tests, and the suite tests it adds a second suite to.
+[fenced.hybrid]
+features = ["rlmesh-session/x25519-mlkem768-experimental"]
+crates = ["rlmesh-session", "rlmesh-protocol"]
+filter = "test(/hybrid/) | test(/mlkem/) | binary_id(rlmesh-protocol::crypto_vectors) | binary_id(rlmesh-session::channel_suites)"
+
 # The crates `test:mutants` mutates: those whose own nextest tests are a fair oracle for their
 # code. `args` go to `cargo nextest run` for each mutant; `exclude` names nextest filter terms
 # whose tests stay out (they run under another task, are red on purpose, or depend on sockets

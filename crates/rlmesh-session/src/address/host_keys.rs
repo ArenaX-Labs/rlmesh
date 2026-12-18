@@ -186,9 +186,12 @@ pub(super) fn filed_in(dir: &Path, base: SocketAddr) -> Result<Option<Filed>, Se
     let mut text = Zeroizing::new(String::new());
     file.read_to_string(&mut text)
         .map_err(|err| refused(format!("cannot read it ({err})")))?;
-    let key = text
-        .parse()
-        .map_err(|_| refused("it holds no address key".into()))?;
+    let key = text.parse().map_err(|err| match err {
+        rlmesh_protocol::auth::address::AddressKeyError::Malformed => {
+            refused("it holds no address key".into())
+        }
+        other => refused(format!("its address key is refused: {other}")),
+    })?;
     Ok(Some(Filed { key, path }))
 }
 

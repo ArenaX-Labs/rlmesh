@@ -61,6 +61,7 @@ impl Binding {
         handler: Box<dyn ModelHandler>,
         address: &str,
         execution_horizon: u32,
+        connect: crate::lockstep::ConnectOptions,
     ) -> Result<Self> {
         let address = &crate::address::env_address(address);
         if let Some(why) = crate::address::bare_port(address) {
@@ -76,8 +77,7 @@ impl Binding {
                  env object itself"
             )));
         }
-        let connected =
-            LockstepEnv::connect(address, crate::lockstep::ConnectOptions::default()).await?;
+        let connected = LockstepEnv::connect(address, connect).await?;
         if connected.num_envs != 1 {
             return Err(Error::invalid_argument(format!(
                 "Model.bind drives one env lane and this env serves {}: run it with \

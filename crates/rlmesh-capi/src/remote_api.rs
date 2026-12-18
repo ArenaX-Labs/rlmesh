@@ -40,6 +40,7 @@ unsafe fn env_options(p: *const RLMeshRemoteEnvOptions) -> Result<RemoteEnvOptio
                 .then_some(o.request_timeout_seconds),
             "request_timeout_seconds",
         )?,
+        ..RemoteEnvOptions::default()
     })
 }
 struct Common {

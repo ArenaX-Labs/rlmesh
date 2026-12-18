@@ -567,6 +567,15 @@ def test_check_labels_warns_about_ad_hoc_roles_but_not_blessed_or_escape() -> No
     assert any("does not resolve" in message for message in failures), failures
 
 
+def test_runtime_names_the_suites_a_server_would_allow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RLMESH_PAIR_SUITES", "Classical")
+    assert rlmesh.describe(_TinyModel)["runtime"]["pair_suites"] == ["classical"]
+    monkeypatch.setenv("RLMESH_PAIR_SUITES", "quantum")
+    assert rlmesh.describe(_TinyModel)["runtime"]["pair_suites"] == []
+
+
 def test_runtime_carries_the_resolved_edition() -> None:
     from rlmesh._rlmesh import SESSION_WIRE_REVISION, build_info
 
@@ -575,6 +584,7 @@ def test_runtime_carries_the_resolved_edition() -> None:
     assert runtime["protocol_generation"] == info.protocol_generation
     assert runtime["session_wire_revision"] == SESSION_WIRE_REVISION >= 1
     assert runtime["workflow_edition"] == rlmesh.current_workflow_edition()
+    assert runtime["pair_suites"] == ["classical"]
     for gone in (
         "supported_workflow_editions",
         "preferred_workflow_edition",

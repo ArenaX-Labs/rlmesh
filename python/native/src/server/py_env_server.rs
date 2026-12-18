@@ -186,7 +186,7 @@ fn construct_server(
             runtime.block_on(rlmesh::lockstep::pair::bind_env_with(
                 address,
                 std::env::var_os("RLMESH_LOCKSTEP_RECORD").is_some_and(|path| !path.is_empty()),
-                options.protection,
+                &options,
             ))
         })
     })

@@ -84,7 +84,7 @@ pub struct PyModel {
     serving: Arc<std::sync::Mutex<Serving>>,
     /// A served model's participant address and connect timeout: the
     /// worker then drives that model instead of the callbacks.
-    served: Option<(String, Duration)>,
+    served: Option<(String, Duration, (Option<rlmesh::PairSuites>, bool))>,
     /// The model's `reset_options(episode)`, when it defines one.
     reset_options_fn: Option<Py<PyAny>>,
     /// The workers of the models this model calls from its predict, by the Python `id` of each.
