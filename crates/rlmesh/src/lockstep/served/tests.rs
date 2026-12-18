@@ -1,0 +1,460 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use rlmesh_session::wire::ParticipantId;
+use rlmesh_spaces::leaves::encode_leaf_slab;
+use rlmesh_spaces::{AutoresetMode, BoxBounds, BoxSpec, DType, SpaceKind, Tensor, UniformBounds};
+
+use super::*;
+use crate::lockstep::map::GymEnvInfo;
+
+pub(crate) fn space() -> SpaceSpec {
+    SpaceSpec {
+        shape: vec![2],
+        dtype: DType::Float32,
+        spec: Some(SpaceKind::Box(BoxSpec {
+            bounds: Some(BoxBounds::Uniform(UniformBounds {
+                low: -1e6,
+                high: 1e6,
+            })),
+        })),
+    }
+}
+
+pub(crate) fn value(a: f32, b: f32) -> SpaceValue {
+    let bytes = [a, b].iter().flat_map(|x| x.to_le_bytes()).collect();
+    SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap())
+}
+
+pub(crate) fn first(value: &SpaceValue) -> f32 {
+    let SpaceValue::Box(tensor) = value else {
+        panic!("{value:?}");
+    };
+    f32::from_le_bytes(tensor.to_contiguous_bytes()[..4].try_into().unwrap())
+}
+
+/// A toy env: lane `l`'s observation is `[ticks since its reset, sum of its actions' first
+/// values]`, its reward the action's first value, and its episode ends after `ends_at` ticks.
+pub(crate) struct Ticker {
+    pub(crate) lanes: u32,
+    pub(crate) subset: bool,
+    pub(crate) ends_at: u64,
+    pub(crate) pause: Duration,
+    pub(crate) fail_at: Option<u64>,
+    pub(crate) state: Mutex<Vec<(u64, f32)>>,
+    pub(crate) steps: AtomicU64,
+    pub(crate) plans: Mutex<Vec<(Vec<u32>, Vec<Vec<f32>>)>>,
+    pub(crate) renders: AtomicU64,
+}
+
+impl Ticker {
+    pub(crate) fn new(lanes: u32, ends_at: u64) -> Self {
+        Self {
+            lanes,
+            subset: lanes > 1,
+            ends_at,
+            pause: Duration::ZERO,
+            fail_at: None,
+            state: Mutex::new(vec![(0, 0.0); lanes as usize]),
+            steps: AtomicU64::new(0),
+            plans: Mutex::default(),
+            renders: AtomicU64::new(0),
+        }
+    }
+
+    fn picked(&self, lanes: &[u32]) -> Vec<usize> {
+        if lanes.is_empty() {
+            (0..self.lanes as usize).collect()
+        } else {
+            lanes.iter().map(|&lane| lane as usize).collect()
+        }
+    }
+}
+
+pub(crate) fn contract(lanes: u32) -> EnvContract {
+    EnvContract {
+        id: "Ticker-v0".into(),
+        action_space: Some(space()),
+        observation_space: Some(space()),
+        metadata: None,
+        render_mode: String::new(),
+        num_envs: lanes,
+        autoreset_mode: AutoresetMode::Disabled,
+    }
+}
+
+#[async_trait]
+impl Served for Ticker {
+    fn contract(&self) -> EnvContract {
+        contract(self.lanes)
+    }
+
+    fn subset_step(&self) -> bool {
+        self.subset
+    }
+
+    async fn reset(
+        &self,
+        lanes: &[u32],
+        _seeds: Vec<i64>,
+        _options: Option<MetaMap>,
+    ) -> Result<Reset, EnvironmentError> {
+        let mut state = self.state.lock().unwrap();
+        let picked = self.picked(lanes);
+        for &lane in &picked {
+            state[lane] = (0, 0.0);
+        }
+        Ok(Reset {
+            observations: picked.iter().map(|_| value(0.0, 0.0)).collect(),
+            info: None,
+        })
+    }
+
+    async fn step(
+        &self,
+        lanes: &[u32],
+        actions: Vec<SpaceValue>,
+    ) -> Result<Step, EnvironmentError> {
+        if !self.pause.is_zero() {
+            tokio::time::sleep(self.pause).await;
+        }
+        let n = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.fail_at == Some(n) {
+            return Err(EnvironmentError {
+                code: ErrorCode::Internal,
+                message: "the toy failed".into(),
+                is_recoverable: false,
+                class: None,
+            });
+        }
+        let mut state = self.state.lock().unwrap();
+        let mut step = Step::default();
+        for (lane, action) in self.picked(lanes).into_iter().zip(&actions) {
+            let a = first(action);
+            state[lane].0 += 1;
+            state[lane].1 += a;
+            step.observations
+                .push(value(state[lane].0 as f32, state[lane].1));
+            step.rewards.push(f64::from(a));
+            step.terminated.push(state[lane].0 >= self.ends_at);
+            step.truncated.push(false);
+        }
+        Ok(step)
+    }
+
+    async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
+        self.renders.fetch_add(1, Ordering::SeqCst);
+        let ticks = self.state.lock().unwrap()[lane as usize].0;
+        Ok(Some(format!("frame {lane} {ticks}").into_bytes()))
+    }
+
+    async fn plan(
+        &self,
+        lanes: &[u32],
+        actions: Vec<Vec<SpaceValue>>,
+    ) -> Result<(), EnvironmentError> {
+        let firsts = actions
+            .iter()
+            .map(|tick| tick.iter().map(first).collect())
+            .collect();
+        self.plans.lock().unwrap().push((lanes.to_vec(), firsts));
+        Ok(())
+    }
+
+    async fn close(&self) -> Result<(), EnvironmentError> {
+        Ok(())
+    }
+}
+
+pub(crate) fn served(env: Arc<Ticker>) -> GymEnv {
+    let info = GymEnvInfo {
+        contract: contract(env.lanes),
+        workflow_edition: String::new(),
+        capabilities: Vec::new(),
+        driver_defaults: None,
+    };
+    let mut map = GymMap::new(info, crate::lockstep::session::GYM_HZ).unwrap();
+    crate::lockstep::pair::describe(&ParticipantId::new("ticker").unwrap(), &mut map).unwrap();
+    GymEnv::new(env, map)
+}
+
+/// `ticks × lanes` actions whose first values are `firsts`, tick-major, as a play's commands.
+pub(crate) fn commands(gym: &GymEnv, firsts: &[f32], lanes: usize) -> Vec<PartValues> {
+    let values: Vec<SpaceValue> = firsts.iter().map(|&a| value(a, 0.0)).collect();
+    let leaves = encode_leaf_slab(&values, &space()).unwrap();
+    let rows = firsts.len();
+    assert_eq!(rows % lanes, 0);
+    tagged(
+        &gym.map().action,
+        map::pack(&gym.map().action, &leaves, rows).unwrap(),
+    )
+}
+
+#[derive(Default)]
+struct Sent(Vec<LockstepTicks>);
+
+impl TickOut for Sent {
+    fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError> {
+        self.0.push(ticks);
+        Ok(())
+    }
+}
+
+fn play(gym: &GymEnv, start: u64, firsts: &[f32]) -> LockstepPlay {
+    LockstepPlay {
+        start,
+        count: firsts.len() as u32,
+        commands: commands(gym, firsts, 1),
+        pack_bytes: 1 << 20,
+        ..LockstepPlay::default()
+    }
+}
+
+fn observed(ticks: &[LockstepTicks]) -> Vec<u32> {
+    ticks
+        .iter()
+        .flat_map(|t| t.observations.iter().map(|o| o.tick))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_play_runs_its_ticks_and_sends_the_last_tick_s_observation() {
+    let env = Arc::new(Ticker::new(1, 100));
+    let gym = served(Arc::clone(&env));
+    let mut sent = Sent::default();
+    let last = gym
+        .play(
+            play(&gym, 0, &[1.0, 2.0, 3.0, 4.0]),
+            &mut sent,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(sent.0.is_empty());
+    assert_eq!((last.first, last.count), (0, 4));
+    assert_eq!(
+        last.end,
+        Some(PlayEnd {
+            played: 4,
+            stop: PlayStop::Count
+        })
+    );
+    assert_eq!(observed(&[last.clone()]), vec![3]);
+    let rewards: Vec<f64> = last
+        .reward
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| f64::from_le_bytes(*c))
+        .collect();
+    assert_eq!(rewards, vec![1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(last.timing.len(), 4);
+    assert!(last.timing[0].decode_ns.is_some() && last.timing[1].decode_ns.is_none());
+    assert_eq!(env.steps.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_play_stops_on_the_tick_an_episode_ends() {
+    let env = Arc::new(Ticker::new(1, 3));
+    let gym = served(Arc::clone(&env));
+    let last = gym
+        .play(
+            play(&gym, 0, &[1.0; 8]),
+            &mut Sent::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        last.end,
+        Some(PlayEnd {
+            played: 3,
+            stop: PlayStop::EpisodeEnd
+        })
+    );
+    assert_eq!(&last.terminated[..], &[0, 0, 1]);
+    assert_eq!(observed(&[last]), vec![2]);
+    assert_eq!(env.steps.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_play_that_does_not_continue_its_lanes_plays_nothing() {
+    let env = Arc::new(Ticker::new(1, 100));
+    let gym = served(Arc::clone(&env));
+    let cancel = CancellationToken::new();
+    let refused = gym
+        .play(play(&gym, 2, &[1.0]), &mut Sent::default(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.end,
+        Some(PlayEnd {
+            played: 0,
+            stop: PlayStop::NotContinuous
+        })
+    );
+    assert_eq!(env.steps.load(Ordering::SeqCst), 0);
+    gym.play(play(&gym, 0, &[1.0, 1.0]), &mut Sent::default(), &cancel)
+        .await
+        .unwrap();
+    let stepped = gym
+        .handle(Request::Step(LockstepStep {
+            commands: commands(&gym, &[1.0], 1),
+            ..LockstepStep::default()
+        }))
+        .await;
+    assert!(stepped.is_ok());
+    let continued = gym
+        .play(play(&gym, 3, &[1.0]), &mut Sent::default(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(continued.end.unwrap().stop, PlayStop::Count);
+    gym.handle(Request::Reset(LockstepReset::default()))
+        .await
+        .unwrap();
+    let restarted = gym
+        .play(play(&gym, 0, &[1.0]), &mut Sent::default(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(restarted.end.unwrap().stop, PlayStop::Count);
+}
+
+#[tokio::test]
+async fn ticks_are_packed_to_a_size_and_sent_at_once_when_waited_on() {
+    let env = Arc::new(Ticker::new(1, 100));
+    let gym = served(Arc::clone(&env));
+    let mut every = play(&gym, 0, &[1.0; 6]);
+    every.observe_every = true;
+    every.pack_bytes = 1;
+    let mut sent = Sent::default();
+    let last = gym
+        .play(every, &mut sent, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(sent.0.len(), 5);
+    assert!(sent.0.iter().all(|t| t.count == 1 && t.end.is_none()));
+    assert_eq!(observed(&sent.0), vec![0, 1, 2, 3, 4]);
+    assert_eq!((last.first, last.count), (5, 1));
+
+    let mut sparse = play(&gym, 6, &[1.0; 6]);
+    sparse.observe_at = vec![2];
+    sparse.render_at = vec![4];
+    sparse.render_lanes = vec![0];
+    sparse.pack_bytes = 1 << 20;
+    let mut sent = Sent::default();
+    let last = gym
+        .play(sparse, &mut sent, &CancellationToken::new())
+        .await
+        .unwrap();
+    let firsts: Vec<(u32, u32)> = sent.0.iter().map(|t| (t.first, t.count)).collect();
+    assert_eq!(firsts, vec![(0, 3), (3, 2)]);
+    assert_eq!(observed(&sent.0), vec![2]);
+    assert_eq!(sent.0[1].renders[0].png, Bytes::from_static(b"frame 0 11"));
+    assert_eq!((last.first, last.count, observed(&[last])), (5, 1, vec![5]));
+}
+
+#[tokio::test]
+async fn a_cancelled_play_stops_between_ticks() {
+    struct CancelAfter(usize, CancellationToken);
+    impl TickOut for CancelAfter {
+        fn send(&mut self, _ticks: LockstepTicks) -> Result<(), GymError> {
+            self.0 -= 1;
+            if self.0 == 0 {
+                self.1.cancel();
+            }
+            Ok(())
+        }
+    }
+    let env = Arc::new(Ticker::new(1, 100));
+    let gym = served(Arc::clone(&env));
+    let cancel = CancellationToken::new();
+    let mut every = play(&gym, 0, &[1.0; 8]);
+    every.observe_every = true;
+    every.pack_bytes = 0;
+    let stopped = gym
+        .play(every, &mut CancelAfter(3, cancel.clone()), &cancel)
+        .await;
+    assert!(matches!(stopped, Err(GymError::Closed(_))), "{stopped:?}");
+    assert_eq!(env.steps.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_failure_partway_sends_the_ticks_before_it_then_fails() {
+    let mut toy = Ticker::new(1, 100);
+    toy.fail_at = Some(4);
+    let env = Arc::new(toy);
+    let gym = served(Arc::clone(&env));
+    let mut sent = Sent::default();
+    let mut long = play(&gym, 0, &[1.0; 8]);
+    long.pack_bytes = 1 << 20;
+    let failed = gym.play(long, &mut sent, &CancellationToken::new()).await;
+    assert!(matches!(failed, Err(GymError::Env(_))), "{failed:?}");
+    let played: Vec<(u32, u32)> = sent.0.iter().map(|t| (t.first, t.count)).collect();
+    assert_eq!(played, vec![(0, 3)]);
+}
+
+#[tokio::test]
+async fn a_chunking_env_gets_each_block_before_its_first_tick() {
+    let env = Arc::new(Ticker::new(1, 100));
+    let gym = served(Arc::clone(&env));
+    let mut chunked = play(&gym, 0, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+    chunked.plan_every = 3;
+    gym.play(chunked, &mut Sent::default(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let plans = env.plans.lock().unwrap().clone();
+    let blocks: Vec<Vec<f32>> = plans
+        .iter()
+        .map(|(_, ticks)| ticks.iter().map(|lanes| lanes[0]).collect())
+        .collect();
+    assert_eq!(
+        blocks,
+        vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0], vec![7.0]]
+    );
+    gym.plan(LockstepPlan {
+        lanes: Vec::new(),
+        count: 2,
+        commands: commands(&gym, &[8.0, 9.0], 1),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        env.plans.lock().unwrap().last().unwrap().1,
+        vec![vec![8.0], vec![9.0]]
+    );
+}
+
+#[tokio::test]
+async fn a_lane_scoped_play_counts_only_its_lanes() {
+    let env = Arc::new(Ticker::new(3, 100));
+    let gym = served(Arc::clone(&env));
+    let cancel = CancellationToken::new();
+    let mut lane1 = play(&gym, 0, &[1.0, 1.0]);
+    lane1.lanes = vec![1];
+    gym.play(lane1.clone(), &mut Sent::default(), &cancel)
+        .await
+        .unwrap();
+    let mut lane2 = lane1.clone();
+    lane2.lanes = vec![2];
+    assert_eq!(
+        gym.play(lane2, &mut Sent::default(), &cancel)
+            .await
+            .unwrap()
+            .end
+            .unwrap()
+            .stop,
+        PlayStop::Count
+    );
+    lane1.start = 2;
+    assert_eq!(
+        gym.play(lane1, &mut Sent::default(), &cancel)
+            .await
+            .unwrap()
+            .end
+            .unwrap()
+            .stop,
+        PlayStop::Count
+    );
+    assert_eq!(env.state.lock().unwrap()[1].0, 4);
+}

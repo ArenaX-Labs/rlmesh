@@ -30,8 +30,9 @@ use rlmesh_session::edge::command::CommandCheck;
 use rlmesh_session::transport::{Transport, payload_bytes, segmented_payload};
 use rlmesh_session::wire::timing::ns;
 use rlmesh_session::wire::{
-    AuthoritySnapshot, ChannelId, LeaseToken, LockstepOp, LockstepReply, LockstepRequest,
-    LockstepReset, LockstepResponse, LockstepResult, LockstepStep, Mode, PartSpec, ParticipantId,
+    AuthoritySnapshot, ChannelId, LeaseToken, LockstepOp, LockstepPlan, LockstepPlay,
+    LockstepReply, LockstepRequest, LockstepReset, LockstepResponse, LockstepResult, LockstepStep,
+    LockstepTicks, Mode, PartSpec, ParticipantId,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -68,6 +69,23 @@ impl Request {
     }
 }
 
+/// Where a play's ticks go as they are played: each call carries one or more consecutive ticks.
+pub trait TickOut: Send {
+    /// Sends `ticks` on.
+    ///
+    /// # Errors
+    /// [`GymError::Closed`] once nobody reads them: the play stops before its next tick.
+    fn send(&mut self, ticks: LockstepTicks) -> Result<(), GymError>;
+}
+
+pub(crate) fn no_play(what: &str) -> GymError {
+    GymError::env(
+        ErrorCode::Unsupported,
+        format!("this env does not {what}"),
+        false,
+    )
+}
+
 /// The env side of the exchange.
 #[async_trait]
 pub trait LockstepHandler: Send + Sync + 'static {
@@ -88,6 +106,29 @@ pub trait LockstepHandler: Send + Sync + 'static {
     /// Waits until everything answered so far is recorded; by default
     /// nothing is.
     async fn flush(&self) {}
+
+    /// Whether it plays chunks of ticks ([`Self::play`]) and hands an env its plans
+    /// ([`Self::plan`]).
+    fn plays(&self) -> bool {
+        false
+    }
+
+    /// Plays `play`, sending its ticks to `out` as they are ready, and returns the last of them,
+    /// whose `end` says how the play stopped. It checks `cancel` before each tick and never
+    /// stops inside one. On a failure the ticks played before it have been sent.
+    async fn play(
+        &self,
+        _play: LockstepPlay,
+        _out: &mut (dyn TickOut + '_),
+        _cancel: &CancellationToken,
+    ) -> Result<LockstepTicks, GymError> {
+        Err(no_play("play chunks"))
+    }
+
+    /// Hands the env the next actions of its chunk, before the first of them is stepped.
+    async fn plan(&self, _plan: LockstepPlan) -> Result<(), GymError> {
+        Err(no_play("take plans"))
+    }
 }
 
 /// The env's local authority view, read per step.
@@ -318,6 +359,27 @@ pub trait LockstepLink: Send + Sync + 'static {
     /// Asks the env for lane `lane`'s frame (PNG bytes).
     async fn render(&self, lane: u32, timeout: Option<Duration>)
     -> Result<Option<Bytes>, GymError>;
+
+    /// Whether the env plays chunks of ticks and takes plans.
+    fn plays(&self) -> bool {
+        false
+    }
+
+    /// Sends `play`, hands each reply but the last to `out` as it arrives, and returns the last.
+    /// Dropping the future cancels the play on the env, which stops before its next tick; the
+    /// env runs nothing sent later until the play has stopped.
+    async fn play(
+        &self,
+        _play: LockstepPlay,
+        _out: &mut (dyn TickOut + '_),
+    ) -> Result<LockstepTicks, GymError> {
+        Err(no_play("play chunks"))
+    }
+
+    /// Hands the env the next actions of its chunk, up to `timeout`.
+    async fn plan(&self, _plan: LockstepPlan, _timeout: Option<Duration>) -> Result<(), GymError> {
+        Err(no_play("take plans"))
+    }
 }
 
 pub(crate) async fn within<T>(
@@ -361,6 +423,25 @@ impl LockstepLink for DirectLink {
         timeout: Option<Duration>,
     ) -> Result<Option<Bytes>, GymError> {
         within(timeout, self.handler()?.render(lane)).await
+    }
+
+    fn plays(&self) -> bool {
+        self.0.upgrade().is_some_and(|handler| handler.plays())
+    }
+
+    async fn play(
+        &self,
+        play: LockstepPlay,
+        out: &mut (dyn TickOut + '_),
+    ) -> Result<LockstepTicks, GymError> {
+        let handler = self.handler()?;
+        let cancel = CancellationToken::new();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        handler.play(play, out, &cancel).await
+    }
+
+    async fn plan(&self, plan: LockstepPlan, timeout: Option<Duration>) -> Result<(), GymError> {
+        within(timeout, self.handler()?.plan(plan)).await
     }
 }
 
