@@ -12,7 +12,9 @@ use crate::prelude::*;
 
 use bytes::Bytes;
 
+use crate::wire::authority::{ClockMode, ParticipantInfo};
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
+use crate::wire::part::PartSpec;
 use crate::wire::timing::EndpointTiming;
 
 /// An N-lane slab of one part.
@@ -113,6 +115,26 @@ pub enum LockstepResult {
     Probe,
     /// The env's failure, as JSON `{code, message, recoverable}`.
     Failure(String),
+}
+
+/// What an env is, for a pair client with no session state: the answer to a describe
+/// ([`Operation::EnvDescribe`](crate::wire::channel::Operation::EnvDescribe)).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LockstepDescription {
+    /// Its parts, normalised, with their channel ids.
+    pub parts: Vec<PartSpec>,
+    /// The kind table version the parts follow.
+    pub spec_version: u32,
+    /// The clocks it runs under.
+    pub clocks: Vec<ClockMode>,
+    /// Its own action chunk, in ticks (0 or 1: none).
+    pub chunk_ticks: u32,
+    /// Its tick rate in Hz (0: undeclared).
+    pub tick_hz: f64,
+    /// Its lane count.
+    pub lanes: u32,
+    /// What a roster says about a participant: its versions, features, edition and build.
+    pub participant: Option<ParticipantInfo>,
 }
 
 /// The env's answer: kind 12 under the `k_obs` of the request's token.

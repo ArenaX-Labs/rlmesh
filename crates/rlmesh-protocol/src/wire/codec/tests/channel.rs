@@ -153,8 +153,10 @@ fn pair_requests_and_replies_round_trip() {
         ..ChannelRequest::new(9, 5, ChannelOp::KeepAlive)
     };
     assert_eq!(
-        decode_channel_request(Bytes::from(encode_channel_request(&session_fields)))
-            .expect("decode"),
+        decode_channel_request(Bytes::copy_from_slice(
+            g.add("channel_request", &encode_channel_request(&session_fields))
+        ))
+        .expect("decode"),
         session_fields
     );
     assert!(malformed(
@@ -212,10 +214,99 @@ fn pair_requests_and_replies_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), r);
     }
+    let ticked = pb::ChannelReply {
+        request_id: 5,
+        status: pb::CtlStatus::Ok as i32,
+        last: true,
+        sent_ns: 77,
+        tick: 9,
+        ..pb::ChannelReply::default()
+    };
+    assert_eq!(
+        decode_channel_reply(Bytes::copy_from_slice(
+            g.add("channel_reply", &ticked.encode_to_vec())
+        ))
+        .expect("decode"),
+        reply(Ok(None), 0, true),
+        "a pair ignores the reserved tick"
+    );
     assert!(malformed(
         decode_channel_reply(Bytes::from(pb::ChannelReply::default().encode_to_vec())),
         "channel reply",
         "no status"
     ));
     g.check();
+}
+
+#[test]
+fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
+    use crate::wire::LockstepDescription;
+    let mut g = Goldens::new("channel_describe");
+    let request = ChannelRequest::new(2, 10, ChannelOp::Call(Operation::EnvDescribe));
+    let bytes = encode_channel_request(&request);
+    assert_eq!(
+        decode_channel_request(Bytes::copy_from_slice(g.add("channel_request", &bytes)))
+            .expect("decode"),
+        request
+    );
+    let description = LockstepDescription {
+        parts: vec![
+            crate::wire::part::tests::arm(),
+            crate::wire::part::tests::camera(),
+        ],
+        spec_version: 1,
+        clocks: vec![ClockMode::Wall, ClockMode::Virtual],
+        chunk_ticks: 8,
+        tick_hz: 50.0,
+        lanes: 4,
+        participant: Some(snapshot().roster[0].clone()),
+    };
+    let reply = ChannelReply {
+        request_id: 2,
+        result: Ok(Some(ChannelBody::Answer(Answer::EnvDescription(Box::new(
+            description,
+        ))))),
+        index: 0,
+        last: true,
+        sent_ns: 11,
+    };
+    assert!(reply.is_answer());
+    let bytes = encode_channel_reply(&reply);
+    assert_eq!(
+        decode_channel_reply(Bytes::copy_from_slice(g.add("channel_reply", &bytes)))
+            .expect("decode"),
+        reply
+    );
+    let unset = ChannelReply {
+        result: Ok(Some(ChannelBody::Answer(Answer::EnvDescription(
+            Box::default(),
+        )))),
+        ..reply
+    };
+    assert_eq!(
+        decode_channel_reply(Bytes::from(encode_channel_reply(&unset))).expect("decode"),
+        unset
+    );
+    g.check();
+
+    let describe = pb::LockstepRequest {
+        request_id: 1,
+        op: Some(pb::lockstep_request::Op::Describe(pb::LockstepDescribe {})),
+    };
+    assert!(malformed(
+        decode_lockstep_request(Bytes::from(describe.encode_to_vec())),
+        "lockstep request",
+        "a describe is a pair request"
+    ));
+    let described = pb::LockstepResponse {
+        request_id: 1,
+        result: Some(pb::lockstep_response::Result::Description(
+            pb::LockstepDescription::default(),
+        )),
+    };
+    assert!(malformed(
+        decode_lockstep_response(Bytes::from(described.encode_to_vec())),
+        "lockstep response",
+        "a description answers a pair request"
+    ));
 }

@@ -17,7 +17,7 @@ use crate::prelude::*;
 use crate::crypto::Security;
 use crate::wire::authority::CtlError;
 use crate::wire::ids::ParticipantId;
-use crate::wire::lockstep::{LockstepRequest, LockstepResponse};
+use crate::wire::lockstep::{LockstepDescription, LockstepRequest, LockstepResponse};
 use crate::wire::model::{ModelReply, ModelRequest};
 use crate::wire::timing::EndpointTiming;
 
@@ -127,6 +127,9 @@ pub enum Operation {
     Env(LockstepRequest),
     /// A model operation (model servers only).
     Model(ModelRequest),
+    /// What the env is (env servers only): answered with [`Answer::EnvDescription`]. On the wire
+    /// it is a `LockstepRequest` whose operation is a describe.
+    EnvDescribe,
 }
 
 /// What a pair request asks.
@@ -190,6 +193,9 @@ pub enum Answer {
     Env(LockstepResponse),
     /// A model's answer and what the model measured answering.
     Model(Box<ModelReply>, Option<EndpointTiming>),
+    /// What the env is, the answer to [`Operation::EnvDescribe`]. On the wire it is a
+    /// `LockstepResponse` whose result is a description.
+    EnvDescription(Box<LockstepDescription>),
 }
 
 /// What a successful pair reply carries.

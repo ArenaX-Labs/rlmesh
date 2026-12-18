@@ -835,12 +835,15 @@ enum CtlStatus {
   CTL_STATUS_UNAUTHENTICATED = 16;
   // The sender's device may not do this (a participant id bound to another device).
   CTL_STATUS_NOT_AUTHORIZED = 17;
-  // A request id below the host's reply window: never applied, and its first outcome is
-  // unknown.
+  // Not applied now, and any earlier outcome is unknown: a session request id below the host's
+  // reply window; a pair request id seen and no longer kept, out of order on an env, too far
+  // below the highest on a model, cancelled before it arrived, or a retry of a request whose
+  // earlier replies are no longer kept.
   CTL_STATUS_EXPIRED = 18;
   // The participant a verb names isn't attached.
   CTL_STATUS_NOT_PRESENT = 19;
-  // A pair server that serves one client at a time is serving another.
+  // A pair server is at a bound: serving another client, its most connections, or its most
+  // calls in flight on the connection.
   CTL_STATUS_BUSY = 20;
 }
 
@@ -1228,11 +1231,34 @@ message LockstepRequest {
     // The lane whose frame to render.
     uint32 render = 4;
     LockstepProbe probe = 5;
+    // What the env is (a pair only: the session's authority state carries it there).
+    LockstepDescribe describe = 6;
   }
 }
 
 // The route to the env is up.
 message LockstepProbe {}
+
+// Asks a pair env what it is.
+message LockstepDescribe {}
+
+// What an env is, for a client with no session state.
+message LockstepDescription {
+  // Its parts, normalised, with their channel ids.
+  repeated PartSpec parts = 1;
+  // The kind table version the parts follow.
+  uint32 spec_version = 2;
+  // The clocks it runs under.
+  repeated ClockMode clocks = 3;
+  // Its own action chunk, in ticks (0 or 1: none).
+  uint32 chunk_ticks = 4;
+  // Its tick rate in Hz (0: undeclared).
+  double tick_hz = 5;
+  // Its lane count.
+  uint32 lanes = 6;
+  // What a roster says about a participant: its versions, features, edition and build.
+  ParticipantInfo participant = 7;
+}
 
 // The env's answer (kind 12 under the `k_obs` of the request's token).
 message LockstepResponse {
@@ -1244,6 +1270,8 @@ message LockstepResponse {
     LockstepProbe probe = 4;
     // The env's failure, as JSON `{code, message, recoverable}`.
     string failure = 5;
+    // The answer to a describe (a pair only).
+    LockstepDescription description = 6;
   }
 }
 
@@ -1433,17 +1461,24 @@ message ModelReply {
 }
 
 // A pair request on `l/{name}` or `m/{name}`: client to server, sealed under the connection's up
-// key (kind 24 for `env` and `model`, kind 26 for the rest).
+// key. Arms 10 to 19 are control and travel as kind 26 (always encrypted); arms 20 and above are
+// calls and travel as kind 24 (at the accept's level). A request under the other kind is dropped.
 message ChannelRequest {
-  // Chosen by the client, rising per connection; a retry reuses it.
+  // Starts at 1 and rises per connection; every request uses one, keep-alives and cancels too.
+  // A retry reuses the id under a new sealed sequence number and gets the first outcome, or
+  // EXPIRED once it is no longer kept; it never runs twice. On an env, calls run in id order: a
+  // call below the highest call seen is EXPIRED, unrun. On a model, a call may arrive up to 64
+  // ids below the highest; further below is EXPIRED, unrun. Control requests do not move the
+  // call order. The server keeps the outcome of its last `reply_window` calls and of its last
+  // few keep-alives and cancels.
   uint64 request_id = 1;
-  // The session's epoch; 0 in a pair.
+  // The session's epoch; a pair ignores it.
   uint64 epoch = 2;
-  // The session's lease token; 0 in a pair.
+  // The session's lease token; a pair ignores it.
   uint64 lease_token = 3;
   // The sender's monotonic clock, informational.
   uint64 sent_ns = 4;
-  // Unused by a pair.
+  // Reserved; a pair ignores it.
   uint64 tick = 5;
   oneof op {
     // The first request of a connection: it confirms the handshake.
@@ -1452,15 +1487,17 @@ message ChannelRequest {
     ChannelClose close = 12;
     // Cancels a request in flight.
     ChannelCancel cancel = 13;
-    // Env servers only.
+    // Env servers only. Its `request_id` and any epoch or lease token in it are ignored: the
+    // outer `request_id` and the connection are what count.
     LockstepRequest env = 20;
     // Model servers only.
     ModelRequest model = 21;
   }
 }
 
-// One reply to a pair request: server to client, sealed under the connection's down key (kind 25
-// for `env` and `model`, kind 27 for the rest).
+// One reply to a pair request: server to client, sealed under the connection's down key. Arms 20
+// and above (answers) travel as kind 25 (at the accept's level); arms 10 to 19, an empty OK and
+// every refusal travel as kind 27 (always encrypted).
 message ChannelReply {
   uint64 request_id = 1;
   // OK when a body is set.
@@ -1473,6 +1510,8 @@ message ChannelReply {
   bool last = 5;
   // The sender's monotonic clock, informational.
   uint64 sent_ns = 6;
+  // Reserved; a pair leaves it 0.
+  uint64 tick = 7;
   oneof body {
     ChannelWelcome welcome = 10;
     // Interim, never the last: the server is still working on the request.
@@ -1504,7 +1543,9 @@ message ChannelKeepAlive {}
 // Ends the connection.
 message ChannelClose {}
 
-// Cancels the named request in flight; it gets no further reply.
+// Cancels an earlier request (never 0 or the cancel's own id or later): the server stops it if it
+// runs, and refuses it unrun if it has not arrived. A final reply may still arrive if the request
+// finished first; after cancelling an env request the env's state is unknown, so reset it.
 message ChannelCancel {
   uint64 request_id = 1;
 }

@@ -1053,10 +1053,12 @@ impl ChannelServer {
                         CtlStatus::Unsupported,
                         "a pair has no session for a model to join or leave",
                     )),
-                    (Operation::Env(_), ServerKind::Model) => Some(refused(
-                        CtlStatus::Unsupported,
-                        "a model server does not run env requests",
-                    )),
+                    (Operation::Env(_) | Operation::EnvDescribe, ServerKind::Model) => {
+                        Some(refused(
+                            CtlStatus::Unsupported,
+                            "a model server does not run env requests",
+                        ))
+                    }
                     (Operation::Model(_), ServerKind::Env) => Some(refused(
                         CtlStatus::Unsupported,
                         "an env server does not run model requests",

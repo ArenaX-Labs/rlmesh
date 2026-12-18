@@ -195,6 +195,12 @@ pub(super) fn lockstep_request_from_pb(
         }
         Some(Op::Render(lane)) => LockstepOp::Render(lane),
         Some(Op::Probe(_)) => LockstepOp::Probe,
+        Some(Op::Describe(_)) => {
+            return Err(WireError::malformed(
+                "lockstep request",
+                "a describe is a pair request",
+            ));
+        }
         None => return Err(WireError::malformed("lockstep request", "no operation")),
     };
     Ok(LockstepRequest {
@@ -244,6 +250,12 @@ pub(super) fn lockstep_response_from_pb(
         Some(R::Frame(frame)) => LockstepResult::Frame(frame),
         Some(R::Probe(_)) => LockstepResult::Probe,
         Some(R::Failure(failure)) => LockstepResult::Failure(failure),
+        Some(R::Description(_)) => {
+            return Err(WireError::malformed(
+                "lockstep response",
+                "a description answers a pair request",
+            ));
+        }
         None => return Err(WireError::malformed("lockstep response", "no result")),
     };
     Ok(LockstepResponse {

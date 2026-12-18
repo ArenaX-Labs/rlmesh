@@ -132,7 +132,7 @@ fn lease_end_from_pb(e: pb::LeaseEnd) -> Result<LeaseEnd, WireError> {
     })
 }
 
-fn participant_to_pb(p: &ParticipantInfo) -> pb::ParticipantInfo {
+pub(super) fn participant_to_pb(p: &ParticipantInfo) -> pb::ParticipantInfo {
     pb::ParticipantInfo {
         id: p.id.to_string(),
         name: p.name.clone(),
@@ -150,7 +150,7 @@ fn participant_to_pb(p: &ParticipantInfo) -> pb::ParticipantInfo {
     }
 }
 
-fn participant_from_pb(p: pb::ParticipantInfo) -> Result<ParticipantInfo, WireError> {
+pub(super) fn participant_from_pb(p: pb::ParticipantInfo) -> Result<ParticipantInfo, WireError> {
     Ok(ParticipantInfo {
         id: ParticipantId::new(p.id)?,
         name: p.name,

@@ -595,3 +595,37 @@ fn a_result_too_large_to_keep_still_moves_the_reply_window() {
         );
     }
 }
+
+#[test]
+fn an_env_describe_runs_on_an_env_and_is_refused_by_a_model() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let out = client
+        .request(Operation::EnvDescribe, rig.now)
+        .expect("request");
+    let (events, _) = rig.send(&out.message);
+    assert!(events.contains(&ServerEvent::Run {
+        generation: 1,
+        request_id: out.request_id,
+        operation: Operation::EnvDescribe,
+    }));
+
+    let mut rig = Rig::new(ServerKind::Model);
+    let mut client = rig.join(2, "driver");
+    assert!(matches!(
+        client.request(Operation::EnvDescribe, rig.now),
+        Err(ChannelError::WrongServer(ServerKind::Model))
+    ));
+    let msg = client.seal_raw(&ChannelRequest::new(
+        2,
+        rig.now,
+        ChannelOp::Call(Operation::EnvDescribe),
+    ));
+    let (events, got) = rig.send(&msg);
+    assert!(runs(&events).is_empty());
+    let reply = client.open_raw(got.messages[0].clone());
+    assert_eq!(
+        reply.result.expect_err("refused").status,
+        CtlStatus::Unsupported
+    );
+}

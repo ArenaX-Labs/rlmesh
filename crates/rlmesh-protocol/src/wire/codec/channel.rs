@@ -1,5 +1,6 @@
 //! The pair channel's handshake fields, requests and replies.
 
+use super::convert::{clock_mode_from_pb, clock_mode_to_pb};
 use super::ctl::{status_from_pb, status_to_pb};
 use super::lockstep::{
     lockstep_request_from_pb, lockstep_request_to_pb, lockstep_response_from_pb,
@@ -8,7 +9,9 @@ use super::lockstep::{
 use super::model::{
     model_reply_from_pb, model_reply_to_pb, model_request_from_pb, model_request_to_pb,
 };
+use super::part::{part_from_pb, part_to_pb};
 use super::pb;
+use super::state::{participant_from_pb, participant_to_pb};
 use crate::prelude::*;
 
 use bytes::{Buf, Bytes};
@@ -21,6 +24,7 @@ use crate::wire::channel::{
 };
 use crate::wire::error::WireError;
 use crate::wire::ids::ParticipantId;
+use crate::wire::lockstep::LockstepDescription;
 
 fn profile_to_pb(profile: Profile) -> pb::Profile {
     match profile {
@@ -80,6 +84,42 @@ fn security_from_pb(raw: i32) -> Result<Option<Security>, WireError> {
             format!("unknown security {raw}"),
         )),
     }
+}
+
+fn description_to_pb(d: &LockstepDescription) -> pb::LockstepDescription {
+    pb::LockstepDescription {
+        parts: d.parts.iter().map(part_to_pb).collect(),
+        spec_version: d.spec_version,
+        clocks: d
+            .clocks
+            .iter()
+            .map(|c| clock_mode_to_pb(*c) as i32)
+            .collect(),
+        chunk_ticks: d.chunk_ticks,
+        tick_hz: d.tick_hz,
+        lanes: d.lanes,
+        participant: d.participant.as_ref().map(participant_to_pb),
+    }
+}
+
+fn description_from_pb(d: pb::LockstepDescription) -> Result<LockstepDescription, WireError> {
+    Ok(LockstepDescription {
+        parts: d
+            .parts
+            .into_iter()
+            .map(part_from_pb)
+            .collect::<Result<_, _>>()?,
+        spec_version: d.spec_version,
+        clocks: d
+            .clocks
+            .into_iter()
+            .map(clock_mode_from_pb)
+            .collect::<Result<_, _>>()?,
+        chunk_ticks: d.chunk_ticks,
+        tick_hz: d.tick_hz,
+        lanes: d.lanes,
+        participant: d.participant.map(participant_from_pb).transpose()?,
+    })
 }
 
 /// Encodes msg 1 of a pair handshake.
@@ -176,6 +216,10 @@ pub fn encode_channel_request(request: &ChannelRequest) -> Vec<u8> {
             request_id: *request_id,
         }),
         ChannelOp::Call(Operation::Env(env)) => Op::Env(lockstep_request_to_pb(env)),
+        ChannelOp::Call(Operation::EnvDescribe) => Op::Env(pb::LockstepRequest {
+            request_id: 0,
+            op: Some(pb::lockstep_request::Op::Describe(pb::LockstepDescribe {})),
+        }),
         ChannelOp::Call(Operation::Model(model)) => Op::Model(model_request_to_pb(model)),
     };
     pb::ChannelRequest {
@@ -229,6 +273,10 @@ pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError
         Some(Op::KeepAlive(_)) => ChannelOp::KeepAlive,
         Some(Op::Close(_)) => ChannelOp::Close,
         Some(Op::Cancel(cancel)) => ChannelOp::Cancel(cancel.request_id),
+        Some(Op::Env(pb::LockstepRequest {
+            op: Some(pb::lockstep_request::Op::Describe(_)),
+            ..
+        })) => ChannelOp::Call(Operation::EnvDescribe),
         Some(Op::Env(env)) => ChannelOp::Call(Operation::Env(lockstep_request_from_pb(env)?)),
         Some(Op::Model(model)) => ChannelOp::Call(Operation::Model(model_request_from_pb(model)?)),
         None => {
@@ -261,6 +309,14 @@ pub fn encode_channel_reply(reply: &ChannelReply) -> Vec<u8> {
                 }),
                 ChannelBody::Working => Body::Working(pb::ChannelWorking {}),
                 ChannelBody::Answer(Answer::Env(env)) => Body::Env(lockstep_response_to_pb(env)),
+                ChannelBody::Answer(Answer::EnvDescription(description)) => {
+                    Body::Env(pb::LockstepResponse {
+                        request_id: 0,
+                        result: Some(pb::lockstep_response::Result::Description(
+                            description_to_pb(description),
+                        )),
+                    })
+                }
                 ChannelBody::Answer(Answer::Model(model, timing)) => {
                     Body::Model(model_reply_to_pb(model, timing.as_ref()))
                 }
@@ -275,6 +331,7 @@ pub fn encode_channel_reply(reply: &ChannelReply) -> Vec<u8> {
         index: reply.index,
         last: reply.last,
         sent_ns: reply.sent_ns,
+        tick: 0,
         body,
     }
     .encode_to_vec()
@@ -297,6 +354,12 @@ pub fn decode_channel_reply(buf: impl Buf) -> Result<ChannelReply, WireError> {
             None => None,
             Some(Body::Welcome(welcome)) => Some(ChannelBody::Welcome(welcome.generation)),
             Some(Body::Working(_)) => Some(ChannelBody::Working),
+            Some(Body::Env(pb::LockstepResponse {
+                result: Some(pb::lockstep_response::Result::Description(description)),
+                ..
+            })) => Some(ChannelBody::Answer(Answer::EnvDescription(Box::new(
+                description_from_pb(description)?,
+            )))),
             Some(Body::Env(env)) => Some(ChannelBody::Answer(Answer::Env(
                 lockstep_response_from_pb(env)?,
             ))),

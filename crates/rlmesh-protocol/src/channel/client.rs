@@ -415,7 +415,7 @@ impl ChannelClient {
         let kind = self.config.address.kind;
         let runs = match &operation {
             Operation::Model(ModelRequest::Join { .. } | ModelRequest::Leave { .. }) => false,
-            Operation::Env(_) => kind == ServerKind::Env,
+            Operation::Env(_) | Operation::EnvDescribe => kind == ServerKind::Env,
             Operation::Model(_) => kind == ServerKind::Model,
         };
         if !runs {
@@ -598,7 +598,7 @@ impl ChannelClient {
                     Ok(Some(ChannelBody::Answer(answer))) => {
                         let fits = matches!(
                             (&answer, server),
-                            (Answer::Env(_), ServerKind::Env)
+                            (Answer::Env(_) | Answer::EnvDescription(_), ServerKind::Env)
                                 | (Answer::Model(..), ServerKind::Model)
                         );
                         if !fits {
