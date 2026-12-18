@@ -17,7 +17,7 @@ use super::client::{Connection, DialOptions};
 use super::core::{
     Address as ChannelAddress, Clients, DEFAULT_MAX_MESSAGE_BYTES, Policy, ServerConfig,
 };
-use super::protection::{PROTECTION_VAR, protection_from_env};
+use super::protection::{PROTECTION_VAR, default_protection, protection_from_env};
 use super::server::{Handler, Serving};
 use crate::address::{
     Address, AddressKey, HOST_IDENTITY_VAR, KeyFile, Placement, SessionAddress, TENANT, joinable,
@@ -41,7 +41,8 @@ pub struct ListenOptions {
     /// Client static keys admitted besides the address's `local` device (paired devices).
     pub admit: Vec<[u8; 32]>,
     /// The payload level it offers (`None`: as [`PROTECTION_VAR`](super::PROTECTION_VAR) names,
-    /// else integrity only).
+    /// else as [`default_protection`](super::default_protection) decides for the address it
+    /// binds: integrity on loopback, encrypted elsewhere).
     pub security: Option<Security>,
     /// The limits it states (`None`: the core's defaults).
     pub limits: Option<ChannelLimits>,
@@ -246,9 +247,7 @@ pub async fn listen<H: Handler>(
     let mut admitted = vec![identity.local_public()];
     admitted.extend(options.admit.iter().copied());
     let mut config = ServerConfig::new(channel, Clients::Only(admitted));
-    if let Some(security) = security {
-        config.security = security;
-    }
+    config.security = security.unwrap_or_else(|| default_protection(base.ip()));
     if let Some(limits) = options.limits {
         config.limits = limits;
     }

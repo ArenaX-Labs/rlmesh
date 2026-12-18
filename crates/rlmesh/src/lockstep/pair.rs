@@ -364,8 +364,9 @@ pub async fn bind_env(address: &str, record: bool) -> Result<EnvBinding, GymErro
 }
 
 /// [`bind_env`], a pair server offering `protection` to its driver (`None`: as
-/// `RLMESH_PAIR_PROTECTION` names, else integrity). An env bound in this process or served over
-/// the robot session has no pair connection to protect.
+/// `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address and encrypted on any
+/// other). An env bound in this process or served over the robot session has no pair connection
+/// to protect.
 ///
 /// # Errors
 /// As [`bind_env`], and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` that names no

@@ -210,7 +210,8 @@ impl ModelBinding {
     }
 
     /// [`bind`](Self::bind), offering `protection` to its drivers (`None`: as
-    /// `RLMESH_PAIR_PROTECTION` names, else integrity).
+    /// `RLMESH_PAIR_PROTECTION` names, else integrity on a loopback address and encrypted on
+    /// any other).
     ///
     /// # Errors
     /// As [`bind`](Self::bind), and [`GymError::Config`] for a `RLMESH_PAIR_PROTECTION` that

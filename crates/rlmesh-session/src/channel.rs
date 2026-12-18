@@ -56,7 +56,8 @@ mod server;
 pub use client::{Connection, DialOptions, Replies};
 pub use listen::{ListenOptions, connect, listen};
 pub use protection::{
-    MIN_PROTECTION_VAR, PROTECTION_VAR, parse_protection, protection_from_env, protection_name,
+    MIN_PROTECTION_VAR, PROTECTION_VAR, default_protection, parse_protection, protection_from_env,
+    protection_name,
 };
 pub use server::{Answers, Call, FnHandler, Handler, Serving, ServingStats, handler_fn};
 

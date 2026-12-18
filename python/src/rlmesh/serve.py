@@ -459,10 +459,11 @@ def _parser() -> argparse.ArgumentParser:
         choices=_PROTECTIONS,
         help=(
             "How the server protects its drivers' requests and its answers: "
-            "'integrity' (the default; nobody can alter or forge them) or "
-            "'encrypted' (nobody on the network can read observations and "
-            "actions either, at about twice the cost on payloads of a megabyte "
-            f"and more). Defaults to {_PROTECTION_VAR}."
+            "'integrity' (nobody can alter or forge them) or 'encrypted' "
+            "(nobody on the network can read observations and actions either, "
+            "at about twice the cost on payloads of a megabyte and more). "
+            f"Defaults to {_PROTECTION_VAR}, else integrity on a loopback "
+            "address and encrypted on any other, such as 0.0.0.0."
         ),
     )
     _add_batching_arguments(parser)

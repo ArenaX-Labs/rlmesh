@@ -9,7 +9,8 @@ pub struct ServeOptions {
     /// for a served model, where the same value also bounds joining the session.
     pub close_timeout: Option<Duration>,
     /// How a served env or model protects its drivers' requests and its answers. `None`:
-    /// as `RLMESH_PAIR_PROTECTION` names, else [`Protection::Integrity`].
+    /// as `RLMESH_PAIR_PROTECTION` names, else [`Protection::Integrity`] when it listens on
+    /// loopback and [`Protection::Encrypted`] on any other address, a wildcard one included.
     pub protection: Option<Protection>,
 }
 

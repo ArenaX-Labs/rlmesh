@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 import rlmesh
+import rlmesh.launch
 from live_support import served_model
 from rlmesh import spaces
 
@@ -71,3 +72,26 @@ def test_a_served_model_offers_its_level_and_a_driver_refuses_less_than_its_mini
             assert "encrypted" in str(refused.value)
         monkeypatch.delenv("RLMESH_PAIR_MIN_PROTECTION")
         assert rlmesh.Model(address).run(Env()).num_episodes == 1
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"), [("127.0.0.1", "integrity"), ("0.0.0.0", "encrypted")]
+)
+def test_a_served_envs_default_level_follows_the_address_it_listens_on(
+    host: str, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity, _ = rlmesh.launch.launch_identity()
+    monkeypatch.setenv("RLMESH_HOST_IDENTITY", identity)
+    monkeypatch.delenv("RLMESH_PAIR_PROTECTION", raising=False)
+    server = rlmesh.EnvServer(Env(), f"{host}:0")
+    server.start()
+    try:
+        monkeypatch.setenv("RLMESH_PAIR_MIN_PROTECTION", "encrypted")
+        if expected == "encrypted":
+            with rlmesh.RemoteEnv(server.address) as remote:
+                remote.reset(seed=0)
+        else:
+            with pytest.raises(Exception, match="integrity"):
+                rlmesh.RemoteEnv(server.address)
+    finally:
+        server.shutdown()

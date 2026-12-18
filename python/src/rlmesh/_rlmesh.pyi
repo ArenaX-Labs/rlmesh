@@ -772,7 +772,8 @@ class ServeOptions:
         `protection` is how a served env or model protects its drivers' requests and its
         answers: `"integrity"` (nobody can alter or forge them) or `"encrypted"` (nobody on the
         network can read observations and actions either, at about twice the cost on payloads
-        of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity.
+        of a megabyte and more). `None` follows `RLMESH_PAIR_PROTECTION`, else integrity when
+        the server listens on loopback and encrypted on any other address.
         """
 
 @typing.final

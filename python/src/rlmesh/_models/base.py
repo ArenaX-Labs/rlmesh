@@ -1689,7 +1689,7 @@ class ModelBase(Generic[ObsT, ActT]):
         and its answers are protected as ``options`` says
         (``ServeOptions(protection="encrypted")`` keeps observations and actions
         from anyone on the network), else as ``RLMESH_PAIR_PROTECTION`` says,
-        else integrity only.
+        else integrity only on a loopback address and encrypted on any other.
 
         The model's workflow edition (:attr:`edition`, else the oldest edition
         this build knows) reaches drivers in its describe answer.

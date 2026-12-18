@@ -280,13 +280,24 @@ async fn served(
     kind: ServerKind,
     protection: Option<rlmesh::Protection>,
 ) -> (String, CancellationToken) {
+    served_at("127.0.0.1", kind, protection).await
+}
+
+async fn served_at(
+    host: &str,
+    kind: ServerKind,
+    protection: Option<rlmesh::Protection>,
+) -> (String, CancellationToken) {
     let cancel = CancellationToken::new();
     let address = match kind {
         ServerKind::Env => {
-            let binding =
-                rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/tapped", false, protection)
-                    .await
-                    .unwrap();
+            let binding = rlmesh::lockstep::pair::bind_env_with(
+                &format!("{host}:0/tapped"),
+                false,
+                protection,
+            )
+            .await
+            .unwrap();
             let address = binding.address();
             tokio::spawn(binding.serve(
                 Arc::new(CatalogEnv::new(1, AutoresetMode::Disabled, false)),
@@ -297,7 +308,7 @@ async fn served(
         }
         ServerKind::Model => {
             let binding =
-                rlmesh::lockstep::ModelBinding::bind_with("127.0.0.1:0/tapped", protection)
+                rlmesh::lockstep::ModelBinding::bind_with(&format!("{host}:0/tapped"), protection)
                     .await
                     .unwrap();
             let address = binding.address();
@@ -434,4 +445,81 @@ async fn a_server_takes_its_default_level_from_the_environment() {
     stop_env.cancel();
     stop_model.cancel();
     stop_explicit.cancel();
+}
+
+/// Runs `body` as a launched server would, so a server may listen beyond loopback.
+/// The caller holds `ENV`.
+async fn launched<F: std::future::Future<Output = ()>>(body: F) {
+    let (identity, _) = rlmesh_session::address::launch_identity().unwrap();
+    // SAFETY: every test in this binary that reads the environment holds `ENV`.
+    unsafe {
+        std::env::set_var(
+            rlmesh_session::address::HOST_IDENTITY_VAR,
+            identity.as_str(),
+        )
+    };
+    body.await;
+    unsafe { std::env::remove_var(rlmesh_session::address::HOST_IDENTITY_VAR) };
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_defaults_to_integrity_on_loopback_and_encrypted_elsewhere_unless_told() {
+    use rlmesh::Protection::{Encrypted, Integrity};
+    use rlmesh_session::crypto::Security::{Mac, Seal};
+    let _env = ENV.lock().await;
+    launched(async {
+        for kind in [ServerKind::Env, ServerKind::Model] {
+            for (host, option, variable, level) in [
+                ("127.0.0.1", None, None, Mac),
+                ("localhost", None, None, Mac),
+                ("0.0.0.0", None, None, Seal),
+                ("0.0.0.0", Some(Integrity), None, Mac),
+                ("0.0.0.0", None, Some("integrity"), Mac),
+                ("0.0.0.0", Some(Integrity), Some("encrypted"), Mac),
+                ("127.0.0.1", Some(Encrypted), None, Seal),
+                ("127.0.0.1", None, Some("encrypted"), Seal),
+            ] {
+                // SAFETY: every test in this binary that reads the environment holds `ENV`.
+                match variable {
+                    Some(level) => unsafe { std::env::set_var("RLMESH_PAIR_PROTECTION", level) },
+                    None => unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") },
+                }
+                let (address, cancel) = served_at(host, kind, option).await;
+                unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") };
+                let connection = channel::connect(&address, kind, dial()).await.unwrap();
+                assert_eq!(
+                    connection.accept().security,
+                    Some(level),
+                    "{kind} at {host}, option {option:?}, variable {variable:?}"
+                );
+                connection.close().await;
+                cancel.cancel();
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tap_cannot_read_a_wildcard_bound_envs_payload_by_default() {
+    let _env = ENV.lock().await;
+    // SAFETY: every test in this binary that reads the environment holds `ENV`.
+    unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") };
+    launched(async {
+        let (address, cancel) = served_at("0.0.0.0", ServerKind::Env, None).await;
+        let base = rlmesh_session::address::Address::participant(&address)
+            .unwrap()
+            .joining()
+            .unwrap()
+            .base;
+        let tap = Tap::start(base).await;
+        let connection = channel::connect(&tap.route(&address), ServerKind::Env, dial())
+            .await
+            .unwrap();
+        let _ = connection.call(step_carrying(MARKER)).await;
+        connection.close().await;
+        assert!(!tap.saw(MARKER), "the marker was seen on the wire");
+        cancel.cancel();
+    })
+    .await;
 }
