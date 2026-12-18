@@ -4,7 +4,8 @@
     env_step.py serve <workload> [--warmup N --steps N]     prints the address, serves until stdin closes
     env_step.py drive <workload> <address> [--warmup N --steps N]
 
-Allocations are counted only with `count_allocations.c` preloaded; otherwise they read -1.
+Allocations are counted only with `count_allocations.c` preloaded, otherwise they read -1, and they
+include Python's own small objects only with PYTHONMALLOC=malloc.
 """
 
 from __future__ import annotations
@@ -56,12 +57,18 @@ def spent() -> tuple[int, int, int]:
     return _bytes(), _blocks(), time.process_time_ns()
 
 
-def quietest(steps: list[tuple[int, int, int]]) -> tuple[int, int, int]:
-    """Per step, the least any run of RUN consecutive steps spent. Work a background thread does now
-    and then, or lands on the next step, only adds; a copy on every step is in each run."""
+def typical(steps: list[tuple[int, int, int]]) -> tuple[int, int, int]:
+    """The window cut into disjoint runs of RUN steps: the lower median run's spend, per step.
+
+    A cost every N steps shows in full at N = 1, at its average rate up to N = RUN, by phase below
+    2 * RUN, and not at all from there up, since then no more than half the runs hold it.
+    """
     runs = [steps[i : i + RUN] for i in range(0, len(steps) - RUN + 1, RUN)]
     b, n, cpu = (
-        min(sum(step[k] for step in run) // RUN for run in runs) for k in range(3)
+        sorted(sum(step[k] for step in run) // RUN for run in runs)[
+            (len(runs) - 1) // 2
+        ]
+        for k in range(3)
     )
     return (b, n, cpu) if COUNTING else (-1, -1, cpu)
 
@@ -146,7 +153,7 @@ class Window:
                 self.steps.append(_since(now, self.last))
             self.last = now
         if self.seen == self.stop:
-            b, n, cpu = quietest(self.steps)
+            b, n, cpu = typical(self.steps)
             return {"server_bytes": b, "server_blocks": n, "server_cpu_ns": cpu}
         return {}
 
@@ -218,7 +225,7 @@ def drive(args: argparse.Namespace) -> None:
         steps.append(_since(spent(), before))
     info = env.step(action)[4]
     env.close()
-    client = quietest(steps)
+    client = typical(steps)
     a = np.sort(np.array(times))
     print(
         json.dumps(

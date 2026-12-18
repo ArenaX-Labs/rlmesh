@@ -71,17 +71,20 @@ impl Spent {
         }
     }
 
-    /// Per step, the least any run of [`RUN`] consecutive steps spent. Work a background thread
-    /// does now and then, or lands on the next step, only adds; a copy on every step is in each run.
-    pub fn quietest(steps: &[Spent]) -> Spent {
+    /// The window cut into disjoint runs of [`RUN`] steps: the lower median run's spend, per
+    /// step. A cost every N steps shows in full at N = 1, at its average rate up to N = RUN, by
+    /// phase below 2 * RUN, and not at all from there up, since then no more than half the runs
+    /// hold it.
+    pub fn typical(steps: &[Spent]) -> Spent {
         let field = |f: fn(&Spent) -> u64| {
-            steps
+            let mut runs: Vec<u64> = steps
                 .as_chunks::<RUN>()
                 .0
                 .iter()
                 .map(|run| run.iter().map(f).sum::<u64>() / RUN as u64)
-                .min()
-                .expect("at least one run of steps")
+                .collect();
+            runs.sort_unstable();
+            runs[(runs.len() - 1) / 2]
         };
         Spent {
             bytes: field(|s| s.bytes),
@@ -263,10 +266,10 @@ impl Window {
             self.last = now;
         }
         if self.seen == self.to {
-            let median = Spent::quietest(&self.steps);
-            info.insert("server_bytes", median.bytes as i64);
-            info.insert("server_blocks", median.blocks as i64);
-            info.insert("server_cpu_ns", median.cpu_ns as i64);
+            let typical = Spent::typical(&self.steps);
+            info.insert("server_bytes", typical.bytes as i64);
+            info.insert("server_blocks", typical.blocks as i64);
+            info.insert("server_cpu_ns", typical.cpu_ns as i64);
         }
         info
     }
@@ -397,7 +400,7 @@ pub fn drive(name: &str, address: &str, warmup: u64, steps: u64) -> Driven {
         times_ns.push(started.elapsed().as_nanos() as u64);
         spent.push(Spent::now().since(before));
     }
-    let client = Spent::quietest(&spent);
+    let client = Spent::typical(&spent);
     let info = step();
     let server = |key: &str| match info.get(key) {
         Some(Value::Int(v)) => *v as u64,

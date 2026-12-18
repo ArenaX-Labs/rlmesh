@@ -77,7 +77,7 @@ The Docker gate and the previous-release test set a longer limit with `pytest.ma
 
 ## Allocations per env step
 
-`crates/rlmesh/tests/step_allocations.rs` and `python/tests/integration/test_step_allocations.py` step a few workloads between two processes and count the bytes each process allocates per step. Each fails when a side goes over its budget in the test file. The budgets are a ratchet: lower one when a change saves bytes, and treat raising one as a decision. The Python check preloads `python/bench/count_allocations.c` over glibc's `malloc`, so it skips off Linux. Times are never checked: `mise run bench` reports them ([`python/bench/README.md`](../python/bench/README.md)).
+`crates/rlmesh/tests/step_allocations.rs` and `python/tests/integration/test_step_allocations.py` step a few workloads between two processes and count the bytes each process allocates per step. Each fails when a side goes over its budget in the test file. The budgets are a ratchet: lower one when a change saves bytes, and treat raising one as a decision. The Python check preloads `python/bench/count_allocations.c` over glibc's `malloc`, with `PYTHONMALLOC=malloc` so Python's own small objects count too. It skips off Linux. Times are never checked: `mise run bench` reports them ([`python/bench/README.md`](../python/bench/README.md)).
 
 ## Mutation testing
 

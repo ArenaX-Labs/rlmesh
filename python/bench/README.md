@@ -44,7 +44,16 @@ The split a reply carries starts after the server decodes the request and ends b
 
 ## Allocations
 
-Allocations are counted in every thread of each process. The Rust program counts through its global allocator. A Python process counts with `count_allocations.c` preloaded, which sees Python, NumPy and the extension's Rust alike. Each side reports the least any run of 10 consecutive steps allocated, per step. Work a background thread does now and then only adds to a run. A copy made on every step shows in every run.
+Allocations are counted in every thread of each process. The Rust program counts through its global allocator. A Python process runs with `count_allocations.c` preloaded and `PYTHONMALLOC=malloc` set, so the counter sees Python's own objects, NumPy and the extension's Rust alike. Without `PYTHONMALLOC=malloc`, Python serves objects of 512 bytes or less from its own pools, and the counter misses them. The benchmark counts in a run of its own, because the counter and the system `malloc` slow Python down.
+
+Each side cuts its measured steps into disjoint runs of 10 and reports the lower median of the runs' averages, per step. Work a background thread does now and then, or an allocation that lands on one step or the next, moves a few runs at most, so it leaves that figure alone. A cost that comes every N steps shows as follows:
+
+| Every N steps | What the figure shows                                           |
+| ------------- | --------------------------------------------------------------- |
+| 1             | The whole cost                                                  |
+| 2 to 10       | The cost averaged over the steps                                |
+| 11 to 19      | The averaged cost or nothing, depending on where the runs start |
+| 20 or more    | Nothing, because no more than half the runs hold it             |
 
 The same count runs in the test suite against a budget per workload and side: `crates/rlmesh/tests/step_allocations.rs` and `python/tests/integration/test_step_allocations.py`. The Python check needs Linux with glibc. To find where a copy comes from, run one side under `valgrind --tool=dhat`.
 
