@@ -7,7 +7,7 @@
 //! It admits the `local` device of that key, which every holder of the address attaches as, and
 //! the keys [`ListenOptions::admit`] adds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -30,7 +30,10 @@ use crate::crypto::suite::Suites;
 use crate::error::SessionError;
 use crate::host::OsRng;
 use crate::transport::{Transport, TransportTuning};
-use crate::wire::{ChannelLimits, ParticipantId, ServerKind, TenantId};
+use crate::wire::version::session_participant_at_pair;
+use crate::wire::{ChannelLimits, ParticipantId, ServerKind, SessionKeys, TenantId};
+use tracing::warn;
+use zenoh::sample::SampleKind;
 
 /// How a server started by [`listen`] runs. The default listens on loopback and admits only
 /// holders of its address, with the core's defaults.
@@ -72,6 +75,7 @@ pub(super) struct Listening {
     server: String,
     transport: Transport,
     key_file: Option<KeyFile>,
+    _session_participants: zenoh::pubsub::Subscriber<()>,
 }
 
 impl Listening {
@@ -97,6 +101,44 @@ impl Drop for Listening {
             });
         }
     }
+}
+
+/// The most session participants a server warns of; past it, it stays silent.
+const MAX_SESSION_WARNINGS: usize = 64;
+
+/// Warns of each participant whose liveliness token appears at this pair server's address: a
+/// pair client declares none, so such a driver dials it as a robot session and waits for a
+/// host that never answers, and its build cannot say why.
+async fn warn_session_participants(
+    transport: &Transport,
+    address: &ChannelAddress,
+) -> Result<zenoh::pubsub::Subscriber<()>, Error> {
+    let keys = SessionKeys::new(&address.tenant, address.session);
+    let (server, kind) = (address.server.to_string(), address.kind);
+    let warned = Mutex::new(HashSet::new());
+    let subscriber = transport
+        .control()
+        .liveliness()
+        .declare_subscriber(keys.participants())
+        .history(true)
+        .callback(move |sample| {
+            if sample.kind() != SampleKind::Put {
+                return;
+            }
+            let Some(participant) = keys.participant_of(sample.key_expr().as_str()) else {
+                return;
+            };
+            let mut warned = warned.lock().unwrap_or_else(PoisonError::into_inner);
+            if warned.len() < MAX_SESSION_WARNINGS && warned.insert(participant.clone()) {
+                warn!(
+                    "{}",
+                    session_participant_at_pair(participant.as_str(), &server, kind)
+                );
+            }
+        })
+        .await
+        .map_err(SessionError::from)?;
+    Ok(subscriber)
 }
 
 /// The slowest link, in bytes a second, over which a pair's largest message is pushed before
@@ -273,6 +315,7 @@ pub async fn listen<H: Handler>(
     config.suites = super::allowed_suites(options.suites.as_ref())?;
     config.post_quantum_integrity = options.post_quantum_integrity;
     let server_name = config.address.server.to_string();
+    let session_participants = warn_session_participants(&transport, &config.address).await?;
     let mut serving = Serving::start(
         &transport,
         identity.static_keypair().clone(),
@@ -292,6 +335,7 @@ pub async fn listen<H: Handler>(
         server: server_name,
         transport,
         key_file,
+        _session_participants: session_participants,
     });
     Ok(serving)
 }
