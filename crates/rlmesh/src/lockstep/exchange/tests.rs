@@ -357,3 +357,29 @@ async fn a_caller_calls_again_once_its_own_play_has_ended() {
     link.call(reset(vec![0]), None).await.unwrap();
     assert_eq!(*gated.events.lock().unwrap(), ["tick", "ticked", "call"]);
 }
+
+#[test]
+fn a_tick_its_runtime_cancelled_fails_its_lanes_for_a_link_on_another_runtime() {
+    let gated = Arc::new(Gated::default());
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    let first = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    first.block_on(abandon(
+        &gated,
+        &DirectLink::new(Arc::downgrade(&handler)),
+        vec![0],
+    ));
+    drop(first);
+    let second = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    second.block_on(async {
+        let fresh = DirectLink::new(Arc::downgrade(&handler));
+        let refused = fresh.call(reset(vec![0]), None).await.unwrap_err();
+        assert!(refused.to_string().contains("cancelled"), "{refused}");
+        fresh.call(reset(vec![1]), None).await.unwrap();
+    });
+}

@@ -155,6 +155,9 @@ struct LaneTicks {
     episode: u64,
     /// The lane's last tick ended its episode, and no step or reset followed.
     ended: bool,
+    /// A played step or plan of the lane panicked or was lost before it ended: its state is
+    /// unknown, and every later call on it is refused.
+    failed: bool,
 }
 
 /// Counts a step of the lanes at `picked` that ended the episodes of the rows in `done`.
@@ -181,18 +184,33 @@ fn done_rows(step: &Step, lanes: usize) -> Vec<bool> {
         .collect()
 }
 
-/// An env call run on its own task, its panic an env failure.
-async fn joined<T>(
-    task: tokio::task::JoinHandle<Result<T, EnvironmentError>>,
-) -> Result<T, EnvironmentError> {
-    task.await.unwrap_or_else(|err| {
-        Err(EnvironmentError {
-            code: ErrorCode::Internal,
-            message: format!("the env's call panicked: {err}"),
-            is_recoverable: false,
-            class: None,
-        })
-    })
+/// Marks the lanes at `picked` failed.
+fn fail(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize]) {
+    let mut ticks = lanes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for &lane in picked {
+        if let Some(lane) = ticks.get_mut(lane) {
+            lane.failed = true;
+        }
+    }
+}
+
+fn lost(why: String) -> EnvironmentError {
+    EnvironmentError {
+        code: ErrorCode::Internal,
+        message: format!("the env's call {why}"),
+        is_recoverable: false,
+        class: None,
+    }
+}
+
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
 }
 
 /// How long a played tick waits to be sent at most when the driver names no bound.
@@ -205,11 +223,11 @@ impl GymEnv {
     pub fn new(env: Arc<dyn Served>, map: GymMap) -> Self {
         let num_envs = (map.info.contract.num_envs as usize).max(1);
         Self {
-            env,
             num_envs,
             tee: None,
             lanes: Arc::new(std::sync::Mutex::new(vec![LaneTicks::default(); num_envs])),
             chunk: crate::clock::declared_env_chunk(&map.info.contract).unwrap_or(1) as usize,
+            env,
             map,
         }
     }
@@ -305,8 +323,62 @@ impl GymEnv {
         let mut ticks = self.ticks();
         for lane in self.picked(lanes) {
             if let Some(lane) = ticks.get_mut(lane) {
-                *lane = LaneTicks::default();
+                *lane = LaneTicks {
+                    failed: lane.failed,
+                    ..LaneTicks::default()
+                };
             }
+        }
+    }
+
+    /// Refuses a call on `lanes` (empty: every lane) when one of them failed.
+    fn refuse_failed(&self, lanes: &[u32]) -> Result<(), GymError> {
+        let ticks = self.ticks();
+        let failed = if lanes.is_empty() {
+            ticks.iter().position(|lane| lane.failed)
+        } else {
+            lanes
+                .iter()
+                .map(|&lane| lane as usize)
+                .find(|&lane| ticks.get(lane).is_some_and(|lane| lane.failed))
+        };
+        match failed {
+            Some(lane) => Err(GymError::Closed(format!(
+                "a played step or plan of lane {lane} panicked or was lost before it ended, so \
+                 its state is unknown: serve the env again"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs a played env call of the lanes at `picked` to its end on a task of its own, whatever
+    /// becomes of its play. A call that panics or is lost fails those lanes before its result is
+    /// read.
+    fn played<T: Send + 'static>(
+        &self,
+        picked: Vec<usize>,
+        call: impl std::future::Future<Output = Result<T, EnvironmentError>> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<T, EnvironmentError>> + Send + 'static {
+        let lanes = Arc::clone(&self.lanes);
+        let guarded = {
+            let lanes = Arc::clone(&lanes);
+            let picked = picked.clone();
+            async move {
+                match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(call)).await {
+                    Ok(result) => result,
+                    Err(panic) => {
+                        fail(&lanes, &picked);
+                        Err(lost(format!("panicked: {}", panic_text(panic.as_ref()))))
+                    }
+                }
+            }
+        };
+        let task = tokio::spawn(guarded);
+        async move {
+            task.await.unwrap_or_else(|err| {
+                fail(&lanes, &picked);
+                Err(lost(err.to_string()))
+            })
         }
     }
 
@@ -359,6 +431,7 @@ impl GymEnv {
 
     async fn plan_ahead(&self, plan: LockstepPlan) -> Result<(), GymError> {
         let lanes = self.width("subset step", &plan.lanes, 0)?;
+        self.refuse_failed(&plan.lanes)?;
         let chunk = self.chunk.max(1) as u64;
         let off = {
             let ticks = self.ticks();
@@ -393,6 +466,7 @@ impl GymEnv {
         cancel: &CancellationToken,
     ) -> Result<LockstepTicks, GymError> {
         let lanes = self.width("subset step", &play.lanes, 0)?;
+        self.refuse_failed(&play.lanes)?;
         let picked = self.picked(&play.lanes);
         if let Some(lane) = play
             .renders
@@ -443,8 +517,11 @@ impl GymEnv {
                 let planned = std::time::Instant::now();
                 let env = Arc::clone(&self.env);
                 let planning = play.lanes.clone();
-                let task = tokio::spawn(async move { env.plan(&planning, block).await });
-                let result = batch.hold(hold, out, joined(task)).await;
+                let task = self.played(
+                    picked.clone(),
+                    async move { env.plan(&planning, block).await },
+                );
+                let result = batch.hold(hold, out, task).await;
                 if let Some(err) = batch.failed.take() {
                     return Err(err);
                 }
@@ -458,19 +535,19 @@ impl GymEnv {
             let stepping = {
                 let env = Arc::clone(&self.env);
                 let ticks = Arc::clone(&self.lanes);
-                let picked = self.picked(&play.lanes);
+                let counted = picked.clone();
                 let named = play.lanes.clone();
                 let action = std::mem::take(&mut actions[offset]);
                 // The step and its count run on their own task: a step that holds its thread
                 // never keeps this one from sending the ticks before it, and a play given up on
                 // mid-step still counts the step it finished.
-                tokio::spawn(async move {
+                self.played(picked.clone(), async move {
                     let step = env.step(&named, action).await?;
-                    note_step(&ticks, &picked, &done_rows(&step, picked.len()));
+                    note_step(&ticks, &counted, &done_rows(&step, counted.len()));
                     Ok(step)
                 })
             };
-            let stepped = batch.hold(hold, out, joined(stepping)).await;
+            let stepped = batch.hold(hold, out, stepping).await;
             let completed = tokio::time::Instant::now();
             let step = match stepped {
                 Ok(step) => step,
@@ -664,6 +741,7 @@ impl LockstepHandler for GymEnv {
     }
 
     async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
+        self.refuse_failed(request.lanes())?;
         let tee = self.tee.as_ref().map(|_| request.clone());
         let reply = match request {
             Request::Reset(reset) => self.reset(reset).await,
@@ -676,6 +754,7 @@ impl LockstepHandler for GymEnv {
     }
 
     async fn render(&self, lane: u32) -> Result<Option<Bytes>, GymError> {
+        self.refuse_failed(&[lane])?;
         let frame = self.env.render(lane).await.map_err(GymError::Env)?;
         Ok(frame.map(Bytes::from))
     }

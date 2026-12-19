@@ -51,6 +51,10 @@ pub(crate) struct Ticker {
     /// in one poll does.
     pub(crate) holds_thread: Vec<(u64, Duration)>,
     pub(crate) fail_at: Option<u64>,
+    /// Step `n` (1-based) panics.
+    pub(crate) panics_at: Option<u64>,
+    /// Every plan panics after `pause`.
+    pub(crate) plan_panics: bool,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
     stepped: tokio::sync::Notify,
@@ -70,6 +74,8 @@ impl Ticker {
             render_pause: Duration::ZERO,
             holds_thread: Vec::new(),
             fail_at: None,
+            panics_at: None,
+            plan_panics: false,
             state: Mutex::new(vec![(0, 0.0); lanes as usize]),
             steps: AtomicU64::new(0),
             stepped: tokio::sync::Notify::new(),
@@ -165,6 +171,7 @@ impl Served for Ticker {
         }
         let n = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
         self.stepped.notify_waiters();
+        assert_ne!(self.panics_at, Some(n), "the toy panicked");
         if self.fail_at == Some(n) {
             return Err(EnvironmentError {
                 code: ErrorCode::Internal,
@@ -205,6 +212,10 @@ impl Served for Ticker {
             .map(|tick| tick.iter().map(first).collect())
             .collect();
         self.plans.lock().unwrap().push((lanes.to_vec(), firsts));
+        if self.plan_panics {
+            nap(self.pause).await;
+            panic!("the toy's plan panicked");
+        }
         Ok(())
     }
 
@@ -742,4 +753,83 @@ async fn a_slow_env_sends_each_tick_within_the_hold_and_a_fast_one_packs_them() 
         .unwrap();
     assert!(sent.0.is_empty(), "16 quick ticks ride one reply");
     assert_eq!(last.count, 16);
+}
+
+/// Plays lane 0 of a two-lane `toy` through one direct link, its caller kept or dropped while the
+/// panicking call runs, then resets each lane through a fresh link.
+async fn a_fresh_link_after_a_panic(toy: Ticker, drop_caller: bool) {
+    let env = Arc::new(toy);
+    let gym = served(Arc::clone(&env));
+    let mut lane0 = play(&gym, 0, &[1.0, 1.0]);
+    lane0.lanes = vec![0];
+    let gym: Arc<dyn LockstepHandler> = Arc::new(gym);
+    let link = crate::lockstep::exchange::DirectLink::new(Arc::downgrade(&gym));
+    let caller = tokio::spawn(async move {
+        use crate::lockstep::exchange::LockstepLink;
+        link.play(lane0, &mut Sent::default()).await
+    });
+    if drop_caller {
+        nap(Duration::from_millis(5)).await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+    } else {
+        let err = caller.await.unwrap().expect_err("the call panicked");
+        assert!(err.to_string().contains("panicked"), "{err}");
+    }
+    let fresh = crate::lockstep::exchange::DirectLink::new(Arc::downgrade(&gym));
+    let reset = |lane: u32| {
+        Request::Reset(LockstepReset {
+            lanes: vec![lane],
+            ..LockstepReset::default()
+        })
+    };
+    let refused = {
+        use crate::lockstep::exchange::LockstepLink;
+        fresh.call(reset(0), None).await
+    }
+    .expect_err("lane 0's state is unknown");
+    assert!(
+        refused.to_string().contains("state is unknown"),
+        "{refused}"
+    );
+    {
+        use crate::lockstep::exchange::LockstepLink;
+        fresh.call(reset(1), None).await
+    }
+    .expect("lane 1 played nothing");
+}
+
+fn panicking_step() -> Ticker {
+    let mut toy = Ticker::new(2, 100);
+    toy.pause = Duration::from_millis(10);
+    toy.panics_at = Some(1);
+    toy
+}
+
+fn panicking_plan() -> Ticker {
+    let mut toy = Ticker::new(2, 100);
+    toy.chunk = Some(2);
+    toy.pause = Duration::from_millis(10);
+    toy.plan_panics = true;
+    toy
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_played_step_that_panics_fails_its_lanes_for_its_caller_and_every_later_link() {
+    a_fresh_link_after_a_panic(panicking_step(), false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_played_step_that_panics_after_its_caller_left_fails_its_lanes() {
+    a_fresh_link_after_a_panic(panicking_step(), true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_played_plan_that_panics_fails_its_lanes_for_its_caller_and_every_later_link() {
+    a_fresh_link_after_a_panic(panicking_plan(), false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_played_plan_that_panics_after_its_caller_left_fails_its_lanes() {
+    a_fresh_link_after_a_panic(panicking_plan(), true).await;
 }

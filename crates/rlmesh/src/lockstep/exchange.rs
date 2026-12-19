@@ -421,8 +421,8 @@ pub struct DirectLink {
     open: Option<Arc<AtomicBool>>,
 }
 
-/// How a direct call's handler work ended: `Err` when it panicked, which leaves its lanes in an
-/// unknown state.
+/// How a direct call's handler work ended: `Err` when it panicked or was cancelled, which leaves
+/// its lanes in an unknown state.
 type Finished = futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
 
 /// The lanes of one direct call's handler work (empty: every lane) on one handler, registered
@@ -448,8 +448,8 @@ fn overlap(a: &[u32], b: &[u32]) -> bool {
 
 fn panicked(why: String) -> GymError {
     GymError::Closed(format!(
-        "an earlier call on these lanes panicked before it ended ({why}), so their state is \
-         unknown: serve the env again"
+        "an earlier call on these lanes panicked or was cancelled before it ended ({why}), so \
+         their state is unknown: serve the env again"
     ))
 }
 
@@ -523,12 +523,7 @@ impl DirectLink {
                         let _ = tx.send(run.await);
                     });
                     let finished: futures::future::BoxFuture<'static, Result<(), String>> =
-                        Box::pin(async move {
-                            match task.await {
-                                Err(err) if err.is_panic() => Err(err.to_string()),
-                                _ => Ok(()),
-                            }
-                        });
+                        Box::pin(async move { task.await.map_err(|err| err.to_string()) });
                     let finished = futures::FutureExt::shared(finished);
                     tokio::spawn(finished.clone());
                     all.push(Barrier {
