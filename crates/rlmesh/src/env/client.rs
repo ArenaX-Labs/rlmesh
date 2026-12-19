@@ -120,6 +120,7 @@ macro_rules! client_common {
 
             /// Close this client's session (idempotent); the server keeps
             /// running. Errors other than a lost connection or an expired
+            /// bound are returned.
             pub fn close(&mut self) -> Result<()> {
                 refuse_in_async_context(concat!($name, "::close"))?;
                 block_on_library(self.close_in())
@@ -201,6 +202,12 @@ pub struct RemoteEnvOptions {
     pub connect_timeout: Option<Duration>,
     /// Local bound on each reset, step, render and close.
     pub request_timeout: Option<Duration>,
+    /// The crypto suites the dial's handshake may run (`None`: as `RLMESH_PAIR_SUITES` names,
+    /// else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and integrity-only
+    /// payloads are accepted, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 impl std::fmt::Debug for RemoteEnvOptions {
@@ -212,6 +219,8 @@ impl std::fmt::Debug for RemoteEnvOptions {
             )
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
+            .field("suites", &self.suites)
+            .field("post_quantum_integrity", &self.post_quantum_integrity)
             .finish()
     }
 }
@@ -267,7 +276,7 @@ async fn bounded<T>(
             let deadline = tokio::time::Instant::now() + timeout;
             tokio::time::timeout_at(deadline, future)
                 .await
-                .map_err(|_| Error::Timeout(timeout))?
+                .map_err(|_| Error::Timeout(timeout, None))?
         }
         None => future.await,
     }

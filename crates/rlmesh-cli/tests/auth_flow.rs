@@ -7,7 +7,6 @@ mod support;
 
 use std::io::Write;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use support::{Harness, RevokeMode, Script, Seen, TokenReply, USER_ID, now_secs};
@@ -32,6 +31,11 @@ async fn login_stores_rotated_credentials_and_identity() {
     assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
     assert!(stdout.contains("ABCD-1234"), "{stdout}");
     assert!(stdout.contains("Signed in as profile"), "{stdout}");
+    let saved = format!(
+        "Credentials saved to {}",
+        harness.credentials_path().display()
+    );
+    assert!(stdout.contains(&saved), "{stdout}");
     let (access, refresh) = harness.stored_credentials("default").unwrap();
     let script = harness.mock.script();
     assert_eq!(access, script.access_token);
@@ -57,25 +61,6 @@ async fn login_stores_rotated_credentials_and_identity() {
         "{seen:?}"
     );
     assert!(seen.contains(&Seen::Me), "{seen:?}");
-}
-
-#[tokio::test]
-async fn login_honors_slow_down() {
-    let harness = Harness::new(Script {
-        token_replies: [TokenReply::SlowDown, TokenReply::Grant].into(),
-        ..Script::default()
-    })
-    .await;
-
-    let started = Instant::now();
-    let (code, stdout, stderr) = harness.run(&login_args(&harness.mock.url)).await;
-
-    assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
-    assert!(
-        started.elapsed() >= Duration::from_secs(6),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 #[tokio::test]

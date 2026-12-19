@@ -28,11 +28,25 @@ fn a_started_server_serves_the_gymnasium_shape_and_closes_the_env() {
     let mut remote = dial(server.address()).unwrap();
     let (observation, info) = reset(&mut remote, Some(1));
     assert_eq!(observation, Value::Int(1));
-    assert!(matches!(info.get("episode_ids"), Some(Value::List(ids)) if ids.len() == 1));
+    let episode = info.get("episode_ids").cloned();
+    assert!(matches!(&episode, Some(Value::List(ids)) if ids.len() == 1));
     let (observation, reward, _, _, info) = step(&mut remote, 1).unwrap();
     assert_eq!(observation, Value::Int(2));
     assert_eq!(reward, 1.0);
     assert_eq!(info.get("completed_episodes"), Some(&Value::Int(0)));
+    assert_eq!(info.get("episode_ids"), episode.as_ref());
+    let (_, _, terminated, _, info) = step(&mut remote, 1).unwrap();
+    assert!(terminated);
+    assert_eq!(info.get("completed_episodes"), Some(&Value::Int(1)));
+    assert_eq!(info.get("episode_ids"), episode.as_ref());
+    let (_, _, terminated, _, info) = step(&mut remote, 1).unwrap();
+    assert!(terminated);
+    assert_eq!(info.get("completed_episodes"), Some(&Value::Int(0)));
+    assert_eq!(info.get("episode_ids"), episode.as_ref());
+    let (_, info) = reset(&mut remote, Some(1));
+    let next = info.get("episode_ids").cloned();
+    assert!(matches!(&next, Some(Value::List(ids)) if ids.len() == 1));
+    assert_ne!(next, episode);
     remote.close().unwrap();
     remote.close().unwrap();
     let err = remote.reset(None, None).unwrap_err();
@@ -58,6 +72,80 @@ fn a_started_server_serves_the_gymnasium_shape_and_closes_the_env() {
     );
 }
 
+struct InfoKeys;
+
+impl Env for InfoKeys {
+    fn observation_space(&self) -> Space {
+        Discrete::new(5, DiscreteOptions::default()).unwrap().into()
+    }
+    fn action_space(&self) -> Space {
+        Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+    }
+    fn reset(&mut self, _: Option<i64>, _: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        let mut info = InfoDict::new();
+        info.insert("episode_ids", supplied_ids());
+        Ok((Value::Int(0), info))
+    }
+    fn step(&mut self, _: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        let mut info = InfoDict::new();
+        info.insert("episode_ids", supplied_ids());
+        info.insert("completed_episodes", Value::Text("env-value".into()));
+        Ok((Value::Int(1), 1.0, true, false, info))
+    }
+}
+
+fn supplied_ids() -> Value {
+    Value::List(vec![Value::Text("env-supplied".into())])
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_client_keeps_env_info_under_reserved_names_and_logs_the_shadow_once() {
+    let server = EnvServer::new(InfoKeys, quick()).unwrap();
+    server.start().unwrap();
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let mut remote = dial(server.address()).unwrap();
+        for _ in 0..2 {
+            let (_, info) = reset(&mut remote, None);
+            assert_eq!(info.get("episode_ids"), Some(&supplied_ids()));
+            let (_, _, _, _, info) = step(&mut remote, 0).unwrap();
+            assert_eq!(info.get("episode_ids"), Some(&supplied_ids()));
+            assert_eq!(
+                info.get("completed_episodes"),
+                Some(&Value::Text("env-value".into()))
+            );
+        }
+        remote.close().unwrap();
+    });
+    server.shutdown().unwrap();
+    let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logged
+            .matches("shadows the runtime-reserved info key")
+            .count(),
+        1,
+        "{logged}"
+    );
+}
+
 #[test]
 fn close_env_on_shutdown_false_leaves_the_env_open() {
     let counters = Arc::new(Counters::default());
@@ -79,47 +167,39 @@ fn close_env_on_shutdown_false_leaves_the_env_open() {
 }
 
 #[test]
-fn an_authored_failure_reads_op_failed_at_the_client() {
-    let counters = Arc::new(Counters::default());
-    let mut env = Counter::new(&counters);
-    env.fail_step = Some(Error::environment_recoverable("try again"));
-    let server = EnvServer::new(env, quick()).unwrap();
-    server.start().unwrap();
-    let mut remote = dial(server.address()).unwrap();
-    reset(&mut remote, None);
-    let err = step(&mut remote, 0).unwrap_err();
-    assert_eq!(err.class(), ErrorClass::RecoverableEnvironmentException);
-    assert_eq!(err.to_string(), "[INTERNAL] step failed: try again");
-    drop(remote);
-    server.shutdown().unwrap();
-
-    let mut env = Counter::new(&counters);
-    env.fail_step = Some(Error::invalid_argument("boom"));
-    let server = EnvServer::new(env, quick()).unwrap();
-    server.start().unwrap();
-    let mut remote = dial(server.address()).unwrap();
-    reset(&mut remote, None);
-    let err = step(&mut remote, 0).unwrap_err();
-    assert_eq!(err.class(), ErrorClass::EnvironmentException);
-    assert_eq!(err.to_string(), "[INTERNAL] step failed: boom");
-    drop(remote);
-    server.shutdown().unwrap();
-}
-
-#[test]
-fn attached_authored_failures_keep_their_wire_class_and_raw_text() {
-    for (error, class, text) in [
+fn authored_step_failures_keep_their_wire_class_and_raw_text() {
+    for (row, attached, error, class, text) in [
         (
+            "recoverable",
+            false,
             Error::environment_recoverable("try again"),
             ErrorClass::RecoverableEnvironmentException,
             "[INTERNAL] step failed: try again",
         ),
         (
+            "invalid argument",
+            false,
+            Error::invalid_argument("boom"),
+            ErrorClass::EnvironmentException,
+            "[INTERNAL] step failed: boom",
+        ),
+        (
+            "attached recoverable",
+            true,
+            Error::environment_recoverable("try again"),
+            ErrorClass::RecoverableEnvironmentException,
+            "[INTERNAL] step failed: try again",
+        ),
+        (
+            "attached environment",
+            true,
             Error::environment("failed"),
             ErrorClass::EnvironmentException,
             "[INTERNAL] step failed: failed",
         ),
         (
+            "attached invalid argument",
+            true,
             Error::invalid_argument("bad value"),
             ErrorClass::EnvironmentException,
             "[INTERNAL] step failed: bad value",
@@ -127,14 +207,18 @@ fn attached_authored_failures_keep_their_wire_class_and_raw_text() {
     ] {
         let counters = Arc::new(Counters::default());
         let mut env = Counter::new(&counters);
-        env.fail_step = Some(crate::binding::AttachedError::attach(error, ()));
+        env.fail_step = Some(if attached {
+            crate::binding::AttachedError::attach(error, ())
+        } else {
+            error
+        });
         let server = EnvServer::new(env, quick()).unwrap();
         server.start().unwrap();
         let mut remote = dial(server.address()).unwrap();
         reset(&mut remote, None);
         let err = step(&mut remote, 0).unwrap_err();
-        assert_eq!(err.class(), class);
-        assert_eq!(err.to_string(), text);
+        assert_eq!(err.class(), class, "{row}");
+        assert_eq!(err.to_string(), text, "{row}");
         drop(remote);
         server.shutdown().unwrap();
     }
@@ -162,6 +246,75 @@ fn lanes_serve_one_endpoint_and_must_agree() {
 
     let err = EnvServer::lanes(Vec::<Counter>::new(), quick()).unwrap_err();
     assert_eq!(err.to_string(), "EnvServer needs at least one environment");
+}
+
+#[test]
+fn a_single_env_client_counts_only_the_step_that_ends_the_open_episode() {
+    let counters = Arc::new(Counters::default());
+    let server = EnvServer::new(Counter::new(&counters), quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial(server.address()).unwrap();
+    let mut counted = Vec::new();
+    let mut count = |remote: &mut RemoteEnv| {
+        let (_, _, terminated, _, info) = step(remote, 1).unwrap();
+        counted.push((terminated, info.get("completed_episodes").cloned()));
+    };
+    reset(&mut remote, Some(1));
+    count(&mut remote);
+    count(&mut remote);
+    count(&mut remote);
+    reset(&mut remote, Some(1));
+    count(&mut remote);
+    reset(&mut remote, Some(1));
+    count(&mut remote);
+    reset(&mut remote, Some(2));
+    count(&mut remote);
+    assert_eq!(
+        counted,
+        [
+            (false, Some(Value::Int(0))),
+            (true, Some(Value::Int(1))),
+            (true, Some(Value::Int(0))),
+            (false, Some(Value::Int(0))),
+            (false, Some(Value::Int(0))),
+            (true, Some(Value::Int(1))),
+        ]
+    );
+    drop(remote);
+    server.shutdown().unwrap();
+}
+
+#[test]
+fn a_vector_client_counts_each_lane_episode_once() {
+    let counters = Arc::new(Counters::default());
+    let server = EnvServer::lanes(
+        vec![Counter::new(&counters), Counter::new(&counters)],
+        quick(),
+    )
+    .unwrap();
+    server.start().unwrap();
+    let mut remote =
+        RemoteVectorEnv::new(RemoteEnvOptions::default().address(server.address())).unwrap();
+    remote
+        .reset(Some(VectorSeed::Each(vec![1, 2])), None)
+        .unwrap();
+    let mut counted = Vec::new();
+    for _ in 0..3 {
+        let (_, _, terminated, _, info) = remote
+            .step(Value::List(vec![Value::Int(1), Value::Int(1)]))
+            .unwrap();
+        counted.push((terminated, info.get("completed_episodes").cloned()));
+    }
+    assert_eq!(
+        counted,
+        [
+            (vec![false, true], Some(Value::Int(1))),
+            (vec![true, true], Some(Value::Int(1))),
+            (vec![true, true], Some(Value::Int(0))),
+        ]
+    );
+    drop(remote);
+    server.shutdown().unwrap();
 }
 
 #[test]
@@ -195,6 +348,7 @@ fn a_zero_timeout_is_refused_at_construction() {
         EnvServerOptions {
             options: Some(crate::ServeOptions {
                 close_timeout: Some(Duration::ZERO),
+                ..Default::default()
             }),
             ..Default::default()
         },

@@ -97,15 +97,15 @@ stateDiagram-v2
     Sealed --> Sealed: page immutable, known through its release line
 ```
 
-A released edition is never removed. A participant that declares no edition runs at the oldest one its build knows, so removing that edition would change what every undeclared participant runs at. The one exception is the 0.1 edition. 0.2 drops `2026.06` because it replaces the 0.1 gRPC protocol with realtime sessions. See [upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/). `[workflow.dropped_editions]` in `rlmesh.toml` records it with that reason. The record stays so the checksum of its page is still verified.
+A released edition is never removed. A participant that declares no edition runs at the oldest one its build knows, so removing that edition would change what every undeclared participant runs at. The one exception is the 0.1 edition. 0.2 drops `2026.06` because it replaces the 0.1 gRPC protocol with realtime sessions. See [upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/). Its record in `registry.toml` gives that reason as `dropped`. The record stays so the checksum of its page is still verified.
 
 ## Enforcement
 
-`rlmesh.toml` records the current edition and, for each edition, its `status` (`provisional` or `sealed`) and its `spec` path. A sealed edition also records `sealed_in` and `spec_sha256`.
+`registry.toml` records the current edition and, for each sealed edition, `sealed_in` and `spec_sha256`. An edition's page is `docs/editions/<edition>.md`.
 
-`scripts/check_rlmesh_policy.py` checks that:
+`tools/policy/check_rlmesh_policy.py` checks that:
 
-- the `Edition` enum in `crates/rlmesh-proto` knows exactly the recorded editions that are not dropped, and runs at the current one
+- the `Edition` enum in `crates/rlmesh/src/editions.rs` knows exactly the recorded editions that are not dropped, and runs at the current one
 - each sealed page matches its checksum
 - sealed records match the last `v*` release tag
 - a stable release has no provisional edition
@@ -114,7 +114,7 @@ Checksums use BOM-free UTF-8, LF line endings and exactly one trailing newline.
 
 ## Editions
 
-| Edition               | Status                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------- |
-| [2026.12](2026.12.md) | Provisional. 0.2.0 seals it.                                                          |
-| [2026.06](2026.06.md) | Sealed at 0.1.0 and dropped in 0.2. See its [post-release errata](2026.06-errata.md). |
+| Edition               | Status                              |
+| --------------------- | ----------------------------------- |
+| [2026.12](2026.12.md) | Provisional. 0.2.0 seals it.        |
+| [2026.06](2026.06.md) | Sealed at 0.1.0 and dropped in 0.2. |

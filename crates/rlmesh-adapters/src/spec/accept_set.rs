@@ -61,6 +61,18 @@ impl<T: WireVocab> AcceptSet<T> {
         }
     }
 
+    /// The recognized `values` in preference order, repeats dropped; `None` when there are
+    /// none.
+    pub fn of(values: impl IntoIterator<Item = T>) -> Option<Self> {
+        let mut entries: Vec<Entry<T>> = Vec::new();
+        for value in values {
+            if !entries.contains(&Entry::Known(value)) {
+                entries.push(Entry::Known(value));
+            }
+        }
+        (!entries.is_empty()).then_some(AcceptSet { entries })
+    }
+
     /// The recognized values, in declared preference order (unknown entries
     /// skipped).
     pub fn known(&self) -> impl Iterator<Item = T> + '_ {

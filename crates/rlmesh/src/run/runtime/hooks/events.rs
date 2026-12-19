@@ -4,10 +4,8 @@
 
 use std::sync::Arc;
 
-use prost::bytes::Bytes;
-use rlmesh_proto::core::v1::EnvContract;
-use rlmesh_proto::spaces::v1::MetaMap;
-use rlmesh_proto::spaces::v1::SpaceSpec;
+use bytes::Bytes;
+use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeEnvContext {
@@ -30,6 +28,9 @@ pub struct SessionStartedEvent {
     pub env_contract: Arc<EnvContract>,
     /// The `info` keys an episode's outcome is read from, as the env published them.
     pub success_info_keys: Vec<String>,
+    /// Whether the driver issues the env's resets. When it does not, the loop cannot end one
+    /// episode and ignores [`Flow::EndEpisode`](crate::Flow).
+    pub driver_resets: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,7 +153,7 @@ pub struct StepCompletedEvent {
     /// rolled.
     pub autoreset_roll: Vec<bool>,
     /// Wall time, in milliseconds, of the predict(s) that landed since the group's previous
-    /// step (zero for a step served from chunk replay; under prefetch, the next chunk's predict
+    /// step (zero for a step served from chunk replay; under a latency, the next chunk's predict
     /// counts on the step it landed on) and of this step's env round trip. Every lane of the
     /// group experienced both.
     pub predict_ms: f64,
@@ -167,6 +168,10 @@ pub struct StepCompletedEvent {
     /// resets; for an `autoreset_roll` lane it is the new episode's reset
     /// observation. `None` when the env returned none.
     pub observation: Option<Vec<Bytes>>,
+    /// PNG frames of lanes, `(env_index, png)`, taken right after this step when the
+    /// observer's [`StreamNeeds::renders`](super::StreamNeeds) asked for this step's; empty
+    /// otherwise, and for a lane whose env rendered nothing.
+    pub renders: Vec<(u32, Bytes)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

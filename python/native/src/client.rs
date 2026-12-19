@@ -1,0 +1,650 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pyo3::prelude::*;
+use pyo3::types::{PyAny, PyTuple};
+#[cfg(feature = "stub-gen")]
+use pyo3_stub_gen::derive::{gen_methods_from_python, gen_stub_pyclass};
+#[cfg(feature = "stub-gen")]
+use pyo3_stub_gen::inventory::submit;
+use rlmesh::binding::env::{CoreConnect, EnvClientCore, VectorResetResult, VectorStepResult};
+use rlmesh_spaces::spaces::SpaceSpec;
+
+use crate::spaces::{
+    ValueBackend, batched_space_values_to_py_neutral, env_contract_to_py, make_space,
+    meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
+    py_any_to_space_value_with_backend, space_value_to_py_neutral, tensor_from_shape,
+};
+use crate::telemetry::{ProfileCollector, init_tracing, profiling_enabled};
+use crate::types::{space_value_size, to_py_err};
+
+const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The signal poll for a blocked call, first due one interval from now: a plain `interval`
+/// ticks at once and that tick waits for the timer wheel, delaying every request.
+pub(crate) fn signal_poll() -> tokio::time::Interval {
+    tokio::time::interval_at(
+        tokio::time::Instant::now() + SIGNAL_POLL_INTERVAL,
+        SIGNAL_POLL_INTERVAL,
+    )
+}
+
+static DEFERRED_INTERRUPT: std::sync::Mutex<Option<PyErr>> = std::sync::Mutex::new(None);
+
+/// Hand `interrupt`, a `KeyboardInterrupt` raised in a callback native code cannot fail,
+/// to the next [`check_signals`]; the SIGINT handler runs in whatever Python code runs next.
+pub(crate) fn defer_interrupt(interrupt: PyErr) {
+    let mut deferred = DEFERRED_INTERRUPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    deferred.get_or_insert(interrupt);
+}
+
+/// Poll for a pending Python signal from a thread blocked in native code, first raising a
+/// deferred interrupt (see [`defer_interrupt`]). Skipped once the interpreter has finalized.
+pub(crate) fn check_signals() -> PyResult<()> {
+    let deferred = DEFERRED_INTERRUPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(interrupt) = deferred {
+        return Err(interrupt);
+    }
+    Python::try_attach(|py| py.check_signals()).unwrap_or(Ok(()))
+}
+
+fn single_caller_error(class: &str) -> PyErr {
+    pyo3::exceptions::PyRuntimeError::new_err(format!(
+        "{class} is already in a call on another thread: an RLMesh client owns one wire session \
+         and serves one caller at a time -- dial one client per thread"
+    ))
+}
+
+fn shared_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build shared rlmesh client runtime")
+    })
+}
+
+struct ClientCore {
+    client: EnvClientCore,
+    runtime: &'static tokio::runtime::Runtime,
+    address: String,
+    observation_space: SpaceSpec,
+    action_space: SpaceSpec,
+    profiler: Arc<ProfileCollector>,
+    num_envs: usize,
+}
+
+impl ClientCore {
+    #[allow(clippy::too_many_arguments)]
+    fn connect(
+        role: &'static str,
+        public: &'static str,
+        address: &str,
+        connect_timeout_seconds: Option<f64>,
+        request_timeout_seconds: Option<f64>,
+        runtime_info: bool,
+        suites: Option<Vec<String>>,
+        post_quantum_integrity: Option<bool>,
+    ) -> PyResult<Self> {
+        init_tracing(role);
+        let suites = crate::lifecycle::parse_suites(suites)?;
+        let post_quantum_integrity = post_quantum_integrity.unwrap_or(false);
+        let profiler = ProfileCollector::new(role);
+
+        let connect_span = profiling_enabled().then(|| {
+            tracing::info_span!(
+                "rlmesh.client.connect",
+                address = %rlmesh_session::address::redact(address)
+            )
+        });
+        let _connect_enter = connect_span.as_ref().map(|span| span.enter());
+        let connect_guard = profiler.start("client.connect");
+
+        let runtime = shared_runtime();
+
+        rlmesh::ext::ConnectAddress::env(address).map_err(to_py_err)?;
+        let connect_timeout = rlmesh::binding::env::client_timeout_from_secs(
+            connect_timeout_seconds,
+            "connect_timeout_seconds",
+        )
+        .map_err(to_py_err)?;
+        let request_timeout = rlmesh::binding::env::client_timeout_from_secs(
+            request_timeout_seconds,
+            "request_timeout_seconds",
+        )
+        .map_err(to_py_err)?;
+        let mut client = Python::attach(|py| {
+            py.detach(|| {
+                runtime.block_on(EnvClientCore::connect_with(
+                    address,
+                    CoreConnect {
+                        connect_timeout,
+                        request_timeout,
+                        suites: suites.clone(),
+                        post_quantum_integrity,
+                    },
+                ))
+            })
+        })
+        .map_err(to_py_err)?;
+        if role == "env_client" {
+            client.require_single().map_err(to_py_err)?;
+        } else {
+            client.require_vector().map_err(to_py_err)?;
+        }
+        client.set_name(public);
+        if !runtime_info {
+            client.without_runtime_info();
+        }
+        let _ = connect_guard.finish(0);
+
+        Ok(Self {
+            address: client.address().to_string(),
+            observation_space: client.observation_space().clone(),
+            action_space: client.action_space().clone(),
+            num_envs: client.num_envs(),
+            client,
+            runtime,
+            profiler,
+        })
+    }
+
+    fn measure(&self, value: Option<&rlmesh_spaces::SpaceValue>) -> usize {
+        if self.profiler.is_enabled() {
+            value.map_or(0, space_value_size)
+        } else {
+            0
+        }
+    }
+
+    fn span(&self, name: &'static str) -> Option<tracing::span::EnteredSpan> {
+        profiling_enabled()
+            .then(|| {
+                tracing::info_span!(
+                    "rlmesh.client",
+                    op = name,
+                    address = %rlmesh_session::address::redact(&self.address)
+                )
+            })
+            .map(|span| span.entered())
+    }
+
+    fn env_contract_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        env_contract_to_py(py, self.client.env_contract())
+    }
+
+    fn run_rpc<F, T>(&mut self, py: Python<'_>, make: F) -> PyResult<T>
+    where
+        F: for<'a> FnOnce(
+                &'a mut EnvClientCore,
+            )
+                -> std::pin::Pin<Box<dyn Future<Output = rlmesh::Result<T>> + 'a>>
+            + Send,
+        T: Send,
+    {
+        let client = &mut self.client;
+        let runtime = self.runtime;
+
+        let outcome = py.detach(|| {
+            runtime.block_on(async move {
+                let mut rpc = make(client);
+
+                let mut poll = signal_poll();
+
+                loop {
+                    tokio::select! {
+                        result = &mut rpc => return RpcOutcome::Done(result),
+                        _ = poll.tick() => {
+                            if let Err(err) = check_signals() {
+                                return RpcOutcome::Signal(err);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
+        match outcome {
+            RpcOutcome::Done(result) => result.map_err(to_py_err),
+            RpcOutcome::Signal(err) => Err(err),
+        }
+    }
+
+    fn reset_rpc(
+        &mut self,
+        py: Python<'_>,
+        seeds: Vec<i64>,
+        options: Option<rlmesh_spaces::MetaMap>,
+    ) -> PyResult<VectorResetResult> {
+        self.run_rpc(py, move |client| {
+            Box::pin(client.reset(rlmesh::binding::env::VectorResetRequest {
+                seeds,
+                options,
+                timeout_ms: 0,
+                env_indices: Vec::new(),
+            }))
+        })
+    }
+
+    fn step_rpc(
+        &mut self,
+        py: Python<'_>,
+        actions: Vec<rlmesh_spaces::SpaceValue>,
+    ) -> PyResult<VectorStepResult> {
+        self.run_rpc(py, move |client| {
+            Box::pin(client.step(rlmesh::binding::env::VectorStepRequest {
+                actions,
+                timeout_ms: 0,
+            }))
+        })
+    }
+
+    fn plan_rpc(
+        &mut self,
+        py: Python<'_>,
+        actions: Vec<rlmesh_spaces::SpaceValue>,
+    ) -> PyResult<()> {
+        self.run_rpc(py, move |client| Box::pin(client.plan(actions)))
+    }
+
+    fn render_frame(
+        &mut self,
+        py: Python<'_>,
+        env_index: u64,
+        rpc_phase: &'static str,
+    ) -> PyResult<Option<Vec<u8>>> {
+        let rpc_guard = self.profiler.start(rpc_phase);
+        let frame = self.run_rpc(py, move |client| Box::pin(client.render(env_index)))?;
+        let _ = rpc_guard.finish(frame.as_ref().map_or(0, Vec::len));
+        Ok(frame)
+    }
+
+    fn close_rpc(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.run_rpc(py, |client| Box::pin(client.close()))?;
+        self.profiler.log_summary_once();
+        Ok(())
+    }
+}
+
+enum RpcOutcome<T> {
+    Done(rlmesh::Result<T>),
+    Signal(PyErr),
+}
+
+macro_rules! client_class {
+    ($Class:ident, $role:literal, $public:literal, { $($extra:tt)* }) => {
+        #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
+        #[pyclass(module = "rlmesh._rlmesh")]
+        pub struct $Class {
+            core: ClientCore,
+        }
+
+        #[pymethods]
+        impl $Class {
+            #[new]
+            #[pyo3(signature = (address, *, connect_timeout_seconds=None, request_timeout_seconds=None, runtime_info=true, suites=None, post_quantum_integrity=None))]
+            #[allow(clippy::too_many_arguments)]
+            fn new(
+                address: &str,
+                connect_timeout_seconds: Option<f64>,
+                request_timeout_seconds: Option<f64>,
+                runtime_info: bool,
+                suites: Option<Vec<String>>,
+                post_quantum_integrity: Option<bool>,
+            ) -> PyResult<Self> {
+                Ok(Self {
+                    core: ClientCore::connect(
+                        $role,
+                        $public,
+                        address,
+                        connect_timeout_seconds,
+                        request_timeout_seconds,
+                        runtime_info,
+                        suites,
+                        post_quantum_integrity,
+                    )?,
+                })
+            }
+
+            fn address(&self) -> String {
+                self.core.address.clone()
+            }
+
+            /// This connection's container id (UUIDv7) — a stable correlation
+            /// identity, distinct from the human env name on the contract.
+            fn env_id(&self) -> String {
+                self.core.client.env_id().to_string()
+            }
+
+            /// Whether the endpoint is a v2-native robot driven through its
+            /// Gym view (not a served Gym env).
+            fn drives_view(&self) -> bool {
+                self.core.client.drives_view()
+            }
+
+            fn handshake(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                let _span = self.core.span("handshake");
+                self.core.env_contract_py(py)
+            }
+
+            fn observation_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                Ok(make_space(py, &self.core.observation_space)?
+                    .into_any()
+                    .unbind())
+            }
+
+            fn action_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                Ok(make_space(py, &self.core.action_space)?.into_any().unbind())
+            }
+
+            #[pyo3(signature = (env_index=0))]
+            fn render(
+                slf: &Bound<'_, Self>,
+                py: Python<'_>,
+                env_index: u64,
+            ) -> PyResult<Py<PyAny>> {
+                let mut this = Self::lock(slf)?;
+                let _span = this.core.span("render");
+                let frame = this.core.render_frame(py, env_index, "client.render.rpc")?;
+                match frame {
+                    Some(frame) => Ok(decode_render_frame(py, &frame)?.into_any().unbind()),
+                    None => Ok(py.None()),
+                }
+            }
+
+            fn close(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<()> {
+                let mut this = Self::lock(slf)?;
+                let _span = this.core.span("close");
+                this.core.close_rpc(py)
+            }
+
+            $($extra)*
+        }
+
+        impl $Class {
+            fn lock<'py>(slf: &Bound<'py, Self>) -> PyResult<PyRefMut<'py, Self>> {
+                slf.try_borrow_mut().map_err(|_| single_caller_error($public))
+            }
+        }
+
+        impl Drop for $Class {
+            fn drop(&mut self) {
+                self.core.profiler.log_summary_once();
+            }
+        }
+    };
+}
+
+client_class!(PyEnvClient, "env_client", "RemoteEnv", {
+    #[pyo3(signature = (actions))]
+    fn plan(slf: &Bound<'_, Self>, py: Python<'_>, actions: Vec<Py<PyAny>>) -> PyResult<()> {
+        let mut this = Self::lock(slf)?;
+        let actions = actions
+            .iter()
+            .map(|action| {
+                py_any_to_space_value_with_backend(
+                    py,
+                    action.bind(py),
+                    &this.core.action_space,
+                    ValueBackend::Native,
+                )
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        this.core.plan_rpc(py, actions)
+    }
+
+    #[pyo3(signature = (seeds=None, options=None))]
+    fn reset(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        seeds: Option<Vec<i64>>,
+        options: Option<Py<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut this = Self::lock(slf)?;
+        let _span = this.core.span("reset");
+        let total_guard = this.core.profiler.start("client.reset.total");
+
+        let options = decode_options(py, options)?;
+        let options_bytes = options.as_ref().map(|value| value.len()).unwrap_or(0);
+
+        let rpc_guard = this.core.profiler.start("client.reset.rpc");
+        let result = this
+            .core
+            .reset_rpc(py, seeds.unwrap_or_default(), options)?;
+        let observation = result.observations.first().cloned();
+        let obs_bytes_len = this.core.measure(observation.as_ref());
+        let info_bytes_len = result.info.as_ref().map(|info| info.len()).unwrap_or(0);
+        let _ = rpc_guard.finish(obs_bytes_len + info_bytes_len);
+
+        let obs = match observation.as_ref() {
+            Some(value) => space_value_to_py_neutral(py, value, &this.core.observation_space)?,
+            None => py.None().bind(py).clone(),
+        };
+        let info = info_to_pydict(py, result.info.as_ref())?;
+
+        let tuple = PyTuple::new(py, [obs.as_any(), info.as_any()])?;
+        let _ = total_guard.finish(options_bytes + obs_bytes_len + info_bytes_len);
+        Ok(tuple.into_any().unbind())
+    }
+
+    #[pyo3(signature = (actions))]
+    fn step(slf: &Bound<'_, Self>, py: Python<'_>, actions: Py<PyAny>) -> PyResult<Py<PyAny>> {
+        let mut this = Self::lock(slf)?;
+        let _span = this.core.span("step");
+        let total_guard = this.core.profiler.start("client.step.total");
+
+        let action = py_any_to_space_value_with_backend(
+            py,
+            actions.bind(py),
+            &this.core.action_space,
+            ValueBackend::Native,
+        )?;
+        let action_bytes_len = this.core.measure(Some(&action));
+
+        let rpc_guard = this.core.profiler.start("client.step.rpc");
+        let result = this.core.step_rpc(py, vec![action])?;
+        let observation = result.observations.first().cloned();
+        let reward = result.rewards.first().copied().unwrap_or_default();
+        let terminated = result.terminated.first().copied().unwrap_or_default();
+        let truncated = result.truncated.first().copied().unwrap_or_default();
+        let obs_bytes_len = this.core.measure(observation.as_ref());
+        let info_bytes_len = result.info.as_ref().map(|info| info.len()).unwrap_or(0);
+        let _ = rpc_guard.finish(action_bytes_len + obs_bytes_len + info_bytes_len);
+
+        let obs = match observation.as_ref() {
+            Some(value) => space_value_to_py_neutral(py, value, &this.core.observation_space)?,
+            None => py.None().bind(py).clone(),
+        };
+        let info = info_to_pydict(py, result.info.as_ref())?;
+
+        let tuple = PyTuple::new(
+            py,
+            [
+                obs.as_any(),
+                reward.into_pyobject(py)?.as_any(),
+                terminated.into_pyobject(py)?.as_any(),
+                truncated.into_pyobject(py)?.as_any(),
+                info.as_any(),
+            ],
+        )?;
+        let _ = total_guard.finish(action_bytes_len + obs_bytes_len + info_bytes_len);
+        Ok(tuple.into_any().unbind())
+    }
+});
+
+client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
+    fn num_envs(&self) -> usize {
+        self.core.num_envs
+    }
+
+    #[pyo3(signature = (seeds=None, options=None))]
+    fn reset(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        seeds: Option<Vec<i64>>,
+        options: Option<Py<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut this = Self::lock(slf)?;
+        let _span = this.core.span("reset");
+        let options = decode_options(py, options)?;
+
+        let result = this
+            .core
+            .reset_rpc(py, seeds.unwrap_or_default(), options)?;
+
+        let obs = batched_space_values_to_py_neutral(
+            py,
+            &result.observations,
+            &this.core.observation_space,
+        )?;
+        let info = info_to_pydict(py, result.info.as_ref())?;
+        Ok(PyTuple::new(py, [obs.as_any(), info.as_any()])?
+            .into_any()
+            .unbind())
+    }
+
+    #[pyo3(signature = (actions))]
+    fn step(slf: &Bound<'_, Self>, py: Python<'_>, actions: Py<PyAny>) -> PyResult<Py<PyAny>> {
+        let mut this = Self::lock(slf)?;
+        let _span = this.core.span("step");
+        let batched_actions = py_any_to_batched_space_values_with_backend(
+            py,
+            actions.bind(py),
+            &this.core.action_space,
+            this.core.num_envs,
+            ValueBackend::Native,
+        )?;
+
+        let result = this.core.step_rpc(py, batched_actions)?;
+
+        let obs = batched_space_values_to_py_neutral(
+            py,
+            &result.observations,
+            &this.core.observation_space,
+        )?;
+        let rewards = vector_f64_to_py(py, &result.rewards)?;
+        let terminated = vector_bool_to_py(py, &result.terminated)?;
+        let truncated = vector_bool_to_py(py, &result.truncated)?;
+        let info = info_to_pydict(py, result.info.as_ref())?;
+
+        Ok(PyTuple::new(
+            py,
+            [
+                obs.as_any(),
+                rewards.bind(py).as_any(),
+                terminated.bind(py).as_any(),
+                truncated.bind(py).as_any(),
+                info.as_any(),
+            ],
+        )?
+        .into_any()
+        .unbind())
+    }
+});
+
+#[cfg(feature = "stub-gen")]
+submit! {
+    gen_methods_from_python! {
+        r#"
+class PyEnvClient:
+    def __init__(self, address: str, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, runtime_info: bool = True) -> None: ...
+    def address(self) -> str: ...
+    def env_id(self) -> str: ...
+    def handshake(self) -> EnvContract: ...
+    def observation_space(self) -> Space: ...
+    def action_space(self) -> Space: ...
+    def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
+    def plan(self, actions: list[object]) -> None: ...
+    def step(self, actions: Value) -> tuple[Value, float, bool, bool, StepInfo]: ...
+    def render(self, env_index: int = 0) -> Value | None: ...
+    def close(self) -> None: ...
+"#
+    }
+}
+
+#[cfg(feature = "stub-gen")]
+submit! {
+    gen_methods_from_python! {
+        r#"
+class PyVectorEnvClient:
+    def __init__(self, address: str, *, connect_timeout_seconds: float | None = None, request_timeout_seconds: float | None = None, runtime_info: bool = True) -> None: ...
+    def address(self) -> str: ...
+    def env_id(self) -> str: ...
+    def handshake(self) -> EnvContract: ...
+    def observation_space(self) -> Space: ...
+    def action_space(self) -> Space: ...
+    def num_envs(self) -> int: ...
+    def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
+    def step(self, actions: object) -> tuple[Value, Value, Value, Value, StepInfo]: ...
+    def render(self, env_index: int = 0) -> Value | None: ...
+    def close(self) -> None: ...
+"#
+    }
+}
+
+/// Python's `normalize_connect_address` over the facade's one
+/// implementation (every language shares its rules and texts); the caller
+/// has checked `port`'s type and range and `transport`'s spelling.
+#[cfg_attr(feature = "stub-gen", pyo3_stub_gen::derive::gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (address=None))]
+pub fn normalize_connect_address(address: Option<&str>) -> PyResult<String> {
+    rlmesh::binding::env::normalize_connect_address(address).map_err(to_py_err)
+}
+
+fn decode_options(
+    py: Python<'_>,
+    options: Option<Py<PyAny>>,
+) -> PyResult<Option<rlmesh_spaces::MetaMap>> {
+    match options {
+        Some(options) => {
+            let options_ref = options.bind(py);
+            if options_ref.is_none() {
+                Ok(None)
+            } else {
+                Ok(Some(py_any_to_meta_map(options_ref)?))
+            }
+        }
+        None => Ok(None),
+    }
+}
+
+fn info_to_pydict<'py>(
+    py: Python<'py>,
+    info: Option<&rlmesh_spaces::MetaMap>,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    match info {
+        Some(info) => meta_map_to_pydict(py, info),
+        None => Ok(pyo3::types::PyDict::new(py)),
+    }
+}
+
+/// A wire PNG frame as a uint8 tensor; an undecodable frame is
+/// `ProtocolException` (RMT-P3).
+pub(crate) fn decode_render_frame<'py>(py: Python<'py>, png: &[u8]) -> PyResult<Bound<'py, PyAny>> {
+    let (shape, raw) = rlmesh::binding::env::decode_render_frame(png).map_err(to_py_err)?;
+    tensor_from_shape(py, raw, shape, "uint8")
+}
+
+fn vector_f64_to_py<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Py<PyAny>> {
+    let mut bytes = Vec::with_capacity(std::mem::size_of_val(values));
+    for value in values {
+        bytes.extend(value.to_le_bytes());
+    }
+    Ok(tensor_from_shape(py, bytes, vec![values.len()], "float64")?.unbind())
+}
+
+fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny>> {
+    let bytes = values
+        .iter()
+        .map(|value| u8::from(*value))
+        .collect::<Vec<_>>();
+    Ok(tensor_from_shape(py, bytes, vec![values.len()], "bool")?.unbind())
+}

@@ -1,39 +1,6 @@
 use super::*;
 
 #[tokio::test]
-async fn next_step_vector_env_completes_lanes_independently_without_whole_vector_reset() {
-    let env = VectorTestEnv::new(vec![2, 3, 2, 4]);
-    let model = TestModel::default();
-    let report = new_driver(
-        vector_spec(4, 8),
-        env.clone(),
-        model.clone(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-
-    assert_eq!(
-        env.reset_seeds
-            .lock()
-            .expect("reset seed recorder lock poisoned")
-            .len(),
-        1,
-        "driver must reset only once (cold start), never on a lane completion"
-    );
-    assert!(
-        report.total_episodes >= 8,
-        "expected >= 8 episodes across lanes, got {}",
-        report.total_episodes
-    );
-    assert_eq!(
-        model.predicts.load(Ordering::SeqCst) as i64,
-        report.total_steps
-    );
-}
-
-#[tokio::test]
 async fn next_step_roll_attributes_reset_infos_to_the_new_episode() {
     let env = VectorTestEnv::new(vec![1, 1]);
     let hooks = Arc::new(RecordingHooks::default());

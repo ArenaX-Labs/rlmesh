@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use rlmesh_session_core::auth::AddressKey;
+use rlmesh_protocol::auth::AddressKey;
 
 use crate::address::HOST_IDENTITY_VAR;
 use crate::address::credentials::{hosted_key, write_private};
@@ -133,10 +133,12 @@ pub(super) fn local_host_keyed(base: SocketAddr, key: &AddressKey) -> Option<Tra
             .map(|(_, host)| host)
     });
     match listening {
-        Some((transport, hosted)) => (hosted == key).then(|| Transport::ridden(transport)),
+        Some((transport, hosted)) => hosted
+            .same_credential(key)
+            .then(|| Transport::ridden(transport)),
         None => hosts
             .values()
-            .find(|(_, hosted)| hosted == key)
+            .find(|(_, hosted)| hosted.same_credential(key))
             .map(|(transport, _)| Transport::ridden(transport)),
     }
 }
@@ -234,13 +236,17 @@ async fn probe(addr: SocketAddr) -> Option<Foreign> {
 }
 
 pub(super) async fn or_not_session(base: SocketAddr, error: SessionError) -> SessionError {
-    if !listening(base).await {
-        return error;
-    }
-    match probe(joinable(base)).await {
+    match foreign_at(base).await {
         Some(foreign) => not_session(base, foreign),
         None => error,
     }
+}
+
+async fn foreign_at(base: SocketAddr) -> Option<Foreign> {
+    if !listening(base).await {
+        return None;
+    }
+    probe(joinable(base)).await
 }
 
 pub(crate) fn not_session(base: SocketAddr, foreign: Foreign) -> SessionError {
@@ -260,7 +266,7 @@ pub(crate) fn not_session(base: SocketAddr, foreign: Foreign) -> SessionError {
 /// Links to the host at `base` as a Zenoh client within `timeout`, with no
 /// password (a LAN host's, as rlmeshd's pairing endpoint is reached).
 pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, SessionError> {
-    open_client(base, None, tokio::time::Instant::now() + timeout)
+    open_client(base, None, tokio::time::Instant::now() + timeout, false)
         .await
         .map_err(|err| match err {
             SessionError::Zenoh(_) => SessionError::Timeout(timeout, format!("a host at {base}")),
@@ -269,10 +275,32 @@ pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, S
         })
 }
 
+/// [`open_client`] with one link for every class and `tuning`'s link settings: a pair
+/// channel's client.
+pub(crate) async fn open_one_link(
+    base: SocketAddr,
+    link: Option<LinkAuth>,
+    deadline: tokio::time::Instant,
+    tuning: TransportTuning,
+) -> Result<Transport, SessionError> {
+    open_client_tuned(base, link, deadline, true, tuning).await
+}
+
 pub(super) async fn open_client(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
+    one_link: bool,
+) -> Result<Transport, SessionError> {
+    open_client_tuned(base, link, deadline, one_link, TransportTuning::default()).await
+}
+
+async fn open_client_tuned(
+    base: SocketAddr,
+    link: Option<LinkAuth>,
+    deadline: tokio::time::Instant,
+    one_link: bool,
+    tuning: TransportTuning,
 ) -> Result<Transport, SessionError> {
     let delayed = async {
         tokio::time::sleep(PROBE_AFTER).await;
@@ -286,9 +314,12 @@ pub(super) async fn open_client(
     };
     tokio::select! {
         biased;
-        joined = join_client(base, link, deadline) => match joined {
+        joined = join_client(base, link, deadline, one_link, tuning) => match joined {
             Ok(transport) => Ok(transport),
-            Err(error) => Err(or_not_session(base, error).await),
+            Err(error) => match tokio::time::timeout_at(deadline, foreign_at(base)).await {
+                Ok(Some(foreign)) => Err(not_session(base, foreign)),
+                _ => Err(error),
+            },
         },
         foreign = delayed => Err(not_session(base, foreign)),
     }
@@ -298,6 +329,8 @@ async fn join_client(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
+    one_link: bool,
+    base_tuning: TransportTuning,
 ) -> Result<Transport, SessionError> {
     let open = |link, until: tokio::time::Instant| {
         let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -305,10 +338,15 @@ async fn join_client(
             client: true,
             open_timeout: Some(left.max(Duration::from_millis(1))),
             link,
-            ..TransportTuning::default()
+            ..base_tuning.clone()
         };
         async move {
-            let config = TransportConfig::per_class_tcp(base).with_tuning(tuning);
+            let config = if one_link {
+                TransportConfig::shared(&[], &[&format!("tcp/{base}")])
+            } else {
+                TransportConfig::per_class_tcp(base)
+            };
+            let config = config.with_tuning(tuning);
             tokio::time::timeout_at(until, Transport::open(&config))
                 .await
                 .unwrap_or_else(|_| Err(SessionError::Zenoh("no answer in time".into())))
@@ -525,15 +563,11 @@ pub async fn open_listener(
     base: SocketAddr,
     password: Option<&zeroize::Zeroizing<String>>,
 ) -> Result<(Transport, SocketAddr), SessionError> {
-    open_listener_with(base, password, TransportTuning::default()).await
+    open_listener_tuned(base, password, TransportTuning::default()).await
 }
 
-/// [`open_listener`] with `tuning` for every session (its `link` is the
-/// gate `password` makes).
-///
-/// # Errors
-/// As [`open_listener`].
-pub async fn open_listener_with(
+/// [`open_listener`] with `tuning`'s link settings besides the gate: a pair server's listener.
+pub(crate) async fn open_listener_tuned(
     base: SocketAddr,
     password: Option<&zeroize::Zeroizing<String>>,
     tuning: TransportTuning,
@@ -649,7 +683,7 @@ fn gate_in(
 
 fn private_temp_dir(temp: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     let mut random = [0_u8; 16];
-    rlmesh_session_core::crypto::Rng::fill_bytes(&mut crate::host::OsRng, &mut random)
+    rlmesh_protocol::crypto::Rng::fill_bytes(&mut crate::host::OsRng, &mut random)
         .map_err(|err| std::io::Error::other(err.to_string()))?;
     let random: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let dir = temp.join(format!(
@@ -726,223 +760,4 @@ pub async fn place_with(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
-    use std::process::Command;
-
-    use super::*;
-
-    const CHILD: &str = "RLMESH_TEST_LINK_GATE_CHILD";
-
-    fn mode(path: &Path) -> u32 {
-        std::fs::metadata(path).expect("stat").permissions().mode() & 0o777
-    }
-
-    fn blocked(scratch: &Path, name: &str) -> std::path::PathBuf {
-        let path = scratch.join(name);
-        std::fs::write(&path, b"").expect("write a blocking file");
-        path
-    }
-
-    #[test]
-    fn a_gate_with_no_default_directory_gets_a_private_temp_dir() {
-        let scratch = tempfile::tempdir().unwrap();
-        let temp = scratch.path().join("tmp");
-        std::fs::create_dir(&temp).unwrap();
-        let unwritable = [
-            blocked(scratch.path(), "runtime"),
-            blocked(scratch.path(), "cache"),
-        ]
-        .map(|dir| dir.join("rlmesh"));
-
-        let first = gate_in(unwritable.clone(), &temp, ".link.1", b"u:p").unwrap();
-        let second = gate_in(unwritable, &temp, ".link.1", b"u:p").unwrap();
-        let dir = first.parent().unwrap();
-        assert_eq!(dir.parent(), Some(temp.as_path()));
-        assert_ne!(
-            dir,
-            second.parent().unwrap(),
-            "each gate gets a directory of its own"
-        );
-        assert_eq!(mode(dir), 0o700);
-        assert_eq!(mode(&first), 0o600);
-        assert_eq!(std::fs::read(&first).unwrap(), b"u:p");
-
-        discard_dictionary(&first);
-        discard_dictionary(&second);
-        assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_writable_default_is_used_and_kept() {
-        let scratch = tempfile::tempdir().unwrap();
-        let cache = scratch.path().join("cache").join("rlmesh");
-        let gate = gate_in([cache.clone()], scratch.path(), ".link.2", b"u:p").unwrap();
-        assert_eq!(gate, cache.join(".link.2"));
-        discard_dictionary(&gate);
-        assert!(cache.is_dir(), "a shared directory outlives its gates");
-    }
-
-    #[test]
-    fn nothing_writable_names_the_override() {
-        let scratch = tempfile::tempdir().unwrap();
-        let temp = blocked(scratch.path(), "tmp");
-        let error = gate_in([], &temp, ".link.3", b"u:p").unwrap_err();
-        assert!(error.to_string().contains(RUNTIME_DIR_VAR), "{error}");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn gate_child() {
-        if std::env::var_os(CHILD).is_none() {
-            return;
-        }
-        let base = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let mut placed = host_at(base, "gate", Duration::from_millis(250), false)
-            .await
-            .expect("host on loopback");
-        placed.close().await.expect("close");
-    }
-
-    fn host_without_home(temp: &Path, cache: &Path, runtime_dir: Option<&Path>) -> String {
-        let mut command = Command::new(std::env::current_exe().expect("test binary"));
-        command
-            .args([
-                "--exact",
-                "address::hosting::tests::gate_child",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env_remove("HOME")
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove(crate::address::HOST_IDENTITY_VAR)
-            .env_remove(RUNTIME_DIR_VAR)
-            .env("XDG_CACHE_HOME", cache)
-            .env("TMPDIR", temp);
-        if let Some(dir) = runtime_dir {
-            command.env(RUNTIME_DIR_VAR, dir);
-        }
-        let output = command.output().expect("run the child");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            output.status.success(),
-            !text.contains("panicked"),
-            "{text}"
-        );
-        text
-    }
-
-    const KEYLESS_CHILD: &str = "RLMESH_TEST_KEYLESS_CHILD";
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn keyless_child() {
-        use crate::address::credentials::credential;
-        use crate::wire::CtlStatus;
-        if std::env::var_os(KEYLESS_CHILD).is_none() {
-            return;
-        }
-        let daemon: AddressKey = std::fs::read_to_string(
-            crate::address::daemon_dir()
-                .expect("state dir")
-                .join(crate::address::LOCAL_KEY),
-        )
-        .expect("the scratch daemon key")
-        .parse()
-        .expect("a key");
-        let wide = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-        let mut host = host_at(wide, "lan", Duration::from_millis(250), true)
-            .await
-            .expect("insecure host");
-        let port = host.address.base.port();
-        let hosted = host.address.key.clone().expect("hosted key");
-        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        assert_eq!(
-            credential(loopback, None).expect("hosted key"),
-            hosted.credential()
-        );
-        let other = SocketAddr::from((Ipv4Addr::LOCALHOST, port.wrapping_add(7)));
-        assert_eq!(
-            credential(other, None).expect("daemon key"),
-            daemon.credential()
-        );
-        let remote = SocketAddr::from(([192, 0, 2, 7], port));
-        let refused = credential(remote, None).expect_err("no key beyond loopback");
-        assert_eq!(
-            refused.refusal().map(|r| r.status),
-            Some(CtlStatus::Unauthenticated),
-            "{refused}"
-        );
-        assert_eq!(
-            crate::address::link_auth(remote, Some(&hosted)).map(|link| link.password),
-            Some(hosted.link_password())
-        );
-        assert!(crate::address::link_auth(remote, None).is_none());
-        host.close().await.expect("close");
-    }
-
-    #[test]
-    fn a_keyless_join_takes_a_key_only_for_a_loopback_host() {
-        let scratch = tempfile::tempdir().unwrap();
-        let (_, key) = crate::address::launch_identity().unwrap();
-        crate::address::write_private(
-            &scratch.path().join(crate::address::LOCAL_KEY),
-            key.to_string().as_bytes(),
-        )
-        .unwrap();
-        let output = Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "address::hosting::tests::keyless_child",
-                "--nocapture",
-            ])
-            .env(KEYLESS_CHILD, "1")
-            .env(crate::address::STATE_DIR_VAR, scratch.path())
-            .env_remove(crate::address::HOST_IDENTITY_VAR)
-            .output()
-            .expect("run the child");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            output.status.success() && text.contains("1 passed"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn gate_without_home() {
-        let scratch = tempfile::tempdir().unwrap();
-        let cache = blocked(scratch.path(), "cache");
-        let temp = scratch.path().join("tmp");
-        std::fs::create_dir(&temp).unwrap();
-
-        let text = host_without_home(&temp, &cache, None);
-        assert!(!text.contains("panicked"), "{text}");
-        assert_eq!(
-            std::fs::read_dir(&temp).unwrap().count(),
-            0,
-            "the gate is cleaned up"
-        );
-
-        let blocked_temp = blocked(scratch.path(), "no-tmp");
-        let text = host_without_home(&blocked_temp, &cache, None);
-        assert!(text.contains(RUNTIME_DIR_VAR), "{text}");
-
-        let runtime = scratch.path().join("runtime");
-        let text = host_without_home(&blocked_temp, &cache, Some(&runtime));
-        assert!(!text.contains("panicked"), "{text}");
-        assert!(runtime.is_dir());
-        let left: Vec<_> = std::fs::read_dir(&runtime)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["hosts"], "{left:?}");
-        assert_eq!(std::fs::read_dir(runtime.join("hosts")).unwrap().count(), 0);
-    }
-}
+mod tests;

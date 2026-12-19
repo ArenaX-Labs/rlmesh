@@ -556,6 +556,16 @@ mod tests {
                 components: 1
             })
         );
+        let mut empty_segment = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02];
+        empty_segment.extend([0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x20, 0x03]);
+        assert_eq!(
+            jpeg_header(&empty_segment),
+            Some(JpegHeader {
+                width: 32,
+                height: 16,
+                components: 3
+            })
+        );
         assert_eq!(jpeg_header(b"not a jpeg"), None);
         assert_eq!(
             jpeg_header(&jpeg[..20]),
@@ -583,5 +593,27 @@ mod tests {
             .sum::<f64>()
             / frame.len() as f64;
         assert!(mean_err < 12.0, "mean error {mean_err}");
+    }
+    #[test]
+    fn a_raw_image_payload_must_fill_its_declared_frame() {
+        let part = crate::spec::normalise(
+            &crate::wire::ParticipantId::new("robot").expect("id"),
+            crate::wire::version::SPEC_VERSION,
+            r#"{"cam": {"kind": "camera", "width": 4, "height": 2, "hz": 30}}"#,
+        )
+        .expect("part")
+        .remove(0);
+        let spec = part.stream().expect("stream");
+        assert_eq!(spec.encoding, Encoding::Raw);
+        assert_eq!(decode_payload(&spec, &[7; 24]).expect("a frame"), [7; 24]);
+        for len in [2, 23, 25] {
+            assert!(
+                matches!(
+                    decode_payload(&spec, &vec![7; len]),
+                    Err(SessionError::InvalidValue { .. })
+                ),
+                "{len} bytes"
+            );
+        }
     }
 }

@@ -171,9 +171,9 @@ impl Participant {
     }
 
     /// Asks the host to keep its recent recording of this session as an
-    /// incident named `label`, out of the rolling purge's reach (the
-    /// cockpit's Keep). Whoever may arm may keep, at most every 5 s; a host
-    /// that records nothing refuses it (`UNSUPPORTED`).
+    /// incident named `label`, out of the rolling purge's reach. Whoever
+    /// may arm may keep, at most every 5 s; a host that records nothing
+    /// refuses it (`UNSUPPORTED`).
     pub async fn keep(&self, label: &str) -> Result<(), SessionError> {
         self.shared
             .ctl(Command::Keep {
@@ -200,7 +200,6 @@ impl Participant {
                 spec_version: SPEC_VERSION,
                 robot_json: robot_json.to_string(),
                 seal,
-                board_id: None,
             })
             .await?
             .0;
@@ -259,10 +258,8 @@ impl Participant {
             .0)
     }
 
-    /// Binds `spec` against every part in this participant's view,
-    /// or its scene's view when it carries places and `options` names no
-    /// robot: the binding table, or the refusal listing
-    /// every problem.
+    /// Binds `spec` against every part in this participant's view: the
+    /// binding table, or the refusal listing every problem.
     pub fn bind(&self, spec: &ControllerSpec, options: &RunOptions) -> Result<Binding, BindError> {
         if let Some(refusal) = names_itself(spec, options, &self.shared.id) {
             return Err(refusal);
@@ -280,7 +277,6 @@ impl Participant {
                         .collect();
                     let target = Target {
                         parts: &others,
-                        places: &state.places,
                         roster: &state.roster,
                     };
                     crate::spec::bind_in(spec, &target, options)
@@ -415,5 +411,40 @@ impl Participant {
         self.shared
             .heartbeats_enabled
             .store(enabled, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_controller_whose_entry_names_its_own_parts_is_refused_unless_at_moves_it() {
+        let spec = ControllerSpec::parse(
+            r#"{"hz": 10, "inputs": {"q": {"kind": "joints", "at": "ctl:arm"},
+                                     "ft": {"kind": "wrench", "at": "robot:ft"}}}"#,
+        )
+        .expect("spec");
+        let id = |name| ParticipantId::new(name).expect("id");
+        let named = RunOptions::named("ctl");
+        let moved = RunOptions::named("ctl").at("q", "arm").expect("at");
+        let cases = [
+            (
+                "itself",
+                &named,
+                id("ctl"),
+                Some("input \"q\" (at \"ctl:arm\") names ctl"),
+            ),
+            ("a robot", &named, id("other"), None),
+            ("at moves it", &moved, id("ctl"), None),
+        ];
+        for (case, options, me, refusal) in cases {
+            let got = names_itself(&spec, options, &me).map(|err| err.to_string());
+            match (got, refusal) {
+                (None, None) => {}
+                (Some(why), Some(names)) => assert!(why.contains(names), "{case}: {why}"),
+                (got, _) => panic!("{case}: {got:?}"),
+            }
+        }
     }
 }

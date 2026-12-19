@@ -1,7 +1,6 @@
 # Model authoring
 
-Part of the [language parity spec](../language-parity.md). Status: Draft —
-reviewed round 6. Rules, decisions and paths (`py/`, `pyrs/`, `rs/`, `capi/`,
+Part of the [language parity spec](../language-parity.md). Rules, decisions and paths (`py/`, `pyrs/`, `rs/`, `capi/`,
 `h`, `hpp`) are in [rules](rules.md).
 
 This area owns `Model`, `Policy`, `PredictContext`, `BatchPredictContext`,
@@ -9,7 +8,7 @@ This area owns `Model`, `Policy`, `PredictContext`, `BatchPredictContext`,
 `rlmesh.Model`, the dependency-free model over raw `rlmesh.types.Value` trees.
 `rlmesh.numpy|torch|jax.Model`, de-chunking and `device` exist only for their
 array bridges (R-24), so the fallback rules here are the raw-`Value` rules of
-`py/_models/base.py:367-403` (`can_dechunk` false).
+`py/_models/base.py` (`can_dechunk` false).
 
 ## Shape
 
@@ -140,17 +139,17 @@ Semantics first (identical in every language), then the symbol tables.
 - A native policy type is the counterpart of a Python `Model` subclass, for
   corners, hooks, `load` and declarations alike: its `on_episode_end` is the
   episode-end hook, its `load` runs once in the constructor, and its
-  declarations are the model's (`py/_models/base.py:597-618`). A native
+  declarations are the model's (`py/_models/base.py`). A native
   closure is the counterpart of a wrapped bare callable. Python's wrapping
   `Model(obj)` of a duck-typed policy object keeps two Python-only
   conveniences for third-party objects, not carried over (MDL-10): its
   episode-end hook is the object's `reset` (`getattr(inst, "reset", None)`;
-  the object's `on_episode_end` is not read, `py/_models/_coerce.py:66-77`),
+  the object's `on_episode_end` is not read, `py/_models/_coerce.py`),
   and it never calls the object's `load()`, because the object's own
-  `__init__` is authoritative (`py/_bootstrap/loaders.py:355-381`). Only its
+  `__init__` is authoritative (`py/_bootstrap/loaders.py`). Only its
   declarations follow the native rule (MDL-P8).
 - Corner and context detection matches Python's override and signature
-  detection, per corner (`py/_models/base.py:66-82,119-139,604-610`):
+  detection, per corner (`py/_models/base.py`):
   - Rust has no overloading, so each corner has a context-free method named as
     in Python and a `<corner>_with_context` twin. `const CORNERS: Corners`
     (default `Corners::PREDICT`) lists the corners the impl writes and
@@ -164,7 +163,7 @@ Semantics first (identical in every language), then the symbol tables.
     an invalid declaration (below), as Rust's `CONTEXT ⊄ CORNERS` is.
   - C++: members detected at compile time per overload (with or without
     `execution_horizon`, with or without `const PredictContext&`). Hooks keep
-    Python's optional parameters too (`py/_models/base.py:87-101`): both
+    Python's optional parameters too (`py/_models/base.py`): both
     `on_episode_end()` and `on_episode_end(std::string_view)` are detected,
     and both `load()` and `load(const Kwargs&)`. The one-argument form wins
     when it is callable (as Python passes the id whenever the hook can take
@@ -177,16 +176,16 @@ Semantics first (identical in every language), then the symbol tables.
     `static_assert`, so no such member is silently never called.
 - `execution_horizon` is always passed to Rust and C chunk corners; an author
   that ignores it leaves it unused (Python's optional parameter,
-  `py/_models/base.py:660-665`). C++ detects whether the member takes it.
+  `py/_models/base.py`). C++ detects whether the member takes it.
 - Context opt-in keeps Python's "pays nothing" rule
-  (`py/_models/base.py:119-139`): only a corner that reads the context creates
+  (`py/_models/base.py`): only a corner that reads the context creates
   an episode-store entry or advances `predict_index`. A context-free corner
   never touches the store and never hits the capacity refusal. A batched
   corner gets one context per row.
 - An invalid declaration is refused at construction with Python's `TypeError`
   class (R-21: `Error::Type`, `RLMESH_ERR_TYPE`, `rlmesh::TypeError`): no
-  derivable `predict` (`base.py:705-709`), a static `native_chunk` with no
-  chunk corner (`base.py:728-740`), a loaded `native_chunk` (Rust `fn
+  derivable `predict` (`base.py`), a static `native_chunk` with no
+  chunk corner (`base.py`), a loaded `native_chunk` (Rust `fn
 native_chunk(&self)`, C `loaded_native_chunk`, C++ `loaded_native_chunk()`)
   with no chunk corner, checked after `load` (Load; MDL-P5), a `CONTEXT`
   corner missing from `CORNERS` (C: a `context_corners` bit for a NULL slot or
@@ -196,7 +195,7 @@ native_chunk(&self)`, C `loaded_native_chunk`, C++ `loaded_native_chunk()`)
   refuse every such case. Rust cannot see which trait methods an impl wrote:
   it checks the consts, not the bodies, so the consts can disagree with the
   bodies in both directions, where Python detects every written corner by
-  override (`py/_models/base.py:599-603`). An impl that lists a corner in
+  override (`py/_models/base.py`). An impl that lists a corner in
   `CORNERS` (or `CONTEXT`) without writing that method, including an empty
   `impl Policy for T {}` under the `Corners::PREDICT` default, constructs, and
   the first call to that corner fails with the builtin `RuntimeError` class
@@ -225,29 +224,23 @@ Normative in every language; the table illustrates them.
   C `has_native_chunk` with `native_chunk = 0`), a horizon above K, a chunk of
   the wrong length and an empty chunk at a horizon above 1 all fail with the
   ValueError class (`Error::InvalidArgument`, `RLMESH_ERR_INVALID_ARGUMENT`,
-  `rlmesh::ValueError`), as Python's local Session raises `ValueError` for each
-  (`py/_models/_chunk.py:123-129,144-147`, `py/_models/_eval.py:775-788`;
-  the bridges' de-chunk path checks K the same way, `py/_models/base.py:252-288`,
-  but it never runs for raw `Value`, MDL-6). That is the class wherever the
-  chunk is replayed in the process running the model: a local Session,
-  `Model.run`'s in-process engine and a served model's engine alike. Today
-  the native engine raises `Error::Model` for the wrong-length and empty
-  chunk (`rs/model/engine.rs:614-622,727`), so Python's `Model.run` raises
-  `RuntimeError("model error: …")` (`pyrs/types.rs:50`); both align (Rust
-  current differences, MDL-P10). Across the wire the runtime sees R-21's
-  Model class (R-12).
+  `rlmesh::ValueError`). The engine checks each chunk in `take_prefix`
+  (`rs/model/engine/corners.rs`) and the facade model in `chunk_lane`
+  (`rs/model/bridge.rs`), and Python raises `ValueError` (`pyrs/types.rs`).
+  The bridges' de-chunk path checks K the same way (`py/_models/base.py`),
+  but it never runs for raw `Value` (MDL-6). That is the class wherever the
+  chunk is replayed in the process running the model: `Model.run`'s
+  in-process engine and a served model's engine alike. Across the wire the
+  runtime sees R-21's Model class (R-12).
 - `native_chunk = None` (undeclared) is elastic: the runtime replays the
-  prefix `min(len(chunk), execution_horizon)` (`py/_models/base.py:509-518`;
-  an empty chunk at a horizon above 1 is the ValueError class, above). A chunk
-  shorter than the horizon warns `RuntimeWarning` (R-23) with Python's text
-  (`py/_models/_chunk.py:136-141`), at most once per episode: Python's Session
-  warns once per `ChunkReplay`, which it rebuilds at connect and at every
-  episode boundary (`py/_models/_eval.py:820,930,1067`). Natively the engine
-  keys that once-flag by the lane's episode (`episode_id`; once per route for
-  an anonymous lane). Today it warns once per endpoint through `tracing::warn!`
-  (`rs/model/engine.rs:600-640`), so Python's `Model.run` emits no Python
-  warning (Rust current differences, MDL-P11). R-23's default handler then
-  prints each distinct message once per process.
+  prefix `min(len(chunk), execution_horizon)` (`take_prefix`,
+  `rs/model/engine/corners.rs`). An empty chunk at a horizon above 1 is the
+  ValueError class, above. A chunk shorter than the horizon warns
+  `RuntimeWarning` (R-23) with the text of `short_chunk_text`
+  (`rs/model/engine/corners.rs`), at most once per episode. The engine keys
+  that once-flag by the lane's episode (`episode_id`), or by route for an
+  anonymous lane (`warn_key`). R-23's default handler then prints each
+  distinct message once per process.
 - `allow_fusion` (default `true`) lets a grouped predict put lanes from
   different envs into one batched-corner call.
 
@@ -263,7 +256,7 @@ Normative in every language; the table illustrates them.
 Every row whose `predict_chunk` is none (`predict`, `predict_batch`, or
 both) runs un-chunked, and `run` / `session` with `execution_horizon > 1`
 then warn `UserWarning` (R-23), as Python warns whenever the derived
-`predict_chunk` is missing (`py/_models/base.py:1187-1192,1447-1452`).
+`predict_chunk` is missing (`py/_models/base.py`).
 
 ### Dispatch by route kind
 
@@ -273,8 +266,8 @@ Python's behaviour, the target everywhere.
   route, chunk corners when `execution_horizon > 1`. Each lane has its own
   context.
 - **Spec-less route** (`spec` resolves to none, or `NO_ADAPTER`): one call per
-  route request over its N lanes (`rs/model/engine.rs:1133`,
-  `pyrs/model.rs:203-304`):
+  route request over its N lanes (`rs/model/engine.rs`,
+  `pyrs/model.rs`):
   - N = 1: `predict`, or `predict_chunk` when `execution_horizon > 1` and the
     policy has one, with the lane's context.
   - N > 1 with `predict_batch` and an observation space: `predict_batch` over
@@ -287,9 +280,8 @@ Python's behaviour, the target everywhere.
 - **A chunk** is a `Value` whose leading axis is frames: a `List` of per-step
   values, or a `Tensor` (or `Dict` of tensors) with leading axis K. A 0-d
   tensor or any other leaf, a `Tuple` included, is one frame
-  (`crates/rlmesh-adapters/src/stateful.rs:379-423`). This is the native
-  `split_chunk` rule; Python's local Session splits any iterable today, a
-  tuple included, and aligns (MDL-P9).
+  (`crates/rlmesh-adapters/src/stateful.rs`). This is the native
+  `split_chunk` rule, and Python follows it (MDL-P9).
 
 ### Episode store
 
@@ -301,18 +293,18 @@ One per `Model`, in the Rust facade, used by every binding.
   (R-21 "local refusals": `Error::Runtime`, `RLMESH_ERR_RUNTIME`,
   `rlmesh::RuntimeError`); live episodes are untouched. Capacity is 65,536 or
   `RLMESH_EPISODE_CAPACITY`, read once at construction; a non-digit value is
-  ignored, `0` is clamped to `1` (`py/_models/_episodes.py:25-41,74-76,110-117`).
+  ignored, `0` is clamped to `1` (`py/_models/_episodes.py`).
 - `episode_seed` is fixed at the episode's first predict
-  (`_episodes.py:118`).
+  (`_episodes.py`).
 - An anonymous row (`episode_id == ""`) gets a throwaway context, never
   stored: raw `episode_seed`, `predict_index = 0`, `predict_seed = None`,
-  empty state (`_episodes.py:100-107`).
+  empty state (`_episodes.py`).
 - On an episode end the entry is dropped (its destructors run) before
-  `on_episode_end` fires (`_episodes.py:133-137`).
+  `on_episode_end` fires (`_episodes.py`).
 - An evict-all `ResetAdapter` (no ids) or a `ReleaseAdapter` for `env_id`
   drops that env's entries silently, serialized behind in-flight corner calls,
   and fires no `on_episode_end` (MDL-8). An abandoned or timed-out
-  `ResetAdapter` (`crates/rlmesh/src/run/runtime/driver.rs:2087-2106`) still leaks
+  `ResetAdapter` (`crates/rlmesh/src/run/runtime/driver.rs`) still leaks
   until release; the capacity refusal is the backstop.
 
 ### Lifetime and threading
@@ -373,12 +365,12 @@ Policy: Send + 'static`, because the non-generic `Model` erases it and may
 
 - `load(config)` runs exactly once per Model, eagerly in the constructor:
   `Model::new` / `rlmesh_model_new` / the C++ constructor pass an empty config,
-  as `MyModel()` does (`py/_models/base.py:612-618`); `from_config` passes its
-  config, as Python's served path does (`py/_bootstrap/loaders.py:348-400`).
+  as `MyModel()` does (`py/_models/base.py`); `from_config` passes its
+  config, as Python's served path does (`py/_bootstrap/loaders.py`).
   Load errors fail the constructor.
 - `load`'s accepted keys are a static declaration the library checks before
   `load` runs, the native form of Python's signature check
-  (`loaders.py:380-398`, `params/_resolve.py:66-159`; MDL-19): Rust
+  (`loaders.py`, `params/_resolve.py`; MDL-19): Rust
   `const LOAD_KEYS: Option<&'static [LoadKey]>`, C `load_keys` +
   `load_keys_len` (R-13's optional list: NULL = None, non-NULL with
   `load_keys_len == 0` = `[]`, written by pointing at any `RLMeshLoadKey`,
@@ -388,16 +380,16 @@ Policy: Send + 'static`, because the non-generic `Model` erases it and may
   - None (the default; absent in C++): every key reaches `load`, as
     `load(self, **kwargs)`.
   - Some: `from_config` checks, before `load`, in Python's order
-    (`params/_resolve.py:136-158`): first a missing required key, refused
+    (`params/_resolve.py`): first a missing required key, refused
     with the ValueError class and `MissingParamError`'s text
     (`missing required parameter: 'x'`, the first missing key in
     declaration order, as Python reports the first in signature order); then
     the keys not listed, refused with the ValueError class and the text
     Python's no-`params` path raises, since natively `params` is deferred
     (MDL-19) and that path resolves against `ParamSpec(extra="passthrough")`
-    (`loaders.py:380-381`): `extra='passthrough' but load has no **kwargs to
+    (`loaders.py`): `extra='passthrough' but load has no **kwargs to
 forward: a, b`, names sorted. Python names the bound method's qualname
-    (`Planner.load`, `params/_resolve.py:455-456`); native policies carry no
+    (`Planner.load`, `params/_resolve.py`); native policies carry no
     type name (C's vtable has none, and C++ wraps C), so the native text
     names `load`. `Model::new` / `rlmesh_model_new` /
     the C++ constructor (empty config) with a required key fail with the
@@ -407,16 +399,16 @@ forward: a, b`, names sorted. Python names the bound method's qualname
   - Only listed keys are checked; there is no annotation-driven kind check
     natively. A `load` that finds a value of the wrong kind returns the
     ValueError class, as Python's `_check_derived` coercion raises
-    `ParamError` (`params/_resolve.py:353-369`).
+    `ParamError` (`params/_resolve.py`).
 - The default `load` (not written) accepts only an empty config and refuses a
   nonempty one with the `TypeError` class, naming the keys
-  (`loaders.py:388-398`): the Rust default body, a NULL C slot and an absent
+  (`loaders.py`): the Rust default body, a NULL C slot and an absent
   C++ member each refuse it. The text is R-22's, with `model` where Python
   names `{Cls}`: `model received construction params (a, b) but does not
 override load(...) to apply them; implement load(**kwargs) to consume the
 binding` (names sorted).
 - The `rlmesh serve` CLI's `RLMESH_MAKE_KWARGS` feeds `from_config`
-  (`py/serve.py:261`); `Model.serve` never reads it.
+  (`py/serve.py`); `Model.serve` never reads it.
 - Construction order, in every constructor: declarations (corners,
   `context_corners`, static `native_chunk`, `load_keys`) and R-19 sizes are
   checked first, then the config keys, then `load`, then the loaded
@@ -429,7 +421,7 @@ binding` (names sorted).
   value and the options' closures; the C++ wrapper deletes its trampoline
   object (running the policy's destructor) and throws. Python's `MyModel()`
   checks the declarations only after `load` today (MDL-P7); `from_config`
-  already checks them first (`loaders.py:364-400`: `__init__` under
+  already checks them first (`loaders.py`: `__init__` under
   `suppress_autoload`, then the keys, then `load`).
 
 ### Module placement
@@ -448,22 +440,22 @@ nullary hook ignores the argument, as its `Policy::on_episode_end(&str)` does.
 
 ### Construction and options
 
-| Python                                                                 | Rust                                                                                                                                                                                                                                                                                | C                                                                                                                                                                                                                                                                                                                                                                                                     | C++                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Model(source)`, wrap a callable or policy object                      | `Model::new(policy: impl Policy, options: ModelOptions) -> Result<Model>`; `pub trait Policy: Send + 'static { … }` (Corners, Hooks, Attributes)                                                                                                                                    | `rlmesh_model_new(const RLMeshModelVtable*, void* user_data, const RLMeshModelOptions* /* NULL = INIT */, RLMeshModel** out)`                                                                                                                                                                                                                                                                         | `template<class P, …> explicit Model(P&& policy, ModelOptions options = {})` (`rlmesh::Policy<P>` is a C++17 detection trait; SFINAE selects overloads and a static assertion diagnoses missing predict corners); also `unique_ptr<P>`, `shared_ptr<P>`                                                                                                                                                                                                                                                                                                             |
-| `Model(lambda obs: ...)`                                               | closures implement `Policy`: `impl<F: FnMut(Value) -> Result<Value> + Send + 'static> Policy for F`                                                                                                                                                                                 | vtable with only `predict`                                                                                                                                                                                                                                                                                                                                                                            | any callable `Value(const Value&)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `Model(lambda obs, context: ...)`                                      | `pub fn with_context<F>(f: F) -> WithContext<F> where F: FnMut(Value, &mut PredictContext<'_>) -> Result<Value> + Send + 'static`; `pub struct WithContext<F>(/* private */)`, `impl<F: /* same bound */> Policy for WithContext<F>` (`CORNERS` and `CONTEXT` = `Corners::PREDICT`) | `predict` + `context_corners = RLMESH_CORNER_PREDICT`                                                                                                                                                                                                                                                                                                                                                 | any callable `Value(const Value&, const PredictContext&)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Subclass `Model` and override corners                                  | `impl Policy for T` with `CORNERS` / `CONTEXT`                                                                                                                                                                                                                                      | vtable slots (NULL = not defined), `context_corners`                                                                                                                                                                                                                                                                                                                                                  | any class with the members                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `Model(spec=None)`                                                     | `ModelOptions::spec: Option<SpecArg>`; `None` = `Policy::spec()`                                                                                                                                                                                                                    | `RLMeshModelOptions.spec: RLMeshSpecArg`; `NONE` = the vtable's                                                                                                                                                                                                                                                                                                                                       | `ModelOptions::spec: std::optional<SpecArg>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `Model(on_episode_end=None)` (replaces the policy's hook)              | `ModelOptions::on_episode_end: Option<Box<dyn FnMut(&str) -> Result<()> + Send>>`                                                                                                                                                                                                   | `RLMeshModelOptions.on_episode_end: RLMeshStatus (*)(void* hook_user_data, const char* episode_id)`                                                                                                                                                                                                                                                                                                   | `ModelOptions::on_episode_end: EpisodeEndHook` (empty = the policy's); `class rlmesh::EpisodeEndHook { public: EpisodeEndHook() = default; template<class F> requires std::invocable<F&, std::string_view> \|\| std::invocable<F&> EpisodeEndHook(F f); explicit operator bool() const; void operator()(std::string_view episode_id) const; }`: built from either callable form, as Python accepts `on_episode_end=lambda: ...` (`accepts_episode_id`, `py/_models/base.py:87-116`); the one-argument form wins when callable, as for the policy member (Authoring) |
-| `Model(on_close=None)` (replaces the policy's `close`; MDL-21, MDL-P6) | `ModelOptions::on_close: Option<Box<dyn FnOnce() -> Result<()> + Send>>`                                                                                                                                                                                                            | `RLMeshModelOptions.on_close: RLMeshStatus (*)(void* hook_user_data)`; `hook_user_data`, `free_hook_user_data`                                                                                                                                                                                                                                                                                        | `ModelOptions::on_close: std::function<void()>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `Model(trust_entrypoints=False)`                                       | `ModelOptions::trust_entrypoints: bool` (`false`)                                                                                                                                                                                                                                   | `RLMeshModelOptions.trust_entrypoints` (`false`)                                                                                                                                                                                                                                                                                                                                                      | `ModelOptions::trust_entrypoints = false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `Model.from_config(**config)`                                          | `Model::from_config::<P: Policy + Default>(config: Kwargs) -> Result<Model>`                                                                                                                                                                                                        | `rlmesh_model_from_config(const RLMeshModelVtable*, void* user_data, const RLMeshValue* config /* DICT */, RLMeshModel** out)`                                                                                                                                                                                                                                                                        | `template<class P> static Model Model::from_config(const Kwargs& config)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `Model.describe()` (classmethod)                                       | `Model::describe::<P: Policy>() -> Result<Metadata>`                                                                                                                                                                                                                                | `rlmesh_model_vtable_describe(&vt, NULL, &out)`: Core's model type form (COR-10): the vtable's static fields only (non-NULL slots as corners, `spec`, static `native_chunk`, edition, load keys), no slot called, no `user_data`; a vtable `rlmesh_model_new` would refuse is refused with the same status (MDL-13). `rlmesh_model_describe(model, NULL, &out)` is Core's instance form, not this row | `template<class P> static Metadata Model::describe()`: wraps `rlmesh_model_vtable_describe` over the static vtable generated for `P`, constructing nothing (no `load`)                                                                                                                                                                                                                                                                                                                                                                                              |
-| object reference (R-11)                                                | `impl Clone for Model` (shares)                                                                                                                                                                                                                                                     | `rlmesh_model_clone(const RLMeshModel*, RLMeshModel** out)`                                                                                                                                                                                                                                                                                                                                           | copy shares                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `rlmesh.types.SpecArg`                                                 | `Option<SpecArg>`; `enum SpecArg { ModelSpec(ModelSpec), NoAdapter }`; `impl From<ModelSpec> for SpecArg` (the Shapes' `model_spec().into()`)                                                                                                                                       | `RLMeshSpecArg { RLMeshSpecKind kind; const RLMeshModelSpec* spec; }`                                                                                                                                                                                                                                                                                                                                 | `std::optional<SpecArg>`; `using SpecArg = std::variant<ModelSpec, NoAdapter>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `NO_ADAPTER`                                                           | `pub const NO_ADAPTER: SpecArg = SpecArg::NoAdapter`                                                                                                                                                                                                                                | `RLMESH_SPEC_KIND_NO_ADAPTER`                                                                                                                                                                                                                                                                                                                                                                         | `inline constexpr NoAdapter NO_ADAPTER{}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `rlmesh.types.Value`                                                   | [Core](core.md)                                                                                                                                                                                                                                                                     | [Core](core.md)                                                                                                                                                                                                                                                                                                                                                                                       | [Core](core.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Python                                                                 | Rust                                                                                                                                                                                                                                                                                | C                                                                                                                                                                                                                                                                                                                                                                                                     | C++                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Model(source)`, wrap a callable or policy object                      | `Model::new(policy: impl Policy, options: ModelOptions) -> Result<Model>`; `pub trait Policy: Send + 'static { … }` (Corners, Hooks, Attributes)                                                                                                                                    | `rlmesh_model_new(const RLMeshModelVtable*, void* user_data, const RLMeshModelOptions* /* NULL = INIT */, RLMeshModel** out)`                                                                                                                                                                                                                                                                         | `template<class P, …> explicit Model(P&& policy, ModelOptions options = {})` (`rlmesh::Policy<P>` is a C++17 detection trait; SFINAE selects overloads and a static assertion diagnoses missing predict corners); also `unique_ptr<P>`, `shared_ptr<P>`                                                                                                                                                                                                                                                                                                      |
+| `Model(lambda obs: ...)`                                               | closures implement `Policy`: `impl<F: FnMut(Value) -> Result<Value> + Send + 'static> Policy for F`                                                                                                                                                                                 | vtable with only `predict`                                                                                                                                                                                                                                                                                                                                                                            | any callable `Value(const Value&)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `Model(lambda obs, context: ...)`                                      | `pub fn with_context<F>(f: F) -> WithContext<F> where F: FnMut(Value, &mut PredictContext<'_>) -> Result<Value> + Send + 'static`; `pub struct WithContext<F>(/* private */)`, `impl<F: /* same bound */> Policy for WithContext<F>` (`CORNERS` and `CONTEXT` = `Corners::PREDICT`) | `predict` + `context_corners = RLMESH_CORNER_PREDICT`                                                                                                                                                                                                                                                                                                                                                 | any callable `Value(const Value&, const PredictContext&)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Subclass `Model` and override corners                                  | `impl Policy for T` with `CORNERS` / `CONTEXT`                                                                                                                                                                                                                                      | vtable slots (NULL = not defined), `context_corners`                                                                                                                                                                                                                                                                                                                                                  | any class with the members                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `Model(spec=None)`                                                     | `ModelOptions::spec: Option<SpecArg>`; `None` = `Policy::spec()`                                                                                                                                                                                                                    | `RLMeshModelOptions.spec: RLMeshSpecArg`; `NONE` = the vtable's                                                                                                                                                                                                                                                                                                                                       | `ModelOptions::spec: std::optional<SpecArg>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `Model(on_episode_end=None)` (replaces the policy's hook)              | `ModelOptions::on_episode_end: Option<Box<dyn FnMut(&str) -> Result<()> + Send>>`                                                                                                                                                                                                   | `RLMeshModelOptions.on_episode_end: RLMeshStatus (*)(void* hook_user_data, const char* episode_id)`                                                                                                                                                                                                                                                                                                   | `ModelOptions::on_episode_end: EpisodeEndHook` (empty = the policy's); `class rlmesh::EpisodeEndHook { public: EpisodeEndHook() = default; template<class F> requires std::invocable<F&, std::string_view> \|\| std::invocable<F&> EpisodeEndHook(F f); explicit operator bool() const; void operator()(std::string_view episode_id) const; }`: built from either callable form, as Python accepts `on_episode_end=lambda: ...` (`accepts_episode_id`, `py/_models/base.py`); the one-argument form wins when callable, as for the policy member (Authoring) |
+| `Model(on_close=None)` (replaces the policy's `close`; MDL-21, MDL-P6) | `ModelOptions::on_close: Option<Box<dyn FnOnce() -> Result<()> + Send>>`                                                                                                                                                                                                            | `RLMeshModelOptions.on_close: RLMeshStatus (*)(void* hook_user_data)`; `hook_user_data`, `free_hook_user_data`                                                                                                                                                                                                                                                                                        | `ModelOptions::on_close: std::function<void()>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `Model(trust_entrypoints=False)`                                       | `ModelOptions::trust_entrypoints: bool` (`false`)                                                                                                                                                                                                                                   | `RLMeshModelOptions.trust_entrypoints` (`false`)                                                                                                                                                                                                                                                                                                                                                      | `ModelOptions::trust_entrypoints = false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `Model.from_config(**config)`                                          | `Model::from_config::<P: Policy + Default>(config: Kwargs) -> Result<Model>`                                                                                                                                                                                                        | `rlmesh_model_from_config(const RLMeshModelVtable*, void* user_data, const RLMeshValue* config /* DICT */, RLMeshModel** out)`                                                                                                                                                                                                                                                                        | `template<class P> static Model Model::from_config(const Kwargs& config)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `Model.describe()` (classmethod)                                       | `Model::describe::<P: Policy>() -> Result<Metadata>`                                                                                                                                                                                                                                | `rlmesh_model_vtable_describe(&vt, NULL, &out)`: Core's model type form (COR-10): the vtable's static fields only (non-NULL slots as corners, `spec`, static `native_chunk`, edition, load keys), no slot called, no `user_data`; a vtable `rlmesh_model_new` would refuse is refused with the same status (MDL-13). `rlmesh_model_describe(model, NULL, &out)` is Core's instance form, not this row | `template<class P> static Metadata Model::describe()`: wraps `rlmesh_model_vtable_describe` over the static vtable generated for `P`, constructing nothing (no `load`)                                                                                                                                                                                                                                                                                                                                                                                       |
+| object reference (R-11)                                                | `impl Clone for Model` (shares)                                                                                                                                                                                                                                                     | `rlmesh_model_clone(const RLMeshModel*, RLMeshModel** out)`                                                                                                                                                                                                                                                                                                                                           | copy shares                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `rlmesh.types.SpecArg`                                                 | `Option<SpecArg>`; `enum SpecArg { ModelSpec(ModelSpec), NoAdapter }`; `impl From<ModelSpec> for SpecArg` (the Shapes' `model_spec().into()`)                                                                                                                                       | `RLMeshSpecArg { RLMeshSpecKind kind; const RLMeshModelSpec* spec; }`                                                                                                                                                                                                                                                                                                                                 | `std::optional<SpecArg>`; `using SpecArg = std::variant<ModelSpec, NoAdapter>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `NO_ADAPTER`                                                           | `pub const NO_ADAPTER: SpecArg = SpecArg::NoAdapter`                                                                                                                                                                                                                                | `RLMESH_SPEC_KIND_NO_ADAPTER`                                                                                                                                                                                                                                                                                                                                                                         | `inline constexpr NoAdapter NO_ADAPTER{}`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `rlmesh.types.Value`                                                   | [Core](core.md)                                                                                                                                                                                                                                                                     | [Core](core.md)                                                                                                                                                                                                                                                                                                                                                                                       | [Core](core.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ### Corners
 
@@ -492,14 +484,47 @@ impl Corners {
 }
 ```
 
-`execution_horizon` is `u32`: the wire field is `uint32`
-(`crates/rlmesh-proto/proto/rlmesh/model/v1/interaction.proto:61`) and Python
-caps it at 1,024 (`py/_models/_eval.py:70,775-780`). Default corner bodies in
+`execution_horizon` is `u32`, and Python
+caps it at 1,024 (`py/_models/_eval.py`). Default corner bodies in
 Rust return `Error::Runtime` (`ErrorClass::RuntimeError`; Python's
-`NotImplementedError`, folded by R-21, `py/_models/base.py:785-851`), with
+`NotImplementedError`, folded by R-21, `py/_models/base.py`), with
 text naming the missing `CORNERS` / `CONTEXT` entry (R-22). C and C++ have no
 such path: a NULL slot or an undetected member is never called, so an
 undefined corner cannot be reached there (Authoring).
+
+### Preprocess stage
+
+A model can split its call in two: a preprocess stage for CPU work such as tokenizing and image transforms, and the forward. Use it when the forward leaves the GPU idle while the next batch waits to be preprocessed.
+
+```python
+class Policy(rlmesh.torch.Model):
+    def preprocess_batch(self, observations):
+        return self.processor(observations)
+
+    def predict_chunk_batch(self, preprocessed):
+        return self.policy(preprocessed)
+```
+
+| Python                           | Rust (`Policy`)                                                                                                  | Receives                   | Its forward                            |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------- |
+| `preprocess(observation)`        | `fn preprocessor(&self) -> Option<Arc<dyn Preprocess>>`; `Preprocess::preprocess(&self, Value) -> Result<Value>` | what `predict` would       | `predict`, `predict_chunk`             |
+| `preprocess_batch(observations)` | `Preprocess::preprocess_batch(&self, Vec<Value>) -> Result<Vec<Value>>`                                          | what `predict_batch` would | `predict_batch`, `predict_chunk_batch` |
+
+The forward receives what the preprocess stage returned in place of the observations, and still returns one action or chunk per row. A corner the runtime derives from another, such as `predict` from `predict_batch`, runs its source's preprocess stage. A model without a preprocess stage runs as one call.
+
+| Rule             |                                                                                                                                                                                                |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lock             | The preprocess stage runs outside the model's lock. Only the forward holds it.                                                                                                                 |
+| How many at once | One batch is in the preprocess stage while one is in its forward.                                                                                                                              |
+| Order            | Batches reach the forward in the order they entered the preprocess stage.                                                                                                                      |
+| State            | The preprocess stage must not read or change per-episode model state. It receives no context.                                                                                                  |
+| Python thread    | It runs on a thread, so it overlaps the forward only while the forward releases the interpreter lock. PyTorch, JAX and NumPy kernels release it.                                               |
+| Refused          | An `async` preprocess. A preprocess that no forward receives, such as `preprocess_batch` with no batched corner. A preprocess on a model with `concurrency` above 1 or an `async def predict`. |
+| Errors           | An error fails the call's rows as the forward's error would.                                                                                                                                   |
+| No spec          | On a route without a spec the preprocess stage runs right before the forward, inside the same call.                                                                                            |
+| Results          | A stepped run's results do not depend on whether a model has a preprocess stage.                                                                                                               |
+
+Each served predict reports the stages on `EndpointTiming`: `preprocess_ns`, `lock_wait_ns`, `forward_ns` and `rows`. A run records them as `predict.preprocess`, `predict.lock_wait`, `predict.forward` and `predict.rows`.
 
 ### Hooks and lifecycle
 
@@ -514,7 +539,7 @@ undefined corner cannot be reached there (Authoring).
 | `Model.serve(address, *, options=None)`  | `fn serve(&self, address: &str, options: ModelServeOptions) -> Result<()>`; `serve_async`                                                                                                                                                           | `RLMeshStatus rlmesh_model_serve(RLMeshModel*, const char* address, const RLMeshModelServeOptions* /* NULL = INIT */)`                                                        | `void serve(std::string_view address, const ModelServeOptions& options = {})`                                                                                                                                                                                                                |
 | `options: ServeOptions \| None = None`   | `ModelServeOptions::options: Option<ServeOptions>` ([Env](env.md))                                                                                                                                                                                  | `RLMeshModelServeOptions.options: const RLMeshServeOptions*` (NULL = None)                                                                                                    | `ModelServeOptions::options: std::optional<ServeOptions>`                                                                                                                                                                                                                                    |
 | (KeyboardInterrupt, R-18)                | `ModelServeOptions::cancel: Option<ext::CancelToken>`                                                                                                                                                                                               | `RLMeshExtCancelToken* cancel` (NULL = none, borrowed for the call)                                                                                                           | `std::optional<ext::CancelToken> cancel;`                                                                                                                                                                                                                                                    |
-| (language extras, MDL-20)                | `ModelServeOptions::ext: Option<ext::ModelServeOptions>`; `ext::ModelServeOptions { pub predict_concurrency: Option<usize> }`                                                                                                                       | `const RLMeshExtModelServeOptions* ext` (NULL = none)                                                                                                                         | `std::optional<ext::ModelServeOptions> ext`; `ext::ModelServeOptions { std::optional<size_t> predict_concurrency; bool no_signal_handlers = false; }` (the last approved and implemented by X-15)                                                                                            |
+| (language extras, MDL-20)                | `ModelServeOptions::ext: Option<ext::ModelServeOptions>`; `ext::ModelServeOptions {}`, which has no fields                                                                                                                                          | `const RLMeshExtModelServeOptions* ext` (NULL = none)                                                                                                                         | `std::optional<ext::ModelServeOptions> ext`; `ext::ModelServeOptions { bool no_signal_handlers = false; }` (approved and implemented by X-15)                                                                                                                                                |
 | `Model.run`, `Model.session`             | [Running](running.md)                                                                                                                                                                                                                               | [Running](running.md)                                                                                                                                                         | [Running](running.md)                                                                                                                                                                                                                                                                        |
 | `RANDOM_SAMPLE`                          | [Running](running.md)                                                                                                                                                                                                                               | [Running](running.md)                                                                                                                                                         | [Running](running.md)                                                                                                                                                                                                                                                                        |
 | duck-typed `reset()` on a wrapped object | not carried over (MDL-10)                                                                                                                                                                                                                           | not carried over                                                                                                                                                              | `static_assert` on any member named `reset`, of any signature, whether or not `on_episode_end` is present, as Python refuses any subclass `reset`: detected when `&P::reset` is well-formed (one member), or when `p.reset()` or `p.reset(std::string_view{})` is (an overload set) (MDL-10) |
@@ -522,13 +547,15 @@ undefined corner cannot be reached there (Authoring).
 ### Serve
 
 `Model.serve` blocks until the server stops, then calls `close` (R-17). Its
-rules are Python's (`py/_models/base.py:1475-1500`,
-`pyrs/model.rs:875-925`; MDL-20):
+rules are Python's (`py/_models/base.py`,
+`pyrs/model.rs`; MDL-20):
 
 - **Options.** `options` is Env's shared `ServeOptions`, validated by `serve`
-  (R-6). `None` drain and close timeouts take Env's 5 s caps (ENV-7), as
-  Python's model serve does (`pyrs/model.rs:84,888-891`), applied in the
-  facade so every binding gets them (Rust and C current differences).
+  (R-6). An unset close timeout means 30 s for a served model, where an env
+  server takes 5 s (ENV-7). The same value bounds the serve and the model's
+  close. Python's model serve does the same
+  (`pyrs/model.rs`), and the facade applies it for every binding
+  (`rs/model/facade/serve.rs`).
 - **Edition.** The endpoint declares the resolved workflow edition (COR-6;
   `options.workflow_edition` is the call's value, COR-P2) on every
   handshake; a floating one serves quietly (COR-7).
@@ -557,8 +584,8 @@ rules are Python's (`py/_models/base.py:1475-1500`,
   waits for the detached close, fires no hook again (Lifetime) and returns
   success, the discarded error included. A future dropped before
   its first poll has done nothing and does nothing (ENV-32).
-- **Batching.** A model served on a session coalesces the predicts it
-  receives from every session it answers in into one grouped predict, one
+- **Batching.** A served model coalesces the predicts it receives from every
+  driver into one grouped predict, one
   fused forward (`BatchOptions`: Python's `batching=`, Rust's
   `ModelServeOptions::batching`; the C ABI takes the defaults for now). It
   still runs one forward at a time, so batching raises fill, not
@@ -567,7 +594,7 @@ rules are Python's (`py/_models/base.py:1475-1500`,
   every route the model has resolved has a request in it; while the model
   is idle it also closes at the latest `batch_window_ms` (5) after its
   first request, and while a forward runs it stays open until that forward
-  ends and then up to `batch_window_ms` more, so the sessions it answered
+  ends and then up to `batch_window_ms` more, so the drivers it answered
   can rejoin.
   `max_in_flight_batches` (2) lets the next batch assemble while one runs.
   `max_batch_size = 1` turns it off; a model that does not fuse is never
@@ -576,11 +603,11 @@ rules are Python's (`py/_models/base.py:1475-1500`,
   `endpoint`, `size`, `maxSize`, `fill`, `inFlightAtDispatch`,
   `queueWaitMs.{p50,max}`, `forwardWallMs`, `endpointTotalMs`, `ok`); here
   `forwardWallMs` is the batch's call to settle and `endpointTotalMs` the
-  handler call, as there is no wire between them. Only a session address
-  batches; `batching` on another is the `ValueError` class.
-- **Session lifecycle.** Model serving accepts only session participant
-  addresses. Endpoint tokens are removed. `ext.predict_concurrency` remains a
-  migration refusal: session model calls are serialized by the session driver.
+  handler call, as there is no wire between them. Only a participant
+  address batches; `batching` on another is the `ValueError` class.
+- **Reach.** Model serving accepts only participant addresses. A served model
+  listens there on the pair channel, and many drivers dial it at once, each
+  on a connection of its own. Endpoint tokens are removed.
 
 ### Attributes
 
@@ -701,14 +728,10 @@ typedef struct RLMeshModelOptions {
 
 typedef struct RLMeshExtModelServeOptions {
   size_t struct_size;
-  size_t predict_concurrency;
-  bool has_predict_concurrency;
+  bool no_signal_handlers; /* false installs handlers */
   uint8_t _reserved[sizeof(size_t) - 1];
-  bool no_signal_handlers; /* false installs handlers; appended at ABI-5 sizeof */
-  uint8_t _reserved1[sizeof(size_t) - 1];
 } RLMeshExtModelServeOptions;
-#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT \
-  {sizeof(RLMeshExtModelServeOptions), 0, false, {0}, false, {0}}
+#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT {sizeof(RLMeshExtModelServeOptions), false, {0}}
 
 typedef struct RLMeshModelServeOptions {
   size_t struct_size;
@@ -741,7 +764,7 @@ options for the call only. Sizing follows R-19 (`RLMESH_MODEL_VTABLE_MIN_SIZE`,
 
 - **MDL-P1** An authored subclass `close()` runs at most once. Today the
   `__init_subclass__` wrapper has no guard and re-runs it on every call
-  (`py/_models/base.py:853-866`). Justification: X-7, idempotent close.
+  (`py/_models/base.py`). Justification: X-7, idempotent close.
 - **MDL-P2** `close()` is terminal (Lifetime): it stops a `serve` still
   running on the model (drain: requests it already received finish; that
   `serve` returns), waits for in-flight corner calls, and every other corner
@@ -749,13 +772,13 @@ options for the call only. Sizing follows R-19 (`RLMESH_MODEL_VTABLE_MIN_SIZE`,
   without calling user code: new `run`, `session` and `serve`, and
   `predict`, `step` and `run` on Sessions opened before the close; a Session
   closed afterwards fires no `on_episode_end`. Today `close()`
-  only fires the hook and drops `_worker` (`py/_models/base.py:884-899`), the
-  next serve rebuilds the worker (`:914-915`), and `session` calls the raw
-  corners directly (`:1449-1473`), so a closed model keeps working.
+  only fires the hook and drops `_worker` (`py/_models/base.py`), the
+  next serve rebuilds the worker, and `session` calls the raw
+  corners directly, so a closed model keeps working.
   Justification: X-7.
 - **MDL-P3** Corner and hook calls on one Model are serialized across
   concurrent local sessions and runs, as the native worker already does. Today
-  a local `Session` calls the corner directly (`py/_models/_eval.py:1110-1145`),
+  a local `Session` calls the corner directly (`py/_models/_eval.py`),
   so two threaded sessions can overlap, and a corner may drive another session
   on its own model. With calls serialized, a corner or hook that re-enters its
   own Model (a predict, `run`, `session`, `serve` or `close()` on it, or a
@@ -765,37 +788,37 @@ options for the call only. Sizing follows R-19 (`RLMESH_MODEL_VTABLE_MIN_SIZE`,
 - **MDL-P4** Episode-store entries are tagged with `env_id`, and an evict-all
   `ResetAdapter` or a `ReleaseAdapter` drops that env's entries without firing
   `on_episode_end`. Today the store keys only by `episode_id`
-  (`py/_models/_episodes.py:62-137`) and the engine returns early on empty ids
-  (`rs/model/engine.rs:1209-1221`), so sessions ended by teardown leak until
+  (`py/_models/_episodes.py`) and the engine returns early on empty ids
+  (`rs/model/engine.rs`), so sessions ended by teardown leak until
   capacity. Justification: MDL-8 (User (accepted default)).
 - **MDL-P5** `native_chunk` is read once after `load` and cached; a value
   below 1 is refused there with its own `ValueError`. Today it is read live
-  off the policy on each use (`py/_models/base.py:742-750`) and checked only at
-  worker build (`:1060-1064`); a session refuses a K below 1 only indirectly,
+  off the policy on each use (`py/_models/base.py`) and checked only at
+  worker build; a session refuses a K below 1 only indirectly,
   because the horizon is already `>= 1` and so exceeds K, with the horizon
-  message (`py/_models/_eval.py:775-788`). The refusal stays; its read point
+  message (`py/_models/_eval.py`). The refusal stays; its read point
   and message change. A K set in `load()` on a model with no chunk corner is
   refused at that same read point with `TypeError`, as a static K is
-  (`base.py:728-740`). Today the static check reads only the class (`:732`), so
+  (`base.py`). Today the static check reads only the class, so
   `Model.run` and `serve` refuse it only at route resolve with
-  `RuntimeError("model error: …")` (`rs/model/engine.rs:1283-1291`,
-  `pyrs/types.rs:50`), and a local Session never refuses it. Changelog
+  `RuntimeError("model error: …")` (`rs/model/engine.rs`,
+  `pyrs/types.rs`), and a local Session never refuses it. Changelog
   entry: the late `RuntimeError` becomes a `TypeError` from the constructor
   or `from_config`. Justification: one read point for the engine and
   getters that never wait behind a forward; one class for a static and a
   loaded K (Authoring).
 - **MDL-P6** `on_close=` replaces a subclass's authored `close()` body too,
-  as the constructor docstring promises (`py/_models/base.py:453-455`): with
+  as the constructor docstring promises (`py/_models/base.py`): with
   `on_close` set, `model.close()` runs the hook once instead of the authored
   body. Today a subclass's authored `close()` stays the public close
-  (`coerced_on_close = None`, `:621-624`), so `on_close` runs only if that
-  body calls `super().close()` (`:853-866,884-899`), after it. Changelog
+  (`coerced_on_close = None`), so `on_close` runs only if that
+  body calls `super().close()`, after it. Changelog
   entry: a subclass passing both now loses its authored body. Justification:
   MDL-21, one rule for wrapped and subclassed policies.
 - **MDL-P7** A subclass's declarations (a derivable `predict`, a static
   `native_chunk` with a chunk corner) are checked before `load` runs. Today
-  `MyModel()` loads first (`py/_models/base.py:618`) and refuses after
-  (`:705-709,728-740`), so a bad declaration costs a full weight load.
+  `MyModel()` loads first (`py/_models/base.py`) and refuses after
+  , so a bad declaration costs a full weight load.
   Justification: the native construction order (Load), no observable change
   besides `load` not running.
 - **MDL-P8** A wrapping `Model(policy)` (a policy object, `_policy is not
@@ -806,367 +829,74 @@ self`) reads its declarations from the policy, as the native getters do:
   report the policy's (`workflow_edition` as COR-P6 reads it,
   `type(policy).workflow_edition`). A wrapped bare callable keeps the
   defaults (`True`, `None`, `None`). Today the worker gets the wrapper's
-  `allow_fusion=self.allow_fusion` (`py/_models/base.py:507,1073`), the class
+  `allow_fusion=self.allow_fusion` (`py/_models/base.py`), the class
   default `True`, so a policy declaring `allow_fusion = False` is fused
   anyway, and the wrapper's `native_chunk` and `workflow_edition` attributes
   read `None` although chunking already follows the policy's K
-  (`:742-750`; the policy is kept as `inst`, `py/_models/_coerce.py:66-77`).
+  (the policy is kept as `inst`, `py/_models/_coerce.py`).
   Changelog entry: a wrapped policy that sets `allow_fusion = False` is no
   longer fused. Justification: D-16; a policy's declarations are the model's
   in every form, as a subclass's own class attributes are and as the native
   getters read the policy type's (Authoring), so the wrapper class's
   defaults are an accident. The wrapped object's `reset` hook and its
   no-`load` construction stay as they are (Authoring, MDL-10).
-- **MDL-P9** Python's local chunk split follows the native `split_chunk`
-  rule (Dispatch by route kind): it splits a `list` into its items, an array
-  or tensor along its leading axis (a 0-d one is one frame) and a mapping
-  per field; a tuple, a string or bytes, a scalar and any other value are
-  one frame. Today `_chunk.split_chunk` calls `list(raw_action)` on every
-  iterable that is not a string, bytes or mapping
-  (`py/_models/_chunk.py:37-56`), so a returned tuple is split into frames,
-  while the native rule keeps `Value::Tuple` whole
-  (`crates/rlmesh-adapters/src/stateful.rs:379-423`) and the same model
-  replays differently in a local session and when served. The bridges'
-  de-chunk helpers follow the same rule: `_first_frame` returns a tuple
-  whole and `_chunk_len` measures a tuple as one frame
-  (`py/_models/base.py:206-232,235-250` treat a tuple as the frame axis
-  today, although `_first_frame` documents byte-consistency with the native
-  `split_chunk`), so de-chunk at horizon 1, local replay and native
-  `split_chunk` agree. Changelog entry: a model returning a tuple as a chunk
-  now replays (and de-chunks) it as one frame; return a list of frames
-  instead. Justification: D-16; one chunk rule for local and served replay
-  and for de-chunking.
-- **MDL-P10** `Model.run` (the in-process native engine) raises `ValueError`
-  for a chunk that is not exactly the declared `native_chunk` frames and for
-  an empty chunk at a horizon above 1, as a local Session already does
-  (`py/_models/_chunk.py:123-129,144-147`). Today the engine raises
-  `Error::Model` for both (`rs/model/engine.rs:614-622,727`), which Python
-  surfaces as `RuntimeError("model error: …")` (`pyrs/types.rs:50`), and as
-  `ModelException` after P-1. RUN-P1 covers only the horizon checks before
-  dialing. Changelog entry: these chunk failures in `Model.run` are now
-  `ValueError`. Justification: D-16; one class per refusal on both loops
-  (Fallback rules).
-- **MDL-P11** `Model.run` and `serve` warn `RuntimeWarning` through R-23's
-  handler when an undeclared-K model returns a chunk shorter than the
-  horizon, at most once per episode, with the Session's text. Today the
-  engine only logs `tracing::warn!` once per endpoint
-  (`rs/model/engine.rs:600-640`), so neither emits a Python warning, while a
-  local Session warns once per episode (`py/_models/_chunk.py:130-143`,
-  `py/_models/_eval.py:820,930,1067`). Changelog entry: `Model.run` and
-  `serve` may now emit this `RuntimeWarning`. Justification: R-23, D-13; one
-  once-scope on both loops (Fallback rules).
+- **MDL-P9** Settled: chunk replay and de-chunking follow the native
+  `split_chunk` rule (Dispatch by route kind). A `list` splits into its
+  items, an array or tensor along its leading axis (a 0-d one is one frame)
+  and a mapping per field. A tuple, a string or bytes, a scalar and any
+  other value are one frame (`split_frames`, `rs/model/bridge.rs`, as
+  `split_chunk` in `crates/rlmesh-adapters/src/stateful.rs`). The bridges'
+  `_first_frame` returns a tuple whole and `_chunk_len` measures a tuple as
+  one frame (`py/_models/base.py`).
+- **MDL-P10** Settled: `Model.run` raises `ValueError` for a chunk that is
+  not exactly the declared `native_chunk` frames and for an empty chunk at a
+  horizon above 1 (`take_prefix`, `rs/model/engine/corners.rs`;
+  `pyrs/types.rs`). RUN-P1 covers only the horizon checks before dialing.
+- **MDL-P11** Settled: `Model.run` and `serve` warn `RuntimeWarning` through
+  R-23's handler when an undeclared-K model returns a chunk shorter than the
+  horizon, at most once per episode (`take_prefix`,
+  `rs/model/engine/corners.rs`; `chunk_lane`, `rs/model/bridge.rs`).
 
 Model failures raise `ModelException` per P-1 ([rules](rules.md#python-changes)); the capacity refusal
 stays builtin `RuntimeError`.
 
-## Historical implementation differences
-
-This section records the original parity migration. The session-only serving
-contract above supersedes references to endpoint tokens and old transport options.
+## Current differences
 
 ### Rust
 
-- Authoring is `ModelHandler` / `ModelWorker` / `PredictFn`
-  (`rs/model/handler.rs:131`, `rs/model/worker.rs:20-26`,
-  `rs/model/predict_fn.rs:28`), not `Policy` + `Model` (G-6). Add `Policy`,
-  `Model`, `ModelOptions`, `Corners`, `with_context`, `SpecArg`, `NO_ADAPTER`,
-  `rlmesh::types::{PredictContext, BatchPredictContext, EpisodeState}`; move
-  the old types to `binding` (R-25) and add `binding::Model::try_new` with
-  runtime corner declarations for the Python and C bindings.
-- `run_local(self)` / `serve(self)` consume the worker
-  (`rs/model/worker.rs:275,334`) and a run fires `on_close`
-  (`:72,109,317-323`; G-2, X-7). Target: `&self`, close only on `close()`,
-  last Drop, or serve stop.
-- `PredictFn::allow_fusion` defaults to `false`
-  (`rs/model/predict_fn.rs:141-143`); target `true`.
-- `EpisodeInfo { episode_id, seed }` (`rs/model/types.rs:12-18`) has no
-  `predict_index`, `predict_seed` or `state`. Move the store (today in
-  `py/_models/_episodes.py` and `capi/model.rs:84-160`) into the facade
-  `Model`.
-- The `PredictFn` seam carries no `env_id` (`rs/model/predict_fn.rs:37,82,165`)
-  and `reset_adapter` returns on empty ids (`rs/model/engine.rs:1209-1221`).
-  Add `env_id` per predict and `on_route_reset(env_id)` /
-  `on_route_release(env_id)`; not a wire change.
-- No `load`, `from_config`, `describe` or `spec` on a model; `native_chunk`
-  and `allow_fusion` exist only on the `PredictFn` seam
-  (`rs/model/predict_fn.rs:141-156`), and `workflow_edition` only on
-  `RunLocalOptions` (`rs/model/worker.rs:93`) and serve options.
-- `ServeOptions::token` and `ServeModelOptions::token` (two fields, nested one
-  wins, `rs/model/worker.rs:212-246,380-391`) and
-  `ServeOptions::predict_concurrency` (`rs/serve_options.rs:35-55`, `0`
-  clamped to 1 at `rs/model/server.rs:279-281`) → one
-  `ext::ModelServeOptions { token, predict_concurrency }` behind
-  `ModelServeOptions::ext` (MDL-20), with `Some(0)` refused.
-  `RLMESH_MODEL_ENDPOINT_TOKEN` keeps winning (`rs/serve_options.rs:144-170`).
-  Every token failure is `Error::Server` today (`rs/serve_options.rs:149-163`):
-  the variable's failures become `Error::Internal` and a configured `ext.token`
-  that cannot travel in an HTTP header becomes `Error::InvalidArgument`
-  (Serve, as Env's step 8).
-  `serve` takes no cancel today; add `ModelServeOptions::cancel`.
-- `RouteConfig::new` takes `customs: Box<dyn CustomTransform>`
-  (`rs/model/predict_fn.rs:204-209`, trait at
-  `crates/rlmesh-adapters/src/apply.rs:31-41`), but the facade has no
-  entrypoint registry, so routes pass `NoCustoms` (`apply.rs:44-58`) and a
-  trusted custom input fails late at apply. Target: MDL-11.
-- The engine runs corners and hooks through `spawn_blocking`
-  (`rs/model/engine.rs:1125-1251`), so a policy's sync rlmesh call there is
-  refused by R-16's async-context probe. Target: the Model's call queue runs
-  them on plain library threads with the driving flag clear (R-16
-  "Library-run callbacks"; Lifetime).
-- The engine's chunk refusals are `Error::Model`: `take_prefix`'s
-  wrong-length chunk (`rs/model/engine.rs:614-622`) and the empty chunk
-  (`:727`) become `Error::InvalidArgument` (Fallback rules, MDL-P10), and
-  `check_horizon_doors`'s "declares native_chunk but defines no chunk
-  corner" (`:1283-1291`) moves to construction, after `load`, as
-  `Error::Type` (Load, MDL-P5).
-- An undeclared-K short chunk warns once per endpoint through
-  `tracing::warn!`, behind an endpoint-wide `AtomicBool`
-  (`rs/model/engine.rs:600-640`). Target: R-23's `RuntimeWarning` through
-  the warning handler, with Python's text, once per episode (Fallback rules,
-  MDL-P11).
-- `ModelWorker::serve` passes `None` drain and close timeouts through as
-  "wait indefinitely" (`rs/model/server.rs:96`, `rs/serve_options.rs:31-34`);
-  only Python's binding applies the 5 s cap (`pyrs/model.rs:84,888-891`).
-  Target: the facade's `Model::serve` applies ENV-7's caps (Serve).
-- `bind_async` / `BoundModelServer` (`rs/model/worker.rs:360`),
-  `run_local_cancellable_async`, `run_local_hooked_async` (`:294,310`) move to
-  `binding` until replaced (R-25).
+No difference recorded.
 
 ### C
 
-- One batched callback `int predict(user_data, obs, out_actions[num_envs])`
-  plus `void on_episode_end(user_data, env_id, episode_id /* NULL = all */)`
-  and `void on_close` (`h:431-436`). Target: the vtable above.
-- `RLMeshEpisode { id, seeded, seed, predict_index, predict_seed }`
-  (`h:381-387`), `predict_seed` 0 when unseeded. Target:
-  `RLMeshPredictContext` with Python names, `has_*` fields and `struct_size`.
-- The store evicts the least-recently-used episode at 4,096 and fires
-  `on_episode_end` for it (`capi/model.rs:73,140-160`; G-3). Target: never
-  evict; refuse past 65,536 with `RLMESH_ERR_RUNTIME`; entries only for
-  `context_corners`.
-- `rlmesh_model_new(vtable, user_data, out)` (`h:444`) has no options
-  (X-6). Missing: `rlmesh_model_close`, `_clone`, `_from_config`,
-  `_describe`, `rlmesh_model_vtable_describe`, `_spec`, `_allow_fusion`, `_native_chunk`,
-  `_workflow_edition`, `rlmesh_predict_seed`, `rlmesh_episode_state_*`.
-- `CModelHandler` implements `ModelHandler` directly (`capi/model.rs:254,310`);
-  a spec reaches C only as JSON through `rlmesh_adapter_resolve` (`h:344`), and
-  a C model never fuses (default per-observation `predict_grouped`,
-  `rs/model/handler.rs:196-205`). Target: route through the facade `Model`.
-- `rlmesh_model_cancel` is terminal and the one allowed re-entry
-  (`h:502-512`); a cancelled serve returns `RLMESH_OK` after `on_close`.
-  Target: removed; R-18's `RLMeshExtCancelToken` in
-  `RLMeshModelServeOptions.cancel` (and Running's options), and a cancelled
-  serve returns `RLMESH_ERR_CANCELLED` after `close` (X-8).
-- `rlmesh_model_serve(model, bind_address, const RLMeshServeOptions*)`
-  (`h:485-496`) carries `token` and `predict_concurrency` inline. Target:
-  `const RLMeshModelServeOptions*`, with both in `RLMeshExtModelServeOptions`
-  (MDL-20). Its `close_timeout_ms` of 0 ("unset") reach
-  the server as `None`, waiting indefinitely (`h:482-493`,
-  `capi/model.rs:823`). Target: an unset timeout in Env's
-  `RLMeshServeOptions` takes ENV-7's 5 s cap, applied by the facade (Serve).
-- `rlmesh_model_free` (`h:517`) does not close first. Target: the last
-  reference closes.
-- C callbacks are dispatched through `spawn_blocking`
-  (`capi/model.rs:365-494`). Target: plain library threads with the driving
-  flag clear, through the facade `Model`'s call queue (R-16 "Library-run
-  callbacks"), so a C callback may make sync rlmesh calls.
+No difference recorded.
 
 ### C++
 
-- `Model::from_predict` / `from_predict_batch` return `Result<Model>` and
-  `from_predict` refuses `num_envs != 1` (`hpp:957-972`). Target: the
-  templated constructor detecting members, throwing (D-5), Python's spec-less
-  dispatch.
-- `Episode`, `Batch`, `Request` (`hpp:811,820,866`). Target:
-  `types::PredictContext` and per-corner parameters.
-- Hooks are chained setters `on_episode_end(EpisodeEndFn(env_id, episode_id))`
-  and `on_close` (`hpp:953,975-983`) whose failures have nowhere to go
-  (`hpp:1114-1135`). Target: `ModelOptions` fields; throws propagate (R-12).
-- `Model::cancel()` (`hpp:1053`) and `Status serve(bind_address, …)`
-  (`hpp:1034`). Target: `ModelServeOptions::cancel` (R-18) and
-  `void serve(address, const ModelServeOptions& = {})`.
+No difference recorded.
 
 ## Decisions
 
-| ID     | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Status                  |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
-| MDL-1  | Concrete `Model` plus a `Policy` trait / vtable / detected class, at the crate root ([rules](rules.md#shapes)). Context types live in `rlmesh::types`, mirroring `rlmesh.types`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Settled                 |
-| MDL-2  | `Model::new(policy, ModelOptions) -> Result<Model>` loads eagerly, as `MyModel()` does (`base.py:612-618`). No builder on the handle (R-8), so the resolved spec getter is plain `spec()`; the proposed `get_<name>` rule is dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Settled                 |
-| MDL-3  | Rust declares corners with `const CORNERS` / `const CONTEXT` and `<corner>_with_context` twins, because Rust has no overloading or override detection. No proc macro; one may be added later as pure sugar (R-12).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Settled                 |
-| MDL-4  | Context opt-in is per corner in every language, as in Python; C uses `context_corners` bits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Settled                 |
-| MDL-5  | Closures: one blanket `impl Policy for F: FnMut(Value) -> Result<Value>`; a closure that wants the context uses `rlmesh::with_context`, the R-3 callable translation (not an R-25 extra).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Settled                 |
-| MDL-6  | Raw `Value` never de-chunks (`base.py:391`), in every language, Python included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Settled                 |
-| MDL-7  | Corner and hook calls on one Model are serialized everywhere, Python's local sessions included (MDL-P3), through one FIFO call queue per Model that also takes a `Session` Drop's detached `on_episode_end` (R-17); `close` waits for queued calls as for in-flight ones. The queue runs corners and hooks on plain library threads with the driving flag clear (R-16 "Library-run callbacks"). Costs threaded Python sessions their overlap.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | User (accepted default) |
-| MDL-8  | Env-tagged entries are dropped silently on evict-all and release, serialized behind in-flight calls, in every language (MDL-P4).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | User (accepted default) |
-| MDL-9  | The last reference's Drop / free / destructor calls `close` once if the user did not; errors are discarded (explicit `close()` reports them) and the C++ destructor is `noexcept`. Inside an async runtime a Rust Drop never blocks: it hands `close` to a detached library thread (R-17). Python keeps no close-on-GC (R-3 lifetime row).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Settled                 |
-| MDL-10 | A native policy maps to a Python `Model` subclass (Authoring). Python's wrapped-object conveniences for duck-typed third-party objects, the `reset()` episode-end hook (`_coerce.py:66-77`, where the object's `on_episode_end` is not read) and construction without `load()` (`loaders.py:368-381`), are deliberate Python-only behaviour and are not carried over; natively the hook is always `on_episode_end` and `load` always runs once. C++ refuses any policy with a member named `reset` of any signature (`&P::reset`, or `reset()` / `reset(std::string_view)` callable on an overload set), with or without `on_episode_end`, as Python refuses any subclass that defines `reset` (`base.py:867-872`). Rust and C cannot see such a member (an inherent method, no slot), so nothing is refused there. Revised r3 (it refused only `reset` without `on_episode_end`) and r4 (it refused only a nullary `reset`, so the common `reset(episode_id)` compiled and was never called).                                                                                                                                                                                                         | Settled                 |
-| MDL-11 | `trust_entrypoints` stays Stable natively. Native custom transforms come from a fenced process-wide registry of `ObsTransform`s, for `Custom` inputs only: Rust `rlmesh::ext::register_entrypoint(name: &str, transform: ObsTransform) -> Result<()>`, C `RLMeshStatus rlmesh_ext_register_entrypoint(const char* name, const RLMeshObsTransform* transform)`, which takes its own reference only on `RLMESH_OK` (ADP-7; a replaced name's reference is released), C++ `void rlmesh::ext::register_entrypoint(std::string_view name, adapt::ObsTransform transform)` ([Adapters](adapters.md)). `name` is matched exactly against the spec's entrypoint text; an empty name is the ValueError class. Re-registering a name replaces it for later resolves; routes already resolved keep the transform they hold. Custom-encoding string arms are not looked up: they always fail, as in Python (ADP-11, `python/rlmesh/src/rlmesh/adapters/resolver.py:174-186`). A trusted entrypoint resolves only when registered; an unregistered or untrusted one is refused at resolve with `AdapterResolutionError`, not at apply (ADP-11), the class Python's failed entrypoint import also raises after P-10. | User (accepted default) |
-| MDL-12 | `serve`'s one keyword, `options`, becomes R-6's `ModelServeOptions { options: Option<ServeOptions>, cancel, ext }`, as Env's `EnvServerOptions` carries `options` and `ext` (ENV-12): Env's `ServeOptions` stays the shared struct (`Default` = Python's `None`, `py/_editions.py:251-282`), and the model-only `cancel` (R-18) and fenced extras need a home that is not shared with env servers. Revised r2; it said `serve` takes `ServeOptions` directly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Settled                 |
-| MDL-13 | `Model.describe()` reads only static declarations and calls no user code (`base.py:520-525`, `py/_describe.py:190-200`): Rust and C++ describe the type, with no options. C describes the type too, through Core's model type form `rlmesh_model_vtable_describe(&vt, NULL, &out)` (COR-10): the vtable's static fields only, no slot called (not even `load`), no `user_data`; C++ `Model::describe<P>()` wraps it over the static vtable generated for `P` and constructs nothing. The loaded `native_chunk` is never reported, as COR-10 says; Python's describe reads `native_chunk` from the type, never a K `load()` set (COR-P7). The envelope's `params` lists the declared load keys (`LOAD_KEYS`, `load_keys`; none gives `[]`) and `target.qualname` is `rust:<type_name::<P>()>` or `native:model` (COR-25). `rlmesh_model_describe(model, …)` stays Core's instance form. Revised r3 to name the values, r4 to use Core's type form instead of the handle form, r5 to cite COR-25 and COR-P7.                                                                                                                                                                                             | Settled                 |
-| MDL-14 | `from_config` takes only the load config; spec and hooks come from the policy, as from Python's class (`base.py:527-551`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Settled                 |
-| MDL-15 | `rlmesh_episode_state_set` accepts a NULL value, as Python's dict holds `None`; `_get` returns `bool` with an out-parameter. State keys are author-chosen names, NUL-terminated. `_set` follows R-20: `value` and `free_value` pass to the state only on `RLMESH_OK`; on failure the caller still owns `value`. Revised r4; it took ownership even on failure.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Settled                 |
-| MDL-16 | Episode entries are created eagerly for context-reading corners, not lazily on first state access: `predict_index` must advance on every such predict.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Settled                 |
-| MDL-17 | The capacity refusal is the builtin `RuntimeError` class (R-21 "local refusals"), not `Error::Model`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Settled                 |
-| MDL-18 | C and C++ read `allow_fusion` statically from the vtable / class; only `native_chunk` has a post-load slot (`loaded_native_chunk`), because checkpoints decide K. C++ cannot name a static member and a function alike, so the post-load function is `loaded_native_chunk()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Settled                 |
-| MDL-19 | `load`'s accepted keys are a static declaration (`LOAD_KEYS`, `load_keys`) the library checks before `load`, in Python's order (missing required first, then unknown keys, sorted), with the ValueError class and the texts of Python's no-`params` path: `MissingParamError`'s, and `UnknownParamError`'s passthrough text with `load` in place of Python's `<Cls>.load` qualname (Load); None forwards every key, as `**kwargs` does. Natives have no annotation kind check: a `load` refuses a wrong-kind value itself with the ValueError class. `params` (`ParamSpec`) stays deferred (Experimental), so the signature is the only rung.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Settled                 |
-| MDL-20 | Fenced model serve extras contain `predict_concurrency` (C also has `no_signal_handlers`). Endpoint tokens are removed. Sync serve follows ENV-11 signal handling; async serve installs none. Cancellation drains and closes the model; dropping a polled async serve detaches bounded cleanup as ENV-32.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Settled (R-25)          |
-| MDL-21 | `on_close` and `on_episode_end` options replace the policy's `close` / `on_episode_end` in every language, for wrapped and subclassed policies alike, as the Python docstring states (`base.py:453-455`); Python's subclass `close` is fixed to match (MDL-P6). The policy's `close` does not also run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Settled                 |
-| MDL-22 | A failed constructor runs no hook and frees nothing it was given (R-20): declarations and sizes are checked before `load`, and a failure after a successful `load` (the loaded `native_chunk`) still calls neither `close` nor `on_close`, as Python's `MyModel()` does when it raises after `load`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Settled                 |
-
-### Historical review notes
-
-These notes record earlier reviews; endpoint-token proposals below are retired
-by the 0.2 session-only serving contract.
-
-- Applied r1-model 1: C context opt-in is per corner (`context_corners`,
-  MDL-4), as `base.py:119-139,674-687` wraps each corner on its own.
-- Applied r1-model 2: C++ uses `static native_chunk` plus
-  `loaded_native_chunk()` (MDL-18).
-- Applied r1-model 3: the default `load` accepts only an empty config
-  (`loaders.py:388-398`).
-- Applied r1-model 4: Rust loads eagerly in a fallible `Model::new` (MDL-2).
-- Applied r1-model 5: terminal close, refusal through sessions and model-wide
-  serialization are listed as MDL-P1 to MDL-P3.
-- Applied r1-model 6: C `native_chunk` uses `has_native_chunk` (R-13).
-- Applied r1-model 7: `CustomTransform` exists (`apply.rs:31-41`,
-  `predict_fn.rs:204-209`); the missing piece is a facade entrypoint registry
-  (MDL-11).
-- Applied the r1-model defaults: concrete `Model` + `Policy`, `with_context`,
-  per-corner C flags, eager Rust, raw-`Value` de-chunk restriction, serialized
-  env-tagged cleanup, close-on-drop with a non-throwing destructor,
-  `trust_entrypoints` plus a fenced registry.
-- Consistency pass: `workflow_edition` is an associated function, as on
-  `EnvFactory` (ENV-14); C `Model.describe()` is Core's handle form (COR-10);
-  MDL-11's registry takes Adapters' callable types, and ADP-11 now defers to
-  it.
-- Superseded round-0 choices: the required `#[rlmesh::policy]` macro and the
-  `rlmesh-macros` crate (R-12, MDL-3), compile-time-only refusal and
-  `RLMESH_ERR_INVALID_ARGUMENT` for invalid corners (Python raises
-  `TypeError`), `Error::Model` for the capacity refusal (MDL-17), and the
-  `rlmesh_model_cancel` re-entry exception (R-18).
-- Applied r2 (serve extras, two findings): `ext::ModelServeOptions { token,
-predict_concurrency }` behind `ModelServeOptions::ext` (MDL-12, MDL-20),
-  token precedence stated under Serve.
-- Applied r2 (serve cancel and signals): `ModelServeOptions::cancel`, ENV-11
-  signals and the cancelled result under Serve (MDL-20).
-- Applied r2 (load keys): `LOAD_KEYS` / `load_keys` checked by the library
-  before `load` (MDL-19); the Shapes declare them.
-- Applied r2 (`on_close` on a subclass): MDL-21, MDL-P6.
-- Applied r2 (constructor failure): construction order and ownership under
-  Load and after the C declarations (MDL-22, MDL-P7; R-20 now states it).
-- Applied r2: Shapes use only Core's `Metadata` / `Value` API; C++
-  `allow_fusion` is static (MDL-18); MDL-11 registers `ObsTransform` only and
-  defines re-registration; Rust current-difference bullet corrected; MDL-P5
-  reworded; ValueError class for chunk refusals; `EpisodeState` wrong-type
-  rule; constrained C++ constructor; `rlmesh_model_workflow_edition` returns
-  `RLMeshBytes`; citations `_episodes.py:118`, `:100-107`,
-  `_describe.py:190-200`.
-- Cross-file (r2): env.md — Current differences (Rust `token`,
-  `predict_concurrency` bullet; C `RLMeshServeOptions` bullet): the model's
-  `token` and `predict_concurrency` go to Model's `ext::ModelServeOptions` /
-  `RLMeshExtModelServeOptions` (MDL-20), not Env's `ext`; the heading
-  "`ServeOptions` (also taken by `Model.serve`)" becomes "(also
-  `ModelServeOptions.options`)".
-- Cross-file (r2): env.md — ENV-12: state that `RLMESH_ENV_ENDPOINT_TOKEN`,
-  when set, wins over `ext.token` (today's rule, `rs/serve_options.rs:144-170`),
-  matching MDL-20, or tell Model the opposite precedence.
-- Cross-file (r2): core.md — Values row: list C++ `Value` converting
-  constructors (at least `Value(int64_t)`, `Value(double)`, `Value(bool)`,
-  `Value(std::string)`) and Rust `Metadata: FromIterator<(String, Value)>`,
-  which the Model Shapes use.
-- Applied r3 (13 findings, none rejected): Rust default corner bodies return
-  `Error::Runtime` (R-21 folds `NotImplementedError`), C and C++ cannot reach
-  an undefined corner; the Rust limitation on undetectable unwritten corners
-  is stated under Authoring; `LOAD_KEYS` refusals follow Python's no-`params`
-  path (missing first, then unknown keys sorted, passthrough text with
-  `load`; MDL-19); Serve signals defer to ENV-11 and `serve_async` installs no
-  handlers (ENV-29, MDL-20); C++ `cancel` is `std::optional<ext::CancelToken>`;
-  a dropped `serve_async` fires no hook and a last-reference Drop inside a
-  runtime detaches `close` (MDL-9); endpoint-token validation matches Env
-  step 8; construction-order note scoped to `MyModel()`; C++ refuses any
-  nullary `reset` (MDL-10); C describe names its values (MDL-13); Serve
-  states the handshake edition; the horizon warning covers every row without
-  a chunk corner; `impl From<ModelSpec> for SpecArg`; `EpisodeState` /
-  `LoadKey` are native translations; MDL-11 cites the full resolver path.
-- Applied the rules r3 cross-file notes: C token `RLMeshExtCancelToken`
-  (Hooks table, `RLMeshModelServeOptions`, C current differences); MDL-7 /
-  Lifetime FIFO queue taking a `Session` Drop's `on_episode_end`, `close`
-  waiting for queued calls; MDL-11 cites P-10.
-- Cross-file (r3): rules.md — R-22: next to the Rust undefined-corner
-  exception, list the native `LOAD_KEYS` unknown-key text
-  `extra='passthrough' but load has no **kwargs to forward: a, b`, which
-  names `load` where Python names the qualname `<Cls>.load`
-  (`params/_resolve.py:153-157,455-456`), because native policies carry no
-  type name (MDL-19).
-- Applied r4 (11 findings, two duplicates, none rejected): C
-  `Model.describe()` is Core's type form `rlmesh_model_vtable_describe`
-  (MDL-13, core r3 note); the C registry takes `const RLMeshObsTransform*`
-  (MDL-11, adapters r3 note); MDL-P8 reads a wrapped policy's
-  `allow_fusion`, `native_chunk` and `workflow_edition`, and the edition row
-  cites COR-P6 (core r3 note); `close()` stops a running serve and refuses
-  every later corner or hook call, Sessions opened earlier included
-  (Lifetime, MDL-P2); C++ refuses a `reset` of any signature (MDL-10);
-  full `EpisodeState`, `with_context` / `WithContext` and `Corners`
-  signatures; `rlmesh_episode_state_set` follows R-20 (MDL-15); MDL-P3 lists
-  Python's re-entry refusal; invalid `context_corners` bits are the TypeError
-  class; `_chunk.py:123-129,144-147` and `base.py:618` citations.
-- Cross-file (r4): running.md — Session lifetime / RUN-9: after the model's
-  `close()`, `predict`, `step` and `run` on a Session over that local `Model`
-  fail with the builtin `RuntimeError` class (closed handle) and call no user
-  code, and a Session closed or dropped afterwards fires no `on_episode_end`
-  (Model Lifetime, MDL-P2).
-- Cross-file (r4): rules.md — R-17 "Session Drop" and X-7: a Drop after the
-  model's `close()` submits nothing to its queue; `close()` also stops a
-  `serve` still running on the model (drain, that `serve` returns success)
-  before firing the hook (Model Lifetime).
-- Cross-file (r3): core.md — COR-10: the instance-form sentence "`spec` and
-  `native_chunk` come from the instance" contradicts its own Model sentence
-  and COR-P3 (class-level `native_chunk`); state that for a `Model` only
-  `spec` comes from the instance and `native_chunk` is the policy's static
-  declaration (MDL-13), or tell Model to report the loaded K.
-- Applied r5 (10 findings, none rejected): the endpoint-token classes split
-  as Env's step 8 (variable `RLMeshException`, `ext.token` the ValueError
-  class), with the Rust `Error::Server` change listed; a native policy maps
-  to a Python subclass for hooks, `load` and declarations, and the wrapped
-  object's `reset` hook and no-`load` construction are listed as Python-only
-  (Authoring, MDL-10, MDL-P8's justification); C++ detects nullary
-  `load()` (= `load_keys = {}`) and `on_episode_end()`; `close()`'s drain
-  finishes admitted requests, and `close()` / a last-reference Drop inside a
-  corner or hook fails or detaches instead of deadlocking (MDL-P3 lists
-  `close()`); Rust's const declarations can miss corners in both
-  directions; tuple chunks are one frame, Python aligns (MDL-P9); C
-  `load_keys` + `load_keys_len` follow R-13; the GC row names no Python
-  context manager; the rules r4 notes (R-22 default-`load` text, plain
-  library threads with Rust and C current differences, MDL-7) and the core
-  r4 note (MDL-13: COR-25 `params` / `qualname`, COR-P7) are applied.
-- Cross-file (r5): core.md — COR-10: the C type form reads `load_keys` +
-  `load_keys_len` as params (R-13: NULL = None, non-NULL with 0 = `[]`), not
-  `has_load_keys` + `load_keys` (Model's vtable dropped `has_load_keys` and
-  renamed `load_key_count`).
-- Cross-file (r5, optional): rules.md — R-17: a last-reference Drop / free /
-  destructor of a `Model` from inside that model's own corner or hook takes
-  the detach path (hands `close` to a library thread) rather than waiting
-  for its own call (Model Lifetime).
-- Applied r6 (10 findings, none rejected): the declared-K chunk refusals are
-  the ValueError class on every replay path, with the engine's
-  `Error::Model` and Python's `Model.run` listed (Rust current differences,
-  MDL-P10); undeclared K replays `min(len, horizon)` and warns
-  `RuntimeWarning` once per episode, with the `tracing` difference and
-  MDL-P11; a dropped polled `serve_async` stops the server and closes the
-  model detached, as a token cancel and ENV-32 do (Serve, MDL-20); a loaded
-  K with no chunk corner is the TypeError class after `load` (Authoring,
-  Load, MDL-P5, Rust current differences); the 5 s serve-timeout caps are
-  listed as Rust and C differences; MDL-P9 covers `_first_frame` and
-  `_chunk_len`; `RLMESH_PREDICT_CONTEXT_INIT`; `EpisodeState` takes Core's
-  `Metadata` names in Rust and C++; `pub trait Policy: Send + 'static`; C++
-  `ModelOptions::on_episode_end` is an `EpisodeEndHook` accepting both
-  arities.
-- Cross-file (r6, optional): rules.md — R-18 test plan (Serving, next to
-  ENV-32): dropping a polled `Model::serve_async` stops the server, does not
-  block the dropping task, and leaves the model closed (its serve-stop
-  `close` runs detached), as a cancelled model serve does (Model Serve,
-  MDL-20).
-- Cross-file (r6, optional): running.md — RUN-P1 / Validation order: note
-  that the per-predict chunk refusals (wrong length against `native_chunk`,
-  empty chunk at a horizon above 1) are the ValueError class in `Model.run`
-  too, with the Python change in Model's MDL-P10.
+| ID     | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Status                  |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| MDL-1  | Concrete `Model` plus a `Policy` trait / vtable / detected class, at the crate root ([rules](rules.md#shapes)). Context types live in `rlmesh::types`, mirroring `rlmesh.types`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Settled                 |
+| MDL-2  | `Model::new(policy, ModelOptions) -> Result<Model>` loads eagerly, as `MyModel()` does (`base.py`). No builder on the handle (R-8), so the resolved spec getter is plain `spec()`; the proposed `get_<name>` rule is dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Settled                 |
+| MDL-3  | Rust declares corners with `const CORNERS` / `const CONTEXT` and `<corner>_with_context` twins, because Rust has no overloading or override detection. No proc macro; one may be added later as pure sugar (R-12).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Settled                 |
+| MDL-4  | Context opt-in is per corner in every language, as in Python; C uses `context_corners` bits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Settled                 |
+| MDL-5  | Closures: one blanket `impl Policy for F: FnMut(Value) -> Result<Value>`; a closure that wants the context uses `rlmesh::with_context`, the R-3 callable translation (not an R-25 extra).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Settled                 |
+| MDL-6  | Raw `Value` never de-chunks (`base.py`), in every language, Python included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Settled                 |
+| MDL-7  | Corner and hook calls on one Model are serialized everywhere, Python's local sessions included (MDL-P3), through one FIFO call queue per Model that also takes a `Session` Drop's detached `on_episode_end` (R-17); `close` waits for queued calls as for in-flight ones. The queue runs corners and hooks on plain library threads with the driving flag clear (R-16 "Library-run callbacks"). Costs threaded Python sessions their overlap.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | User (accepted default) |
+| MDL-8  | Env-tagged entries are dropped silently on evict-all and release, serialized behind in-flight calls, in every language (MDL-P4).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | User (accepted default) |
+| MDL-9  | The last reference's Drop / free / destructor calls `close` once if the user did not; errors are discarded (explicit `close()` reports them) and the C++ destructor is `noexcept`. Inside an async runtime a Rust Drop never blocks: it hands `close` to a detached library thread (R-17). Python keeps no close-on-GC (R-3 lifetime row).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Settled                 |
+| MDL-10 | A native policy maps to a Python `Model` subclass (Authoring). Python's wrapped-object conveniences for duck-typed third-party objects, the `reset()` episode-end hook (`_coerce.py`, where the object's `on_episode_end` is not read) and construction without `load()` (`loaders.py`), are deliberate Python-only behaviour and are not carried over; natively the hook is always `on_episode_end` and `load` always runs once. C++ refuses any policy with a member named `reset` of any signature (`&P::reset`, or `reset()` / `reset(std::string_view)` callable on an overload set), with or without `on_episode_end`, as Python refuses any subclass that defines `reset` (`base.py`). Rust and C cannot see such a member (an inherent method, no slot), so nothing is refused there.                                                                                                                                                                                                                                                                                                                                                                                           | Settled                 |
+| MDL-11 | `trust_entrypoints` stays Stable natively. Native custom transforms come from a fenced process-wide registry of `ObsTransform`s, for `Custom` inputs only: Rust `rlmesh::ext::register_entrypoint(name: &str, transform: ObsTransform) -> Result<()>`, C `RLMeshStatus rlmesh_ext_register_entrypoint(const char* name, const RLMeshObsTransform* transform)`, which takes its own reference only on `RLMESH_OK` (ADP-7; a replaced name's reference is released), C++ `void rlmesh::ext::register_entrypoint(std::string_view name, adapt::ObsTransform transform)` ([Adapters](adapters.md)). `name` is matched exactly against the spec's entrypoint text; an empty name is the ValueError class. Re-registering a name replaces it for later resolves; routes already resolved keep the transform they hold. Custom-encoding string arms are not looked up: they always fail, as in Python (ADP-11, `python/src/rlmesh/adapters/resolver.py`). A trusted entrypoint resolves only when registered; an unregistered or untrusted one is refused at resolve with `AdapterResolutionError`, not at apply (ADP-11), the class Python's failed entrypoint import also raises after P-10. | User (accepted default) |
+| MDL-12 | `serve`'s one keyword, `options`, becomes R-6's `ModelServeOptions { options: Option<ServeOptions>, cancel, ext }`, as Env's `EnvServerOptions` carries `options` and `ext` (ENV-12): Env's `ServeOptions` stays the shared struct (`Default` = Python's `None`, `py/_editions.py`), and the model-only `cancel` (R-18) and fenced extras need a home that is not shared with env servers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Settled                 |
+| MDL-13 | `Model.describe()` reads only static declarations and calls no user code (`base.py`, `py/_describe.py`): Rust and C++ describe the type, with no options. C describes the type too, through Core's model type form `rlmesh_model_vtable_describe(&vt, NULL, &out)` (COR-10): the vtable's static fields only, no slot called (not even `load`), no `user_data`; C++ `Model::describe<P>()` wraps it over the static vtable generated for `P` and constructs nothing. The loaded `native_chunk` is never reported, as COR-10 says; Python's describe reads `native_chunk` from the type, never a K `load()` set (COR-P7). The envelope's `params` lists the declared load keys (`LOAD_KEYS`, `load_keys`; none gives `[]`) and `target.qualname` is `rust:<type_name::<P>()>` or `native:model` (COR-25). `rlmesh_model_describe(model, …)` stays Core's instance form.                                                                                                                                                                                                                                                                                                                  | Settled                 |
+| MDL-14 | `from_config` takes only the load config; spec and hooks come from the policy, as from Python's class (`base.py`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Settled                 |
+| MDL-15 | `rlmesh_episode_state_set` accepts a NULL value, as Python's dict holds `None`; `_get` returns `bool` with an out-parameter. State keys are author-chosen names, NUL-terminated. `_set` follows R-20: `value` and `free_value` pass to the state only on `RLMESH_OK`; on failure the caller still owns `value`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Settled                 |
+| MDL-16 | Episode entries are created eagerly for context-reading corners, not lazily on first state access: `predict_index` must advance on every such predict.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Settled                 |
+| MDL-17 | The capacity refusal is the builtin `RuntimeError` class (R-21 "local refusals"), not `Error::Model`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Settled                 |
+| MDL-18 | C and C++ read `allow_fusion` statically from the vtable / class; only `native_chunk` has a post-load slot (`loaded_native_chunk`), because checkpoints decide K. C++ cannot name a static member and a function alike, so the post-load function is `loaded_native_chunk()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Settled                 |
+| MDL-19 | `load`'s accepted keys are a static declaration (`LOAD_KEYS`, `load_keys`) the library checks before `load`, in Python's order (missing required first, then unknown keys, sorted), with the ValueError class and the texts of Python's no-`params` path: `MissingParamError`'s, and `UnknownParamError`'s passthrough text with `load` in place of Python's `<Cls>.load` qualname (Load); None forwards every key, as `**kwargs` does. Natives have no annotation kind check: a `load` refuses a wrong-kind value itself with the ValueError class. `params` (`ParamSpec`) stays deferred (Experimental), so the signature is the only rung.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Settled                 |
+| MDL-20 | Fenced model serve extras: C and C++ have `no_signal_handlers`, and Rust's `ext::ModelServeOptions` has no fields. Endpoint tokens are removed. Sync serve follows ENV-11 signal handling; async serve installs none. Cancellation drains and closes the model; dropping a polled async serve detaches bounded cleanup as ENV-32.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Settled (R-25)          |
+| MDL-21 | `on_close` and `on_episode_end` options replace the policy's `close` / `on_episode_end` in every language, for wrapped and subclassed policies alike, as the Python docstring states (`base.py`); Python's subclass `close` is fixed to match (MDL-P6). The policy's `close` does not also run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Settled                 |
+| MDL-22 | A failed constructor runs no hook and frees nothing it was given (R-20): declarations and sizes are checked before `load`, and a failure after a successful `load` (the loaded `native_chunk`) still calls neither `close` nor `on_close`, as Python's `MyModel()` does when it raises after `load`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Settled                 |

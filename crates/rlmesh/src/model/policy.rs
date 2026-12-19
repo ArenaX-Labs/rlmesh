@@ -57,6 +57,42 @@ impl Corners {
     }
 }
 
+/// The CPU half of a policy's predict, run apart from it: outside the model's lock, at most
+/// one batch at a time, while the batch before it is in its forward, and in the order the
+/// forwards then run. It must not read or change per-episode policy state.
+///
+/// [`predict`](Policy::predict) and [`predict_chunk`](Policy::predict_chunk) receive what
+/// [`preprocess`](Preprocess::preprocess) returned; [`predict_batch`](Policy::predict_batch) and
+/// [`predict_chunk_batch`](Policy::predict_chunk_batch) receive what
+/// [`preprocess_batch`](Preprocess::preprocess_batch) returned. An error fails the call as the
+/// corner's own error would. On a route without a spec the runtime calls it right before
+/// the forward, in the same call.
+pub trait Preprocess: Send + Sync {
+    /// One observation (after the adapter) to what the per-row corners take. The default
+    /// passes it through.
+    ///
+    /// # Errors
+    ///
+    /// An error fails the predict.
+    fn preprocess(&self, observation: Value) -> Result<Value> {
+        Ok(observation)
+    }
+
+    /// Every row's observation to what the batched corners take; they still return one
+    /// action (or chunk) per row. The default preprocesses each row with
+    /// [`preprocess`](Preprocess::preprocess).
+    ///
+    /// # Errors
+    ///
+    /// An error fails every row of the call.
+    fn preprocess_batch(&self, observations: Vec<Value>) -> Result<Vec<Value>> {
+        observations
+            .into_iter()
+            .map(|observation| self.preprocess(observation))
+            .collect()
+    }
+}
+
 /// One keyword `load` accepts: the native form of `load`'s signature.
 /// `required` is a parameter with no default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -192,6 +228,12 @@ pub trait Policy: Send + 'static {
     /// The execution horizon this checkpoint runs at when a run names none
     /// (above the spec's `timing.execution`); read once, after `load`.
     fn execution_horizon(&self) -> Option<u32> {
+        None
+    }
+
+    /// The policy's preprocess stage, read once after `load`: each corner then receives what
+    /// [`Preprocess`] returned in place of its observations. `None` (the default) has none.
+    fn preprocessor(&self) -> Option<std::sync::Arc<dyn Preprocess>> {
         None
     }
 

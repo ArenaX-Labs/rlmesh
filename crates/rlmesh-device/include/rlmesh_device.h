@@ -63,13 +63,7 @@ typedef struct rlmesh_device_robot_config_t {
   /* The address the host printed, with its key:
    * "{host}:{port}[/{session}]#{secret}.{host key}[/{name}]". */
   const char* address;
-  /* A provisioned board's device key (32 bytes) and stored record, with address
-   * NULL. */
-  const uint8_t* device_key;
-  const uint8_t* record;
-  size_t record_len;
-  /* Name for an address (NULL takes the address's); provisioned boards use the
-   * stored record's name, ignoring this field. */
+  /* This robot's name (NULL takes the address's). */
   const char* name;
   /* The robot's map, as authored JSON. */
   const char* robot_json;
@@ -84,8 +78,7 @@ typedef struct rlmesh_device_robot_config_t {
 #define RLMESH_DEVICE_TOKEN 2
 #define RLMESH_DEVICE_QUERY 3
 #define RLMESH_DEVICE_PUBLISH 4
-/* Drop every subscription and token: the robot moves to another session (the
- * lobby, or a run) on the same host. */
+/* Drop every subscription and token: the robot starts over. */
 #define RLMESH_DEVICE_RESET 5
 /* Close every session to the host, however healthy it looks: replies stopped. */
 #define RLMESH_DEVICE_RECONNECT 6
@@ -129,8 +122,7 @@ typedef struct rlmesh_device_action_t {
 
 typedef struct rlmesh_device_robot_status_t {
   /* 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running,
-   * 5 waiting to retry, 6 waiting in the lobby for a run, 7 stopped (another
-   * process of this device took its name). */
+   * 5 waiting to retry. */
   uint8_t phase;
   /* Why it last started over: 0 never, 1 no reply (none its signed state), 2 the
    * handshake failed (another host's key), 3 refused (refused_status, the proto's
@@ -149,14 +141,6 @@ typedef struct rlmesh_device_robot_status_t {
   uint64_t chunks_accepted;
   /* The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal. */
   uint8_t estop;
-  /* Whether it is in a run it joined from the lobby. */
-  uint8_t in_run;
-  /* Every home address failed in a row: look for the home (mDNS, TXT id ==
-   * rlmesh_device_robot_home_id) and give it rlmesh_device_robot_add_home. */
-  uint8_t home_unreachable;
-  /* Why it last left a run: 0 never, 1 the run closed, 2 the run lost it, 3
-   * superseded (it stopped). */
-  uint8_t left;
   /* Why the edges last refused a chunk, this attach: 0 none, or a code
    * rlmesh_device_refusal_name names. */
   uint8_t last_refusal;
@@ -203,13 +187,6 @@ void rlmesh_device_robot_free(rlmesh_device_robot_t* robot);
 /* The host to connect to (owned by the robot), and in *port its port, which
  * every class dials. */
 const char* rlmesh_device_robot_host(const rlmesh_device_robot_t* robot, uint16_t* port);
-/* The home's host id ("rlm-…", owned by the robot), empty when not known: what
- * an mDNS answer's TXT id must equal. */
-const char* rlmesh_device_robot_home_id(const rlmesh_device_robot_t* robot);
-/* Another base address of the home ("host:port"), found by mDNS: tried next, at
- * once. */
-int rlmesh_device_robot_add_home(rlmesh_device_robot_t* robot, const char* address,
-                                 uint64_t now_us);
 /* The index of the part at path in the robot's map, or -1. */
 int rlmesh_device_robot_part(const rlmesh_device_robot_t* robot, const char* path);
 /* Runs the timers and hands out the next action: 1 with *out written, 0 when
@@ -400,36 +377,6 @@ typedef struct rlmesh_device_datagram_stats_t {
  * take it). */
 int rlmesh_device_robot_datagram_stats(const rlmesh_device_robot_t* robot,
                                        rlmesh_device_datagram_stats_t* out);
-
-/* USB provisioning: the board keeps a device key it makes on first boot (32
- * random bytes from a cryptographic RNG) and the record the daemon sends; the
- * responder answers the daemon over the serial port. */
-typedef struct rlmesh_device_provision rlmesh_device_provision_t;
-
-#define RLMESH_DEVICE_PROVISION_NONE 0
-/* Write *data to the serial port. */
-#define RLMESH_DEVICE_PROVISION_REPLY 1
-/* Store *data as the record (one atomic write), then call
- * rlmesh_device_provision_stored. */
-#define RLMESH_DEVICE_PROVISION_STORE 2
-
-/* The public key of a device key: what the daemon enrolls. */
-int rlmesh_device_key_public(const uint8_t* device_key, uint8_t* public_key);
-/* Whether record (len bytes) is a valid provisioning record: 1 or 0. */
-int rlmesh_device_record_valid(const uint8_t* record, size_t len);
-/* A responder with device_key (32 bytes), holding record (NULL or 0 when not
- * provisioned). */
-int rlmesh_device_provision_new(const uint8_t* device_key, uint8_t arch, const uint8_t* record,
-                                size_t record_len, rlmesh_device_provision_t** out);
-void rlmesh_device_provision_free(rlmesh_device_provision_t* p);
-/* One byte from the serial port: RLMESH_DEVICE_PROVISION_NONE, or _REPLY /
- * _STORE with *data and *len set (valid until the next call on p). */
-int rlmesh_device_provision_push(rlmesh_device_provision_t* p, uint8_t byte, const uint8_t** data,
-                                 size_t* len);
-/* The record from _STORE was stored (ok non-zero) or not: *data and *len are
- * the reply to write. */
-int rlmesh_device_provision_stored(rlmesh_device_provision_t* p, int ok, const uint8_t** data,
-                                   size_t* len);
 
 #ifdef __cplusplus
 }

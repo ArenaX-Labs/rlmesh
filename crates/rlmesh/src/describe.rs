@@ -164,12 +164,12 @@ struct TypeForm<F>(std::marker::PhantomData<fn() -> F>);
 struct InstanceForm<'a, F>(&'a mut F);
 
 fn tags_json<F: EnvFactory>() -> Option<Json> {
-    F::tags().map(|tags| tags.wire_json().unwrap_or(Json::Null))
+    F::tags().map(|tags| serde_json::to_value(tags).unwrap_or(Json::Null))
 }
 
 fn branch_tags_json<F: EnvFactory>(branch: &Kwargs) -> Json {
     match F::tags_for(branch) {
-        Ok(Some(tags)) => tags.wire_json().unwrap_or(Json::Null),
+        Ok(Some(tags)) => serde_json::to_value(tags).unwrap_or(Json::Null),
         Ok(None) => Json::Null,
         Err(err) => json!({ "error": err.to_string() }),
     }
@@ -359,8 +359,9 @@ pub(crate) fn runtime_json(host: &Host, workflow_edition: &str) -> Json {
         "package_version": crate::VERSION,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "protocol_generation": rlmesh_proto::PROTOCOL_GENERATION,
+        "protocol_generation": rlmesh_session::wire::version::PROTOCOL_GENERATION,
         "session_wire_revision": rlmesh_session::wire::version::WIRE_REVISION,
+        "pair_suites": crate::pair_suites(),
         "workflow_edition": workflow_edition,
     });
     if let Some(object) = runtime.as_object_mut() {
@@ -427,7 +428,7 @@ fn model_pieces(decl: &PolicyDecl, spec: Option<&SpecArg>, host: &Host) -> Resul
         "params": { "param_spec": null, "signature_tier": signature_tier },
         "runtime": runtime_json(host, &edition),
         "model_spec": match spec {
-            Some(SpecArg::ModelSpec(spec)) => spec.wire_json().unwrap_or(Json::Null),
+            Some(SpecArg::ModelSpec(spec)) => serde_json::to_value(spec).unwrap_or(Json::Null),
             _ => Json::Null,
         },
     });

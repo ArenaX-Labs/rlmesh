@@ -40,7 +40,9 @@ pub struct ModelOptions {
     pub on_episode_end: Option<Box<dyn FnMut(&str) -> Result<()> + Send>>,
     /// Replaces [`Policy::close`].
     pub on_close: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
-    /// Allow `module:callable` custom-input entrypoints in the spec.
+    /// Allow custom-input entrypoints in the spec that this process has not registered. A name
+    /// registered with [`register_entrypoint`](crate::ext::register_entrypoint) runs either
+    /// way.
     pub trust_entrypoints: bool,
 }
 
@@ -61,8 +63,8 @@ pub struct ModelServeOptions {
     /// The participant the model joins the session at `address` as: `serve("lab:7447",
     /// name: "policy")` is reached at `lab:7447/policy`.
     pub name: Option<String>,
-    /// The transport lifecycle policy; `None` drain and close timeouts take
-    /// a 5 s cap.
+    /// The lifecycle policy. A `None` close timeout is 30 s, and the same value
+    /// bounds joining the session.
     pub options: Option<ServeOptions>,
     /// Cancelling it stops the server (drain, close), and `serve` fails with
     /// the cancellation class.
@@ -88,6 +90,7 @@ pub struct Model {
 
 struct Handle {
     shared: Arc<Shared>,
+    drop_grace: Duration,
 }
 
 impl Drop for Handle {
@@ -105,7 +108,7 @@ impl Drop for Handle {
                 let _ = done.send(());
             });
         if wait {
-            let _ = finished.recv_timeout(SERVE_GRACE);
+            let _ = finished.recv_timeout(self.drop_grace);
         }
     }
 }
@@ -166,6 +169,7 @@ pub(crate) fn construct(
     let allow_fusion = policy.allow_fusion();
     let reset_options = policy.has_reset_options();
     let execution_horizon = policy.execution_horizon();
+    let preprocessor = calls::Preprocessor(policy.preprocessor());
     if let Some(horizon) = execution_horizon {
         crate::run::check_horizon(horizon, native_chunk)?;
     }
@@ -188,14 +192,26 @@ pub(crate) fn construct(
         trust_entrypoints,
         reset_options,
         execution_horizon,
+        preprocessor,
     };
     let shared = Shared::start(policy, resolved, on_episode_end, on_close)?;
     Ok(Model {
-        handle: Arc::new(Handle { shared }),
+        handle: Arc::new(Handle {
+            shared,
+            drop_grace: SERVE_GRACE,
+        }),
     })
 }
 
 impl Model {
+    #[cfg(test)]
+    pub(crate) fn with_drop_grace(mut self, grace: Duration) -> Self {
+        Arc::get_mut(&mut self.handle)
+            .expect("the only handle to a new model")
+            .drop_grace = grace;
+        self
+    }
+
     /// Build a model from `source`, loading it now with an empty config. A
     /// closure is a policy too (`Model::new(|obs| Ok(..),
     /// ModelOptions::default())`).

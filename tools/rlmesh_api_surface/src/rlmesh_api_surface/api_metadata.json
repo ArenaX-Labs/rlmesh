@@ -97,7 +97,12 @@
     "rlmesh.realtime.parts",
     "rlmesh.realtime.inputs",
     "rlmesh.realtime.actions",
-    "rlmesh.realtime.results"
+    "rlmesh.realtime.results",
+    "rlmesh.numpy.realtime",
+    "rlmesh.torch.realtime",
+    "rlmesh.jax.realtime",
+    "rlmesh.serve",
+    "rlmesh.realtime.lerobot"
   ],
   "modules": {
     "rlmesh": {
@@ -201,11 +206,47 @@
       "description": "TypedDicts for what the realtime calls return; plain dicts at run time.",
       "stability": "Experimental",
       "status": "Experimental."
+    },
+    "rlmesh.numpy.realtime": {
+      "title": "rlmesh.numpy.realtime",
+      "description": "rlmesh.realtime with values as NumPy arrays.",
+      "stability": "Experimental",
+      "status": "Experimental."
+    },
+    "rlmesh.torch.realtime": {
+      "title": "rlmesh.torch.realtime",
+      "description": "rlmesh.realtime with values as Torch tensors.",
+      "stability": "Experimental",
+      "status": "Experimental."
+    },
+    "rlmesh.jax.realtime": {
+      "title": "rlmesh.jax.realtime",
+      "description": "rlmesh.realtime with values as JAX arrays.",
+      "stability": "Experimental",
+      "status": "Experimental."
+    },
+    "rlmesh.serve": {
+      "title": "rlmesh.serve",
+      "description": "The container entrypoint, python -m rlmesh.serve, and the blocking calls behind it that serve a model or an environment in a session.",
+      "stability": "Experimental",
+      "status": "Experimental."
+    },
+    "rlmesh.realtime.lerobot": {
+      "title": "rlmesh.realtime.lerobot",
+      "description": "Export a realtime session recording as one episode of a LeRobot dataset.",
+      "stability": "Experimental",
+      "status": "Experimental."
     }
   },
   "exports": {
     "rlmesh.EnvServer": {
-      "description": "Serves a Python environment through the RLMesh runtime protocol."
+      "description": "Serves a Python environment through the RLMesh runtime protocol.",
+      "capability": "env.serve.background",
+      "members": {
+        "serve": {
+          "capability": "env.serve.foreground"
+        }
+      }
     },
     "rlmesh.RemoteEnv": {
       "description": "Dependency-free single-environment remote client."
@@ -266,10 +307,12 @@
       "description": "Base class for every exception RLMesh raises."
     },
     "rlmesh.EnvironmentException": {
-      "description": "Raised when an environment endpoint fails a reset, step, or render. `code` names the env error code and `is_recoverable` says whether the session is still usable."
+      "description": "Raised when an environment endpoint fails a reset, step, or render. `code` names the env error code and `is_recoverable` says whether the session is still usable.",
+      "capability": "env.errors"
     },
     "rlmesh.RecoverableEnvironmentException": {
-      "description": "An environment error that fails one request but keeps the session usable. Raise it from an env's reset or step to fail that call without ending the client's session."
+      "description": "An environment error that fails one request but keeps the session usable. Raise it from an env's reset or step to fail that call without ending the client's session.",
+      "capability": "env.errors"
     },
     "rlmesh.ModelException": {
       "description": "Raised when a model fails a request. `code` names the model error code and `is_recoverable` says whether the request may be retried. Raise `ModelException(message, is_recoverable=True)` from a model to fail one request as recoverable."
@@ -278,10 +321,26 @@
       "description": "Raised for a protocol-level fault: a generation mismatch, a refused edition, a failed handshake, or a malformed message."
     },
     "rlmesh.ServeOptions": {
-      "description": "Server lifecycle options."
+      "description": "Server lifecycle options.",
+      "capability": "env.serve.background",
+      "members": {
+        "close_timeout_seconds": {
+          "conformance_exempt": "A getter of the value the constructor takes; close_runs_once passes it to the constructor."
+        },
+        "protection": {
+          "conformance_exempt": "A getter of the value the constructor takes; python/tests/integration/test_pair_protection.py serves an env and a model at each level against a driver's minimum."
+        },
+        "suites": {
+          "conformance_exempt": "A getter of the value the constructor takes; python/tests/integration/test_pair_protection.py serves an env allowing classical, and the suite negotiation is proven in the Rust pair channel's own tests."
+        },
+        "post_quantum_integrity": {
+          "conformance_exempt": "A getter of the value the constructor takes; it matters only with a post-quantum suite, which no default build has, and the Rust pair channel's tests prove the refusal it overrides."
+        }
+      }
     },
     "rlmesh.Tensor": {
-      "description": "Native tensor value used by RLMesh value encoding."
+      "description": "Native tensor value used by RLMesh value encoding.",
+      "capability": "values.tensor"
     },
     "rlmesh.predict_seed": {
       "description": "Per-predict sampling seed mixed from an episode's reset seed and its re-plan ordinal."
@@ -295,14 +354,36 @@
     "rlmesh.build_info": {
       "description": "This build's identity: package version, protocol generation, session wire revision, workflow edition, and how the build was made."
     },
+    "rlmesh.Clock": {
+      "description": "Who advances a run's ticks, how often the model replans, and what lateness costs: Clock.stepped(replan_every=, latency=, tick_hz=), passed to Model.run as clock=; Clock.wall is experimental and accepted by no entry point yet.",
+      "members": {
+        "wall": {
+          "stability": "Experimental"
+        }
+      }
+    },
+    "rlmesh.ClockSummary": {
+      "description": "The clock a run followed, resolved against its env and model; RunResult.clock, printed as a four-line summary."
+    },
+    "rlmesh.EnvTransport": {
+      "description": "How a run's routes took their env's ticks, ClockSummary.transport: kind (plays, per_tick or mixed), the per-tick reason, and the plays and ticks sent."
+    },
     "rlmesh.BuildInfo": {
       "description": "Immutable build identity returned by build_info(): version, protocol_generation, session_wire_revision, workflow_edition, build_source, and git."
     },
     "rlmesh.trial_index": {
-      "description": "Read the reserved trial_index reset option an env declared, from a reset's options mapping."
+      "description": "Read the reserved trial_index reset option an env declared, from a reset's options mapping.",
+      "capability": "env.trial_index"
     },
     "rlmesh.ENV_RESET_OPTIONS_KEY": {
-      "description": "Metadata key under which an env declares the reserved reset-option keys it wants delivered (rlmesh.env.v1.reset_options)."
+      "description": "Metadata key under which an env declares the reserved reset-option keys it wants delivered (rlmesh.env.v1.reset_options).",
+      "capability": "env.reset_options"
+    },
+    "rlmesh.ENV_TICK_HZ_KEY": {
+      "description": "Metadata key under which an env declares its step rate, the steps it takes per second of the world it simulates (rlmesh.env.v1.tick_hz); a run's clock turns a time into ticks at it."
+    },
+    "rlmesh.ENV_CHUNK_KEY": {
+      "description": "Metadata key under which an env declares its chunk, the upcoming actions it wants handed over at once (rlmesh.env.v1.chunk); a run hands each chunk to the env's plan before stepping it and replans on a multiple of it."
     },
     "rlmesh.DESCRIBE_METADATA_KEY": {
       "description": "Metadata/OCI-label key under which the versioned describe envelope is stored (rlmesh.describe.v1)."
@@ -323,7 +404,8 @@
       "description": "Structural protocols and value aliases."
     },
     "rlmesh.numpy.NumpyValue": {
-      "description": "Primitive, NumPy array, or nested RLMesh-compatible value."
+      "description": "Primitive, NumPy array, or nested RLMesh-compatible value.",
+      "capability": "values.tensor"
     },
     "rlmesh.numpy.SandboxBuild": {
       "stability": "Experimental"
@@ -563,40 +645,56 @@
       "description": "A declared frame window: non-positive frame offsets from the current step."
     },
     "rlmesh.spaces.MultiBinary": {
-      "stability": "Experimental"
+      "stability": "Experimental",
+      "capability": "values.multi_binary"
     },
     "rlmesh.spaces.MultiDiscrete": {
-      "stability": "Experimental"
+      "stability": "Experimental",
+      "capability": "values.multi_discrete"
     },
     "rlmesh.spaces.Text": {
-      "stability": "Experimental"
+      "stability": "Experimental",
+      "capability": "values.text"
     },
     "rlmesh.spaces.Tuple": {
-      "stability": "Experimental"
+      "stability": "Experimental",
+      "capability": "values.tuple"
     },
     "rlmesh.spaces.SpaceSpec": {
-      "description": "Native space specification used by RLMesh spaces."
+      "description": "Native space specification used by RLMesh spaces.",
+      "capability": "values.space_specs"
     },
     "rlmesh.spaces.from_gymnasium_space": {
-      "description": "Convert a Gymnasium space into an RLMesh space wrapper."
+      "description": "Convert a Gymnasium space into an RLMesh space wrapper.",
+      "capability": "values.gymnasium"
     },
     "rlmesh.spaces.space_from_spec": {
-      "description": "Create the named RLMesh space wrapper for a native SpaceSpec."
+      "description": "Create the named RLMesh space wrapper for a native SpaceSpec.",
+      "capability": "values.space_specs"
     },
     "rlmesh.spaces.to_gymnasium_space": {
-      "description": "Convert an RLMesh space or spec into a Gymnasium space."
+      "description": "Convert an RLMesh space or spec into a Gymnasium space.",
+      "capability": "values.gymnasium"
     },
     "rlmesh.types.InfoDict": {
-      "description": "Environment info dictionary returned by reset and step calls."
+      "description": "Environment info dictionary returned by reset and step calls.",
+      "capability": "values.free_form",
+      "conformance_exempt": "A static type alias for type checkers; it has no runtime behaviour to exercise."
     },
     "rlmesh.types.Metadata": {
-      "description": "Read-only metadata mapping exposed by remote environment clients."
+      "description": "Read-only metadata mapping exposed by remote environment clients.",
+      "capability": "values.free_form",
+      "conformance_exempt": "A static type alias for type checkers; it has no runtime behaviour to exercise."
     },
     "rlmesh.types.PrimitiveValue": {
-      "description": "Primitive value type supported by RLMesh value encoding."
+      "description": "Primitive value type supported by RLMesh value encoding.",
+      "capability": "values.free_form",
+      "conformance_exempt": "A static type alias for type checkers; it has no runtime behaviour to exercise."
     },
     "rlmesh.types.Value": {
-      "description": "Recursive value type supported by RLMesh value encoding."
+      "description": "Recursive value type supported by RLMesh value encoding.",
+      "capability": "values.free_form",
+      "conformance_exempt": "A static type alias for type checkers; it has no runtime behaviour to exercise."
     },
     "rlmesh.specs.EnvContract": {
       "description": "Native environment contract returned by remote handshakes."
@@ -686,15 +784,53 @@
     "rlmesh.EnvFactory": {
       "members": {
         "params": {
-          "stability": "Experimental"
+          "stability": "Experimental",
+          "capability": "env.factory.params"
         },
         "render_params": {
-          "stability": "Experimental"
+          "stability": "Experimental",
+          "capability": "env.factory.params"
         },
         "requires_episode_cap": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
+        "tick_hz": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
+        "chunk": {
           "stability": "Experimental"
+        },
+        "tag_params": {
+          "capability": "env.factory.variants",
+          "conformance_exempt": "Read only with tag_params, which needs discriminated tags; that scenario comes with the factory variants rework."
+        },
+        "tags": {
+          "capability": "env.factory.variants"
+        },
+        "tags_for": {
+          "capability": "env.factory.variants",
+          "conformance_exempt": "Called only for a factory with tag_params; see tag_params."
+        },
+        "reset_options": {
+          "capability": "env.factory.variants"
+        },
+        "describe": {
+          "capability": "env.factory.describe"
+        },
+        "edition": {
+          "capability": "env.factory.edition"
+        },
+        "workflow_edition": {
+          "capability": "env.factory.edition",
+          "conformance_exempt": "Another name for edition, which the edition scenario declares."
+        },
+        "close": {
+          "conformance_exempt": "The library never closes a factory; only its author calls close()."
         }
-      }
+      },
+      "capability": "env.factory"
     },
     "rlmesh.numpy.Model": {
       "members": {
@@ -709,15 +845,217 @@
     "rlmesh.numpy.EnvFactory": {
       "members": {
         "params": {
-          "stability": "Experimental"
+          "stability": "Experimental",
+          "capability": "env.factory.params"
         },
         "render_params": {
-          "stability": "Experimental"
+          "stability": "Experimental",
+          "capability": "env.factory.params"
         },
         "requires_episode_cap": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
+        "tick_hz": {
+          "stability": "Experimental",
+          "capability": "env.factory.params"
+        },
+        "chunk": {
           "stability": "Experimental"
+        },
+        "tag_params": {
+          "capability": "env.factory.variants",
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "tags": {
+          "capability": "env.factory.variants",
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "tags_for": {
+          "capability": "env.factory.variants",
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "reset_options": {
+          "capability": "env.factory.variants",
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "describe": {
+          "capability": "env.factory.describe",
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "edition": {
+          "capability": "env.factory.edition",
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "workflow_edition": {
+          "capability": "env.factory.edition",
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "close": {
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "make": {
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "prepare": {
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        },
+        "serve": {
+          "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+        }
+      },
+      "capability": "env.factory",
+      "conformance_exempt": "rlmesh.EnvFactory with the NumPy bridge pinned; every member is rlmesh.EnvFactory's, which the scenarios exercise."
+    },
+    "rlmesh.numpy.realtime.drive": {
+      "wraps": "rlmesh.realtime.drive"
+    },
+    "rlmesh.torch.realtime.drive": {
+      "wraps": "rlmesh.realtime.drive"
+    },
+    "rlmesh.jax.realtime.drive": {
+      "wraps": "rlmesh.realtime.drive"
+    },
+    "rlmesh.Variant": {
+      "capability": "env.factory.variants",
+      "members": {
+        "id": {
+          "conformance_exempt": "A field of a declared variant; describe() reads it and the describe scenario checks the variants it publishes."
+        },
+        "metadata": {
+          "conformance_exempt": "A field of a declared variant; describe() reads it and the describe scenario checks the variants it publishes."
+        },
+        "params": {
+          "conformance_exempt": "A field of a declared variant; describe() reads it and the describe scenario checks the variants it publishes."
         }
       }
+    },
+    "rlmesh.types.EnvLike": {
+      "capability": "env.author"
+    },
+    "rlmesh.types.SupportsResetStep": {
+      "capability": "env.author",
+      "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it.",
+      "members": {
+        "reset": {
+          "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it."
+        },
+        "step": {
+          "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it."
+        }
+      }
+    },
+    "rlmesh.types.VectorEnvLike": {
+      "capability": "env.vector"
+    },
+    "rlmesh.types.SupportsMake": {
+      "capability": "env.factory",
+      "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it.",
+      "members": {
+        "make": {
+          "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it."
+        }
+      }
+    },
+    "rlmesh.types.HasEnvContract": {
+      "capability": "env.serve.background",
+      "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it.",
+      "members": {
+        "env_contract": {
+          "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it."
+        }
+      }
+    },
+    "rlmesh.types.SpaceLike": {
+      "capability": "values.space_specs",
+      "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it.",
+      "members": {
+        "contains": {
+          "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it."
+        },
+        "sample": {
+          "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it."
+        },
+        "seed": {
+          "conformance_exempt": "A structural protocol for type checkers; the scenarios exercise the concrete classes that satisfy it."
+        }
+      }
+    },
+    "rlmesh.types.SpecArg": {
+      "capability": "values.space_specs",
+      "conformance_exempt": "A static type alias for type checkers; it has no runtime behaviour to exercise."
+    },
+    "rlmesh.spaces.Box": {
+      "capability": "values.box"
+    },
+    "rlmesh.spaces.Dict": {
+      "capability": "values.dict"
+    },
+    "rlmesh.spaces.Discrete": {
+      "capability": "values.discrete"
+    },
+    "rlmesh.spaces.Space": {
+      "capability": "values.space_specs",
+      "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space.",
+      "members": {
+        "contains": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        },
+        "dtype": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        },
+        "kind": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        },
+        "sample": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        },
+        "seed": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        },
+        "shape": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        },
+        "spec": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        },
+        "to_gymnasium_space": {
+          "conformance_exempt": "The abstract base every space class derives from; the scenarios use each concrete space."
+        }
+      }
+    },
+    "rlmesh.numpy.asarray": {
+      "capability": "values.tensor"
+    },
+    "rlmesh.numpy.from_array": {
+      "capability": "values.tensor"
+    },
+    "rlmesh.numpy.space_from_spec": {
+      "capability": "values.space_specs"
+    },
+    "rlmesh.serve.serve_env": {
+      "capability": "env.serve.foreground"
+    },
+    "rlmesh.adapters.IMAGE_LAYOUTS": {
+      "description": "The ImageLayout spellings, in order: 'hwc', 'chw'."
+    },
+    "rlmesh.adapters.RESAMPLES": {
+      "description": "The Resample filter spellings, in order."
+    },
+    "rlmesh.adapters.CropMode": {
+      "description": "How an image crop box is taken: 'zoom' (resample the fractional box) or 'slice' (cut an integer box, then resize)."
+    },
+    "rlmesh.adapters.CROP_MODES": {
+      "description": "The CropMode spellings, in order: 'zoom', 'slice'."
+    },
+    "rlmesh.adapters.ChannelOrder": {
+      "description": "Image channel-order vocabulary: 'rgb' or 'bgr'."
+    },
+    "rlmesh.adapters.CHANNEL_ORDERS": {
+      "description": "The ChannelOrder spellings, in order: 'rgb', 'bgr'."
+    },
+    "rlmesh.adapters.Polarity": {
+      "description": "Which way a gripper value moves as it rises: 'open' or 'close'."
     }
   },
   "native": {
@@ -728,5 +1066,414 @@
       "EnvContract": "Environment metadata returned during a remote client handshake.",
       "SpaceSpec": "Native space specification used by RLMesh spaces and protocol contracts."
     }
-  }
+  },
+  "implementation_modules": [
+    "rlmesh.adapters.adapter",
+    "rlmesh.adapters.constants",
+    "rlmesh.adapters.constants.parts",
+    "rlmesh.adapters.constants.roles",
+    "rlmesh.adapters.resolver",
+    "rlmesh.adapters.rotations",
+    "rlmesh.adapters.specs",
+    "rlmesh.adapters.specs.action",
+    "rlmesh.adapters.specs.action_serialization",
+    "rlmesh.adapters.specs.custom_encoding",
+    "rlmesh.adapters.specs.env_tags",
+    "rlmesh.adapters.specs.model",
+    "rlmesh.adapters.specs.model_inputs",
+    "rlmesh.adapters.specs.model_serialization",
+    "rlmesh.adapters.specs.vocabularies",
+    "rlmesh.adapters.tag"
+  ],
+  "capability_pending_max": 388,
+  "capability_pending": [
+    "rlmesh.BatchOptions",
+    "rlmesh.Binding",
+    "rlmesh.BuildInfo",
+    "rlmesh.Clock",
+    "rlmesh.ClockSummary",
+    "rlmesh.EnvTransport",
+    "rlmesh.ENV_TICK_HZ_KEY",
+    "rlmesh.ENV_CHUNK_KEY",
+    "rlmesh.DESCRIBE_METADATA_KEY",
+    "rlmesh.DESCRIBE_SCHEMA_VERSION",
+    "rlmesh.EndEpisode",
+    "rlmesh.EpisodeResult",
+    "rlmesh.EvalReport",
+    "rlmesh.FrameSources",
+    "rlmesh.Interrupted",
+    "rlmesh.Model",
+    "rlmesh.ModelException",
+    "rlmesh.NO_ADAPTER",
+    "rlmesh.Param",
+    "rlmesh.ParamSpec",
+    "rlmesh.ProtocolException",
+    "rlmesh.RANDOM_SAMPLE",
+    "rlmesh.RLMeshException",
+    "rlmesh.Reader",
+    "rlmesh.Recorder",
+    "rlmesh.RemoteEnv",
+    "rlmesh.RemoteVectorEnv",
+    "rlmesh.RunContext",
+    "rlmesh.RunHooks",
+    "rlmesh.RunResult",
+    "rlmesh.SandboxBuild",
+    "rlmesh.SandboxEnv",
+    "rlmesh.SandboxModel",
+    "rlmesh.SandboxRuntime",
+    "rlmesh.SandboxVectorEnv",
+    "rlmesh.StepEvent",
+    "rlmesh.StopRun",
+    "rlmesh.TelemetryRow",
+    "rlmesh.Vector",
+    "rlmesh.View",
+    "rlmesh.WorkflowEditionWarning",
+    "rlmesh.__version__",
+    "rlmesh.adapters.ACTION_DELTA_POS",
+    "rlmesh.adapters.ACTION_DELTA_ROT",
+    "rlmesh.adapters.ACTION_EEF_POS",
+    "rlmesh.adapters.ACTION_EEF_ROT",
+    "rlmesh.adapters.ACTION_GRIPPER",
+    "rlmesh.adapters.ACTION_JOINT_POS",
+    "rlmesh.adapters.ACTION_JOINT_VEL",
+    "rlmesh.adapters.Action",
+    "rlmesh.adapters.Actuator",
+    "rlmesh.adapters.Adapter",
+    "rlmesh.adapters.AdapterBase",
+    "rlmesh.adapters.AdapterResolutionError",
+    "rlmesh.adapters.Advisory",
+    "rlmesh.adapters.BASE",
+    "rlmesh.adapters.BASE_ANG_VEL",
+    "rlmesh.adapters.BASE_ROT",
+    "rlmesh.adapters.CHANNEL_ORDERS",
+    "rlmesh.adapters.COMMAND_BASE_VEL",
+    "rlmesh.adapters.CROP_MODES",
+    "rlmesh.adapters.ChannelOrder",
+    "rlmesh.adapters.Concat",
+    "rlmesh.adapters.ConcatPart",
+    "rlmesh.adapters.Constant",
+    "rlmesh.adapters.CropMode",
+    "rlmesh.adapters.Custom",
+    "rlmesh.adapters.CustomEncoding",
+    "rlmesh.adapters.EEF_POS",
+    "rlmesh.adapters.EEF_ROT",
+    "rlmesh.adapters.EEF_WRENCH",
+    "rlmesh.adapters.ENV_BRANCH_METADATA_KEY",
+    "rlmesh.adapters.ENV_METADATA_KEY",
+    "rlmesh.adapters.EnvTags",
+    "rlmesh.adapters.Field",
+    "rlmesh.adapters.FitMode",
+    "rlmesh.adapters.Frame",
+    "rlmesh.adapters.GRIPPER_POS",
+    "rlmesh.adapters.HEAD",
+    "rlmesh.adapters.IMAGE_LAYOUTS",
+    "rlmesh.adapters.IMAGE_PRIMARY",
+    "rlmesh.adapters.IMAGE_SECONDARY",
+    "rlmesh.adapters.IMAGE_WRIST",
+    "rlmesh.adapters.INSTRUCTION",
+    "rlmesh.adapters.Image",
+    "rlmesh.adapters.ImageLayout",
+    "rlmesh.adapters.ImageTag",
+    "rlmesh.adapters.InputNode",
+    "rlmesh.adapters.JOINT_POS",
+    "rlmesh.adapters.JOINT_VEL",
+    "rlmesh.adapters.LEFT_ARM",
+    "rlmesh.adapters.LEFT_LEG",
+    "rlmesh.adapters.MODEL_METADATA_KEY",
+    "rlmesh.adapters.ModelLeaf",
+    "rlmesh.adapters.ModelSpec",
+    "rlmesh.adapters.ObsLeaf",
+    "rlmesh.adapters.ObsNode",
+    "rlmesh.adapters.ObsTransform",
+    "rlmesh.adapters.ObservationRoles",
+    "rlmesh.adapters.PARTS",
+    "rlmesh.adapters.Polarity",
+    "rlmesh.adapters.Previous",
+    "rlmesh.adapters.Provenance",
+    "rlmesh.adapters.RESAMPLES",
+    "rlmesh.adapters.RIGHT_ARM",
+    "rlmesh.adapters.RIGHT_LEG",
+    "rlmesh.adapters.ROTATION_DIMS",
+    "rlmesh.adapters.Reference",
+    "rlmesh.adapters.Resample",
+    "rlmesh.adapters.Rotation",
+    "rlmesh.adapters.RotationEncoding",
+    "rlmesh.adapters.RotationForm",
+    "rlmesh.adapters.RotationTransform",
+    "rlmesh.adapters.Split",
+    "rlmesh.adapters.StackPad",
+    "rlmesh.adapters.StackSpec",
+    "rlmesh.adapters.State",
+    "rlmesh.adapters.StateTag",
+    "rlmesh.adapters.TORSO",
+    "rlmesh.adapters.Text",
+    "rlmesh.adapters.TextTag",
+    "rlmesh.adapters.Timing",
+    "rlmesh.adapters.convert_rotation",
+    "rlmesh.adapters.resolve",
+    "rlmesh.adapters.resolve_from_contract",
+    "rlmesh.adapters.tag",
+    "rlmesh.build_info",
+    "rlmesh.current_workflow_edition",
+    "rlmesh.describe",
+    "rlmesh.describe_json",
+    "rlmesh.jax.EnvFactory",
+    "rlmesh.jax.JaxValue",
+    "rlmesh.jax.Model",
+    "rlmesh.jax.RemoteEnv",
+    "rlmesh.jax.RemoteModel",
+    "rlmesh.jax.RemoteVectorEnv",
+    "rlmesh.jax.SandboxBuild",
+    "rlmesh.jax.SandboxEnv",
+    "rlmesh.jax.SandboxInfo",
+    "rlmesh.jax.SandboxModel",
+    "rlmesh.jax.SandboxRuntime",
+    "rlmesh.jax.SandboxVectorEnv",
+    "rlmesh.jax.asarray",
+    "rlmesh.jax.ensure_available",
+    "rlmesh.jax.from_array",
+    "rlmesh.jax.realtime.BindingRefused",
+    "rlmesh.jax.realtime.BindingTable",
+    "rlmesh.jax.realtime.BoardData",
+    "rlmesh.jax.realtime.Clock",
+    "rlmesh.jax.realtime.Command",
+    "rlmesh.jax.realtime.Controller",
+    "rlmesh.jax.realtime.Host",
+    "rlmesh.jax.realtime.Meta",
+    "rlmesh.jax.realtime.Observation",
+    "rlmesh.jax.realtime.Part",
+    "rlmesh.jax.realtime.Rate",
+    "rlmesh.jax.realtime.Resume",
+    "rlmesh.jax.realtime.Robot",
+    "rlmesh.jax.realtime.RunMode",
+    "rlmesh.jax.realtime.Safe",
+    "rlmesh.jax.realtime.SessionException",
+    "rlmesh.jax.realtime.SessionLost",
+    "rlmesh.jax.realtime.SessionRecorder",
+    "rlmesh.jax.realtime.SessionRefused",
+    "rlmesh.jax.realtime.StartSkipped",
+    "rlmesh.jax.realtime.Step",
+    "rlmesh.jax.realtime.Tick",
+    "rlmesh.jax.realtime.actions",
+    "rlmesh.jax.realtime.drive",
+    "rlmesh.jax.realtime.inputs",
+    "rlmesh.jax.realtime.parse_address",
+    "rlmesh.jax.realtime.parts",
+    "rlmesh.jax.realtime.read_recording",
+    "rlmesh.jax.realtime.results",
+    "rlmesh.jax.space_from_spec",
+    "rlmesh.launch.HOST_IDENTITY_VAR",
+    "rlmesh.launch.identity_key",
+    "rlmesh.launch.launch_identity",
+    "rlmesh.launch.launched_address",
+    "rlmesh.managed.Client",
+    "rlmesh.managed.ManagedError",
+    "rlmesh.managed.scenario_tasks",
+    "rlmesh.numpy.Model",
+    "rlmesh.numpy.RemoteEnv",
+    "rlmesh.numpy.RemoteModel",
+    "rlmesh.numpy.RemoteVectorEnv",
+    "rlmesh.numpy.SandboxBuild",
+    "rlmesh.numpy.SandboxEnv",
+    "rlmesh.numpy.SandboxInfo",
+    "rlmesh.numpy.SandboxModel",
+    "rlmesh.numpy.SandboxRuntime",
+    "rlmesh.numpy.SandboxVectorEnv",
+    "rlmesh.numpy.ensure_available",
+    "rlmesh.numpy.realtime.BindingRefused",
+    "rlmesh.numpy.realtime.BindingTable",
+    "rlmesh.numpy.realtime.BoardData",
+    "rlmesh.numpy.realtime.Clock",
+    "rlmesh.numpy.realtime.Command",
+    "rlmesh.numpy.realtime.Controller",
+    "rlmesh.numpy.realtime.Host",
+    "rlmesh.numpy.realtime.Meta",
+    "rlmesh.numpy.realtime.Observation",
+    "rlmesh.numpy.realtime.Part",
+    "rlmesh.numpy.realtime.Rate",
+    "rlmesh.numpy.realtime.Resume",
+    "rlmesh.numpy.realtime.Robot",
+    "rlmesh.numpy.realtime.RunMode",
+    "rlmesh.numpy.realtime.Safe",
+    "rlmesh.numpy.realtime.SessionException",
+    "rlmesh.numpy.realtime.SessionLost",
+    "rlmesh.numpy.realtime.SessionRecorder",
+    "rlmesh.numpy.realtime.SessionRefused",
+    "rlmesh.numpy.realtime.StartSkipped",
+    "rlmesh.numpy.realtime.Step",
+    "rlmesh.numpy.realtime.Tick",
+    "rlmesh.numpy.realtime.actions",
+    "rlmesh.numpy.realtime.drive",
+    "rlmesh.numpy.realtime.inputs",
+    "rlmesh.numpy.realtime.parse_address",
+    "rlmesh.numpy.realtime.parts",
+    "rlmesh.numpy.realtime.read_recording",
+    "rlmesh.numpy.realtime.results",
+    "rlmesh.params.MissingParamError",
+    "rlmesh.params.PARAM_METADATA_KEY",
+    "rlmesh.params.Param",
+    "rlmesh.params.ParamError",
+    "rlmesh.params.ParamSpec",
+    "rlmesh.params.UnknownParamError",
+    "rlmesh.params.Vector",
+    "rlmesh.predict_seed",
+    "rlmesh.realtime.BindingRefused",
+    "rlmesh.realtime.BindingTable",
+    "rlmesh.realtime.BoardData",
+    "rlmesh.realtime.Clock",
+    "rlmesh.realtime.Command",
+    "rlmesh.realtime.Controller",
+    "rlmesh.realtime.Host",
+    "rlmesh.realtime.Meta",
+    "rlmesh.realtime.Observation",
+    "rlmesh.realtime.Part",
+    "rlmesh.realtime.Rate",
+    "rlmesh.realtime.Resume",
+    "rlmesh.realtime.Robot",
+    "rlmesh.realtime.RunMode",
+    "rlmesh.realtime.Safe",
+    "rlmesh.realtime.SessionException",
+    "rlmesh.realtime.SessionLost",
+    "rlmesh.realtime.SessionRecorder",
+    "rlmesh.realtime.SessionRefused",
+    "rlmesh.realtime.StartSkipped",
+    "rlmesh.realtime.Step",
+    "rlmesh.realtime.Tick",
+    "rlmesh.realtime.actions.custom",
+    "rlmesh.realtime.actions.gripper",
+    "rlmesh.realtime.actions.hand",
+    "rlmesh.realtime.actions.joints",
+    "rlmesh.realtime.actions.pose",
+    "rlmesh.realtime.actions.switch",
+    "rlmesh.realtime.actions.value",
+    "rlmesh.realtime.actions.velocity",
+    "rlmesh.realtime.actions.wrench",
+    "rlmesh.realtime.drive",
+    "rlmesh.realtime.inputs.camera",
+    "rlmesh.realtime.inputs.custom",
+    "rlmesh.realtime.inputs.depth",
+    "rlmesh.realtime.inputs.gripper",
+    "rlmesh.realtime.inputs.hand",
+    "rlmesh.realtime.inputs.imu",
+    "rlmesh.realtime.inputs.joints",
+    "rlmesh.realtime.inputs.of",
+    "rlmesh.realtime.inputs.pose",
+    "rlmesh.realtime.inputs.reward",
+    "rlmesh.realtime.inputs.success",
+    "rlmesh.realtime.inputs.switch",
+    "rlmesh.realtime.inputs.tactile",
+    "rlmesh.realtime.inputs.text",
+    "rlmesh.realtime.inputs.value",
+    "rlmesh.realtime.inputs.velocity",
+    "rlmesh.realtime.inputs.wrench",
+    "rlmesh.realtime.lerobot.export",
+    "rlmesh.realtime.parse_address",
+    "rlmesh.realtime.parts.Camera",
+    "rlmesh.realtime.parts.Custom",
+    "rlmesh.realtime.parts.Depth",
+    "rlmesh.realtime.parts.Gripper",
+    "rlmesh.realtime.parts.Hand",
+    "rlmesh.realtime.parts.Imu",
+    "rlmesh.realtime.parts.Joints",
+    "rlmesh.realtime.parts.Pose",
+    "rlmesh.realtime.parts.Reward",
+    "rlmesh.realtime.parts.Success",
+    "rlmesh.realtime.parts.Switch",
+    "rlmesh.realtime.parts.Tactile",
+    "rlmesh.realtime.parts.Text",
+    "rlmesh.realtime.parts.Value",
+    "rlmesh.realtime.parts.Velocity",
+    "rlmesh.realtime.parts.Wrench",
+    "rlmesh.realtime.parts.array",
+    "rlmesh.realtime.read_recording",
+    "rlmesh.realtime.results.ChunkTiming",
+    "rlmesh.realtime.results.ClockRefusal",
+    "rlmesh.realtime.results.ControllerStats",
+    "rlmesh.realtime.results.DatagramEnd",
+    "rlmesh.realtime.results.DatagramRelay",
+    "rlmesh.realtime.results.EdgeClockRefusal",
+    "rlmesh.realtime.results.EdgeStats",
+    "rlmesh.realtime.results.Episode",
+    "rlmesh.realtime.results.Event",
+    "rlmesh.realtime.results.HandBack",
+    "rlmesh.realtime.results.Health",
+    "rlmesh.realtime.results.Held",
+    "rlmesh.realtime.results.HostLink",
+    "rlmesh.realtime.results.InferencePendingEvent",
+    "rlmesh.realtime.results.InputLostEvent",
+    "rlmesh.realtime.results.InputStats",
+    "rlmesh.realtime.results.Link",
+    "rlmesh.realtime.results.LinkRun",
+    "rlmesh.realtime.results.LockstepStats",
+    "rlmesh.realtime.results.NoticeEvent",
+    "rlmesh.realtime.results.ParkEvent",
+    "rlmesh.realtime.results.PathTime",
+    "rlmesh.realtime.results.Published",
+    "rlmesh.realtime.results.RateDriftEvent",
+    "rlmesh.realtime.results.ReboundEvent",
+    "rlmesh.realtime.results.RunStats",
+    "rlmesh.recorder.EpisodeRecord",
+    "rlmesh.recorder.MediaRef",
+    "rlmesh.recorder.Recorder",
+    "rlmesh.recorder.ResultSet",
+    "rlmesh.recorder.SCHEMA",
+    "rlmesh.recorder.WorkloadRecord",
+    "rlmesh.run",
+    "rlmesh.sanitize_metadata",
+    "rlmesh.serve.main",
+    "rlmesh.serve.serve_model",
+    "rlmesh.serve.startup_marks",
+    "rlmesh.specs.EnvContract",
+    "rlmesh.torch.EnvFactory",
+    "rlmesh.torch.Model",
+    "rlmesh.torch.RemoteEnv",
+    "rlmesh.torch.RemoteModel",
+    "rlmesh.torch.RemoteVectorEnv",
+    "rlmesh.torch.SandboxBuild",
+    "rlmesh.torch.SandboxEnv",
+    "rlmesh.torch.SandboxInfo",
+    "rlmesh.torch.SandboxModel",
+    "rlmesh.torch.SandboxRuntime",
+    "rlmesh.torch.SandboxVectorEnv",
+    "rlmesh.torch.TorchValue",
+    "rlmesh.torch.as_tensor",
+    "rlmesh.torch.ensure_available",
+    "rlmesh.torch.from_tensor",
+    "rlmesh.torch.realtime.BindingRefused",
+    "rlmesh.torch.realtime.BindingTable",
+    "rlmesh.torch.realtime.BoardData",
+    "rlmesh.torch.realtime.Clock",
+    "rlmesh.torch.realtime.Command",
+    "rlmesh.torch.realtime.Controller",
+    "rlmesh.torch.realtime.Host",
+    "rlmesh.torch.realtime.Meta",
+    "rlmesh.torch.realtime.Observation",
+    "rlmesh.torch.realtime.Part",
+    "rlmesh.torch.realtime.Rate",
+    "rlmesh.torch.realtime.Resume",
+    "rlmesh.torch.realtime.Robot",
+    "rlmesh.torch.realtime.RunMode",
+    "rlmesh.torch.realtime.Safe",
+    "rlmesh.torch.realtime.SessionException",
+    "rlmesh.torch.realtime.SessionLost",
+    "rlmesh.torch.realtime.SessionRecorder",
+    "rlmesh.torch.realtime.SessionRefused",
+    "rlmesh.torch.realtime.StartSkipped",
+    "rlmesh.torch.realtime.Step",
+    "rlmesh.torch.realtime.Tick",
+    "rlmesh.torch.realtime.actions",
+    "rlmesh.torch.realtime.drive",
+    "rlmesh.torch.realtime.inputs",
+    "rlmesh.torch.realtime.parse_address",
+    "rlmesh.torch.realtime.parts",
+    "rlmesh.torch.realtime.read_recording",
+    "rlmesh.torch.realtime.results",
+    "rlmesh.torch.space_from_spec",
+    "rlmesh.types.BatchPredictContext",
+    "rlmesh.types.EnvTarget",
+    "rlmesh.types.HasAddress",
+    "rlmesh.types.LocalEnvTarget",
+    "rlmesh.types.PredictContext",
+    "rlmesh.types.ViewArg"
+  ]
 }

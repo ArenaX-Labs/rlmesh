@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use rlmesh_adapters::v1::{Value, split_chunk};
 
 use super::adapt::{annotate_predict_error, inputs_summary};
-use crate::model::predict_fn::PredictFn;
+use crate::model::predict_fn::{Corner, PredictFn, Preprocessed};
 use crate::model::types::EpisodeInfo;
 use crate::{Error, Result};
 
@@ -34,6 +34,67 @@ fn warn_key(episode: Option<&EpisodeInfo>) -> String {
         None => "route:".to_string(),
     }
 }
+pub(super) fn corner_for(predict: &dyn PredictFn, horizon: u32) -> Corner {
+    if horizon > 1 && predict.has_chunk_batch() {
+        Corner::PredictChunkBatch
+    } else if horizon > 1 && predict.has_chunk() {
+        Corner::PredictChunk
+    } else if predict.has_batch() {
+        Corner::PredictBatch
+    } else {
+        Corner::Predict
+    }
+}
+
+/// One corner call's inputs: as assembled, or as the model's preprocess stage left them.
+pub(super) enum Inputs {
+    Raw(Vec<Value>),
+    Batch(Preprocessed),
+    Lanes(Vec<Preprocessed>),
+}
+
+fn check_rows(episodes: &[EpisodeInfo], num_envs: usize) -> Result<()> {
+    if episodes.len() != num_envs {
+        return Err(Error::model(format!(
+            "predict carries {} episode rows for {num_envs} lanes; episode identity \
+             is row-aligned with the observation",
+            episodes.len()
+        )));
+    }
+    Ok(())
+}
+
+/// The preprocess stage of one corner call, when the model has one for `corner`.
+pub(super) fn preprocess_corner(
+    predict: &Arc<dyn PredictFn>,
+    corner: Corner,
+    inputs: Vec<Value>,
+    episodes: &[EpisodeInfo],
+    num_envs: usize,
+) -> Result<Inputs> {
+    check_rows(episodes, num_envs)?;
+    if !predict.preprocesses(corner) {
+        return Ok(Inputs::Raw(inputs));
+    }
+    if corner.is_batched() {
+        return predict
+            .preprocess(corner, inputs, episodes)
+            .map(Inputs::Batch);
+    }
+    inputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, input)| {
+            predict.preprocess(
+                corner,
+                vec![input],
+                episodes.get(index..=index).unwrap_or(&[]),
+            )
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Inputs::Lanes)
+}
+
 pub(super) fn dispatch_corners(
     predict: &Arc<dyn PredictFn>,
     inputs: Vec<Value>,
@@ -42,74 +103,140 @@ pub(super) fn dispatch_corners(
     num_envs: usize,
     short_chunk_warned: &ShortChunkWarned,
 ) -> Result<Vec<Vec<Value>>> {
-    let native_chunk = predict.native_chunk();
-    if episodes.len() != num_envs {
-        return Err(Error::model(format!(
-            "predict carries {} episode rows for {num_envs} lanes; episode identity \
-             is row-aligned with the observation",
-            episodes.len()
-        )));
+    check_rows(episodes, num_envs)?;
+    let corner = corner_for(predict.as_ref(), horizon);
+    call_corner(
+        predict,
+        corner,
+        Inputs::Raw(inputs),
+        episodes,
+        horizon,
+        num_envs,
+        short_chunk_warned,
+    )
+}
+
+fn one(mut values: Vec<Value>, corner: Corner) -> Result<Value> {
+    match (values.pop(), values.is_empty()) {
+        (Some(value), true) => Ok(value),
+        _ => Err(Error::model(format!(
+            "{} returned {} results for one lane",
+            corner.name(),
+            values.len() + 1
+        ))),
     }
-    if horizon > 1 && predict.has_chunk_batch() {
-        let chunks = predict.predict_chunk_batch(inputs, horizon, episodes)?;
-        if chunks.len() != num_envs {
-            return Err(Error::model(format!(
-                "predict_chunk_batch returned {} chunks for {num_envs} lanes",
-                chunks.len()
-            )));
+}
+
+pub(super) fn call_corner(
+    predict: &Arc<dyn PredictFn>,
+    corner: Corner,
+    inputs: Inputs,
+    episodes: &[EpisodeInfo],
+    horizon: u32,
+    num_envs: usize,
+    short_chunk_warned: &ShortChunkWarned,
+) -> Result<Vec<Vec<Value>>> {
+    let native_chunk = predict.native_chunk();
+    let chunked = |index: usize, chunk: Value| {
+        take_prefix(
+            split_chunk(chunk).map_err(Error::from_apply)?,
+            horizon,
+            native_chunk,
+            short_chunk_warned,
+            &warn_key(episodes.get(index)),
+        )
+    };
+    let lane_episodes = |index: usize| episodes.get(index..=index).unwrap_or(&[]);
+    match corner {
+        Corner::PredictChunkBatch | Corner::PredictBatch => {
+            let outputs = match inputs {
+                Inputs::Raw(inputs) if corner == Corner::PredictChunkBatch => {
+                    predict.predict_chunk_batch(inputs, horizon, episodes)?
+                }
+                Inputs::Raw(inputs) => predict.predict_batch(inputs, episodes)?,
+                Inputs::Batch(preprocessed) => {
+                    predict.predict_preprocessed(corner, preprocessed, horizon, episodes)?
+                }
+                Inputs::Lanes(_) => {
+                    return Err(Error::Internal(format!(
+                        "{} was preprocessed per lane",
+                        corner.name()
+                    )));
+                }
+            };
+            if outputs.len() != num_envs {
+                let what = if corner == Corner::PredictBatch {
+                    "actions"
+                } else {
+                    "chunks"
+                };
+                return Err(Error::model(format!(
+                    "{} returned {} {what} for {num_envs} lanes",
+                    corner.name(),
+                    outputs.len()
+                )));
+            }
+            if corner == Corner::PredictBatch {
+                return Ok(outputs.into_iter().map(|action| vec![action]).collect());
+            }
+            outputs
+                .into_iter()
+                .enumerate()
+                .map(|(index, chunk)| chunked(index, chunk))
+                .collect()
         }
-        chunks
-            .into_iter()
-            .enumerate()
-            .map(|(index, chunk)| {
-                take_prefix(
-                    split_chunk(chunk).map_err(Error::from_apply)?,
-                    horizon,
-                    native_chunk,
-                    short_chunk_warned,
-                    &warn_key(episodes.get(index)),
-                )
-            })
-            .collect::<Result<Vec<_>>>()
-    } else if horizon > 1 && predict.has_chunk() {
-        inputs
-            .into_iter()
-            .enumerate()
-            .map(|(index, input)| -> Result<Vec<Value>> {
-                let chunk = predict
-                    .predict_chunk(input, horizon, episodes.get(index))?
-                    .ok_or_else(|| {
-                        Error::model(
-                            "model reports a chunk corner (has_chunk) but predict_chunk \
-                             returned None",
-                        )
-                    })?;
-                take_prefix(
-                    split_chunk(chunk).map_err(Error::from_apply)?,
-                    horizon,
-                    native_chunk,
-                    short_chunk_warned,
-                    &warn_key(episodes.get(index)),
-                )
-            })
-            .collect::<Result<Vec<_>>>()
-    } else if predict.has_batch() {
-        let actions = predict.predict_batch(inputs, episodes)?;
-        if actions.len() != num_envs {
-            return Err(Error::model(format!(
-                "predict_batch returned {} actions for {num_envs} lanes",
-                actions.len()
-            )));
+        Corner::PredictChunk | Corner::Predict => {
+            let finish = |index: usize, output: Result<Value>| -> Result<Vec<Value>> {
+                let output = output?;
+                if corner == Corner::Predict {
+                    Ok(vec![output])
+                } else {
+                    chunked(index, output)
+                }
+            };
+            match inputs {
+                Inputs::Raw(inputs) => inputs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, input)| {
+                        let output = if corner == Corner::Predict {
+                            predict.predict(input, episodes.get(index))
+                        } else {
+                            predict
+                                .predict_chunk(input, horizon, episodes.get(index))
+                                .and_then(|chunk| {
+                                    chunk.ok_or_else(|| {
+                                        Error::model(
+                                            "model reports a chunk corner (has_chunk) but \
+                                             predict_chunk returned None",
+                                        )
+                                    })
+                                })
+                        };
+                        finish(index, output)
+                    })
+                    .collect(),
+                Inputs::Lanes(preprocessed) => preprocessed
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, preprocessed)| {
+                        let output = predict
+                            .predict_preprocessed(
+                                corner,
+                                preprocessed,
+                                horizon,
+                                lane_episodes(index),
+                            )
+                            .and_then(|values| one(values, corner));
+                        finish(index, output)
+                    })
+                    .collect(),
+                Inputs::Batch(_) => Err(Error::Internal(format!(
+                    "{} was preprocessed as a batch",
+                    corner.name()
+                ))),
+            }
         }
-        Ok(actions.into_iter().map(|action| vec![action]).collect())
-    } else {
-        inputs
-            .into_iter()
-            .enumerate()
-            .map(|(index, input)| -> Result<Vec<Value>> {
-                Ok(vec![predict.predict(input, episodes.get(index))?])
-            })
-            .collect::<Result<Vec<_>>>()
     }
 }
 

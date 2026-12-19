@@ -18,7 +18,12 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "docs/specs/language-parity/manifest.toml"
-OUTPUT = ROOT / "crates/rlmesh/tests/parity_defaults.rs"
+OUTPUT = (
+    ROOT
+    / tomllib.loads((ROOT / "registry.toml").read_text())["api"]["rust"][
+        "parity_defaults"
+    ]
+)
 
 
 def options_defaults(manifest):

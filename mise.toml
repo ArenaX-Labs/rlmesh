@@ -1,9 +1,5 @@
-[vars]
-fenced_test = "rlmesh-tether/board,rlmesh-cockpit/collect,rlmesh-session-core/fleet,rlmesh-session/fleet,rlmesh-session/gateway,rlmesh-cli/fleet,rlmesh-device/fleet"
-fenced_lint = "rlmesh-tether/board,rlmesh-cockpit/collect,rlmesh-session-core/fleet,rlmesh-session/fleet,rlmesh-session/gateway,rlmesh-cli/fleet,rlmesh-device/fleet,rlmesh-python/fleet"
-
 [tools]
-rust = { version = "1.99", components = "rustfmt,clippy" }
+rust = { version = "1.99", components = "rustfmt,clippy,rust-analyzer" }
 
 python = "3.11"
 uv = "0.12"
@@ -28,12 +24,12 @@ cmake = "4.4"
 
 prek = "0.5"
 
-fnox = "1.36"
-
 watchexec = "2.7"
 
 sccache = "0.18"
 "github:nextest-rs/nextest" = { version = "0.9", version_prefix = "cargo-nextest-" }
+"github:sourcefrog/cargo-mutants" = { version = "27", os = ["linux", "windows"] }
+"cargo:cargo-mutants" = { version = "27", os = ["macos"] }
 
 [settings]
 python.uv_venv_auto = "create|source"
@@ -43,111 +39,41 @@ task.run_auto_install = false
 UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
 UV_CACHE_DIR = "{{ env.XDG_CACHE_HOME | default(value=env.HOME ~ '/.cache') }}/uv"
 CARGO_HTTP_MULTIPLEXING = "false"
-RUSTC_WRAPPER = "{% if env.RLMESH_SCCACHE | default(value='1') != '0' %}sccache{% endif %}"
-_.source = "scripts/dev/depot-cache-env.sh"
 
-[tasks."setup"]
-description = "Install tools, Python dev dependencies, and git hooks"
-depends = ["setup:python", "setup:hooks"]
+[tasks.setup]
+description = "Sync the Python dev environment and install the git hooks (run `mise install` first)"
+depends = ["setup:python"]
+run = "prek install --hook-type pre-commit --hook-type post-merge --hook-type post-checkout"
 
 [tasks."setup:python"]
 description = "Sync the Python dev environment, rebuilding the in-tree extension when a source or the commit changed"
 run = "uv sync --group dev"
 
-[tasks."setup:python:release"]
-description = "Install additional Python interpreters used for release wheel builds"
-run = "mise install python@3.10"
-
-[tasks."setup:hooks"]
-description = "Install git hooks"
-run = "prek install --hook-type pre-commit --hook-type post-merge --hook-type post-checkout"
-
-[tasks."setup:rust:targets"]
-description = "Install Rust targets used for release wheel builds"
-run = "rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-msvc"
-
-[tasks."fmt"]
-description = "Format all source files"
-depends = ["fmt:rust", "fmt:python", "fmt:proto", "fmt:config", "fmt:cxx"]
-
-[tasks."fmt:rust"]
-description = "Format Rust code"
-run = "cargo fmt --all"
-
-[tasks."fmt:python"]
-description = "Format Python code"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff format"]
-
-[tasks."fmt:proto"]
-description = "Format Protobuf definitions"
-run = "buf format -w"
-
-[tasks."fmt:config"]
-description = "Format Markdown, TOML, YAML, and JSON files with oxfmt"
-run = "git ls-files -z --cached --others --exclude-standard -- '*.md' '*.toml' '*.yml' '*.yaml' '*.json' '*.jsonc' | xargs -0 oxfmt --write"
-
-[tasks."fmt:check"]
-description = "Check formatting without modifying files"
-depends = [
-  "fmt:check:rust",
-  "fmt:check:python",
-  "fmt:check:proto",
-  "fmt:check:config",
-  "fmt:check:cxx",
+[tasks.fix]
+description = "Apply safe clippy and ruff fixes, then format"
+run = [
+  "CARGO_TARGET_DIR=target/clippy CARGO_INCREMENTAL=0 cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --allow-no-vcs -- -D warnings",
+  ".venv/bin/ruff check --fix",
+  "mise run fmt",
 ]
 
-[tasks."fmt:check:rust"]
-description = "Check Rust formatting"
-run = "cargo fmt --all --check"
-
-[tasks."fmt:check:python"]
-description = "Check Python formatting"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff format --check"]
-
-[tasks."fmt:cxx"]
-description = "Format the C/C++ bindings and examples (clang-format)"
-run = "clang-format -i crates/rlmesh-capi/include/*.h* crates/rlmesh-capi/examples/*.c crates/rlmesh-capi/examples/*.cpp tests/parity/*.c tests/parity/*.cpp integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.h integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.cpp integrations/unreal/RLMesh/Tests/*.cpp integrations/unity/Tests~/step_client.cpp csharp/tests/init.c csharp/tests/Benchmark/runner.cpp integrations/arduino/src/*.h integrations/arduino/src/*/* integrations/arduino/test/* integrations/esp32/src/*.h integrations/esp32/transport/*.h integrations/esp32/transport/*.c integrations/esp32/src/*.cpp integrations/esp32/test/*.c crates/rlmesh-device/include/*.h"
-
-[tasks."fmt:check:cxx"]
-description = "Check the C/C++ binding and example formatting"
-run = "clang-format --dry-run --Werror crates/rlmesh-capi/include/*.h* crates/rlmesh-capi/examples/*.c crates/rlmesh-capi/examples/*.cpp tests/parity/*.c tests/parity/*.cpp integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.h integrations/unreal/RLMesh/Source/RLMeshUnreal/*/*.cpp integrations/unreal/RLMesh/Tests/*.cpp integrations/unity/Tests~/step_client.cpp csharp/tests/init.c csharp/tests/Benchmark/runner.cpp integrations/arduino/src/*.h integrations/arduino/src/*/* integrations/arduino/test/* integrations/esp32/src/*.h integrations/esp32/transport/*.h integrations/esp32/transport/*.c integrations/esp32/src/*.cpp integrations/esp32/test/*.c crates/rlmesh-device/include/*.h"
-
-[tasks."fmt:check:proto"]
-description = "Check Protobuf formatting"
-run = "buf format -d --exit-code"
-
-[tasks."fmt:check:config"]
-description = "Check Markdown, TOML, YAML, and JSON formatting with oxfmt"
-run = "git ls-files -z --cached --others --exclude-standard -- '*.md' '*.toml' '*.yml' '*.yaml' '*.json' '*.jsonc' | xargs -0 oxfmt --check"
-
-[tasks."fix"]
-description = "Apply safe auto-fixes and format all source files"
-depends = ["fix:rust", "fix:python", "fmt"]
-
-[tasks."fix:rust"]
-description = "Apply safe Rust fixes"
-env = { CARGO_TARGET_DIR = "target/clippy", CARGO_INCREMENTAL = "0" }
-run = "cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --allow-no-vcs -- -D warnings"
-
-[tasks."fix:python"]
-description = "Apply safe Python lint fixes"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff check --fix"]
-
-[tasks."lint"]
+[tasks.lint]
 description = "Lint source files without modifying them"
 depends = ["lint:rust", "lint:python", "lint:proto", "lint:spelling", "lint:deps"]
 
 [tasks."lint:rust"]
-description = "Lint Rust code, and again with the unreleased features (fleet, gateway) on"
+description = "Lint Rust code (again with the fenced features of registry.toml on) and build its docs with warnings denied"
 env = { CARGO_TARGET_DIR = "target/clippy", CARGO_INCREMENTAL = "0" }
 run = [
   "cargo clippy --workspace --all-targets -- -D warnings",
-  "cargo clippy --workspace --all-targets --features {{vars.fenced_lint}} -- -D warnings",
+  "cargo clippy --workspace --all-targets --features $(python tools/registry.py get fenced.gateway.features --sep ,) -- -D warnings",
+  "cargo clippy --workspace --all-targets --features $(python tools/registry.py get fenced.hybrid.features --sep ,) -- -D warnings",
+  "CARGO_TARGET_DIR=target RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --lib",
 ]
 
 [tasks."lint:python"]
 description = "Lint Python code"
-run = ["python scripts/dev/python_synced.py", "uv run --no-sync ruff check"]
+run = ".venv/bin/ruff check"
 
 [tasks."lint:proto"]
 description = "Lint Protobuf definitions"
@@ -158,24 +84,11 @@ description = "Check spelling in source files"
 run = "typos"
 
 [tasks."lint:deps"]
-description = "Check Rust dependency licenses, bans, sources, and unused dependencies"
-run = ["mise run lint:deps:deny", "mise run lint:deps:unused"]
-
-[tasks."lint:deps:audit"]
-description = "Check Rust dependency advisories (RustSec; not in the check gate)"
-run = "cargo deny check advisories"
-
-[tasks."lint:deps:deny"]
-description = "Check Rust dependency licenses, bans, and sources"
-run = "cargo deny check licenses bans sources"
-
-[tasks."lint:deps:duplicates"]
-description = "Report duplicate Rust dependency versions without failing"
-run = "cargo tree -d --workspace"
-
-[tasks."lint:deps:unused"]
-description = "Check for unused Rust dependencies"
-run = "cargo machete --with-metadata crates python/rlmesh/rust"
+description = "Check Rust dependency licenses, bans and sources, and for unused dependencies"
+run = [
+  "cargo deny check licenses bans sources",
+  "cargo machete --with-metadata $(python tools/registry.py crate-dirs)",
+]
 
 [tasks."deps:outdated"]
 description = "Report outdated mise tools, Rust crates, and Python dependencies without changing anything"
@@ -185,238 +98,238 @@ run = [
   "echo '==> Python direct dependencies'; uv tree --outdated --depth 1 --all-groups | grep 'latest:' || echo 'all up to date'",
 ]
 
-[tasks."typecheck"]
-description = "Typecheck all supported language bindings"
-depends = ["typecheck:python"]
-
-[tasks."typecheck:python"]
+[tasks.typecheck]
 description = "Typecheck Python code"
 run = "uv run basedpyright"
 
-[tasks."docs:rust:check"]
-description = "Build Rust library docs with warnings denied"
-env = { RUSTDOCFLAGS = "-D warnings" }
-run = "cargo doc --workspace --no-deps --lib"
+[tasks.check]
+description = "Run every non-mutating check: formatting, lint, policy, cross-language parity and capability tags"
+depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:parity", "check:capabilities"]
 
-[tasks."stubs:generate"]
-description = "Generate native Python stubs"
-run = "cargo run --manifest-path python/rlmesh/rust/Cargo.toml --features stub-gen --bin stub_gen"
-
-[tasks."stubs:check"]
-description = "Check generated native Python stubs without modifying files"
-run = "cargo run --manifest-path python/rlmesh/rust/Cargo.toml --features stub-gen --bin stub_gen -- --check"
-
-[tasks."policy:check"]
-description = "Check rlmesh.toml, artifact versions, and compatibility constants"
+[tasks."check:policy"]
+description = "Check registry.toml, release versions, the test-code rules and baselines, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
 run = [
-  "python scripts/check_rlmesh_policy.py --selfcheck",
-  "python scripts/check_rlmesh_policy.py",
-  "python scripts/release.py --check",
+  "python tools/policy/check_rlmesh_policy.py",
+  "python tools/policy/protocol_baseline.py verify",
+  "python tools/policy/protocol_baseline.py breaking",
+  "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen -- --check",
 ]
 
-[tasks."protocol:baseline-regen"]
-description = "Re-snapshot a governed realtime protocol baseline"
-run = "python scripts/protocol_baseline.py regen"
-
-[tasks."protocol:baseline-verify"]
-description = "Verify live protos are byte-identical to the frozen generation baseline"
-run = "python scripts/protocol_baseline.py verify"
-
-[tasks."protocol:breaking"]
-description = "Check live protos for wire-breaking changes against the immutable release tag"
-run = "python scripts/protocol_baseline.py breaking"
-
-[tasks."check"]
-description = "Run non-mutating verification checks"
-depends = [
-  "fmt:check",
-  "lint",
-  "typecheck",
-  "docs:rust:check",
-  "stubs:check",
-  "policy:check",
-  "protocol:baseline-verify",
-  "protocol:breaking",
-  "parity:check",
+[tasks."check:parity"]
+description = "Check the reviewed Stable Python to Rust/C/C++ parity manifest"
+run = [
+  "uv run pytest tools/rlmesh_api_surface/tests -q",
+  "uv run python -m rlmesh_api_surface.parity",
+  "uv run pytest tests/parity/test_defaults_generator.py -q",
+  "uv run python tests/parity/generate_defaults.py --check",
 ]
 
-[tasks."test"]
-description = "Run Rust tests, Python unit/integration tests, and the C/C++ binding smoke + e2e"
-depends = ["test:rust", "test:python", "test:cxx"]
+[tasks."check:capabilities"]
+description = "Check every public Python module is listed and every export names a catalogued conformance capability or is pending"
+run = "uv run python -m rlmesh_api_surface.capabilities"
+
+[tasks."check:csharp"]
+description = "Check generated interop and both C# assembly surfaces"
+run = "python csharp/tools/run.py check"
+
+[tasks."check:csharp:interop"]
+description = "Check the generated C# interop for staleness"
+run = "python csharp/tools/run.py interop-check"
+
+[tasks."check:javascript:wasm"]
+description = "Check the built .wasm imports only wasm-bindgen glue (no env/WASI) and stays under 112 KiB gzip"
+run = "node javascript/tools/check-wasm.mjs javascript/pkg/rlmesh_bg.wasm --max-gzip 114688"
+
+[tasks."typecheck:javascript"]
+description = "Typecheck javascript (and the browser example) with strict tsc --noEmit"
+depends = ["setup:javascript"]
+dir = "{{ config_root }}/javascript"
+run = "npx tsc --noEmit -p ."
+
+[tasks."generate:python"]
+description = "Generate native Python stubs"
+run = "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen"
+
+[tasks."generate:csharp"]
+description = "Generate internal C# P/Invoke declarations from rlmesh.h (accepts --check)"
+run = "python csharp/tools/run.py generate"
+
+[tasks.test]
+description = "Run Rust tests, Python unit/integration tests, the Python and Rust conformance run, and the C/C++ binding smoke + e2e"
+depends = ["test:rust", "test:python", "conformance", "test:cpp"]
+
+[tasks.conformance]
+description = "Run the conformance scenarios for every measured binding, check each binding file, and print the table; --help lists the replay, random-seed, fix and write options"
+wait_for = ["setup:python", "test:rust"]
+run = "uv run python -m conformance.driver"
+
+[tasks."test:affected"]
+description = "Run the tests a change can affect since its base (--base, RLMESH_AFFECTED_BASE, the upstream, else origin/main); pass --dry-run to see the selection"
+run = "python tools/dev/affected.py"
+
+[tasks."test:mutants"]
+description = "Mutate the lines a change touched since test:affected's base in the [mutants] crates of registry.toml and fail if a mutant survives; pass --dry-run to list the mutants, --file PATH to mutate whole files"
+env = { NEXTEST_PROFILE = "mutants" }
+run = "python tools/dev/mutants.py"
 
 [tasks."test:ci"]
-depends = ["parity:fixtures"]
-description = "Everything CI tests: test + API surface + perf budgets + examples + system harness + installed-wheel system profile against a freshly built local wheel"
+description = "Everything CI tests: test (with the conformance run), API surface, examples, tool and system-harness tests, slow Rust tests, this tree against the last release from PyPI, and the installed-wheel system profile against a freshly built local wheel"
 run = [
   "mise run test",
   "mise run test:python:api-surface",
-  "mise run test:python:perf",
   "mise run test:rust:slow",
   "mise run test:python:examples",
   "mise run test:system:harness",
-  "mise run build:python:local",
+  "mise run test:tools",
+  "mise run test:python:wire-previous",
+  "mise run build:python",
   "mise run test:system",
 ]
 
-[tasks."test:cxx:pkg"]
-description = "Build the C/C++ package, then build the C++ smoke against the INSTALLED package (pkg-config + find_package) and run it end-to-end vs a live env"
-dir = "{{ config_root }}"
-file = "scripts/test-cxx-pkg.sh"
+[tasks.ci]
+description = "Run what a pull request's CI job runs: check, test:ci and the C/C++ package verification"
+run = ["mise run check", "mise run test:ci", "mise run test:cpp:package"]
 
 [tasks."test:rust"]
 description = "Run Rust workspace tests and doctests"
 wait_for = ["setup:python"]
-run = '''
+run = """
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" &&
-  cargo nextest run --workspace --all-targets -E 'not (binary(parity_fixtures) | binary(parity_defaults))' &&
-  cargo nextest run -p rlmesh-tether -p rlmesh-cockpit -p rlmesh-session-core -p rlmesh-session -p rlmesh-cli -p rlmesh-device --all-targets --features {{vars.fenced_test}} &&
+  cargo nextest run --workspace --all-targets &&
+  cargo nextest run $(python tools/registry.py get fenced.gateway.crates --flag=-p) --all-targets --features $(python tools/registry.py get fenced.gateway.features --sep ,) --no-tests=fail -E "$(python tools/registry.py get fenced.gateway.filter)" &&
+  cargo nextest run $(python tools/registry.py get fenced.hybrid.crates --flag=-p) --all-targets --features $(python tools/registry.py get fenced.hybrid.features --sep ,) --no-tests=fail -E "$(python tools/registry.py get fenced.hybrid.filter)" &&
   cargo test --workspace --doc
-'''
+"""
 
 [tasks."test:rust:slow"]
 description = "Run the Rust tests ignored as slow (tens of seconds of wall clock each)"
 run = "cargo nextest run -p rlmesh-session --test slow_peer --run-ignored only"
 
-[tasks."test:affected"]
-description = "Run tests for crates changed since origin/main (and their dependents); pass --base REF or --dry-run"
-run = 'mise run dev:heavy -- python scripts/dev/affected.py {{arg(name="args", var=true, required=false)}}'
-
 [tasks."test:python"]
 description = "Run Python unit, integration, and conformance tests plus the authoring-import guard"
 depends = ["setup:python"]
-run = "uv run pytest python/rlmesh/tests/unit python/rlmesh/tests/integration python/rlmesh/tests/conformance python/rlmesh/tests/test_no_authoring_import.py -q"
+run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance python/tests/test_no_authoring_import.py -q -n 4 --dist loadfile"
 
 [tasks."test:python:unit"]
 description = "Run Python unit tests"
-run = "uv run pytest python/rlmesh/tests/unit -q"
+run = "uv run pytest python/tests/unit -q -n 4 --dist loadfile"
 
 [tasks."test:python:integration"]
 description = "Run Python integration tests"
-run = "uv run pytest python/rlmesh/tests/integration -q"
+run = "uv run pytest python/tests/integration -q -n 4 --dist loadfile"
 
 [tasks."test:python:conformance"]
 description = "Run Python conformance gates: adapter-spec vectors (cross-engine parity) and Gymnasium (served envs behave as plain gymnasium, over lockstep)"
-run = "uv run pytest python/rlmesh/tests/conformance -q"
-
-[tasks."test:python:perf"]
-description = "Run the Python wall-clock budgets (pytest marker perf), which the other runs leave out"
-run = "uv run pytest python/rlmesh/tests -m perf -q"
+run = "uv run pytest python/tests/conformance -q -n 4 --dist loadfile"
 
 [tasks."test:python:api-surface"]
 description = "Run Python API surface tests"
-run = "uv run pytest python/rlmesh/tests/api_surface -q"
+run = "uv run pytest python/tests/api_surface -q"
 
 [tasks."test:python:wire-previous"]
-description = "Run a live session between this tree and the last release (from PyPI) and check that a wire revision change refuses both ways by name"
-run = "uv run pytest python/rlmesh/tests/release -q"
+description = "Run this tree against the last release (from PyPI) and check that a session wire or pair revision change is named by each side that can tell, on the robot session and the env path"
+run = "uv run pytest python/tests/release -q"
+
+[tasks."test:python:mujoco"]
+description = "Run the Gymnasium conformance gate's MuJoCo rows with the mujoco dependency group, installed from uv.lock for this run only"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+requirements=target/mujoco-requirements.txt
+mkdir -p target
+uv export --frozen --only-group mujoco --no-emit-workspace --no-hashes --no-header --no-annotate -o "$requirements" >/dev/null
+uv run --with-requirements "$requirements" python -c "import mujoco"
+uv run --with-requirements "$requirements" pytest python/tests/conformance/test_gym_conformance.py -q -k "test_a_gymnasium_env_steps_as_it_does_unserved and v5"
+"""
 
 [tasks."test:python:examples"]
 description = "Run the headless example programs end to end"
-run = "uv run pytest python/rlmesh/tests/examples -q"
+run = "uv run pytest python/tests/examples -q"
 
-[tasks."test:js"]
-description = "Build the wasm and the JS package, then run every browser gate: wasm tests under Node, the .wasm import/size check, strict tsc, JS unit tests"
-depends = ["build:js"]
+[tasks."test:tools"]
+description = "Run the tests of the repo tools (tools/dev, tools/policy)"
+run = "uv run pytest tools/tests -q"
+
+[tasks."test:cpp:package"]
+description = "Build the C/C++ package, then build the C++ smoke against the INSTALLED package (pkg-config + find_package) and run it end-to-end vs a live env"
+dir = "{{ config_root }}"
+file = "cpp/tools/test-package.sh"
+
+[tasks."test:csharp"]
+description = "Check C# interop and run ABI, ownership and Python interoperability tests"
+run = "python csharp/tools/run.py test"
+
+[tasks."test:csharp:aot"]
+description = "Publish the serving harness with NativeAOT and drive it from Python"
+run = "python csharp/tools/run.py aot"
+
+[tasks.bench]
+description = "Time the env step between two pinned processes, in Rust and through Python, against a raw socket floor; print the table and rewrite docs/bench/env-step.md (pass -- --help for subsets and --profile)"
+depends = ["setup:python"]
+run = "python tools/bench/env_step.py"
+
+[tasks."bench:csharp"]
+description = "Measure C# allocation gates and five interleaved advisory C++ timing batches"
+run = "python csharp/tools/run.py bench --timing"
+
+[tasks."test:javascript"]
+description = "Build the wasm and the JS package, then run every browser gate: wasm tests under Node, the .wasm import check and its 112 KiB gzip budget, strict tsc, JS unit tests"
+depends = ["build:javascript"]
 run = [
-  "mise run test:js:wasm",
-  "mise run check:js:wasm",
-  "mise run typecheck:js",
-  "mise run test:js:unit",
+  "mise run test:javascript:wasm",
+  "mise run check:javascript:wasm",
+  "mise run typecheck:javascript",
+  "mise run test:javascript:unit",
 ]
 
-[tasks."check:js:wasm"]
-description = "Check the built .wasm imports only wasm-bindgen glue (no env/WASI) and stays under 112 KiB gzip"
-run = "node scripts/check-wasm.mjs javascript/rlmesh/pkg/rlmesh_bg.wasm --max-gzip 114688"
+[tasks."test:javascript:unit"]
+description = "Run javascript's unit tests under Node (fake Workers and sockets)"
+depends = ["setup:javascript"]
+dir = "{{ config_root }}/javascript"
+run = "node tests/run.mjs"
 
-[tasks."typecheck:js"]
-description = "Typecheck javascript/rlmesh (and the browser example) with strict tsc --noEmit"
-depends = ["setup:js"]
-dir = "{{ config_root }}/javascript/rlmesh"
-run = "npx tsc --noEmit -p ."
-
-[tasks."test:js:unit"]
-description = "Run javascript/rlmesh's unit tests under Node (fake Workers and sockets)"
-depends = ["setup:js"]
-dir = "{{ config_root }}/javascript/rlmesh"
-run = "node test/run.mjs"
-
-[tasks."build:js:native"]
-description = "Build the Node/Electron native addon (javascript/rlmesh/native, profile node) into javascript/rlmesh/dist/rlmesh.{platform}-{arch}.node"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-cargo build --manifest-path javascript/Cargo.toml --profile node -p rlmesh-node
-target_dir="$(cargo metadata --manifest-path javascript/Cargo.toml --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
-for lib in "$target_dir"/node/{librlmesh_node.so,librlmesh_node.dylib,rlmesh_node.dll}; do
-  [ -f "$lib" ] && break
-done
-out="javascript/rlmesh/dist/rlmesh.$(node -p 'process.platform + "-" + process.arch').node"
-mkdir -p javascript/rlmesh/dist
-cp "$lib" "$out"
-echo "$out $(wc -c <"$out" | tr -d ' ') bytes"
-'''
-
-[tasks."test:js:native"]
-description = "Run javascript/rlmesh's native tests: a Node host, robots and policies in one session over the addon (the twin of test_v2_session.py)"
-depends = ["setup:js"]
+[tasks."test:javascript:native"]
+description = "Run javascript's native tests: a Node host, robots and controllers in one session over the addon (the twin of test_v2_session.py)"
+depends = ["setup:javascript"]
 run = [
-  "mise run build:js:native",
-  "cd javascript/rlmesh && node build.mjs --node-only",
-  "node javascript/rlmesh/test/run.mjs --native",
-  "node examples/node/hold.mjs > /dev/null",
+  "mise run build:javascript:native",
+  "cd javascript && node build.mjs --node-only",
+  "node javascript/tests/run.mjs --native",
+  "node examples/javascript/node/hold.mjs > /dev/null",
 ]
 
-[tasks."bench:js:native"]
-description = "Benchmark the Node binding against Python's rlmesh.realtime: a 1 kHz robot loop and a 50 Hz policy with a camera, in one process each (BENCH_SECONDS, default 10)"
-depends = ["setup:js"]
+[tasks."bench:javascript:native"]
+description = "Benchmark the Node binding against Python's rlmesh.realtime: a 1 kHz robot loop and a 50 Hz controller with a camera, in one process each (BENCH_SECONDS, default 10)"
+depends = ["setup:javascript"]
 run = [
-  "mise run build:js:native",
-  "cd javascript/rlmesh && node build.mjs --node-only",
-  "node javascript/rlmesh/bench/session.mjs",
-  "uv run python javascript/rlmesh/bench/session.py",
+  "mise run build:javascript:native",
+  "cd javascript && node build.mjs --node-only",
+  "node javascript/bench/session.mjs",
+  "uv run python javascript/bench/session.py",
 ]
 
-[tasks."demo:web"]
-description = "Run the browser example: the example robot and the gateway, serving examples/web on http://127.0.0.1:18080/ (open the #t= URL it prints)"
-run = ["mise run build:js --demo", "bash examples/web/run.sh"]
+[tasks."test:system"]
+description = "Run installed-artifact system scenarios against python/dist (basic profile; pass -- --profile NAME for another)"
+run = "uv run rlmesh-system run"
 
 [tasks."test:system:harness"]
 description = "Run system test runner and fixture tests"
-run = "uv run pytest tools/rlmesh_system/tests tools/rlmesh_system_fixtures/tests -q"
+run = "uv run pytest tests/system/harness/tests tests/system/fixtures/tests -q"
 
 [tasks."test:system:list"]
 description = "List installed-artifact system profiles and scenarios"
 run = "uv run rlmesh-system list"
 
-[tasks."test:system"]
-description = "Run basic installed-artifact system scenarios against python/rlmesh/dist"
-run = "uv run rlmesh-system run"
-
 [tasks."test:system:heavy"]
-description = "Run heavy installed-artifact system scenarios against python/rlmesh/dist"
+description = "Run heavy installed-artifact system scenarios against python/dist"
 run = "uv run rlmesh-system run --profile heavy"
-
-[tasks."perf:baseline"]
-description = "Capture the local tensor-conversion performance baseline (perf profile)"
-run = [
-  "uv run rlmesh-system run --profile perf --kind artifact",
-  "bash -c 'cp \"$(ls -t target/python-validation/reports/validation-*.json | head -1)\" target/python-validation/perf-baseline.json && echo baseline=target/python-validation/perf-baseline.json'",
-]
-
-[tasks."perf:check"]
-description = "Re-run the perf profile and fail on drift against the local baseline"
-run = "uv run rlmesh-system run --profile perf --kind artifact --baseline target/python-validation/perf-baseline.json --fail-on-regression"
 
 [tasks."test:system:clean"]
 description = "Remove installed-artifact system venvs, logs, and reports"
 run = "uv run rlmesh-system clean"
 
-[tasks."cockpit"]
-description = "Open the cockpit on a running v2 session or a recording: mise run cockpit -- ADDRESS | --replay FILE"
-run = 'cargo run --release -p rlmesh-cockpit -- {{arg(name="args", var=true)}}'
-
-[tasks."build"]
-description = "Build local Rust workspace and current-platform Python wheels"
+[tasks.build]
+description = "Build the Rust workspace and the current-platform Python wheels"
 run = ["mise run build:rust", "mise run build:python"]
 
 [tasks."build:rust"]
@@ -424,81 +337,37 @@ description = "Build Rust workspace"
 run = "cargo build --workspace"
 
 [tasks."build:python"]
-description = "Build current-platform Python wheels"
-run = ["mise run stubs:generate", "mise run build:python:local"]
-
-[tasks."build:python:local"]
-description = "Build current-platform Python wheels"
+description = "Build and check the current-platform Python wheels (cp310 and cp311-abi3) into python/dist"
 run = [
-  "mise run setup:python:release",
+  "mise install python@3.10",
   "mise run build:python:wheel local",
-  "python scripts/check_python_wheels.py python/rlmesh/dist --allow-local-platform-tags",
+  "python python/tools/check_python_wheels.py python/dist --allow-local-platform-tags",
 ]
 
-[tasks."release:python:wheels"]
-description = "Build release Python wheels supported by the current host"
-env = { RLMESH_RELEASE_BUILD = "1" }
-run = "case \"$(uname -s)\" in Darwin) mise run release:python:wheels:macos ;; Linux) mise run release:python:wheels:linux ;; *) echo 'unsupported release wheel host; use macOS for macOS wheels or Linux for Linux/Windows wheels' >&2; exit 1 ;; esac"
+[tasks."build:javascript:native"]
+description = "Build the Node/Electron native addon (javascript/native, profile node) into javascript/dist/rlmesh.{platform}-{arch}.node"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+cargo build --profile node -p rlmesh-node
+target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+for lib in "$target_dir"/node/{librlmesh_node.so,librlmesh_node.dylib,rlmesh_node.dll}; do
+  [ -f "$lib" ] && break
+done
+out="javascript/dist/rlmesh.$(node -p 'process.platform + "-" + process.arch').node"
+mkdir -p javascript/dist
+cp "$lib" "$out"
+echo "$out $(wc -c <"$out" | tr -d ' ') bytes"
+"""
 
-[tasks."release:python:clean"]
-description = "Remove previously built Python wheels before a release wheel build"
-run = "rm -f python/rlmesh/dist/rlmesh-*.whl"
-
-[tasks."release:python:wheels:macos"]
-description = "On macOS, prepare and build the macOS arm64/x86_64 wheels"
-env = { RLMESH_RELEASE_BUILD = "1" }
-run = [
-  "test \"$(uname -s)\" = Darwin || { echo 'macOS wheels require a macOS host with Xcode Command Line Tools (xcrun)' >&2; exit 1; }",
-  "mise run release:python:prepare",
-  "status=0; mise run release:python:build:macos-all || status=1; mise run release:python:check:macos || status=1; exit $status",
-]
-
-[tasks."release:python:wheels:linux"]
-description = "On Linux, prepare and build the Linux/Windows cross-build wheel matrix"
-env = { RLMESH_RELEASE_BUILD = "1" }
-run = [
-  "test \"$(uname -s)\" = Linux || { echo 'Linux and Windows release wheels should be built from a Linux host' >&2; exit 1; }",
-  "mise run release:python:prepare",
-  "status=0; for task in release:python:build:linux-all release:python:build:windows-all; do mise run \"$task\" || status=1; done; mise run release:python:check:linux-windows || status=1; exit $status",
-]
-
-[tasks."release:python:prepare"]
-description = "Clean dist, install release Python/Rust targets, and generate stubs"
-run = [
-  "mise run release:python:clean",
-  "mise run setup:python:release",
-  "mise run setup:rust:targets",
-  "mise run stubs:generate",
-]
-
-[tasks."release:python:build:macos-all"]
-description = "Build macOS arm64 then x86_64 wheels on a Darwin host"
-run = "status=0; for target in macos-arm macos-x86; do mise run build:python:wheel \"$target\" || status=1; done; exit $status"
-
-[tasks."release:python:build:linux-all"]
-description = "Build Zig-backed Linux glibc/musl x86_64 and aarch64 wheels"
-run = "status=0; for target in linux-x86 linux-arm linux-musl-x86 linux-musl-arm; do mise run build:python:wheel \"$target\" || status=1; done; exit $status"
-
-[tasks."release:python:build:windows-all"]
-description = "Build Zig-backed Windows x86_64 wheels"
-run = "mise run build:python:wheel windows"
-
-[tasks."release:python:check:linux-windows"]
-description = "Strictly validate the Linux/Windows release wheel matrix"
-run = "python scripts/check_python_wheels.py python/rlmesh/dist --platform-set linux-windows"
-
-[tasks."release:python:check:macos"]
-description = "Strictly validate the macOS release wheel matrix"
-run = "python scripts/check_python_wheels.py python/rlmesh/dist --platform-set macos ${RLMESH_MACOS_CLI:+--require-bundled-cli}"
+[tasks."demo:web"]
+description = "Run the browser example: the example robot and the gateway, serving examples/javascript/web on http://127.0.0.1:18080/ (open the #t= URL it prints)"
+run = ["mise run build:javascript --demo", "bash examples/javascript/web/run.sh"]
 
 [tasks."release:rust:package"]
-description = "Verify Rust crate packages without publishing"
+description = "Verify the published Rust crates' packages without publishing"
 env = { RLMESH_RELEASE_BUILD = "1" }
-run = 'rm -rf target/package-cargo-home/registry/*/-*; CARGO_HOME="$PWD/target/package-cargo-home" cargo package --workspace --allow-dirty --exclude rlmesh-python'
-
-[tasks."release:artifacts:licenses"]
-description = "Validate release artifact license files before publishing"
-run = "python scripts/check_release_artifact_licenses.py"
+run = 'rm -rf target/package-cargo-home/registry/*/-*; CARGO_HOME="$PWD/target/package-cargo-home" cargo package $(python tools/registry.py publish-order --flag=-p) --allow-dirty'
 
 [tasks."release:check"]
 description = "Run the local release gate without publishing"
@@ -507,81 +376,21 @@ run = [
   "mise run check",
   "mise run test:ci",
   "mise run release:rust:package",
-  "mise run release:artifacts:licenses",
+  "python tools/release/check_release_artifact_licenses.py",
   "mise run test:system:heavy",
   "mise run test:python:floors",
-  "mise run test:python:wire-previous",
+  "mise run test:python:mujoco",
   "mise run test:sandbox:docker --require",
 ]
 
 [tasks.bump]
 description = "Bump the version across every manifest (X.Y.Z or X.Y.Z-{alpha,beta,rc}.N)"
-run = 'python scripts/bump_version.py {{arg(name="version")}}'
+run = "python tools/release/bump_version.py"
 
 [tasks."changelog:draft"]
 description = "Append draft Unreleased changelog bullets from commits since the last release tag"
-run = "python scripts/changelog_draft.py"
+run = "python tools/release/changelog_draft.py"
 
 [tasks.release]
 description = "Release driver: bump, gate, tag (pass args after --, e.g. -- 0.2.0 --dry-run)"
-run = 'python scripts/release.py {{arg(name="version", var=true)}}'
-
-[tasks."parity:check"]
-description = "Check the reviewed Stable Python to Rust/C/C++ parity manifest"
-run = [
-  "uv run pytest tools/rlmesh_api_surface/tests -q",
-  "uv run python -m rlmesh_api_surface.parity",
-  "uv run pytest tests/parity/test_defaults_generator.py -q",
-]
-
-[tasks."csharp:interop:generate"]
-description = "Generate internal C# P/Invoke declarations from rlmesh.h"
-run = "mise run dev:heavy -- python csharp/tools/run.py generate"
-
-[tasks."csharp:interop:check"]
-description = "Check the generated C# interop for staleness"
-run = "mise run dev:heavy -- python csharp/tools/run.py interop-check"
-
-[tasks."csharp:generate"]
-description = "Generate C# interop (accepts --check)"
-run = 'mise run dev:heavy -- python csharp/tools/run.py generate {{arg(name="args", var=true, required=false)}}'
-
-[tasks."check:csharp"]
-description = "Check generated interop and both C# assembly surfaces"
-run = "mise run dev:heavy -- python csharp/tools/run.py check"
-
-[tasks."csharp:check"]
-description = "Alias for check:csharp"
-depends = ["check:csharp"]
-
-[tasks."test:csharp"]
-description = "Check C# interop and run ABI, ownership and Python interoperability tests"
-run = "mise run dev:heavy -- python csharp/tools/run.py test"
-
-[tasks."csharp:pack"]
-description = "Build NuGet and symbol packages from available release native assets"
-usage = 'flag "--require-all" help="Require every released native RID"'
-run = '''
-if [ "${usage_require_all:-false}" = true ]; then set -- --require-all; else set --; fi
-mise run dev:heavy -- python csharp/tools/run.py pack "$@"
-'''
-
-[tasks."csharp:upm"]
-description = "Assemble the prebuilt Unity UPM package"
-usage = 'flag "--require-all" help="Require every released native RID"'
-run = '''
-if [ "${usage_require_all:-false}" = true ]; then set -- --require-all; else set --; fi
-mise run dev:heavy -- python csharp/tools/run.py upm "$@"
-'''
-
-[tasks."test:csharp:package"]
-description = "Verify package structure and a fresh NuGet consumer driven by Python"
-run = "mise run dev:heavy -- python csharp/tools/run.py package-test"
-
-[tasks."test:csharp:aot"]
-description = "Publish the serving harness with NativeAOT and drive it from Python"
-run = "mise run dev:heavy -- python csharp/tools/run.py aot"
-
-[tasks."bench:csharp"]
-description = "Measure C# allocation gates and five interleaved advisory C++ timing batches"
-run = "mise run dev:heavy -- python csharp/tools/run.py bench --timing"
+run = "python tools/release/release.py"

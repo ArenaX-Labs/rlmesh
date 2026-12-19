@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rlmesh_session_core::auth::address::{base32, unbase32};
-use rlmesh_session_core::auth::pairing::{
+use rlmesh_protocol::auth::address::{base32, unbase32};
+use rlmesh_protocol::auth::pairing::{
     self, ApproveError, Approved, Handled, PairError, Pairing, Pairings, Pending, Progress,
 };
-use rlmesh_session_core::auth::{Credential, HostIdentity};
-use rlmesh_session_core::crypto::{Rng, Sas, StaticKeypair};
+use rlmesh_protocol::auth::{Credential, HostIdentity};
+use rlmesh_protocol::crypto::{Rng, Sas, StaticKeypair};
 use tokio_util::sync::CancellationToken;
 use zenoh::Wait;
 use zenoh::query::{ConsolidationMode, Query};
@@ -40,7 +40,7 @@ fn pair_failed(err: PairError) -> SessionError {
 }
 
 /// Pairs this machine with the rlmeshd at `base` as `name`, of `kind`
-/// ([`pairing::MACHINE`], or [`pairing::BROWSER`] for a browser token):
+/// ([`pairing::MACHINE`], or another kind this build pairs):
 /// `show` gets the code to type on the robot (`rlmesh pair approve`), and
 /// the result arrives once the owner has.
 ///
@@ -55,7 +55,7 @@ pub async fn pair(
     kind: &'static str,
     mut show: impl FnMut(Sas),
 ) -> Result<Paired, SessionError> {
-    let key_error = |err: rlmesh_session_core::crypto::RngError| SessionError::Key(err.to_string());
+    let key_error = |err: rlmesh_protocol::crypto::RngError| SessionError::Key(err.to_string());
     let device = StaticKeypair::generate(&mut OsRng).map_err(key_error)?;
     let mut exchange = [0_u8; 16];
     OsRng.fill_bytes(&mut exchange).map_err(key_error)?;
@@ -396,4 +396,33 @@ pub fn paired_credential(dir: &Path, base: SocketAddr) -> Option<Credential> {
         .filter_map(|path| HostFile::read(path).ok())
         .find(|file| file.reaches(base))
         .map(|file| file.credential())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_file_reaches_a_base_only_at_one_of_its_addresses() {
+        let file = HostFile {
+            host_id: "h".into(),
+            host_key: [1; 32],
+            addresses: vec!["10.0.0.2:7447".into(), "127.0.0.1:9000".into()],
+            device: "laptop".into(),
+            device_key: Zeroizing::new([2; 32]),
+        };
+        let cases = [
+            ("127.0.0.1:9000", true),
+            ("10.0.0.2:7447", true),
+            ("127.0.0.1:7447", false),
+            ("10.0.0.3:7447", false),
+        ];
+        for (base, reaches) in cases {
+            assert_eq!(
+                file.reaches(base.parse().expect("address")),
+                reaches,
+                "{base}"
+            );
+        }
+    }
 }

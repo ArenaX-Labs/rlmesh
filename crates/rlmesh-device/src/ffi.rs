@@ -2,13 +2,11 @@
 
 use core::ffi::c_int;
 
-use rlmesh_session_core::crypto::{Rng, RngError};
+use rlmesh_protocol::crypto::{Rng, RngError};
 
 use crate::timing::{self, TimingError};
 
-mod provision;
 mod robot;
-pub use provision::*;
 pub use robot::*;
 
 /// Success.

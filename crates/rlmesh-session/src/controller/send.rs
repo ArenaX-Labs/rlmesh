@@ -1,0 +1,168 @@
+use crate::spec::Binding;
+use crate::spec::apply::{ApplyError, Value};
+use crate::spec::controller::ChunkStart;
+use crate::wire::{ChannelId, FieldSpec, InputRange};
+use bytes::Bytes;
+
+use crate::chunk::ChunkDraft;
+use crate::error::SessionError;
+
+use super::Controller;
+
+/// Why a chunk was not sent.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    /// `predict`'s output does not fit the binding.
+    #[error("{0}")]
+    Value(String),
+    /// The session refused it.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+impl From<ApplyError> for SendError {
+    fn from(err: ApplyError) -> Self {
+        Self::Value(err.0)
+    }
+}
+
+/// What happened to one action entry's chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// Sent with this seq.
+    Seq(u64),
+    /// Not sent: this controller does not hold the part's lease.
+    NoLease,
+    /// Not sent: the entry is dropped (`allow: drop`).
+    Dropped,
+}
+
+pub(super) struct Packed {
+    pub(super) entry: String,
+    pub(super) part: Option<(ChannelId, String)>,
+    pub(super) draft: ChunkDraft,
+    pub(super) fields: Vec<FieldSpec>,
+}
+
+impl Controller {
+    /// Packs `values` (one per action entry) and sends one chunk per
+    /// commanded part, computed from the snapshot taken at `snapshot_ns`
+    /// (session time) from the inputs `based_on`.
+    pub fn send(
+        &self,
+        values: &[(String, Value)],
+        based_on: &[InputRange],
+        snapshot_ns: i64,
+    ) -> Result<Vec<(String, Sent)>, SendError> {
+        let packed = self.pack(values, based_on, snapshot_ns)?;
+        let sent = self.publish(&packed)?;
+        Ok(packed.into_iter().map(|p| p.entry).zip(sent).collect())
+    }
+
+    pub(super) fn pack(
+        &self,
+        values: &[(String, Value)],
+        based_on: &[InputRange],
+        snapshot_ns: i64,
+    ) -> Result<Vec<Packed>, SendError> {
+        let binding = self.binding();
+        if let Some((entry, _)) = values
+            .iter()
+            .find(|(entry, _)| binding.action(entry).is_none())
+        {
+            return Err(SendError::Value(format!(
+                "{entry:?} is not an action of this controller (its actions: {})",
+                action_names(&binding)
+            )));
+        }
+        let mut packed = Vec::with_capacity(binding.actions.len());
+        for row in &binding.actions {
+            let Some(part) = &row.part else {
+                packed.push(Packed {
+                    entry: row.entry.clone(),
+                    part: None,
+                    draft: ChunkDraft::default(),
+                    fields: Vec::new(),
+                });
+                continue;
+            };
+            let value = values
+                .iter()
+                .find(|(entry, _)| *entry == row.entry)
+                .map(|(_, v)| v)
+                .ok_or_else(|| {
+                    SendError::Value(format!(
+                        "no value for action {:?} (expected {})",
+                        row.entry, row.delivers
+                    ))
+                })?;
+            let actions = Bytes::from(row.pack(value)?);
+            let t0_ns = match row.t0 {
+                ChunkStart::Snapshot => snapshot_ns,
+                ChunkStart::Send => self.participant.session_now_ns(),
+            };
+            packed.push(Packed {
+                entry: row.entry.clone(),
+                part: Some((part.channel, part.qualified())),
+                draft: ChunkDraft {
+                    based_on: based_on.to_vec(),
+                    t0_ns,
+                    dt_ns: u64::try_from(row.dt.as_nanos()).unwrap_or(u64::MAX),
+                    replace_from_ns: t0_ns,
+                    valid_until_ns: t0_ns
+                        .saturating_add(i64::try_from(row.valid.as_nanos()).unwrap_or(i64::MAX)),
+                    actions,
+                    tick: 0,
+                },
+                fields: part
+                    .command
+                    .as_ref()
+                    .map(|c| c.fields.clone())
+                    .unwrap_or_default(),
+            });
+        }
+        Ok(packed)
+    }
+
+    pub(super) fn publish(&self, packed: &[Packed]) -> Result<Vec<Sent>, SendError> {
+        let mut sent = Vec::with_capacity(packed.len());
+        for p in packed {
+            let Some((channel, _)) = &p.part else {
+                sent.push(Sent::Dropped);
+                continue;
+            };
+            let token = self
+                .leases
+                .group()
+                .lease(*channel, self.participant.clock().now_ns())
+                .map(|lease| lease.token);
+            let publishers = self.leases.publishers();
+            let outcome = match publishers
+                .get(channel)
+                .filter(|publisher| Some(publisher.token()) == token)
+            {
+                Some(publisher) => match publisher.send(p.draft.clone()) {
+                    Ok(seq) => Sent::Seq(seq),
+                    Err(SessionError::Key(_)) => Sent::NoLease,
+                    Err(err) => return Err(err.into()),
+                },
+                None => Sent::NoLease,
+            };
+            sent.push(outcome);
+        }
+        Ok(sent)
+    }
+}
+
+fn action_names(binding: &Binding) -> String {
+    let names: Vec<String> = binding
+        .actions
+        .iter()
+        .map(|a| format!("{:?}", a.entry))
+        .collect();
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
+}

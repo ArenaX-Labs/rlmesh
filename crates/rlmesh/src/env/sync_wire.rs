@@ -1,5 +1,6 @@
 //! The sync Gymnasium envs on the wire: each lane (or vector env) is driven
 //! on one thread for the server's life, and its values cross the wire's
+//! request/result shape here.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
@@ -10,7 +11,7 @@ use rlmesh_spaces::errors::EnvRuntimeError;
 use tokio::sync::oneshot;
 
 use super::batch::{encode_frame, first_item, stack_lanes, unstack_lanes};
-use super::legacy;
+use super::traits;
 use super::types::{
     CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
@@ -26,7 +27,8 @@ use crate::specs::EnvContract;
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
 
-pub(crate) const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
+/// The id a served env reports when it declares none.
+pub const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
 
 const AUTORESET_KEY: &str = "autoreset_mode";
 
@@ -270,7 +272,7 @@ fn frame_result(frame: Option<Value>) -> std::result::Result<RenderResult, EnvRu
 }
 
 #[async_trait]
-impl legacy::Env for SyncLane {
+impl traits::Env for SyncLane {
     fn observation_space(&self) -> &spaces::SpaceSpec {
         &self.shape.observation
     }
@@ -301,6 +303,23 @@ impl legacy::Env for SyncLane {
                 info: info_to_wire("reset", &info)?,
                 episode_id: None,
             })
+        })
+        .await
+    }
+
+    async fn plan(
+        &mut self,
+        actions: Vec<spaces::SpaceValue>,
+    ) -> std::result::Result<(), EnvRuntimeError> {
+        let action_space = self.shape.action.clone();
+        self.run("plan", move |env| {
+            let actions = actions
+                .into_iter()
+                .map(|action| space_codec::value_from_space(&action_space, action))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|err| EnvRuntimeError::InvalidValue(err.to_string()))?;
+            env.plan(&actions)
+                .map_err(|err| authored_failure("plan", &err))
         })
         .await
     }
@@ -405,9 +424,13 @@ fn vector_seed(seeds: Vec<i64>) -> Option<VectorSeed> {
 }
 
 #[async_trait]
-impl legacy::VectorEnv for SyncVector {
+impl traits::VectorEnv for SyncVector {
     fn observation_space(&self) -> &spaces::SpaceSpec {
         &self.observation
+    }
+
+    fn steps_off_runtime(&self) -> bool {
+        true
     }
 
     fn action_space(&self) -> &spaces::SpaceSpec {
@@ -520,5 +543,54 @@ impl legacy::VectorEnv for SyncVector {
                     .map_err(|err| authored_failure("close", &err))
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spaces::{Discrete, DiscreteOptions, Space};
+    use traits::Env as _;
+
+    struct Panics;
+
+    impl Env for Panics {
+        fn observation_space(&self) -> Space {
+            Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+        }
+        fn action_space(&self) -> Space {
+            Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+        }
+        fn reset(
+            &mut self,
+            _seed: Option<i64>,
+            _options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            Ok((Value::Int(0), InfoDict::new()))
+        }
+        fn step(&mut self, _action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            panic!("the env's step panicked");
+        }
+    }
+
+    async fn steps_twice(mut lane: SyncLane) {
+        for _ in 0..2 {
+            let error = lane.step(StepRequest::default()).await.unwrap_err();
+            assert_eq!(
+                error,
+                EnvRuntimeError::Runtime("step task panicked".to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_env_callback_is_a_runtime_error_and_the_lane_keeps_serving() {
+        let contract = env_contract_of(&Panics).unwrap();
+        steps_twice(SyncLane::new(Box::new(Panics), &contract).unwrap()).await;
+
+        let (lane, runner) = SyncLane::relayed(Box::new(Panics), &contract).unwrap();
+        let serving = std::thread::spawn(move || runner.run());
+        steps_twice(lane).await;
+        serving.join().unwrap();
     }
 }

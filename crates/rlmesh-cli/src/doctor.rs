@@ -1,14 +1,14 @@
 //! `rlmesh doctor` and `rlmesh bench`: run an image on this machine and probe
-//! it with `rlmesh::binding::doctor`, the served-peer checks.
+//! it with `rlmesh_doctor`, the served-peer checks.
 
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use rlmesh::binding::doctor::{
-    self, BenchOptions, CheckStatus, EnvProbeOptions, ModelProbeOptions, PROBE_REPORT, ProbeCheck,
-    ProbeReport, ProbeSubject,
+use rlmesh_doctor::{
+    self as doctor, BenchOptions, CheckStatus, EnvProbeOptions, ModelProbeOptions, PROBE_REPORT,
+    ProbeCheck, ProbeReport, ProbeSubject,
 };
 
 use crate::check::docker_inspect;

@@ -1,0 +1,269 @@
+{
+  "action_space": {
+    "dtype": "float32",
+    "high": [1.0],
+    "kind": "box",
+    "low": [-1.0],
+    "shape": [7]
+  },
+  "env_tags": {
+    "action": {
+      "clip": [-1.0, 1.0],
+      "components": [
+        {
+          "binary": false,
+          "dim": 3,
+          "encoding": null,
+          "range": null,
+          "role": "action/delta_eef_pos"
+        },
+        {
+          "binary": false,
+          "dim": 3,
+          "encoding": "axis_angle",
+          "range": null,
+          "role": "action/delta_eef_rot"
+        },
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": [-1.0, 1.0],
+          "role": "action/gripper"
+        }
+      ]
+    },
+    "observation": {
+      "agentview_image": {
+        "layout": "hwc",
+        "role": "image/primary",
+        "type": "image",
+        "upside_down": false
+      },
+      "instruction": {
+        "role": "text/instruction",
+        "type": "text"
+      },
+      "robot0_eef_pos": {
+        "encoding": null,
+        "range": null,
+        "role": "proprio/eef_pos",
+        "type": "state"
+      },
+      "robot0_eef_quat": {
+        "encoding": "quat_xyzw",
+        "range": null,
+        "role": "proprio/eef_rot",
+        "type": "state"
+      },
+      "robot0_eye_in_hand_image": {
+        "layout": "hwc",
+        "role": "image/wrist",
+        "type": "image",
+        "upside_down": false
+      },
+      "robot0_gripper_qpos": {
+        "encoding": null,
+        "range": null,
+        "role": "proprio/gripper",
+        "type": "state"
+      }
+    }
+  },
+  "expect": {
+    "action": {
+      "data": [0.10000000149011612, -0.20000000298023224, 0.30000001192092896, 1.0, -1.0, 0.0, 0.5],
+      "dtype": "float32",
+      "kind": "array",
+      "shape": [7]
+    },
+    "atol": 1e-6,
+    "payload": {
+      "data": {
+        "observation.images.image": {
+          "data": [139, 74, 229, 241, 169, 65, 6, 160, 149, 106, 38, 175],
+          "dtype": "uint8",
+          "kind": "array",
+          "shape": [2, 2, 3]
+        },
+        "observation.images.image2": {
+          "data": [188, 205, 175, 229, 98, 249, 10, 148, 95, 86, 147, 198],
+          "dtype": "uint8",
+          "kind": "array",
+          "shape": [2, 2, 3]
+        },
+        "observation.state": {
+          "data": [
+            -0.8905918598175049, -0.454670786857605, -0.9916465282440186, 0.1667037159204483,
+            3.714757204055786, -1.3642791509628296, 0.029999999329447746, -0.029999999329447746
+          ],
+          "kind": "list"
+        }
+      },
+      "kind": "map"
+    }
+  },
+  "kind": "apply",
+  "model_output": {
+    "data": [
+      0.10000000149011612, -0.20000000298023224, 0.30000001192092896, 1.7000000476837158,
+      -1.7000000476837158, 0.0, 0.5
+    ],
+    "dtype": "float32",
+    "kind": "array",
+    "shape": [7]
+  },
+  "model_spec": {
+    "input": {
+      "instruction": {
+        "container": "str",
+        "fill": null,
+        "role": "text/instruction",
+        "type": "text"
+      },
+      "observation.images.image": {
+        "dtype": "uint8",
+        "height": 2,
+        "layout": "hwc",
+        "lead_dims": 0,
+        "normalize": false,
+        "resample": "bilinear",
+        "role": "image/primary",
+        "type": "image",
+        "upside_down": false,
+        "width": 2
+      },
+      "observation.images.image2": {
+        "dtype": "uint8",
+        "height": 2,
+        "layout": "hwc",
+        "lead_dims": 0,
+        "normalize": false,
+        "resample": "bilinear",
+        "role": "image/wrist",
+        "type": "image",
+        "upside_down": false,
+        "width": 2
+      },
+      "observation.state": {
+        "components": [
+          "proprio/eef_pos",
+          {
+            "encoding": "axis_angle",
+            "role": "proprio/eef_rot"
+          },
+          "proprio/gripper"
+        ],
+        "container": "list",
+        "dtype": "float32",
+        "type": "state"
+      }
+    },
+    "output": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 3,
+          "encoding": null,
+          "range": null,
+          "role": "action/delta_eef_pos"
+        },
+        {
+          "binary": false,
+          "dim": 3,
+          "encoding": "axis_angle",
+          "range": null,
+          "role": "action/delta_eef_rot"
+        },
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": [-1.0, 1.0],
+          "role": "action/gripper"
+        }
+      ]
+    }
+  },
+  "observation": {
+    "data": {
+      "agentview_image": {
+        "data": [139, 74, 229, 241, 169, 65, 6, 160, 149, 106, 38, 175],
+        "dtype": "uint8",
+        "kind": "array",
+        "shape": [2, 2, 3]
+      },
+      "robot0_eef_pos": {
+        "data": [-0.8905918598175049, -0.454670786857605, -0.9916465282440186],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [3]
+      },
+      "robot0_eef_quat": {
+        "data": [
+          0.038605574518442154, 0.8602707386016846, -0.3159424364566803, -0.3982765972614288
+        ],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [4]
+      },
+      "robot0_eye_in_hand_image": {
+        "data": [188, 205, 175, 229, 98, 249, 10, 148, 95, 86, 147, 198],
+        "dtype": "uint8",
+        "kind": "array",
+        "shape": [2, 2, 3]
+      },
+      "robot0_gripper_qpos": {
+        "data": [0.029999999329447743, -0.029999999329447743],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [2]
+      }
+    },
+    "kind": "map"
+  },
+  "observation_space": {
+    "children": [
+      {
+        "dtype": "uint8",
+        "kind": "box",
+        "shape": [2, 2, 3]
+      },
+      {
+        "dtype": "unspecified",
+        "kind": "text"
+      },
+      {
+        "dtype": "float32",
+        "kind": "box",
+        "shape": [3]
+      },
+      {
+        "dtype": "float32",
+        "kind": "box",
+        "shape": [4]
+      },
+      {
+        "dtype": "uint8",
+        "kind": "box",
+        "shape": [2, 2, 3]
+      },
+      {
+        "dtype": "float32",
+        "kind": "box",
+        "shape": [2]
+      }
+    ],
+    "dtype": "unspecified",
+    "keys": [
+      "agentview_image",
+      "instruction",
+      "robot0_eef_pos",
+      "robot0_eef_quat",
+      "robot0_eye_in_hand_image",
+      "robot0_gripper_qpos"
+    ],
+    "kind": "dict"
+  }
+}

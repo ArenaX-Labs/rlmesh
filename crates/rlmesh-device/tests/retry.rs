@@ -27,9 +27,7 @@ fn robot(homes: &[(&str, u16)]) -> Box<Robot> {
         credential: Credential::new(StaticKeypair::from_private(&mut key), [7; 32]),
         robot_json: MAP.to_owned(),
         heartbeat_ms: 50,
-        lobby: false,
         homes: homes.iter().map(|(h, p)| ((*h).to_owned(), *p)).collect(),
-        home_id: "rlm-test".to_owned(),
     })
     .expect("a valid map")
 }
@@ -62,14 +60,14 @@ fn unanswered(robot: &mut Robot, now: u64) {
 fn a_retry_declares_its_subscriptions_again() {
     let mut robot = robot(&[("10.0.0.1", 7447)]);
     let first = robot.poll(0);
-    assert_eq!(declares(&first), (6, 1));
+    assert_eq!(declares(&first), (5, 1));
     robot.query_done(query(&first).expect("a query"), 0);
     assert_eq!(robot.phase(), Phase::Retry);
     assert_eq!(robot.fault(), Some(&Fault::NoReply));
 
     let retry = robot.poll(0);
     assert!(matches!(retry.first(), Some(Action::Reset)), "{retry:?}");
-    assert_eq!(declares(&retry), (6, 1));
+    assert_eq!(declares(&retry), (5, 1));
     assert_eq!(query(&retry), None, "it waits before asking again");
     assert!(query(&robot.poll(S)).is_some(), "it asks after a second");
 }
@@ -89,24 +87,13 @@ fn a_reply_that_isnt_the_hosts_state_does_not_end_the_attempt() {
 }
 
 #[test]
-fn the_home_keeps_one_found_address_besides_its_stored_ones() {
-    let mut robot = robot(&[("10.0.0.1", 7447)]);
+fn an_unanswered_home_address_moves_on_to_the_next_stored_one() {
+    let mut robot = robot(&[("10.0.0.1", 7447), ("10.0.0.2", 7447)]);
     unanswered(&mut robot, 0);
-    assert!(robot.home_unreachable());
-
-    robot.add_home("10.0.0.2", 7447, 0);
     assert_eq!(robot.host(), ("10.0.0.2", 7447));
     unanswered(&mut robot, 0);
     assert_eq!(robot.host(), ("10.0.0.1", 7447));
-    unanswered(&mut robot, 2 * S);
-    assert_eq!(robot.host(), ("10.0.0.2", 7447));
-
-    robot.add_home("10.0.0.3", 7447, 2 * S);
-    assert_eq!(robot.host(), ("10.0.0.3", 7447));
-    unanswered(&mut robot, 2 * S);
-    assert_eq!(robot.host(), ("10.0.0.1", 7447));
-    unanswered(&mut robot, 10 * S);
-    assert_eq!(robot.host(), ("10.0.0.3", 7447), "10.0.0.2 is gone");
+    assert_eq!(query(&robot.poll(0)), None, "a full round backs off");
 }
 
 fn deadline(now: u64) -> u64 {

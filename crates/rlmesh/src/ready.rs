@@ -43,13 +43,22 @@ impl Ready {
 
 /// A serve to announce once it can answer: the address it was asked to
 /// serve at, and the ready file to write ([`ready_file_from_env`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Announce {
     /// The address serving was asked for (`0.0.0.0:7447/env`).
     pub requested: String,
     /// Where to write the ready file.
     pub file: Option<PathBuf>,
     pub(crate) banner: Option<std::time::Instant>,
+}
+
+impl std::fmt::Debug for Announce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Announce")
+            .field("requested", &crate::address::redact(&self.requested))
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Announce {
@@ -218,6 +227,19 @@ fn hostname() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_announce_never_shows_the_key_of_its_requested_address() {
+        let (_, key) = rlmesh_session::address::launch_identity().unwrap();
+        let announce = Announce::from_env(&format!("127.0.0.1:7447/eval#{key}.naamy/env"));
+        let shown = format!("{announce:?}");
+        let key = key.to_string();
+        let (secret, host) = key.split_once('.').unwrap();
+        for part in [secret, host, ".naamy"] {
+            assert!(!shown.contains(part), "{shown}");
+        }
+        assert!(shown.contains("127.0.0.1:7447/eval#…/env"), "{shown}");
+    }
 
     #[test]
     fn a_narrow_bind_keeps_its_address() {

@@ -49,10 +49,10 @@ pub(crate) fn duration(value: f64, name: &str) -> Result<Duration, CapiError> {
         ))
     })
 }
-pub(crate) fn callback_error(kind: &str) -> Error {
+pub(crate) fn callback_error(kind: &str, status: i32) -> Error {
     let message = callback_message();
     let message = if message.is_empty() {
-        format!("{kind} callback failed")
+        format!("callback failed with status {status}")
     } else {
         message
     };

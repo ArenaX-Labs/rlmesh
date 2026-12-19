@@ -537,4 +537,68 @@ mod tests {
         );
         assert_eq!(Attempt::of(&spoofed, true), Attempt::Done);
     }
+    fn edge(robot: &str, channel: u32) -> EdgeCore {
+        let me = ParticipantId::new(robot).expect("id");
+        let mut part = crate::spec::normalise(
+            &me,
+            crate::wire::version::SPEC_VERSION,
+            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
+        )
+        .expect("part")
+        .remove(0);
+        part.channel = crate::wire::ChannelId(channel);
+        part.applied_channel = Some(crate::wire::ChannelId(channel + 1));
+        EdgeCore::new(vec![part], me, crate::edge::EdgeConfig::default()).expect("edge")
+    }
+
+    fn refusal(channel: u32) -> ClockRefusal {
+        ClockRefusal {
+            channel: crate::wire::ChannelId(channel),
+            participant: ParticipantId::new("ctl").expect("id"),
+            error_ns: 2,
+            bound_ns: 1,
+        }
+    }
+
+    #[test]
+    fn an_edges_report_replaces_its_own_parts_entries_and_keeps_the_other_edges() {
+        let report = EdgeReport::default();
+        assert!(report.timing().is_empty());
+        report.set_timing(&edge("robot", 1));
+        report.set_timing(&edge("robot", 1));
+        report.set_timing(&edge("robot", 3));
+        let channels: Vec<u32> = report.timing().iter().map(|t| t.channel.0).collect();
+        assert_eq!(channels, [1, 3]);
+
+        lock(&report.clock_refused).extend([refusal(1), refusal(3)]);
+        report.set_clock_refused(&edge("robot", 1));
+        assert_eq!(report.clock_refused(), [refusal(3)]);
+    }
+
+    #[test]
+    fn a_manual_view_serves_the_snapshot_last_set() {
+        let (feed, view) = AuthorityView::manual();
+        assert_eq!(view.current(), None);
+        let mut snapshot = crate::authority::Authority::new(
+            crate::wire::SessionId::new(),
+            crate::authority::AuthorityConfig::default(),
+        )
+        .snapshot(Vec::new(), 0);
+        snapshot.epoch = Epoch(4);
+        feed.set(snapshot.clone(), 7);
+        assert_eq!(view.current(), Some(snapshot));
+        assert_eq!((view.epoch(), view.observed_local_ns()), (Epoch(4), 7));
+    }
+
+    #[test]
+    fn every_local_latch_is_counted_and_a_clear_keeps_the_count() {
+        let latch = LocalLatch::default();
+        assert_eq!(latch.latches(), 0);
+        latch.latch(Reason::default());
+        latch.clear();
+        latch.latch(Reason::default());
+        assert_eq!(latch.latches(), 2);
+        latch.clear();
+        assert_eq!((latch.latches(), latch.is_latched()), (2, false));
+    }
 }

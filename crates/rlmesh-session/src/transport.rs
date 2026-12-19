@@ -9,7 +9,7 @@
 //!
 //! | Class | Zenoh priority | Reliability | Congestion | Express | Carries |
 //! |---|---|---|---|---|---|
-//! | [`TrafficClass::Control`] | RealTime | reliable | BLOCK | yes | liveliness, `ctl`, virtual ticks, the authority state, device views, key deliveries, heartbeats and echoes (those five DROP), chunks of `priority: control` parts |
+//! | [`TrafficClass::Control`] | RealTime | reliable | BLOCK | yes | liveliness, `ctl`, the authority state, device views, key deliveries, heartbeats and echoes (those five DROP), chunks of `priority: control` parts |
 //! | [`TrafficClass::Realtime`] | InteractiveHigh | best effort | DROP | yes | small state samples, chunks, `_applied` |
 //! | [`TrafficClass::Data`] | Data | best effort; reliable for events | DROP; BLOCK for events | no | small custom kinds, events, history replies |
 //! | [`TrafficClass::Bulk`] | DataLow | best effort | DROP | no | cameras, depth, large custom kinds |
@@ -18,7 +18,7 @@
 //! of every participant dials. Each key belongs to one class, so each class
 //! session subscribes only its own class's keys. [`stream_qos`] applies these
 //! settings per publisher; in a virtual-clock session every data stream is
-//! reliable with BLOCK (the tick barrier counts on seqs). Heartbeats, echoes
+//! reliable with BLOCK. Heartbeats, echoes
 //! and the host's state, views and key deliveries are DROP: a stale timing
 //! sample is worthless, the echo is sent from a transport callback that must
 //! never block, and the host's broadcasts are resent until they land.
@@ -29,7 +29,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::wire::codec::Encoded;
@@ -222,11 +222,13 @@ pub struct TransportTuning {
     pub open_timeout: Option<Duration>,
     /// The embedded host's link gate (Zenoh `usrpwd`).
     pub link: Option<LinkAuth>,
-    /// A listening host's bound on the bytes each accepted TCP link holds
-    /// unsent (`TCP_NOTSENT_LOWAT`, Linux only): a link that can't keep up
-    /// then waits in Zenoh's queues, where congestion control drops what is
-    /// stale, instead of in the socket. `None` leaves the kernel's default.
-    pub notsent_lowat: Option<u32>,
+    /// How long one reliable message may wait to be queued before Zenoh closes the link;
+    /// `None` keeps Zenoh's 5 s. The wait covers the whole message, not each batch, so a
+    /// large message on a slow link needs at least its size over the link's rate.
+    pub block_wait: Option<Duration>,
+    /// The largest message this side reassembles from a link's fragments; `None` keeps Zenoh's
+    /// 1 GiB. Zenoh drops a larger one fragment by fragment, never buffering it whole.
+    pub max_message_bytes: Option<usize>,
 }
 
 /// The `usrpwd` gate of an embedded host's links: the password
@@ -262,7 +264,8 @@ impl Default for TransportTuning {
             connect_timeout: None,
             open_timeout: None,
             link: None,
-            notsent_lowat: None,
+            block_wait: None,
+            max_message_bytes: None,
         }
     }
 }
@@ -452,6 +455,22 @@ pub fn zenoh_config(
             wait.as_micros().to_string(),
         )?;
     }
+    if let Some(wait) = tuning.block_wait {
+        set(
+            &mut config,
+            "transport/link/tx/queue/congestion_control/block/wait_before_close",
+            i64::try_from(wait.as_micros())
+                .unwrap_or(i64::MAX)
+                .to_string(),
+        )?;
+    }
+    if let Some(max) = tuning.max_message_bytes {
+        set(
+            &mut config,
+            "transport/link/rx/max_message_size",
+            max.to_string(),
+        )?;
+    }
     if let Some(link) = &tuning.link {
         set(
             &mut config,
@@ -514,7 +533,11 @@ impl std::fmt::Debug for Transport {
 impl Transport {
     /// Opens the sessions `config` describes, off the calling thread (see
     /// [`off_thread`]).
+    ///
+    /// # Errors
+    /// [`SessionError::Forked`] in a process forked from one that had opened a session.
     pub async fn open(config: &TransportConfig) -> Result<Self, SessionError> {
+        refuse_forked_child()?;
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) if multi_thread(&runtime) => {
                 let config = config.clone();
@@ -733,8 +756,32 @@ fn multi_thread(runtime: &tokio::runtime::Handle) -> bool {
     runtime.runtime_flavor() != tokio::runtime::RuntimeFlavor::CurrentThread
 }
 
+static OPENED_IN: OnceLock<u32> = OnceLock::new();
+
+/// Refuses to go on in a process forked from one that opened a session: the child inherits the
+/// runtimes' state but none of their threads, so whatever it awaits would wait forever. Call it
+/// before the first await of anything that connects.
+///
+/// # Errors
+/// [`SessionError::Forked`] in a process forked from one that had opened a session.
+pub fn refuse_forked_child() -> Result<(), SessionError> {
+    refuse_if_forked(&OPENED_IN, std::process::id())
+}
+
+fn refuse_if_forked(opened_in: &OnceLock<u32>, pid: u32) -> Result<(), SessionError> {
+    if *opened_in.get_or_init(|| pid) == pid {
+        Ok(())
+    } else {
+        Err(SessionError::Forked)
+    }
+}
+
 /// Opens a Zenoh session off the calling thread (see [`off_thread`]).
+///
+/// # Errors
+/// [`SessionError::Forked`] in a process forked from one that had opened a session.
 pub async fn open_session(config: zenoh::Config) -> Result<zenoh::Session, SessionError> {
+    refuse_forked_child()?;
     off_thread(move || zenoh::Wait::wait(zenoh::open(config)))
         .await?
         .map_err(SessionError::from)
@@ -758,7 +805,7 @@ async fn guard(sessions: &[zenoh::Session], config: &TransportConfig) -> Option<
             }
         }
     }
-    LinkGuard::start(ports, config.tuning.notsent_lowat).map(Arc::new)
+    LinkGuard::start(ports).map(Arc::new)
 }
 
 /// `n` `tcp/127.0.0.1:{port}` endpoints on ports that were free a moment
@@ -835,179 +882,4 @@ pub fn segmented_payload(segments: Vec<Bytes>) -> ZBytes {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_segmented_payload_is_its_segments_in_order_and_uncopied() {
-        let segments = vec![
-            Bytes::from_static(b"head"),
-            Bytes::from(vec![7_u8; 9000]),
-            Bytes::from_static(b"tail"),
-        ];
-        let payload = segmented_payload(segments.clone());
-        let sent: Vec<&[u8]> = payload.slices().collect();
-        assert_eq!(sent, segments);
-        for (sent, segment) in sent.iter().zip(&segments) {
-            assert_eq!(sent.as_ptr(), segment.as_ptr());
-        }
-        assert_eq!(
-            segmented_payload(vec![segments[1].clone()])
-                .slices()
-                .count(),
-            1
-        );
-        assert!(segmented_payload(Vec::new()).is_empty());
-    }
-
-    #[test]
-    fn tuning_lands_in_the_zenoh_config() {
-        let tuning = TransportTuning {
-            lease: Duration::from_millis(1500),
-            keep_alive: 3,
-            drop_wait: Some(Duration::from_micros(50)),
-            client: false,
-            connect_timeout: None,
-            open_timeout: Some(Duration::from_secs(25)),
-            link: None,
-            notsent_lowat: None,
-        };
-        let endpoints = Endpoints {
-            listen: vec!["tcp/127.0.0.1:0".into()],
-            connect: vec!["tcp/10.0.0.1:7447".into()],
-        };
-        let config = zenoh_config(&endpoints, &tuning).expect("every key is valid");
-        let get = |key: &str| config.get_json(key).expect(key);
-        assert_eq!(get("transport/link/tx/lease"), "1500");
-        assert_eq!(get("transport/link/tx/keep_alive"), "3");
-        assert_eq!(
-            get("transport/link/tx/queue/congestion_control/drop/wait_before_drop"),
-            "50"
-        );
-        assert!(get("connect/endpoints").contains("tcp/10.0.0.1:7447"));
-        assert_eq!(get("scouting/multicast/enabled"), "false");
-        assert_eq!(get("mode"), "\"peer\"");
-        assert_eq!(get("transport/unicast/open_timeout"), "25000");
-        assert_eq!(get("transport/link/tx/queue/size/interactive_high"), "16");
-        for other in ["control", "real_time", "data", "data_low"] {
-            assert_eq!(
-                get(&format!("transport/link/tx/queue/size/{other}")),
-                "2",
-                "{other} keeps Zenoh's default"
-            );
-        }
-
-        let client = TransportTuning {
-            client: true,
-            connect_timeout: Some(Duration::from_secs(2)),
-            ..TransportTuning::default()
-        };
-        let config = zenoh_config(&endpoints, &client).expect("every key is valid");
-        let get = |key: &str| config.get_json(key).expect(key);
-        assert_eq!(get("mode"), "\"client\"");
-        assert_eq!(get("listen/endpoints"), "[]");
-        assert!(get("connect/endpoints").contains("tcp/10.0.0.1:7447"));
-        assert_eq!(get("connect/timeout_ms"), "2000");
-    }
-
-    #[test]
-    fn every_class_dials_the_one_port_the_host_listens_on() {
-        let host = TransportConfig::host_tcp("0.0.0.0:7447".parse().expect("addr"));
-        let Layout::Shared(endpoints) = host.layout else {
-            panic!("one session");
-        };
-        assert_eq!(endpoints.listen, vec!["tcp/0.0.0.0:7447"]);
-        let joiner = TransportConfig::per_class_tcp("10.0.0.1:7500".parse().expect("addr"));
-        assert!(joiner.tuning.client);
-        let Layout::PerClass(classes) = joiner.layout else {
-            panic!("per class");
-        };
-        for class in &classes {
-            assert_eq!(class.connect, vec!["tcp/10.0.0.1:7500"]);
-            assert!(class.listen.is_empty());
-        }
-        assert_eq!(TrafficClass::of(ChannelPriority::Bulk), TrafficClass::Bulk);
-        assert_eq!(zenoh_priority(ChannelPriority::Control), Priority::RealTime);
-    }
-
-    #[test]
-    fn each_class_maps_to_the_spec_qos_and_events_are_reliable() {
-        let stream = |priority| StreamSpec {
-            channel: crate::wire::ChannelId(1),
-            owner: crate::wire::ParticipantId::new("robot").expect("id"),
-            path: "x".into(),
-            fields: Vec::new(),
-            layout: crate::wire::Layout::Text,
-            encoding: crate::wire::Encoding::Raw,
-            priority,
-            event: false,
-            max_age: None,
-            applied: false,
-        };
-        let control = TrafficClass::Control.qos();
-        assert_eq!(
-            (control.reliability, control.congestion, control.express),
-            (Reliability::Reliable, CongestionControl::Block, true)
-        );
-        let realtime = TrafficClass::Realtime.qos();
-        assert_eq!(
-            (
-                realtime.priority,
-                realtime.reliability,
-                realtime.congestion,
-                realtime.express
-            ),
-            (
-                Priority::InteractiveHigh,
-                Reliability::BestEffort,
-                CongestionControl::Drop,
-                true
-            )
-        );
-        let bulk = TrafficClass::Bulk.qos();
-        assert_eq!((bulk.priority, bulk.express), (Priority::DataLow, false));
-        let mut event = stream(ChannelPriority::Data);
-        assert_eq!(
-            stream_qos(&event, ClockMode::Wall).reliability,
-            Reliability::BestEffort
-        );
-        event.event = true;
-        let qos = stream_qos(&event, ClockMode::Wall);
-        assert_eq!(
-            (qos.reliability, qos.congestion, qos.priority),
-            (
-                Reliability::Reliable,
-                CongestionControl::Block,
-                Priority::Data
-            )
-        );
-        let camera = stream(ChannelPriority::Bulk);
-        assert_eq!(
-            stream_qos(&camera, ClockMode::Virtual).congestion,
-            CongestionControl::Block,
-            "virtual sessions block"
-        );
-    }
-
-    #[test]
-    fn payloads_become_bytes_without_a_copy_when_contiguous() {
-        let one = ZBytes::from(vec![1_u8, 2, 3]);
-        let bytes = payload_bytes(&one);
-        assert_eq!(&bytes[..], &[1, 2, 3]);
-        assert_eq!(
-            bytes.as_ptr(),
-            one.slices().next().expect("slice").as_ptr(),
-            "shares the buffer"
-        );
-        let gathered = frame_zbytes(Encoded {
-            segments: vec![
-                Bytes::from_static(&[1, 2]),
-                Bytes::from_static(&[3, 4]),
-                Bytes::from_static(&[5]),
-            ],
-        });
-        assert_eq!(gathered.slices().count(), 3, "segments are not merged");
-        assert_eq!(&payload_bytes(&gathered)[..], &[1, 2, 3, 4, 5]);
-        assert!(payload_bytes(&ZBytes::new()).is_empty());
-    }
-}
+mod tests;

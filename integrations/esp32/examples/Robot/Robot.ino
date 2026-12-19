@@ -7,6 +7,9 @@
 
 const char* kSsid = "your-wifi";
 const char* kPassword = "your-password";
+// The address `rlmesh host` prints, and this board's robot name.
+const char* kAddress = "192.168.1.20:7447#secret.hostkey";
+const char* kName = "gimbal-3";
 
 const int kPanPin = 18;
 const int kTiltPin = 19;
@@ -23,9 +26,7 @@ const char* const kPhases[] = {"reading the host",
                                "attaching",
                                "declaring parts",
                                "running",
-                               "retrying",
-                               "waiting for a run (lobby)",
-                               "stopped: another board has its name"};
+                               "retrying"};
 const char* const kFaults[] = {
     "",
     "no reply from the host",
@@ -35,7 +36,6 @@ const char* const kFaults[] = {
     "internal error",
 };
 
-rlmesh::Provisioning provisioning;
 rlmesh::Robot robot;
 auto servos = robot.add("servos", rlmesh::Joints<2>{
                                       .names = {"pan", "tilt"},
@@ -80,27 +80,14 @@ void setup() {
     Serial.print('.');
   }
   Serial.printf(" %s\n", WiFi.localIP().toString().c_str());
-  if (!provisioning.begin()) Serial.println("NVS failed: no device key");
-  join();
-}
-
-void join() {
-  bool latched = robot.estopLatched();
-  bool ok = robot.begin(provisioning);
-  if (latched) robot.estop("e-stop latched before a new home");
-  if (!provisioning.provisioned()) {
-    Serial.println("not provisioned: rlmesh devices provision --port <this port> --name gimbal-3");
-  } else if (!ok) {
-    Serial.println("the robot did not start");
-  }
+  if (!robot.begin(kAddress, kName)) Serial.println("the robot did not start: check kAddress");
 }
 
 void report() {
   rlmesh_device_robot_status_t s = robot.status();
   if (s.phase != lastPhase) {
     lastPhase = s.phase;
-    Serial.printf("%8lu ms  %s%s", (unsigned long)millis(), s.in_run ? "run: " : "",
-                  kPhases[s.phase < 8 ? s.phase : 5]);
+    Serial.printf("%8lu ms  %s", (unsigned long)millis(), kPhases[s.phase < 6 ? s.phase : 5]);
     if (s.fault != 0 && s.fault < 6) {
       Serial.printf(" (last: %s", kFaults[s.fault]);
       if (s.fault == 3) Serial.printf(", status %u", s.refused_status);
@@ -165,10 +152,6 @@ void estopButton() {
 }
 
 void loop() {
-  if (provisioning.poll(Serial)) {
-    Serial.println("provisioned");
-    join();
-  }
   robot.poll();
   estopButton();
   report();

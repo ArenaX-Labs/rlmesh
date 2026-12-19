@@ -1,14 +1,14 @@
-use crate::data::{EnvError, EnvErrorCode};
-use rlmesh_proto::Edition;
+use crate::editions::Edition;
+use crate::env::error::{EnvError, EnvErrorCode};
 
 use super::lanes::{LaneEnv, LaneReply, batch_infos, fold_phases};
-use super::legacy::{Env, VectorEnv};
+use super::traits::{Env, VectorEnv};
 use super::types::{
     CloseRequest, RenderRequest, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
 };
 use crate::binding::spaces::{self, RenderResult};
-use rlmesh_proto::{EndpointPhases, elapsed_ns};
+use crate::timing::{EndpointPhases, elapsed_ns};
 use rlmesh_spaces::spaces::{PolicyOutcome, ValidationPolicy};
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -52,7 +52,7 @@ fn inject_conformance_warnings(
         })
         .collect();
     info.get_or_insert_with(BTreeMap::new).insert(
-        rlmesh_proto::defaults(edition)
+        crate::editions::defaults(edition)
             .conformance_warning_info_key
             .to_string(),
         spaces::MetaValue::List(entries),
@@ -205,6 +205,7 @@ impl Call {
 
 /// Bridges a lockstep [`VectorEnv`] (a natively batched env such as a gym
 /// vector env) to the transport trait. Ops serialize on the env; a step that
+/// names lanes is refused with the `Unsupported` code.
 #[doc(hidden)]
 pub struct WireEnvAdapter<E> {
     inner: tokio::sync::Mutex<E>,
@@ -213,6 +214,7 @@ pub struct WireEnvAdapter<E> {
     env_contract: spaces::EnvContract,
     num_envs: usize,
     conformance: Conformance,
+    off_runtime: bool,
 }
 
 impl<E: VectorEnv> WireEnvAdapter<E> {
@@ -224,6 +226,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
             action_space: inner.action_space().clone(),
             env_contract: inner.env_contract().clone(),
             num_envs: inner.num_envs(),
+            off_runtime: inner.steps_off_runtime(),
             inner: tokio::sync::Mutex::new(inner),
             conformance: Conformance::from_env(),
         }
@@ -376,6 +379,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
 
 /// Bridges a [`LaneEnv`] (N scalar envs, one actor each) to the transport
 /// trait: a request naming lanes fans out to those actors and gathers, a
+/// whole-vector request covers every lane. Lane ops run concurrently.
 #[doc(hidden)]
 pub struct WireLaneAdapter {
     lanes: LaneEnv,
@@ -521,6 +525,30 @@ impl WireLaneAdapter {
         ))
     }
 
+    async fn plan_native(
+        &self,
+        lanes: &[u32],
+        actions: Vec<Vec<spaces::SpaceValue>>,
+    ) -> Result<(), EnvError> {
+        let lanes = self.lanes_for(lanes);
+        let mut per_lane: Vec<Vec<spaces::SpaceValue>> = vec![Vec::new(); lanes.len()];
+        for tick in actions {
+            for (row, action) in tick.into_iter().enumerate() {
+                if let Some(lane) = per_lane.get_mut(row) {
+                    lane.push(action);
+                }
+            }
+        }
+        let results = futures::future::join_all(
+            lanes
+                .iter()
+                .zip(per_lane)
+                .map(|(&lane, actions)| self.lanes.plan(lane, actions)),
+        )
+        .await;
+        gather_lane_results(results, &lanes, "plan").map(|_| ())
+    }
+
     async fn render_native(
         &self,
         lane: usize,
@@ -611,6 +639,10 @@ mod served {
             false
         }
 
+        fn steps_off_runtime(&self) -> bool {
+            self.off_runtime
+        }
+
         async fn reset(
             &self,
             lanes: &[u32],
@@ -656,6 +688,10 @@ mod served {
             true
         }
 
+        fn steps_off_runtime(&self) -> bool {
+            true
+        }
+
         async fn reset(
             &self,
             lanes: &[u32],
@@ -684,6 +720,14 @@ mod served {
                 .await
                 .map_err(failure)?;
             Ok(frame(result))
+        }
+
+        async fn plan(
+            &self,
+            lanes: &[u32],
+            actions: Vec<Vec<spaces::SpaceValue>>,
+        ) -> Result<(), EnvironmentError> {
+            self.plan_native(lanes, actions).await.map_err(failure)
         }
 
         async fn close(&self) -> Result<(), EnvironmentError> {
@@ -819,6 +863,50 @@ fn lane_reset_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_conformance_warning_is_reported_once_per_lane() {
+        let space = rlmesh_spaces::spaces::BoxSpaceBuilder::scalar(0.0, 1.0, vec![1])
+            .dtype(rlmesh_spaces::DType::Float32)
+            .build()
+            .unwrap();
+        let conformance = Conformance {
+            policy: ValidationPolicy::Warn,
+            ..Conformance::from_env()
+        };
+        let outside = [spaces::SpaceValue::Box(
+            rlmesh_spaces::tensor::Tensor::from_vec(
+                2.5f32.to_le_bytes().to_vec(),
+                vec![1],
+                rlmesh_spaces::DType::Float32,
+            )
+            .unwrap(),
+        )];
+        let mut warnings = Vec::new();
+        for lane in [0, 0, 1, 1, 0] {
+            conformance
+                .enforce_all(&space, &outside, "observation", &[lane], &mut warnings)
+                .unwrap();
+        }
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().all(|w| w.kind == "observation"));
+        conformance
+            .enforce_all(&space, &outside, "action", &[0], &mut warnings)
+            .unwrap();
+        assert_eq!(warnings.len(), 3);
+    }
+
+    #[test]
+    fn a_batch_with_the_wrong_lane_count_is_refused() {
+        let actions = [spaces::SpaceValue::Discrete(0)];
+        assert!(validate_action_count(&actions, 1).is_ok());
+        let error = validate_action_count(&actions, 2).unwrap_err();
+        assert_eq!(error.code, EnvErrorCode::InvalidAction);
+        assert_eq!(error.message, "expected 2 actions, got 1");
+        let error = validate_count(&[(); 3], 2, "observations").unwrap_err();
+        assert_eq!(error.code, EnvErrorCode::Internal);
+        assert_eq!(error.message, "env returned 3 observations for 2 envs");
+    }
+
     #[test]
     fn malformed_actions_are_recoverable_before_native_callbacks() {
         use spaces::spaces::{DictSpaceBuilder, DiscreteBuilder};

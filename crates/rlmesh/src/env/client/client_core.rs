@@ -15,12 +15,12 @@ use super::{
 };
 #[cfg(doc)]
 use super::{RemoteEnv, RemoteVectorEnv};
+use crate::drive::{CancelWatch, block_on_library, in_async_context, runtime};
 use crate::env::types::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 use crate::env::wire::{validate_action_count, validate_count};
-use crate::run::drive::{CancelWatch, block_on_library, in_async_context, runtime};
 use crate::value::{meta_codec, space_codec};
 use crate::{ConnectAddress, EnvironmentError, Error, InfoDict, Result, Value, binding::spaces};
 
@@ -31,6 +31,22 @@ pub struct CoreConnect {
     pub connect_timeout: Option<Duration>,
     /// Default bound on each request; also `close`'s bound.
     pub request_timeout: Option<Duration>,
+    /// The crypto suites the dial's handshake may run (`None`: as `RLMESH_PAIR_SUITES` names,
+    /// else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and integrity-only
+    /// payloads are accepted, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
+}
+
+fn join_error(error: crate::lockstep::GymError) -> Error {
+    match error {
+        crate::lockstep::GymError::Session(rlmesh_session::SessionError::Timeout(
+            waited,
+            waiting,
+        )) => Error::Timeout(waited, Some(waiting)),
+        other => lockstep_error(other),
+    }
 }
 
 fn join_bound(connect_timeout: Duration) -> Duration {
@@ -38,7 +54,8 @@ fn join_bound(connect_timeout: Duration) -> Duration {
 }
 
 /// The any-arity remote env client both [`RemoteEnv`] and
-/// [`RemoteVectorEnv`] wrap, and the Python extension drives directly
+/// [`RemoteVectorEnv`] wrap, and the Python extension drives directly. It is
+/// binding plumbing, exempt from semver.
 pub struct EnvClientCore {
     inner: Link,
     env_contract: spaces::EnvContract,
@@ -72,17 +89,38 @@ impl EnvClientCore {
     }
 
     /// Dial `address` and handshake. A dial failure is the ConnectionError
-    /// class (a join that ran out of time too, saying why, as with no
+    /// class and a refused handshake the ProtocolException class. A connect
+    /// that runs out of time is the TimeoutError class, naming
+    /// `connect_timeout` and what it was waiting for: the session host at the
+    /// address, the env's robot to declare its parts, or the session to arm
+    /// for its lease. It never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
+        rlmesh_session::transport::refuse_forked_child()
+            .map_err(|err| Error::Runtime(err.to_string()))?;
         let parsed = ConnectAddress::env(address)?;
         let address = parsed.as_str();
         let address = address.as_str();
         let connect_timeout = normalize_timeout(options.connect_timeout);
-        let dial = Self::dial(parsed, connect_timeout.map(join_bound));
+        let dial = Self::dial(
+            parsed,
+            connect_timeout.map(join_bound),
+            options.suites.clone(),
+            options.post_quantum_integrity,
+        );
         let mut core = match connect_timeout {
-            Some(timeout) => tokio::time::timeout(timeout, dial)
-                .await
-                .map_err(|_| Error::Timeout(timeout))?,
+            Some(timeout) => {
+                let waiting = || {
+                    let shown = rlmesh_session::address::redact(address);
+                    Some(format!("an env at '{shown}'"))
+                };
+                match tokio::time::timeout(timeout, dial).await {
+                    Ok(Err(Error::Timeout(_, waited))) => {
+                        Err(Error::Timeout(timeout, waited.or_else(waiting)))
+                    }
+                    Ok(dialed) => dialed,
+                    Err(_) => Err(Error::Timeout(timeout, waiting())),
+                }
+            }
             None => dial.await,
         }
         .map_err(|err| {
@@ -92,16 +130,25 @@ impl EnvClientCore {
         Ok(core)
     }
 
-    async fn dial(address: ConnectAddress, join_within: Option<Duration>) -> Result<Self> {
+    async fn dial(
+        address: ConnectAddress,
+        join_within: Option<Duration>,
+        suites: Option<crate::PairSuites>,
+        post_quantum_integrity: bool,
+    ) -> Result<Self> {
         let (inner, env_contract, spaces, num_envs, workflow_edition) = match address {
             ConnectAddress::Lockstep(address) => {
-                let mut options = crate::lockstep::ConnectOptions::default();
+                let mut options = crate::lockstep::ConnectOptions {
+                    suites,
+                    post_quantum_integrity,
+                    ..crate::lockstep::ConnectOptions::default()
+                };
                 if let Some(within) = join_within {
                     options.timeout = within;
                 }
                 let client = match crate::lockstep::connect_driver(&address, options)
                     .await
-                    .map_err(lockstep_error)?
+                    .map_err(join_error)?
                 {
                     crate::lockstep::Driven::Gym(client) => client,
                     crate::lockstep::Driven::View(view) => {
@@ -158,7 +205,7 @@ impl EnvClientCore {
             num_envs: 1,
             env_id: crate::mint_id(),
             episode_ids: vec![String::new()],
-            workflow_edition: rlmesh_proto::Edition::undeclared().name().to_string(),
+            workflow_edition: crate::editions::Edition::undeclared().name().to_string(),
             request_timeout: None,
             closed: false,
             warned_shadowed_info_key: false,
@@ -197,14 +244,6 @@ impl EnvClientCore {
 
     fn shown_address(&self) -> String {
         rlmesh_session::address::redact(self.address())
-    }
-
-    /// The session the env is in (its address), on the v2 path.
-    pub fn session(&self) -> Option<&str> {
-        match &self.inner {
-            Link::Lockstep { client, .. } => client.session(),
-            _ => None,
-        }
     }
 
     /// Whether the endpoint is a v2-native robot driven through its Gym
@@ -313,6 +352,7 @@ impl EnvClientCore {
 
     /// Reset lanes (`env_indices` empty: all of them) and return the wire
     /// result; `info` carries `episode_ids`. A nonzero `timeout_ms` bounds
+    /// this call instead of the client's request timeout.
     pub async fn reset(&mut self, req: VectorResetRequest) -> Result<VectorResetResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
@@ -371,6 +411,14 @@ impl EnvClientCore {
         })
     }
 
+    /// Hands a one-lane env the next actions of its chunk before the first is stepped.
+    pub async fn plan(&mut self, actions: Vec<spaces::SpaceValue>) -> Result<()> {
+        self.check_open()?;
+        let timeout = self.call_timeout(0);
+        let inner = &mut self.inner;
+        bounded(timeout, inner.plan(&actions, timeout)).await
+    }
+
     /// Apply one action per lane and return the wire transition; `info`
     /// carries `episode_ids` and `completed_episodes`.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
@@ -403,8 +451,14 @@ impl EnvClientCore {
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
-        let completed = if self.num_envs == 1 {
-            usize::from(terminated[0] || truncated[0]).max(completed_episodes.len())
+        let completed = if self.drives_view() {
+            usize::from(terminated[0] || truncated[0])
+        } else if self.num_envs == 1 {
+            // An episode a reset cut off carries the id that reset replaced.
+            completed_episodes
+                .iter()
+                .filter(|ended| ended.episode_id == self.episode_ids[0])
+                .count()
         } else {
             completed_episodes.len()
         };
@@ -445,6 +499,7 @@ impl EnvClientCore {
 
     /// Close this client's session (idempotent). Bounded by the request
     /// timeout, else a 5 s grace; on expiry or a lost connection it detaches
+    /// locally. It always returns `Ok`.
     pub async fn close(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
@@ -563,6 +618,8 @@ pub(super) async fn connect_core(options: RemoteEnvOptions) -> Result<EnvClientC
         CoreConnect {
             connect_timeout: options.connect_timeout,
             request_timeout: options.request_timeout,
+            suites: options.suites,
+            post_quantum_integrity: options.post_quantum_integrity,
         },
     )
     .await

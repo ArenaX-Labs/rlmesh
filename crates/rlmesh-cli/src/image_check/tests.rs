@@ -1,7 +1,7 @@
 //! Tests of the image checks.
 
 use super::*;
-use rlmesh_proto::CURRENT_WORKFLOW_EDITION;
+use rlmesh::binding::CURRENT_WORKFLOW_EDITION;
 
 const PORTS: &[&str] = &["7447/tcp"];
 
@@ -411,114 +411,186 @@ fn edition_table() {
         platform.editions.as_deref(),
         Some(&["2026.06".to_owned(), "2026.10".to_owned()][..])
     );
-    let runtime = |generation: Option<&str>, edition: Option<&str>| DescribeRuntime {
-        protocol_generation: generation.map(str::to_owned),
-        session_wire_revision: Some(WIRE_REVISION),
-        workflow_edition: edition.map(str::to_owned),
-        ..DescribeRuntime::default()
-    };
-    let report = check_editions(
-        &runtime(Some(PROTOCOL_GENERATION), Some("2026.06")),
-        &platform,
-    );
-    assert!(report.ok() && report.warnings.is_empty(), "{report:?}");
-    assert!(
-        report.passed.contains(
-            &"editions: workflow edition 2026.06, which the target platform knows".to_owned()
-        ),
-        "{report:?}"
-    );
-    let report = check_editions(
-        &runtime(Some(PROTOCOL_GENERATION), Some("2031.01")),
-        &platform,
-    );
-    assert!(report.ok(), "{report:?}");
-    assert_eq!(
-        report.warnings,
-        [
-            "editions: the image declares workflow edition 2031.01, which the target platform \
-          does not know (it knows [\"2026.06\", \"2026.10\"]); a runtime that reads the \
-          driver defaults an image publishes runs it on those values, and one built before \
-          them refuses an edition it does not know"
-        ]
-    );
-    let provisional = check_editions(
-        &runtime(Some(PROTOCOL_GENERATION), Some("2026.10")),
-        &EditionTarget::this_build(),
-    );
-    assert!(provisional.ok(), "{provisional:?}");
-    assert!(
-        provisional.warnings[0].ends_with(
-            "(2026.10 was the provisional name of 2026.12, which replaces it: declare 2026.12)"
-        ),
-        "{provisional:?}"
-    );
-    let this_build = check_editions(
-        &runtime(Some(PROTOCOL_GENERATION), Some("2031.01")),
-        &EditionTarget::this_build(),
-    );
-    assert!(
-        this_build.ok() && this_build.warnings.len() == 1,
-        "{this_build:?}"
-    );
-    let report = check_editions(&runtime(Some(PROTOCOL_GENERATION), None), &platform);
-    assert!(report.ok(), "{report:?}");
-    assert!(
-        report
-            .not_checked
-            .iter()
-            .any(|m| m.contains("no workflow_edition")),
-        "{report:?}"
-    );
-    let report = check_editions(&runtime(Some("rlmesh-wire-v2"), Some("2026.10")), &platform);
-    assert!(
-        report.failed[0].contains("protocol generation"),
-        "{report:?}"
-    );
-    let legacy = check_editions(&runtime(Some("rlmesh-wire-v1"), Some("2026.10")), &platform);
-    assert!(
-        legacy.failed.iter().any(|m| m.contains("0.1 runner")),
-        "{legacy:?}"
-    );
-    let on = |revision| DescribeRuntime {
-        session_wire_revision: revision,
-        ..runtime(Some(PROTOCOL_GENERATION), Some("2026.10"))
-    };
-    let unchecked = check_editions(&on(Some(WIRE_REVISION + 1)), &platform);
-    assert!(unchecked.ok(), "{unchecked:?}");
-    assert!(
-        unchecked
-            .not_checked
-            .iter()
-            .any(|m| m.contains("the target platform names no wire revision")),
-        "{unchecked:?}"
-    );
     let this_build = EditionTarget::this_build();
-    let report = check_editions(&on(Some(WIRE_REVISION + 1)), &this_build);
-    assert!(
-        report.failed.iter().any(|m| m.contains(&format!(
-            "the image speaks session wire revision {} (a later pre-release)",
-            WIRE_REVISION + 1
-        ))),
-        "{report:?}"
+    let later = format!(
+        "the image speaks session wire revision {} (a later pre-release)",
+        WIRE_REVISION + 1
     );
-    let report = check_editions(&on(Some(1)), &this_build);
-    assert!(
-        report
-            .failed
-            .iter()
-            .any(|m| m.contains("session wire revision 1 (negotiated editions")),
-        "{report:?}"
-    );
-    let report = check_editions(&on(None), &this_build);
-    assert!(report.ok(), "{report:?}");
-    assert!(
-        report
-            .warnings
-            .iter()
-            .any(|m| m.contains("no session_wire_revision")),
-        "{report:?}"
-    );
+
+    struct Case<'a> {
+        name: &'static str,
+        generation: &'static str,
+        edition: Option<&'static str>,
+        revision: Option<u32>,
+        target: &'a EditionTarget,
+        ok: bool,
+        bucket: fn(&CheckReport) -> &[String],
+        facts: &'a [&'a str],
+        warnings: Option<usize>,
+    }
+    fn passed(r: &CheckReport) -> &[String] {
+        &r.passed
+    }
+    fn warned(r: &CheckReport) -> &[String] {
+        &r.warnings
+    }
+    fn not_checked(r: &CheckReport) -> &[String] {
+        &r.not_checked
+    }
+    fn failed(r: &CheckReport) -> &[String] {
+        &r.failed
+    }
+    let cases = [
+        Case {
+            name: "an edition the platform knows",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2026.06"),
+            revision: Some(WIRE_REVISION),
+            target: &platform,
+            ok: true,
+            bucket: passed,
+            facts: &["workflow edition 2026.06", "the target platform knows"],
+            warnings: Some(0),
+        },
+        Case {
+            name: "an edition the platform does not know",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2031.01"),
+            revision: Some(WIRE_REVISION),
+            target: &platform,
+            ok: true,
+            bucket: warned,
+            facts: &[
+                "workflow edition 2031.01",
+                "the target platform does not know",
+                r#"["2026.06", "2026.10"]"#,
+            ],
+            warnings: Some(1),
+        },
+        Case {
+            name: "a provisional edition name",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2026.10"),
+            revision: Some(WIRE_REVISION),
+            target: &this_build,
+            ok: true,
+            bucket: warned,
+            facts: &[
+                "2026.10 was the provisional name of 2026.12",
+                "declare 2026.12",
+            ],
+            warnings: None,
+        },
+        Case {
+            name: "an edition this build does not know",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2031.01"),
+            revision: Some(WIRE_REVISION),
+            target: &this_build,
+            ok: true,
+            bucket: warned,
+            facts: &["workflow edition 2031.01"],
+            warnings: Some(1),
+        },
+        Case {
+            name: "no workflow edition",
+            generation: PROTOCOL_GENERATION,
+            edition: None,
+            revision: Some(WIRE_REVISION),
+            target: &platform,
+            ok: true,
+            bucket: not_checked,
+            facts: &["no workflow_edition"],
+            warnings: None,
+        },
+        Case {
+            name: "another protocol generation",
+            generation: "rlmesh-wire-v2",
+            edition: Some("2026.10"),
+            revision: Some(WIRE_REVISION),
+            target: &platform,
+            ok: false,
+            bucket: failed,
+            facts: &["protocol generation"],
+            warnings: None,
+        },
+        Case {
+            name: "a 0.1 image",
+            generation: "rlmesh-wire-v1",
+            edition: Some("2026.10"),
+            revision: Some(WIRE_REVISION),
+            target: &platform,
+            ok: false,
+            bucket: failed,
+            facts: &["0.1 runner"],
+            warnings: None,
+        },
+        Case {
+            name: "a later wire revision against a platform that names none",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2026.10"),
+            revision: Some(WIRE_REVISION + 1),
+            target: &platform,
+            ok: true,
+            bucket: not_checked,
+            facts: &["the target platform names no wire revision"],
+            warnings: None,
+        },
+        Case {
+            name: "a later wire revision against this build",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2026.10"),
+            revision: Some(WIRE_REVISION + 1),
+            target: &this_build,
+            ok: false,
+            bucket: failed,
+            facts: &[&later],
+            warnings: None,
+        },
+        Case {
+            name: "a wire revision from before negotiated editions",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2026.10"),
+            revision: Some(1),
+            target: &this_build,
+            ok: false,
+            bucket: failed,
+            facts: &["session wire revision 1 (negotiated editions"],
+            warnings: None,
+        },
+        Case {
+            name: "no wire revision",
+            generation: PROTOCOL_GENERATION,
+            edition: Some("2026.10"),
+            revision: None,
+            target: &this_build,
+            ok: true,
+            bucket: warned,
+            facts: &["no session_wire_revision"],
+            warnings: None,
+        },
+    ];
+    for case in cases {
+        let runtime = DescribeRuntime {
+            protocol_generation: Some(case.generation.to_owned()),
+            session_wire_revision: case.revision,
+            workflow_edition: case.edition.map(str::to_owned),
+            ..DescribeRuntime::default()
+        };
+        let report = check_editions(&runtime, case.target);
+        let name = case.name;
+        assert_eq!(report.ok(), case.ok, "{name}: {report:?}");
+        assert!(
+            (case.bucket)(&report)
+                .iter()
+                .any(|m| case.facts.iter().all(|fact| m.contains(fact))),
+            "{name}: {:?} in {report:?}",
+            case.facts
+        );
+        if let Some(count) = case.warnings {
+            assert_eq!(report.warnings.len(), count, "{name}: {report:?}");
+        }
+    }
 }
 
 #[test]
@@ -660,13 +732,13 @@ fn a_local_check_names_this_build_and_no_platform() {
         .iter()
         .find(|m| m.starts_with("editions:"))
         .unwrap_or_else(|| panic!("{report:?}"));
-    assert_eq!(
-        unknown,
-        "editions: the image declares workflow edition 2099.01, which this rlmesh build does \
-         not know (it knows [\"2026.12\"]); a runtime that reads the driver defaults an image \
-         publishes runs it on those values, and one built before them refuses an edition it does \
-         not know"
-    );
+    for fact in [
+        "workflow edition 2099.01",
+        "this rlmesh build does not know",
+        r#"["2026.12"]"#,
+    ] {
+        assert!(unknown.contains(fact), "{fact}: {unknown}");
+    }
     let every = report
         .failed
         .iter()

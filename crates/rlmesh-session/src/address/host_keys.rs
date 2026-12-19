@@ -9,13 +9,13 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use rlmesh_session_core::auth::AddressKey;
+use rlmesh_protocol::auth::AddressKey;
 use zeroize::Zeroizing;
 
 use crate::address::hosting::runtime_dirs;
 use crate::error::SessionError;
 
-pub(super) struct KeyFile {
+pub(crate) struct KeyFile {
     path: PathBuf,
     /// Open, with the shared lock that says its host runs.
     file: File,
@@ -49,7 +49,7 @@ fn key_dirs() -> Vec<PathBuf> {
 }
 
 impl KeyFile {
-    pub(super) fn write(base: SocketAddr, key: &AddressKey) -> Option<Self> {
+    pub(crate) fn write(base: SocketAddr, key: &AddressKey) -> Option<Self> {
         let mut last = None;
         for dir in key_dirs() {
             match Self::write_in(&dir, base, key) {
@@ -186,9 +186,12 @@ pub(super) fn filed_in(dir: &Path, base: SocketAddr) -> Result<Option<Filed>, Se
     let mut text = Zeroizing::new(String::new());
     file.read_to_string(&mut text)
         .map_err(|err| refused(format!("cannot read it ({err})")))?;
-    let key = text
-        .parse()
-        .map_err(|_| refused("it holds no address key".into()))?;
+    let key = text.parse().map_err(|err| match err {
+        rlmesh_protocol::auth::address::AddressKeyError::Malformed => {
+            refused("it holds no address key".into())
+        }
+        other => refused(format!("its address key is refused: {other}")),
+    })?;
     Ok(Some(Filed { key, path }))
 }
 

@@ -6,17 +6,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures::channel::{mpsc, oneshot};
 use futures::future::Shared;
-use prost::bytes::Bytes;
 use rlmesh::binding::model::{ModelHandler, ModelObservation, PredictFrames};
 use rlmesh::binding::runtime::{
     ActionReceivedEvent, EndpointPhases, EnvResetRequest, EnvStepRequest, HookError, RuntimeDriver,
     RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep, RuntimeError, RuntimeHooks, RuntimeSessionSpec,
 };
-use rlmesh_proto::core::v1::{EnvContract, EnvSpec};
-use rlmesh_proto::spaces::v1::{MetaMap, MetaValue, SpaceSpec, meta_value};
-use rlmesh_spaces::{DType, SpaceValue, Tensor};
+use rlmesh_spaces::{
+    AutoresetMode, DType, EnvContract, MetaMap, MetaValue, SpaceSpec, SpaceValue, Tensor,
+};
 
 #[derive(Debug, thiserror::Error)]
 #[error("simulated transport failure")]
@@ -27,11 +27,23 @@ pub struct TestEnv {
     pub closed: Arc<AtomicBool>,
     pub step_count: Arc<AtomicUsize>,
     pub reset_seeds: Arc<Mutex<Vec<Vec<i64>>>>,
-    pub reset_options: Arc<Mutex<Vec<Option<rlmesh_spaces::MetaMap>>>>,
+    pub reset_options: Arc<Mutex<Vec<Option<MetaMap>>>>,
     pub terminal_after: usize,
     pub final_info: Option<MetaMap>,
     pub endpoint_total_ns: Option<u64>,
     pub phases: EndpointPhases,
+    pub step_delay: Option<Duration>,
+    pub fail_reset: bool,
+    pub fail_step_at: Option<usize>,
+    pub panic_step_at: Option<usize>,
+    pub step_gate: Option<StepGate>,
+}
+
+#[derive(Clone)]
+pub struct StepGate {
+    pub at: usize,
+    pub entered: mpsc::UnboundedSender<()>,
+    pub release: Shared<oneshot::Receiver<()>>,
 }
 
 impl Default for TestEnv {
@@ -45,6 +57,11 @@ impl Default for TestEnv {
             final_info: None,
             endpoint_total_ns: None,
             phases: EndpointPhases::default(),
+            step_delay: None,
+            fail_reset: false,
+            fail_step_at: None,
+            panic_step_at: None,
+            step_gate: None,
         }
     }
 }
@@ -61,6 +78,9 @@ impl RuntimeEnv for TestEnv {
             .expect("reset option recorder lock poisoned")
             .push(request.options);
         self.step_count.store(0, Ordering::SeqCst);
+        if self.fail_reset {
+            return Err(RuntimeError::env_rpc("env.reset", 0, FakeTransportError));
+        }
         Ok(RuntimeEnvReset {
             observation: vec![payload([1])],
             infos: Some(info_map("phase", "reset")),
@@ -70,16 +90,24 @@ impl RuntimeEnv for TestEnv {
     }
 
     async fn step(&mut self, _request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        if let Some(delay) = self.step_delay {
+            tokio::time::sleep(delay).await;
+        }
         let step = self.step_count.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(gate) = self.step_gate.as_ref().filter(|gate| gate.at == step) {
+            let _ = gate.entered.unbounded_send(());
+            let _ = gate.release.clone().await;
+        }
+        if self.panic_step_at == Some(step) {
+            panic!("env step {step} panicked");
+        }
+        if self.fail_step_at == Some(step) {
+            return Err(RuntimeError::env_rpc("env.step", 0, FakeTransportError));
+        }
         let terminal = step >= self.terminal_after;
         let mut infos = info_map("phase", "step");
         if terminal && let Some(final_info) = &self.final_info {
-            infos.entries.insert(
-                "final_info".to_string(),
-                MetaValue {
-                    kind: Some(meta_value::Kind::Map(final_info.clone())),
-                },
-            );
+            infos.insert("final_info".to_string(), MetaValue::Map(final_info.clone()));
         }
         Ok(RuntimeEnvStep {
             observation: vec![payload([step as u8])],
@@ -168,7 +196,7 @@ impl TestModel {
         Ok(PredictFrames {
             actions: frame(0),
             replay: (0..self.replay_frames)
-                .map(|i| frame(100 + i as u8))
+                .map(|i| frame(100u8.wrapping_add(i as u8)))
                 .collect(),
         })
     }
@@ -268,7 +296,7 @@ impl rlmesh::binding::model::ModelRouteSetup for TestRoutes {
     async fn resolve_adapter(
         &self,
         _env_id: &str,
-        _env_contract: &rlmesh_spaces::EnvContract,
+        _env_contract: &EnvContract,
         _options: rlmesh::binding::model::ResolveOptions,
     ) -> rlmesh::Result<rlmesh::binding::model::RouteNeeds> {
         Ok(Default::default())
@@ -287,12 +315,12 @@ pub fn action(byte: u8) -> SpaceValue {
     SpaceValue::Box(Tensor::from_vec(vec![byte], vec![1], DType::Uint8).expect("a uint8 box"))
 }
 
-pub fn contract(spec: &RuntimeSessionSpec) -> rlmesh_spaces::EnvContract {
+pub fn contract(spec: &RuntimeSessionSpec) -> EnvContract {
     let space = rlmesh_spaces::spaces::BoxSpaceBuilder::scalar(0.0, 255.0, vec![1])
         .dtype(DType::Uint8)
         .build()
         .expect("a uint8 box space");
-    rlmesh_spaces::EnvContract {
+    EnvContract {
         id: spec.env_id.clone(),
         action_space: Some(space.clone()),
         observation_space: Some(space),
@@ -317,14 +345,12 @@ where
     RuntimeDriver::new(spec, env, model, contract, hooks).with_history(history)
 }
 
-pub fn meta_map(key: &str, kind: meta_value::Kind) -> MetaMap {
-    MetaMap {
-        entries: [(key.to_string(), MetaValue { kind: Some(kind) })].into(),
-    }
+pub fn meta_map(key: &str, value: MetaValue) -> MetaMap {
+    [(key.to_string(), value)].into()
 }
 
 pub fn info_map(key: &str, value: &str) -> MetaMap {
-    meta_map(key, meta_value::Kind::Text(value.to_string()))
+    meta_map(key, MetaValue::String(value.to_string()))
 }
 
 #[derive(Debug, Clone)]
@@ -342,6 +368,7 @@ pub struct RecordingHooks {
     pub actions: AtomicUsize,
     pub ended: AtomicUsize,
     pub failed: AtomicUsize,
+    pub failure_reasons: Mutex<Vec<String>>,
     pub observation_marker: Option<u8>,
     pub fail_transform_on: Option<String>,
     pub emitted_observations: Mutex<Vec<EmittedObservation>>,
@@ -512,9 +539,13 @@ impl RuntimeHooks for RecordingHooks {
 
     async fn session_failed(
         &self,
-        _event: rlmesh::binding::runtime::SessionFailedEvent,
+        event: rlmesh::binding::runtime::SessionFailedEvent,
     ) -> Result<(), HookError> {
         self.failed.fetch_add(1, Ordering::SeqCst);
+        self.failure_reasons
+            .lock()
+            .expect("failure reason recorder lock poisoned")
+            .push(event.reason);
         Ok(())
     }
 }
@@ -526,14 +557,11 @@ pub fn one_episode_spec() -> RuntimeSessionSpec {
         env_component_id: "env-1".to_string(),
         model_component_id: "model-1".to_string(),
         driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
-            rlmesh_proto::Edition::E2026_12,
+            rlmesh::binding::Edition::E2026_12,
         ),
         env_contract: EnvContract {
-            spec: Some(EnvSpec {
-                observation_space: Some(SpaceSpec::default()),
-                action_space: Some(SpaceSpec::default()),
-                ..Default::default()
-            }),
+            observation_space: Some(SpaceSpec::default()),
+            action_space: Some(SpaceSpec::default()),
             num_envs: 1,
             ..Default::default()
         },
@@ -559,7 +587,7 @@ pub fn payload<const N: usize>(data: [u8; N]) -> Bytes {
 #[derive(Clone)]
 pub struct VectorTestEnv {
     pub reset_seeds: Arc<Mutex<Vec<Vec<i64>>>>,
-    pub reset_options: Arc<Mutex<Vec<Option<rlmesh_spaces::MetaMap>>>>,
+    pub reset_options: Arc<Mutex<Vec<Option<MetaMap>>>>,
     pub closed: Arc<AtomicBool>,
     pub terminal_after: Vec<usize>,
     pub lane_step: Vec<usize>,
@@ -646,28 +674,21 @@ impl RuntimeEnv for VectorTestEnv {
 pub fn vector_infos(phase: &str, lanes: usize, lane0_ended: bool) -> MetaMap {
     let mut infos = info_map("phase", phase);
     if lane0_ended {
-        let per_lane = |item: &dyn Fn(usize) -> meta_value::Kind| MetaValue {
-            kind: Some(meta_value::Kind::List(rlmesh_proto::spaces::v1::MetaList {
-                items: (0..lanes)
-                    .map(|lane| MetaValue {
-                        kind: Some(item(lane)),
-                    })
-                    .collect(),
-            })),
-        };
-        infos.entries.insert(
+        let per_lane =
+            |item: &dyn Fn(usize) -> MetaValue| MetaValue::List((0..lanes).map(item).collect());
+        infos.insert(
             "final_info".to_string(),
             per_lane(&|lane| {
-                meta_value::Kind::Map(if lane == 0 {
-                    meta_map("success", meta_value::Kind::Integer(0))
+                MetaValue::Map(if lane == 0 {
+                    meta_map("success", MetaValue::Int(0))
                 } else {
                     MetaMap::default()
                 })
             }),
         );
-        infos.entries.insert(
+        infos.insert(
             "_final_info".to_string(),
-            per_lane(&|lane| meta_value::Kind::Bool(lane == 0)),
+            per_lane(&|lane| MetaValue::Bool(lane == 0)),
         );
     }
     infos
@@ -679,31 +700,15 @@ pub fn vector_spec(num_envs: usize, max_episodes: u64) -> RuntimeSessionSpec {
         env_id: "VectorTestEnv-v0".to_string(),
         env_component_id: "env-vec".to_string(),
         model_component_id: "model-vec".to_string(),
-        driver_defaults: rlmesh::binding::runtime::DriverDefaults::of(
-            rlmesh_proto::Edition::E2026_12,
-        ),
         env_contract: EnvContract {
-            spec: Some(EnvSpec {
-                observation_space: Some(SpaceSpec::default()),
-                action_space: Some(SpaceSpec::default()),
-                ..Default::default()
-            }),
             num_envs: num_envs as u32,
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::NextStep as i32,
-            ..Default::default()
+            autoreset_mode: AutoresetMode::NextStep,
+            ..one_episode_spec().env_contract
         },
         num_envs,
-        episode_seeds: Vec::new(),
-        base_seed: None,
         seed_key: "VectorTestEnv-v0".to_string(),
         max_episodes: Some(max_episodes),
-        trial_index_base: None,
-        max_episode_steps: None,
-        max_episode_seconds: None,
-        close_env_on_end: true,
-        close_model_on_end: false,
-        subset_step: false,
-        limits: Default::default(),
+        ..one_episode_spec()
     }
 }
 
@@ -735,84 +740,6 @@ pub fn ledger_per_episode(model: &TestModel) -> Vec<(String, Vec<LedgerEntry>)> 
     episodes
 }
 
-#[derive(Clone)]
-pub struct LogCapture(pub Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogCapture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .expect("log buffer poisoned")
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
-    type Writer = LogCapture;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-fn captured_logs() -> &'static Arc<Mutex<Vec<u8>>> {
-    static LOGS: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
-    LOGS.get_or_init(|| {
-        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(LogCapture(Arc::clone(&buffer)))
-            .with_ansi(false)
-            .with_thread_ids(true)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber)
-            .expect("this binary installs no other global subscriber");
-        buffer
-    })
-}
-
-pub async fn chunked_run_logs(lanes: Vec<usize>) -> String {
-    static ONE_CAPTURE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _serial = ONE_CAPTURE_AT_A_TIME.lock().await;
-    let logs = captured_logs();
-    tracing::callsite::rebuild_interest_cache();
-    let start = logs.lock().expect("log buffer poisoned").len();
-    new_driver(
-        vector_spec(lanes.len(), 4),
-        VectorTestEnv::new(lanes.clone()),
-        TestModel {
-            replay_frames: 4,
-            ..Default::default()
-        },
-        Arc::new(RecordingHooks::default()),
-    )
-    .with_prefetch(1)
-    .run()
-    .await
-    .expect("the chunked run completes");
-    let captured = logs.lock().expect("log buffer poisoned")[start..].to_vec();
-    let this_thread = thread_number(&format!("{:?}", std::thread::current().id()));
-    String::from_utf8(captured)
-        .expect("captured logs are utf-8")
-        .lines()
-        .filter(|line| line.split("ThreadId(").nth(1).map(thread_number) == Some(this_thread))
-        .map(|line| format!("{line}\n"))
-        .collect()
-}
-
-fn thread_number(stamp: &str) -> u64 {
-    stamp
-        .trim_start_matches("ThreadId(")
-        .split(')')
-        .next()
-        .and_then(|digits| digits.parse().ok())
-        .expect("a ThreadId(N) stamp")
-}
-
 pub fn trial_spec(episodes: u64, declared: &[&str]) -> RuntimeSessionSpec {
     let mut spec = one_episode_spec();
     spec.max_episodes = Some(episodes);
@@ -824,28 +751,21 @@ pub fn declare_reset_options(spec: &mut RuntimeSessionSpec, declared: &[&str]) {
     if declared.is_empty() {
         return;
     }
-    let options = MetaValue {
-        kind: Some(meta_value::Kind::List(rlmesh_proto::spaces::v1::MetaList {
-            items: declared
-                .iter()
-                .map(|key| MetaValue {
-                    kind: Some(meta_value::Kind::Text((*key).to_string())),
-                })
-                .collect(),
-        })),
-    };
-    spec.env_contract.spec.as_mut().expect("env spec").metadata = Some(MetaMap {
-        entries: [(
-            rlmesh::binding::runtime::ENV_RESET_OPTIONS_KEY.to_string(),
-            options,
-        )]
-        .into(),
-    });
+    let options = MetaValue::List(
+        declared
+            .iter()
+            .map(|key| MetaValue::String((*key).to_string()))
+            .collect(),
+    );
+    spec.env_contract.metadata = Some(meta_map(
+        rlmesh::binding::runtime::ENV_RESET_OPTIONS_KEY,
+        options,
+    ));
 }
 
-pub fn recorded_trial(options: &Option<rlmesh_spaces::MetaMap>) -> Option<i64> {
+pub fn recorded_trial(options: &Option<MetaMap>) -> Option<i64> {
     match options.as_ref()?.get("trial_index")? {
-        rlmesh_spaces::MetaValue::Int(value) => Some(*value),
+        MetaValue::Int(value) => Some(*value),
         _ => None,
     }
 }
@@ -931,7 +851,7 @@ impl RuntimeEnv for LaneTestEnv {
 pub fn lane_spec(num_envs: usize, max_episodes: u64, seeds: Vec<i64>) -> RuntimeSessionSpec {
     RuntimeSessionSpec {
         env_contract: EnvContract {
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::Disabled as i32,
+            autoreset_mode: AutoresetMode::Disabled,
             ..vector_spec(num_envs, max_episodes).env_contract
         },
         episode_seeds: seeds,
@@ -1094,18 +1014,44 @@ impl RuntimeEnv for EchoVectorEnv {
 
 /// Answers every row with a chunk derived from its own observation byte: frame `j` is
 /// `observation + j`. Records each predict's row count and, per episode, the steps it was shown.
+/// It answers `chunk + surplus` frames; a run replans every `chunk`. On a stamped route it keeps
+/// each episode's frames by the step they run at, as a previous-action adapter does: from one
+/// past its last frame or the request's step, after forgetting those the request's starts cut.
 #[derive(Clone, Default)]
 pub struct EchoModel {
     pub chunk: usize,
+    pub surplus: usize,
     pub wants_history: bool,
     pub rows: Arc<Mutex<Vec<usize>>>,
     pub shown: Arc<Mutex<Vec<(String, i64, u8)>>>,
+    pub ledger: Arc<Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<i64, u8>>>>,
+    /// Episodes the driver evicted, and those a later predict carried again.
+    pub evicted: Arc<Mutex<Vec<String>>>,
+    /// Says it does not honour chunk starts, as a model server of an earlier build.
+    pub ignores_starts: bool,
+    pub revived: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
 impl ModelHandler for EchoModel {
     async fn predict(&mut self, observation: ModelObservation) -> rlmesh::Result<Vec<SpaceValue>> {
         Ok(self.predict_chunked(observation).await?.actions)
+    }
+
+    async fn takes_chunk_starts(&mut self) -> rlmesh::Result<bool> {
+        Ok(!self.ignores_starts)
+    }
+
+    async fn reset_adapter(
+        &mut self,
+        _env_id: &str,
+        episode_ids: Vec<String>,
+    ) -> rlmesh::Result<()> {
+        self.evicted
+            .lock()
+            .expect("evicted poisoned")
+            .extend(episode_ids);
+        Ok(())
     }
 
     async fn predict_chunked(
@@ -1122,6 +1068,19 @@ impl ModelHandler for EchoModel {
                 .expect("an observation leaf")
                 .to_vec()
         };
+        {
+            let evicted = self.evicted.lock().expect("evicted poisoned");
+            let carried = observation
+                .history
+                .iter()
+                .flat_map(|frame| &frame.episodes)
+                .chain(&observation.route.episodes);
+            self.revived.lock().expect("revived poisoned").extend(
+                carried
+                    .filter(|episode| evicted.contains(&episode.episode_id))
+                    .map(|episode| episode.episode_id.clone()),
+            );
+        }
         let mut shown = self.shown.lock().expect("shown recorder poisoned");
         for frame in &observation.history {
             let rows = first_leaf(frame.observation.as_ref());
@@ -1138,6 +1097,25 @@ impl ModelHandler for EchoModel {
             ));
         }
         assert_eq!(bytes.len(), observation.num_envs, "one byte per row");
+        if let Some(step) = observation.step {
+            let mut ledger = self.ledger.lock().expect("ledger poisoned");
+            for &(row, start) in &observation.starts {
+                let episode = &observation.route.episodes[row as usize].episode_id;
+                if let Some(frames) = ledger.get_mut(episode) {
+                    frames.retain(|&at, _| at < start);
+                }
+            }
+            for (episode, &byte) in observation.route.episodes.iter().zip(&bytes) {
+                let frames = ledger.entry(episode.episode_id.clone()).or_default();
+                let from = frames
+                    .keys()
+                    .next_back()
+                    .map_or(step, |last| step.max(last + 1));
+                for offset in 0..self.chunk + self.surplus {
+                    frames.insert(from + offset as i64, byte.wrapping_add(offset as u8));
+                }
+            }
+        }
         let frame = |offset: usize| -> Vec<SpaceValue> {
             bytes
                 .iter()
@@ -1146,7 +1124,7 @@ impl ModelHandler for EchoModel {
         };
         Ok(PredictFrames {
             actions: frame(0),
-            replay: (1..self.chunk).map(frame).collect(),
+            replay: (1..self.chunk + self.surplus).map(frame).collect(),
         })
     }
 }
@@ -1162,7 +1140,19 @@ pub async fn echo_run_with(
     max_episodes: u64,
     subset_step: bool,
 ) {
+    echo_run_delayed(env, model, max_episodes, subset_step, 0).await;
+}
+
+/// [`echo_run_with`] under an inference delay of `delay` steps.
+pub async fn echo_run_delayed(
+    env: EchoVectorEnv,
+    model: EchoModel,
+    max_episodes: u64,
+    subset_step: bool,
+    delay: u32,
+) -> rlmesh::binding::runtime::RuntimeReport {
     let history = model.wants_history;
+    let horizon = model.chunk as u32;
     let spec = RuntimeSessionSpec {
         subset_step,
         ..vector_spec(env.terminal_after.len(), max_episodes)
@@ -1176,7 +1166,11 @@ pub async fn echo_run_with(
         Arc::new(RecordingHooks::default()),
     )
     .with_history(history)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(horizon, delay, 1, None)
+            .expect("a valid schedule"),
+    )
     .run()
     .await
-    .expect("the echo route completes");
+    .expect("the echo route completes")
 }

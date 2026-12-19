@@ -1,0 +1,12 @@
+# Clippy does not merge clippy.toml files: repeats the workspace's settings.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "sans-IO: take the time as an argument" },
+  { path = "std::time::SystemTime::now", reason = "sans-IO: take the time as an argument" },
+  { path = "std::thread::spawn", reason = "sans-IO: no threads" },
+  { path = "std::thread::sleep", reason = "sans-IO: never block" },
+]

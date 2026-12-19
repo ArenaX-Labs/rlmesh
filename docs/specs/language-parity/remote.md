@@ -1,7 +1,13 @@
 # Remote clients
 
-RLMesh 0.2 remote envs and models are realtime session participants. The
-reviewed member and parameter mappings live in [manifest.toml](manifest.toml).
+RLMesh 0.2 reaches a served simulated env over the pair channel: one link to the
+env's server, one handshake, then sealed requests from one driver at a time,
+with nothing sent between them but a keep-alive. A run's env in the same process
+is a direct call, with no listener. A served model is reached over the pair
+channel too, by many drivers at once, each on a connection of its own, and a
+driver process shares one connection to a model across its routes. Robots are
+realtime session participants, and the robot session is an opt-in preview. The reviewed
+member and parameter mappings live in [manifest.toml](manifest.toml).
 The following replaces the 0.1 transport design, including its authentication,
 endpoint helpers, shutdown RPC and wire deadlines.
 
@@ -11,9 +17,11 @@ endpoint helpers, shutdown RPC and wire deadlines.
 `:0/env`, `host:port/env`, or the address returned by a server. For an env
 (`RemoteEnv`, `RemoteVectorEnv`, a run's or binding's env address), a bare
 `host:port` is short for `host:port/env`; a `RemoteModel`'s address names its
-model. A peer at the address that is no session host (an RLMesh 0.1 gRPC
-server answers HTTP/2) fails the connect at once as `ProtocolException`, saying
-it doesn't speak the RLMesh session protocol. TCP, Unix and HTTPS v1 endpoint
+model. A driver dials the pair channel first and attaches to a robot session
+when a session host answers there instead, so one address form reaches both. A
+peer at the address that speaks neither (an RLMesh 0.1 gRPC server answers
+HTTP/2) fails the connect at once as `ProtocolException`, saying it doesn't
+speak the RLMesh session protocol. TCP, Unix and HTTPS v1 endpoint
 addresses fail with ValueError and the migration hint:
 `v1 endpoints need RLMesh 0.1; serve with rlmesh.serve / pass the session address`.
 There are no host, port, path, transport, api_key or tls_ca_file constructor
@@ -30,7 +38,11 @@ flags, C++ optional durations, and Rust Option<Duration>.
 Env construction connects and caches the env contract, spaces, metadata and
 identity. Model construction validates its address and options; the model is
 reached when a run or binding opens a session. Scalar and vector clients check
-the endpoint's lane count. The session controls its driver lease.
+the endpoint's lane count. An env serves one driver. Another driver is told
+the env is held. A driver that gives the id of the live connection (Rust
+`ConnectOptions.id`, a controller's name) takes the connection over, so a
+restarted driver that keeps its id need not wait for its old connection to
+time out.
 
 `close` releases a client locally. It does not shut down the serving process.
 Remote shutdown is absent. A server owner uses EnvServer.shutdown, cancellation
@@ -47,7 +59,7 @@ What 0.2 does here, in every language. Each change from 0.1 is named against the
 
 ### Gymnasium Results
 
-A `RemoteEnv` or `RemoteVectorEnv` connected to a served Gymnasium env is a Gymnasium env with the served env's own spaces, and `reset`, `step` and `render` return what the env itself returns on the same seeds and actions: types, dtypes, shapes and values. Arrays stay arrays (NumPy, or the torch and JAX clients' tensors), including in `info` and reset `options`. The accepted differences are that a reward is a Python `float` (`float64` per lane for a vector env), a `Discrete` observation is the space's NumPy integer, tuples in `info` arrive as lists, and an env's exception arrives as an `EnvironmentException` that is also its builtin class. Values the wire cannot carry are refused by name, naming their key path, instead of being converted. `python/rlmesh/tests/conformance/test_gym_conformance.py` is the reference for this section.
+A `RemoteEnv` or `RemoteVectorEnv` connected to a served Gymnasium env is a Gymnasium env with the served env's own spaces, and `reset`, `step` and `render` return what the env itself returns on the same seeds and actions: types, dtypes, shapes and values. Arrays stay arrays (NumPy, or the torch and JAX clients' tensors), including in `info` and reset `options`. The accepted differences are that a reward is a Python `float` (`float64` per lane for a vector env), a `Discrete` observation is the space's NumPy integer, tuples in `info` arrive as lists, and an env's exception arrives as an `EnvironmentException` that is also its builtin class. Values the wire cannot carry are refused by name, naming their key path, instead of being converted. `python/tests/conformance/test_gym_conformance.py` is the reference for this section.
 
 ## Decisions
 

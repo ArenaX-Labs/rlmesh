@@ -9,7 +9,7 @@
 //! updates reach the browser as their publisher sent them ([`frame`]). The
 //! browser side ([`server`]) sits behind [`security`]: a loopback bind by
 //! default, a bearer token in the subprotocol list, an Origin allowlist and
-//! per-connection limits, and optional TLS ([`tls`]). `docs/browser.md`
+//! per-connection limits, and optional TLS ([`tls`]). `javascript/docs/browser.md`
 //! describes the binding and the security model.
 
 pub mod bridge;
@@ -18,7 +18,9 @@ pub mod frame;
 pub mod security;
 pub mod server;
 pub mod tls;
+mod tokens;
 
 pub use bridge::{BrowserLink, Gateway, Outbound};
 pub use config::{ADDRESS_VAR, Args, Config};
 pub use server::{AppState, router};
+pub use tokens::{BrowserToken, browsers_path, new_token, token_hash};

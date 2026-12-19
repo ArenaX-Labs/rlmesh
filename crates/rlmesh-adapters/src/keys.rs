@@ -19,3 +19,15 @@ pub const DESCRIBE_METADATA_KEY: &str = "rlmesh.describe.v1";
 /// a breaking restructure bumps it together with the `v1` segment of
 /// [`DESCRIBE_METADATA_KEY`].
 pub const DESCRIBE_SCHEMA_VERSION: u32 = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spec_keys_are_v1() {
+        for key in [ENV_METADATA_KEY, MODEL_METADATA_KEY] {
+            assert!(key.starts_with("rlmesh.adapters.v1."), "{key}");
+        }
+    }
+}

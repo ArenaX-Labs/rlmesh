@@ -1,6 +1,6 @@
 [project]
 name = "rlmesh-workspace"
-version = "0.2.0a7"
+version = "0.2.0a8"
 description = "Development workspace for RLMesh"
 requires-python = ">=3.10"
 authors = [{ name = "ArenaX Labs", email = "research@competesai.com" }]
@@ -8,11 +8,13 @@ maintainers = [{ name = "Josh Blayone", email = "josh@arenaxlabs.com" }]
 dependencies = ["rlmesh"]
 
 [dependency-groups]
-csharp = ["rlmesh[gymnasium,numpy]", "pytest==8.4.2", "pyyaml==6.0.3"]
+csharp = ["rlmesh[gymnasium,numpy]", "pytest==8.4.2", "pytest-timeout==2.4.0", "pyyaml==6.0.3"]
 dev = [
   "basedpyright==1.36.1",
   "ruff==0.14.9",
   "pytest==8.4.2",
+  "pytest-timeout==2.4.0",
+  "pytest-xdist==3.9.0",
   "pillow",
   "opencv-python-headless==5.0.0.93",
   "rlmesh[gymnasium,numpy,torch,jax]",
@@ -21,21 +23,22 @@ dev = [
   "rlmesh-system-fixtures",
   "scipy",
 ]
-mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "mcap==1.6.0"]
+mujoco = ["rlmesh[numpy]", "mujoco==3.16.0", "mcap==1.6.0", "imageio>=2.38.0"]
 
 [tool.basedpyright]
 include = [
   "examples/python",
-  "python/rlmesh/src/rlmesh",
-  "python/rlmesh/tests/unit",
-  "python/rlmesh/tests/type_contract/fixtures",
+  "python/src/rlmesh",
+  "python/tests/unit",
+  "python/tests/type_contract/fixtures",
   "tools/rlmesh_api_surface/src/rlmesh_api_surface",
+  "conformance",
 ]
 exclude = ["**/.venv*"]
 typeCheckingMode = "basic"
-strict = ["python/rlmesh/src/rlmesh"]
+strict = ["python/src/rlmesh"]
 defineConstant = { DEBUG = true }
-extraPaths = ["python/rlmesh/src"]
+extraPaths = ["python/src"]
 venvPath = "."
 venv = ".venv"
 failOnWarnings = false
@@ -47,19 +50,26 @@ reportImplicitOverride = "none"
 
 pythonVersion = "3.10"
 pythonPlatform = "All"
-executionEnvironments = [{ root = "tools", pythonVersion = "3.11" }, { root = "." }]
+executionEnvironments = [
+  { root = "tools", pythonVersion = "3.11" },
+  { root = "conformance", pythonVersion = "3.11", extraPaths = [
+    ".",
+    "python/src",
+  ] },
+  { root = "." },
+]
 
 [tool.pytest.ini_options]
-addopts = "-m 'not perf and not docker'"
-markers = [
-  "perf: a wall-clock budget (mise run test:python:perf)",
-  "docker: runs real containers on this Docker host (mise run test:sandbox:docker)",
-]
+addopts = "-m 'not docker' -rs --strict-markers"
+xfail_strict = true
+timeout = 120
+timeout_method = "signal"
+markers = ["docker: runs real containers on this Docker host (mise run test:sandbox:docker)"]
 pythonpath = [
   ".",
   "tools/rlmesh_api_surface/src",
-  "tools/rlmesh_system/src",
-  "tools/rlmesh_system_fixtures/src",
+  "tests/system/harness/src",
+  "tests/system/fixtures/src",
 ]
 
 [tool.ruff]
@@ -73,27 +83,29 @@ include = [
   "tools/**/*.py",
   "csharp/**/*.py",
   "integrations/unity/**/*.py",
+  "conformance/**/*.py",
 ]
-extend-exclude = ["python/rlmesh/src/rlmesh/_rlmesh.pyi"]
+extend-exclude = ["python/src/rlmesh/_rlmesh.pyi"]
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "N", "D", "UP", "B", "RUF"]
+select = ["E", "W", "F", "I", "N", "D", "UP", "B", "RUF", "TC004"]
 ignore = ["RUF059", "E501", "D105", "D107"]
 
 [tool.ruff.lint.per-file-ignores]
 "examples/**" = ["D", "F841", "RUF012"]
-"python/rlmesh/tests/**" = ["B017", "D"]
-"python/rlmesh/tests/type_contract/fixtures/**" = ["D"]
+"python/tests/**" = ["B017", "D"]
+"python/tests/type_contract/fixtures/**" = ["D"]
 "tests/system/**" = ["B017", "D"]
 "tests/parity/**" = ["B017", "D"]
+"conformance/**" = ["D", "N818"]
 "csharp/tests/**" = ["B017", "D"]
-"tools/rlmesh_api_surface/**" = ["D"]
-"tools/rlmesh_system/**" = ["B017", "D"]
-"tools/rlmesh_system_fixtures/**" = ["B017", "D"]
-"python/rlmesh/examples/**" = ["F405", "D"]
-"python/rlmesh/src/rlmesh/_cli/**" = ["D"]
-"python/rlmesh/src/rlmesh/__main__.py" = ["D"]
+"tools/**" = ["B017", "D"]
+"python/tools/**" = ["D"]
+"python/bench/**" = ["D", "RUF012"]
+"python/examples/**" = ["F405", "D"]
+"python/src/rlmesh/_cli/**" = ["D"]
+"python/src/rlmesh/__main__.py" = ["D"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -123,9 +135,4 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.uv.workspace]
-members = [
-  "python/*",
-  "tools/rlmesh_api_surface",
-  "tools/rlmesh_system",
-  "tools/rlmesh_system_fixtures",
-]
+members = ["python", "tools/rlmesh_api_surface", "tests/system/harness", "tests/system/fixtures"]

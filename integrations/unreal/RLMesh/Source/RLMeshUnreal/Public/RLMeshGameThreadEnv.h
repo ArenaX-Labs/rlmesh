@@ -99,31 +99,57 @@ private:
 	bool bClosed = false;
 };
 
-// An env for rlmesh::EnvServer whose reset and step run through a game thread.
-class FRLMeshGameThreadEnv
+// The parts of one env. Render, RenderMode, Metadata and Tags are optional.
+struct FRLMeshEnvParts
 {
-public:
 	using FReset =
 		std::function<rlmesh::ResetResult(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)>;
 	using FStep = std::function<rlmesh::StepResult(std::optional<rlmesh::Value> Action)>;
+	using FRender = std::function<std::optional<rlmesh::Value>()>;
 
-	FRLMeshGameThreadEnv(std::shared_ptr<FRLMeshGameThread> InGameThread, rlmesh::spaces::Space InObservationSpace,
-						 rlmesh::spaces::Space InActionSpace, std::string InId, FReset InReset, FStep InStep)
-		: GameThread(std::move(InGameThread)), ObservationSpace(std::move(InObservationSpace)),
-		  ActionSpace(std::move(InActionSpace)), Id(std::move(InId)), Reset(std::move(InReset)), Step(std::move(InStep))
+	FRLMeshEnvParts(rlmesh::spaces::Space InObservationSpace, rlmesh::spaces::Space InActionSpace, std::string InId,
+					FReset InReset, FStep InStep)
+		: ObservationSpace(std::move(InObservationSpace)), ActionSpace(std::move(InActionSpace)), Id(std::move(InId)),
+		  Reset(std::move(InReset)), Step(std::move(InStep))
 	{
 	}
 
-	rlmesh::spaces::Space observation_space() const { return ObservationSpace; }
-	rlmesh::spaces::Space action_space() const { return ActionSpace; }
-	std::optional<std::string> id() const { return Id; }
+	rlmesh::spaces::Space ObservationSpace;
+	rlmesh::spaces::Space ActionSpace;
+	std::string Id;
+	FReset Reset;
+	FStep Step;
+	// The current frame, or nothing. Called only when RenderMode is set.
+	FRender Render;
+	// A Gymnasium render mode, such as "rgb_array". Unset, the env renders nothing.
+	std::optional<std::string> RenderMode;
+	// Sent to clients with the env's spaces, for example the reset options the env reads.
+	std::optional<rlmesh::Metadata> Metadata;
+	// What each observation key and action component means, so a model's spec can resolve an adapter.
+	std::optional<rlmesh::adapters::EnvTags> Tags;
+};
+
+// An env for rlmesh::EnvServer whose reset, step and render run through a game thread.
+class FRLMeshGameThreadEnv
+{
+public:
+	FRLMeshGameThreadEnv(std::shared_ptr<FRLMeshGameThread> InGameThread, FRLMeshEnvParts InParts)
+		: GameThread(std::move(InGameThread)), Parts(std::move(InParts))
+	{
+	}
+
+	rlmesh::spaces::Space observation_space() const { return Parts.ObservationSpace; }
+	rlmesh::spaces::Space action_space() const { return Parts.ActionSpace; }
+	std::optional<std::string> id() const { return Parts.Id; }
+	std::optional<std::string> render_mode() const { return Parts.RenderMode; }
+	std::optional<rlmesh::Metadata> metadata() const { return Parts.Metadata; }
 
 	rlmesh::ResetResult reset(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
 	{
 		return GameThread->Call(
 			[&]
 			{
-				return Reset(Seed, Options);
+				return Parts.Reset(Seed, Options);
 			});
 	}
 
@@ -132,15 +158,63 @@ public:
 		return GameThread->Call(
 			[&]
 			{
-				return Step(std::move(Action));
+				return Parts.Step(std::move(Action));
+			});
+	}
+
+	std::optional<rlmesh::Value> render()
+	{
+		if (!Parts.Render || !Parts.RenderMode)
+			return std::nullopt;
+		return GameThread->Call(
+			[&]
+			{
+				return Parts.Render();
 			});
 	}
 
 private:
 	std::shared_ptr<FRLMeshGameThread> GameThread;
-	rlmesh::spaces::Space ObservationSpace;
-	rlmesh::spaces::Space ActionSpace;
-	std::string Id;
-	FReset Reset;
-	FStep Step;
+	FRLMeshEnvParts Parts;
+};
+
+// Serves one env from the thread that pumps it: the server's threads take the requests, and
+// each reset, step and render runs inside Pump().
+class FRLMeshGameThreadServer
+{
+public:
+	// Starts serving at InAddress, and publishes InParts.Tags for adapters. Throws what rlmesh::EnvServer throws.
+	FRLMeshGameThreadServer(FRLMeshEnvParts InParts, const std::string& InAddress)
+		: GameThread(std::make_shared<FRLMeshGameThread>()),
+		  Server(MakeServer(GameThread, std::move(InParts), InAddress))
+	{
+		Server.start();
+	}
+
+	~FRLMeshGameThreadServer() { GameThread->Close(); }
+
+	// On the game thread, once per tick.
+	void Pump() { GameThread->Pump(); }
+
+	// Fails the calls still waiting for a pump, then stops the server.
+	void Shutdown()
+	{
+		GameThread->Close();
+		Server.shutdown();
+	}
+
+	std::string Address() const { return Server.address(); }
+	std::string ToString() const { return Server.to_string(); }
+
+private:
+	static rlmesh::EnvServer MakeServer(std::shared_ptr<FRLMeshGameThread> InGameThread, FRLMeshEnvParts InParts,
+										const std::string& InAddress)
+	{
+		auto Options = rlmesh::EnvServerOptions{}.with_address(InAddress).with_tags(std::move(InParts.Tags));
+		return rlmesh::EnvServer(FRLMeshGameThreadEnv(std::move(InGameThread), std::move(InParts)), std::move(Options));
+	}
+
+	// Declared first: Server is built from it.
+	std::shared_ptr<FRLMeshGameThread> GameThread;
+	rlmesh::EnvServer Server;
 };

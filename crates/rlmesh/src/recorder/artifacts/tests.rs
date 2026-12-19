@@ -82,10 +82,10 @@ impl RunHooks for Inverted {
     fn on_run_start(&mut self, context: std::sync::Arc<dyn RunContext>) -> Result<()> {
         self.0.on_run_start(context)
     }
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<()> {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
         self.0.on_episode_start(episode, seed)
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
         self.0.on_step(event)
     }
     fn on_episode_end(&mut self, result: &crate::EpisodeResult) -> Result<()> {
@@ -165,18 +165,20 @@ fn a_recorded_run_writes_the_managed_episode_layout() {
             episode: 0,
             step: 0,
         },
-        &EnvTags::new(
-            ObsNode::dict([
-                ("agentview", ImageTag::new(IMAGE_PRIMARY).into()),
-                ("eef", StateTag::new(EEF_POS).into()),
-            ]),
-            Action::new([Actuator {
+        &EnvTags {
+            observation: ObsNode::Dict(
+                [
+                    ("agentview".to_owned(), ImageTag::new(IMAGE_PRIMARY).into()),
+                    ("eef".to_owned(), StateTag::new(EEF_POS).into()),
+                ]
+                .into(),
+            ),
+            action: Action::new([Actuator {
                 role: Some(ACTION_GRIPPER.into()),
                 dim: 1,
                 ..Default::default()
             }]),
-        )
-        .unwrap(),
+        },
         Default::default(),
     )
     .unwrap();
@@ -652,4 +654,99 @@ fn episodes_of_a_lane_endpoint_record_their_own_lane() {
         episode_rows(&bundle.join("workloads/c0001/attempts/a001")),
         [(0, 4), (0, 4), (1, 4), (1, 4)]
     );
+}
+
+struct Ending(Box<dyn RunHooks>);
+impl RunHooks for Ending {
+    fn on_run_start(&mut self, context: std::sync::Arc<dyn RunContext>) -> Result<()> {
+        self.0.on_run_start(context)
+    }
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
+        self.0.on_episode_start(episode, seed)
+    }
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
+        self.0.on_step(event)?;
+        Ok(match (event.episode, event.step) {
+            (0, 1) => crate::Flow::end_episode("unsafe"),
+            (1, 0) => crate::Flow::stop("enough"),
+            _ => crate::Flow::Continue,
+        })
+    }
+    fn on_episode_end(&mut self, result: &crate::EpisodeResult) -> Result<()> {
+        self.0.on_episode_end(result)
+    }
+    fn on_run_end(&mut self, result: &RunResult) -> Result<()> {
+        self.0.on_run_end(result)
+    }
+    fn artifacts(&mut self) -> Option<super::ArtifactTap> {
+        self.0.artifacts()
+    }
+}
+
+#[test]
+fn a_bundle_keeps_the_reasons_a_hook_ended_episodes_and_stopped_the_run() {
+    let mut recorder = Recorder::new(RecorderOptions::default()).unwrap();
+    let record: RecordSpec =
+        serde_json::from_value(json!({"trajectory": {"action": "raw"}})).unwrap();
+    let capture = recorder
+        .capture(
+            "policy",
+            "scene",
+            RecorderCaptureOptions {
+                record: Some(record),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut hooks = Ending(capture);
+    let model = Model::new(
+        |_: Value| Ok(Value::List(vec![Value::Float(0.)])),
+        ModelOptions {
+            spec: Some(crate::NO_ADAPTER),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut env = Scene {
+        episode: 0,
+        step: 0,
+    };
+    model
+        .run(
+            &mut env,
+            RunOptions {
+                episodes: Some(3),
+                hooks: Some(&mut hooks),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let bundle = recorder
+        .export_(out.path().join("bundle"), RecorderExportOptions::default())
+        .unwrap();
+    let mut reasons: Vec<_> =
+        std::fs::read_dir(bundle.join("workloads/c0001/attempts/a001/episodes"))
+            .unwrap()
+            .map(|dir| {
+                let episode = read_json(&dir.unwrap().path().join("episode.json"));
+                (
+                    episode["episodeIndex"].as_i64().unwrap(),
+                    episode.get("endReason").cloned(),
+                )
+            })
+            .collect();
+    reasons.sort_by_key(|(index, _)| *index);
+    assert_eq!(
+        reasons,
+        [(1, Some(json!("unsafe"))), (2, Some(json!("enough")))]
+    );
+    let loaded = RunResult::load(&bundle).unwrap();
+    let ends: Vec<_> = loaded
+        .episodes
+        .iter()
+        .map(|e| (e.steps, e.end_reason.as_deref()))
+        .collect();
+    assert_eq!(ends, [(2, Some("unsafe")), (1, Some("enough"))]);
+    assert_eq!(loaded.stop_reason.as_deref(), Some("enough"));
 }

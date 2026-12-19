@@ -14,20 +14,26 @@ mod episodes;
 mod state;
 
 pub use crate::editions::DriverDefaults;
+pub use crate::timing::EndpointPhases;
+#[cfg(test)]
+pub(crate) use driver::override_plays;
 pub use driver::{
-    EagerScheduler, EnvResetRequest, EnvStepRequest, PredictScheduler, RuntimeDriver, RuntimeEnv,
-    RuntimeEnvReset, RuntimeEnvStep, RuntimeError,
+    EagerScheduler, EnvPlayRequest, EnvResetRequest, EnvStepRequest, PlayEnded, PredictScheduler,
+    RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep, RuntimeEnvTick, RuntimeError,
 };
+pub(crate) use driver::{SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform};
 pub use hooks::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, LogEvent, LogLevel,
-    NoopRuntimeHooks, ObservationEmittedEvent, RunDirective, RuntimeEnvContext, RuntimeHooks,
-    SessionEndedEvent, SessionFailedEvent, SessionStartedEvent, StepCompletedEvent,
+    NoopRuntimeHooks, ObservationEmittedEvent, RenderNeeds, RuntimeEnvContext, RuntimeHooks,
+    SessionEndedEvent, SessionFailedEvent, SessionStartedEvent, StepCompletedEvent, StreamNeeds,
     TelemetrySnapshotEvent,
 };
-pub use rlmesh_proto::EndpointPhases;
+pub use rlmesh_protocol::chunk_schedule::{
+    ChunkSchedule, MAX_REPLAN_EVERY, ScheduleProblem, ScheduleRefused,
+};
 pub use seeding::episode_seed;
 pub use spec::{
-    ENV_RENDER_PARAMS_KEY, ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY, RuntimeLimits,
-    RuntimeReport, RuntimeSessionSpec, TRIAL_INDEX_OPTION, declares_reset_option,
-    requires_episode_cap, reset_options_for,
+    ENV_CHUNK_KEY, ENV_RENDER_PARAMS_KEY, ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY,
+    ENV_TICK_HZ_KEY, RuntimeLimits, RuntimeReport, RuntimeSessionSpec, TRIAL_INDEX_OPTION,
+    declares_reset_option, requires_episode_cap, reset_options_for,
 };

@@ -13,7 +13,7 @@ use super::engine::{AdaptedModelHandler, ShortChunkWarned, short_chunk_text};
 use super::facade::{Row, Shared};
 use super::handler::PredictFrames;
 use super::policy::{Corners, SpecArg};
-use super::predict_fn::{PredictFn, RouteConfig, RouteResolver};
+use super::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::binding::spaces::{EnvContract, SpaceValue};
 use crate::ext::TensorExt;
@@ -478,6 +478,10 @@ impl ModelPredict {
             split.push((keys, group.action_space));
         }
         let total = inputs.len();
+        let inputs = match self.preprocess_batch(inputs) {
+            Ok(inputs) => inputs,
+            Err(error) => return split.iter().map(|_| Err(error.clone())).collect(),
+        };
         let (corner, called) = match horizon {
             Some(h) => (
                 "predict_chunk_batch",
@@ -572,12 +576,30 @@ impl ModelPredict {
 }
 
 impl ModelPredict {
+    fn preprocessor(&self) -> Option<&Arc<dyn super::Preprocess>> {
+        self.shared.decl.preprocessor.0.as_ref()
+    }
+
+    fn preprocess_row(&self, value: Value) -> Result<Value> {
+        match self.preprocessor() {
+            Some(preprocessor) => preprocessor.preprocess(value),
+            None => Ok(value),
+        }
+    }
+
+    fn preprocess_batch(&self, values: Vec<Value>) -> Result<Vec<Value>> {
+        match self.preprocessor() {
+            Some(preprocessor) => preprocessor.preprocess_batch(values),
+            None => Ok(values),
+        }
+    }
+
     fn input(&self, value: AdapterValue) -> Result<Value> {
         let value = from_adapter(value)?;
         Ok(match &self.shared.decl.spec {
             Some(SpecArg::ModelSpec(spec)) => crate::adapters::inject_instruction(
-                crate::adapters::restore_shape(value, spec.input()),
-                spec.input(),
+                crate::adapters::restore_shape(value, &spec.input),
+                &spec.input,
                 self.instruction.as_deref(),
             ),
             _ => value,
@@ -663,6 +685,79 @@ impl PredictFn for ModelPredict {
         self.shared.decl.allow_fusion && (self.has_batch() || self.has_chunk_batch())
     }
 
+    fn has_preprocess(&self) -> bool {
+        self.preprocessor().is_some()
+    }
+
+    fn preprocesses(&self, _corner: Corner) -> bool {
+        self.has_preprocess()
+    }
+
+    fn preprocess(
+        &self,
+        corner: Corner,
+        inputs: Vec<AdapterValue>,
+        _episodes: &[EpisodeInfo],
+    ) -> Result<Preprocessed> {
+        let inputs = inputs
+            .into_iter()
+            .map(|v| self.input(v))
+            .collect::<Result<Vec<_>>>()?;
+        let preprocessed = if corner.is_batched() {
+            self.preprocess_batch(inputs)?
+        } else {
+            inputs
+                .into_iter()
+                .map(|input| self.preprocess_row(input))
+                .collect::<Result<_>>()?
+        };
+        Ok(Preprocessed::new(preprocessed))
+    }
+
+    fn predict_preprocessed(
+        &self,
+        corner: Corner,
+        preprocessed: Preprocessed,
+        execution_horizon: u32,
+        episodes: &[EpisodeInfo],
+    ) -> Result<Vec<AdapterValue>> {
+        let Ok(mut inputs) = preprocessed.downcast::<Vec<Value>>() else {
+            return Err(Error::Internal(format!(
+                "{} received a value its preprocess did not return",
+                corner.name()
+            )));
+        };
+        match corner {
+            Corner::Predict | Corner::PredictChunk => {
+                let input = inputs.pop().unwrap_or(Value::None);
+                let row = self.envs.row(episodes.first());
+                let output = if corner == Corner::Predict {
+                    self.shared.call(move |core| core.predict(input, &row))?
+                } else {
+                    let chunk = self
+                        .shared
+                        .call(move |core| core.predict_chunk(input, execution_horizon, &row))?;
+                    return Ok(vec![chunk_to_adapter(chunk)?]);
+                };
+                Ok(vec![to_adapter(&output)?])
+            }
+            Corner::PredictBatch => {
+                let rows = self.envs.rows(episodes);
+                let actions = self
+                    .shared
+                    .call(move |core| core.predict_batch(inputs, &rows))?;
+                actions.iter().map(to_adapter).collect()
+            }
+            Corner::PredictChunkBatch => {
+                let rows = self.envs.rows(episodes);
+                let chunks = self
+                    .shared
+                    .call(move |core| core.predict_chunk_batch(inputs, execution_horizon, &rows))?;
+                chunks.into_iter().map(chunk_to_adapter).collect()
+            }
+        }
+    }
+
     fn native_chunk(&self) -> Option<u32> {
         self.shared.decl.native_chunk
     }
@@ -686,7 +781,7 @@ impl PredictFn for ModelPredict {
                 route,
                 ..
             } = staged;
-            let input = lanes.into_iter().next().unwrap_or(Value::None);
+            let input = self.preprocess_row(lanes.into_iter().next().unwrap_or(Value::None))?;
             let row = rows.into_iter().next().unwrap_or_default();
             if horizon > 1 && self.shared.decl.has_chunk() {
                 let warn_key = spec_less_warn_key(&row, &route);
@@ -720,7 +815,7 @@ impl PredictFn for ModelPredict {
             route,
             ..
         } = staged;
-        let batched = stack_values(lanes)?;
+        let batched = self.preprocess_row(stack_values(lanes)?)?;
         let row = Row {
             env: self.envs.get(&route),
             ..Row::default()
@@ -895,12 +990,7 @@ impl RouteResolver for SpecResolver {
             },
         )?;
         if let Some(context) = &self.context {
-            context.set_advisories(
-                rlmesh_adapters::v1::advisories(&parts.plan)
-                    .into_iter()
-                    .map(crate::adapters::Advisory::from_core)
-                    .collect(),
-            );
+            context.set_advisories(parts.plan.advisories());
         }
         Ok(Some(RouteConfig::new(
             parts.plan,

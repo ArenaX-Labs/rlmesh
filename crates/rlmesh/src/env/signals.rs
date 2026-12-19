@@ -261,7 +261,7 @@ mod unix {
 }
 
 #[cfg(all(test, unix))]
-mod regressions {
+mod tests {
     use super::*;
 
     #[test]

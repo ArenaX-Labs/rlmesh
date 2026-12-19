@@ -50,7 +50,7 @@ use crate::media::decode_payload;
 use crate::participant::{AuthorityView, Participant};
 use crate::sample::{Received, SampleSubscriber, SubscribeOptions};
 
-pub use rlmesh_session_core::cache::{Cached, InputCache, InputSnapshot, Skip, Snapshot};
+pub use rlmesh_protocol::cache::{Cached, InputCache, InputSnapshot, Skip, Snapshot};
 
 /// The least time between two warnings of one input's lost samples.
 pub const LOSS_WARNING_GAP: Duration = Duration::from_secs(5);

@@ -4,13 +4,17 @@
 
 # RLMesh
 
-**Plug any model into any Gymnasium environment, locally or over the network.**
+**A rollout runtime for any model and any environment.**
 
-[![CI](https://github.com/ArenaX-Labs/rlmesh/actions/workflows/ci.yml/badge.svg)](https://github.com/ArenaX-Labs/rlmesh/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/rlmesh.svg)](https://pypi.org/project/rlmesh/) [![crates.io](https://img.shields.io/crates/v/rlmesh.svg)](https://crates.io/crates/rlmesh) [![Docs](https://img.shields.io/badge/docs-rlmesh.dev-blue.svg)](https://rlmesh.dev/docs/)
+[Documentation](https://rlmesh.dev/docs/) · [Examples](#examples) · [Install](#install) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
-RLMesh connects models to environments and robots, on one machine or over the network. You serve an environment in one process and drive it from another with the same `reset` and `step` calls Gymnasium uses.
+## About
+
+RLMesh is a rollout runtime that runs any model against any environment, across processes, languages and machines. Use it inside one stack, or to evaluate against an external model, another team's environment or an older version of your own simulator, each on its own stack.
+
+RLMesh is built for physical AI first and works with any Gymnasium environment. A remote environment is a `gymnasium.Env`, so Gymnasium wrappers and Stable-Baselines3 work on it.
 
 > **0.2 is a pre-release.** Install it with `pip install --pre`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. 0.1 is maintained on the [`release/0.1`](https://github.com/ArenaX-Labs/rlmesh/tree/release/0.1) branch. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
 
@@ -20,11 +24,11 @@ RLMesh connects models to environments and robots, on one machine or over the ne
 pip install --pre "rlmesh[gymnasium,numpy]"
 ```
 
-The 0.2 pre-releases publish only the Python package. Rust, C and C++ build from this repository. To build the Python package from `main`, see [installing from source](docs/local-dev.md#install-from-source).
+Python is the stable, published package. [Rust](https://rlmesh.dev/docs/languages/rust/) is in Preview, and [C](https://rlmesh.dev/docs/languages/c/) and [C++](https://rlmesh.dev/docs/languages/cpp/) are Experimental. All three build from this repository. [Real-time robot sessions](https://rlmesh.dev/docs/robots/realtime/) and the [Unreal](integrations/unreal/RLMesh), [Unity](integrations/unity) and [ESP32](integrations/esp32) integrations are in progress and not yet validated.
 
 ## Quickstart
 
-Serve an env at an address:
+Serve an environment at an address:
 
 ```python
 import gymnasium as gym
@@ -33,7 +37,7 @@ import rlmesh
 rlmesh.EnvServer(gym.make("CartPole-v1"), "127.0.0.1:5555/cartpole").serve()
 ```
 
-Use it from another process:
+Run against it from another process:
 
 ```python
 from rlmesh.numpy import RemoteEnv
@@ -49,28 +53,32 @@ while not done:
 env.close()
 ```
 
-On one machine the address is all you need. From another machine or a container, use the full address that `EnvServer.address` reports. It carries a key after `#` that the server makes when it starts.
+## Features
 
-More in [`examples/python`](examples/python).
+| Feature                                                                        | What it does                                             |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| [Adapters](https://rlmesh.dev/docs/guides/adapters/)                           | One spec per model, mapped onto any environment's fields |
+| [Evaluation](https://rlmesh.dev/docs/guides/evaluation/)                       | Seeded episodes with `model.run()`                       |
+| [Batched models](https://rlmesh.dev/docs/guides/models/#batch-across-sessions) | One served model batches inference across environments   |
+| [Sandboxes](https://rlmesh.dev/docs/guides/sandboxed-environments/)            | Environments from container images (Experimental)        |
+| [Managed RLMesh](https://rlmesh.dev/docs/managed/)                             | Evaluations on managed clusters                          |
 
-## Docs
+## Examples
 
-- [Documentation](https://rlmesh.dev/docs/)
-- [Robots and real-time sessions](https://rlmesh.dev/docs/robots/realtime/) (Experimental)
-- [Rust](https://rlmesh.dev/docs/languages/rust/), [C](https://rlmesh.dev/docs/languages/c/) and [C++](https://rlmesh.dev/docs/languages/cpp/)
-- [Examples](https://rlmesh.dev/docs/examples/)
-- [Compatibility](https://rlmesh.dev/docs/releases/compatibility/)
+| Example                                                                                                | What it shows                                           |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| [Stack conflict](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/stack-conflict)       | A model and an environment on separate Python stacks    |
+| [VLA adapters](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/vla-adapters)           | Four VLAs, three environments, no hand-written adapters |
+| [LIBERO](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/libero)                       | A manipulation benchmark that is not Gymnasium          |
+| [Isaac Sim](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/isaacsim/ur10e-pick-place) | Pick and place across different conventions             |
+| [Project Chrono](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/cpp/chrono)                  | A C++ simulator driven by a Python model                |
+| [LLM agent](https://github.com/ArenaX-Labs/rlmesh-examples/tree/main/python/llm-agent)                 | An LLM playing Wordle and other text games              |
 
-## Integrations
-
-- [Unreal Engine](integrations/unreal/RLMesh): serve actors as RLMesh environments.
-- [Unity](integrations/unity): Experimental `com.rlmesh.unity` package with main-thread callbacks and reload preflight. Unity support is not yet verified on IL2CPP.
-- [ESP32](integrations/esp32): `RLMesh`, an ESP32 on Wi-Fi as an RLMesh robot: one Arduino library, provisioned over USB, joining your host on its own. Built from source for now.
-- [Arduino](integrations/arduino): `RLMeshTether`, the board side of a USB tether for boards without a network (Nano, Uno, Mega, UNO R4). Unreleased: the computer side is not in this release.
+More in [rlmesh-examples](https://github.com/ArenaX-Labs/rlmesh-examples).
 
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md), [local development](docs/local-dev.md) and [testing](docs/testing.md).
+See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## License
 

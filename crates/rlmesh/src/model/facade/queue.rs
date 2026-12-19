@@ -299,7 +299,7 @@ impl Shared {
                 .map_err(|_| Error::Internal("the model close was dropped".to_string()))?,
             Some(timeout) => match rx.recv_timeout(timeout) {
                 Ok(result) => result,
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Timeout(timeout)),
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Timeout(timeout, None)),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     Err(Error::Internal("the model close was dropped".to_string()))
                 }

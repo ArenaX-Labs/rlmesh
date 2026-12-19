@@ -63,6 +63,7 @@ pub(crate) unsafe fn serve_options(
             o.close_timeout_seconds,
             "close_timeout_seconds",
         )?,
+        ..ServeOptions::default()
     }))
 }
 unsafe fn options(

@@ -1,0 +1,79 @@
+{
+  "action_space": {
+    "dtype": "float32",
+    "kind": "box",
+    "shape": [1]
+  },
+  "env_tags": {
+    "action": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    },
+    "observation": {
+      "fields": [
+        {
+          "dim": 3,
+          "encoding": null,
+          "range": null,
+          "role": "proprio/eef_pos"
+        },
+        {
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "proprio/gripper"
+        },
+        {
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": null
+        },
+        {
+          "dim": 3,
+          "encoding": null,
+          "range": null,
+          "role": "proprio/joint_pos"
+        }
+      ],
+      "type": "split"
+    }
+  },
+  "expect": {
+    "describe": "observation:\n  \"<root>\" <- concat(<root>[0:3], <root>[3:4], <root>[5:8])\naction:\n  \"action/gripper\" <- model[0:1]",
+    "ok": true
+  },
+  "kind": "resolve",
+  "model_spec": {
+    "input": {
+      "components": ["proprio/eef_pos", "proprio/gripper", "proprio/joint_pos"],
+      "dtype": "float32",
+      "type": "state"
+    },
+    "output": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    }
+  },
+  "observation_space": {
+    "dtype": "float32",
+    "kind": "box",
+    "shape": [8]
+  }
+}

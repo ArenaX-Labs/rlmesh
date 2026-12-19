@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTC_WRAPPER: sccache
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -38,7 +41,7 @@ jobs:
           python: "true"
           rust-components: "true"
 
-      - name: Select the Windows check from affected crates and files
+      - name: Select the Windows and sans-IO checks from the crates and files registry.toml ties to them
         id: affected
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -46,10 +49,14 @@ jobs:
         run: |
           base="${PR_BASE:-${PUSH_BASE:-origin/main}}"
           if [[ "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
-          python scripts/dev/affected.py --base "$base" --ci --dry-run --github-output "$GITHUB_OUTPUT"
+          python tools/dev/affected.py --base "$base" --ci --dry-run --github-output "$GITHUB_OUTPUT"
 
       - name: Static checks
         run: mise run --skip-tools check
+
+      - name: Sans-IO guard
+        if: steps.affected.outputs.sansio == 'true'
+        run: mise run --skip-tools check:sans-io
 
       - name: Restore the MSVC CRT and SDK for the Windows check
         if: steps.affected.outputs.windows == 'true'
@@ -66,6 +73,9 @@ jobs:
         run: |
           mise run --skip-tools check:windows
           rm -rf "$CARGO_TARGET_DIR"
+
+      - name: Install ffmpeg for the recorder's codec test
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Tests
         run: mise run --skip-tools test:ci
@@ -84,84 +94,17 @@ jobs:
         env:
           CC: clang
           CXX: clang++
-        run: mise run --skip-tools test:cxx:pkg
+        run: mise run --skip-tools test:cpp:package
 
       - name: C/C++ bindings under clang
         if: github.event_name != 'pull_request'
-        run: CC=clang CXX=clang++ mise run --skip-tools test:cxx
+        run: CC=clang CXX=clang++ mise run --skip-tools test:cpp
 
       - name: Compile cache stats
         if: always()
         run: sccache --show-stats
 
-      - name: Remove system-test venvs before the Rust cache walks target/
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: mise run --skip-tools test:system:clean
-
       - name: Minimize uv cache
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: uv cache prune --ci
-
-  boards:
-    name: Boards and sans-IO
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: depot-ubuntu-24.04
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Skip unless sans-IO, tether or board inputs changed
-        id: changes
-        env:
-          EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BASE: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT" = workflow_dispatch ]; then printf 'sansio=true\ntether=true\nesp32=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
-          base="${PR_BASE:-${PUSH_BASE:-origin/main}}"
-          if [[ "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
-          changed="$(git diff --name-only "$base"...HEAD)"
-          if grep -qE '^(crates/rlmesh-(session(-core)?|tether)/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|clippy\.toml$|\.mise/tasks/check/sans-io$|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then sansio=true; else sansio=false; fi
-          if grep -qE '^(crates/rlmesh-tether/|integrations/arduino/|\.mise/tasks/test/tether/|mise\.(toml|lock)$|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then tether=true; else tether=false; fi
-          if grep -qE '^(crates/rlmesh-(device|session|session-core|tether)/|integrations/esp32/|Cargo\.(toml|lock)$|mise\.(toml|lock)$|\.mise/tasks/(build/(esp32|zenoh-pico)|setup/esp32|test/esp32/)|\.github/(workflows/ci\.yml|actions/setup/))' <<<"$changed"; then esp32=true; else esp32=false; fi
-          printf 'esp32=%s\n' "$esp32" >> "$GITHUB_OUTPUT"
-          printf 'sansio=%s\ntether=%s\n' "$sansio" "$tether" | tee -a "$GITHUB_OUTPUT"
-
-      - name: Setup toolchain
-        if: steps.changes.outputs.sansio == 'true' || steps.changes.outputs.tether == 'true' || steps.changes.outputs.esp32 == 'true'
-        uses: ./.github/actions/setup
-        with:
-          rust-components: "true"
-
-      - name: Sans-IO guard
-        if: steps.changes.outputs.sansio == 'true'
-        run: mise run --skip-tools check:sans-io
-
-      - name: Install board toolchains when affected
-        if: steps.changes.outputs.esp32 == 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: mise run --skip-tools setup:esp32
-
-      - name: Build ESP32, ESP32-S3 and ESP32-C6 libraries and examples
-        if: steps.changes.outputs.esp32 == 'true'
-        env:
-          RLMESH_ESP32_REQUIRE_XTENSA: "1"
-        run: ARDUINO_CLI="$(mise exec arduino-cli@1.5.1 -- which arduino-cli)" mise run --skip-tools build:esp32
-
-      - name: Board transport command path on loopback
-        if: steps.changes.outputs.esp32 == 'true'
-        run: mise run --skip-tools test:esp32:host
-
-      - name: Arduino tether codec against the vectors
-        if: steps.changes.outputs.tether == 'true'
-        env:
-          CXX: g++
-        run: mise run --skip-tools test:tether:cpp

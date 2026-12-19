@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
+use crate::Clock;
 use crate::spaces::{Discrete, DiscreteOptions, Space};
 use crate::{
     EnvFactory, EnvServer, EnvServerOptions, ErrorClass, InfoDict, Kwargs, MadeEnv, Metadata,
@@ -11,12 +12,16 @@ use crate::{
 
 mod adapted;
 mod bindings;
+mod cadence;
 mod envs;
+mod flows;
+mod relay;
 mod runs;
+mod speed;
 
 type Reset = (Option<i64>, Option<InfoDict>);
 
-struct Steps {
+pub(crate) struct Steps {
     step: i64,
     closes: Arc<AtomicUsize>,
     resets: Arc<Mutex<Vec<Reset>>>,
@@ -25,7 +30,7 @@ struct Steps {
 }
 
 impl Steps {
-    fn new() -> Steps {
+    pub(crate) fn new() -> Steps {
         Steps {
             step: 0,
             closes: Arc::default(),
@@ -82,6 +87,28 @@ fn ones() -> Model {
     .unwrap()
 }
 
+fn counting() -> (Model, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let ends = Arc::new(AtomicUsize::new(0));
+    let closes = Arc::new(AtomicUsize::new(0));
+    let (ended, closed) = (Arc::clone(&ends), Arc::clone(&closes));
+    let model = Model::new(
+        |_observation: Value| Ok(Value::Int(1)),
+        ModelOptions {
+            on_episode_end: Some(Box::new(move |_| {
+                ended.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            on_close: Some(Box::new(move || {
+                closed.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (model, ends, closes)
+}
+
 fn quick() -> EnvServerOptions {
     EnvServerOptions {
         address: Some(crate::tests::ENV_ADDRESS.into()),
@@ -109,24 +136,24 @@ impl RunHooks for Log {
         self.context = Some(context);
         Ok(())
     }
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<()> {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
         self.calls.push(format!("episode_start {episode} {seed:?}"));
-        Ok(())
+        Ok(crate::Flow::Continue)
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
         self.async_context.push(drive::in_async_context());
         self.calls.push(format!(
             "step {} {} obs={} action={} reward={}",
             event.episode,
             event.step,
-            crate::env::factory::py_repr(&event.observation),
-            crate::env::factory::py_repr(&event.action),
+            crate::value::repr::py_repr(&event.observation),
+            crate::value::repr::py_repr(&event.action),
             event.reward
         ));
         if self.fail_on_step == Some(event.step) {
             return Err(Error::invalid_argument("hook failed"));
         }
-        Ok(())
+        Ok(crate::Flow::Continue)
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
         self.calls.push(format!(

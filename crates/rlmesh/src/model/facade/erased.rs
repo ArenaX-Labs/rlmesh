@@ -146,6 +146,10 @@ pub trait DynPolicy: Send {
     fn execution_horizon(&self) -> Option<u32> {
         None
     }
+    /// [`Policy::preprocessor`].
+    fn preprocessor(&self) -> Option<std::sync::Arc<dyn crate::model::Preprocess>> {
+        None
+    }
     /// `predict`, with a context when the corner reads one.
     fn predict(
         &mut self,
@@ -205,6 +209,10 @@ impl<P: Policy> DynPolicy for Erased<P> {
 
     fn execution_horizon(&self) -> Option<u32> {
         self.0.execution_horizon()
+    }
+
+    fn preprocessor(&self) -> Option<std::sync::Arc<dyn crate::model::Preprocess>> {
+        self.0.preprocessor()
     }
 
     fn predict(

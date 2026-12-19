@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Install pinned Arduino-ESP32 and Xtensa build tools (only for board CI and release builds)"
+#MISE description="Install pinned Arduino-ESP32 and Xtensa build tools (only for the manual Boards workflow and local board builds)"
 #MISE dir="{{ config_root }}"
 set -euo pipefail
 

@@ -90,11 +90,11 @@ fn records_defaults_metrics_and_document_match_python() {
     );
     assert_eq!(
         EpisodeRecord::default().to_string(),
-        "EpisodeRecord(index=0, seed=None, steps=0, reward=0.0, terminated=False, truncated=False, success=None, duration_s=0.0, included_in_metrics=True, media=())"
+        "EpisodeRecord(index=0, seed=None, steps=0, reward=0.0, terminated=False, truncated=False, success=None, duration_s=0.0, included_in_metrics=True, media=(), end_reason=None)"
     );
     assert_eq!(
         WorkloadRecord::default().to_string(),
-        "WorkloadRecord(model='', env='', task='', config={}, episodes=[])"
+        "WorkloadRecord(model='', env='', task='', config={}, episodes=[], stop_reason=None)"
     );
 }
 #[test]

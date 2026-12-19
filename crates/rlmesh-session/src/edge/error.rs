@@ -31,9 +31,9 @@ pub enum EdgeError {
     Zenoh(#[from] zenoh::Error),
 }
 
-impl From<rlmesh_session_core::edge::GroupError> for EdgeError {
-    fn from(err: rlmesh_session_core::edge::GroupError) -> Self {
-        use rlmesh_session_core::edge::GroupError;
+impl From<rlmesh_protocol::edge::GroupError> for EdgeError {
+    fn from(err: rlmesh_protocol::edge::GroupError) -> Self {
+        use rlmesh_protocol::edge::GroupError;
         match err {
             GroupError::NoParts => Self::NoParts,
             GroupError::NotCommandable(channel) => Self::NotCommandable(channel),

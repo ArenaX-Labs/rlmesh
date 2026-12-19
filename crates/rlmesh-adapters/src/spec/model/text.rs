@@ -25,3 +25,15 @@ pub struct Text {
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
+
+impl Text {
+    /// A text input reading `role`, delivered as a string with no fill.
+    pub fn new(role: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            container: TextContainer::default(),
+            fill: None,
+            unknown: BTreeMap::new(),
+        }
+    }
+}

@@ -1,4 +1,4 @@
-//! The browser example's robot (`examples/web/`): a session host, an
+//! The browser example's robot (`examples/javascript/web/`): a session host, an
 //! animated 7-DOF arm and a model controller that holds it, in one process, on
 //! the production crates.
 //!

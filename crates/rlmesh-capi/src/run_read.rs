@@ -3,7 +3,7 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
-use crate::adapters::{self as ad, RLMeshAdaptersText, RLMeshImage, RLMeshState};
+use crate::adapters as ad;
 use crate::binding_api::{self, RLMeshBinding};
 use crate::codec::RLMeshBytes;
 use crate::ffi;
@@ -39,30 +39,6 @@ pub unsafe extern "C" fn rlmesh_read_item_role(
         }
     })
 }
-macro_rules! leaf_item {
-    ($f:ident,$ty:ident,$parse:ident,$variant:ident) => {
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $f(p: *const $ty, out: *mut *mut RLMeshReadItem) -> RLMeshStatus {
-            guard(|| {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out, std::ptr::null_mut())
-                }?;
-                let value = unsafe { ad::$parse(p) }?;
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(
-                        out,
-                        Box::into_raw(Box::new(RLMeshReadItem(ReadItem::$variant(value)))),
-                    )
-                }
-            })
-        }
-    };
-}
-leaf_item!(rlmesh_read_item_image, RLMeshImage, parse_image, Image);
-leaf_item!(rlmesh_read_item_state, RLMeshState, parse_state, State);
-leaf_item!(rlmesh_read_item_text, RLMeshAdaptersText, parse_text, Text);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_read_item_free(p: *mut RLMeshReadItem) {
     guard_value((), || {
@@ -402,7 +378,7 @@ pub unsafe extern "C" fn rlmesh_frame_sources_new(
                 let status = unsafe { f(captured.user as *mut c_void, &mut out) };
                 let value = unsafe { ffi::take(out) };
                 if status != 0 {
-                    return Err(ffi::callback_error("context"));
+                    return Err(ffi::callback_error("context", status));
                 }
                 value.ok_or_else(|| rlmesh::Error::Type("render callback returned no Value".into()))
             })

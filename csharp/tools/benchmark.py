@@ -6,11 +6,11 @@ import statistics
 import subprocess
 from contextlib import ExitStack
 
-from test import CSHARP, ROOT, run
+from test import C_INCLUDE, CPP_INCLUDE, CSHARP, ROOT, run
 
 
 def main():
-    """Caller holds dev:heavy, covering both builds and every timing batch."""
+    """Build both sides, then run the allocation gates and the timing batches."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timing", action="store_true")
     args = parser.parse_args()
@@ -46,7 +46,8 @@ def main():
             "c++",
             "-std=c++17",
             "-O3",
-            "-Icrates/rlmesh-capi/include",
+            f"-I{C_INCLUDE}",
+            f"-I{CPP_INCLUDE}",
             str(project.parent / "runner.cpp"),
             "-Ltarget/csharp-native/release",
             "-lrlmesh_capi",

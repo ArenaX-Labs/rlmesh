@@ -63,12 +63,16 @@ fn a_model_type_describes_its_declarations_without_constructing() {
     assert_eq!(runtime["language"], "rust");
     assert_eq!(
         runtime["workflow_edition"],
-        rlmesh_proto::Edition::undeclared().name()
+        crate::editions::Edition::undeclared().name()
     );
     assert!(runtime.get("supported_workflow_editions").is_none());
     assert_eq!(
         runtime["session_wire_revision"],
         rlmesh_session::wire::version::WIRE_REVISION
+    );
+    assert_eq!(
+        runtime["pair_suites"],
+        serde_json::json!(crate::pair_suites())
     );
     let metadata = Model::describe::<Planner>().unwrap();
     assert_eq!(metadata.get("kind"), Some(&Value::Text("model".into())));
@@ -414,16 +418,22 @@ fn a_factory_declares_its_edition_as_edition_and_two_disagreeing_names_are_refus
         .unwrap(),
     );
     assert_eq!(envelope["runtime"]["workflow_edition"], "2026.12");
-    let err = describe_json(
-        Describable::env_factory::<DeclaresTwice>(),
-        Default::default(),
-    )
-    .unwrap_err();
-    assert_eq!(err.class(), ErrorClass::ValueError);
-    assert!(
-        err.to_string().contains("workflow_edition = \"2027.06\""),
-        "{err}"
-    );
+    for (row, described, text) in [
+        (
+            "a factory",
+            Describable::env_factory::<DeclaresTwice>(),
+            "workflow_edition = \"2027.06\"",
+        ),
+        (
+            "a policy",
+            Describable::model::<TwiceDeclaredPolicy>(),
+            "edition = \"2026.12\"",
+        ),
+    ] {
+        let err = describe_json(described, Default::default()).unwrap_err();
+        assert_eq!(err.class(), ErrorClass::ValueError, "{row}");
+        assert!(err.to_string().contains(text), "{row}: {err}");
+    }
 }
 
 #[derive(Default)]
@@ -436,17 +446,6 @@ impl Policy for TwiceDeclaredPolicy {
     fn workflow_edition() -> Option<String> {
         Some("2027.06".into())
     }
-}
-
-#[test]
-fn a_policy_that_declares_two_editions_is_refused() {
-    let err = describe_json(
-        Describable::model::<TwiceDeclaredPolicy>(),
-        Default::default(),
-    )
-    .unwrap_err();
-    assert_eq!(err.class(), ErrorClass::ValueError);
-    assert!(err.to_string().contains("edition = \"2026.12\""), "{err}");
 }
 
 #[derive(Default)]
@@ -480,31 +479,23 @@ impl Policy for PolicyDeclaresOtherName {
 }
 
 #[test]
-fn an_unknown_edition_declared_only_as_edition_is_refused() {
-    for described in [
-        Describable::env_factory::<DeclaresUnknownEdition>(),
-        Describable::model::<PolicyDeclaresUnknownEdition>(),
+fn an_unknown_edition_under_either_name_is_refused() {
+    for (row, described) in [
+        (
+            "a factory's edition",
+            Describable::env_factory::<DeclaresUnknownEdition>(),
+        ),
+        (
+            "a policy's edition",
+            Describable::model::<PolicyDeclaresUnknownEdition>(),
+        ),
+        (
+            "a policy's workflow_edition",
+            Describable::model::<PolicyDeclaresOtherName>(),
+        ),
     ] {
         let err = describe_json(described, Default::default()).unwrap_err();
-        assert_eq!(err.class(), ErrorClass::ValueError);
-        assert!(err.to_string().contains("2099.01"), "{err}");
+        assert_eq!(err.class(), ErrorClass::ValueError, "{row}");
+        assert!(err.to_string().contains("2099.01"), "{row}: {err}");
     }
-}
-
-#[test]
-fn an_erased_policy_carries_either_name() {
-    use crate::model::facade::PolicyDecl;
-
-    assert_eq!(
-        PolicyDecl::of::<PolicyDeclaresUnknownEdition>()
-            .workflow_edition
-            .as_deref(),
-        Some("2099.01")
-    );
-    assert_eq!(
-        PolicyDecl::of::<PolicyDeclaresOtherName>()
-            .workflow_edition
-            .as_deref(),
-        Some("2099.01")
-    );
 }

@@ -1,4 +1,9 @@
 //! What every language binding shares (Python's extension, the Node addon):
+//! the embedded host, joining as a robot, binding a controller, recording,
+//! closing them, a robot's published fields, a due command's fields, a
+//! controller's run-time options, the loop timer, link health and the names
+//! errors and statuses carry. A binding only converts values to and from its
+//! language.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,16 +15,10 @@ use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with
 use crate::controller::{Controller, ControllerConfig, ControllerError};
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
-#[cfg(feature = "fleet")]
-use crate::lobby::{Leave, Lobby, LobbyClient, find_home, leave, run_address, wait_for_join};
-#[cfg(feature = "fleet")]
-use crate::participant::Participant;
 use crate::spec::apply::Tensor;
 use crate::spec::bind::Dir;
 use crate::spec::controller::Allow;
 use crate::spec::{BindError, ControllerSpec, RunOptions};
-#[cfg(feature = "fleet")]
-use crate::wire::{AuthorityView, MemberStage, ParticipantId, RunStage, RunState};
 use crate::wire::{CtlStatus, DType, PriorityClass, ReasonCode, Role};
 
 /// How a binding reports a [`SessionError`].
@@ -71,18 +70,6 @@ fn snake(camel: &str, upper: bool) -> String {
 /// A refusal's status as bindings name it (`LEASE_BUSY`).
 pub fn status_name(status: CtlStatus) -> String {
     snake(&format!("{status:?}"), true)
-}
-
-#[cfg(feature = "fleet")]
-/// A run's stage as bindings name it (`rejoining`).
-pub fn run_stage_name(stage: RunStage) -> String {
-    snake(&format!("{stage:?}"), false)
-}
-
-#[cfg(feature = "fleet")]
-/// A run member's stage as bindings name it (`declared`).
-pub fn member_stage_name(stage: MemberStage) -> String {
-    snake(&format!("{stage:?}"), false)
 }
 
 /// An edge rejection's reason as bindings name it (`too_old`).
@@ -243,16 +230,6 @@ impl EmbeddedHost {
         })
     }
 
-    /// A session another process hosts, joined at `address` (a run's,
-    /// from the lobby): closing it stops nothing.
-    #[cfg(feature = "fleet")]
-    pub fn joined(address: SessionAddress) -> Self {
-        Self {
-            address,
-            placed: tokio::sync::Mutex::new(None),
-        }
-    }
-
     /// What participants join.
     pub fn address(&self) -> &SessionAddress {
         &self.address
@@ -387,27 +364,6 @@ pub fn keep_joined(
     })
 }
 
-#[cfg(feature = "fleet")]
-const RUN_ATTACH: Duration = Duration::from_secs(10);
-
-#[cfg(feature = "fleet")]
-/// Waits in the lobby of the home daemon `home` names (`None`: this
-/// machine's) as robot `name` until a run assigns it, then joins the run and
-/// declares `robot_json`: the robot, and its run's session. A refused join is
-/// reported to the daemon by the next wait, which goes on waiting; `timeout`
-/// (`None`: none) bounds it all.
-///
-/// # Errors
-/// What waiting, attaching or declaring failed with, a refusal aside.
-pub async fn robot_from_lobby(
-    home: Option<&str>,
-    name: &str,
-    robot_json: &str,
-    timeout: Option<Duration>,
-) -> Result<(Robot, SessionAddress), EdgeError> {
-    robot_from_lobby_at(&find_home(home).await?, name, robot_json, timeout).await
-}
-
 fn process_latch(home: [u8; 32], name: &str) -> Arc<crate::participant::LocalLatch> {
     type Latches =
         std::collections::HashMap<([u8; 32], String), Arc<crate::participant::LocalLatch>>;
@@ -419,234 +375,6 @@ fn process_latch(home: [u8; 32], name: &str) -> Arc<crate::participant::LocalLat
         .entry((home, name.to_string()))
         .or_default()
         .clone()
-}
-
-#[cfg(feature = "fleet")]
-/// [`robot_from_lobby`] at the lobby `lobby_address`. Every run's robot
-/// shares this process's latch for the name: a stop not cleared locally
-/// starts the next run in ESTOP.
-///
-/// # Errors
-/// As [`robot_from_lobby`].
-pub async fn robot_from_lobby_at(
-    lobby_address: &SessionAddress,
-    name: &str,
-    robot_json: &str,
-    timeout: Option<Duration>,
-) -> Result<(Robot, SessionAddress), EdgeError> {
-    let home = *lobby_address.credential()?.host_static();
-    let latch = process_latch(home, name);
-    let mut lobby = Lobby::new(ParticipantId::new(name).map_err(SessionError::from)?);
-    let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-    loop {
-        let left = deadline.map(|d| d.saturating_duration_since(tokio::time::Instant::now()));
-        let (join, address) = wait_for_join(lobby_address, &mut lobby, name, left).await?;
-        let joined = address
-            .join_with(
-                name,
-                vec![Role::Embodiment],
-                PriorityClass::Scripted,
-                RUN_ATTACH,
-                |config| config.latch = Some(latch.clone()),
-            )
-            .await;
-        let robot = match joined {
-            Ok(participant) => Robot::declare(participant, robot_json, EdgeConfig::default()).await,
-            Err(err) => Err(err.into()),
-        };
-        match robot {
-            Ok(robot) => return Ok((robot, address)),
-            Err(EdgeError::Session(SessionError::Rejected(refusal))) => {
-                lobby.failed(&join.run, refusal);
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-#[cfg(feature = "fleet")]
-/// Why `participant`, a robot in a scene's run, should leave it: the run is closing,
-/// the host lost it (it waits in the lobby
-/// again, where its run re-sends its join), or another process took its
-/// name over (it stops). `None` while it is in the run, or outside a scene.
-pub fn leaving(participant: &Participant) -> Option<Leave> {
-    let mine = participant.generation()?;
-    if participant.host_lost().is_some() {
-        return Some(Leave::Lost);
-    }
-    participant.authority_view().with(|view| {
-        let view = view?;
-        view.scene.as_ref()?;
-        let current = view
-            .participant(participant.id())
-            .filter(|p| p.present)
-            .map(|p| p.generation);
-        leave(AuthorityView::closing(view), current, mine)
-    })
-}
-
-#[cfg(feature = "fleet")]
-/// A [`Leave`] as bindings name it: the closing reason (`scene_ended`),
-/// `robot_lost` or `superseded`.
-pub fn leave_name(leave: &Leave) -> String {
-    match leave {
-        Leave::Closing(reason) => reason_name(reason.code),
-        Leave::Lost => reason_name(ReasonCode::RobotLost),
-        Leave::Superseded => "superseded".into(),
-    }
-}
-
-#[cfg(feature = "fleet")]
-const RUN_STAGES: [RunStage; 11] = [
-    RunStage::Checking,
-    RunStage::Hosting,
-    RunStage::Assigning,
-    RunStage::Declaring,
-    RunStage::Binding,
-    RunStage::Arming,
-    RunStage::Running,
-    RunStage::Ending,
-    RunStage::Ended,
-    RunStage::Failed,
-    RunStage::Rejoining,
-];
-
-#[cfg(feature = "fleet")]
-/// The run stage `name` names (`running`).
-///
-/// # Errors
-/// An unknown name, listing the known ones.
-pub fn run_stage(name: &str) -> Result<RunStage, String> {
-    RUN_STAGES
-        .into_iter()
-        .find(|s| run_stage_name(*s) == name)
-        .ok_or_else(|| {
-            let names: Vec<String> = RUN_STAGES.into_iter().map(run_stage_name).collect();
-            format!("run stage {name:?}: one of {}", names.join(", "))
-        })
-}
-
-#[cfg(feature = "fleet")]
-/// A scene run this process started from the home daemon's lobby
-/// (`run_scene`, `runScene`).
-pub struct SceneRun {
-    client: LobbyClient,
-    run: String,
-}
-
-#[cfg(feature = "fleet")]
-impl SceneRun {
-    /// Runs `scene_toml` at the home daemon `home` names (`None`: this
-    /// machine's), waiting up to `timeout` for it (`manual_arm`: wait for
-    /// [`Self::arm`]). A refused scene is [`SessionError::Rejected`].
-    ///
-    /// # Errors
-    /// The refusal, or what reaching the daemon failed with.
-    pub async fn start(
-        home: Option<&str>,
-        scene_toml: &str,
-        manual_arm: bool,
-        timeout: Duration,
-    ) -> Result<Self, SessionError> {
-        let client = LobbyClient::connect(&find_home(home).await?, timeout).await?;
-        match client.run_scene(scene_toml, manual_arm).await {
-            Ok(state) => Ok(Self {
-                client,
-                run: state.run,
-            }),
-            Err(err) => {
-                let _ = client.close().await;
-                Err(err)
-            }
-        }
-    }
-
-    /// The run's id.
-    pub fn run(&self) -> &str {
-        &self.run
-    }
-
-    /// The run's state now.
-    ///
-    /// # Errors
-    /// What the call failed with.
-    pub async fn status(&self) -> Result<RunState, SessionError> {
-        self.client.status(&self.run, 0, None).await
-    }
-
-    /// Where the run's members join (its own controllers among them), once
-    /// its host is up. On a satellite the text carries no device key: this
-    /// process joins with the one it keeps for the run.
-    ///
-    /// # Errors
-    /// What the call failed with.
-    pub async fn address(&self) -> Result<Option<String>, SessionError> {
-        let state = self.status().await?;
-        Ok(run_address(self.client.lobby(), &state)?.map(|a| a.invite()))
-    }
-
-    /// Follows the run until it is at `stage` (see
-    /// [`LobbyClient::wait_until`]).
-    ///
-    /// # Errors
-    /// The run ending first, the timeout, or what a call failed with.
-    pub async fn wait_until(
-        &self,
-        stage: RunStage,
-        timeout: Duration,
-    ) -> Result<RunState, SessionError> {
-        self.client.wait_until(&self.run, stage, timeout).await
-    }
-
-    /// Arms the run (`manual`, or after a rejoin).
-    ///
-    /// # Errors
-    /// The arm's refusal, or what the call failed with.
-    pub async fn arm(&self) -> Result<RunState, SessionError> {
-        self.client.arm(&self.run).await
-    }
-
-    /// Re-arms `robot` in the run: see [`LobbyClient::rearm`].
-    ///
-    /// # Errors
-    /// The re-arm's refusal, or what the call failed with.
-    pub async fn rearm(&self, robot: &ParticipantId) -> Result<RunState, SessionError> {
-        self.client.rearm(&self.run, robot).await
-    }
-
-    /// Stops the run and waits up to `timeout` for it to end.
-    ///
-    /// # Errors
-    /// What the calls failed with.
-    pub async fn stop(&self, timeout: Duration) -> Result<RunState, SessionError> {
-        let state = self.client.stop(&self.run).await?;
-        if matches!(state.stage, RunStage::Ended | RunStage::Failed) {
-            return Ok(state);
-        }
-        match self
-            .client
-            .wait_until(&self.run, RunStage::Ended, timeout)
-            .await
-        {
-            Err(SessionError::Rejected(_)) => self.status().await,
-            other => other,
-        }
-    }
-
-    /// Stops the run unless it ended, and leaves the lobby.
-    ///
-    /// # Errors
-    /// What leaving failed with.
-    pub async fn close(self, timeout: Duration) -> Result<(), SessionError> {
-        let over = self
-            .status()
-            .await
-            .is_ok_and(|s| matches!(s.stage, RunStage::Ended | RunStage::Failed));
-        if !over {
-            let _ = self.stop(timeout).await;
-        }
-        self.client.close().await
-    }
 }
 
 /// Publishes one sample from its fields' bytes, in declaration order: a
@@ -1014,6 +742,58 @@ mod tests {
         assert_eq!(rate.next(5_000_000), (10_000_000, 0));
         let (next, late) = rate.next(55_000_000);
         assert_eq!((next, late, rate.missed()), (50_000_000, 5_000_000, 3));
+    }
+
+    #[test]
+    fn bind_options_become_run_options_and_an_unknown_conversion_is_refused() {
+        let positional = ["q".to_string()];
+        let allow = ["resize".to_string()];
+        let options = |allow: &[String]| {
+            BindOptions {
+                name: "c",
+                robot: Some("arm"),
+                under: Some("left"),
+                at: vec![("q".into(), "j/pos".into())],
+                positional: &positional,
+                allow,
+                captures: vec![("side".into(), "left".into())],
+            }
+            .run_options()
+        };
+        let expected = RunOptions::named("c")
+            .robot("arm")
+            .and_then(|o| o.under("left"))
+            .and_then(|o| o.at("q", "j/pos"))
+            .map(|o| o.positional("q").allow(Allow::Resize))
+            .and_then(|o| o.capture("side", "left"));
+        assert_eq!(options(&allow), expected);
+        assert_eq!(
+            options(&["blur".to_string()]),
+            Err("allow: unknown conversion \"blur\"".to_string())
+        );
+    }
+
+    #[test]
+    fn a_refusal_lists_each_problem_by_direction_and_entry() {
+        let spec = ControllerSpec::parse(
+            r#"{"hz": 10, "inputs": {"q": {"kind": "joints", "at": "nowhere"}},
+                "actions": {"arm": {"kind": "joints", "at": "nowhere", "chunk": 1}}}"#,
+        )
+        .expect("spec");
+        let parts = crate::spec::normalise(
+            &crate::wire::ParticipantId::new("a").expect("id"),
+            crate::wire::version::SPEC_VERSION,
+            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
+        )
+        .expect("parts");
+        let options = RunOptions::named("c").robot("a").expect("robot");
+        let err = crate::spec::bind(&spec, &parts, &options).expect_err("refused");
+        let entries: Vec<(&str, String)> = bind_problems(&err)
+            .into_iter()
+            .map(|(_, dir, entry)| (dir, entry))
+            .collect();
+        assert_eq!(entries, [("input", "q".into()), ("action", "arm".into())]);
+        assert!(bind_problems(&BindError::Options("no".into())).is_empty());
     }
 }
 

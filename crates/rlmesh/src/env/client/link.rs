@@ -68,7 +68,7 @@ pub(crate) fn lockstep_error(error: crate::lockstep::GymError) -> Error {
     use crate::lockstep::GymError;
     match error {
         error if env_held(&error) => Error::Connection(ENV_HELD.into()),
-        GymError::Timeout(timeout) => Error::Timeout(timeout),
+        GymError::Timeout(timeout) => Error::Timeout(timeout, None),
         GymError::Closed(why) | GymError::Unreachable(why) => Error::Connection(why),
         error @ GymError::Session(_) if !error.is_transient() => Error::Protocol(error.to_string()),
         GymError::Session(error) => Error::Connection(error.to_string()),
@@ -115,6 +115,40 @@ impl Link {
                     .map_err(lockstep_error)?;
                 view_outcome(step).map(|(observation, info)| (vec![observation], Some(info)))
             }
+        }
+    }
+
+    pub(super) async fn plan(
+        &mut self,
+        actions: &[spaces::SpaceValue],
+        timeout: Option<Duration>,
+    ) -> Result<()> {
+        match self {
+            Self::Lockstep { client, .. } => {
+                let space = client
+                    .info()
+                    .contract
+                    .action_space
+                    .clone()
+                    .unwrap_or_default();
+                let leaves = actions
+                    .iter()
+                    .map(|action| {
+                        rlmesh_spaces::leaves::encode_leaf_slab(
+                            std::slice::from_ref(action),
+                            &space,
+                        )
+                        .map_err(|err| Error::Protocol(err.to_string()))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                client
+                    .plan_leaves(&[], &leaves, timeout)
+                    .await
+                    .map_err(lockstep_error)
+            }
+            Self::View { .. } => Err(Error::invalid_argument(
+                "a robot driven by its parts takes no plan",
+            )),
         }
     }
 

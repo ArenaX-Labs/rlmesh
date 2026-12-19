@@ -10,6 +10,7 @@ use super::{Env, VectorEnv, VectorSeed};
 use crate::adapters::EnvTags;
 use crate::spaces::Space;
 use crate::specs::value_to_json;
+use crate::value::repr::py_repr;
 use crate::{
     ENV_RESET_OPTIONS_KEY, Error, InfoDict, Kwargs, Metadata, Result, ServeOptions, Value,
 };
@@ -110,6 +111,7 @@ pub trait EnvFactory: Sized {
 
     /// Construct an env. `kwargs` holds every discriminant, its default
     /// applied. The returned env is unstamped; library paths call
+    /// [`EnvFactoryExt::make_env`].
     fn make(&mut self, kwargs: &Kwargs) -> Result<MadeEnv>;
 
     /// Release resources (default nothing). The library never closes a
@@ -150,6 +152,9 @@ impl Default for EnvFactoryServeOptions {
 pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
     /// `make` with the kwargs bound (each discriminant's default applied;
     /// a value outside its choices is the ValueError class before `make`
+    /// runs), then stamped: its tags, the branch under
+    /// `ENV_BRANCH_METADATA_KEY`, and `reset_options` under
+    /// `ENV_RESET_OPTIONS_KEY`.
     fn make_env(&mut self, kwargs: &Kwargs) -> Result<MadeEnv> {
         check_branch_table::<Self>()?;
         let (bound, branch) = bind_discriminants::<Self>(kwargs)?;
@@ -174,6 +179,7 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
 
     /// This factory type's describe envelope. Best-effort: each build
     /// default-constructs a factory, and a failed build or space read is an
+    /// `env_spec` badge.
     fn describe() -> Result<Metadata>
     where
         Self: Default,
@@ -189,12 +195,16 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
 
     /// Host this factory's env on `address`, blocking. Runs the branch check
     /// and `prepare()`, makes one env (or `num_envs` lanes), resolves the
+    /// edition, publishes the describe envelope on the handshake, and serves
+    /// in the foreground. The factory is not closed.
     fn serve(&mut self, address: &str, options: EnvFactoryServeOptions) -> Result<()> {
         serve_host(self, address, options, &crate::describe::Host::rust())
     }
 
     /// The async twin of [`serve`](Self::serve): the pre-serve hooks run on
     /// the polling thread inside the first poll, then every lane serves from
+    /// library threads. Dropping the future stops the server and closes the
+    /// envs it made.
     fn serve_async(
         &mut self,
         address: &str,
@@ -517,7 +527,7 @@ fn stamp(made: MadeEnv, tags: Option<EnvTags>, fragment: Metadata) -> Result<Mad
     let merge = |metadata: Option<Metadata>| {
         let mut metadata = metadata.unwrap_or_default();
         if let Some(tags) = &tags {
-            tags.stamp(&mut metadata)?;
+            crate::adapters::stamp(tags, &mut metadata)?;
         }
         for (key, value) in &fragment {
             metadata.insert(key.to_string(), value.clone());
@@ -626,97 +636,4 @@ impl fmt::Debug for Variant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
-}
-
-pub(crate) fn py_repr(value: &Value) -> String {
-    match value {
-        Value::None => "None".to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        Value::Int(int) => int.to_string(),
-        Value::Float(float) => py_float(*float),
-        Value::Text(text) => py_str(text),
-        Value::Bytes(bytes) => {
-            let mut out = String::from("b'");
-            for &byte in bytes {
-                match byte {
-                    b'\\' => out.push_str("\\\\"),
-                    b'\'' => out.push_str("\\'"),
-                    b'\n' => out.push_str("\\n"),
-                    b'\r' => out.push_str("\\r"),
-                    b'\t' => out.push_str("\\t"),
-                    0x20..=0x7e => out.push(byte as char),
-                    other => out.push_str(&format!("\\x{other:02x}")),
-                }
-            }
-            out.push('\'');
-            out
-        }
-        Value::Tensor(tensor) => tensor.to_string(),
-        Value::List(items) => format!(
-            "[{}]",
-            items.iter().map(py_repr).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Tuple(items) if items.len() == 1 => format!("({},)", py_repr(&items[0])),
-        Value::Tuple(items) => format!(
-            "({})",
-            items.iter().map(py_repr).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Dict(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(key, value)| format!("{}: {}", py_str(key), py_repr(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
-pub(crate) fn py_float(float: f64) -> String {
-    if float.is_nan() {
-        "nan".to_string()
-    } else if float.is_infinite() {
-        if float > 0.0 { "inf" } else { "-inf" }.to_string()
-    } else if float.fract() == 0.0 && float.abs() < 1e16 {
-        format!("{float:.1}")
-    } else {
-        let text = format!("{float:?}");
-        match text.split_once('e') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-                format!("{mantissa}e+{exponent:0>2}")
-            }
-            Some((mantissa, exponent)) => {
-                format!("{mantissa}e-{:0>2}", exponent.trim_start_matches('-'))
-            }
-            None => text,
-        }
-    }
-}
-
-pub(crate) fn py_str(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::new();
-    out.push(quote);
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if ch == quote => {
-                out.push('\\');
-                out.push(ch);
-            }
-            ch if (ch as u32) < 0x20 || ch as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", ch as u32));
-            }
-            ch => out.push(ch),
-        }
-    }
-    out.push(quote);
-    out
 }

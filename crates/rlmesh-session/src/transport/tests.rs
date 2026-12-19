@@ -1,0 +1,201 @@
+use super::*;
+
+#[test]
+fn only_the_process_that_first_opened_a_session_opens_another() {
+    let opened_in = OnceLock::new();
+    assert!(refuse_if_forked(&opened_in, 41).is_ok());
+    assert!(refuse_if_forked(&opened_in, 41).is_ok());
+    assert!(matches!(
+        refuse_if_forked(&opened_in, 42),
+        Err(SessionError::Forked)
+    ));
+}
+
+#[test]
+fn a_segmented_payload_is_its_segments_in_order_and_uncopied() {
+    let segments = vec![
+        Bytes::from_static(b"head"),
+        Bytes::from(vec![7_u8; 9000]),
+        Bytes::from_static(b"tail"),
+    ];
+    let payload = segmented_payload(segments.clone());
+    let sent: Vec<&[u8]> = payload.slices().collect();
+    assert_eq!(sent, segments);
+    for (sent, segment) in sent.iter().zip(&segments) {
+        assert_eq!(sent.as_ptr(), segment.as_ptr());
+    }
+    assert_eq!(
+        segmented_payload(vec![segments[1].clone()])
+            .slices()
+            .count(),
+        1
+    );
+    assert!(segmented_payload(Vec::new()).is_empty());
+}
+
+#[test]
+fn tuning_lands_in_the_zenoh_config() {
+    let tuning = TransportTuning {
+        lease: Duration::from_millis(1500),
+        keep_alive: 3,
+        drop_wait: Some(Duration::from_micros(50)),
+        client: false,
+        connect_timeout: None,
+        open_timeout: Some(Duration::from_secs(25)),
+        link: None,
+        block_wait: Some(Duration::from_secs(70)),
+        max_message_bytes: Some(1 << 20),
+    };
+    let endpoints = Endpoints {
+        listen: vec!["tcp/127.0.0.1:0".into()],
+        connect: vec!["tcp/10.0.0.1:7447".into()],
+    };
+    let config = zenoh_config(&endpoints, &tuning).expect("every key is valid");
+    let get = |key: &str| config.get_json(key).expect(key);
+    assert_eq!(get("transport/link/tx/lease"), "1500");
+    assert_eq!(get("transport/link/tx/keep_alive"), "3");
+    assert_eq!(
+        get("transport/link/tx/queue/congestion_control/drop/wait_before_drop"),
+        "50"
+    );
+    assert!(get("connect/endpoints").contains("tcp/10.0.0.1:7447"));
+    assert_eq!(get("scouting/multicast/enabled"), "false");
+    assert_eq!(get("mode"), "\"peer\"");
+    assert_eq!(get("transport/unicast/open_timeout"), "25000");
+    assert_eq!(get("transport/link/tx/queue/size/interactive_high"), "16");
+    assert_eq!(
+        get("transport/link/tx/queue/congestion_control/block/wait_before_close"),
+        "70000000"
+    );
+    assert_eq!(get("transport/link/rx/max_message_size"), "1048576");
+    for other in ["control", "real_time", "data", "data_low"] {
+        assert_eq!(
+            get(&format!("transport/link/tx/queue/size/{other}")),
+            "2",
+            "{other} keeps Zenoh's default"
+        );
+    }
+
+    let client = TransportTuning {
+        client: true,
+        connect_timeout: Some(Duration::from_secs(2)),
+        ..TransportTuning::default()
+    };
+    let config = zenoh_config(&endpoints, &client).expect("every key is valid");
+    let get = |key: &str| config.get_json(key).expect(key);
+    assert_eq!(get("mode"), "\"client\"");
+    assert_eq!(get("listen/endpoints"), "[]");
+    assert!(get("connect/endpoints").contains("tcp/10.0.0.1:7447"));
+    assert_eq!(get("connect/timeout_ms"), "2000");
+    assert_eq!(
+        get("transport/link/tx/queue/congestion_control/block/wait_before_close"),
+        "5000000",
+        "keeps Zenoh's default"
+    );
+    assert_eq!(
+        get("transport/link/rx/max_message_size"),
+        (1_usize << 30).to_string(),
+        "keeps Zenoh's default"
+    );
+}
+
+#[test]
+fn every_class_dials_the_one_port_the_host_listens_on() {
+    let host = TransportConfig::host_tcp("0.0.0.0:7447".parse().expect("addr"));
+    let Layout::Shared(endpoints) = host.layout else {
+        panic!("one session");
+    };
+    assert_eq!(endpoints.listen, vec!["tcp/0.0.0.0:7447"]);
+    let joiner = TransportConfig::per_class_tcp("10.0.0.1:7500".parse().expect("addr"));
+    assert!(joiner.tuning.client);
+    let Layout::PerClass(classes) = joiner.layout else {
+        panic!("per class");
+    };
+    for class in &classes {
+        assert_eq!(class.connect, vec!["tcp/10.0.0.1:7500"]);
+        assert!(class.listen.is_empty());
+    }
+    assert_eq!(TrafficClass::of(ChannelPriority::Bulk), TrafficClass::Bulk);
+    assert_eq!(zenoh_priority(ChannelPriority::Control), Priority::RealTime);
+}
+
+#[test]
+fn each_class_maps_to_the_spec_qos_and_events_are_reliable() {
+    let stream = |priority| StreamSpec {
+        channel: crate::wire::ChannelId(1),
+        owner: crate::wire::ParticipantId::new("robot").expect("id"),
+        path: "x".into(),
+        fields: Vec::new(),
+        layout: crate::wire::Layout::Text,
+        encoding: crate::wire::Encoding::Raw,
+        priority,
+        event: false,
+        max_age: None,
+        applied: false,
+    };
+    let control = TrafficClass::Control.qos();
+    assert_eq!(
+        (control.reliability, control.congestion, control.express),
+        (Reliability::Reliable, CongestionControl::Block, true)
+    );
+    let realtime = TrafficClass::Realtime.qos();
+    assert_eq!(
+        (
+            realtime.priority,
+            realtime.reliability,
+            realtime.congestion,
+            realtime.express
+        ),
+        (
+            Priority::InteractiveHigh,
+            Reliability::BestEffort,
+            CongestionControl::Drop,
+            true
+        )
+    );
+    let bulk = TrafficClass::Bulk.qos();
+    assert_eq!((bulk.priority, bulk.express), (Priority::DataLow, false));
+    let mut event = stream(ChannelPriority::Data);
+    assert_eq!(
+        stream_qos(&event, ClockMode::Wall).reliability,
+        Reliability::BestEffort
+    );
+    event.event = true;
+    let qos = stream_qos(&event, ClockMode::Wall);
+    assert_eq!(
+        (qos.reliability, qos.congestion, qos.priority),
+        (
+            Reliability::Reliable,
+            CongestionControl::Block,
+            Priority::Data
+        )
+    );
+    let camera = stream(ChannelPriority::Bulk);
+    assert_eq!(
+        stream_qos(&camera, ClockMode::Virtual).congestion,
+        CongestionControl::Block,
+        "virtual sessions block"
+    );
+}
+
+#[test]
+fn payloads_become_bytes_without_a_copy_when_contiguous() {
+    let one = ZBytes::from(vec![1_u8, 2, 3]);
+    let bytes = payload_bytes(&one);
+    assert_eq!(&bytes[..], &[1, 2, 3]);
+    assert_eq!(
+        bytes.as_ptr(),
+        one.slices().next().expect("slice").as_ptr(),
+        "shares the buffer"
+    );
+    let gathered = frame_zbytes(Encoded {
+        segments: vec![
+            Bytes::from_static(&[1, 2]),
+            Bytes::from_static(&[3, 4]),
+            Bytes::from_static(&[5]),
+        ],
+    });
+    assert_eq!(gathered.slices().count(), 3, "segments are not merged");
+    assert_eq!(&payload_bytes(&gathered)[..], &[1, 2, 3, 4, 5]);
+    assert!(payload_bytes(&ZBytes::new()).is_empty());
+}

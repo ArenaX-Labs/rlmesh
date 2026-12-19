@@ -1,0 +1,27 @@
+[
+  {
+    "kind": "check",
+    "scenario": "env.factory.params/params_published",
+    "step": "declared"
+  },
+  {
+    "kind": "unsupported",
+    "scenario": "values.multi_binary/multi_binary_crosses_both_ways",
+    "step": "serve"
+  },
+  {
+    "kind": "unsupported",
+    "scenario": "values.multi_discrete/multi_discrete_crosses_both_ways",
+    "step": "serve"
+  },
+  {
+    "kind": "unsupported",
+    "scenario": "values.text/text_crosses_both_ways",
+    "step": "serve"
+  },
+  {
+    "kind": "unsupported",
+    "scenario": "values.tuple/nested_tuple_crosses_both_ways",
+    "step": "serve"
+  }
+]

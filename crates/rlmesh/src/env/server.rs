@@ -18,9 +18,6 @@ mod build;
 mod runner;
 mod wrappers;
 
-#[cfg(test)]
-mod cancellation_tests;
-
 use runner::{BackgroundCancel, CancelProbe, cleanup_ready, run};
 pub(crate) use wrappers::Tagged;
 
@@ -83,15 +80,29 @@ enum Served {
     Vector(Box<dyn VectorEnv + Send>),
 }
 
+/// The MCAP file the lockstep tee records an env's steps into, when set.
+pub(crate) const RECORD_VAR: &str = "RLMESH_LOCKSTEP_RECORD";
+
+pub(crate) fn recording() -> bool {
+    std::env::var_os(RECORD_VAR).is_some_and(|path| !path.is_empty())
+}
+
 enum Listener {
-    Lockstep(Box<crate::lockstep::LockstepBinding>),
+    Lockstep(Box<crate::lockstep::EnvBinding>),
 }
 
 impl Listener {
+    fn pair_suites(&self) -> Option<rlmesh_session::crypto::Suites> {
+        match self {
+            Self::Lockstep(binding) => binding.pair_suites(),
+        }
+    }
+
     fn bind(
         address: &str,
         runtime: &tokio::runtime::Runtime,
         contract: &crate::EnvContract,
+        serve: &crate::ServeOptions,
     ) -> Result<(Self, String)> {
         if !crate::address::is_v2(address) {
             return Err(crate::address::refusal(address));
@@ -100,10 +111,16 @@ impl Listener {
             .map_err(|err| Error::invalid_argument(err.to_string()))?;
         let binding = std::thread::scope(|scope| {
             scope
-                .spawn(|| runtime.block_on(crate::lockstep::bind(address)))
+                .spawn(|| {
+                    runtime.block_on(crate::lockstep::pair::bind_env_with(
+                        address,
+                        recording(),
+                        serve,
+                    ))
+                })
                 .join()
         })
-        .map_err(|_| Error::Internal("binding the lockstep env panicked".into()))?
+        .map_err(|_| Error::Internal("binding the env panicked".into()))?
         .map_err(|err| match err {
             crate::lockstep::GymError::Config(why) => Error::invalid_argument(why),
             other => Error::Connection(other.to_string()),
@@ -144,6 +161,7 @@ struct Shared {
     address: String,
     contract: EnvContract,
     binding_description: Mutex<Option<String>>,
+    pair_suites: Option<rlmesh_session::crypto::Suites>,
     shutdown: ShutdownTrigger,
     background_cancel: Mutex<std::sync::Weak<CancelProbe>>,
     state: Mutex<State>,
@@ -246,7 +264,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) fn in_async_context() -> bool {
-    crate::run::drive::in_async_context()
+    crate::drive::in_async_context()
 }
 
 pub(crate) fn refuse_in_async_context(call: &str) -> Result<()> {
@@ -271,6 +289,8 @@ impl EnvServer {
 
     /// Serve in the foreground until the server stops: lane 0 (or the vector
     /// env) runs on this thread, every other lane on its own. SIGINT stops the
+    /// server, and this returns the cancellation class after the drain and
+    /// close. SIGTERM stops it and this returns `Ok`.
     pub fn serve(&self) -> Result<()> {
         refuse_in_async_context("serve")?;
         let resources = self.take_resources("serve", State::Foreground)?;
@@ -295,7 +315,7 @@ impl EnvServer {
         &self,
         subscription: Option<crate::ext::CancelSubscription>,
     ) -> Result<()> {
-        let _drain = crate::run::drive::run_sync(self.shared.drain.lock());
+        let _drain = crate::drive::run_sync(self.shared.drain.lock());
         let handle = self.spawn_background("start", State::Starting, subscription)?;
         *lock(&self.shared.state) =
             State::Background(Drain::new(handle, false, self.shared.done.clone()));
@@ -351,6 +371,7 @@ impl EnvServer {
 
     /// Wait for a started server to stop: `Ok(false)` when `timeout` passes
     /// first, `Ok(true)` once it has stopped. The call that observes the stop
+    /// returns the serve error, once. `timeout` may be zero.
     pub fn wait(&self, timeout: Option<Duration>) -> Result<bool> {
         self.wait_outcome(timeout)?
             .transpose()
@@ -408,7 +429,7 @@ impl EnvServer {
         if !drain.finished() {
             return Ok(None);
         }
-        crate::run::drive::run_sync(drain.wait());
+        crate::drive::run_sync(drain.wait());
         let mut state = lock(&self.shared.state);
         if matches!(*state, State::Background(_)) {
             *state = State::Stopped;
@@ -433,7 +454,7 @@ impl EnvServer {
         }
         let drain = self.begin_shutdown();
         if let Some(drain) = drain {
-            crate::run::drive::run_sync(drain.wait());
+            crate::drive::run_sync(drain.wait());
             drain.result(false)
         } else {
             Ok(())
@@ -441,7 +462,7 @@ impl EnvServer {
     }
 
     fn begin_shutdown(&self) -> Option<Arc<Drain>> {
-        let _transition = crate::run::drive::run_sync(self.shared.drain.lock());
+        let _transition = crate::drive::run_sync(self.shared.drain.lock());
         let mut state = lock(&self.shared.state);
         let previous = std::mem::replace(&mut *state, State::Stopped);
         let drain = match previous {
@@ -467,6 +488,8 @@ impl EnvServer {
 
     /// The async twin of [`serve`](Self::serve): every lane, lane 0 included,
     /// runs on library threads and no signal handler is installed; resolves
+    /// when the server stops, with its serve error if any. Dropping it
+    /// stops the server, and the drain and close finish detached.
     pub async fn serve_async(&self) -> Result<()> {
         let drain = {
             let _transition = self.shared.drain.lock().await;
@@ -616,13 +639,13 @@ impl Drop for EnvServer {
         let _ = match previous {
             State::Ready(resources) => cleanup_ready(*resources, &self.shared),
             State::Background(drain) => {
-                crate::run::drive::run_sync(drain.wait());
+                crate::drive::run_sync(drain.wait());
                 Ok(())
             }
             _ => Ok(()),
         };
         if let Some(drain) = detached {
-            crate::run::drive::run_sync(drain.wait());
+            crate::drive::run_sync(drain.wait());
         }
     }
 }
@@ -661,3 +684,6 @@ fn join(handle: JoinHandle<Result<()>>) -> Result<()> {
         ))
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use rlmesh_adapters::v1::{
     EnvTags, ModelSpec, NoCustoms, SpaceView, Value, resolve, transform_action, transform_obs,
 };
-use rlmesh_session_core::spec::apply::Value as V2Value;
-use rlmesh_session_core::spec::{Binding, ControllerSpec, RunOptions, bind, convert, normalise};
-use rlmesh_session_core::wire::part::{Layout, PartSpec};
-use rlmesh_session_core::wire::version::SPEC_VERSION;
-use rlmesh_session_core::wire::{ChannelId, ParticipantId};
+use rlmesh_protocol::spec::apply::Value as V2Value;
+use rlmesh_protocol::spec::{Binding, ControllerSpec, RunOptions, bind, convert, normalise};
+use rlmesh_protocol::wire::part::{Layout, PartSpec};
+use rlmesh_protocol::wire::version::SPEC_VERSION;
+use rlmesh_protocol::wire::{ChannelId, ParticipantId};
 use rlmesh_spaces::{DType, Tensor};
 use serde_json::json;
 

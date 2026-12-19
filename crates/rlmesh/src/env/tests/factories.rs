@@ -90,14 +90,14 @@ fn the_branch_table_is_checked() {
 #[test]
 fn an_already_fired_cancel_runs_no_prepare() {
     #[derive(Default)]
-    struct Prepared(usize);
+    struct Prepared(usize, Arc<Counters>);
     impl EnvFactory for Prepared {
         fn prepare(&mut self) -> Result<()> {
             self.0 += 1;
             Ok(())
         }
         fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
-            Ok(MadeEnv::env(Counter::new(&Arc::new(Counters::default()))))
+            Ok(MadeEnv::env(Counter::new(&self.1)))
         }
     }
     let cancel = crate::ext::CancelToken::new();
@@ -114,6 +114,7 @@ fn an_already_fired_cancel_runs_no_prepare() {
         .unwrap_err();
     assert_eq!(err.class(), ErrorClass::KeyboardInterrupt);
     assert_eq!(factory.0, 0);
+    assert_eq!(factory.1.closes.load(Ordering::SeqCst), 0);
 
     let canceller = cancel.clone();
     let thread = std::thread::spawn(move || {
@@ -132,6 +133,56 @@ fn an_already_fired_cancel_runs_no_prepare() {
     thread.join().unwrap();
     assert_eq!(err.class(), ErrorClass::KeyboardInterrupt);
     assert_eq!(factory.0, 1);
+    assert_eq!(factory.1.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_dropped_serve_async_closes_the_env_it_made() {
+    struct Closing(Counter, std::sync::mpsc::Sender<()>);
+    impl Env for Closing {
+        fn observation_space(&self) -> Space {
+            self.0.observation_space()
+        }
+        fn action_space(&self) -> Space {
+            self.0.action_space()
+        }
+        fn reset(
+            &mut self,
+            seed: Option<i64>,
+            options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.0.reset(seed, options)
+        }
+        fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            self.0.step(action)
+        }
+        fn close(&mut self) -> Result<()> {
+            let _ = self.1.send(());
+            self.0.close()
+        }
+    }
+    struct Prepared(std::sync::mpsc::Sender<()>, usize);
+    impl EnvFactory for Prepared {
+        fn prepare(&mut self) -> Result<()> {
+            self.1 += 1;
+            Ok(())
+        }
+        fn make(&mut self, _: &Kwargs) -> Result<MadeEnv> {
+            let counter = Counter::new(&Arc::new(Counters::default()));
+            Ok(MadeEnv::env(Closing(counter, self.0.clone())))
+        }
+    }
+    let (closing, closed) = std::sync::mpsc::channel();
+    let mut factory = Prepared(closing, 0);
+    futures::executor::block_on(async {
+        let mut serving = Box::pin(factory.serve_async(":0/env", Default::default()));
+        assert!(futures::poll!(serving.as_mut()).is_pending());
+    });
+    closed
+        .recv_timeout(Duration::from_secs(10))
+        .expect("dropping serve_async closes the env it made");
+    assert_eq!(factory.1, 1);
+    assert_eq!(closed.try_iter().count(), 0);
 }
 
 #[test]

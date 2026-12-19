@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use common::boxed;
+use common::echo_contract;
 use rlmesh::binding::model::{
     EpisodeInfo, ModelHandler, ModelObservation, ModelRouteContext, ResolveOptions,
 };
 use rlmesh::lockstep::{ModelBinding, ModelService, ServedModel};
 use rlmesh_session::wire::{ModelEpisode, ModelGroup};
 use rlmesh_spaces::leaves::encode_leaf_slab;
-use rlmesh_spaces::{AutoresetMode, DType, EnvContract, SpaceValue, Tensor};
+use rlmesh_spaces::{DType, SpaceValue, Tensor};
 
 const CHILD: &str = "RLMESH_TEST_SERVED_MODEL_CHILD";
 
@@ -104,18 +104,6 @@ impl Drop for Model {
     }
 }
 
-fn contract() -> EnvContract {
-    EnvContract {
-        id: "Echo-v0".into(),
-        action_space: Some(boxed(DType::Float32, &[2])),
-        observation_space: Some(boxed(DType::Float32, &[2])),
-        metadata: None,
-        render_mode: String::new(),
-        num_envs: 1,
-        autoreset_mode: AutoresetMode::Disabled,
-    }
-}
-
 fn observation(route: &str) -> ModelObservation {
     let bytes = [1.0_f32, -1.0]
         .iter()
@@ -128,10 +116,11 @@ fn observation(route: &str) -> ModelObservation {
             id: format!("{route}-0"),
             seed: Some(0),
         }],
-        observation: encode_leaf_slab(&[row], contract().observation_space.as_ref().unwrap())
+        observation: encode_leaf_slab(&[row], echo_contract().observation_space.as_ref().unwrap())
             .unwrap(),
         history: Vec::new(),
         step: Some(0),
+        starts: Vec::new(),
     };
     ModelObservation {
         observation: Some(group.observation),
@@ -155,7 +144,7 @@ async fn resolve(model: ServedModel, route: &str) -> ServedModel {
         .unwrap()
         .resolve_adapter(
             route,
-            &contract(),
+            &echo_contract(),
             ResolveOptions {
                 execution_horizon: 1,
                 ..Default::default()
@@ -227,7 +216,7 @@ async fn a_predict_waits_its_own_deadline_and_fails_at_once_when_the_model_is_go
         (Duration::from_secs(1)..Duration::from_secs(5)).contains(&waited),
         "{waited:?}: {err}"
     );
-    assert!(matches!(err, rlmesh::Error::Timeout(_)), "{err}");
+    assert!(matches!(err, rlmesh::Error::Timeout(..)), "{err}");
     assert!(err.is_transient(), "{err}");
 
     let address = model.address();
@@ -238,7 +227,7 @@ async fn a_predict_waits_its_own_deadline_and_fails_at_once_when_the_model_is_go
         .unwrap()
         .resolve_adapter(
             "a",
-            &contract(),
+            &echo_contract(),
             ResolveOptions {
                 execution_horizon: 1,
                 ..Default::default()
@@ -246,8 +235,12 @@ async fn a_predict_waits_its_own_deadline_and_fails_at_once_when_the_model_is_go
         )
         .await
         .expect_err("no such model");
-    assert!(err.is_transient(), "{err}");
-    assert!(err.to_string().contains("model absent to answer"), "{err}");
+    assert!(!err.is_transient(), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("refused a dial for model 'absent'") && text.contains("another server"),
+        "{text}"
+    );
 
     let mut driver = resolved(&model.address(), "b").await;
     let predict = tokio::spawn(async move { driver.predict(observation("b")).await });
@@ -289,7 +282,11 @@ fn a_wrong_key_refuses_every_driver_on_the_thread_at_once_and_for_good() {
                 model
                     .route_setup()
                     .unwrap()
-                    .resolve_adapter(&format!("{route}"), &contract(), ResolveOptions::default())
+                    .resolve_adapter(
+                        &format!("{route}"),
+                        &echo_contract(),
+                        ResolveOptions::default(),
+                    )
                     .await
                     .map(|_| ())
             })

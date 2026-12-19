@@ -2,12 +2,14 @@
 //! predict, reset options, route release and eviction.
 
 use std::sync::Arc;
-use std::time::Instant;
 
-use rlmesh_proto::EndpointPhases;
+use tokio::time::Instant;
+
+use crate::timing::EndpointPhases;
 
 use super::{Prediction, RuntimeError};
 use crate::model::handler::{ModelHandler, ModelResetOptions, PredictFrames};
+use crate::model::stages::Stages;
 use crate::model::types::{EpisodeInfo, ModelObservation};
 
 pub(super) async fn model_reset_options(
@@ -57,8 +59,13 @@ fn model_error(error: crate::Error) -> RuntimeError {
     RuntimeError::model_rpc_with_recoverability("model", error.is_transient(), error)
 }
 
+fn elapsed_ns(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
 pub(super) async fn predict_grouped<M: ModelHandler>(
     model: &tokio::sync::Mutex<M>,
+    stages: &Stages,
     contract: &rlmesh_spaces::EnvContract,
     observations: Vec<ModelObservation>,
 ) -> Vec<Result<Prediction, RuntimeError>> {
@@ -74,10 +81,8 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
             .collect();
     };
     let rows: Vec<usize> = observations.iter().map(|o| o.num_envs).collect();
-    let mut handler = model.lock().await;
-    let call_started = Instant::now();
-    let results = handler.predict_grouped(observations).await;
-    let user_ns = rlmesh_proto::elapsed_ns(call_started);
+    let (mut handler, results, stages) = stages.predict(model, observations).await;
+    let user_ns = stages.user_ns();
     let adapter_ns = handler.take_adapter_ns();
     let held = handler.held_state();
     let (endpoint_total_ns, endpoint) = match handler.take_endpoint_timing() {
@@ -115,7 +120,11 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
                 .collect::<Result<Vec<_>, _>>()?;
             let phases = endpoint.unwrap_or(EndpointPhases {
                 user_ns,
-                encode_ns: rlmesh_proto::elapsed_ns(encode_started),
+                encode_ns: elapsed_ns(encode_started),
+                preprocess_ns: stages.preprocess_ns,
+                lock_wait_ns: stages.lock_wait_ns,
+                forward_ns: stages.forward_ns,
+                rows: stages.rows,
                 ..EndpointPhases::default()
             });
             Ok(Prediction {
@@ -123,7 +132,7 @@ pub(super) async fn predict_grouped<M: ModelHandler>(
                 endpoint_total_ns: if endpoint.is_some() {
                     endpoint_total_ns
                 } else {
-                    Some(rlmesh_proto::elapsed_ns(started))
+                    Some(elapsed_ns(started))
                 },
                 phases: EndpointPhases {
                     adapter_ns,

@@ -26,65 +26,13 @@ macro_rules! input {
         }
     };
 }
-input!(crate::adapters::RLMeshAction, has_clip);
-input!(
-    crate::adapters::RLMeshActuator;
-    first_appended = polarity;
-    appended = [polarity, unit];
-    bools = [has_encoding, has_range, binary, has_scale, invert, has_threshold, clip, optional, has_frame, has_reference, has_offset, has_unit]
-);
-input!(crate::adapters::RLMeshAdaptersText, has_fill);
 input!(crate::adapters::RLMeshAdvisory);
-input!(crate::adapters::RLMeshConcat, has_pad_to, has_clip);
-input!(crate::adapters::RLMeshConstant);
-input!(crate::adapters::RLMeshCustom);
-input!(crate::adapters::RLMeshCustomEncoding);
-input!(
-    crate::adapters::RLMeshField;
-    first_appended = polarity;
-    appended = [polarity];
-    bools = [has_range, has_frame, has_provenance]
-);
-input!(
-    crate::adapters::RLMeshImage,
-    has_height,
-    has_width,
-    has_channels,
-    upside_down,
-    allow_upscale,
-    optional,
-    has_fill,
-    has_crop,
-    has_crop_area,
-    has_jpeg_quality,
-    has_render,
-    has_stride
-);
-input!(crate::adapters::RLMeshImageTag, upside_down);
-input!(crate::adapters::RLMeshObservationRoles);
-input!(crate::adapters::RLMeshPreviousOptions);
 input!(
     crate::adapters::RLMeshResolveOptions,
     trust_entrypoints,
     check_inverse
 );
-input!(crate::adapters::RLMeshRotation);
-input!(crate::adapters::RLMeshSplit);
-input!(
-    crate::adapters::RLMeshState;
-    first_appended = polarity;
-    appended = [polarity];
-    bools = [has_dim, has_index, optional, has_range, has_pad_to, has_scale, has_offset, has_frame, has_clip]
-);
-input!(
-    crate::adapters::RLMeshStateTag;
-    first_appended = polarity;
-    appended = [polarity];
-    bools = [has_range, has_frame, has_provenance]
-);
 input!(crate::adapters::RLMeshTagOptions, validate);
-input!(crate::adapters::RLMeshTextTag);
-input!(crate::adapters::RLMeshTiming, has_execution);
 input!(crate::adapters::runtime::RLMeshAdapterVtable);
 input!(crate::describe_api::RLMeshDescribeJsonOptions, has_kind);
 input!(crate::describe_api::RLMeshDescribeOptions, has_kind);
@@ -113,10 +61,8 @@ input!(
     has_close_timeout_seconds
 );
 input!(
-    crate::model_api::RLMeshExtModelServeOptions;
-    first_appended = no_signal_handlers;
-    appended = [no_signal_handlers, _reserved1];
-    bools = [has_predict_concurrency, no_signal_handlers]
+    crate::model_api::RLMeshExtModelServeOptions,
+    no_signal_handlers
 );
 input!(crate::model_api::RLMeshModelOptions, trust_entrypoints);
 input!(crate::run_results::RLMeshRunResultSaveOptions);

@@ -43,6 +43,16 @@ pub struct CustomEncoding {
 }
 
 impl CustomEncoding {
+    /// A repacking of `base` named `custom`, with neither arm set.
+    pub fn new(base: RotationEncoding) -> Self {
+        Self {
+            base,
+            name: default_name(),
+            from_base: None,
+            to_base: None,
+        }
+    }
+
     /// The native base encoding this field resolves as.
     pub fn base(&self) -> RotationEncoding {
         self.base
@@ -120,6 +130,24 @@ impl ActionEncoding {
             Encoding::Native(encoding) => *encoding,
             Encoding::Custom(custom) => custom.base,
         }
+    }
+}
+
+impl From<RotationEncoding> for StateEncoding {
+    fn from(encoding: RotationEncoding) -> Self {
+        Encoding::Native(AcceptSet::single(encoding))
+    }
+}
+
+impl From<RotationEncoding> for ActionEncoding {
+    fn from(encoding: RotationEncoding) -> Self {
+        Encoding::Native(encoding)
+    }
+}
+
+impl<N> From<CustomEncoding> for Encoding<N> {
+    fn from(custom: CustomEncoding) -> Self {
+        Encoding::Custom(custom)
     }
 }
 

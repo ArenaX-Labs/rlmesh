@@ -1,11 +1,8 @@
 //! `Model::run` on the native runtime loop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::data::{
-    decode_batched_partial_values, leaves_value, meta_map_from_proto, space_spec_from_proto,
-};
 use crate::recorder::artifacts::{ArtifactTap, EpisodeArtifacts};
 use crate::run::runtime::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError,
@@ -15,16 +12,16 @@ use crate::run::runtime::{
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use super::drive::{
-    self, CallerPort, CallerSide, CancelWatch, LocalEnv, block_on_caller, caller_channel,
-};
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
-use super::options::{check_caps, check_horizon, check_prefetch, episode_budget};
+use super::options::{check_caps, episode_budget};
 use super::results::{self, EpisodeResult, RunResult, StepEvent};
 use super::routes::RouteSpec;
 use super::targets::{EnvKind, EnvTarget};
-use super::{LoopbackEnv, RunHooks, RunOptions};
+use super::{Flow, LoopbackEnv, RunHooks, RunOptions};
+use crate::drive::{
+    self, CallerPort, CallerSide, CancelWatch, LocalEnv, block_on_caller, caller_channel,
+};
 use crate::model::local::{LocalRun, drive_local};
 use crate::value::{meta_codec, space_codec};
 use crate::{EnvServer, Error, MadeEnv, Model, Result, Value};
@@ -112,11 +109,17 @@ pub(crate) async fn run_route(
         trust_entrypoints,
         instruction,
         view,
-        execution_horizon,
-        prefetch_lead,
+        clock,
         trial_index_base,
         cancel,
+        suites,
+        post_quantum_integrity,
     } = options;
+    let stepped = match clock.unwrap_or_default() {
+        crate::Clock::Stepped(stepped) => stepped,
+        crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
+    };
+    let replan = super::cadence::Replan::of_clock(&stepped);
     if let Some(view) = view {
         view.validate()?;
         return Err(Error::Type(
@@ -124,10 +127,12 @@ pub(crate) async fn run_route(
         ));
     }
     let budget = episode_budget(episodes, seeds.as_deref())?;
-    let native_chunk = match &model {
-        Driven::Prepared(model) => model.native_chunk,
-        _ => shared.and_then(|shared| shared.decl.native_chunk),
+    let declared = match &model {
+        Driven::Prepared(model) => model.cadence,
+        Driven::Local(model) => model.shared().decl.cadence(),
+        Driven::Served(_) | Driven::Random => super::cadence::CadenceDecl::default(),
     };
+    let native_chunk = declared.native_chunk;
     let (declared_edition, has_chunk) = match &model {
         Driven::Prepared(model) => (model.workflow_edition.clone(), model.has_chunk),
         _ => (
@@ -135,38 +140,62 @@ pub(crate) async fn run_route(
             shared.map(|s| s.decl.has_chunk()),
         ),
     };
-    if let Some(horizon) = execution_horizon {
-        check_horizon(horizon, native_chunk)?;
-    }
     let caps = check_caps(max_episode_steps, max_episode)?;
-    let prefetch_lead = check_prefetch(prefetch_lead)?;
-    let execution_horizon = match (execution_horizon, &model) {
-        (Some(horizon), _) => horizon,
-        (None, Driven::Local(model)) => model.shared().decl.resolve_horizon(None)?,
-        (None, Driven::Served(model)) => {
-            let probe = crate::lockstep::ServedModel::default_execution_horizon(
-                model.address(),
-                model.connect_timeout().unwrap_or(SERVED_CONNECT),
-            );
-            match mode {
-                Mode::Sync => drive::block_on_library(probe),
-                Mode::Async => probe.await,
-            }?
-            .unwrap_or(1)
+    let driver = CancellationToken::new();
+    let watch = CancelWatch::start(cancel.into_iter().collect(), driver.clone())?;
+    // One handler for a served model, so its describe and its routes share one connection.
+    let mut served = match &model {
+        Driven::Served(model) => {
+            served_options(trust_entrypoints, instruction.as_deref())?;
+            Some(model.served(model.connect_timeout().unwrap_or(SERVED_CONNECT)))
         }
-        (None, Driven::Random) => 1,
-        (None, Driven::Prepared(model)) => super::options::resolve_execution_horizon(
-            None,
-            model.execution_horizon.map(i128::from),
-            None,
-            model.native_chunk,
-        )?,
-    };
-    check_horizon(execution_horizon, native_chunk)?;
-    let beside = match &model {
-        Driven::Served(model) => Some(model.address().to_string()),
         _ => None,
     };
+    let has_chunk = match &model {
+        Driven::Random => Some(false),
+        _ => has_chunk,
+    };
+    let mut reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served)
+    {
+        (_, Some(served)) => Some(served),
+        (Driven::Prepared(model), None) => Some(&mut *model.handler),
+        _ => None,
+    };
+    let reported = async {
+        let horizon = super::cadence::replan_cadence(
+            replan,
+            declared,
+            reporter.as_deref_mut(),
+            super::cadence::EnvChunk::Unknown,
+        )
+        .await?;
+        let chunks = match reporter {
+            Some(reporter) if has_chunk.is_none() => reporter.reported_chunks().await?,
+            _ => has_chunk,
+        };
+        Ok((horizon, chunks))
+    };
+    let decided = async {
+        tokio::select! {
+            reported = reported => reported,
+            () = driver.cancelled() => Err(Error::Cancelled),
+        }
+    };
+    let (decided, has_chunk) = match mode {
+        Mode::Sync => drive::block_on_library(decided),
+        Mode::Async => decided.await,
+    }?;
+    let default_replan = match replan {
+        super::cadence::Replan::Model => decided,
+        _ => Some(1),
+    };
+    let clock = crate::clock::ClockPlan {
+        stepped,
+        default_replan,
+        model_chunk: native_chunk,
+        has_chunk,
+    };
+    clock.check_known()?;
     let make_handler: MakeHandler = match model {
         Driven::Prepared(model) => Box::new(move |_| model.handler),
         Driven::Local(model) => {
@@ -181,9 +210,8 @@ pub(crate) async fn run_route(
                 ))
             })
         }
-        Driven::Served(model) => {
-            served_options(trust_entrypoints, instruction.as_deref())?;
-            let served = model.served(model.connect_timeout().unwrap_or(SERVED_CONNECT));
+        Driven::Served(_) => {
+            let served = served.unwrap_or_else(|| unreachable!("a served model has its handler"));
             Box::new(move |_| Box::new(served))
         }
         Driven::Random => {
@@ -196,8 +224,6 @@ pub(crate) async fn run_route(
         }
     };
     let _slot = shared.map(|shared| shared.claim_run()).transpose()?;
-    let driver = CancellationToken::new();
-    let watch = CancelWatch::start(cancel.into_iter().collect(), driver.clone())?;
     let context = LibraryContext::new();
     context.set_presentation(presentation);
     let relay = hooks
@@ -205,28 +231,19 @@ pub(crate) async fn run_route(
         .then(|| Arc::new(HookRelay::new(driver.clone(), context.clone())));
     let outcome = async {
         crate::editions::resolve_workflow_edition(declared_edition.as_deref())?;
-        if execution_horizon > 1 && has_chunk == Some(false) {
-            crate::warnings::warn(
-                crate::WarningCategory::UserWarning,
-                format!(
-                    "execution_horizon={execution_horizon} was requested but the model defines no \
-                 predict_chunk(); running un-chunked."
-                ),
-            )?;
-        }
+        clock.warn_known_unchunked()?;
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let plan = Plan {
             ended: ended.clone(),
             make_handler,
-            beside,
             budget,
             seeds: seeds.unwrap_or_default(),
             caps,
             close_env,
-            execution_horizon,
-            prefetch_lead,
+            clock,
             trial_index_base,
             route,
+            pair: (suites, post_quantum_integrity),
         };
         let outcome = run_body(
             plan,
@@ -250,12 +267,14 @@ pub(crate) async fn run_route(
             (Ok(result), _) => Ok(result),
             (Err(err), Some(hooks)) if !ended.load(std::sync::atomic::Ordering::SeqCst) => {
                 let partial = RunResult {
+                    stop_reason: None,
                     advisories: Vec::new(),
                     episodes: relay
                         .as_ref()
                         .map(|relay| relay.results())
                         .unwrap_or_default(),
                     telemetry: Vec::new(),
+                    clock: None,
                 };
                 let _ = mode.call(|| hooks.on_run_end(&partial));
                 Err(err)
@@ -318,15 +337,14 @@ impl Drop for OwnedMadeEnv {
 struct Plan {
     ended: Arc<std::sync::atomic::AtomicBool>,
     make_handler: MakeHandler,
-    beside: Option<String>,
     budget: u64,
     seeds: Vec<i64>,
     caps: super::options::Caps,
     close_env: bool,
-    execution_horizon: u32,
-    prefetch_lead: u32,
+    clock: crate::clock::ClockPlan,
     trial_index_base: u64,
     route: RouteSpec,
+    pair: (Option<crate::PairSuites>, bool),
 }
 
 struct Dial<'e> {
@@ -347,6 +365,12 @@ async fn run_body(
     if let Some(hooks) = hooks.as_deref_mut() {
         let context: Arc<dyn super::RunContext> = context.clone();
         mode.call(|| hooks.on_run_start(context))?;
+        if let flow @ Flow::Stop(_) = hooks.take_flow() {
+            return Ok(RunResult {
+                stop_reason: flow.hook_reason(),
+                ..RunResult::default()
+            });
+        }
     }
     if plan.budget == 0 {
         return Ok(RunResult::default());
@@ -354,19 +378,24 @@ async fn run_body(
     let (port, mut queue) = caller_channel();
     let mut env = env.0;
     let mut adapted = None;
-    let mut invite_at = None;
     let mut over_wire = matches!(env, EnvKind::Address(_));
+    let mut adapted_local = false;
     if let EnvKind::Adapted(adapter) = env {
         let mut owned = crate::binding::model::OwnedTarget::new(adapter, plan.close_env);
         let target = mode.call(|| owned.open(crate::binding::model::caller_port(port.clone())))?;
-        invite_at = target.invite_at;
         over_wire = target.close_over_wire;
+        adapted_local = target.local;
         env = EnvKind::Address(target.address);
         adapted = Some(owned);
     }
     if let EnvKind::Address(address) = &env {
         super::options::check_address_close(address, plan.close_env && over_wire)?;
     }
+    let facts = hooks.as_deref().map(|hooks| HookFacts {
+        observes: hooks.observes(),
+        transformer: hooks.transforms_actions(),
+        env_local: false,
+    });
     let remote = match &env {
         EnvKind::Address(address) => Some(Dial {
             address: address.clone(),
@@ -428,7 +457,7 @@ async fn run_body(
                     LoopbackEnv::Vector(Box::new(LentVectorEnv::new(&**env, port.clone())))
                 }
             };
-            let server = EnvServer::loopback(lent, loopback_edition, plan.beside.as_deref())?;
+            let server = EnvServer::loopback(lent, loopback_edition)?;
             server.start()?;
             Dial {
                 address: server.address().to_string(),
@@ -438,7 +467,7 @@ async fn run_body(
         }
         (None, None) => return Err(Error::Internal("env target without an env".to_string())),
     };
-    let is_local = local.is_some();
+    let is_local = local.is_some() || adapted_local;
     let run = LocalRun {
         address: dial.address.clone(),
         episodes: plan.budget,
@@ -450,13 +479,18 @@ async fn run_body(
         max_episode_steps: plan.caps.max_episode_steps,
         max_episode_seconds: plan.caps.max_episode_seconds,
         close_env: plan.close_env && over_wire,
-        execution_horizon: plan.execution_horizon,
-        prefetch_lead: plan.prefetch_lead,
-        invite_at,
+        clock: plan.clock,
+        pair: plan.pair,
     };
     let runtime_hooks: Arc<dyn RuntimeHooks> = match &relay {
         Some(relay) => {
             relay.attach(port.clone());
+            if let Some(facts) = facts {
+                relay.declare(HookFacts {
+                    env_local: is_local,
+                    ..facts
+                });
+            }
             Arc::clone(relay) as Arc<dyn RuntimeHooks>
         }
         None => Arc::new(crate::run::runtime::NoopRuntimeHooks),
@@ -541,6 +575,9 @@ async fn run_body(
     let outcome = report.and_then(|report| {
         release.map(|()| {
             let mut result = results::from_report(&report);
+            if let Some(relay) = &relay {
+                relay.annotate(&mut result);
+            }
             let local = context.advisories();
             if !local.is_empty() {
                 result.advisories = local;
@@ -585,17 +622,12 @@ struct Episode {
     step_ms: f64,
 }
 
-fn encode_lanes(
-    values: &[Value],
-    space: &rlmesh_proto::spaces::v1::SpaceSpec,
-) -> Result<Vec<bytes::Bytes>> {
-    let space =
-        space_spec_from_proto(space.clone()).map_err(|err| Error::Protocol(err.to_string()))?;
+fn encode_lanes(values: &[Value], space: &rlmesh_spaces::SpaceSpec) -> Result<Vec<bytes::Bytes>> {
     let values = values
         .iter()
-        .map(|value| space_codec::value_to_space(&space, value))
+        .map(|value| space_codec::value_to_space(space, value))
         .collect::<Result<Vec<_>>>()?;
-    rlmesh_spaces::leaves::encode_leaf_slab(&values, &space)
+    rlmesh_spaces::leaves::encode_leaf_slab(&values, space)
         .map_err(|err| Error::Protocol(err.to_string()))
 }
 
@@ -605,17 +637,36 @@ struct Group {
     actions: Option<Vec<Value>>,
 }
 
+/// A transformed action of one env index, waiting for its `action_received`.
+pub(super) struct Acted {
+    pub(super) episode_ids: Vec<String>,
+    pub(super) step: i64,
+    pub(super) actions: Vec<Value>,
+}
+
 #[derive(Default)]
-struct RelayState {
+pub(super) struct RelayState {
     episodes: HashMap<String, Episode>,
     groups: HashMap<i32, Group>,
     results: Vec<EpisodeResult>,
     observed: HashMap<i32, Vec<Value>>,
-    acted: HashMap<i32, Vec<Value>>,
+    pub(super) acted: HashMap<i32, VecDeque<Acted>>,
     success_keys: Vec<String>,
     /// The word for how each env index's last step ended its episode, shown until its next step,
     /// so the first frame of a new episode still shows how the last one ended.
     outcomes: HashMap<i32, &'static str>,
+}
+
+/// What hooks and the viewer asked of the loop. A reason is `None` when the viewer asked.
+#[derive(Default)]
+struct Flows {
+    ends: HashMap<String, Option<String>>,
+    stop: Option<Option<String>>,
+    /// The end reason of each episode the loop ended as asked, by episode id.
+    reasons: HashMap<String, String>,
+    driver_resets: bool,
+    /// The viewer's asks, which take effect at the route's next step.
+    viewer: Vec<(String, Flow)>,
 }
 
 pub(crate) struct HookRelay {
@@ -624,26 +675,48 @@ pub(crate) struct HookRelay {
     error: Mutex<Option<Error>>,
     state: Mutex<RelayState>,
     context: Arc<LibraryContext>,
-    directive: Arc<Mutex<super::runtime::RunDirective>>,
+    flows: Mutex<Flows>,
     artifacts: Mutex<Option<ArtifactTap>>,
+    facts: Mutex<Option<HookFacts>>,
+}
+
+/// What a run's hooks do with it, as they declared before its first reset.
+#[derive(Clone, Debug)]
+struct HookFacts {
+    observes: bool,
+    transformer: Option<String>,
+    env_local: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+/// The transformed action `event` carries: the oldest one queued for its env index, episodes and
+/// step. Older entries are dropped: their action never reached the env.
+pub(super) fn take_acted(
+    state: &mut RelayState,
+    event: &ActionReceivedEvent,
+) -> Option<Vec<Value>> {
+    let queue = state.acted.get_mut(&event.env_index)?;
+    while let Some(acted) = queue.pop_front() {
+        if acted.step == event.step && acted.episode_ids == event.episode_ids {
+            return Some(acted.actions);
+        }
+    }
+    None
+}
+
 fn decode_lanes(
     leaves: Vec<bytes::Bytes>,
-    space: &rlmesh_proto::spaces::v1::SpaceSpec,
+    space: &rlmesh_spaces::SpaceSpec,
     lanes: usize,
 ) -> Result<Vec<Value>> {
-    let space =
-        space_spec_from_proto(space.clone()).map_err(|err| Error::Protocol(err.to_string()))?;
-    let values = decode_batched_partial_values(Some(&leaves_value(leaves)), &space, lanes)
+    let values = rlmesh_spaces::leaves::decode_leaf_slab(&leaves, space, lanes)
         .map_err(|err| Error::Protocol(err.to_string()))?;
     values
         .into_iter()
-        .map(|value| space_codec::value_from_space(&space, value))
+        .map(|value| space_codec::value_from_space(space, value))
         .collect()
 }
 
@@ -655,9 +728,16 @@ impl HookRelay {
             error: Mutex::new(None),
             state: Mutex::new(RelayState::default()),
             context,
-            directive: Arc::default(),
+            flows: Mutex::default(),
             artifacts: Mutex::default(),
+            facts: Mutex::default(),
         }
+    }
+
+    /// Takes what the run's hooks declare, and whether the run's env is an object in this
+    /// process, for [`RuntimeHooks::stream_needs`].
+    fn declare(&self, facts: HookFacts) {
+        *lock(&self.facts) = Some(facts);
     }
 
     async fn record(
@@ -691,6 +771,56 @@ impl HookRelay {
     fn fail(&self, err: Error) {
         lock(&self.error).get_or_insert(err);
         self.driver.cancel();
+    }
+
+    /// Notes a hook's `flow` for `episode_id`; the first ask for an episode decides.
+    fn ask(&self, episode_id: Option<&str>, flow: Flow) {
+        self.note(episode_id, flow, false);
+    }
+
+    fn note(&self, episode_id: Option<&str>, flow: Flow, viewer: bool) {
+        if flow == Flow::Continue {
+            return;
+        }
+        let stops = matches!(flow, Flow::Stop(_));
+        let reason = if viewer { None } else { flow.hook_reason() };
+        let mut flows = lock(&self.flows);
+        if stops {
+            flows.stop.get_or_insert(reason);
+            return;
+        }
+        let Some(episode_id) = episode_id else {
+            return;
+        };
+        if !flows.driver_resets {
+            if viewer {
+                return;
+            }
+            drop(flows);
+            self.fail(Error::Runtime(
+                "a run hook ended one episode, but the env resets its own lanes (autoreset), so \
+                 the run cannot end one: stop the run instead, or serve the env with autoreset \
+                 disabled"
+                    .into(),
+            ));
+            return;
+        }
+        flows.ends.entry(episode_id.to_string()).or_insert(reason);
+    }
+
+    /// `result` with the end reason of each episode the loop ended as asked, and the stop
+    /// reason.
+    fn annotate(&self, result: &mut RunResult) {
+        let state = lock(&self.state);
+        let reasons: HashMap<i64, &String> = state
+            .results
+            .iter()
+            .filter_map(|episode| Some((episode.index, episode.end_reason.as_ref()?)))
+            .collect();
+        for episode in &mut result.episodes {
+            episode.end_reason = reasons.get(&episode.index).map(|reason| (*reason).clone());
+        }
+        result.stop_reason = lock(&self.flows).stop.clone().flatten();
     }
 
     async fn dispatch(&self, call: impl FnOnce(&mut dyn RunHooks) -> Result<()> + Send + 'static) {
@@ -731,7 +861,7 @@ impl HookRelay {
         &self,
         episode_ids: &[String],
         leaves: &[bytes::Bytes],
-        space: &rlmesh_proto::spaces::v1::SpaceSpec,
+        space: &rlmesh_spaces::SpaceSpec,
         call: fn(&mut dyn RunHooks, i64, i64, &Value) -> Result<Option<Value>>,
     ) -> std::result::Result<Option<(Vec<Value>, Option<Vec<bytes::Bytes>>)>, HookError> {
         let values = decode_lanes(leaves.to_vec(), space, episode_ids.len())
@@ -744,7 +874,8 @@ impl HookRelay {
             .transform(move |hooks| {
                 let mut changed = false;
                 let mut values = values;
-                for (value, lane) in values.iter_mut().zip(lanes) {
+                let mut flows = Vec::new();
+                for (index, (value, lane)) in values.iter_mut().zip(lanes).enumerate() {
                     let Some((episode, step)) = lane else {
                         continue;
                     };
@@ -752,13 +883,20 @@ impl HookRelay {
                         *value = replaced;
                         changed = true;
                     }
+                    match hooks.take_flow() {
+                        Flow::Continue => {}
+                        flow => flows.push((index, flow)),
+                    }
                 }
-                Ok((values, changed))
+                Ok((values, changed, flows))
             })
             .await?;
-        let Some((values, changed)) = out else {
+        let Some((values, changed, flows)) = out else {
             return Ok(None);
         };
+        for (index, flow) in flows {
+            self.ask(episode_ids.get(index).map(String::as_str), flow);
+        }
         let leaves = changed
             .then(|| encode_lanes(&values, space))
             .transpose()
@@ -769,12 +907,43 @@ impl HookRelay {
 
 #[async_trait]
 impl RuntimeHooks for HookRelay {
-    fn directive(&self) -> super::runtime::RunDirective {
-        let mut directive = lock(&self.directive);
-        match *directive {
-            super::runtime::RunDirective::EndEpisode => std::mem::take(&mut *directive),
-            held => held,
+    fn stream_needs(
+        &self,
+        _route: &crate::run::runtime::RuntimeEnvContext,
+    ) -> crate::run::runtime::StreamNeeds {
+        use crate::run::runtime::StreamNeeds;
+        let Some(facts) = lock(&self.facts).clone() else {
+            return StreamNeeds::unknown();
+        };
+        if !facts.observes {
+            return StreamNeeds::none();
         }
+        let mut needs = StreamNeeds::none();
+        needs.every_tick = true;
+        needs.ends_episodes = true;
+        needs.transforms_actions = facts.transformer;
+        needs.reaches_env = facts.env_local;
+        needs
+    }
+
+    fn directive(&self, episode_id: Option<&str>) -> Flow {
+        let mut flows = lock(&self.flows);
+        let Some(episode_id) = episode_id else {
+            return match flows.stop {
+                Some(_) => Flow::Stop(None),
+                None => Flow::Continue,
+            };
+        };
+        let (flow, reason) = match (flows.ends.remove(episode_id), &flows.stop) {
+            (Some(reason), Some(_)) => (Flow::Stop(None), reason),
+            (Some(reason), None) => (Flow::EndEpisode(None), reason),
+            (None, Some(reason)) => (Flow::Stop(None), reason.clone()),
+            (None, None) => return Flow::Continue,
+        };
+        if let Some(reason) = reason {
+            flows.reasons.insert(episode_id.to_string(), reason);
+        }
+        flow
     }
 
     async fn session_started(
@@ -783,6 +952,7 @@ impl RuntimeHooks for HookRelay {
     ) -> std::result::Result<(), HookError> {
         let tap = self.transform(|hooks| Ok(hooks.artifacts())).await?;
         *lock(&self.artifacts) = tap.flatten();
+        lock(&self.flows).driver_resets = event.driver_resets;
         lock(&self.state).success_keys = event.success_info_keys.clone();
         self.record(move |artifacts| artifacts.session_started(&event))
             .await;
@@ -821,7 +991,7 @@ impl RuntimeHooks for HookRelay {
         }
         let index = event.episode_index - 1;
         lock(&self.state).episodes.insert(
-            event.episode_id,
+            event.episode_id.clone(),
             Episode {
                 index,
                 seed: event.seed,
@@ -833,8 +1003,12 @@ impl RuntimeHooks for HookRelay {
             },
         );
         let seed = event.seed;
-        self.dispatch(move |hooks| hooks.on_episode_start(index, seed))
-            .await;
+        if let Ok(Some(flow)) = self
+            .transform(move |hooks| hooks.on_episode_start(index, seed))
+            .await
+        {
+            self.ask(Some(&event.episode_id), flow);
+        }
         Ok(())
     }
 
@@ -956,8 +1130,27 @@ impl RuntimeHooks for HookRelay {
                 |hooks, episode, step, value| hooks.transform_action(episode, step, value),
             )
             .await?;
-        Ok(out.and_then(|(values, leaves)| {
-            lock(&self.state).acted.insert(event.env_index, values);
+        let declared = lock(&self.facts)
+            .as_ref()
+            .is_none_or(|facts| facts.transformer.is_some());
+        if !declared && out.as_ref().is_some_and(|(_, leaves)| leaves.is_some()) {
+            return Err(HookError::Message(
+                "a hook's transform_action replaced an action, but the hook did not declare that \
+                 it transforms actions (RunHooks::transforms_actions), so the run may have \
+                 handed the env actions ahead of it: declare it"
+                    .into(),
+            ));
+        }
+        Ok(out.and_then(|(actions, leaves)| {
+            lock(&self.state)
+                .acted
+                .entry(event.env_index)
+                .or_default()
+                .push_back(Acted {
+                    episode_ids: event.episode_ids.clone(),
+                    step: event.step,
+                    actions,
+                });
             leaves
         }))
     }
@@ -971,10 +1164,10 @@ impl RuntimeHooks for HookRelay {
             self.record(move |artifacts| artifacts.action(&recorded))
                 .await;
         }
+        let acted = take_acted(&mut lock(&self.state), &event);
         let Some(leaves) = event.action else {
             return Ok(());
         };
-        let acted = lock(&self.state).acted.remove(&event.env_index);
         let decoded = match acted {
             Some(actions) => Ok(actions),
             None => decode_lanes(leaves, &event.action_space, event.episode_ids.len()),
@@ -994,6 +1187,10 @@ impl RuntimeHooks for HookRelay {
         &self,
         event: StepCompletedEvent,
     ) -> std::result::Result<(), HookError> {
+        let viewer = std::mem::take(&mut lock(&self.flows).viewer);
+        for (episode_id, flow) in viewer {
+            self.note(Some(&episode_id), flow, true);
+        }
         if lock(&self.artifacts).is_some() {
             let recorded = event.clone();
             self.record(move |artifacts| artifacts.step(&recorded))
@@ -1001,7 +1198,7 @@ impl RuntimeHooks for HookRelay {
         }
         let info = event
             .infos
-            .map(|infos| meta_codec::metadata_from_wire(meta_map_from_proto(infos)))
+            .map(meta_codec::metadata_from_wire)
             .unwrap_or_default();
         let mut events = Vec::new();
         let mut finals: Option<Vec<Value>> = None;
@@ -1055,23 +1252,26 @@ impl RuntimeHooks for HookRelay {
                     return Ok(());
                 };
                 let observation = group.observations.get(lane).cloned().unwrap_or(Value::None);
-                events.push(StepEvent {
-                    read: super::read::read_fn(self.context.clone(), observation.clone()),
-                    episode: episode.index,
-                    seed: episode.seed,
-                    step: episode.steps,
-                    observation,
-                    action,
-                    reward: event.rewards.get(lane).copied().unwrap_or_default(),
-                    terminated: event.terminated.get(lane).copied().unwrap_or_default(),
-                    truncated: event.truncated.get(lane).copied().unwrap_or_default(),
-                    info: info.clone(),
-                    predict_ms: event.predict_ms,
-                    step_ms: event.step_ms,
-                    final_observation: ended(lane)
-                        .then(|| finals.as_ref().and_then(|values| values.get(lane).cloned()))
-                        .flatten(),
-                });
+                events.push((
+                    episode_id.clone(),
+                    StepEvent {
+                        read: super::read::read_fn(self.context.clone(), observation.clone()),
+                        episode: episode.index,
+                        seed: episode.seed,
+                        step: episode.steps,
+                        observation,
+                        action,
+                        reward: event.rewards.get(lane).copied().unwrap_or_default(),
+                        terminated: event.terminated.get(lane).copied().unwrap_or_default(),
+                        truncated: event.truncated.get(lane).copied().unwrap_or_default(),
+                        info: info.clone(),
+                        predict_ms: event.predict_ms,
+                        step_ms: event.step_ms,
+                        final_observation: ended(lane)
+                            .then(|| finals.as_ref().and_then(|values| values.get(lane).cloned()))
+                            .flatten(),
+                    },
+                ));
                 episode.steps += 1;
                 episode.reward += event.rewards.get(lane).copied().unwrap_or_default();
                 episode.predict_ms = event.predict_ms;
@@ -1087,19 +1287,17 @@ impl RuntimeHooks for HookRelay {
                 );
             }
         }
-        for step in events {
-            let directive = self.directive.clone();
+        for (episode_id, step) in events {
             let context = self.context.clone();
-            self.dispatch(move |hooks| {
-                hooks.on_step(&step)?;
-                let asked = context.directive()?;
-                let mut current = lock(&directive);
-                if *current != super::runtime::RunDirective::Stop {
-                    *current = asked;
+            let asked = self
+                .transform(move |hooks| Ok((hooks.on_step(&step)?, context.directive()?)))
+                .await;
+            if let Ok(Some((flow, viewer))) = asked {
+                self.ask(Some(&episode_id), flow);
+                if viewer != Flow::Continue {
+                    lock(&self.flows).viewer.push((episode_id, viewer));
                 }
-                Ok(())
-            })
-            .await;
+            }
         }
         Ok(())
     }
@@ -1108,9 +1306,18 @@ impl RuntimeHooks for HookRelay {
         &self,
         event: EpisodeCompletedEvent,
     ) -> std::result::Result<(), HookError> {
+        let end_reason = {
+            let mut flows = lock(&self.flows);
+            flows.ends.remove(&event.episode_id);
+            flows
+                .viewer
+                .retain(|(id, flow)| id != &event.episode_id || matches!(flow, Flow::Stop(_)));
+            flows.reasons.remove(&event.episode_id)
+        };
         if lock(&self.artifacts).is_some() {
             let recorded = event.clone();
-            self.record(move |artifacts| artifacts.episode_completed(&recorded))
+            let reason = end_reason.clone();
+            self.record(move |artifacts| artifacts.episode_completed(&recorded, reason))
                 .await;
         }
         let result = EpisodeResult {
@@ -1125,14 +1332,22 @@ impl RuntimeHooks for HookRelay {
             predict_ms: event.predict_ms,
             step_ms: event.step_ms,
             trial: event.trial_index.map(|trial| trial as i64),
+            end_reason,
         };
         {
             let mut state = lock(&self.state);
             state.episodes.remove(&event.episode_id);
             state.results.push(result.clone());
         }
-        self.dispatch(move |hooks| hooks.on_episode_end(&result))
-            .await;
+        if let Ok(Some(flow)) = self
+            .transform(move |hooks| {
+                hooks.on_episode_end(&result)?;
+                Ok(hooks.take_flow())
+            })
+            .await
+        {
+            self.ask(None, flow);
+        }
         Ok(())
     }
 }

@@ -25,6 +25,7 @@ use crate::lockstep::part_roles as roles;
 
 /// What a driver needs to drive a Gym env it cannot handshake with: the
 /// contract and the handshake answers, carried in `gym_env` as plain JSON
+/// (spaces in their describe form, metadata as tagged meta JSON).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GymEnvInfo {
     /// The v1 env contract (spaces, metadata and tags, `num_envs`,
@@ -217,7 +218,8 @@ pub struct PartMap {
     pub layout: Layout,
     /// One source per field, in payload order.
     pub sources: Vec<FieldSource>,
-    /// The slab is the leaf's own bytes (one whole leaf, 8-aligned lanes):
+    /// The slab is the leaf's own bytes (one whole leaf, 8-aligned lanes),
+    /// so it is not copied either way.
     pub zero_copy: bool,
 }
 

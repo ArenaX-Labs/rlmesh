@@ -16,34 +16,25 @@ or `-DZENOH_*` flags are needed.
    [Building and verifying from source](#building-and-verifying-from-source) for the toolchains it
    needs). In Arduino IDE, choose **Sketch → Include Library → Add .ZIP
    Library**. Replace an older RLMesh installation when changing chips.
-2. Open **File → Examples → RLMesh → Robot**. Set the Wi-Fi credentials,
-   select your board and **Minimal SPIFFS** partition scheme, and upload.
-   Connect pan to GPIO 18 and tilt to GPIO 19, adjusting pins for your board.
-   Power the servos separately from the board's 3.3 V supply, with common ground.
-3. Start `rlmesh host` on your PC. With the board running and Serial Monitor
-   closed, provision it once over USB:
-
-   ```sh
-   rlmesh devices provision --port /dev/ttyUSB0 --name gimbal-3
-   ```
-
-4. The board remembers its device key and home in NVS and joins the host's
-   session with its own key after every reboot. Run your policy on the PC
-   (`Controller.bind()` with no robot drives every mount at once); `Robot` applies
-   pan/tilt targets at 50 Hz.
+2. Start `rlmesh host` on your PC. It prints the address boards join by,
+   `{host}:{port}#{secret}.{host key}`.
+3. Open **File → Examples → RLMesh → Robot**. Set the Wi-Fi credentials,
+   `kAddress` to the address the host printed and `kName` to this board's
+   robot name, select your board and **Minimal SPIFFS** partition scheme, and
+   upload. Connect pan to GPIO 18 and tilt to GPIO 19, adjusting pins for your
+   board. Power the servos separately from the board's 3.3 V supply, with
+   common ground.
+4. The board joins the host's session after every reboot. Run your policy on
+   the PC (`Controller.bind()` with no robot drives every mount at once);
+   `Robot` applies pan/tilt targets at 50 Hz.
 
 [Real-time sessions](https://rlmesh.dev/docs/robots/realtime/) walks through the whole setup: the host, two pan-tilt mounts, a camera and one policy driving both.
 
-Every mount runs the same firmware. USB provisioning assigns its robot name
-(`gimbal-3`, `gimbal-4`, …), stored with the home's key, id and addresses in NVS.
-Names are 1–128 bytes of `[A-Za-z0-9._-]`; the whole record must fit 252 bytes.
-Provision again with a new `--name` to rename a board: it keeps its device key,
-and the host moves its pin if the board still owns the old name.
-Old provisioning records are refused: provision again after upgrading.
-
-The sketch must run before the first provisioning exchange. Later uploads
-keep NVS unless you explicitly erase all flash. A full erase makes a new device
-key; revoke a lost board with `rlmesh devices revoke`.
+Each mount is flashed with its own robot name (`gimbal-3`, `gimbal-4`, …):
+1–128 bytes of `[A-Za-z0-9._-]`. The address carries the key of the host's own
+device, `local`, so a board that has it can do everything on that host: keep
+the sketch's source as private as the host's state directory. See the
+[threat model](../../docs/threat-model.md).
 
 ## Flash layout
 
@@ -60,9 +51,8 @@ A sketch describes its parts with `robot.add()` before it begins: a
 `Gripper`, a `Joints<N>`, or a `Custom<T>` of your own kind. A commanded
 part names its safe behaviour, and joint limits cover every joint or none;
 `robot.begin()` returns false for a part it can't describe. After Wi-Fi
-starts, call `provisioning.begin()` and then `robot.begin(provisioning)`. The
-stored record supplies the robot name; no name is compiled into the
-provisioned path.
+starts, call `robot.begin(address, name)` with the address the host printed
+and this board's robot name.
 
 ```cpp
 #include <RLMesh.h>
@@ -75,7 +65,7 @@ auto servos = robot.add("servos", rlmesh::Joints<2>{
                                       .safe = rlmesh::Safe::Hold,
                                       .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
                                   });
-// After Wi-Fi starts, begin provisioning and the robot as in examples/Robot.
+// After Wi-Fi starts, begin the robot as in examples/Robot.
 // Call robot.poll() every loop; at the part's control rate:
 void controlTick(std::array<float, 2>& target) {
   if (auto command = servos.due()) target = *command;
@@ -84,7 +74,7 @@ void controlTick(std::array<float, 2>& target) {
 }
 ```
 
-`robot.begin(provisioning, robotJson)` takes a hand-written map instead;
+`robot.begin(address, name, robotJson)` takes a hand-written map instead;
 `robot.part()`, `robot.tick()` and `robot.publish()` then address its parts
 by index, and a tick's `handover` asks for `handoverDone()`.
 
@@ -107,13 +97,13 @@ stop. The example clears it only after BOOT is held for two seconds with
 the e-stop released. Disarm and arm the session before driving again.
 A controller's e-stop also reaches the board through the session transport.
 
-The board tries its stored home addresses in order, authenticating the host
-by the key it was provisioned with. The host's one TCP port (7447 by
-default) must be reachable: the board opens a connection per traffic class
-to it. When replies stop for five seconds the
-board closes its links and joins again, backing off to one attempt every 30
-seconds for as long as it runs: a host restart or a Wi-Fi drop never needs a
-reset.
+The board dials the host at its address, authenticating it by the host key
+the address carries. The host's one TCP port (7447 by default) must be
+reachable: the board opens a connection per traffic class to it. When replies
+stop for five seconds the board closes its links and joins again, backing off
+to one attempt every 30 seconds for as long as it runs: a host restart or a
+Wi-Fi drop never needs a reset. A host that moves to a new address needs the
+board flashed with it.
 
 ## Keep the loop on time
 
@@ -235,7 +225,7 @@ offered, and the rate its delivery plan allows.
 and then over every attach, as
 `  refused 4 chunks, last stale_token: stale_token 4; 9 over 3 attaches: stale_token 7 expired 2`.
 
-The host sees the same figures from its side: `host/health` (the cockpit,
+The host sees the same figures from its side: `host/health` (in
 recordings) carries the board's counters and its own end's, and `rlmesh
 host`'s health log and Python's `Host.health()` the seconds on each path and
 the moves.
@@ -244,8 +234,8 @@ the moves.
 
 ```sh
 mise run setup:esp32
-mise run dev:heavy -- mise run build:esp32
-mise run dev:heavy -- mise run test:esp32:host
+mise run build:esp32
+mise run test:esp32:host
 ```
 
 `setup:esp32` installs pinned Arduino CLI, the Arduino core, Espressif's Rust
@@ -253,7 +243,7 @@ fork, and nightly Cargo. `build:zenoh-pico` fetches zenoh-pico 1.10.1, the
 version of the host's Zenoh, into `target/zenoh-pico`; the build patches it
 (`transport/patch_zenoh_pico.py`) and stops on any other version. The C6 uses upstream Rust; classic ESP32 and S3 use
 Espressif's Xtensa targets. Without the fork, local builds explicitly skip
-Xtensa; CI and releases set `RLMESH_ESP32_REQUIRE_XTENSA=1` to fail instead.
+Xtensa; the `Boards` workflow sets `RLMESH_ESP32_REQUIRE_XTENSA=1` to fail instead.
 Other chips are unsupported; the C3 lacks the atomics the runtime needs.
 
 Pass `ARDUINO_CLI=/path/to/arduino-cli` to use another Arduino CLI, and
@@ -269,4 +259,4 @@ zenoh-pico's license and notice.
 session host and controller send two distinct action targets; the board loop
 asserts their values, applies them, and publishes them back for the controller
 to verify. It also checks joining, heartbeat echoes, and transport failures.
-No hardware is needed. For a board without Wi-Fi, see [RLMeshTether](../arduino).
+No hardware is needed.

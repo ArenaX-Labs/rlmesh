@@ -8,9 +8,9 @@ use std::time::Duration;
 use crate::wire::codec;
 use crate::wire::version::{PROTOCOL_MINOR, VIEW_DEVICE, host_revision_mismatch};
 use crate::wire::{Command, CtlError, CtlStatus, Health, Role, SessionId, SessionKeys, TenantId};
-use rlmesh_session_core::auth;
-use rlmesh_session_core::auth::Link;
-use rlmesh_session_core::crypto::signed;
+use rlmesh_protocol::auth;
+use rlmesh_protocol::auth::Link;
+use rlmesh_protocol::crypto::signed;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -286,7 +286,6 @@ impl Participant {
             key_work,
             keys_changed,
             heartbeat: std::sync::OnceLock::new(),
-            #[cfg(feature = "gateway")]
             relay: Mutex::new(None),
             keys: keys.clone(),
             id: config.id.clone(),
@@ -300,8 +299,6 @@ impl Participant {
             health: AtomicU8::new(health_code(Health::Ok)),
             host_present,
             host_lost_ns: AtomicI64::new(i64::MIN),
-            #[cfg(feature = "fleet")]
-            host_heard_ns: AtomicI64::new(i64::MIN),
             completed: Mutex::new(None),
             seen: Mutex::new(BTreeMap::new()),
             edge: Arc::new(EdgeReport::default()),
@@ -337,20 +334,13 @@ impl Participant {
                     };
                     let mut bytes = sample.payload().to_bytes().into_owned();
                     let echo = lock(link).echo(&key, &mut bytes);
-                    #[cfg(feature = "fleet")]
-                    if echo.is_ok() {
-                        shared.host_heard_ns.store(t4, Ordering::Relaxed);
-                    }
                     match echo {
-                        #[cfg(feature = "gateway")]
                         Ok(echo) => match &*lock(&shared.relay) {
                             Some(relay) => {
                                 let _ = relay.send(echo);
                             }
                             None => *lock(&shared.completed) = Some(echo.complete(t4)),
                         },
-                        #[cfg(not(feature = "gateway"))]
-                        Ok(echo) => *lock(&shared.completed) = Some(echo.complete(t4)),
                         Err(err) => debug!(%err, "heartbeat echo dropped"),
                     }
                 }
@@ -434,10 +424,6 @@ impl Participant {
         let _ = shared
             .link
             .set(Mutex::new(Link::new(config.id.clone(), attached)));
-        #[cfg(feature = "fleet")]
-        shared
-            .host_heard_ns
-            .store(config.clock.now_ns(), Ordering::Relaxed);
 
         let mut participant = Self {
             shared: shared.clone(),

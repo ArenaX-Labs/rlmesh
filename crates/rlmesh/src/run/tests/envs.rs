@@ -1,6 +1,6 @@
 use super::*;
 
-struct Lanes {
+pub(super) struct Lanes {
     counts: Vec<i64>,
     ended: Vec<bool>,
 }
@@ -60,6 +60,13 @@ impl crate::VectorEnv for Lanes {
 }
 
 impl Lanes {
+    pub(super) fn new(lanes: usize) -> Lanes {
+        Lanes {
+            counts: vec![0; lanes],
+            ended: vec![false; lanes],
+        }
+    }
+
     fn observations(&self) -> Value {
         Value::List(self.counts.iter().map(|count| Value::Int(*count)).collect())
     }
@@ -100,6 +107,67 @@ fn a_borrowed_vector_env_runs_its_lanes_on_the_native_loop() {
             .iter()
             .all(|episode| episode.trial.is_none())
     );
+}
+
+struct BatchChunks;
+
+impl crate::Policy for BatchChunks {
+    const CORNERS: crate::Corners =
+        crate::Corners::PREDICT_BATCH.union(crate::Corners::PREDICT_CHUNK_BATCH);
+    fn predict_batch(&mut self, observations: Vec<Value>) -> Result<Vec<Value>> {
+        Ok(vec![Value::Int(1); observations.len()])
+    }
+    fn predict_chunk_batch(
+        &mut self,
+        observations: Vec<Value>,
+        execution_horizon: u32,
+    ) -> Result<Vec<Value>> {
+        let chunk = Value::List(vec![Value::Int(1); execution_horizon as usize]);
+        Ok(vec![chunk; observations.len()])
+    }
+}
+
+#[test]
+fn a_lockstep_vector_env_runs_chunks_under_an_inference_delay() {
+    let model = Model::new(BatchChunks, ModelOptions::default()).unwrap();
+    let mut env = Lanes::new(2);
+    let result = model
+        .run(
+            EnvTarget::vector(&mut env),
+            RunOptions {
+                episodes: Some(4),
+                clock: Clock::stepped().replan_every(2).latency(2).into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(result.num_episodes(), 4);
+    assert!(result.episodes.iter().all(|episode| episode.steps == 3));
+}
+
+#[test]
+fn seeds_on_a_vector_env_that_resets_its_own_lanes_are_refused_before_execution() {
+    let model = Model::new(BatchChunks, ModelOptions::default()).unwrap();
+    let mut env = Lanes::new(2);
+    let mut log = Log::default();
+    let error = model
+        .run(
+            EnvTarget::vector(&mut env),
+            RunOptions {
+                seeds: Some(vec![1, 2]),
+                hooks: Some(&mut log),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.class(), ErrorClass::ValueError, "{error}");
+    assert!(error.to_string().contains("autoreset"), "{error}");
+    let kinds: Vec<&str> = log
+        .calls
+        .iter()
+        .filter_map(|call| call.split(' ').next())
+        .collect();
+    assert_eq!(kinds, ["run_start", "run_end"]);
 }
 
 #[tokio::test]

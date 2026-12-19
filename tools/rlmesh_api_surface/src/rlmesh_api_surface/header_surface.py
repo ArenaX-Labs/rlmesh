@@ -40,6 +40,7 @@ class HeaderSurfaceConfig:
     namespace: str | None
     source_repo: str
     source_commit: str | None
+    include_dirs: tuple[str, ...] = ()
 
 
 def collect_header_api_surface(
@@ -107,6 +108,7 @@ def _parse_with(
         config.language,
         f"-std={config.standard}",
         f"-I{path.parent}",
+        *[f"-I{directory}" for directory in config.include_dirs],
         *_library_defines(config.language, compiler),
         *[
             arg

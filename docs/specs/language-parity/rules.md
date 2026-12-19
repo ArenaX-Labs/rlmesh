@@ -1,7 +1,6 @@
 # Language parity: rules
 
-Part of the [language parity spec](../language-parity.md). Status: Draft —
-reviewed round 6.
+Part of the [language parity spec](../language-parity.md).
 
 These rules hold in every area file. An area that disagrees with a rule is
 wrong; fix the area, or change the rule here. IDs are stable: `R-n` rules,
@@ -15,17 +14,17 @@ D-35, D-37 to D-45, X-11, G-29, COR-28 to COR-30, SPC-31 to SPC-35, ENV-36 to
 ENV-40, MDL-23 to MDL-25, RUN-31 to RUN-36, RMT-24 to RMT-26 and ADP-30 to
 ADP-32.
 
-Paths: `py/` = `python/rlmesh/src/rlmesh/`, `pyrs/` =
-`python/rlmesh/rust/src/`, `rs/` = `crates/rlmesh/src/`, `capi/` =
+Paths: `py/` = `python/src/rlmesh/`, `pyrs/` =
+`python/native/src/`, `rs/` = `crates/rlmesh/src/`, `capi/` =
 `crates/rlmesh-capi/src/`, `h` = `crates/rlmesh-capi/include/rlmesh.h`, `hpp`
-= `crates/rlmesh-capi/include/rlmesh.hpp`.
+= `cpp/include/rlmesh.hpp`.
 
 ## Rules
 
 ### R-1 One library
 
 Every Stable Python symbol
-(`python/rlmesh/tests/api_surface/snapshots/api_surface.json`, labels in
+(`python/surface/api_surface.json`, labels in
 [compatibility](https://rlmesh.dev/docs/releases/compatibility/)) has a
 counterpart in Rust, C and C++ with the same name (cased by R-4), the same
 parameters and fields under the same names, the same defaults and the same
@@ -206,7 +205,7 @@ vocabularies, warning and error categories) becomes an enum:
 - C input enums reserve `*_INVALID = 0`, refused by every call; real values
   start at 1. Output-only mirrors of wire enums keep the wire numbers.
   Exception: `RLMeshStatus`, which callbacks return (R-20), keeps
-  `RLMESH_OK = 0` (`h:61-72`);
+  `RLMESH_OK = 0` (`h`);
 - a field that Python stores tolerantly (any string constructs and
   round-trips) holds `Tolerant<E>` over the closed enum: Rust and C++
   `Tolerant<E>` (`Known(E)` / `Other(String)`), C the enum's
@@ -289,8 +288,8 @@ is `rlmesh_<t>_key_at` / `rlmesh_<t>_value_at`.
 - Protocol methods take Python's parameters positionally in Python's order,
   optional ones as `Option` / NULL / `std::optional`.
 - An authored callback's error propagates unchanged within one process, as
-  Python re-raises the author's own exception (`pyrs/model.rs:76-78`,
-  `pyrs/hooks.rs:21-24`): Rust returns the author's `Error` as is; C returns
+  Python re-raises the author's own exception (`pyrs/model.rs`,
+  `pyrs/facade.rs`): Rust returns the author's `Error` as is; C returns
   the class the callback set; the C++ wrapper rethrows the author's own
   exception object through the error payload channel below. Across the wire
   the peer sees R-21's Environment or Model class.
@@ -300,7 +299,7 @@ is `rlmesh_<t>_key_at` / `rlmesh_<t>_value_at`.
 - **Error payload channel** (fenced, R-25; the C++ wrapper's transport).
   C errors travel by value from the callback's thread to the outermost export
   and are written to the caller's thread-local slot only there
-  (`capi/abi/status.rs:1-5`), so a callback-thread or trampoline-object stash
+  (`capi/abi/status.rs`), so a callback-thread or trampoline-object stash
   cannot carry an exception: the callback may run on a library thread, and
   one `Model` may serve sessions on several threads. The payload travels
   inside the error instead:
@@ -314,9 +313,9 @@ is `rlmesh_<t>_key_at` / `rlmesh_<t>_value_at`.
     the failure, which stores it in the caller's thread-local slot beside
     the message and class. Between the callback and the export the error is
     a facade `rlmesh::Error` (the capi `Policy` / `Env` adapter returns
-    `rlmesh::Result`, `capi/model.rs:295-307`; it crosses the engine,
+    `rlmesh::Result`, `capi/model.rs`; it crosses the engine,
     `Session` and run and becomes a `CapiError` only at the export,
-    `capi/model.rs:738`), so the payload rides on `rlmesh::Error` itself.
+    `capi/model.rs`), so the payload rides on `rlmesh::Error` itself.
     An enum cannot hold a private field, so the attachment is a hidden
     variant, allowed by `#[non_exhaustive]` and reachable only through
     `binding` (R-25): `#[doc(hidden)] Error::Attached(binding::AttachedError)`,
@@ -335,12 +334,12 @@ Send + Sync` owns the pointer and `free_payload` in a
     - `Clone` shares the `Arc`: the first take moves the pointer out, a
       later take of any clone gets none. `PartialEq` / `Eq` ignore the
       attachment, so `Error` replaces its derived `PartialEq` and `Eq`
-      (`rs/error.rs:72`) with manual impls that compare `unattached()`;
+      (`rs/error.rs`) with manual impls that compare `unattached()`;
       `Clone` and `Debug` stay derived (`AttachedError`'s manual `Debug`
       prints the inner error and `payload: ..`).
     - Facade code that rewraps or folds an error drops the attachment: the
       wire send (class, code and text only), ADP-27's `check_inverse`
-      wrapping, `join_results`' fold of two failures (`rs/error.rs:127-136`;
+      wrapping, `join_results`' fold of two failures (`rs/error.rs`;
       when only one side fails it passes unchanged, attachment included),
       and errors swallowed by Session Drop or RUN-19.
     - `CapiError::from(rlmesh::Error)` calls `take_payload` and moves the
@@ -394,7 +393,7 @@ char* message)`, which records any R-21 class, as a Python author may
   The pending error and payload are per callback frame. A callback may make
   sync rlmesh calls on its thread (R-16), which may run further callbacks
   there, and the library clears the pending state before each callback
-  (`capi/abi/status.rs:83-88`). So the library saves the thread's pending
+  (`capi/abi/status.rs`). So the library saves the thread's pending
   error and payload before invoking a callback and restores them after it
   returns, and a nested call cannot clobber an outer callback's pending
   error. The nested export's own failure, written to the thread-local slot
@@ -412,8 +411,8 @@ char* message)`, which records any R-21 class, as a Python author may
 ### R-14 Durations and limits
 
 Each parameter keeps Python's own validation: `ServeOptions` timeouts refuse
-`<= 0` (`pyrs/lifecycle.rs:231-239`), `EnvServer.wait(0)` is allowed
-(`pyrs/server/py_env_server.rs:478-485`), client timeouts follow Remote. A native
+`<= 0` (`pyrs/lifecycle.rs`), `EnvServer.wait(0)` is allowed
+(`pyrs/server/py_env_server.rs`), client timeouts follow Remote. A native
 language never reads 0 as "unset".
 
 ### R-15 Tuples and Gymnasium shapes
@@ -453,10 +452,10 @@ language never reads 0 as "unset".
   caller's executor.
 - **Refusal in an async context.** A sync call made from an async execution
   context fails with `Error::Runtime` naming the `_async` twin, before it
-  blocks; it never panics (today it panics, `rs/model/worker.rs:270-277`).
+  blocks; it never panics (today it panics, `rs/model/worker.rs`).
   Tokio exposes no test for its own `block_on` panic condition (the entered
-  flag is private: `tokio/src/runtime/context/runtime.rs:39-68`,
-  `context/blocking.rs:17` is `pub(crate)`), so the condition is defined by
+  flag is private: `tokio/src/runtime/context/runtime.rs`,
+  `context/blocking.rs` is `pub(crate)`), so the condition is defined by
   public probes. The thread is in an async execution context when
   `tokio::task::try_id().is_some()` (it is polling a task of any tokio
   runtime or running a `spawn_blocking` closure) or the library's thread-local driving flag is set. The library
@@ -480,7 +479,7 @@ language never reads 0 as "unset".
   caller's thread (model corners and hooks behind a served or session-driven
   `Model`, env lanes, C and C++ callbacks alike) run on plain library
   threads, never inside a tokio task or `spawn_blocking` (today's
-  `rs/model/engine.rs:1125-1251` and `capi/model.rs:365-494` use
+  `rs/model/engine.rs` and `capi/model.rs` use
   `spawn_blocking` and change), with the driving flag clear, so they may make
   sync rlmesh calls (a policy that queries a `RemoteModel`), as a Python
   `predict` can.
@@ -499,7 +498,7 @@ language never reads 0 as "unset".
   concurrent use of the env from Rust. It does not replace Python's runtime
   check: a remote handle that was driven with `reset` / `step` still holds the
   env's server-side session slot after the borrow ends, and a run or session
-  on it fails at runtime with `RuntimeError` (`py/_models/base.py:1389-1397`,
+  on it fails at runtime with `RuntimeError` (`py/_models/base.py`,
   [Running](running.md)).
 - Sandbox models in `ModelTarget` apply when sandbox parity lands (R-7 note).
 - Borrowed futures are driven on the caller. The sync method polls the
@@ -508,12 +507,12 @@ language never reads 0 as "unset".
   the library runtime. That runtime is multi-threaded, so its worker threads
   drive I/O and timers while the caller parks. The sync method never calls
   tokio's `Handle::block_on`, so no runtime nesting can panic (Python's client
-  uses `Handle::block_on` today, `pyrs/client.rs:213-236`, from plain threads
+  uses `Handle::block_on` today, `pyrs/client.rs`, from plain threads
   only). Hooks and relayed env ops run on the caller between segments (RUN-8,
   RUN-25). The async twin is polled by the caller's executor inside the
   library runtime's context (RMT-7) and handles those events inside its
   future. Borrowed state is never moved into `tokio::spawn`, which needs
-  `'static` (today's `H: 'static` bound, `rs/model/worker.rs:263`).
+  `'static` (today's `H: 'static` bound, `rs/model/worker.rs`).
 - Only `'static` tasks that own everything they touch (connection drivers,
   the close of a connection the session dialed itself) run on library threads,
   and only they may outlive a call as detached cleanup. When a `session_async`
@@ -557,7 +556,7 @@ language never reads 0 as "unset".
   reach the call it cancels (R-25); the other is the serve options `ext`
   field (R-25). The token is the counterpart of Python's
   KeyboardInterrupt, which a 100 ms signal poll raises during blocked calls
-  (`pyrs/client.rs:24,212-236`).
+  (`pyrs/client.rs`).
 - **Token API.** The token is a shared handle (R-11): every copy is the
   same token, so `cancel()` on any copy fires it, and `cancel_handle()`
   returns such a copy by value.
@@ -579,9 +578,8 @@ rlmesh_ext_cancel_token_free(RLMeshExtCancelToken*)` (NULL is a no-op;
     `void cancel()`.
 - **Per-call cancel** (X-12, fenced; approved by the user 2026-10-19). A `cancel`
   field reaches only the calls whose options carry one, and a
-  `cancel_handle()` token is shared by every call on its handle. Seven
+  `cancel_handle()` token is shared by every call on its handle. Four
   single calls gain an explicit per-call input:
-  `rlmesh_ext_session_reset` / `_predict` / `_step`,
   `rlmesh_ext_remote_env_reset` / `_step` and
   `rlmesh_ext_remote_vector_env_reset` / `_step`, each the unfenced call
   plus a borrowed `cancel` token. The call watches it beside its handle's
@@ -608,9 +606,9 @@ rlmesh_ext_cancel_token_free(RLMeshExtCancelToken*)` (NULL is a no-op;
   later calls are allowed. A cancelled single call (`reset`, `predict`,
   `step`, a remote client call) is abandoned and does not end the episode;
   the open episode ends at the next `reset` or at close, as in Python
-  (`py/_models/_eval.py:1008-1041`). A cancelled run (`run`, `Model.run`,
+  (`py/_models/_eval.py`). A cancelled run (`run`, `Model.run`,
   `Session.run`) is a run that failed: it ends its open episode as on any
-  other error (Python's `finally`, `py/_models/_eval.py:1469-1477`;
+  other error (Python's `finally`, `py/_models/_eval.py`;
   [Running](running.md)) and fires `on_run_end` with the partial result.
 - **Dropped futures.** Dropping an `_async` future is a cancellation with the
   same handle state, but it fires no run hook (`on_run_end`) and makes no
@@ -637,13 +635,9 @@ Applies to every C options struct, out-struct, vtable and lent struct.
 `struct_size` is the first field.
 
 - **Minimum.** Each struct has `RLMESH_<NAME>_MIN_SIZE`: its `sizeof` in ABI
-  5 (X-1), or in the first later generation that adds the struct. Structs
-  that already carry `struct_size` in ABI 4 (`RLMeshModelVtable`,
-  `h:431-436`, read at `capi/model.rs:523-528`; `RLMeshEnvVtable` and
-  `RLMeshEnvConfig`, `capi/env.rs:106-124`) change layout in ABI 5, so their
-  ABI-4 `sizeof` is not a minimum. A
+  5 (X-1), or in the first later generation that adds the struct. A
   `struct_size` below the minimum, including 0, is refused with
-  `RLMESH_ERR_INVALID_ARGUMENT`, so `= {0}` fails loudly instead of meaning
+  `RLMESH_ERR_INVALID_ARGUMENT` (`capi/abi/sizing.rs`), so `= {0}` fails loudly instead of meaning
   "zero episodes". Every field present at the minimum is mandatory to supply;
   a required field can only be added with an ABI bump.
 - **Whole fields only.** A field exists for this call only if
@@ -716,29 +710,29 @@ symbols are out of scope: the `params` and `platform` modules and the sandbox
 clients (`SandboxEnv`, `SandboxVectorEnv`, `SandboxModel`, `SandboxRuntime`,
 `SandboxBuild`). The sandbox clients raise builtin `RuntimeError` for
 infrastructure failures (Docker missing, pull failed, container exited;
-`py/_sandbox/session.py:397-406,426-445,517-530`); before sandbox parity
+`py/_sandbox/session.py`); before sandbox parity
 lands that must move to a non-misuse class (`RLMeshException` or
 `ConnectionError`), with a Python change.
 
-| Python class (Python base)                                 | Raised for                                                                                                                                                                                                                                                                                                                                                                                                                 | Rust                                                            | C status (value)                                                                 | C++ class : base                                                 |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `RLMeshException` (`RuntimeError`)                         | an internal or server-side failure with no subclass                                                                                                                                                                                                                                                                                                                                                                        | `Error::Internal(String)`                                       | `RLMESH_ERR_INTERNAL` (99); C-only `RLMESH_ERR_PANIC` (7) maps here              | `rlmesh::RLMeshException : rlmesh::RuntimeError`                 |
-| `ProtocolException` (`RLMeshException`)                    | generation mismatch, refused edition, failed handshake, malformed message                                                                                                                                                                                                                                                                                                                                                  | `Error::Protocol(String)`                                       | `RLMESH_ERR_PROTOCOL` (9, new)                                                   | `rlmesh::ProtocolException : RLMeshException`                    |
-| `EnvironmentException` (`RLMeshException`)                 | the env reported a failure; carries `code`                                                                                                                                                                                                                                                                                                                                                                                 | `Error::Environment(EnvironmentError)`, `is_recoverable: false` | `RLMESH_ERR_ENVIRONMENT` (3)                                                     | `rlmesh::EnvironmentException : RLMeshException`                 |
-| `RecoverableEnvironmentException` (`EnvironmentException`) | as above; the request failed, the session stays usable                                                                                                                                                                                                                                                                                                                                                                     | `Error::Environment(e)`, `e.is_recoverable: true`               | 3, `rlmesh_last_error_is_recoverable() != 0`                                     | `rlmesh::RecoverableEnvironmentException : EnvironmentException` |
-| `ModelException` (`RLMeshException`), new (D-10)           | the model reported a failure; carries `code`, `is_recoverable`                                                                                                                                                                                                                                                                                                                                                             | `Error::Model(ModelError)`                                      | `RLMESH_ERR_MODEL` (4)                                                           | `rlmesh::ModelException : RLMeshException`                       |
-| `ValueError`                                               | an invalid argument value, address or options field                                                                                                                                                                                                                                                                                                                                                                        | `Error::InvalidArgument(InvalidArgumentError)`                  | `RLMESH_ERR_INVALID_ARGUMENT` (1)                                                | `rlmesh::ValueError : std::invalid_argument`                     |
-| `AdapterResolutionError` (`ValueError`)                    | adapters cannot bridge env and model                                                                                                                                                                                                                                                                                                                                                                                       | `Error::InvalidArgument(e)`, `e.adapter_resolution.is_some()`   | 1, `RLMESH_ERROR_CLASS_ADAPTER_RESOLUTION_ERROR`                                 | `rlmesh::AdapterResolutionError : ValueError`                    |
-| `TypeError`                                                | the wrong kind of value or object (a value of another kind, a local env for `RemoteModel`, `view` misuse)                                                                                                                                                                                                                                                                                                                  | `Error::Type(String)`                                           | `RLMESH_ERR_TYPE` (10, new)                                                      | `rlmesh::TypeError : std::logic_error`                           |
-| builtin `RuntimeError`                                     | misuse (closed handle, overlapping or cross-thread call, blocking call inside a runtime, a local `EnvServer` whose contract lacks spaces passed to `RemoteModel.session` (RMT-12; a remote peer's is `ProtocolException`)), local refusals (episode capacity), and a call to a `Model` corner that is not defined (Python raises the subclass `NotImplementedError`, `py/_models/base.py:785-851`; folded here, see below) | `Error::Runtime(String)`                                        | `RLMESH_ERR_RUNTIME` (11, new)                                                   | `rlmesh::RuntimeError : std::runtime_error`                      |
-| builtin `OSError`                                          | a filesystem failure: `Recorder.export` refusing its target (Python raises the subclass `FileExistsError`, `py/recorder/export.py:62-74`; folded here, see below) and failed mkdir, write or copy                                                                                                                                                                                                                          | `Error::Os(String)`                                             | `RLMESH_ERR_OS` (12, new)                                                        | `rlmesh::OSError : std::runtime_error`                           |
-| `ConnectionError` (`OSError`)                              | a transport failure                                                                                                                                                                                                                                                                                                                                                                                                        | `Error::Connection(String)`                                     | `RLMESH_ERR_CONNECTION` (5); `RLMESH_ERR_TRANSPORT` deprecated alias, same value | `rlmesh::ConnectionError : rlmesh::OSError`                      |
-| `TimeoutError` (`OSError`)                                 | a connect or request deadline                                                                                                                                                                                                                                                                                                                                                                                              | `Error::Timeout(Duration)`                                      | `RLMESH_ERR_TIMEOUT` (6)                                                         | `rlmesh::TimeoutError : rlmesh::OSError`                         |
-| `KeyboardInterrupt` (`BaseException`)                      | cancellation (R-18)                                                                                                                                                                                                                                                                                                                                                                                                        | `Error::Cancelled`                                              | `RLMESH_ERR_CANCELLED` (8)                                                       | `rlmesh::ext::CancelledError`, no standard base (D-15)           |
-| —                                                          | C only, deprecated                                                                                                                                                                                                                                                                                                                                                                                                         | —                                                               | `RLMESH_ERR_INVALID_VALUE` (2): kept, deprecated, never returned from ABI 5      | —                                                                |
+| Python class (Python base)                                 | Raised for                                                                                                                                                                                                                                                                                                                                                                                                         | Rust                                                            | C status (value)                                                                 | C++ class : base                                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `RLMeshException` (`RuntimeError`)                         | an internal or server-side failure with no subclass                                                                                                                                                                                                                                                                                                                                                                | `Error::Internal(String)`                                       | `RLMESH_ERR_INTERNAL` (99); C-only `RLMESH_ERR_PANIC` (7) maps here              | `rlmesh::RLMeshException : rlmesh::RuntimeError`                 |
+| `ProtocolException` (`RLMeshException`)                    | generation mismatch, refused edition, failed handshake, malformed message                                                                                                                                                                                                                                                                                                                                          | `Error::Protocol(String)`                                       | `RLMESH_ERR_PROTOCOL` (9, new)                                                   | `rlmesh::ProtocolException : RLMeshException`                    |
+| `EnvironmentException` (`RLMeshException`)                 | the env reported a failure; carries `code`                                                                                                                                                                                                                                                                                                                                                                         | `Error::Environment(EnvironmentError)`, `is_recoverable: false` | `RLMESH_ERR_ENVIRONMENT` (3)                                                     | `rlmesh::EnvironmentException : RLMeshException`                 |
+| `RecoverableEnvironmentException` (`EnvironmentException`) | as above; the request failed, the session stays usable                                                                                                                                                                                                                                                                                                                                                             | `Error::Environment(e)`, `e.is_recoverable: true`               | 3, `rlmesh_last_error_is_recoverable() != 0`                                     | `rlmesh::RecoverableEnvironmentException : EnvironmentException` |
+| `ModelException` (`RLMeshException`), new (D-10)           | the model reported a failure; carries `code`, `is_recoverable`                                                                                                                                                                                                                                                                                                                                                     | `Error::Model(ModelError)`                                      | `RLMESH_ERR_MODEL` (4)                                                           | `rlmesh::ModelException : RLMeshException`                       |
+| `ValueError`                                               | an invalid argument value, address or options field                                                                                                                                                                                                                                                                                                                                                                | `Error::InvalidArgument(InvalidArgumentError)`                  | `RLMESH_ERR_INVALID_ARGUMENT` (1)                                                | `rlmesh::ValueError : std::invalid_argument`                     |
+| `AdapterResolutionError` (`ValueError`)                    | adapters cannot bridge env and model                                                                                                                                                                                                                                                                                                                                                                               | `Error::InvalidArgument(e)`, `e.adapter_resolution.is_some()`   | 1, `RLMESH_ERROR_CLASS_ADAPTER_RESOLUTION_ERROR`                                 | `rlmesh::AdapterResolutionError : ValueError`                    |
+| `TypeError`                                                | the wrong kind of value or object (a value of another kind, a local env for `RemoteModel`, `view` misuse)                                                                                                                                                                                                                                                                                                          | `Error::Type(String)`                                           | `RLMESH_ERR_TYPE` (10, new)                                                      | `rlmesh::TypeError : std::logic_error`                           |
+| builtin `RuntimeError`                                     | misuse (closed handle, overlapping or cross-thread call, blocking call inside a runtime, a local `EnvServer` whose contract lacks spaces passed to `RemoteModel.session` (RMT-12; a remote peer's is `ProtocolException`)), local refusals (episode capacity), and a call to a `Model` corner that is not defined (Python raises the subclass `NotImplementedError`, `py/_models/base.py`; folded here, see below) | `Error::Runtime(String)`                                        | `RLMESH_ERR_RUNTIME` (11, new)                                                   | `rlmesh::RuntimeError : std::runtime_error`                      |
+| builtin `OSError`                                          | a filesystem failure: `Recorder.export` refusing its target (Python raises the subclass `FileExistsError`, `py/recorder/export.py`; folded here, see below) and failed mkdir, write or copy                                                                                                                                                                                                                        | `Error::Os(String)`                                             | `RLMESH_ERR_OS` (12, new)                                                        | `rlmesh::OSError : std::runtime_error`                           |
+| `ConnectionError` (`OSError`)                              | a transport failure                                                                                                                                                                                                                                                                                                                                                                                                | `Error::Connection(String)`                                     | `RLMESH_ERR_CONNECTION` (5); `RLMESH_ERR_TRANSPORT` deprecated alias, same value | `rlmesh::ConnectionError : rlmesh::OSError`                      |
+| `TimeoutError` (`OSError`)                                 | a connect or request deadline                                                                                                                                                                                                                                                                                                                                                                                      | `Error::Timeout(Duration)`                                      | `RLMESH_ERR_TIMEOUT` (6)                                                         | `rlmesh::TimeoutError : rlmesh::OSError`                         |
+| `KeyboardInterrupt` (`BaseException`)                      | cancellation (R-18)                                                                                                                                                                                                                                                                                                                                                                                                | `Error::Cancelled`                                              | `RLMESH_ERR_CANCELLED` (8)                                                       | `rlmesh::ext::CancelledError`, no standard base (D-15)           |
+| —                                                          | C only, deprecated                                                                                                                                                                                                                                                                                                                                                                                                 | —                                                               | `RLMESH_ERR_INVALID_VALUE` (2): kept, deprecated, never returned from ABI 5      | —                                                                |
 
 Status values 0-8 and 99 keep today's discriminants
-(`capi/abi/status.rs:13-26`); new statuses take 9-12.
+(`capi/abi/status.rs`); new statuses take 9-12.
 
 **Folded subclasses.** Where Python's own code raises an idiomatic
 builtin subclass, `NotImplementedError` (an undefined `Model` corner) and
@@ -750,10 +744,10 @@ catch of the same class match both, so "Same inheritance" holds for every
 class in this table; a clause naming the subclass itself has no native
 counterpart. Likewise rlmesh's own Experimental `ValueError` subclasses
 raised from Stable calls, `ParamError` and its subclasses
-`MissingParamError` and `UnknownParamError` (`py/params/_resolve.py:36-56`;
+`MissingParamError` and `UnknownParamError` (`py/params/_resolve.py`;
 raised by `Model` load through `from_config`, Model MDL-19, and by
 `EnvFactory.make` with `tag_params` for a discriminant value outside its
-choices, `py/_authoring.py:345-357`): Python keeps them, natively they are
+choices, `py/_authoring.py`): Python keeps them, natively they are
 the ValueError row with no `ErrorClass` entry, and an `except` naming them
 has no native counterpart. E-3 compares every folded subclass by
 `isinstance` against the row's class.
@@ -795,14 +789,14 @@ or `AttributeError` (P-10).
   `Error::Model`. `TypeError` is distinct from `ValueError`.
 - **Detail fields.** `EnvironmentError { code, message, is_recoverable }`,
   `ModelError { code, message, is_recoverable }` (the wire `ModelErrorCode`,
-  dropped today at `rs/error.rs:252-255`) and `InvalidArgumentError
+  dropped today at `rs/error.rs`) and `InvalidArgumentError
 { message, adapter_resolution }` are owned by [Core](core.md) and
   [Adapters](adapters.md). C reads codes with `rlmesh_last_error_code`.
 - **Authored envs and models.** Only an Environment-class error's own flag
   makes an authored env failure recoverable, and the code sent is always
   `INTERNAL`. A `ModelException` (or any other class) raised inside an env is
   never recoverable; Python today honours any truthy `is_recoverable`
-  attribute (`pyrs/server/py_environment.rs:418-429`) and changes (P-9).
+  attribute (`pyrs/server/py_environment.rs`) and changes (P-9).
   Authors raise them as: Python `EnvironmentException(message)`,
   `RecoverableEnvironmentException(message)` and
   `ModelException(message, *, is_recoverable=False)` (COR-22); Rust
@@ -816,9 +810,9 @@ or `AttributeError` (P-10).
 - Rust `Error` stays `#[non_exhaustive]`. `Address` folds into
   `InvalidArgument` and `Server` into `Internal`.
 
-Python today (`pyrs/types.rs:42-78`): `Model`, `Server` and `Internal` raise
+Python today (`pyrs/types.rs`): `Model`, `Server` and `Internal` raise
 bare `RuntimeError`; protocol failures arrive as `Internal`
-(`rs/error.rs:205-209,248`), so `ProtocolException` is never raised; env codes
+(`rs/error.rs`), so `ProtocolException` is never raised; env codes
 `TIMEOUT`, `INVALID_ACTION`, `CANCELLED` raise `TimeoutError`, `ValueError`,
 `RuntimeError`. P-1 to P-5 move Python onto the table.
 
@@ -838,7 +832,7 @@ The canonical text per row (Core COR-5 holds the same list):
 | `TimeoutError`                                                                 | `operation timed out after {:?}` of the `Duration` (`operation timed out after 5s`), for every deadline (P-8)              |
 | `KeyboardInterrupt`                                                            | `cancelled` natively; Python's signal-raised `KeyboardInterrupt` keeps the interpreter's empty text, outside this equality |
 
-Rust drops its `connection error:` style prefixes (`rs/error.rs:163-173`).
+Rust drops its `connection error:` style prefixes (`rs/error.rs`).
 Errors that Python's own code raises (the folded `FileExistsError` of an
 export refusal) have the same text natively, with these exceptions, each
 because a native policy carries no Python type name (C's vtable has none and
@@ -849,28 +843,28 @@ C++ wraps C):
 - the `LOAD_KEYS` unknown-key refusal (ValueError class, MDL-19) is
   `extra='passthrough' but load has no **kwargs to forward: a, b` (names
   sorted), naming `load` where Python names the qualname `<Cls>.load`
-  (`py/params/_resolve.py:150-157,455-456`);
+  (`py/params/_resolve.py`);
 - the default-`load` refusal (TypeError class, Model's Load) is `model
 received construction params (a, b) but does not override load(...) to
 apply them; implement load(**kwargs) to consume the binding` (names
   sorted), with `model` where Python names `{Cls}`
-  (`py/_bootstrap/loaders.py:388-398`).
+  (`py/_bootstrap/loaders.py`).
 
 ### R-23 Warnings
 
 - **Categories.** A warning is `Warning { category, message }`.
   `WarningCategory` is a closed vocabulary: `UserWarning`, `RuntimeWarning`,
-  `WorkflowEditionWarning` (a `UserWarning`, `py/_editions.py:53`), with
+  `WorkflowEditionWarning` (a `UserWarning`, `py/_editions.py`), with
   `name()` and `is_subclass_of` (C `const char*
 rlmesh_warning_category_name(RLMeshWarningCategory)` and `bool
 rlmesh_warning_category_is_subclass(RLMeshWarningCategory cls,
 RLMeshWarningCategory base)`, as R-21's error-class pair; R-9 exception).
   Each native warning keeps the category Python
   uses for the same event: `RuntimeWarning` for a short chunk
-  (`py/_models/_chunk.py:136-141`), `UserWarning` for adapter notes
-  (`py/adapters/tag.py:63`), `execution_horizon` without a chunk corner
-  (`py/_models/base.py:1188,1448,1681`) and an undeclared `trial_index`
-  (`py/_models/_eval.py:1048`); `WorkflowEditionWarning` is the category
+  (`rs/model/engine/corners.rs`), `UserWarning` for adapter notes
+  (`py/adapters/tag.py`), `execution_horizon` without a chunk corner
+  (`py/_models/base.py`) and an undeclared `trial_index`
+  (`py/_models/_eval.py`); `WorkflowEditionWarning` is the category
   for edition notices (no run or serve emits it; COR-7).
 - **Types.** A value struct (R-11) in each language:
   - Rust: `#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -931,9 +925,9 @@ Warning&)> handler)`; an empty `std::function` restores the default.
   (C++ rethrows the handler's exception, carried by R-12's error payload
   channel). The one exception is Running
   RUN-19: recorder capture warnings never abort a run, as in Python
-  (`py/recorder/hooks.py:72-83`). Python's binding installs a handler
+  (`py/recorder/hooks.py`). Python's binding installs a handler
   that calls `warnings.warn` with the category and the first caller frame
-  outside rlmesh (`py/_editions.py:215`); under `-W error` the raised
+  outside rlmesh (`py/_editions.py`); under `-W error` the raised
   `Warning` propagates out of the Python call that triggered it, unchanged.
 - Warnings raised by Python code stay plain `warnings.warn`.
 
@@ -999,32 +993,31 @@ is dropped natively.
   `pub(crate) fn` and call sites use `.map_err(Error::from_data)` and the
   like:
 
-  | Today                                                                                                                | Becomes                                     |
-  | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-  | `From<data::Error> for Error`                                                                                        | `pub(crate) fn Error::from_data`            |
-  | `From<data::ProtocolError> for Error` (`:205`)                                                                       | `pub(crate) fn Error::from_protocol`        |
-  | `From<rlmesh_adapters::v1::ApplyError> for Error` (`:211`)                                                           | `pub(crate) fn Error::from_apply`           |
-  | `From<EnvError> for EnvironmentError` (`:195`)                                                                       | `pub(crate) fn EnvironmentError::from_wire` |
-  | `From<&ModelRouteContext> for AdapterContext` (`rs/model/wire.rs:200`)                                               | moves with `ModelRouteContext` to `binding` |
-  | `From<ConnectAddress> for RunLocalOptions`, `From<BindAddress> for ServeModelOptions` (`rs/model/worker.rs:203,257`) | removed with their types                    |
+  | Today                                                                                                        | Becomes                                     |
+  | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+  | `From<data::Error> for Error`                                                                                | `pub(crate) fn Error::from_data`            |
+  | `From<data::ProtocolError> for Error`                                                                        | `pub(crate) fn Error::from_protocol`        |
+  | `From<rlmesh_adapters::v1::ApplyError> for Error`                                                            | `pub(crate) fn Error::from_apply`           |
+  | `From<EnvError> for EnvironmentError`                                                                        | `pub(crate) fn EnvironmentError::from_wire` |
+  | `From<ConnectAddress> for RunLocalOptions`, `From<BindAddress> for ServeModelOptions` (`rs/model/worker.rs`) | removed with their types                    |
 
-- Top-level Rust exports to move (`rs/lib.rs:132-167`; the prelude re-exports
-  at `rs/prelude.rs:11-20` follow):
+- Top-level Rust exports to move (`rs/lib.rs`; the prelude re-exports
+  at `rs/prelude.rs` follow):
 
-  | Export                                                                                                                                                                                                                                                                                                                                     | Destination                                                                                              |
-  | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-  | `ModelHandler`, `ModelWorker`, `PredictFn`, `AdaptedModelHandler`, `RouteResolver`, `RouteConfig`, `RouteNeeds`, `ResolveOptions`, `ModelRouteSetup`, `ModelRouteContext`, `ModelHandlerRuntimeModel`, `EnvClientRuntimeEnv`, `ModelObservation`, `PredictFrames`, `HeldState`, `HistoryNeeds`, `HistoryFrame`, `EpisodeInfo` (`:142-148`) | `binding`                                                                                                |
-  | `ResetRequest`, `ResetResult`, `StepRequest`, `StepResult`, `RenderRequest`, `RenderResult`, `CloseRequest`, `CloseResult`, `Vector*Request`, `Vector*Result`, `VectorCloseResult`, `EpisodeMetadata`, `EndpointPhases` (`:135-140`)                                                                                                       | `binding`                                                                                                |
-  | `EnvRuntimeError`, `SpaceValue` (`:166`)                                                                                                                                                                                                                                                                                                   | `binding`                                                                                                |
-  | `RenderFrame` (`:166`)                                                                                                                                                                                                                                                                                                                     | `binding` with `RenderRequest` / `RenderResult`; removed once `render` returns a `Value` ([Env](env.md)) |
-  | `CURRENT_WORKFLOW_EDITION`, `parse_declared_edition` (`:149`); `PROTOCOL_GENERATION`, `PeerInfoOverride`, `peer_info_override`, `update_peer_info_override`, `supported_workflow_editions` (`:152-155`)                                                                                                                                    | `binding` (`build_info()` and `current_workflow_edition()` are the shared surface)                       |
-  | `telemetry` (`:157`), `PeerCeiling`, `TRIAL_INDEX_OPTION` (`:164`)                                                                                                                                                                                                                                                                         | `binding`                                                                                                |
-  | `ConnectAddress` (session address parsing; v1 address helpers and endpoint-token constants are removed)                                                                                                                                                                                                                                    | `ext`                                                                                                    |
-  | `async_trait` (`:134`), `CancellationToken` (`:167`)                                                                                                                                                                                                                                                                                       | removed; `ext::CancelToken` replaces the token                                                           |
-  | `RuntimeHooks`, `HookError`, `NoopRuntimeHooks`, the `*Event` types (`:159-162`), `RuntimeReport` (`:164`), `RunLocalOptions`, `ServeModelOptions` (`:146`), `BoundEnvServer`, `BoundModelServer`                                                                                                                                          | `binding` until their replacements land, then removed                                                    |
+  | Export                                                                                                                                                                                                                                                                                                                        | Destination                                                                                              |
+  | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+  | `ModelHandler`, `ModelWorker`, `PredictFn`, `AdaptedModelHandler`, `RouteResolver`, `RouteConfig`, `RouteNeeds`, `ResolveOptions`, `ModelRouteSetup`, `ModelRouteContext`, `ModelHandlerRuntimeModel`, `EnvClientRuntimeEnv`, `ModelObservation`, `PredictFrames`, `HeldState`, `HistoryNeeds`, `HistoryFrame`, `EpisodeInfo` | `binding`                                                                                                |
+  | `ResetRequest`, `ResetResult`, `StepRequest`, `StepResult`, `RenderRequest`, `RenderResult`, `CloseRequest`, `CloseResult`, `Vector*Request`, `Vector*Result`, `VectorCloseResult`, `EpisodeMetadata`, `EndpointPhases`                                                                                                       | `binding`                                                                                                |
+  | `EnvRuntimeError`, `SpaceValue`                                                                                                                                                                                                                                                                                               | `binding`                                                                                                |
+  | `RenderFrame`                                                                                                                                                                                                                                                                                                                 | `binding` with `RenderRequest` / `RenderResult`; removed once `render` returns a `Value` ([Env](env.md)) |
+  | `CURRENT_WORKFLOW_EDITION`, `parse_declared_edition`; `PROTOCOL_GENERATION`, `PeerInfoOverride`, `peer_info_override`, `update_peer_info_override`, `supported_workflow_editions`                                                                                                                                             | `binding` (`build_info()` and `current_workflow_edition()` are the shared surface)                       |
+  | `telemetry`, `PeerCeiling`, `TRIAL_INDEX_OPTION`                                                                                                                                                                                                                                                                              | `binding`                                                                                                |
+  | `ConnectAddress` (session address parsing; v1 address helpers and endpoint-token constants are removed)                                                                                                                                                                                                                       | `ext`                                                                                                    |
+  | `async_trait`, `CancellationToken`                                                                                                                                                                                                                                                                                            | removed; `ext::CancelToken` replaces the token                                                           |
+  | `RuntimeHooks`, `HookError`, `NoopRuntimeHooks`, the `*Event` types, `RuntimeReport`, `RunLocalOptions`, `ServeModelOptions`, `BoundEnvServer`, `BoundModelServer`                                                                                                                                                            | `binding` until their replacements land, then removed                                                    |
 
-  The prelude (`rs/prelude.rs:11-20`) also drops `async_trait` (`:11`) and
-  `spaces::BinaryPayload` (`:12`), which moves to `binding` with the
+  The prelude (`rs/prelude.rs`) also drops `async_trait` and
+  `spaces::BinaryPayload`, which moves to `binding` with the
   `rlmesh::spaces` wire extras ([Spaces](spaces.md)). Afterwards the prelude re-exports only shared-surface
   names an author needs: the authoring traits (`Env`, `VectorEnv`,
   `EnvFactory` with its `EnvFactoryExt`, `Policy`), every type named in
@@ -1035,7 +1028,7 @@ is dropped natively.
   nothing from `ext` or `binding`.
 
   `ENV_RESET_OPTIONS_KEY` and `predict_seed` stay: they are Stable Python
-  symbols. The `rlmesh::spaces` wire extras (`rs/spaces.rs:17-40`) are listed
+  symbols. The `rlmesh::spaces` wire extras (`rs/spaces.rs`) are listed
   in [Spaces](spaces.md).
 
 ### R-26 Full parity is the target
@@ -1077,9 +1070,9 @@ symbol is a gap (G-n), not a design choice.
 | D-4  | `RemoteEnv` and `RemoteVectorEnv` exist in Rust, C and C++. A model is bound to one env as Python's `Model.bind` does: a `Binding` (`rlmesh::bind`, `rlmesh_model_bind`, `Model::bind`); a model served elsewhere is a `Model` built from its participant address (`rlmesh_model_from_address`, `Model::from_address`; Rust's `RemoteModel`). Python's 0.1 `Session`, `session` and `RemoteModel` shapes, kept only to refuse with their 0.2 form, have no native counterpart (revised 2026-10-23, C ABI 6).                                                                                                                                                                                                                                                                                                                                                                                                                               | User                    |
 | D-5  | C++17 minimum with exceptions, tested at C++17 and C++20. One token-identical definition of every RLMesh entity at C++17 and C++20 (ODR); no standard/feature-macro branches inside or around RLMesh definitions. Only the top-level version/exceptions guards and `std::ranges::enable_borrowed_range` / `std::ranges::enable_view` specializations for `rlmesh::Span<T>` under `#if defined(__cpp_lib_ranges)` may depend on the standard; the specializations add no RLMesh members. Mixed-standard translation units may share wrapper types. Detection traits replace concepts, `rlmesh::Span` replaces `std::span` in public signatures, and options remain aggregates with portable `with_<field>` setters. The C++20 part of D-5 is reversed on 2026-10-16 to reduce integration friction with Unreal 5.0–5.2, ROS 2, Omniverse and Godot. `Result<T>`, `RLMESH_TRY`, abort-on-error and `-fno-exceptions` support remain removed. | Settled                 |
 | D-6  | C naming. Types and their functions use the type name without its module: `RLMeshBox` / `rlmesh_box_*`, `RLMeshEnvTags` / `rlmesh_env_tags_*`. Free functions and constants keep their module: `rlmesh_adapters_tag`, `rlmesh_spaces_space_from_spec`, `RLMESH_ADAPTERS_ENV_METADATA_KEY`; root ones take none (`rlmesh_run`). A type name used in two modules keeps the module for both (`RLMeshSpacesText`, `RLMeshAdaptersText`); today the only such pair is `Text`. A free function named after the type it builds is `rlmesh_<t>_new`; other builders keep their module (`rlmesh_adapters_resolve` and `rlmesh_adapters_resolve_from_contract` build an `RLMeshAdapter`, whose `rlmesh_adapter_new` is the vtable constructor). Language-only extras use `rlmesh_ext_` / `RLMeshExt` (R-25).                                                                                                                                         | Settled                 |
-| D-7  | Project edition lookup. Rust, C and C++ resolve the workflow edition with Python's chain minus its project-file rung (Core COR-6: the call's own value, including the `ServeOptions.workflow_edition` given to `EnvServer` or `Model.serve`; `RLMESH_WORKFLOW_EDITION`; the served peer's option; the type's declaration); they read no project file. Python keeps its `pyproject.toml` `[tool.rlmesh] workflow_edition` rung (`py/_editions.py:162-190`) as a Python-only convenience (R-24).                                                                                                                                                                                                                                                                                                                                                                                                                                             | User                    |
-| D-8  | Deprecated aliases are not ported. `rlmesh.__build__` (deprecated, `py/__init__.py:106-110`) has no counterpart and is not a gap.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Settled                 |
-| D-9  | `sanitize_metadata` (`py/_metadata.py:23`) is a Python bridge: it coerces arbitrary Python objects. Relabel it in [compatibility](https://rlmesh.dev/docs/releases/compatibility/) and `api_metadata.json`; no native counterpart.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | User (accepted default) |
+| D-7  | Project edition lookup. Rust, C and C++ resolve the workflow edition with Python's chain minus its project-file rung (Core COR-6: the call's own value, including the `ServeOptions.workflow_edition` given to `EnvServer` or `Model.serve`; `RLMESH_WORKFLOW_EDITION`; the served peer's option; the type's declaration); they read no project file. Python keeps its `pyproject.toml` `[tool.rlmesh] workflow_edition` rung (`py/_editions.py`) as a Python-only convenience (R-24).                                                                                                                                                                                                                                                                                                                                                                                                                                                     | User                    |
+| D-8  | Deprecated aliases are not ported. `rlmesh.__build__` (deprecated, `py/__init__.py`) has no counterpart and is not a gap.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Settled                 |
+| D-9  | `sanitize_metadata` (`py/_metadata.py`) is a Python bridge: it coerces arbitrary Python objects. Relabel it in [compatibility](https://rlmesh.dev/docs/releases/compatibility/) and `api_metadata.json`; no native counterpart.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | User (accepted default) |
 | D-10 | Add a Stable `rlmesh.ModelException(RLMeshException)` with `code` and `is_recoverable`, raised for model failures (P-1). Additive; existing `except RuntimeError` keeps matching. Builtin `RuntimeError` is reserved for misuse (D-12).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | User                    |
 | D-11 | Env failures always raise `(Recoverable)EnvironmentException` with the code, including `TIMEOUT`, `INVALID_ACTION` and `CANCELLED` (P-4). Breaking for `except ValueError` / `except TimeoutError` around env calls; needs a changelog entry. The alternative, hybrid classes, has no flat Rust or C form. Follows D-16.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Settled                 |
 | D-12 | Builtin `RuntimeError` and `TypeError` raised by rlmesh get their own categories (`Error::Runtime`, `Error::Type`), not `Model` and not `InvalidArgument` (R-21).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | User                    |
@@ -1092,242 +1085,21 @@ symbol is a gap (G-n), not a design choice.
 | D-47 | The recorder's video codec (`Recorder`'s `codec` and `ffmpeg`, Rust `RecorderOptions::codec` / `ffmpeg`) is Python and Rust only in v0.2: optional H.264 runs the user's own system ffmpeg, which rlmesh never bundles; C and C++ record AV1, and the options arrive with the next C ABI revision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | User (2026-10-26)       |
 | D-48 | Overlapping predicts (`Model.concurrency`, an `async def predict`) are Python only in v0.2: the binding runs one `predict` per row of a grouped call. A native model overlaps its own I/O inside `predict_batch`; native options arrive once the engine runs predicts concurrently.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-### Review notes
-
-- Rejected review (r1-core 3, partial): one Rust variant per Python subclass.
-  A flat enum cannot make matching `Error::Environment` also catch a
-  recoverable failure, which `except EnvironmentException` does; subclasses
-  share the parent's variant and are told apart by `ErrorClass`, while C++
-  keeps real subclasses. The rest of r1-core 3 is applied (D-12).
-- r1-core default "native editions: no manifest rung" is adopted by the user
-  (D-7).
-- Consistency pass across the area files: R-17 names Running's
-  `ModelTarget` / `EnvTarget` forms; R-20 lets keyword-less vtable types
-  (`RunHooks`, `RunContext`, `AdapterBase`) omit options; R-21 lists the
-  Python-only protocol exceptions (SPC-27, ADP-10); R-24 drops protocol
-  negotiation parameters (SPC-19); R-27's owners match each area's "Owns"
-  list; R-9 no longer points at an Adapters list of open enums (ADP-4); the
-  Shapes wrap the spec in `SpecArg`. Accepted defaults are listed in the
-  [index](../language-parity.md#decisions-accepted-by-the-user).
-- Applied without change: r1-core 4 (R-23, D-13), r1-core 5 (R-25), r1-core 6
-  (INVALID_VALUE keeps 2), r1-run 2 (R-16, R-17), r1-remote 1 (R-17), r1-remote
-  2 (R-18), r1-remote 3 (R-21 protocol row, P-3).
-- Round 2, applied: `NotImplementedError` folds into the builtin
-  `RuntimeError` row and `FileExistsError` into a new builtin `OSError` row
-  (`Error::Os`, `RLMESH_ERR_OS` 12, `rlmesh::OSError`, an `ErrorClass`
-  member; 13 classes); R-4 reserves a word in every native language if any
-  of Rust, C++ or C reserves it; R-17 keeps the remote session-slot check at
-  runtime; R-17 / R-18 settle dropped futures (owned self-dialed close is
-  detached, no `on_run_end`); R-16 defines "async execution context" as
-  tokio's `block_on` condition; R-22 names each row's text (P-8); R-21's
-  authored-env recoverability is a target (P-9); R-6 states the options-field
-  SemVer policy; R-20 / R-23 add `free_user_data` to the warning handler and
-  the failed-call ownership rule; D-7 / P-6 list COR-6's rungs; R-21 scopes
-  out Experimental symbols, sandbox clients included (R-7 note, R-17);
-  R-25 adds `RenderFrame` and the prelude extras and says what the prelude
-  keeps; R-14 path fixed; R-23 delivers warnings on the calling thread and
-  cites RUN-19.
-- Cross-file (r2): model.md — line 299-300: Rust default corner bodies return
-  `Error::Runtime` (`ErrorClass::RuntimeError`, `RLMESH_ERR_RUNTIME`,
-  `rlmesh::RuntimeError`; Python's `NotImplementedError`, folded by R-21), not
-  `Error::Type`.
-- Cross-file (r2): running.md — `Recorder.export` (line 340 table, line 71
-  Shape): Rust method is `export_` (R-4), and the row states its error class
-  in every language: builtin `OSError` (Python `FileExistsError` for a
-  refused target; `Error::Os`, `RLMESH_ERR_OS`, `rlmesh::OSError`).
-- Cross-file (r2): running.md — line 409 "`on_run_end` fires exactly once,
-  also on an error or a cancel": a token cancel; a dropped Rust `_async`
-  future fires no hook (R-18).
-- Cross-file (r2): core.md — COR-5 text list: add `OSError` (raw message),
-  `cancelled` for `KeyboardInterrupt` natively, and "for every deadline
-  (P-8)" to the Timeout text, matching R-22's table; line 89 error-class row:
-  add `OSError` → `Error::Os(String)`, status 12.
-- Cross-file (r2): remote.md — sandbox clients' infrastructure failures (Docker
-  missing, pull failed, container exited) need a non-misuse class, e.g.
-  `RLMeshException` or `ConnectionError`, with an `RMT-P<n>`, before sandbox
-  parity lands (R-21 scope note); the client deadline produces
-  `Error::Timeout` with R-22's text (P-8).
-- Round 3, applied (all 23 findings; none rejected): R-16 / R-17 split the
-  sync driver into `block_on`-free segments with hooks, env ops and warnings
-  handled between them, and name the twin difference as the only one
-  allowed (RUN-8, RUN-25); R-16 defines the async context by public probes
-  (`task::try_id()` plus a library driving flag) with two tested deviations,
-  since tokio's entered flag is private; R-16 records ENV-29's `serve_async`
-  exception; R-17 states Session Drop inside and outside a runtime; R-18
-  states token firing and re-arming (two findings), limits "the episode is
-  not ended" to single calls, ends a cancelled run's episode, and replaces
-  the drop claims with "no call starts after drop; in-flight results are
-  discarded"; R-19 adds lent structs (RUN-29, ADP-20); R-9 adopts
-  `Tolerant<E>` (ADP-4); R-12 fixes each C callback kind's class and adds
-  `rlmesh_callback_set_error_class`; R-8 scalar setters take `T`; P-10 wraps
-  trusted-entrypoint import failures in `AdapterResolutionError` (D-16); the
-  C token is `RLMeshExtCancelToken`, with R-25's one exception for `cancel`
-  fields and `cancel_handle`; P-8 lists all four texts; the RuntimeError row
-  qualifies "contract without spaces" (RMT-12); R-5 (ADP-22), R-11 (ADP-21),
-  R-21 authored constructors (COR-22), R-27 Env owners and D-7 / P-6 rung 1
-  (COR-6) apply the r2 cross-file notes; R-6 exempts authored exception
-  constructors instead of an R-7 row (R-7.8 is RMT-2's pending proposal); E-2
-  leaves Rust `Default` values to E-3; R-3 callables row; R-25 prelude rule;
-  D-6 narrowed to builders named after their type; index status.
-- Cross-file (r3): running.md — RUN-29: cite R-19's "Lent structs" bullet
-  instead of "R-19 covers only caller-supplied structs".
-- Cross-file (r3): adapters.md — ADP-20: cite R-19's "Lent structs" bullet
-  for the borrowed leaves' sizing rule.
-- Cross-file (r3): running.md (lines 176, 192, 214), remote.md (lines 151,
-  207, RMT-6), model.md (lines 367, 531, 670) — C token type
-  `RLMeshCancelToken` → `RLMeshExtCancelToken`, `rlmesh_cancel_token_free` →
-  `rlmesh_ext_cancel_token_free` (R-18, R-25); `rlmesh_<t>_cancel_handle`
-  keeps its name.
-- Cross-file (r3): remote.md — RMT-6: drop "(Cross-file (r2))"; R-18 now
-  states firing and re-arming.
-- Cross-file (r3): running.md — Session lifetime: Rust Drop inside an async
-  runtime follows R-17 "Session Drop" (`on_episode_end` queued through the
-  `Model`, a borrowed env not closed even with `close_env`); a cancelled run
-  ends its open episode (R-18); C hook errors (line 247) take R-12's class
-  (`RLMeshException` from `rlmesh_callback_set_error`, any R-21 class from
-  `rlmesh_callback_set_error_class`); RUN-8 "block on the library runtime"
-  means R-17's segment executor, not tokio's `block_on`.
-- Cross-file (r3): model.md — MDL-7 / Lifetime: the serialized call queue is
-  FIFO and accepts a `Session` Drop's detached `on_episode_end` (R-17);
-  `close` waits for queued calls as for in-flight predicts; MDL-11 /
-  `trust_entrypoints`: cite P-10 for Python's import-failure class.
-- Cross-file (r3): adapters.md — `resolve` row / ADP-11: Python's
-  trusted-entrypoint import failure becomes `AdapterResolutionError` (P-10).
-- Cross-file (r3): env.md:138-144 — cite R-16's `serve_async` exception
-  instead of saying R-16's rule "does not hold".
-- Cross-file (r3): core.md — Errors table, C author cells: other classes are
-  raised from a C callback with `rlmesh_callback_set_error_class` (R-12).
-- Round 4, applied (all 14 findings; none rejected): R-16 makes
-  `spawn_blocking` closures a third tested deviation (tokio runs them as
-  tasks with an id, so `try_id` is set; no public API tells them apart) and
-  requires library-run callbacks on plain threads so they may make sync
-  calls; R-17 Session Drop and E-3 follow; R-16 says event handling between
-  segments is outside any async execution context though the
-  `Handle::enter` guard may be active; R-12 adds the fenced error payload
-  channel (`rlmesh_ext_callback_set_error_payload`,
-  `rlmesh_ext_last_error_take_payload`) that carries the C++
-  `exception_ptr` with the error by value, and records ADP-27's
-  `check_inverse` exception; X-10 maps caught C++ classes to both C setters;
-  X-1 lists the `RLMESH_ERR_TRANSPORT` alias as additive; P-11 makes a
-  missing Dict-space key at encode a `ValueError`, and R-21 narrows `KeyError`
-  to `__getitem__` and widens the `OverflowError` note; R-9 exempts the class
-  vocabularies' `name()` spelling and `RLMeshStatus`'s `RLMESH_OK = 0` (E-2
-  rule 6 too); R-23 gives C's `rlmesh_warning_category_name` /
-  `_is_subclass`; R-19 defines the minimum as the ABI-5 `sizeof` and refuses
-  an out-of-range vtable slot with `RLMESH_ERR_TYPE`; R-10 adds the keyed
-  mapping names (SPC-26); R-18 / R-25 / E-2 rule 4 allow the serve options
-  `ext` field (ENV-12, MDL-20) as the second fenced member on shared types;
-  R-27 adds `VariantOptions`; R-22 lists the native `LOAD_KEYS` and
-  default-`load` texts.
-- Not applied (r3 env.md cross-file, R-25 prelude half): `VariantOptions` is
-  named in no authoring trait's signature (`Variant::new` is not a trait
-  method), and the prelude rule says "the traits are the list", so it stays
-  out of the prelude; only R-27 adds it.
-- Cross-file (r4): model.md — Load: state the native default-`load` refusal
-  text from R-22 (`model received construction params (a, b) but does not
-override load(...) ...`, TypeError class); MDL-7 / Lifetime: the serialized
-  call queue runs corners and hooks on plain library threads, not
-  `spawn_blocking` (R-16 "Library-run callbacks"; today
-  `rs/model/engine.rs:1125-1251`, `capi/model.rs:365-494`), and list that
-  under current differences.
-- Cross-file (r4): spaces.md — SPC-27: `KeyError` is only a `__getitem__`
-  lookup; encoding a value missing a Dict-space key is the ValueError class
-  (rules P-11); `OverflowError` also covers values above `u32` / `i64`
-  (R-21 note). SPC-26: cite R-10's keyed-mapping note.
-- Cross-file (r4): core.md — Warnings rows: C `rlmesh_warning_category_name`
-  and `rlmesh_warning_category_is_subclass` (R-23); Errors table, C++ cell:
-  the wrapper rethrows the author's exception via R-12's error payload
-  channel; COR-5's text list: add R-22's two native load texts.
-- Cross-file (r4): env.md — ENV-12: cite R-25's serve options `ext`
-  exception (now stated in R-25 and R-18).
-- Cross-file (r4): model.md — MDL-20: cite R-25's serve options `ext`
-  exception.
-- Round 5, applied (all 11 findings; none rejected): R-12's payload rides on
-  `rlmesh::Error` between the capi adapter and the export (a C callback
-  error is a facade `Error` there, `capi/model.rs:295-307,738`), as a hidden
-  `Error::Attached` variant with `Arc`-shared, take-once payload, manual
-  `PartialEq` / `Eq`, and dropped on rewrap or fold; X-1, R-25 and E-2 rule
-  4 follow. R-12: the C++ wrapper with no payload throws the class of
-  `rlmesh_last_error_class()` (statuses 1 and 3 cover two classes each); the
-  pending callback error and payload are saved and restored per callback
-  frame (`capi/abi/status.rs:83-88` clears before each callback). R-23 gives
-  exact `Warning` / `WarningCategory` types in all three languages, the C
-  handler typedef and setter with its status, and frees `user_data` only
-  after the old handler's in-flight calls return. R-18 gives the exact
-  token API (Rust `Clone` shares; C `_new` / `_clone` / `_cancel` /
-  `_free`; C++ copy shares). R-19 lists `RLMeshModelVtable` among the ABI-4
-  sized structs (`h:431-436`, `capi/model.rs:523-528`). X-10 defines the
-  text for a non-`std::exception` throw. Shapes state which Rust `env`
-  forms `&mut env` covers (running.md:145). R-25's prelude sentence moves
-  `BinaryPayload` to `binding` (spaces.md:285). R-8 trait-object fields
-  take their exact type.
-- Cross-file (r5): spaces.md — the r3 request to fix R-25's
-  `BinaryPayload` prelude sentence (spaces.md:550-554) is applied; mark it
-  done.
-- Cross-file (r5): running.md, remote.md — `cancel_handle()` returning
-  `ext::CancelToken` by value relies on R-18's shared-handle token (now
-  stated); C users who keep a token past its handle use
-  `rlmesh_ext_cancel_token_clone` (R-18); no text change required beyond
-  citing R-18 "Token API".
-- Cross-file (r5): core.md — Warnings rows: cite R-23 "Types" and
-  "Handler" for `Warning`, `WarningCategory` and `set_warning_handler`
-  signatures; if core.md lists `Error`'s derives, note R-12's hidden
-  `Attached` variant and manual `PartialEq` / `Eq`.
-- Cross-file (r4): running.md — Session lifetime: Rust Drop on a
-  `spawn_blocking` thread takes R-17's inside path (borrowed env not closed);
-  RUN-8: a sync call from a `spawn_blocking` closure is refused (R-16).
-- Round 6, applied (all 7 findings; none rejected): P-11 covers the
-  batched encoder (`batch.rs:125-128`, per-lane `conform`, ValueError) and
-  makes a decoded value missing a Dict-space key `ProtocolException`
-  (`codec.rs:57-61`, `batch.rs:77-80`), so R-21's `KeyError` note holds.
-  R-21 folds `ParamError` / `MissingParamError` / `UnknownParamError`
-  (Experimental `ValueError` subclasses raised from Stable `Model` load and
-  `EnvFactory.make`, `py/_authoring.py:345-357`) into the ValueError row;
-  E-3 compares every folded subclass by `isinstance`. R-5 lists the
-  `const char*` text outputs (vocabulary spellings, last-error getters).
-  Status line now round 6. R-27 adds C++ `EnvFactoryBase` (env.md r5) and
-  Running's `Reader`, `FrameSources`, `ReadItem`, `TelemetryRow` and
-  recorder records. E-3 Cancellation adds ENV-32 / ENV-33 serving (env.md
-  r5). R-10 gives exact C `_repr` / `_equals` forms, the status-form
-  `_equals` over sized structs (ADP-29), the `str` ≠ `repr` split (ADP-28)
-  and no C `_equals` / `_repr` on input leaves (ADP-6).
-- Cross-file (r6): env.md — mark the r5 requests to rules.md (R-27
-  `EnvFactoryBase`, E-3 ENV-32 / ENV-33) done.
-- Cross-file (r6): adapters.md — mark the r5 R-10 requests (ADP-28 split,
-  ADP-29 status form) done.
-- Cross-file (r6): running.md — each C `_equals` over a sized struct takes
-  R-10's status form `RLMeshStatus rlmesh_<t>_equals(const T*, const T*,
-bool* out)`: `rlmesh_step_event_equals`, `rlmesh_episode_result_equals`,
-  `rlmesh_workload_record_equals`, `rlmesh_episode_record_equals`,
-  `rlmesh_media_ref_equals` (today `bool`, running.md:607-611);
-  `rlmesh_frame_sources_equals` and other handle `_equals` stay `bool`.
-- Cross-file (r6): spaces.md — SPC-27: a decoded value lacking a
-  Dict-space key is `ProtocolException` and the batched encoder is covered
-  (rules P-11).
-- Cross-file (r6): remote.md, env.md, model.md — a received Dict value
-  that lacks a key of its declared space is `ProtocolException` (a
-  malformed message, rules P-11) in every language: state it where the
-  native clients (observations) and servers (actions, observations) decode
-  wire values.
-- Cross-file (r6): model.md, env.md — `ParamError` raised by load
-  (MDL-19) and by `EnvFactory.make` with `tag_params` is a folded subclass
-  of the ValueError row (R-21); cite R-21's "Folded subclasses".
-
 ## Python changes
 
-| ID   | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Compatibility                                                                                  |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| P-1  | `Error::Model` raises `ModelException` (D-10) with `code`, `is_recoverable` and text `[CODE] message`, instead of `RuntimeError("model error: …")` (`pyrs/types.rs:50`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Subclass of `RuntimeError`: catches keep working; text changes                                 |
-| P-2  | `Internal` and server failures raise `RLMeshException` instead of bare `RuntimeError` (`pyrs/types.rs:51-54`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Subclass of `RuntimeError`                                                                     |
-| P-3  | Protocol failures, including a failed handshake, raise `ProtocolException` (today `RuntimeError` via `Internal`; `rs/error.rs:205-209,248`). Transport failures stay `ConnectionError`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Subclass of `RuntimeError`                                                                     |
-| P-4  | Env codes `TIMEOUT`, `INVALID_ACTION`, `CANCELLED` raise `(Recoverable)EnvironmentException` (D-11), not `TimeoutError` / `ValueError` / `RuntimeError` (`pyrs/types.rs:70-77`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Breaking (D-11); changelog entry                                                               |
-| P-5  | The wire `UNSUPPORTED` env code reaches Python as `UNSUPPORTED` instead of `INTERNAL` (`rs/error.rs:179-191`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Value of `code` changes                                                                        |
-| P-6  | The edition resolver (COR-6's rungs: the call's own value, including `ServeOptions.workflow_edition` on `EnvServer` and `Model.serve` (COR-P2); `RLMESH_WORKFLOW_EDITION`; the served peer's option; the type's declaration) moves into the Rust facade; Python layers its `pyproject.toml` rung after the type's declaration (D-7) and keeps its warning category and caller attribution (R-23 Thread).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | None intended                                                                                  |
-| P-7  | `sanitize_metadata` is relabelled Bridge (D-9).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Label only                                                                                     |
-| P-8  | Every timeout has the one R-22 text `operation timed out after {:?}`. The Python clients' own texts go, as the deadlines move into the facade clients (Remote): `remote environment call timed out after {:.3}s` (`pyrs/client.rs:243-246`), `remote environment connect timed out after {:.3}s` (`pyrs/client.rs:726-730`), `remote model connect timed out after {:.3}s` (`pyrs/model.rs:1038-1041`) and `remote model request timed out after {:.3}s` (`pyrs/model.rs:1127-1130`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Text of `TimeoutError` changes                                                                 |
-| P-9  | The Python env server treats a raised exception as recoverable only if it is an `EnvironmentException` with a truthy `is_recoverable` (`RecoverableEnvironmentException`, or, after P-4, one re-raised from a recoverable remote env), not any object with that attribute (`pyrs/server/py_environment.rs:418-429`), so a `ModelException(is_recoverable=True)` raised in an env is not recoverable (R-21).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Narrower; only affects non-env exceptions carrying the flag                                    |
-| P-10 | `resolve(..., trust_entrypoints=True)` (and `Model`, `run`, `session` resolving through it) raises `AdapterResolutionError` when a custom-input entrypoint cannot be imported or its attribute path does not resolve, chained `from` the original `ImportError` / `AttributeError`, instead of letting those escape (`py/adapters/resolver.py:459-468`, `py/_entrypoint.py:33-41`). Natively the same case is an unregistered entrypoint, already `AdapterResolutionError` (ADP-11, MDL-11). The malformed-string `ValueError` and non-callable `TypeError` stay (R-21 rows).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Breaking for `except ImportError` / `except AttributeError` around resolution; changelog entry |
-| P-11 | Encoding a dict that lacks a key of its Dict space (a `step` action, a reset or step observation, any value checked against a Dict space) raises `ValueError` with the structural-conformance text native `conform` produces (`missing key '<k>'` at the value's path, `crates/rlmesh-spaces/src/spaces/composite/dict.rs` `conform`), as every other structural deviation already does, instead of `KeyError("missing dict key '<k>'")` from the unchecked encoder (`pyrs/spaces/value_codec/codec.rs:138-153,209-211`). The batched encoder `py_any_to_batched_space_values_with_backend` (`batch.rs:125-128`; `RemoteVectorEnv.step` actions `pyrs/client.rs:626`, batched model frames `pyrs/model.rs:277,344`, served vector-env observations `pyrs/server/py_environment.rs:830,955`) runs the same `conform` on each lane and raises the same `ValueError`; a call site that already rewraps the encoder's error keeps its rewrap (the batched-predict `TypeError`, `pyrs/model.rs:284-290`). Decoding a received value that lacks a key of its Dict space (single `codec.rs:57-61`, batched `dict_column` `batch.rs:77-80`; every caller decodes a wire value) raises `ProtocolException`, a malformed message (R-21), instead of `KeyError("missing RLMesh dict key '<k>'")`. `KeyError` stays only for `__getitem__` lookups (R-21, SPC-27). | Breaking for `except KeyError` around encoding and decoding; changelog entry                   |
+| ID   | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Compatibility                                                                                  |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| P-1  | `Error::Model` raises `ModelException` (D-10) with `code`, `is_recoverable` and text `[CODE] message`, instead of `RuntimeError("model error: …")` (`pyrs/types.rs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Subclass of `RuntimeError`: catches keep working; text changes                                 |
+| P-2  | `Internal` and server failures raise `RLMeshException` instead of bare `RuntimeError` (`pyrs/types.rs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Subclass of `RuntimeError`                                                                     |
+| P-3  | Protocol failures, including a failed handshake, raise `ProtocolException` (today `RuntimeError` via `Internal`; `rs/error.rs`). Transport failures stay `ConnectionError`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Subclass of `RuntimeError`                                                                     |
+| P-4  | Env codes `TIMEOUT`, `INVALID_ACTION`, `CANCELLED` raise `(Recoverable)EnvironmentException` (D-11), not `TimeoutError` / `ValueError` / `RuntimeError` (`pyrs/types.rs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Breaking (D-11); changelog entry                                                               |
+| P-5  | The wire `UNSUPPORTED` env code reaches Python as `UNSUPPORTED` instead of `INTERNAL` (`rs/error.rs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Value of `code` changes                                                                        |
+| P-6  | The edition resolver (COR-6's rungs: the call's own value, including `ServeOptions.workflow_edition` on `EnvServer` and `Model.serve` (COR-P2); `RLMESH_WORKFLOW_EDITION`; the served peer's option; the type's declaration) moves into the Rust facade; Python layers its `pyproject.toml` rung after the type's declaration (D-7) and keeps its warning category and caller attribution (R-23 Thread).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | None intended                                                                                  |
+| P-7  | `sanitize_metadata` is relabelled Bridge (D-9).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Label only                                                                                     |
+| P-8  | Every timeout has the one R-22 text `operation timed out after {:?}`. The Python clients' own texts go, as the deadlines move into the facade clients (Remote): `remote environment call timed out after {:.3}s` (`pyrs/client.rs`), `remote environment connect timed out after {:.3}s` (`pyrs/client.rs`), `remote model connect timed out after {:.3}s` (`pyrs/model.rs`) and `remote model request timed out after {:.3}s` (`pyrs/model.rs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Text of `TimeoutError` changes                                                                 |
+| P-9  | The Python env server treats a raised exception as recoverable only if it is an `EnvironmentException` with a truthy `is_recoverable` (`RecoverableEnvironmentException`, or, after P-4, one re-raised from a recoverable remote env), not any object with that attribute (`pyrs/server/py_environment.rs`), so a `ModelException(is_recoverable=True)` raised in an env is not recoverable (R-21).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Narrower; only affects non-env exceptions carrying the flag                                    |
+| P-10 | `resolve(..., trust_entrypoints=True)` (and `Model`, `run`, `session` resolving through it) raises `AdapterResolutionError` when a custom-input entrypoint cannot be imported or its attribute path does not resolve, chained `from` the original `ImportError` / `AttributeError`, instead of letting those escape (`py/adapters/resolver.py`, `py/_entrypoint.py`). Natively the same case is an unregistered entrypoint, already `AdapterResolutionError` (ADP-11, MDL-11). The malformed-string `ValueError` and non-callable `TypeError` stay (R-21 rows).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Breaking for `except ImportError` / `except AttributeError` around resolution; changelog entry |
+| P-11 | Encoding a dict that lacks a key of its Dict space (a `step` action, a reset or step observation, any value checked against a Dict space) raises `ValueError` with the structural-conformance text native `conform` produces (`missing key '<k>'` at the value's path, `crates/rlmesh-spaces/src/spaces/composite/dict.rs` `conform`), as every other structural deviation already does, instead of `KeyError("missing dict key '<k>'")` from the unchecked encoder (`pyrs/spaces/value_codec/codec.rs`). The batched encoder `py_any_to_batched_space_values_with_backend` (`batch.rs`; `RemoteVectorEnv.step` actions `pyrs/client.rs`, batched model frames `pyrs/model.rs`, served vector-env observations `pyrs/server/py_environment.rs`) runs the same `conform` on each lane and raises the same `ValueError`; a call site that already rewraps the encoder's error keeps its rewrap (the batched-predict `TypeError`, `pyrs/model.rs`). Decoding a received value that lacks a key of its Dict space (single `codec.rs`, batched `dict_column` `batch.rs`; every caller decodes a wire value) raises `ProtocolException`, a malformed message (R-21), instead of `KeyError("missing RLMesh dict key '<k>'")`. `KeyError` stays only for `__getitem__` lookups (R-21, SPC-27). | Breaking for `except KeyError` around encoding and decoding; changelog entry                   |
 
 Builtin `RuntimeError` for misuse (and `NotImplementedError`), `OSError`
 (and `FileExistsError`), `ValueError`, `TypeError`, `ConnectionError`,
@@ -1341,8 +1113,8 @@ Each moves a native language onto the rules. Areas carry the details.
   `RLMeshTensor` → opaque, callbacks returning `RLMeshStatus`, new
   `free_user_data` fields, `struct_size` on `RLMeshServeOptions` and
   `RLMeshRunOptions`, enums with `INVALID = 0`, and the removed
-  `rlmesh_abi_version_major/minor/patch` (`h:44-52`) break the ABI under the
-  header's own rule (`h:30-35`). Bump `RLMESH_ABI_VERSION` 4 → 5 and the
+  `rlmesh_abi_version_major/minor/patch` (`h`) break the ABI under the
+  header's own rule (`h`). Bump `RLMESH_ABI_VERSION` 4 → 5 and the
   SONAME in one release. Additive in the same release: `RLMESH_ERR_CONNECTION`
   with `RLMESH_ERR_TRANSPORT` kept as a deprecated alias of the same value
   (R-21), the new statuses 9-12, and the error payload channel (R-12). On
@@ -1350,24 +1122,28 @@ Each moves a native language onto the rules. Areas carry the details.
   (additive under `#[non_exhaustive]`) and replaces `Error`'s derived
   `PartialEq` / `Eq` with manual impls of the same meaning; `Clone` and
   `Debug` stay derived (R-12).
-- **X-2 One value type** (R-27). C `RLMeshValue` is a `SpaceValue` projection
-  today (`capi/env.rs:432`); it re-bases on core's `Value` tree. Core owns it.
-- **X-3 Typed metadata.** Info, reset options, tags and variants stop crossing
-  C and C++ as JSON (`options_json`, `info_json`, `adapter_tags_json`;
-  `h:523-552,718-732`; `hpp:1259-1328`).
-- **X-4 No sentinels** (R-13). 0 means unset today for `max_episodes`,
-  `max_episode_steps`, `max_episode_seconds`, `execution_horizon` and the serve
-  timeouts (`h:450-458,483-490`; `hpp:891-922`).
+- **X-2 One value type** (R-27). C `RLMeshValue` wraps core's `Value` tree
+  (`capi/value/handle.rs`). Core owns it.
+- **X-3 Typed metadata.** Info, reset options, tags and variants cross C and
+  C++ as typed handles (`RLMeshValue`, `RLMeshEnvTags`, `RLMeshVariant`),
+  never as JSON text (`h`, `hpp`).
+- **X-4 No sentinels** (R-13). `episodes`, `max_episode_steps`,
+  `max_episode_seconds`, `execution_horizon` and the serve close timeout
+  carry a `has_*` flag in C and are `std::optional` in C++, so 0 is a value
+  (`h`, `hpp`).
 - **X-5 C enums reserve 0** (R-9).
-- **X-6 Vtable constructors** take `(vtable, user_data, options, out)` (R-20);
-  today `rlmesh_env_new` takes the config before `user_data`.
+- **X-6 Vtable constructors** take `(vtable, user_data, options, out)` (R-20):
+  `rlmesh_env_new`, `rlmesh_vector_env_new`, `rlmesh_env_factory_new` and
+  `rlmesh_model_new` (`h`).
 - **X-7 A run borrows the model.** `RunLocalOptions::close_model` defaults to
-  true (`rs/model/worker.rs:72,109`), `run_local` consumes the worker
-  (`:275`), and C and C++ inherit it. Target: close only on `close()`,
+  true (`rs/model/worker.rs`), `run_local` consumes the worker
+  , and C and C++ inherit it. Target: close only on `close()`,
   Drop/free, or serve stop; `close()` is idempotent, waits for in-flight
   predicts and refuses later runs.
-- **X-8 One cancellation mechanism** (R-18). `rlmesh_model_cancel` is terminal
-  today (`h:503-512`) and remote clients have no interrupt.
+- **X-8 One cancellation mechanism** (R-18). C cancels through
+  `RLMeshExtCancelToken`: the `cancel` field of the run, model serve and
+  factory serve options, X-12's per-call inputs, and each remote client's
+  `cancel_handle` (`h`).
 - **X-9 Fencing** (R-25).
 - **X-10 C++17 with exceptions, tested also at C++20** (D-5). Callbacks throw; a `noexcept`
   trampoline catches and maps the caught C++ class to
@@ -1381,9 +1157,9 @@ Each moves a native language onto the rules. Areas carry the details.
   `rlmesh_ext_callback_set_error_payload`; the wrapper rethrows it from
   `rlmesh_ext_last_error_take_payload` (R-12).
 - **X-12 Per-call cancel inputs** (R-18; C ABI addition,
-  Approved by the user, 2026-10-19). Seven `rlmesh_ext_` variants of the
-  session and remote-client
-  `reset` / `predict` / `step` calls take an explicit `cancel` token,
+  Approved by the user, 2026-10-19). Four `rlmesh_ext_` variants of the
+  remote env and remote vector env `reset` / `step` calls take an explicit
+  `cancel` token,
   subscribed once at native admission; C++ `rlmesh::ext` overloads; for C
   and C++ hosts (a future Unreal host among them; no in-repo code calls
   them yet). Contract and tests:
@@ -1506,44 +1282,51 @@ are closed: Python and Rust by the parity waves, C by ABI 5 and C++ by the
 C++17 header. `✓` closed (was a gap or
 partial), `—` matched already or does not apply, `open` not yet closed. File references describe the code as audited.
 
-| ID   | Gap                                                                                                                                                                                                                                                                                                                                      | Python      | Rust | C    | C++  |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ---- | ---- | ---- |
-| G-1  | Episode budget is "until the env ends" (`max_episodes` unset), not Python's 1 or `len(seeds)` (`py/_models/_eval.py:178-195`)                                                                                                                                                                                                            | —           | ✓    | ✓    | ✓    |
-| G-2  | A run closes the model (`close_model = true`, `rs/model/worker.rs:72,109`)                                                                                                                                                                                                                                                               | —           | ✓    | ✓    | ✓    |
-| G-3  | Live episodes evicted at 4,096 (`capi/model.rs:73`); Python refuses past 65,536 (`py/_models/_episodes.py:25,110`)                                                                                                                                                                                                                       | —           | —    | ✓    | ✓    |
-| G-4  | `episodes` / `seeds` named `max_episodes` / `episode_seeds` (`rs/model/worker.rs:47,54`; `h:450,457`)                                                                                                                                                                                                                                    | —           | ✓    | ✓    | ✓    |
-| G-5  | Extra `seeded` / `base_seed` (`h:451-452`; `hpp:892-894`)                                                                                                                                                                                                                                                                                | —           | —    | ✓    | ✓    |
-| G-6  | Model authoring is `ModelHandler` / `ModelWorker` / batch callback, not `Policy` + `Model`                                                                                                                                                                                                                                               | —           | ✓    | ✓    | ✓    |
-| G-7  | No `Session`                                                                                                                                                                                                                                                                                                                             | —           | ✓    | ✓    | ✓    |
-| G-8  | No remote clients                                                                                                                                                                                                                                                                                                                        | —           | —    | ✓    | ✓    |
-| G-9  | Remote clients are async-only (`rs/env/client.rs:59-368`); no blocking primary                                                                                                                                                                                                                                                           | —           | ✓    | —    | —    |
-| G-10 | Blocking calls panic inside a runtime (`rs/model/worker.rs:270-277`)                                                                                                                                                                                                                                                                     | —           | ✓    | —    | —    |
-| G-11 | Env authoring uses request/result structs, not Gymnasium shape                                                                                                                                                                                                                                                                           | —           | ✓    | —    | —    |
-| G-12 | Results are `RuntimeReport` or aggregates, not `RunResult` / `EpisodeResult`                                                                                                                                                                                                                                                             | —           | ✓    | ✓    | ✓    |
-| G-13 | No `ModelSpec` or transforms; C has only resolve/describe of a plan (`h:334-359`)                                                                                                                                                                                                                                                        | —           | ✓    | ✓    | ✓    |
-| G-14 | No `EnvFactory` / `Variant`                                                                                                                                                                                                                                                                                                              | —           | ✓    | ✓    | ✓    |
-| G-15 | Spaces lack `sample` / `seed` on the shared surface (the sampler is internal, `crates/rlmesh-spaces/src/sample.rs`)                                                                                                                                                                                                                      | —           | ✓    | ✓    | ✓    |
-| G-16 | Box bounds are `double` only (`h:272,298-302`); Rust carries typed bounds                                                                                                                                                                                                                                                                | —           | —    | ✓    | ✓    |
-| G-17 | Two value types (`SpaceValue` vs the adapter `Value`)                                                                                                                                                                                                                                                                                    | —           | ✓    | ✓    | ✓    |
-| G-18 | Metadata passed as JSON strings (X-3)                                                                                                                                                                                                                                                                                                    | —           | —    | ✓    | ✓    |
-| G-19 | Editions: Rust has `workflow_edition` on serve and run (`rs/model/worker.rs:93`) and `selected_workflow_edition` on `RemoteVectorEnv` and `RemoteModel` (`rs/env/client.rs:139`, `rs/model/remote.rs:279`), but not on `RemoteEnv`, and no `current_workflow_edition()` or resolver chain; C and C++ declare only when serving (`h:492`) | —           | ✓    | ✓    | ✓    |
-| G-20 | Error classes collapsed (R-21): no Protocol, Type, Runtime, Os; Server maps to `TRANSPORT` (`capi/abi/status.rs:59`)                                                                                                                                                                                                                     | ✓ (P-1–P-5) | ✓    | ✓    | ✓    |
-| G-21 | No warning channel (R-23)                                                                                                                                                                                                                                                                                                                | —           | ✓    | ✓    | ✓    |
-| G-22 | Cancellation: Rust re-exports `CancellationToken`; C `rlmesh_model_cancel` is terminal; no client interrupt                                                                                                                                                                                                                              | —           | ✓    | ✓    | ✓    |
-| G-23 | `struct_size` missing on `RLMeshServeOptions` / `RLMeshRunOptions`, no minimum check anywhere (`capi/env.rs:575`, `capi/model.rs:527` refuse only 0)                                                                                                                                                                                     | —           | —    | ✓    | —    |
-| G-24 | 0-as-unset sentinels (X-4)                                                                                                                                                                                                                                                                                                               | —           | —    | ✓    | ✓    |
-| G-25 | C input enums use 0 as a real value (X-5)                                                                                                                                                                                                                                                                                                | —           | —    | ✓    | —    |
-| G-26 | C++17, `Result<T>`, `-fno-exceptions` (`hpp:1-19`)                                                                                                                                                                                                                                                                                       | —           | —    | —    | ✓    |
-| G-27 | Binding plumbing at the crate root and in the prelude (R-25)                                                                                                                                                                                                                                                                             | —           | ✓    | —    | —    |
-| G-28 | `RLMESH_ABI_VERSION_MAJOR/MINOR/PATCH` carry the package semver (`h:44-52`); `RLMeshContract` not `RLMeshEnvContract`                                                                                                                                                                                                                    | —           | —    | ✓    | ✓    |
-| G-30 | A predict context's `observation_space` / `action_space` (the env's spaces, for a `NO_ADAPTER` model): the C context struct and the C++ wrapper do not carry them yet                                                                                                                                                                    | —           | —    | open | open |
-| G-31 | The edition declaration is `edition` in Python and Rust; the C ABI and the C++ wrapper keep `workflow_edition` in 0.2 (a field alias needs a C11 anonymous union and the header serves pre-C11 hosts), and Rust's `Model::workflow_edition(&self)` instance read keeps its name                                                          | —           | open | open | open |
-| G-32 | `rlmesh.adapters.convert_rotation` (and its `RotationForm`) converts rotations on NumPy arrays for an environment author; the `rlmesh` facade, C and C++ have no public rotation conversion. The function it wraps, `rlmesh_adapters::v1::convert_rotation`, is public only in the internal `rlmesh-adapters` crate                      | —           | open | open | open |
+| ID   | Gap                                                                                                                                                                                                                                                                                                                                                                                                                       | Python      | Rust | C    | C++  |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ---- | ---- | ---- |
+| G-1  | Episode budget is "until the env ends" (`max_episodes` unset), not Python's 1 or `len(seeds)` (`py/_models/_eval.py`)                                                                                                                                                                                                                                                                                                     | —           | ✓    | ✓    | ✓    |
+| G-2  | A run closes the model (`close_model = true`, `rs/model/worker.rs`)                                                                                                                                                                                                                                                                                                                                                       | —           | ✓    | ✓    | ✓    |
+| G-3  | Live episodes evicted at 4,096 (`capi/model.rs`); Python refuses past 65,536 (`py/_models/_episodes.py`)                                                                                                                                                                                                                                                                                                                  | —           | —    | ✓    | ✓    |
+| G-4  | `episodes` / `seeds` named `max_episodes` / `episode_seeds` (`rs/model/worker.rs`; `h`)                                                                                                                                                                                                                                                                                                                                   | —           | ✓    | ✓    | ✓    |
+| G-5  | Extra `seeded` / `base_seed` (`h`; `hpp`)                                                                                                                                                                                                                                                                                                                                                                                 | —           | —    | ✓    | ✓    |
+| G-6  | Model authoring is `ModelHandler` / `ModelWorker` / batch callback, not `Policy` + `Model`                                                                                                                                                                                                                                                                                                                                | —           | ✓    | ✓    | ✓    |
+| G-7  | No `Session`                                                                                                                                                                                                                                                                                                                                                                                                              | —           | ✓    | ✓    | ✓    |
+| G-8  | No remote clients                                                                                                                                                                                                                                                                                                                                                                                                         | —           | —    | ✓    | ✓    |
+| G-9  | Remote clients are async-only (`rs/env/client.rs`); no blocking primary                                                                                                                                                                                                                                                                                                                                                   | —           | ✓    | —    | —    |
+| G-10 | Blocking calls panic inside a runtime (`rs/model/worker.rs`)                                                                                                                                                                                                                                                                                                                                                              | —           | ✓    | —    | —    |
+| G-11 | Env authoring uses request/result structs, not Gymnasium shape                                                                                                                                                                                                                                                                                                                                                            | —           | ✓    | —    | —    |
+| G-12 | Results are `RuntimeReport` or aggregates, not `RunResult` / `EpisodeResult`                                                                                                                                                                                                                                                                                                                                              | —           | ✓    | ✓    | ✓    |
+| G-13 | No `ModelSpec` or transforms; C has only resolve/describe of a plan (`h`)                                                                                                                                                                                                                                                                                                                                                 | —           | ✓    | ✓    | ✓    |
+| G-14 | No `EnvFactory` / `Variant`                                                                                                                                                                                                                                                                                                                                                                                               | —           | ✓    | ✓    | ✓    |
+| G-15 | Spaces lack `sample` / `seed` on the shared surface (the sampler is internal, `crates/rlmesh-spaces/src/sample.rs`)                                                                                                                                                                                                                                                                                                       | —           | ✓    | ✓    | ✓    |
+| G-16 | Box bounds are `double` only (`h`); Rust carries typed bounds                                                                                                                                                                                                                                                                                                                                                             | —           | —    | ✓    | ✓    |
+| G-17 | Two value types (`SpaceValue` vs the adapter `Value`)                                                                                                                                                                                                                                                                                                                                                                     | —           | ✓    | ✓    | ✓    |
+| G-18 | Metadata passed as JSON strings (X-3)                                                                                                                                                                                                                                                                                                                                                                                     | —           | —    | ✓    | ✓    |
+| G-19 | Editions: Rust has `workflow_edition` on serve and run (`rs/model/worker.rs`) and `selected_workflow_edition` on `RemoteVectorEnv` and `RemoteModel` (`rs/env/client.rs`, `rs/model/remote.rs`), but not on `RemoteEnv`, and no `current_workflow_edition()` or resolver chain; C and C++ declare only when serving (`h`)                                                                                                 | —           | ✓    | ✓    | ✓    |
+| G-20 | Error classes collapsed (R-21): no Protocol, Type, Runtime, Os; Server maps to `TRANSPORT` (`capi/abi/status.rs`)                                                                                                                                                                                                                                                                                                         | ✓ (P-1–P-5) | ✓    | ✓    | ✓    |
+| G-21 | No warning channel (R-23)                                                                                                                                                                                                                                                                                                                                                                                                 | —           | ✓    | ✓    | ✓    |
+| G-22 | Cancellation: Rust re-exports `CancellationToken`; C `rlmesh_model_cancel` is terminal; no client interrupt                                                                                                                                                                                                                                                                                                               | —           | ✓    | ✓    | ✓    |
+| G-23 | `struct_size` missing on `RLMeshServeOptions` / `RLMeshRunOptions`, no minimum check anywhere (`capi/model.rs` refuses only 0)                                                                                                                                                                                                                                                                                            | —           | —    | ✓    | —    |
+| G-24 | 0-as-unset sentinels (X-4)                                                                                                                                                                                                                                                                                                                                                                                                | —           | —    | ✓    | ✓    |
+| G-25 | C input enums use 0 as a real value (X-5)                                                                                                                                                                                                                                                                                                                                                                                 | —           | —    | ✓    | —    |
+| G-26 | C++17, `Result<T>`, `-fno-exceptions` (`hpp`)                                                                                                                                                                                                                                                                                                                                                                             | —           | —    | —    | ✓    |
+| G-27 | Binding plumbing at the crate root and in the prelude (R-25)                                                                                                                                                                                                                                                                                                                                                              | —           | ✓    | —    | —    |
+| G-28 | `RLMESH_ABI_VERSION_MAJOR/MINOR/PATCH` carry the package semver (`h`); `RLMeshContract` not `RLMeshEnvContract`                                                                                                                                                                                                                                                                                                           | —           | —    | ✓    | ✓    |
+| G-30 | A predict context's `observation_space` / `action_space` (the env's spaces, for a `NO_ADAPTER` model): the C context struct and the C++ wrapper do not carry them yet                                                                                                                                                                                                                                                     | —           | —    | open | open |
+| G-31 | The edition declaration is `edition` in Python and Rust; the C ABI and the C++ wrapper keep `workflow_edition` in 0.2 (a field alias needs a C11 anonymous union and the header serves pre-C11 hosts), and Rust's `Model::workflow_edition(&self)` instance read keeps its name                                                                                                                                           | —           | open | open | open |
+| G-32 | `rlmesh.adapters.convert_rotation` (and its `RotationForm`) converts rotations on NumPy arrays for an environment author; the `rlmesh` facade, C and C++ have no public rotation conversion. The function it wraps, `rlmesh_adapters::v1::convert_rotation`, is public only in the internal `rlmesh-adapters` crate                                                                                                       | —           | open | open | open |
+| G-33 | Adapter declarations are the v1 types of `rlmesh-adapters` in Rust (`rlmesh::adapters` re-exports them) and opaque `from_json` handles in C and C++. Python's authoring classes and their sugar (`Concat`, `Constant`, `Previous`, `Split`, `Image.size`, in-process callables in `Custom` and `CustomEncoding`) have no typed counterpart there                                                                          | —           | open | open | open |
+| G-34 | Run hooks end an episode or stop a run (`EndEpisode`, `StopRun`; Rust's `Flow`), and results carry `end_reason` / `stop_reason`, in Python and Rust; the C ABI and the C++ wrapper do not yet                                                                                                                                                                                                                             | —           | —    | open | open |
+| G-35 | A run's timing is a `Clock` (`Model.run(clock=)`, `RunResult.clock`, `Model.bind(replan_every=)`) in Python and Rust; the C ABI and the C++ wrapper keep the 0.1 fields `execution_horizon` (the replan cadence in ticks) and `prefetch_lead`, whose `n` is a latency of `n + 1` ticks as in 0.1                                                                                                                          | —           | —    | open | open |
+| G-36 | `EnvContract.autoreset_mode` (how a server restarts a finished lane) is Python's; the `rlmesh` facade keeps `EnvContract::autoreset_mode` crate-private, and the C ABI and the C++ wrapper do not carry it                                                                                                                                                                                                                | —           | open | open | open |
+| G-37 | A served env's or model's payload protection (`ServeOptions(protection=)`) is in Python and Rust (`ServeOptions::protection`, `Protection`); a C or C++ server takes the default `RLMESH_PAIR_PROTECTION` names                                                                                                                                                                                                           | —           | —    | open | open |
+| G-38 | A served env's or model's crypto suites, and a driver's (`ServeOptions(suites=, post_quantum_integrity=)`, `RemoteEnv`, `RemoteVectorEnv` and `Model(address, ...)` with `suites=` and `post_quantum_integrity=`), are in Python and Rust (`ServeOptions`, `RemoteEnvOptions`, `RemoteModelOptions`, `PairSuites`); a C or C++ server or driver takes what `RLMESH_PAIR_SUITES` and `RLMESH_PAIR_ALLOW_PQ_INTEGRITY` name | —           | —    | open | open |
+| G-39 | A model's preprocess stage (`Model.preprocess`, `Model.preprocess_batch`) is in Python and Rust (`Policy::preprocessor`, `Preprocess`); a C or C++ model answers each predict in one call, under the model's lock                                                                                                                                                                                                         | —           | —    | open | open |
 
 ## Enforcement
 
 **E-1, E-2 and E-3 are implemented for Python, Rust, C and C++.** The reviewed mapping manifest and
-`mise run parity:check` compare the committed Stable Python snapshot with live
+`mise run check:parity` compare the committed Stable Python snapshot with live
 Rust, C and C++ extraction. No native surface snapshot is committed. Shared
 behavioural fixtures exercise the four public APIs and check Rust defaults
 against the same manifest.
@@ -1586,6 +1369,8 @@ params = { seed = "rlmesh::Session::reset#seed", trial_index = "rlmesh::Session:
 - `also` inventories individual translation types, helpers and members, never
   a wildcard over a type's future members. `bridges` names R-24 parameters;
   `translations` cites decisions for deliberate parameter translations;
+  `gaps` names a gap from the spec table for a parameter a present native item
+  does not carry yet;
   `refused` cites the decision (D-4) for a 0.1 keyword Python keeps only to
   refuse with its 0.2 form, which has no native counterpart.
   `protocol` records C++ detected authoring methods (R-12), `injected` the
@@ -1600,7 +1385,7 @@ params = { seed = "rlmesh::Session::reset#seed", trial_index = "rlmesh::Session:
 
 ### E-2 Check command
 
-`mise run parity:check`: loads the Python snapshot, extracts the Rust surface
+`mise run check:parity`: loads the Python snapshot, extracts the Rust surface
 (rustdoc JSON) and the two headers (libclang), and checks them against the
 manifest. It runs in `mise run check` and in CI. The task also runs the
 checker's synthetic unit tests, including all seven rejection categories.
@@ -1642,8 +1427,8 @@ Acceptance criteria. The check fails when:
 5. a C options struct lacks `struct_size` first, its `_INIT` macro, or its
    `_MIN_SIZE` (R-19); an `_INIT` macro's literal or a C++ default member
    initializer (both read by libclang) differs from the manifest's Python
-   default. Rust `Default` values are not in rustdoc JSON; E-3's Defaults
-   family checks them;
+   default. Rust `Default` values are not in rustdoc JSON; the generated
+   defaults test (E-3) checks them;
 6. a C input enum's value 0 is not `*_INVALID` (`RLMeshStatus`, whose 0 is
    `RLMESH_OK`, is exempt, R-9), or a C enum has an
    `*_OTHER` value that R-9 / ADP-4 do not list as tolerant (R-9);
@@ -1652,91 +1437,20 @@ Acceptance criteria. The check fails when:
 
 ### E-3 Behavioural fixtures
 
-Shared fixtures in `tests/parity/fixtures/*.toml` describe scenarios once.
-`tests/parity/python_runner.py`, the Rust integration test
-`crates/rlmesh/tests/parity_fixtures.rs`, and the C11 / C++17 programs in
-`tests/parity/` execute the same deterministic two-step counter env and constant
-model through their language's APIs. Pytest compares Python/C/C++ observations;
-the Rust runner compares the same fixtures via a lossless JSON projection.
-Every specified result, class, inheritance flag, code, recoverability flag and
-error text is checked. Scenarios restricted to a subset of languages declare
-`languages` and a required `why`; pytest includes that reason when skipping.
-`mise run parity:fixtures` runs all four and is a dependency of `test:ci`;
-`test:cxx` also builds and runs the native scenarios with its selected compilers
-at C++17 and C++20. `--repeat 10 --load` repeats the complete gate under one
-additional CPU worker. Endpoints are OS-assigned and synchronization uses
-channels or bounded state/completion waits, without fixed ports or sleeps.
+Behaviour across bindings is measured by the conformance system in
+`conformance/`: the capability catalogue, the program protocol in
+`conformance/protocol.md`, and `mise run conformance`, which runs each
+capability's scenarios against every measured binding. The rules the shared
+fixtures alone pinned are plain tests in `crates/rlmesh` and `python/tests`.
 
 `tests/parity/generate_defaults.py` generates
 `crates/rlmesh/tests/parity_defaults.rs` directly from the reviewed manifest.
 It reads `[symbol.parameters.keyword].default` and the Rust `Type#field`
 parameter mapping, including the inventoried wrapper field for a whole options
 argument. It constructs each mapped options type once, checks every distinct
-Python default (90 fields across 22 types), and rejects conflicting duplicate
-mappings or unsupported literals. The fixture gate checks that the generated
-file is current; generator tests compare the manifest literals with live Python
-signatures. Required parameters, native-only cancellation/extension fields and
-options fields with no Python default are outside this comparison. See
-`tests/parity/README.md` for the runner protocol, CI prerequisites and
-ABI-minimum boundary notes.
-
-Required scenario families:
-
-- **Defaults:** a run with no options executes one episode; `seeds=[0, 1]`
-  alone runs two; `episodes=2, seeds=[0]` raises the ValueError class in every
-  language; each options struct's defaults equal Python's, with a Rust test
-  generated from the manifest comparing every `Default::default()` field to
-  the manifest's Python default (E-2 cannot read them).
-- **Borrowing:** the model works after `run` and is not closed; the env is
-  closed only with `close_env`; a second session on a busy env fails with
-  Python's class, including a run on a remote handle already driven with
-  `reset` / `step` (R-17); freeing a C session leaves borrowed handles valid;
-  dropping a Rust session with an open episode fires `on_episode_end` once,
-  and closes a borrowed env with `close_env` outside a runtime but not inside
-  one (R-17 Session Drop).
-- **Cancellation:** a cancel during a single `step` fails it with the
-  cancellation class, leaves the episode open until the next `reset` and
-  allows another call; a cancel during `Session.run` fires `on_run_end` with
-  the partial result and ends the open episode (`on_episode_end` once); one
-  `cancel()` fails exactly one call, a `cancel()` while idle fails the next
-  call at its start, and the token is armed again afterwards; dropping a Rust
-  `_async` future fires no run hook, no env or model call starts after the
-  drop (the scripted env and model count call starts), and the handle is
-  usable afterwards; only R-17's owned cleanup (a self-dialed connection's
-  close, Session Drop) runs. Serving (ENV-32, ENV-33): dropping a polled
-  `EnvServer::serve_async` stops the server, closes the env with
-  `close_env_on_shutdown` and does not block the dropping task; dropping
-  `wait_async` leaves the server running; dropping a polled
-  `EnvFactoryExt::serve_async` closes the envs it made; a factory serve
-  whose `cancel` fires drains, closes the envs and fails with the
-  cancellation class, and one given an already-fired token runs no
-  `prepare`.
-- **Sync and async (Rust):** a sync call from a tokio task, from a
-  `block_in_place` section, from a `spawn_blocking` closure and from a hook
-  under an `_async` twin fails with `Error::Runtime` naming the twin; from a
-  `std::thread::spawn` thread, from a thread inside `Handle::enter` and from
-  a caller's own `block_on` root future it runs; a hook under the sync call
-  and a model callback the library runs (a policy whose `predict` makes a
-  sync `RemoteModel` call) may make sync calls; dropping a session with
-  `close_env` inside a `spawn_blocking` closure leaves the borrowed env open;
-  nothing panics (R-16, R-17).
-- **Errors:** each R-21 row is produced once (scripted failures for env, model,
-  protocol, transport, timeout, misuse, type, filesystem), checking class,
-  `is_subclass_of`, `code`, `is_recoverable` and text (R-22); the folded
-  subclasses compare by `isinstance` (R-21); a C hook that sets
-  `rlmesh_callback_set_error_class(RLMESH_ERROR_CLASS_TYPE_ERROR, …)` fails
-  the run with the TypeError class, as a Python hook raising `TypeError`
-  does (R-12); a C++ hook or policy throwing its own exception type derived
-  from an R-21 class is rethrown as that same object at the failing call, and
-  with one `Model` serving two sessions on two threads, each failing call
-  rethrows its own session's exception (R-12 error payload channel).
-- **Warnings:** each category is delivered with its name, on the calling
-  thread; a failing handler aborts the call, except RUN-19's recorder
-  warnings; Python under `-W error` raises the warning attributed to the
-  caller's frame.
-- **C sizing:** `= {0}` refused; a struct of `_MIN_SIZE` takes defaults for
-  later fields; a larger struct with zero tail is accepted and with a nonzero
-  tail refused; an out-struct keeps unknown fields at `_INIT`; a lent struct
-  (a callback's `RLMeshStepEvent`, a borrowed spec leaf) reports the
-  library's `sizeof`, and a reader built with a larger header reads the
-  uncovered fields as `_INIT` (R-19).
+Python default, and rejects conflicting duplicate mappings or unsupported
+literals. `mise run check:parity` runs it with `--check`, which fails when the
+generated file is not current, and its generator tests compare the manifest
+literals with live Python signatures. Required parameters, native-only
+cancellation/extension fields and options fields with no Python default are
+outside this comparison.

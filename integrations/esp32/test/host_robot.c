@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
   }
   int seconds = argc > 2 ? atoi(argv[2]) : 15;
   int udp = argc > 3 && strcmp(argv[3], "udp") == 0;
-  rlmesh_device_robot_config_t config = {argv[1], NULL, NULL, 0, "eyes", kMap, 50, fill_random};
+  rlmesh_device_robot_config_t config = {argv[1], "eyes", kMap, 50, fill_random};
   rlmesh_device_robot_t* robot = NULL;
   int rc = rlmesh_device_robot_new(&config, &robot);
   if (rc != RLMESH_DEVICE_OK) {

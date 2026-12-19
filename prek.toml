@@ -5,15 +5,7 @@ repo = "local"
 id = "cargo-fmt"
 name = "cargo fmt"
 language = "system"
-entry = "mise run fmt:check:rust"
-pass_filenames = false
-types = ["rust"]
-
-[[repos.hooks]]
-id = "cargo-clippy"
-name = "cargo clippy"
-language = "system"
-entry = "mise run lint:rust"
+entry = "mise exec -- cargo fmt --all --check"
 pass_filenames = false
 types = ["rust"]
 
@@ -21,7 +13,7 @@ types = ["rust"]
 id = "ruff-format"
 name = "ruff format"
 language = "system"
-entry = "mise run fmt:check:python"
+entry = ".venv/bin/ruff format --check"
 pass_filenames = false
 types = ["python"]
 
@@ -29,7 +21,7 @@ types = ["python"]
 id = "ruff-lint"
 name = "ruff check"
 language = "system"
-entry = "mise run lint:python"
+entry = ".venv/bin/ruff check"
 pass_filenames = false
 types = ["python"]
 
@@ -37,15 +29,15 @@ types = ["python"]
 id = "clang-format"
 name = "clang-format"
 language = "system"
-entry = "mise run fmt:check:cxx"
-pass_filenames = false
+entry = "mise exec -- clang-format --dry-run --Werror"
 types_or = ["c", "c++"]
+exclude = '\.ino$'
 
 [[repos.hooks]]
 id = "buf-lint"
 name = "buf lint"
 language = "system"
-entry = "mise run lint:proto"
+entry = "mise exec -- buf lint"
 pass_filenames = false
 files = "\\.proto$"
 
@@ -53,7 +45,7 @@ files = "\\.proto$"
 id = "buf-format"
 name = "buf format"
 language = "system"
-entry = "mise run fmt:check:proto"
+entry = "mise exec -- buf format -d --exit-code"
 pass_filenames = false
 files = "\\.proto$"
 
@@ -61,30 +53,29 @@ files = "\\.proto$"
 id = "config-format"
 name = "config format"
 language = "system"
-entry = "mise run fmt:check:config"
-pass_filenames = false
+entry = "mise exec -- oxfmt --check --no-error-on-unmatched-pattern"
 files = "\\.(md|toml|ya?ml|jsonc?)$"
 
 [[repos.hooks]]
 id = "typos"
 name = "typos"
 language = "system"
-entry = "mise run lint:spelling"
+entry = "mise exec -- typos"
 pass_filenames = false
 
 [[repos.hooks]]
 id = "cargo-deny"
 name = "cargo deny"
 language = "system"
-entry = "mise run lint:deps:deny"
+entry = "mise exec -- cargo deny check licenses bans sources"
 pass_filenames = false
-files = "^(Cargo\\.(toml|lock)|deny\\.toml|crates/[^/]+/Cargo\\.toml|python/rlmesh/rust/Cargo\\.toml)$"
+files = "(^|/)Cargo\\.(toml|lock)$|^deny\\.toml$"
 
 [[repos.hooks]]
 id = "rebuild-rlmesh-ext"
 name = "rebuild _rlmesh extension"
 language = "system"
-entry = "scripts/rebuild_ext_if_stale.sh"
+entry = "python/tools/rebuild_ext_if_stale.sh"
 pass_filenames = false
 always_run = true
 stages = ["post-merge", "post-checkout"]

@@ -40,6 +40,7 @@ struct Counter {
     fail_step: Option<Error>,
     metadata: Option<Metadata>,
     slow: Option<Duration>,
+    gate: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl Counter {
@@ -50,6 +51,7 @@ impl Counter {
             fail_step: None,
             metadata: None,
             slow: None,
+            gate: None,
         }
     }
 
@@ -89,6 +91,9 @@ impl Env for Counter {
         }
         if let Some(slow) = self.slow {
             std::thread::sleep(slow);
+        }
+        if let Some(gate) = &self.gate {
+            let _ = gate.recv();
         }
         self.step += 1;
         let reward = match action {

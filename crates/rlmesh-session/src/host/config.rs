@@ -5,17 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::wire::{ParticipantId, SessionId, TenantId};
-use rlmesh_session_core::auth::{Device, HostIdentity, Pin};
+use rlmesh_protocol::auth::{Device, HostIdentity, Pin};
 
-#[cfg(feature = "fleet")]
-use crate::authority::SceneConfig;
 use crate::authority::SealPolicy;
 use crate::clock::{Clock, MonotonicClock, OffsetEstimatorConfig};
 use crate::error::SessionError;
 use crate::host::OsRng;
-#[cfg(feature = "fleet")]
-use crate::lobby::LobbyService;
-use crate::virtual_clock::VirtualConfig;
 #[cfg(doc)]
 use crate::{authority::AuthorityConfig, host::SessionHost};
 
@@ -69,8 +64,6 @@ pub struct HostConfig {
     pub supports: Vec<String>,
     /// The history store.
     pub history: HistoryConfig,
-    /// Virtual clock mode; `None` is wall mode.
-    pub virtual_clock: Option<VirtualConfig>,
     /// The parts whose streams, chunks and lockstep traffic are encrypted
     /// rather than signed: none by default.
     pub seal: SealPolicy,
@@ -84,30 +77,16 @@ pub struct HostConfig {
     /// Change them at runtime with [`SessionHost::set_access`],
     /// [`SessionHost::admit`] and [`SessionHost::revoke`].
     pub devices: Vec<Device>,
-    /// Robot name → its pin (rlmeshd's `[robots.*]`): the
-    /// device, checked at the handshake, and a tethered board, checked at
-    /// `DeclareParts`. None by default, so a name binds to its first
+    /// Robot name → its pin (rlmeshd's `[robots.*]`): the device, checked at
+    /// the handshake. None by default, so a name binds to its first
     /// embodiment's device for the host instance. Change one at runtime with
     /// [`SessionHost::pin`].
     pub pins: BTreeMap<ParticipantId, Pin>,
     /// Whether a robot that went safe, restarted or came back from a loss
     /// may be leased again at once ([`AuthorityConfig::rearm_robots`]).
     pub rearm_robots: bool,
-    /// Where each placed robot's parts appear in the session's view: one binding drives
-    /// every placed robot. Empty by default:
-    /// no view.
-    pub places: Vec<crate::wire::Place>,
-    /// The scene this session runs: its member table and
-    /// its identity. `None` by default: an ordinary session.
-    #[cfg(feature = "fleet")]
-    pub scene: Option<SceneConfig>,
-    /// The home daemon's lobby, on its `_lobby` session
-    /// only: the lobby verbs go to it. `None` by default: the session
-    /// refuses them.
-    #[cfg(feature = "fleet")]
-    pub lobby: Option<Arc<dyn LobbyService>>,
-    /// Answers `Keep` (the cockpit's Keep): keeps the session's recent
-    /// recording, and says where. `None` by default: refused UNSUPPORTED. A
+    /// Answers `Keep`: keeps the session's recent recording, and says
+    /// where. `None` by default: refused UNSUPPORTED. A
     /// recording [`crate::server::SessionServer`] sets it.
     pub keep: Option<KeepRecording>,
     /// The host's datagram path: robots that take it get their realtime
@@ -153,16 +132,10 @@ impl HostConfig {
                 .map(ToString::to_string)
                 .collect(),
             history: HistoryConfig::default(),
-            virtual_clock: None,
             seal: SealPolicy::None,
             devices: Vec::new(),
             pins: BTreeMap::new(),
             rearm_robots: false,
-            places: Vec::new(),
-            #[cfg(feature = "fleet")]
-            scene: None,
-            #[cfg(feature = "fleet")]
-            lobby: None,
             keep: None,
             datagram: None,
             datagram_strict: false,
@@ -179,9 +152,6 @@ impl HostConfig {
             return Err(SessionError::Config(
                 "tick and republish must be positive".into(),
             ));
-        }
-        if self.virtual_clock.is_some_and(|v| v.tick_ns == 0) {
-            return Err(SessionError::Config("tick_ns must be positive".into()));
         }
         for (i, device) in self.devices.iter().enumerate() {
             if self.devices[..i]
@@ -211,16 +181,75 @@ impl std::fmt::Debug for HostConfig {
             .field("offset", &self.offset)
             .field("supports", &self.supports)
             .field("history", &self.history)
-            .field("virtual_clock", &self.virtual_clock)
             .field("seal", &self.seal)
             .field("devices", &self.devices)
             .field("pins", &self.pins)
             .field("rearm_robots", &self.rearm_robots)
-            .field("places", &self.places)
             .field("datagram", &self.datagram.as_ref().map(|d| d.port()));
-        #[cfg(feature = "fleet")]
-        f.field("scene", &self.scene)
-            .field("lobby", &self.lobby.is_some());
         f.finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authority::DeviceAccess;
+
+    fn device(id: &str, key: u8) -> Device {
+        Device {
+            id: id.into(),
+            public: [key; 32],
+            access: DeviceAccess::new(None),
+        }
+    }
+
+    #[test]
+    fn a_config_with_a_zero_period_or_a_device_listed_twice_is_refused() {
+        type Change = fn(&mut HostConfig);
+        let cases: [(&str, Change, Option<&str>); 8] = [
+            ("defaults", |_| {}, None),
+            (
+                "no lease grace",
+                |c| c.lease_grace = Duration::ZERO,
+                Some("lease_grace"),
+            ),
+            (
+                "no presence grace",
+                |c| c.presence_grace = Duration::ZERO,
+                Some("lease_grace"),
+            ),
+            ("no tick", |c| c.tick = Duration::ZERO, Some("tick")),
+            (
+                "no republish",
+                |c| c.republish = Duration::ZERO,
+                Some("tick"),
+            ),
+            (
+                "two devices",
+                |c| c.devices = vec![device("a", 1), device("b", 2)],
+                None,
+            ),
+            (
+                "one id twice",
+                |c| c.devices = vec![device("a", 1), device("a", 2)],
+                Some("device a"),
+            ),
+            (
+                "one key twice",
+                |c| c.devices = vec![device("a", 1), device("b", 1)],
+                Some("device b"),
+            ),
+        ];
+        for (case, change, refusal) in cases {
+            let mut config = HostConfig::new(TenantId::new("t").expect("tenant"), SessionId::new());
+            change(&mut config);
+            match (config.validate(), refusal) {
+                (Ok(()), None) => {}
+                (Err(SessionError::Config(why)), Some(starts)) => {
+                    assert!(why.starts_with(starts), "{case}: {why}");
+                }
+                (got, _) => panic!("{case}: {got:?}"),
+            }
+        }
     }
 }

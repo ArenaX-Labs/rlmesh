@@ -319,9 +319,18 @@ impl Robot {
     /// of its command group): call it once per tick per group, at the
     /// part's control rate. `None` when there is nothing to do: no command
     /// to dispatch, no safe behaviour to run and no handover (Idle, or a
-    /// delta tick that dispatches nothing).
+    /// delta tick that dispatches nothing). [`Self::due_at`] now, on the
+    /// participant's clock.
     pub fn due(&self, path: &str) -> Result<Option<Due>, SessionError> {
-        let tick = self.edges[self.edge_index(path)?].tick();
+        self.due_at(path, self.participant.clock().now_ns())
+    }
+
+    /// [`Self::due`] at an explicit edge time ([`Edge::tick_at`]): on the
+    /// wall clock a gap between two times longer than half of `hold_max` is
+    /// taken for a stall of the control loop, as a pause between two calls
+    /// of [`Self::due`] is.
+    pub fn due_at(&self, path: &str, now_ns: i64) -> Result<Option<Due>, SessionError> {
+        let tick = self.edges[self.edge_index(path)?].tick_at(now_ns);
         Ok(self.due_of(tick))
     }
 

@@ -179,7 +179,7 @@ fn check(status: i32) -> rlmesh::Result<()> {
     if status == 0 {
         Ok(())
     } else {
-        Err(ffi::callback_error("env"))
+        Err(ffi::callback_error("env", status))
     }
 }
 impl EnvFactory for Factory {
@@ -204,7 +204,7 @@ impl EnvFactory for Factory {
         let mut out = std::ptr::null_mut();
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status = unsafe { callback(data.ud, &params, &mut out) };
-        let error = (status != 0).then(|| ffi::callback_error("env"));
+        let error = (status != 0).then(|| ffi::callback_error("env", status));
         let tags = if out.is_null() {
             None
         } else {
@@ -248,7 +248,7 @@ impl EnvFactory for Factory {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status =
             unsafe { d.vt.make.expect("validated make")(d.ud, &kwargs, &mut env, &mut vector) };
-        let error = (status != 0).then(|| ffi::callback_error("env"));
+        let error = (status != 0).then(|| ffi::callback_error("env", status));
         let env = if env.is_null() {
             None
         } else {

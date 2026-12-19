@@ -77,10 +77,7 @@ int main(void) {
   LASTPTR(factory_ext, host_runtime_json);
   printf(",\"model_ext\":{");
   NUM(model_ext, struct_size);
-  NUM(model_ext, predict_concurrency);
-  NUM(model_ext, has_predict_concurrency);
   ZERO(model_ext, _reserved);
-  ZERO(model_ext, _reserved1);
   LAST(model_ext, no_signal_handlers);
   printf(",\"attributes\":{");
   NUM(attributes, struct_size);

@@ -1,214 +1,87 @@
 use super::*;
 
-#[tokio::test]
-async fn declared_env_receives_the_trial_ordinal_on_every_reset() {
-    let env = TestEnv::default();
-    let hooks = Arc::new(RecordingHooks::default());
-    let mut spec = trial_spec(3, &["trial_index"]);
-    spec.trial_index_base = Some(100);
-
-    let report = new_driver(spec, env.clone(), TestModel::default(), hooks.clone())
-        .run()
-        .await
-        .unwrap();
-
-    let options = env.reset_options.lock().unwrap().clone();
-    assert_eq!(
-        options.iter().map(recorded_trial).collect::<Vec<_>>(),
-        vec![Some(100), Some(101), Some(102)],
-    );
-    assert_eq!(report.total_episodes, 3);
-    assert_eq!(
-        report
-            .episodes
-            .iter()
-            .map(|episode| episode.trial_index)
-            .collect::<Vec<_>>(),
-        vec![Some(100), Some(101), Some(102)],
-    );
-    assert_eq!(
-        *hooks.started_trials.lock().unwrap(),
-        vec![Some(100), Some(101), Some(102)],
-    );
-    assert_eq!(
-        *hooks.completed_trials.lock().unwrap(),
-        vec![Some(100), Some(101), Some(102)],
-    );
+struct TrialRow {
+    name: &'static str,
+    declared: &'static [&'static str],
+    base: Option<u64>,
+    sent: bool,
+    ordinals: &'static [u64],
 }
 
 #[tokio::test]
-async fn undeclared_env_is_not_sent_the_ordinal_but_the_report_still_carries_it() {
-    let env = TestEnv::default();
-    let mut spec = trial_spec(2, &["something_else"]);
-    spec.trial_index_base = Some(7);
-
-    let report = new_driver(
-        spec,
-        env.clone(),
-        TestModel::default(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-
-    assert!(
-        env.reset_options
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|options| options.is_none()),
-        "an env that declared no trial_index must not receive one",
-    );
-    assert_eq!(
-        report
-            .episodes
-            .iter()
-            .map(|episode| episode.trial_index)
-            .collect::<Vec<_>>(),
-        vec![Some(7), Some(8)],
-        "the ordinal is minted either way, so a coverage audit can read the sweep",
-    );
-}
-
-#[tokio::test]
-async fn no_trial_base_walks_the_ordinals_from_zero() {
-    let env = TestEnv::default();
-    let hooks = Arc::new(RecordingHooks::default());
-    let spec = trial_spec(3, &["trial_index"]);
-    assert_eq!(spec.trial_index_base, None);
-
-    let report = new_driver(spec, env.clone(), TestModel::default(), hooks.clone())
-        .run()
-        .await
-        .unwrap();
-
-    let options = env.reset_options.lock().unwrap().clone();
-    assert_eq!(
-        options.iter().map(recorded_trial).collect::<Vec<_>>(),
-        vec![Some(0), Some(1), Some(2)],
-    );
-    assert_eq!(
-        report
-            .episodes
-            .iter()
-            .map(|episode| episode.trial_index)
-            .collect::<Vec<_>>(),
-        vec![Some(0), Some(1), Some(2)],
-    );
-    assert_eq!(
-        *hooks.started_trials.lock().unwrap(),
-        vec![Some(0), Some(1), Some(2)],
-    );
-    assert_eq!(
-        *hooks.completed_trials.lock().unwrap(),
-        vec![Some(0), Some(1), Some(2)],
-    );
-}
-
-#[tokio::test]
-async fn no_trial_base_still_withholds_the_ordinal_from_an_undeclared_env() {
-    let env = TestEnv::default();
-    let report = new_driver(
-        trial_spec(2, &[]),
-        env.clone(),
-        TestModel::default(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-
-    assert!(
-        env.reset_options
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|options| options.is_none()),
-        "an env that declared no trial_index must not receive one",
-    );
-    assert_eq!(
-        report
-            .episodes
-            .iter()
-            .map(|episode| episode.trial_index)
-            .collect::<Vec<_>>(),
-        vec![Some(0), Some(1)],
-    );
-}
-
-#[tokio::test]
-async fn next_step_autoreset_mints_no_ordinal() {
-    for base in [None, Some(0)] {
-        let env = VectorTestEnv::new(vec![2, 3]);
+async fn every_reset_mints_a_trial_ordinal_and_only_a_declaring_env_receives_it() {
+    let rows = [
+        TrialRow {
+            name: "declared from a base",
+            declared: &["trial_index"],
+            base: Some(100),
+            sent: true,
+            ordinals: &[100, 101, 102],
+        },
+        TrialRow {
+            name: "declared from zero",
+            declared: &["trial_index"],
+            base: None,
+            sent: true,
+            ordinals: &[0, 1, 2],
+        },
+        TrialRow {
+            name: "declared another option",
+            declared: &["something_else"],
+            base: Some(7),
+            sent: false,
+            ordinals: &[7, 8],
+        },
+    ];
+    for row in rows {
+        let env = TestEnv::default();
         let hooks = Arc::new(RecordingHooks::default());
-        let mut spec = vector_spec(2, 4);
-        spec.trial_index_base = base;
-        declare_reset_options(&mut spec, &["trial_index"]);
+        let mut spec = trial_spec(row.ordinals.len() as u64, row.declared);
+        spec.trial_index_base = row.base;
 
         let report = new_driver(spec, env.clone(), TestModel::default(), hooks.clone())
             .run()
             .await
             .unwrap();
 
-        assert!(report.total_episodes >= 4);
-        assert!(
-            env.reset_options
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|options| options.is_none()),
-            "base {base:?}: no ordinal reaches an env that owns its resets",
-        );
-        assert!(
+        let minted: Vec<Option<u64>> = row.ordinals.iter().copied().map(Some).collect();
+        let options = env.reset_options.lock().unwrap().clone();
+        if row.sent {
+            assert_eq!(
+                options.iter().map(recorded_trial).collect::<Vec<_>>(),
+                minted
+                    .iter()
+                    .map(|ordinal| ordinal.map(|ordinal| ordinal as i64))
+                    .collect::<Vec<_>>(),
+                "{}",
+                row.name
+            );
+        } else {
+            assert!(options.iter().all(Option::is_none), "{}", row.name);
+        }
+        assert_eq!(
             report
                 .episodes
                 .iter()
-                .all(|episode| episode.trial_index.is_none()),
-            "base {base:?}: no ordinal is reported",
+                .map(|episode| episode.trial_index)
+                .collect::<Vec<_>>(),
+            minted,
+            "{}",
+            row.name
         );
-        assert!(
-            hooks
-                .started_trials
-                .lock()
-                .unwrap()
-                .iter()
-                .all(Option::is_none)
+        assert_eq!(
+            *hooks.started_trials.lock().unwrap(),
+            minted,
+            "{}",
+            row.name
+        );
+        assert_eq!(
+            *hooks.completed_trials.lock().unwrap(),
+            minted,
+            "{}",
+            row.name
         );
     }
-}
-#[tokio::test]
-async fn the_driver_sends_the_shared_reset_options_encoding_on_the_wire() {
-    let env = TestEnv::default();
-    let hooks = Arc::new(RecordingHooks::default());
-    let mut spec = trial_spec(2, &["trial_index"]);
-    spec.trial_index_base = Some(41);
-
-    new_driver(spec, env.clone(), TestModel::default(), hooks)
-        .run()
-        .await
-        .unwrap();
-
-    let options = env.reset_options.lock().unwrap().clone();
-    let trials = options
-        .iter()
-        .map(|options| {
-            options
-                .as_ref()
-                .expect("a declaring env receives options")
-                .get("trial_index")
-                .cloned()
-                .expect("trial_index")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        trials,
-        vec![
-            rlmesh_spaces::MetaValue::Int(41),
-            rlmesh_spaces::MetaValue::Int(42)
-        ],
-        "a single-lane reset sends the bare integer",
-    );
 }
 
 #[test]

@@ -16,11 +16,12 @@ mise.local.toml
 
 # Bindings
 *.so
-python/rlmesh/src/rlmesh/_bin/
+python/src/rlmesh/_bin/
 
 # Python
 .venv*/
 .pytest_cache/
+MUJOCO_LOG.TXT
 .ruff_cache/
 build/
 dist/
@@ -39,11 +40,10 @@ integrations/unreal/RLMesh/Binaries/
 integrations/unreal/RLMesh/Intermediate/
 integrations/unreal/RLMesh/Saved/
 
-# Browser binding (javascript/rlmesh): npm deps, wasm-bindgen output, test bundles
-javascript/Cargo.lock
-javascript/rlmesh/node_modules/
-javascript/rlmesh/pkg/
-javascript/rlmesh/.test-dist/
+# Browser binding (javascript): npm deps, wasm-bindgen output, test bundles
+javascript/node_modules/
+javascript/pkg/
+javascript/.test-dist/
 
 # mise file tasks (re-include paths shadowed by build/ above)
 !.mise/tasks/
@@ -53,7 +53,3 @@ javascript/rlmesh/.test-dist/
 .agents/
 .codex/
 .claude/
-
-# Proposal / design scratch lives in the workspace cabinet, never in-repo
-.research
-docs/proposals/

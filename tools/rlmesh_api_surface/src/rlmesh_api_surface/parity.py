@@ -211,7 +211,7 @@ def native_name(name: str, language: str) -> str:
 
 
 def collect(root: Path, json_dir: Path | None = None) -> dict[str, dict[str, Item]]:
-    policy = tomllib.loads((root / "rlmesh.toml").read_text())["api_surface"]
+    policy = tomllib.loads((root / "registry.toml").read_text())["api"]
     policy["rust"] = {
         **policy["rust"],
         "document_hidden": True,
@@ -252,6 +252,10 @@ def collect(root: Path, json_dir: Path | None = None) -> dict[str, dict[str, Ite
                     policy[language].get("namespace"),
                     "",
                     None,
+                    tuple(
+                        str(root / directory)
+                        for directory in policy[language].get("include_dirs", ())
+                    ),
                 )
                 tu = _parse(root / config.header, config)
                 header_metadata(
@@ -335,7 +339,8 @@ def error_bases(root: Path, items: dict[str, Item]) -> None:
     evaluator. Runtime exceptions, including the C forwarding implementation,
     are additionally exercised by the Errors fixture family.
     """
-    source = (root / "crates/rlmesh/src/error.rs").read_text()
+    manifest = tomllib.loads((root / "registry.toml").read_text())
+    source = (root / manifest["api"]["rust"]["error_source"]).read_text()
     body = source.split("pub fn base(self)", 1)[1].split("/// Class inheritance", 1)[0]
     found = {}
     for names, base in re.findall(
@@ -772,6 +777,13 @@ def check(
                 if target is None:
                     if name in mapping.get("bridges", []) and "R-24" in rules:
                         continue
+                    if name in mapping.get("gaps", {}):
+                        if mapping["gaps"][name] not in gaps:
+                            fail(
+                                1,
+                                f"{path}.{language}.gaps.{name}: requires a gap from the spec table",
+                            )
+                        continue
                     if decisions.intersection(mapping.get("refused", {}).get(name, [])):
                         continue
                     fail(1, f"{path}.{language}: parameter {name} has no mapping")
@@ -917,13 +929,18 @@ def check(
                         and (
                             target.startswith("rlmesh::binding::")
                             or target.startswith("rlmesh::serve_options::BatchOptions")
-                            or target.startswith("rlmesh::managed::")
                             or target.startswith("rlmesh::realtime::")
+                            or target.startswith("rlmesh::clock::EnvTransport")
+                            or target.startswith("rlmesh::clock::TransportKind")
+                            or target.startswith("rlmesh::clock::PerTickReason")
                             or target
                             in {
                                 "rlmesh::BatchOptions",
                                 "rlmesh::Error::Attached",
                                 "rlmesh::RunHooks::artifacts",
+                                "rlmesh::RunHooks::transforms_actions",
+                                "rlmesh::RunHooks::observes",
+                                "rlmesh::RunHooks::take_flow",
                                 "rlmesh::RunHooks::transform_action",
                                 "rlmesh::RunHooks::transform_observation",
                                 "rlmesh::recorder::RecorderCaptureOptions::record",
@@ -1227,11 +1244,7 @@ def main() -> int:
             )
             + "\n"
         )
-    snapshot = json.loads(
-        (
-            args.root / "python/rlmesh/tests/api_surface/snapshots/api_surface.json"
-        ).read_text()
-    )
+    snapshot = json.loads((args.root / "python/surface/api_surface.json").read_text())
     manifest = tomllib.loads(
         (args.root / "docs/specs/language-parity/manifest.toml").read_text()
     )

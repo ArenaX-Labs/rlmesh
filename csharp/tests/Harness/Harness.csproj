@@ -6,6 +6,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/RLMesh/RLMesh.csproj" />
+    <ProjectReference Include="../../src/RLMesh.csproj" />
   </ItemGroup>
 </Project>

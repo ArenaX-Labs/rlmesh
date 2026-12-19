@@ -70,7 +70,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                     ?timeout,
                     "model requests still running at close; the handler closes once they end"
                 );
-                Err(Error::Timeout(timeout))
+                Err(Error::Timeout(timeout, None))
             }
         }
     }

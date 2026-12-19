@@ -126,7 +126,6 @@ pub(super) async fn heartbeat_loop(
         if !shared.heartbeats_enabled.load(Ordering::Relaxed) {
             continue;
         }
-        #[cfg(feature = "gateway")]
         if lock(&shared.relay).is_some() {
             continue;
         }

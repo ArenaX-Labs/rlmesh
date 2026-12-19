@@ -7,7 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="RLMesh"><HintPath>../../src/RLMesh/bin/Debug/netstandard2.1/RLMesh.dll</HintPath></Reference>
+    <Reference Include="RLMesh"><HintPath>../../src/bin/Debug/netstandard2.1/RLMesh.dll</HintPath></Reference>
     <Compile Include="$(Fixture).cs" />
   </ItemGroup>
 </Project>

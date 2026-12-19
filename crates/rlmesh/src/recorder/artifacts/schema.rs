@@ -146,6 +146,9 @@ pub struct EpisodeJson {
     pub verdict: Verdict,
     pub terminated: bool,
     pub truncated: bool,
+    /// Why a run hook ended the episode; absent for every other episode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
     pub files: Vec<EpisodeFile>,
     pub recordings: Vec<EpisodeRecording>,
     /// Per-episode invariant checks that tripped.

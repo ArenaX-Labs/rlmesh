@@ -224,6 +224,38 @@ async fn through_a_controller_one_view_step_plays_the_whole_chunk() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_env_driving_a_robot_counts_the_step_that_ends_its_episode() {
+    let (address, cancel) = serve().await;
+    let mut remote =
+        rlmesh::RemoteEnv::new_async(rlmesh::RemoteEnvOptions::default().address(&address))
+            .await
+            .unwrap();
+    remote.reset_async(None, None).await.unwrap();
+    let mut action = rlmesh::Metadata::new();
+    action.insert(
+        "arm",
+        rlmesh::Tensor::new(&f32s(&[1.0; 6]), &[6], rlmesh::DType::Float32).unwrap(),
+    );
+    let mut counted = Vec::new();
+    for _ in 0..10 {
+        let (_, _, _, truncated, info) = remote
+            .step_async(rlmesh::Value::Dict(action.clone()))
+            .await
+            .unwrap();
+        counted.push((truncated, info.get("completed_episodes").cloned()));
+    }
+    assert_eq!(
+        counted[8..],
+        [
+            (false, Some(rlmesh::Value::Int(0))),
+            (true, Some(rlmesh::Value::Int(1))),
+        ]
+    );
+    drop(remote);
+    cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_robot_whose_startup_fails_leaves_its_name_free_to_rebind() {
     let host = rlmesh::lockstep::bind(":0/host").await.unwrap();
     let address = format!("{}/ur10e", host.address().rsplit_once('/').unwrap().0);

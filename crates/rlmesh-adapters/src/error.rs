@@ -1,4 +1,4 @@
-pub use rlmesh_session_core::spec::role::{Error as AdapterResolutionError, ErrorCode};
+pub use crate::role::{Error as AdapterResolutionError, ErrorCode};
 
 /// A resolved plan could not be applied to a concrete observation or
 /// action value (missing keys, malformed shapes, unsupported dtypes).

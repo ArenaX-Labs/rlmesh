@@ -11,7 +11,6 @@
 //!
 //! [robots.gimbal-1]
 //! device = "laptop-josh"      # "local": this machine
-//! board_id = "0011223344556677"
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,10 +53,10 @@ pub struct Table {
 pub struct Entry {
     /// Its static X25519 public key, base32.
     pub public_key: String,
-    /// What it is (`machine`, `board`, `browser`), as pairing records it.
+    /// What it is (`machine`), as pairing records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// The robot name a board was provisioned under, which it may pin.
+    /// The name it gave when it paired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// `observer`, `scripted`, `model` or `operator`.
@@ -69,7 +68,8 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<Vec<String>>,
     /// `embodiment`, `controller` (an observer always may attach); by its kind when
-    /// absent: a board embodies, a browser controls, a machine does both.
+    /// absent: a machine (or an entry of no kind) does both, and another kind is
+    /// refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
     /// The day (`YYYY-MM-DD`, UTC) from which it may no longer attach; it never
@@ -84,10 +84,6 @@ pub struct Entry {
 pub struct Pin {
     /// The device that embodies it.
     pub device: String,
-    /// A tethered board's id behind that device, 16 hex digits: the host refuses a
-    /// `DeclareParts` from another board.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board_id: Option<String>,
 }
 
 /// The class a `max_priority` names (`None`: observer).
@@ -100,17 +96,6 @@ pub fn class(name: &str) -> Result<Option<PriorityClass>> {
         "safety" => bail!("safety is reserved for the robot's own machine (local)"),
         other => bail!("max_priority {other:?}: observer, scripted, model or operator"),
     })
-}
-
-fn board_id(hex: &str) -> Option<[u8; 8]> {
-    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut id = [0; 8];
-    for (i, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(id)
 }
 
 fn role(name: &str) -> Result<Role> {
@@ -206,9 +191,12 @@ impl Entry {
         access.roles = match &self.roles {
             Some(roles) => roles.iter().map(|r| role(r)).collect::<Result<_>>()?,
             None => match self.kind.as_deref() {
-                Some("board") => vec![Role::Embodiment],
-                Some("browser") => vec![Role::Controller],
-                _ => vec![Role::Embodiment, Role::Controller],
+                #[cfg(feature = "gateway")]
+                Some(rlmesh_session::auth::pairing::BROWSER) => vec![Role::Controller],
+                None | Some(rlmesh_session::auth::pairing::MACHINE) => {
+                    vec![Role::Embodiment, Role::Controller]
+                }
+                Some(kind) => bail!("kind {kind:?} has no default roles: list its roles"),
             },
         };
         access.roles.push(Role::Observer);
@@ -262,48 +250,25 @@ impl Table {
         let mut pins = BTreeMap::new();
         for (robot, pin) in &self.robots {
             let name = ParticipantId::new(robot).with_context(|| format!("{DEVICES}: {robot}"))?;
-            let board_id = pin
-                .board_id
-                .as_ref()
-                .map(|id| {
-                    board_id(id).with_context(|| {
-                        format!("{DEVICES}: robot {robot}: board_id {id:?} is not 16 hex digits")
-                    })
-                })
-                .transpose()?;
             pins.insert(
                 name,
                 HostPin {
                     device: pin.device.clone(),
-                    board_id,
                 },
             );
         }
         Ok((devices, pins))
     }
 
-    /// Whether `device`'s first embodiment of the unpinned `robot` pins it:
-    /// `local`, a board under its own provisioned name, or a device with the
-    /// operator verb.
-    pub fn may_pin(&self, robot: &str, device: &str) -> bool {
+    /// Whether `device`'s first embodiment of an unpinned robot pins it:
+    /// `local`, or a device with the operator verb.
+    pub fn may_pin(&self, device: &str) -> bool {
         if device == LOCAL_DEVICE {
             return true;
         }
-        self.devices.get(device).is_some_and(|entry| {
-            let board =
-                entry.kind.as_deref() == Some("board") && entry.name.as_deref() == Some(robot);
-            board || entry.access().is_ok_and(|a| a.verbs.contains(&Verb::Arm))
-        })
-    }
-
-    /// Whether `device` may be a satellite: a paired machine (not a board or a
-    /// browser) with the `arm` verb.
-    #[cfg(feature = "fleet")]
-    pub fn may_host(&self, device: &str) -> bool {
-        self.devices.get(device).is_some_and(|entry| {
-            matches!(entry.kind.as_deref(), None | Some("machine"))
-                && entry.access().is_ok_and(|a| a.verbs.contains(&Verb::Arm))
-        })
+        self.devices
+            .get(device)
+            .is_some_and(|entry| entry.access().is_ok_and(|a| a.verbs.contains(&Verb::Arm)))
     }
 
     /// A device id for a new device called `name`: its characters outside
@@ -408,10 +373,7 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
                 )?;
             }
             for (robot, pin) in &table.robots {
-                match &pin.board_id {
-                    Some(board) => writeln!(stdout, "robot {robot}: {} board {board}", pin.device)?,
-                    None => writeln!(stdout, "robot {robot}: {}", pin.device)?,
-                }
+                writeln!(stdout, "robot {robot}: {}", pin.device)?;
             }
         }
         DevicesCommand::Allow {
@@ -444,12 +406,7 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
             Ok(())
         })?,
         DevicesCommand::Revoke { device } => edit(&dir, |table| table.revoke(device))?,
-        DevicesCommand::Move {
-            robot,
-            to,
-            board_id,
-            no_board_id,
-        } => edit(&dir, |table| {
+        DevicesCommand::Move { robot, to } => edit(&dir, |table| {
             if to != LOCAL_DEVICE && !table.devices.contains_key(to) {
                 bail!("{to} is not in {DEVICES}");
             }
@@ -458,9 +415,6 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
                 .get_mut(robot)
                 .with_context(|| format!("{robot} is not pinned"))?;
             pin.device.clone_from(to);
-            if board_id.is_some() || *no_board_id {
-                pin.board_id.clone_from(board_id);
-            }
             Ok(())
         })?,
         DevicesCommand::Unpin { robot } => edit(&dir, |table| {
@@ -470,9 +424,6 @@ pub fn devices(args: &DevicesArgs, stdout: &mut impl Write) -> Result<()> {
                 .with_context(|| format!("{robot} is not pinned"))?;
             Ok(())
         })?,
-        DevicesCommand::Provision { port, name, max } => {
-            crate::provision::provision(&dir, port, name, max.as_deref(), stdout)?;
-        }
     }
     Ok(())
 }
@@ -504,6 +455,38 @@ mod tests {
         assert_eq!(ids, ["new"], "the expired device is dropped");
         table.devices.get_mut("new").expect("new").expires = Some("someday".into());
         assert!(table.host().is_err(), "a bad date is refused");
+    }
+
+    #[test]
+    fn only_a_machine_or_a_gateway_browser_has_default_roles() {
+        let access = |kind: &str| {
+            Entry {
+                public_key: String::new(),
+                kind: Some(kind.into()),
+                name: None,
+                max_priority: "model".into(),
+                parts: None,
+                verbs: None,
+                roles: None,
+                expires: None,
+            }
+            .access()
+            .map(|a| a.roles)
+        };
+        assert_eq!(
+            access("machine").expect("machine"),
+            [Role::Embodiment, Role::Controller, Role::Observer]
+        );
+        assert!(access("robot").is_err());
+        let browser = access("browser");
+        if cfg!(feature = "gateway") {
+            assert_eq!(
+                browser.expect("browser"),
+                [Role::Controller, Role::Observer]
+            );
+        } else {
+            assert!(browser.is_err());
+        }
     }
 
     #[test]

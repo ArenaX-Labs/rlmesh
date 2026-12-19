@@ -213,26 +213,22 @@ pub struct EnvServerOptions {
 }
 
 /// The Rust- and C-only fields of a model serve, reached through
-/// [`ModelServeOptions::ext`](crate::ModelServeOptions::ext).
+/// [`ModelServeOptions::ext`](crate::ModelServeOptions::ext). Rust has none.
 #[derive(Clone, Debug, Default)]
-pub struct ModelServeOptions {
-    /// How many Join-stream requests the served model processes at once per connection;
-    /// `None` is the build's default cap. `Some(0)` is the ValueError class.
-    pub predict_concurrency: Option<usize>,
-}
+pub struct ModelServeOptions {}
 
 /// `EnvTags` from its wire JSON (the form
-/// [`EnvTags::to_dict`](crate::adapters::EnvTags::to_dict) writes), checked for unknown
-/// fields.
+/// [`SpecMetadata::to_dict`](crate::adapters::SpecMetadata::to_dict) writes), checked for
+/// unknown fields.
 pub fn env_tags_from_json(json: &str) -> Result<crate::adapters::EnvTags> {
-    crate::adapters::EnvTags::from_json(json)
+    crate::adapters::SpecMetadata::from_json(json)
 }
 
 /// `ModelSpec` from its wire JSON (the form
-/// [`ModelSpec::to_dict`](crate::adapters::ModelSpec::to_dict) writes), checked for
+/// [`SpecMetadata::to_dict`](crate::adapters::SpecMetadata::to_dict) writes), checked for
 /// unknown fields.
 pub fn model_spec_from_json(json: &str) -> Result<crate::adapters::ModelSpec> {
-    crate::adapters::ModelSpec::from_json(json)
+    crate::adapters::SpecMetadata::from_json(json)
 }
 
 /// Partial reset: reset the listed lanes (an empty slice resets all of them; a per-lane
@@ -244,8 +240,8 @@ pub fn reset_lanes(
     seed: Option<crate::VectorSeed>,
     options: Option<&crate::InfoDict>,
 ) -> Result<(Value, crate::InfoDict)> {
-    crate::run::drive::refuse_in_async_context("reset_lanes")?;
-    crate::run::drive::block_on_library(crate::env::client::reset_lanes_in(
+    crate::drive::refuse_in_async_context("reset_lanes")?;
+    crate::drive::block_on_library(crate::env::client::reset_lanes_in(
         env,
         env_indices,
         seed,
@@ -260,7 +256,7 @@ pub async fn reset_lanes_async(
     seed: Option<crate::VectorSeed>,
     options: Option<&crate::InfoDict>,
 ) -> Result<(Value, crate::InfoDict)> {
-    crate::run::drive::in_library(crate::env::client::reset_lanes_in(
+    crate::drive::in_library(crate::env::client::reset_lanes_in(
         env,
         env_indices,
         seed,
@@ -358,8 +354,10 @@ impl Drop for CancelSubscription {
     }
 }
 
-/// Register a trusted custom-input entrypoint for subsequent adapter resolves.
-/// Re-registering replaces it; existing routes retain their transform.
+/// Register the callback a spec names, for subsequent adapter resolves: a custom input's
+/// `transform`, or a custom encoding's `from_base` or `to_base`. A registered name runs
+/// without `trust_entrypoints`, since this process supplied its code. Re-registering replaces
+/// it; existing routes retain their transform.
 pub fn register_entrypoint(name: &str, transform: crate::adapters::ObsTransform) -> Result<()> {
     crate::adapters::register(name, transform)
 }
@@ -378,13 +376,13 @@ pub fn unregister_entrypoint(
 pub use crate::address::ConnectAddress;
 
 #[cfg(test)]
-mod cancellation_regressions {
+mod tests {
     use super::*;
 
     #[test]
     fn completion_observes_a_firing_without_polling_and_detaches_atomically() {
         let token = CancelToken::new();
-        let watch = crate::run::drive::CancelWatch::start(
+        let watch = crate::drive::CancelWatch::start(
             vec![token.clone()],
             tokio_util::sync::CancellationToken::new(),
         )
@@ -401,7 +399,7 @@ mod cancellation_regressions {
         let token = CancelToken::new();
         let subscription = token.subscribe();
         token.cancel();
-        let result = crate::run::drive::CancelWatch::from_subscriptions(
+        let result = crate::drive::CancelWatch::from_subscriptions(
             vec![subscription],
             tokio_util::sync::CancellationToken::new(),
         );
@@ -415,7 +413,7 @@ mod cancellation_regressions {
     #[test]
     fn idle_cancel_after_a_finished_call_is_pending_even_before_its_watcher_exits() {
         let token = CancelToken::new();
-        let watch = crate::run::drive::CancelWatch::start(
+        let watch = crate::drive::CancelWatch::start(
             vec![token.clone()],
             tokio_util::sync::CancellationToken::new(),
         )

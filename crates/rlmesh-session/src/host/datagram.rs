@@ -1,7 +1,7 @@
 //! The host's datagram path ([`DatagramRelay`]): a robot's realtime parts
 //! between the host and its board over UDP, instead of the session's TCP
 //! links, where one lost frame holds back everything behind it until it is
-//! sent again (see [`rlmesh_session_core::datagram`]).
+//! sent again (see [`rlmesh_protocol::datagram`]).
 //!
 //! The host is the relay. Down, it subscribes to each routed part's chunk key and forwards the
 //! sealed bytes in a datagram, newest only: a chunk that finds the previous one still waiting for
@@ -19,19 +19,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use rlmesh_session_core::auth::Keyring;
-use rlmesh_session_core::auth::keyring::StreamWindows;
-use rlmesh_session_core::crypto::Kind as SealedKind;
-use rlmesh_session_core::datagram::{
+use rlmesh_protocol::auth::Keyring;
+use rlmesh_protocol::auth::keyring::StreamWindows;
+use rlmesh_protocol::crypto::Kind as SealedKind;
+use rlmesh_protocol::datagram::{
     self, Arrivals, Header, Kind, Latest, Learned, MAX_RECEIVED, RouteIds,
 };
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
+use zenoh::Wait;
 
 use crate::host::lock;
-use crate::host::peer::Peer;
+use crate::host::state::PeerSeal;
 use crate::metrics::RelayTiming;
 use crate::wire::{ChannelId, DatagramOffer, DatagramStats, ParticipantId};
 
@@ -75,7 +76,6 @@ enum Route {
 
 pub(super) struct Down {
     pub(super) id: u16,
-    pub(super) channel: ChannelId,
     /// The newest datagram the socket had no room for.
     waiting: Mutex<Latest<(Vec<u8>, SocketAddr, Instant)>>,
     /// A chunk too large for a datagram arrived: the part goes back to the
@@ -95,10 +95,9 @@ pub(super) struct Up {
 
 pub(super) struct RobotPath {
     pub(super) robot: ParticipantId,
-    pub(super) generation: u32,
     pub(super) probe: u16,
     probe_key: String,
-    peer: Arc<Peer>,
+    seal: PeerSeal,
     host_keys: Arc<Mutex<Keyring>>,
     state: Mutex<PathState>,
 }
@@ -152,9 +151,9 @@ impl RobotPath {
         }
     }
 
-    pub(super) fn probe_age(&self, now: Instant) -> Option<std::time::Duration> {
-        let state = lock(&self.state);
-        state.last_probe.map(|at| now.saturating_duration_since(at))
+    /// Measured on real time: the relay stamps a probe as it arrives.
+    pub(super) fn probe_age(&self) -> Option<std::time::Duration> {
+        lock(&self.state).last_probe.map(|at| at.elapsed())
     }
 
     pub(super) fn fall_back(&self) {
@@ -172,7 +171,7 @@ impl RobotPath {
     fn open_probe(&self, payload: &[u8]) -> bool {
         let mut msg = payload.to_vec();
         matches!(
-            lock(&self.peer.up).open(&self.probe_key, &mut msg),
+            self.seal.open(&self.probe_key, &mut msg),
             Ok(opened) if opened.header.kind == SealedKind::DatagramProbe
         )
     }
@@ -332,18 +331,17 @@ impl DatagramRelay {
     pub(super) fn add_robot(
         &self,
         robot: ParticipantId,
-        peer: Arc<Peer>,
+        seal: PeerSeal,
         probe_key: String,
         host_keys: Arc<Mutex<Keyring>>,
     ) -> Option<Arc<RobotPath>> {
         let mut routes = lock(&self.inner.routes);
         let probe = routes.ids.take()?;
         let path = Arc::new(RobotPath {
-            generation: peer.identity.generation,
             robot,
             probe,
             probe_key,
-            peer,
+            seal,
             host_keys,
             state: Mutex::new(PathState {
                 to: Learned::default(),
@@ -361,7 +359,7 @@ impl DatagramRelay {
         Some(path)
     }
 
-    pub(super) async fn add_down(
+    pub(super) fn add_down(
         &self,
         path: &Arc<RobotPath>,
         channel: ChannelId,
@@ -371,7 +369,6 @@ impl DatagramRelay {
         let id = lock(&self.inner.routes).ids.take()?;
         let down = Arc::new(Down {
             id,
-            channel,
             waiting: Mutex::default(),
             oversize: Mutex::default(),
             subscriber: Mutex::default(),
@@ -392,7 +389,7 @@ impl DatagramRelay {
                     }
                 }
             })
-            .await;
+            .wait();
         let subscriber = match subscriber {
             Ok(subscriber) => subscriber,
             Err(err) => {
@@ -605,5 +602,23 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_udp_only_keeps_boards_on_the_datagram_path_whatever_it_loses() {
+        let strict: Vec<bool> = BoardData::NAMES
+            .iter()
+            .map(|name| {
+                BoardData::parse(name, "--board-data")
+                    .expect("a name")
+                    .strict()
+            })
+            .collect();
+        assert_eq!(strict, [false, false, true]);
     }
 }

@@ -13,7 +13,7 @@ fn published() -> DriverDefaults {
 #[tokio::test]
 async fn the_driver_applies_the_defaults_the_env_published_not_its_own_row() {
     let env = TestEnv {
-        final_info: Some(meta_map("won", meta_value::Kind::Bool(true))),
+        final_info: Some(meta_map("won", MetaValue::Bool(true))),
         ..Default::default()
     };
     let mut spec = trial_spec(1, &["slot"]);

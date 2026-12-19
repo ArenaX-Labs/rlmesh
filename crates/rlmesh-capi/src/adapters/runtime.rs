@@ -27,7 +27,7 @@ fn value_call(f: TransformFn, user: usize, input: Value) -> rlmesh::Result<Value
     let status = unsafe { f(user as *mut c_void, &input, &mut out) };
     let value = unsafe { ffi::take(out) };
     if status != 0 {
-        return Err(ffi::callback_error("context"));
+        return Err(ffi::callback_error("context", status));
     }
     value.ok_or_else(|| rlmesh::Error::Type("callback returned no Value".into()))
 }
@@ -114,15 +114,6 @@ transform!(
     rlmesh_obs_transform_equals,
     rlmesh_obs_transform_hash
 );
-transform!(
-    RLMeshRotationTransform,
-    RotationTransform,
-    rlmesh_rotation_transform_new,
-    rlmesh_rotation_transform_clone,
-    rlmesh_rotation_transform_free,
-    rlmesh_rotation_transform_equals,
-    rlmesh_rotation_transform_hash
-);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshAdapterVtable {
@@ -156,8 +147,9 @@ impl AdapterBase for CustomAdapter {
     fn reset(&mut self) -> rlmesh::Result<()> {
         if let Some(f) = self.v.reset {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            if unsafe { f(self.owner.user as *mut c_void) } != 0 {
-                return Err(ffi::callback_error("context"));
+            let status = unsafe { f(self.owner.user as *mut c_void) };
+            if status != 0 {
+                return Err(ffi::callback_error("context", status));
             }
         }
         Ok(())
@@ -166,8 +158,9 @@ impl AdapterBase for CustomAdapter {
         if let Some(f) = self.v.observe {
             let raw = RLMeshValue::new(raw);
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            if unsafe { f(self.owner.user as *mut c_void, &raw) } != 0 {
-                return Err(ffi::callback_error("context"));
+            let status = unsafe { f(self.owner.user as *mut c_void, &raw) };
+            if status != 0 {
+                return Err(ffi::callback_error("context", status));
             }
         }
         Ok(())
@@ -176,8 +169,9 @@ impl AdapterBase for CustomAdapter {
         if let Some(f) = self.v.explain {
             let mut out = std::ptr::null();
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            if unsafe { f(self.owner.user as *mut c_void, &mut out) } != 0 {
-                return Err(ffi::callback_error("context"));
+            let status = unsafe { f(self.owner.user as *mut c_void, &mut out) };
+            if status != 0 {
+                return Err(ffi::callback_error("context", status));
             }
             return unsafe { required(out, "explain text") }
                 .map_err(|e| rlmesh::Error::Type(e.message));

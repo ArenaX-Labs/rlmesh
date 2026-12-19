@@ -1,4 +1,4 @@
-"""Enter the scoped C# toolchain; caller owns the shared heavy-job lock."""
+"""Enter the scoped C# toolchain."""
 
 import os
 import pathlib
@@ -30,19 +30,8 @@ def main():
         commands.append(["test.py"])
     if mode == "generate":
         commands.append(["interop.py", *extra])
-    if mode in ("pack", "upm"):
-        commands.append(["package.py", mode, *extra])
-    if mode in ("package-test", "aot", "bench"):
-        commands.append(
-            [
-                {
-                    "package-test": "package_test.py",
-                    "aot": "harness.py",
-                    "bench": "benchmark.py",
-                }[mode],
-                *extra,
-            ]
-        )
+    if mode in ("aot", "bench"):
+        commands.append([{"aot": "harness.py", "bench": "benchmark.py"}[mode], *extra])
     if not commands:
         raise SystemExit(f"unknown C# task: {mode}")
     for script, *args in commands:

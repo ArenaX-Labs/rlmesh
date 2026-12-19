@@ -1,6 +1,6 @@
 //! A borrowed local env behind a `'static` stand-in.
 
-use super::drive::CallerPort;
+use crate::drive::CallerPort;
 use crate::spaces::Space;
 use crate::{Env, InfoDict, Metadata, Result, Value, VectorEnv, VectorSeed};
 
@@ -62,6 +62,12 @@ impl Env for LentEnv {
     fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
         self.port
             .call_blocking(move |side| side.env()?.step(action))
+    }
+
+    fn plan(&mut self, actions: &[Value]) -> Result<()> {
+        let actions = actions.to_vec();
+        self.port
+            .call_blocking(move |side| side.env()?.plan(&actions))
     }
 
     fn render(&mut self) -> Result<Option<Value>> {

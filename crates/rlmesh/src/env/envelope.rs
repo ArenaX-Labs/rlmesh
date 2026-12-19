@@ -54,8 +54,9 @@ pub(crate) fn env_envelope(
         "package_version": crate::VERSION,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "protocol_generation": rlmesh_proto::PROTOCOL_GENERATION,
+        "protocol_generation": rlmesh_session::wire::version::PROTOCOL_GENERATION,
         "session_wire_revision": rlmesh_session::wire::version::WIRE_REVISION,
+        "pair_suites": crate::pair_suites(),
         "workflow_edition": workflow_edition,
     });
     if let Some(object) = runtime.as_object_mut() {

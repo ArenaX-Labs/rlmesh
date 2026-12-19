@@ -1,17 +1,18 @@
 //! The model side of the loop: planning which waiting groups predict next,
 //! the predict in flight, and applying the frames it returns.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use futures::stream::FuturesUnordered;
+use tokio::time::Instant;
 
 use super::model_calls::predict_grouped;
-use super::telemetry::{SRC_PREDICT, leaf_bytes, observation_bytes, record_op};
+use super::telemetry::{
+    SRC_PREDICT, leaf_bytes, observation_bytes, record_chunk_delays, record_op,
+};
 use super::{
-    EnvPhase, Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState,
-    RuntimeDriver, RuntimeEnv, RuntimeError,
+    Group, LaneAction, PeerReport, PredictFuture, PredictOutcome, PredictState, RuntimeDriver,
+    RuntimeEnv, RuntimeError,
 };
 use crate::model::handler::ModelHandler;
 use crate::run::runtime::state::RouteState;
@@ -68,10 +69,9 @@ where
         let mut metas = Vec::with_capacity(chosen.len());
         let mut step = 0;
         for gid in chosen {
-            let PredictState::Wanted(msg) = std::mem::replace(
-                &mut groups[gid].predict,
-                PredictState::InFlight { stale: false },
-            ) else {
+            let PredictState::Wanted(msg) =
+                std::mem::replace(&mut groups[gid].predict, PredictState::InFlight)
+            else {
                 unreachable!("only waiting groups are planned")
             };
             step = step.max(state.snapshot_at(&groups[gid].positions).step);
@@ -85,6 +85,7 @@ where
                     .collect();
                 state.mark_predicted(&positions);
             }
+            groups[gid].predict_step = msg.step;
             metas.push((gid, observation_bytes(&msg)));
             requests.push(msg);
         }
@@ -97,10 +98,11 @@ where
             timeout,
         );
         let model = Arc::clone(&self.model);
+        let stages = Arc::clone(&self.stages);
         let contract = Arc::clone(&self.contract);
         Box::pin(async move {
             let started = Instant::now();
-            let predicted = predict_grouped(&model, &contract, requests);
+            let predicted = predict_grouped(&model, &stages, &contract, requests);
             let result = match tokio::time::timeout(timeout, predicted).await {
                 Ok(results) => Ok(results),
                 Err(_) => Err(timeout_error),
@@ -161,49 +163,106 @@ where
                     state.model_component_id()
                 )));
             }
-            let group = &mut groups[gid];
-            group.pending_predict += rpc;
-            if !group.per_lane.is_empty() {
-                group.predict = PredictState::None;
-                let lanes = std::mem::take(&mut group.predict_lanes);
-                for frame in prediction.frames {
-                    let frame = Arc::new(frame);
-                    for (row, &lane) in lanes.iter().enumerate() {
-                        group.per_lane[lane].replay.push_back(LaneAction {
-                            frame: Arc::clone(&frame),
-                            rows: lanes.len(),
-                            row,
-                        });
-                    }
-                }
-            } else {
-                let frames = VecDeque::from(prediction.frames);
-                group.predict = match std::mem::replace(&mut group.predict, PredictState::None) {
-                    PredictState::InFlight { stale: true } => {
-                        if group.phase == EnvPhase::Ready && group.replay.is_empty() {
-                            self.latest_request(group, telemetry)
-                                .map_or(PredictState::None, PredictState::Wanted)
-                        } else {
-                            PredictState::None
-                        }
-                    }
-                    PredictState::InFlight { stale: false } => {
-                        if group.replay.is_empty() {
-                            group.replay = frames;
-                            PredictState::None
-                        } else {
-                            PredictState::Ready(frames)
-                        }
-                    }
-                    other => other,
-                };
-            }
             self.pending_evictions.extend(
                 self.held_evictions
                     .extract_if(.., |(held, _)| *held == gid)
                     .map(|(_, id)| id),
             );
+            let group = &mut groups[gid];
+            group.pending_predict += rpc;
+            if !matches!(group.predict, PredictState::InFlight) {
+                continue;
+            }
+            group.predict = PredictState::None;
+            let mut frames = prediction.frames;
+            let returned = frames.len();
+            let in_phase = self.in_phase(group);
+            if self.scheduled && !in_phase {
+                frames.truncate(self.schedule.replan_every() as usize);
+            }
+            let executed = frames.len() as u64;
+            let mut delays = Vec::new();
+            if group.per_lane.is_empty() {
+                let latency = u64::from(self.schedule.latency());
+                let first = group.chunks.in_flight().is_some_and(|plan| plan.start == 0);
+                if first && self.deliver_history && latency > 0 && executed <= latency {
+                    return Err(short_first_chunk(state, executed, latency));
+                }
+                if let Some(plan) = group.chunks.receive(executed) {
+                    delays.push(plan.delay());
+                    if frames.len() < returned {
+                        group.cut_start = group
+                            .predict_step
+                            .map(|step| step + (plan.delay() + executed) as i64);
+                    }
+                    group.replay.extend(frames);
+                }
+            } else {
+                let lanes = std::mem::take(&mut group.predict_lanes);
+                let observed = group.predict_step;
+                let latency = u64::from(self.schedule.latency());
+                let mut short = None;
+                let live: Vec<(usize, usize, usize)> = lanes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, &lane)| {
+                        let state = &mut group.per_lane[lane];
+                        let first = state.chunks.in_flight().is_some_and(|plan| plan.start == 0);
+                        let length = match state.chunks.in_flight() {
+                            Some(plan) if in_phase => {
+                                let end = self.schedule.lane_chunk_end(
+                                    state.reset_tick,
+                                    plan.start,
+                                    self.deliver_history,
+                                    executed,
+                                );
+                                end - (state.reset_tick + plan.start)
+                            }
+                            _ => executed,
+                        }
+                        .min(executed);
+                        if first && self.deliver_history && latency > 0 && length <= latency {
+                            short = Some(length);
+                        }
+                        let plan = state.chunks.receive(length)?;
+                        delays.push(plan.delay());
+                        if length < executed {
+                            state.cut_start =
+                                observed.map(|step| step + (plan.delay() + length) as i64);
+                        }
+                        Some((row, lane, length as usize))
+                    })
+                    .collect();
+                if let Some(length) = short {
+                    return Err(short_first_chunk(state, length, latency));
+                }
+                let frames: Vec<Arc<Vec<bytes::Bytes>>> =
+                    frames.into_iter().map(Arc::new).collect();
+                for &(row, lane, length) in &live {
+                    for frame in frames.iter().take(length) {
+                        group.per_lane[lane].replay.push_back(LaneAction {
+                            frame: Arc::clone(frame),
+                            rows: lanes.len(),
+                            row,
+                        });
+                    }
+                }
+            }
+            if self.schedule.latency() > 0 {
+                record_chunk_delays(telemetry, &delays);
+            }
         }
         Ok(())
     }
+}
+
+/// A history model's first chunk no longer than the latency: its next chunk would read the
+/// reset observation again.
+fn short_first_chunk(state: &RouteState, length: u64, latency: u64) -> RuntimeError {
+    RuntimeError::Protocol(format!(
+        "model endpoint {} returned {length} actions for an episode's first chunk at a latency \
+         of {latency} ticks: a model that reads observation history needs more than {latency}, \
+         or its next chunk would read the reset observation again",
+        state.model_component_id()
+    ))
 }

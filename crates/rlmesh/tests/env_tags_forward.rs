@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{CATALOG_MODEL_SPEC, CatalogEnv, catalog_tags};
-use rlmesh::adapters::ModelSpec;
+use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
 use rlmesh::{DType, Model, ModelOptions, RunOptions, Tensor};
 use rlmesh_spaces::AutoresetMode;
@@ -26,7 +26,9 @@ fn run_against(tags: &serde_json::Value) -> rlmesh::Result<usize> {
         .enable_all()
         .build()
         .unwrap();
-    let binding = rt.block_on(rlmesh::lockstep::bind(":0/catalog")).unwrap();
+    let binding = rt
+        .block_on(rlmesh::lockstep::bind_env(":0/catalog", false))
+        .unwrap();
     let address = binding.address();
     rt.spawn(binding.serve(
         Arc::new(CatalogEnv::new(1, AutoresetMode::Disabled, false).with_tags(tags)),

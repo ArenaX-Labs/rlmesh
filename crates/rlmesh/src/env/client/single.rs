@@ -2,7 +2,7 @@
 
 use super::client_core::{EnvClientCore, cancellable, connect_core, teardown};
 use super::{Lendable, RemoteEnvOptions, Shared};
-use crate::run::drive::{block_on_library, in_library, refuse_in_async_context};
+use crate::drive::{block_on_library, in_library, refuse_in_async_context};
 use crate::spaces::{Space, SpaceSpec};
 use crate::{EnvContract, Error, InfoDict, Metadata, Result, Value};
 
@@ -44,6 +44,8 @@ impl RemoteEnv {
 
     /// Dial and handshake. Invalid options are the ValueError class, a dial
     /// failure the ConnectionError class, a refused handshake the
+    /// ProtocolException class, and a connect that runs out of time the
+    /// TimeoutError class. An endpoint with more than one env is refused.
     pub fn new(options: RemoteEnvOptions) -> Result<RemoteEnv> {
         refuse_in_async_context("RemoteEnv::new")?;
         block_on_library(Self::new_in(options))
@@ -118,7 +120,10 @@ impl RemoteEnv {
     }
 
     /// Apply one action: `(observation, reward, terminated, truncated,
-    /// info)`; `info` carries `episode_ids` and `completed_episodes`.
+    /// info)`; `info` carries `episode_ids` and `completed_episodes` (`1` on
+    /// the step that ends an episode, else `0`, including a step after the
+    /// end; through a robot's Gym view, `1` on every step the robot reports
+    /// terminated or truncated).
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;

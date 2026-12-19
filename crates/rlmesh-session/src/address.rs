@@ -24,19 +24,36 @@
 //! `local`. A process joining a host on this machine without the key uses rlmeshd's
 //! ([`LOCAL_KEY`] in [`daemon_dir`], 0600), so one user's scripts meet by name at the
 //! daemon.
+//!
+//! **One spelling.** The secret and the host key are each 52 characters of lowercase unpadded
+//! base32 (`a-z2-7`, the last character's spare bits zero), exactly as printed; an uppercase or
+//! otherwise different spelling of the same bytes is refused.
+//!
+//! **Key extensions.** After the host key, a key may carry up to eight extension fields,
+//! `#{secret}.{host}.{field}…`, so a later release can add to an address that this one still
+//! reads. A field is `{marker}{tag}{value}`: the marker `c` (critical) or `n` (non-critical),
+//! a two-character tag of `a-z2-7`, and a value that is the lowercase unpadded base32 of up to
+//! 160 bytes (at most 256 characters), so a value can hold any bytes, `host:port` and
+//! `[::1]:7447` included, in characters a shell, a URL and an environment variable all pass
+//! unchanged. Tags are distinct and in ascending order, so each key has one text; the whole key
+//! is at most 1,024 characters. A build ignores a non-critical field it does not know and
+//! refuses a key with a critical one it does not know, naming its tag. No extension is defined
+//! yet. Example: `#{secret}.{host}.naanrqweorxgq2do` (tag `aa`, non-critical, value
+//! `lab:7447`). Everything after `#`, extensions included, is a secret: [`redact`] and
+//! [`redact_text`] leave all of it out.
 
 mod credentials;
 mod host_keys;
 mod hosting;
 
-#[cfg(feature = "fleet")]
-pub use credentials::remember_credential;
+pub(crate) use host_keys::KeyFile;
+pub(crate) use hosting::{open_listener_tuned, open_one_link};
+
 pub use credentials::{LOCAL_KEY, STATE_DIR_VAR, credential, daemon_dir, link_auth, write_private};
 #[cfg(feature = "record")]
 pub use hosting::host_recording_at;
 pub use hosting::{
-    HostingOptions, Placed, connect, host_at, host_at_with, open_listener, open_listener_with,
-    place, place_with,
+    HostingOptions, Placed, connect, host_at, host_at_with, open_listener, place, place_with,
 };
 
 use std::fmt;
@@ -44,14 +61,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::str::FromStr;
 use std::time::Duration;
 
-pub use rlmesh_session_core::auth::AddressKey;
-use rlmesh_session_core::auth::address::{base32, unbase32};
-use rlmesh_session_core::auth::{Credential, HostIdentity};
+pub use rlmesh_protocol::auth::AddressKey;
+use rlmesh_protocol::auth::address::{base32, unbase32};
+use rlmesh_protocol::auth::{Credential, HostIdentity};
 use zeroize::Zeroizing;
 
 use crate::address::credentials::hosted_key;
-#[cfg(feature = "fleet")]
-use crate::address::credentials::remembered;
 use crate::address::host_keys::filed_key;
 use crate::address::hosting::{
     listening, local_host, local_host_keyed, open_client, or_not_session,
@@ -125,7 +140,7 @@ pub const HOST_IDENTITY_VAR: &str = "RLMESH_HOST_IDENTITY";
 pub fn launch_identity() -> Result<(Zeroizing<String>, AddressKey), SessionError> {
     let mut secrets = Zeroizing::new([[0_u8; 32]; 3]);
     for secret in secrets.iter_mut() {
-        rlmesh_session_core::crypto::Rng::fill_bytes(&mut crate::host::OsRng, secret)
+        rlmesh_protocol::crypto::Rng::fill_bytes(&mut crate::host::OsRng, secret)
             .map_err(|err| SessionError::Config(err.to_string()))?;
     }
     let text = Zeroizing::new(secrets.iter().map(base32).collect::<Vec<_>>().join("."));
@@ -158,7 +173,7 @@ pub fn launched_address(identity: &str, session: &str) -> Result<Address, Sessio
     Ok(address)
 }
 
-fn launched_identity() -> Result<Option<HostIdentity>, SessionError> {
+pub(crate) fn launched_identity() -> Result<Option<HostIdentity>, SessionError> {
     let Ok(text) = std::env::var(HOST_IDENTITY_VAR) else {
         return Ok(None);
     };
@@ -236,7 +251,9 @@ pub fn redact(text: &str) -> String {
 /// Free text (a container's log lines, a traceback) with every secret this
 /// crate makes left out: runs of 52 or more base32 characters, or a dotted
 /// group of them (address keys, [`HOST_IDENTITY_VAR`]'s text, link passwords),
-/// read `…`, as [`redact`] shows an address.
+/// read `…`, as [`redact`] shows an address. A dotted group that starts with an
+/// address key's two parts is left out whole, its extension fields included,
+/// however short.
 pub fn redact_text(text: &str) -> String {
     const SECRET_LEN: usize = 52;
     let secret = |run: &str| {
@@ -254,7 +271,8 @@ pub fn redact_text(text: &str) -> String {
         let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
         let token = &rest[..end];
         let runs: Vec<&str> = token.split('.').collect();
-        if runs.iter().all(|run| secret(run)) {
+        let keyed = runs.len() > 2 && secret(runs[0]) && secret(runs[1]);
+        if keyed || runs.iter().all(|run| secret(run)) {
             out.push('…');
         } else {
             let shown: Vec<&str> = runs
@@ -347,10 +365,12 @@ impl Address {
         }
         let (body, key) = split_key(trimmed.strip_prefix(SCHEME).unwrap_or(trimmed));
         let key = match key {
-            Some(key) => Some(
-                key.parse::<AddressKey>()
-                    .map_err(|_| invalid(text, "the key after # is not {secret}.{host key}"))?,
-            ),
+            Some(key) => Some(key.parse::<AddressKey>().map_err(|err| match err {
+                rlmesh_protocol::auth::address::AddressKeyError::Malformed => {
+                    invalid(text, "the key after # is not {secret}.{host key}")
+                }
+                other => invalid(text, format!("the key after #: {other}")),
+            })?),
             None => None,
         };
         let body = body.as_str();
@@ -582,7 +602,7 @@ pub struct SessionAddress {
     pub key: Option<AddressKey>,
     /// What its participants attach with, ahead of the key and any found
     /// by `base`: a paired machine's device key against the host its host
-    /// file names, or against a satellite's run host.
+    /// file names.
     pub credential: Option<Credential>,
 }
 
@@ -602,20 +622,10 @@ impl SessionAddress {
         })
     }
 
-    /// The credential its participants attach with: its own, else the one
-    /// this process was given for its session (`remember_credential`,
-    /// feature `fleet`), else see [`credential`].
+    /// The credential its participants attach with: its own, else see
+    /// [`credential`].
     pub fn credential(&self) -> Result<Credential, SessionError> {
         if let Some(credential) = self.credential.clone() {
-            return Ok(credential);
-        }
-        #[cfg(feature = "fleet")]
-        if let Some(credential) = remembered()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(self.base, self.session))
-            .cloned()
-        {
             return Ok(credential);
         }
         credential(self.base, self.key.as_ref())
@@ -672,7 +682,7 @@ fn resolve(text: &str, host: &str, port: u16) -> Result<SocketAddr, SessionError
         .ok_or_else(|| unresolved(std::io::ErrorKind::NotFound, "resolves to nothing".into()))
 }
 
-fn joinable(base: SocketAddr) -> SocketAddr {
+pub(crate) fn joinable(base: SocketAddr) -> SocketAddr {
     if base.ip().is_unspecified() {
         SocketAddr::from((Ipv4Addr::LOCALHOST, base.port()))
     } else {
@@ -775,14 +785,6 @@ impl SessionAddress {
         if self.credential.is_some() || self.key.is_some() || hosted_key(self.base).is_some() {
             return None;
         }
-        #[cfg(feature = "fleet")]
-        if remembered()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&(self.base, self.session))
-        {
-            return None;
-        }
         filed_key(self.base).ok().flatten().map(|filed| filed.path)
     }
 
@@ -869,15 +871,66 @@ impl SessionAddress {
         config.host_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
         finish(&mut config);
         config.credential = Some(self.credential()?);
-        Participant::attach(transport, config)
-            .await
-            .map_err(|err| match err {
+        let control = transport.control().clone();
+        let client = config.id.clone();
+        let attached = Participant::attach(transport, config);
+        let pair = self.pair_server_refusal(&control, client);
+        tokio::select! {
+            attached = attached => attached.map_err(|err| match err {
                 SessionError::NotServed(why) => SessionError::NotServed(format!(
                     "the host at {} cannot serve session {:?}: {why}",
                     self.base, self.name
                 )),
                 other => other,
-            })
+            }),
+            refusal = pair => Err(refusal),
+        }
+    }
+
+    /// Resolves, once an attach has waited [`hosting::PROBE_AFTER`], only if what answers this
+    /// session's handshake key is a pair channel server, with its refusal of a session's
+    /// handshake.
+    async fn pair_server_refusal(
+        &self,
+        control: &zenoh::Session,
+        client: ParticipantId,
+    ) -> SessionError {
+        use crate::wire::{ChannelHandshake, Profile, codec, keys::SessionKeys};
+        tokio::time::sleep(hosting::PROBE_AFTER).await;
+        let probe = codec::encode_channel_handshake(&ChannelHandshake {
+            client,
+            noise: Vec::new(),
+            profile: Profile::Session,
+            pair_revision: 0,
+            wire_revision: crate::wire::version::WIRE_REVISION,
+            server: None,
+            suite: 0,
+            offered_suites: Vec::new(),
+        });
+        let key = SessionKeys::new(&self.tenant, self.session).handshake();
+        if let Ok(replies) = control
+            .get(key)
+            .payload(probe)
+            .timeout(Duration::from_millis(500))
+            .await
+        {
+            while let Ok(reply) = replies.recv_async().await {
+                let Ok(sample) = reply.result() else {
+                    continue;
+                };
+                if let Ok(Err(refusal)) =
+                    codec::decode_handshake_reply(&sample.payload().to_bytes())
+                    && refusal.status == CtlStatus::Incompatible
+                {
+                    return SessionError::NotSession(format!(
+                        "the server at {} serves the pair channel an evaluation uses, not a robot \
+                         session: {}. Dial it as a pair client (rlmesh_session::channel)",
+                        self.base, refusal.message
+                    ));
+                }
+            }
+        }
+        std::future::pending().await
     }
 }
 
@@ -902,7 +955,7 @@ impl SessionAddress {
             } else {
                 deadline
             };
-            match open_client(self.base, self.link_auth(), until).await {
+            match open_client(self.base, self.link_auth(), until, false).await {
                 Err(
                     SessionError::Zenoh(_) | SessionError::Rejected(_) | SessionError::Timeout(..),
                 ) if until < deadline => {}

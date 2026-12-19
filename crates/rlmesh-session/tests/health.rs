@@ -17,7 +17,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 const EYE: &str = r#"{
     "eyes": {"kind": "joints", "names": ["pan", "tilt"], "fields": ["pos"], "hz": 500,
-             "command": "position", "safe": "hold", "hold_max_ms": 100}
+             "command": "position", "safe": "hold", "hold_max_ms": 1000}
 }"#;
 
 const TRACKER: &str = r#"{
@@ -57,6 +57,9 @@ impl World {
         let session = SessionId::new();
         let mut config = HostConfig::new(tenant.clone(), session);
         config.clock = SystemMonotonicClock.shared();
+        // With eye's hold_max: a starved tracker must not stop eye 2 before the prober takes it.
+        config.lease_grace = Duration::from_secs(1);
+        config.presence_grace = Duration::from_secs(2);
         config.health_log = None;
         let host = SessionHost::start(transport, config).await.expect("host");
         Self {
@@ -189,8 +192,15 @@ async fn an_observer_reads_every_link_and_each_robots_refusals_by_reason() {
             .expect("edge stats")
             .rejected(Rejection::InvalidValue)
     };
+    let started = Instant::now();
+    let mut sent = Vec::new();
     while refused(&two) == 0 {
-        prober
+        assert!(
+            started.elapsed() < WAIT,
+            "eye 2 refused no NaN chunk; the last send: {sent:?}; the edge: {:?}",
+            two.edge_stats("eyes")
+        );
+        sent = prober
             .send(
                 &[("two".into(), nan.clone())],
                 &[],

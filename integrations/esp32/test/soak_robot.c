@@ -450,7 +450,7 @@ int main(int argc, char** argv) {
     printf(rc == 0 ? "ok\n" : "FAIL\n");
     return rc;
   }
-  rlmesh_device_robot_config_t config = {address, NULL, NULL, 0, "eyes", kMap, 50, fill_random};
+  rlmesh_device_robot_config_t config = {address, "eyes", kMap, 50, fill_random};
   rlmesh_device_robot_t* robot = NULL;
   if (rlmesh_device_robot_new(&config, &robot) != RLMESH_DEVICE_OK) {
     fprintf(stderr, "rlmesh_device_robot_new failed\n");

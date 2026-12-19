@@ -1,0 +1,111 @@
+{
+  "action_space": {
+    "dtype": "float32",
+    "kind": "box",
+    "shape": [1]
+  },
+  "env_tags": {
+    "action": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    },
+    "observation": {
+      "fields": [
+        {
+          "dim": 3,
+          "encoding": null,
+          "range": null,
+          "role": "proprio/eef_pos"
+        },
+        {
+          "dim": 4,
+          "encoding": "quat_xyzw",
+          "range": null,
+          "role": "proprio/eef_rot"
+        }
+      ],
+      "type": "split"
+    }
+  },
+  "expect": {
+    "action": {
+      "data": [0.5],
+      "dtype": "float32",
+      "kind": "array",
+      "shape": [1]
+    },
+    "atol": 1e-6,
+    "payload": {
+      "data": {
+        "state": {
+          "data": [1.0, 2.0, 3.0, 0.21060240268707275, 0.4212048053741455, 0.6318072080612183],
+          "dtype": "float32",
+          "kind": "array",
+          "shape": [6]
+        }
+      },
+      "kind": "map"
+    }
+  },
+  "kind": "apply",
+  "model_output": {
+    "data": [0.5],
+    "dtype": "float32",
+    "kind": "array",
+    "shape": [1]
+  },
+  "model_spec": {
+    "input": {
+      "state": {
+        "components": [
+          "proprio/eef_pos",
+          {
+            "encoding": "axis_angle",
+            "role": "proprio/eef_rot"
+          }
+        ],
+        "dtype": "float32",
+        "type": "state"
+      }
+    },
+    "output": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    }
+  },
+  "observation": {
+    "data": {
+      "<obs>": {
+        "data": [
+          1.0, 2.0, 3.0, 0.1025978352085154, 0.2051956704170308, 0.3077935056255462,
+          0.9233805168766388
+        ],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [7]
+      }
+    },
+    "kind": "map"
+  },
+  "observation_space": {
+    "dtype": "float32",
+    "kind": "box",
+    "shape": [7]
+  }
+}

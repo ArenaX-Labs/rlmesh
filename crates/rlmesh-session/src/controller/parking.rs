@@ -1,0 +1,358 @@
+use std::sync::atomic::Ordering;
+
+use crate::wire::version::LEASE_HANDBACK;
+use crate::wire::{
+    AuthoritySnapshot, ChannelId, Command, CtlError, CtlReply, CtlStatus, Lease, LeaseToken,
+    ParticipantId, PriorityClass, ReasonCode,
+};
+use tracing::info;
+
+use crate::error::SessionError;
+use crate::participant::Participant;
+use crate::schedule::RunEvent;
+
+use super::Controller;
+use super::leases::Leases;
+use super::status::push_event;
+
+/// A part a higher class took from a controller, kept from it until
+/// [`Controller::resume`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parked {
+    /// The part, `robot:path`.
+    pub part: String,
+    /// Who took it.
+    pub by: ParticipantId,
+    /// Its class.
+    pub priority: PriorityClass,
+}
+
+impl Parked {
+    /// What happened, and the call that resumes it.
+    pub fn message(&self) -> String {
+        format!(
+            "{} was taken by {} at {:?}; this controller stays stopped until controller.resume()",
+            self.part, self.by, self.priority
+        )
+    }
+}
+
+/// Parts [`Controller::release_to`] handed back to the controller its leases
+/// took them from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandBack {
+    /// That controller.
+    pub to: ParticipantId,
+    /// The parts, `robot:path`.
+    pub parts: Vec<String>,
+    /// Whether it held every one of them again within the wait.
+    pub taken: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Taken {
+    pub(super) token: LeaseToken,
+    holder: ParticipantId,
+    priority: PriorityClass,
+}
+
+impl Leases {
+    pub(super) fn is_parked(&self, part: &str) -> bool {
+        self.parked().iter().any(|p| p.part == part)
+    }
+
+    pub(super) fn park(&self, snapshot: &AuthoritySnapshot, channel: ChannelId, by: &Lease) {
+        let parts = self.with_group(snapshot, channel);
+        let mut parked = self.parked();
+        for part in parts {
+            if parked.iter().any(|p| p.part == part) {
+                continue;
+            }
+            parked.push(Parked {
+                part,
+                by: by.holder.clone(),
+                priority: by.priority,
+            });
+        }
+    }
+
+    fn with_group(&self, snapshot: &AuthoritySnapshot, channel: ChannelId) -> Vec<String> {
+        let group = |c: ChannelId| {
+            let part = snapshot.part(c)?;
+            Some((part.owner.clone(), part.command.as_ref()?.group.clone()?))
+        };
+        let taken = group(channel);
+        self.group()
+            .channels()
+            .into_iter()
+            .filter(|c| *c == channel || (taken.is_some() && group(*c) == taken))
+            .map(|c| snapshot.part_name(c))
+            .collect()
+    }
+
+    pub(super) fn take_hand_backs(&self, snapshot: &AuthoritySnapshot, me: &ParticipantId) {
+        let seen = self.ends_seen.load(Ordering::Relaxed);
+        let newest = snapshot.ended.iter().map(|e| e.reason.revision).max();
+        if let Some(newest) = newest {
+            self.ends_seen.fetch_max(newest, Ordering::Relaxed);
+        }
+        let mut resumed = Vec::new();
+        for end in snapshot.ended.iter().filter(|e| {
+            e.reason.revision > seen
+                && e.reason.code == ReasonCode::Released
+                && e.to.as_ref() == Some(me)
+        }) {
+            let parts = self.with_group(snapshot, end.lease.channel);
+            let by = &end.lease.holder;
+            self.parked().retain(|p| {
+                let back = &p.by == by && parts.contains(&p.part);
+                if back {
+                    resumed.push(p.clone());
+                }
+                !back
+            });
+        }
+        if resumed.is_empty() {
+            return;
+        }
+        for parked in &resumed {
+            info!(participant = %me, part = %parked.part, by = %parked.by, "handed back");
+            push_event(
+                &self.events,
+                RunEvent::HandedBack {
+                    part: parked.part.clone(),
+                    by: parked.by.to_string(),
+                    message: format!(
+                        "{} was handed back by {}; this controller takes it again",
+                        parked.part, parked.by
+                    ),
+                },
+            );
+        }
+        self.wake.notify_one();
+    }
+
+    pub(super) fn note_taken(&self, me: &ParticipantId, reply: &CtlReply) {
+        let mut taken = self.taken();
+        for lease in reply.leases.iter().filter(|l| &l.holder == me) {
+            if taken
+                .get(&lease.channel)
+                .is_some_and(|t| t.token == lease.token)
+            {
+                continue;
+            }
+            taken.remove(&lease.channel);
+            let preempted = reply.state.ended.iter().rev().find(|e| {
+                e.reason.code == ReasonCode::Preempted
+                    && e.by
+                        .as_ref()
+                        .is_some_and(|by| by.channel == lease.channel && by.token == lease.token)
+            });
+            if let Some(end) = preempted {
+                taken.insert(
+                    lease.channel,
+                    Taken {
+                        token: lease.token,
+                        holder: end.lease.holder.clone(),
+                        priority: end.lease.priority,
+                    },
+                );
+            }
+        }
+    }
+
+    async fn hand_back(
+        &self,
+        participant: &Participant,
+        to: PriorityClass,
+    ) -> Result<Vec<(ParticipantId, Vec<ChannelId>)>, SessionError> {
+        let _request = self.request.lock().await;
+        let refuse =
+            |status, message: String| Err(SessionError::Rejected(CtlError::new(status, message)));
+        let view = participant.authority().ok_or(SessionError::Closed)?;
+        let class = class_name(to);
+        if !view.supports.iter().any(|f| f == LEASE_HANDBACK) {
+            return refuse(
+                CtlStatus::Incompatible,
+                format!(
+                    "the session host does not support {LEASE_HANDBACK}: it would take a \
+                     hand-back as a plain release, so none was sent; release plainly and call \
+                     resume() in the {class} controller's process"
+                ),
+            );
+        }
+        let held = self.group().held(participant.clock().now_ns());
+        if held.is_empty() {
+            return refuse(
+                CtlStatus::StaleToken,
+                format!("{} holds no lease to hand back", participant.id()),
+            );
+        }
+        let mut sends: Vec<(LeaseToken, ParticipantId, Vec<ChannelId>)> = Vec::new();
+        {
+            let taken = self.taken();
+            for lease in &held {
+                let part = view.part_name(lease.channel);
+                let holder = match taken.get(&lease.channel).filter(|t| t.token == lease.token) {
+                    Some(t) if t.priority == to => &t.holder,
+                    Some(t) => {
+                        return refuse(
+                            CtlStatus::InvalidRequest,
+                            format!(
+                                "cannot hand {part} back to a {class} controller: this controller took it \
+                                 from {}, a {} controller",
+                                t.holder,
+                                class_name(t.priority)
+                            ),
+                        );
+                    }
+                    None => {
+                        return refuse(
+                            CtlStatus::InvalidRequest,
+                            format!(
+                                "cannot hand {part} back to a {class} controller: this controller took it \
+                                 from nobody, so none is parked on it"
+                            ),
+                        );
+                    }
+                };
+                if let Some(robot) = view.part(lease.channel).map(|p| &p.owner)
+                    && let Some(why) = view.held_refusal(robot)
+                {
+                    return refuse(
+                        CtlStatus::NotReady,
+                        format!("cannot hand {part} back: {why}; a hand-back never clears that"),
+                    );
+                }
+                match sends
+                    .iter_mut()
+                    .find(|(t, h, _)| *t == lease.token && h == holder)
+                {
+                    Some((_, _, channels)) => channels.push(lease.channel),
+                    None => sends.push((lease.token, holder.clone(), vec![lease.channel])),
+                }
+            }
+        }
+        let wanted = self.want.swap(false, Ordering::Relaxed);
+        let mut handed: Vec<(ParticipantId, Vec<ChannelId>)> = Vec::new();
+        for (token, holder, channels) in sends {
+            let command = Command::ReleaseLease {
+                channels: channels.clone(),
+                token,
+                to: Some(holder.clone()),
+            };
+            let refused = match participant.command(command).await {
+                Ok(reply) => reply.result.err().map(SessionError::Rejected),
+                Err(err) => Some(err),
+            };
+            if let Some(err) = refused {
+                if handed.is_empty() {
+                    self.want.store(wanted, Ordering::Relaxed);
+                    return Err(err);
+                }
+                let parts: Vec<String> = handed
+                    .iter()
+                    .flat_map(|(_, c)| c.iter().map(|c| view.part_name(*c)))
+                    .collect();
+                return Err(SessionError::Rejected(CtlError::new(
+                    CtlStatus::InvalidRequest,
+                    format!(
+                        "{err}; {} went back already, and this controller still holds the rest",
+                        parts.join(", ")
+                    ),
+                )));
+            }
+            self.group().released(&channels);
+            self.publishers().retain(|c, _| !channels.contains(c));
+            self.taken().retain(|c, _| !channels.contains(c));
+            handed.push((holder, channels));
+        }
+        Ok(handed)
+    }
+}
+
+fn class_name(class: PriorityClass) -> &'static str {
+    match class {
+        PriorityClass::Safety => "safety",
+        PriorityClass::Operator => "operator",
+        PriorityClass::Model => "model",
+        PriorityClass::Scripted => "scripted",
+    }
+}
+
+impl Controller {
+    /// The parts a higher class took from this controller, kept from it
+    /// until [`Self::resume`].
+    pub fn parked(&self) -> Vec<Parked> {
+        self.leases.sync(&self.participant);
+        self.leases.parked().clone()
+    }
+
+    /// Hands the parked parts back to this controller: the keeper asks for
+    /// them again (once their holder lets go, when it still holds them).
+    pub fn resume(&self) -> Vec<String> {
+        let resumed: Vec<String> = std::mem::take(&mut *self.leases.parked())
+            .into_iter()
+            .map(|p| p.part)
+            .collect();
+        if !resumed.is_empty() {
+            info!(participant = %self.participant.id(), parts = ?resumed, "resumed");
+        }
+        self.leases.wake.notify_one();
+        resumed
+    }
+
+    pub(super) fn report_parked(&self, reported: &mut Vec<String>) {
+        let now = self.parked();
+        for parked in &now {
+            if !reported.contains(&parked.part) {
+                push_event(
+                    &self.events,
+                    RunEvent::Parked {
+                        part: parked.part.clone(),
+                        by: parked.by.to_string(),
+                        message: parked.message(),
+                    },
+                );
+            }
+        }
+        *reported = now.into_iter().map(|p| p.part).collect();
+    }
+
+    /// Gives the leases back to the `to`-class controller they took the parts from,
+    /// and stops the keeper from re-requesting them. That controller resumes those
+    /// parts as by its own [`Self::resume`], with a [`RunEvent::HandedBack`]; a
+    /// plain [`Self::release`] leaves it parked. Waits, up to the wait timeout,
+    /// for it to hold them again ([`HandBack::taken`]).
+    ///
+    /// # Errors
+    ///
+    /// Refused, with nothing released, when a lease took its part from nobody or
+    /// from another class, when the robot is held, or when that controller or the
+    /// host does not support `lease.handback`.
+    pub async fn release_to(&self, to: PriorityClass) -> Result<Vec<HandBack>, SessionError> {
+        let handed = self.leases.hand_back(&self.participant, to).await?;
+        let view = self.participant.authority().ok_or(SessionError::Closed)?;
+        let waited = self
+            .participant
+            .wait_for("the parts to be taken back", self.wait_timeout, |view| {
+                handed.iter().all(|(holder, channels)| {
+                    channels
+                        .iter()
+                        .all(|c| view.lease(*c).is_some_and(|l| &l.holder == holder))
+                })
+            })
+            .await;
+        let taken = waited.is_ok();
+        let backs = handed
+            .into_iter()
+            .map(|(to, channels)| HandBack {
+                parts: channels.iter().map(|c| view.part_name(*c)).collect(),
+                to,
+                taken,
+            })
+            .collect();
+        info!(participant = %self.participant.id(), handed = ?backs, "handed back");
+        Ok(backs)
+    }
+}

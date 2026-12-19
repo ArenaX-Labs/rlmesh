@@ -1,156 +1,107 @@
-//! The host task: its loop, the per-verb bookkeeping types, and how
-//! authority events are recorded. Each concern's methods are in a submodule.
+//! The host task: the IO half. It turns each receive and wake-up into an [`Input`], stamps it
+//! once with the host clock, lets the [`HostState`] decide, and carries the [`Output`]s out in
+//! order.
 
-mod access;
-mod ctl;
-mod datagram;
+mod routes;
 
-pub(super) use datagram::DatagramSession;
-mod grant;
-mod handshake;
-mod health;
-mod keys;
-#[cfg(feature = "fleet")]
-mod lobby;
-mod publish;
+pub(super) use routes::Routes;
 
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::wire::{
-    ChunkTiming, ClockRefusal, CtlError, DatagramStats, Epoch, IssuedKey, Lease, LeaseToken,
-    ParticipantId,
-};
-use rlmesh_session_core::auth::issuer::GrantId;
-use tokio::sync::mpsc;
+use crate::wire::{AuthoritySnapshot, ParticipantId, ParticipantReport, SessionId, SessionKeys};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
+use zenoh::Wait;
 use zenoh::query::Query;
+use zenoh::sample::SampleKind;
 
-use crate::authority::{AuthorityEvent, DetachReason};
-use crate::clock::OffsetEstimator;
-use crate::edge::core::Rejection;
-use crate::host::peer::Peer;
-use crate::host::{AccessChange, Change, HostActor};
-#[cfg(feature = "fleet")]
-use crate::lobby::LobbyResult;
-use crate::metrics::LinkStats;
+use crate::authority::AuthorityEvent;
+use crate::clock::Clock;
+use crate::error::SessionError;
+use crate::host::history::{HistoryStore, HistorySync};
+use crate::host::peer::{Echoes, Seals};
+use crate::host::state::{HostState, Input, Io, Output, Paths, QueryId, Topic};
+use crate::host::{AccessChange, KeepRecording};
+use crate::metrics::ParticipantHealth;
+use crate::transport::{CONTROL_PRIORITY, HEARTBEAT_CONGESTION, RESENT_CONGESTION, Transport};
 
 const HEALTH_PERIOD: Duration = Duration::from_secs(1);
-
-pub(super) struct Link {
-    /// The generation it measures: a new process starts a new link.
-    generation: u32,
-    estimator: OffsetEstimator,
-    stats: LinkStats,
-    /// Edges: chunks refused since attach, by reason (its latest heartbeat).
-    rejected: Vec<(Rejection, u64)>,
-    /// Edges: why the clocks are refusing chunks (its latest heartbeat).
-    clock_refused: Vec<ClockRefusal>,
-    /// Edges: how each commanded part's chunks arrived, and how many were
-    /// accepted (its latest heartbeat).
-    chunk_timing: Vec<ChunkTiming>,
-    chunks_accepted: u64,
-    /// A board on the datagram path: its end's counters (its latest
-    /// heartbeat).
-    datagram: Option<DatagramStats>,
-}
 
 type Fifo<T> = zenoh::handlers::FifoChannelHandler<T>;
 type Queries = zenoh::query::Queryable<Fifo<Query>>;
 
-#[cfg(feature = "fleet")]
-pub(super) type LobbyKey = (ParticipantId, u32, u64);
-
-#[cfg(feature = "fleet")]
-pub(super) type LobbyDone = (LobbyKey, LobbyResult);
-
-#[cfg(feature = "fleet")]
-pub(super) struct LobbyWaiting {
-    peer: Arc<Peer>,
-    query: Option<Query>,
-    task: tokio::task::AbortHandle,
+/// The IO a decision waits on: the recording callback and the datagram relay's routes.
+pub(super) struct Ports {
+    pub(super) session: SessionId,
+    pub(super) keep: Option<KeepRecording>,
+    pub(super) datagram: Option<Routes>,
 }
 
-pub(super) struct Waiting {
-    peer: Arc<Peer>,
-    request: crate::wire::Request,
-    token: LeaseToken,
-    epoch: Epoch,
-    robots: Vec<(ParticipantId, u32)>,
-    queries: Vec<Query>,
-}
-
-enum Outcome {
-    /// Answer it now.
-    Reply(Result<(), CtlError>, Vec<Lease>, Vec<IssuedKey>),
-    /// A candidate sent something other than `Attach`: dropped unanswered.
-    Drop,
-    /// A grant waiting for its robots: answered once they acknowledged.
-    Deferred(GrantId),
-    /// A lobby verb, answered now.
-    #[cfg(feature = "fleet")]
-    Lobby(LobbyResult),
-    /// A lobby verb answered later (a long poll).
-    #[cfg(feature = "fleet")]
-    Later(tokio::sync::oneshot::Receiver<LobbyResult>),
-}
-
-impl Outcome {
-    fn refused(err: CtlError) -> Self {
-        Self::Reply(Err(err), Vec::new(), Vec::new())
-    }
-}
-
-struct Heard {
-    last: tokio::time::Instant,
-    listening_until: Option<tokio::time::Instant>,
-    stall: Duration,
-    grace: Duration,
-}
-
-impl Heard {
-    fn new(now: tokio::time::Instant, tick: Duration, grace: Duration) -> Self {
-        Self {
-            last: now,
-            listening_until: None,
-            stall: (grace / 2).max(tick * 4),
-            grace,
+impl Io for Ports {
+    fn keep(&mut self, label: &str) -> Result<String, String> {
+        match &self.keep {
+            Some(keep) => keep(self.session, label),
+            None => Err("this host records nothing to keep".into()),
         }
     }
 
-    fn listening(&self) -> bool {
-        self.listening_until.is_some()
+    fn paths(&mut self) -> Option<&mut dyn Paths> {
+        self.datagram
+            .as_mut()
+            .map(|routes| routes as &mut dyn Paths)
     }
+}
 
-    // The first tick after a stall, and any within the grace, only listen: heartbeats sent meanwhile
-    // are still in flight, and judging then would lapse the leases of healthy holders.
-    fn judge(&mut self, now: tokio::time::Instant) -> bool {
-        let gap = now.saturating_duration_since(self.last);
-        self.last = now;
-        match self.listening_until {
-            Some(until) if now < until => false,
-            Some(_) => {
-                self.listening_until = None;
-                true
-            }
-            None if gap > self.stall => {
-                debug!(?gap, "host stalled: listening before judging leases");
-                self.listening_until = Some(now + self.grace);
-                false
-            }
-            None => true,
-        }
-    }
+/// How often the host wakes itself.
+pub(super) struct Periods {
+    pub(super) tick: Duration,
+    pub(super) republish: Duration,
+    pub(super) health_log: Option<Duration>,
+}
+
+pub(super) struct HostActor {
+    pub(super) state: HostState,
+    pub(super) ports: Ports,
+    pub(super) periods: Periods,
+    pub(super) clock: Arc<dyn Clock>,
+    pub(super) transport: Transport,
+    pub(super) keys: SessionKeys,
+    /// Shared with the echo callback.
+    pub(super) epoch: Arc<AtomicU64>,
+    /// Shared with the heartbeat and report callbacks and the history store.
+    pub(super) seals: Seals,
+    pub(super) echoes: Echoes,
+    pub(super) publisher: zenoh::pubsub::Publisher<'static>,
+    /// Signed `host/health`.
+    pub(super) health_out: zenoh::pubsub::Publisher<'static>,
+    pub(super) snapshot_tx: watch::Sender<AuthoritySnapshot>,
+    pub(super) health_tx: watch::Sender<Vec<ParticipantHealth>>,
+    pub(super) events: broadcast::Sender<AuthorityEvent>,
+    pub(super) store: HistoryStore,
+    /// The history subscriptions' thread, when history is on.
+    pub(super) history: Option<HistorySync>,
+    /// The queries the decision half has yet to answer or drop.
+    pub(super) queries: HashMap<QueryId, Query>,
+    pub(super) next_query: u64,
 }
 
 impl HostActor {
+    pub(super) async fn start(&mut self) {
+        let now = self.clock.now_ns();
+        let outputs = self.state.start(now);
+        self.apply(outputs, &mut None).await;
+    }
+
     pub(super) async fn run(
         &mut self,
         cancel: CancellationToken,
         mut heartbeats: mpsc::Receiver<(ParticipantId, crate::wire::Heartbeat, i64)>,
+        mut reports: mpsc::Receiver<(ParticipantId, u32, ParticipantReport)>,
         mut access: mpsc::UnboundedReceiver<AccessChange>,
         (handshakes, ctl, state, views): (Queries, Queries, Queries, Queries),
         presence: zenoh::pubsub::Subscriber<Fifo<zenoh::sample::Sample>>,
@@ -160,247 +111,277 @@ impl HostActor {
             interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
             interval
         };
-        let mut tick = interval(self.config.tick);
-        let mut heard = Heard::new(
-            tokio::time::Instant::now(),
-            self.config.tick,
-            self.config.lease_grace,
-        );
-        let mut republish = interval(self.config.republish);
-        let health_log = self.config.health_log;
-        let mut health = interval(health_log.unwrap_or(Duration::from_secs(1)));
+        let mut tick = interval(self.periods.tick);
+        let mut republish = interval(self.periods.republish);
+        let mut health = interval(self.periods.health_log.unwrap_or(Duration::from_secs(1)));
         let mut health_out = interval(HEALTH_PERIOD);
 
         loop {
-            tokio::select! {
+            let mut done = None;
+            let input = tokio::select! {
                 () = cancel.cancelled() => break,
                 query = handshakes.recv_async() => match query {
-                    Ok(query) => self.on_handshake(query).await,
+                    Ok(query) => {
+                        let payload = query.payload().map(|p| p.to_bytes().into_owned());
+                        Input::Handshake { query: self.hold(query), payload }
+                    }
                     Err(_) => break,
                 },
                 query = ctl.recv_async() => match query {
                     Ok(query) => {
-                        self.on_ctl(query).await;
-                        self.sync_history();
-                        self.sync_streams();
+                        let payload = query
+                            .payload()
+                            .map(|p| p.to_bytes().into_owned())
+                            .unwrap_or_default();
+                        Input::Ctl { query: self.hold(query), payload }
                     }
                     Err(_) => break,
                 },
                 query = state.recv_async() => match query {
-                    Ok(query) => self.on_state_query(query).await,
+                    Ok(query) => Input::StateQuery { query: self.hold(query) },
                     Err(_) => break,
                 },
                 query = views.recv_async() => match query {
-                    Ok(query) => self.on_view_query(query).await,
+                    Ok(query) => {
+                        let key = query.key_expr().as_str().to_owned();
+                        Input::ViewQuery { query: self.hold(query), key }
+                    }
                     Err(_) => break,
                 },
-                Some((id, heartbeat, t2)) = heartbeats.recv() => {
-                    self.on_heartbeat(id, heartbeat, t2);
+                Some((from, heartbeat, t2_ns)) = heartbeats.recv() => {
+                    Input::Heartbeat { from, heartbeat, t2_ns }
                 }
-                Some(done) = self.lobby_answer() => self.finish_lobby(done).await,
-                Some((change, done)) = access.recv() => {
-                    let applied = match change {
-                        Change::Access(device, entry) => self.set_access(&device, entry).await,
-                        Change::Admit(device) => self.admit(device).await,
-                        Change::Revoke(device) => self.revoke(&device).await,
-                        Change::Pin(robot, pin) => {
-                            self.pin(&robot, pin).await;
-                            Ok(())
-                        }
-                        #[cfg(feature = "fleet")]
-                        Change::Close(code, by, detail) => {
-                            self.close_scene(code, &by, &detail).await
-                        }
-                    };
-                    let _ = done.send(applied);
+                Some((from, generation, report)) = reports.recv() => {
+                    Input::Report { from, generation, report }
+                }
+                Some((change, applied)) = access.recv() => {
+                    done = Some(applied);
+                    Input::Access(change)
                 }
                 sample = presence.recv_async() => match sample {
-                    Ok(sample) => self.on_presence(&sample),
+                    Ok(sample) => Input::Presence {
+                        key: sample.key_expr().as_str().to_owned(),
+                        deleted: sample.kind() == SampleKind::Delete,
+                    },
                     Err(_) => break,
                 },
                 _ = tick.tick() => {
-                    // Drain queued heartbeats before expiry so a busy host never lapses a healthy lease.
-                    while let Ok((id, heartbeat, t2)) = heartbeats.try_recv() {
-                        self.on_heartbeat(id, heartbeat, t2);
+                    let mut queued = Vec::new();
+                    while let Ok(heartbeat) = heartbeats.try_recv() {
+                        queued.push(heartbeat);
                     }
-                    if heard.judge(tokio::time::Instant::now()) {
-                        let events = self.authority.expire(self.now());
-                        self.record(events).await;
-                    }
-                    self.publish_ticks().await;
-                    self.publish_renewals(heard.listening()).await;
-                    self.check_datagram().await;
+                    Input::Tick { heartbeats: queued }
                 }
-                _ = republish.tick() => self.publish().await,
-                _ = health_out.tick() => self.publish_health().await,
-                _ = health.tick() => {
-                    let rows = self.health_rows();
-                    if health_log.is_some() {
-                        for row in &rows {
-                            info!(target: "rlmesh_session::health", "{row}");
+                _ = republish.tick() => Input::Republish,
+                _ = health_out.tick() => Input::HealthOut,
+                _ = health.tick() => Input::Health,
+            };
+            let now = self.clock.now_ns();
+            let outputs = self.state.step(now, input, &mut self.ports);
+            self.apply(outputs, &mut done).await;
+        }
+        debug!(session = %self.ports.session, "session host stopped");
+    }
+
+    fn hold(&mut self, query: Query) -> QueryId {
+        let id = QueryId(self.next_query);
+        self.next_query += 1;
+        self.queries.insert(id, query);
+        id
+    }
+
+    async fn apply(
+        &mut self,
+        outputs: Vec<Output>,
+        done: &mut Option<oneshot::Sender<Result<(), SessionError>>>,
+    ) {
+        let mut outputs = VecDeque::from(outputs);
+        while let Some(output) = outputs.pop_front() {
+            match output {
+                Output::Reply { query, payload } => {
+                    if let Some(query) = self.queries.remove(&query) {
+                        reply(query, payload);
+                    }
+                }
+                Output::StateReply {
+                    query,
+                    state,
+                    header,
+                } => {
+                    if let Some(query) = self.queries.remove(&query) {
+                        let at = self.transport.control().new_timestamp();
+                        reply_state(query, state, header, at);
+                    }
+                }
+                Output::Discard { query } => {
+                    if let Some(query) = self.queries.remove(&query) {
+                        tokio::task::spawn_blocking(move || drop(query));
+                    }
+                }
+                Output::Publish { topic, payload } => {
+                    if let Err(err) = self.put(&topic, payload).await {
+                        let unsent = self.unsent(topic, &err);
+                        for output in unsent.into_iter().rev() {
+                            outputs.push_front(output);
                         }
                     }
+                }
+                Output::DeclareEcho {
+                    participant,
+                    generation,
+                } => self.declare_echo(participant, generation).await,
+                Output::DropEcho {
+                    participant,
+                    generation,
+                } => {
+                    if let Ok(mut echoes) = self.echoes.write()
+                        && echoes
+                            .get(&participant)
+                            .is_some_and(|(g, _)| *g == generation)
+                    {
+                        echoes.remove(&participant);
+                    }
+                }
+                Output::Peer(seal) => self.seals.set(seal),
+                Output::PeerGone {
+                    participant,
+                    generation,
+                } => self.seals.retire(&participant, generation),
+                Output::Snapshot(snapshot) => {
+                    self.snapshot_tx.send_replace(snapshot);
+                }
+                Output::Health(rows) => {
                     self.health_tx.send_replace(rows);
-                    for step in self.auth.issuer().pending() {
-                        info!(
-                            robot = %step.robot,
-                            version = step.version,
-                            stage = step.stage,
-                            waiting = ?step.waiting,
-                            "stream key rotation pending",
-                        );
+                }
+                Output::Event(event) => {
+                    let _ = self.events.send(event);
+                }
+                Output::Epoch(epoch) => self.epoch.store(epoch.0, Ordering::Relaxed),
+                Output::HistoryAccess(access) => {
+                    if let Ok(mut shared) = self.store.access.write() {
+                        *shared = access;
+                    }
+                }
+                Output::HistoryWanted(wanted) => {
+                    if let Some(history) = &mut self.history {
+                        history.set(wanted);
+                    }
+                }
+                Output::Changed(applied) => {
+                    if let Some(done) = done.take() {
+                        let _ = done.send(applied);
                     }
                 }
             }
-            self.flush_keys().await;
         }
-        debug!(session = %self.config.session, "session host stopped");
     }
 
-    #[cfg(feature = "fleet")]
-    async fn lobby_answer(&mut self) -> Option<LobbyDone> {
-        self.lobby_answers.recv().await
+    async fn put(&self, topic: &Topic, payload: Vec<u8>) -> Result<(), zenoh::Error> {
+        let key = match topic {
+            Topic::HostState => return self.publisher.put(payload).await,
+            Topic::HostHealth => return self.health_out.put(payload).await,
+            Topic::HostView(robot) => self.keys.host_view(robot),
+            Topic::ParticipantView(robot) => self.keys.participant_view(robot),
+            Topic::Keys(participant) => self.keys.participant_keys(participant),
+        };
+        self.transport
+            .control()
+            .put(key, payload)
+            .priority(CONTROL_PRIORITY)
+            .congestion_control(RESENT_CONGESTION)
+            .express(true)
+            .await
     }
 
-    #[cfg(not(feature = "fleet"))]
-    async fn lobby_answer(&mut self) -> Option<std::convert::Infallible> {
-        std::future::pending().await
+    fn unsent(&mut self, topic: Topic, err: &zenoh::Error) -> Vec<Output> {
+        match topic {
+            Topic::HostState => {
+                warn!(%err, "authority publish failed");
+                Vec::new()
+            }
+            Topic::HostHealth => {
+                debug!(%err, "health publish failed");
+                Vec::new()
+            }
+            Topic::Keys(participant) => {
+                warn!(%participant, %err, "key delivery failed");
+                Vec::new()
+            }
+            Topic::ParticipantView(robot) => {
+                warn!(%robot, %err, "sealed device view publish failed");
+                self.state.view_unsent(&robot, true)
+            }
+            Topic::HostView(robot) => {
+                let unsent = self.state.view_unsent(&robot, false);
+                warn!(%robot, %err, "device view publish failed");
+                unsent
+            }
+        }
     }
 
-    #[cfg(not(feature = "fleet"))]
-    async fn finish_lobby(&mut self, never: std::convert::Infallible) {
-        match never {}
-    }
-
-    fn now(&self) -> i64 {
-        self.config.clock.now_ns()
-    }
-
-    async fn record(&mut self, events: Vec<AuthorityEvent>) {
-        if events.is_empty() {
+    async fn declare_echo(&self, id: ParticipantId, generation: u32) {
+        let declared = self
+            .echoes
+            .read()
+            .is_ok_and(|echoes| echoes.get(&id).is_some_and(|(g, _)| *g == generation));
+        if declared {
             return;
         }
-        for event in events {
-            info!(session = %self.config.session, "{event}");
-            self.warn_of(&event);
-            match &event {
-                AuthorityEvent::Attached { participant, .. } => {
-                    self.log_data_path(participant);
-                    let generation = self.declare_echo(participant).await;
-                    let offset = self.config.offset;
-                    if self
-                        .links
-                        .get(participant)
-                        .is_none_or(|link| link.generation != generation)
-                    {
-                        self.links.insert(
-                            participant.clone(),
-                            Link {
-                                generation,
-                                estimator: OffsetEstimator::new(offset),
-                                stats: LinkStats::new(offset.window),
-                                rejected: Vec::new(),
-                                clock_refused: Vec::new(),
-                                chunk_timing: Vec::new(),
-                                chunks_accepted: 0,
-                                datagram: None,
-                            },
-                        );
-                    }
-                }
-                AuthorityEvent::Detached { participant, .. } => {
-                    self.links.remove(participant);
-                    #[cfg(feature = "fleet")]
-                    self.lobby.retain(|(id, _, _), waiting| {
-                        let keep = id != participant;
-                        if !keep {
-                            waiting.task.abort();
-                        }
-                        keep
-                    });
-                    let failed = self.auth.issuer().detach(participant);
-                    self.failed.extend(failed);
-                    if let Ok(mut peers) = self.peers.write()
-                        && let Some(peer) = peers.current.remove(participant)
-                    {
-                        peers.by_key.retain(|_, p| !Arc::ptr_eq(p, &peer));
-                    }
-                }
-                _ => {}
-            }
-            let _ = self.events.send(event);
-        }
-        let authority = &self.authority;
-        self.auth
-            .issuer()
-            .end_tokens(|token| authority.leases().any(|l| l.token == token));
-        self.sync_streams();
-        self.sync_datagram().await;
-        self.epoch
-            .store(self.authority.epoch().0, Ordering::Relaxed);
-        self.publish().await;
-    }
-}
-
-impl HostActor {
-    fn warn_of(&mut self, event: &AuthorityEvent) {
-        let session = &self.config.session;
-        let now = std::time::Instant::now();
-        match event {
-            AuthorityEvent::LeaseGranted { lease, part }
-            | AuthorityEvent::LeaseRebound { lease, part, .. }
-            | AuthorityEvent::LeasePreempted {
-                by: lease,
-                by_part: part,
-                ..
-            } => {
-                self.leased.insert(lease.holder.clone());
-                if let Some(robot) = part
-                    .split_once(':')
-                    .and_then(|(robot, _)| ParticipantId::new(robot).ok())
-                {
-                    self.leased.insert(robot);
+        match self
+            .transport
+            .control()
+            .declare_publisher(self.keys.heartbeat_echo(&id))
+            .priority(CONTROL_PRIORITY)
+            .congestion_control(HEARTBEAT_CONGESTION)
+            .express(true)
+            .await
+        {
+            Ok(publisher) => {
+                if let Ok(mut echoes) = self.echoes.write() {
+                    echoes.insert(id, (generation, Arc::new(publisher)));
                 }
             }
-            AuthorityEvent::Detached {
-                participant,
-                reason,
-            } => {
-                let leased = self.leased.remove(participant);
-                if *reason != DetachReason::Requested
-                    && leased
-                    && let Some(held_back) = self.quiet.admit("dropped", participant.as_str(), now)
-                {
-                    warn!(%session, %participant, ?reason, held_back, "participant dropped from the session");
-                }
-            }
-            AuthorityEvent::RobotHeld { robot, reason } => {
-                if let Some(held_back) = self.quiet.admit("held", robot.as_str(), now) {
-                    warn!(%session, %robot, reason = %reason.detail, code = ?reason.code, held_back, "robot held: it takes no lease until re-armed");
-                }
-            }
-            _ => {}
+            Err(err) => warn!(%id, %err, "echo publisher"),
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn reply(query: Query, payload: Vec<u8>) {
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = query
+            .reply(query.key_expr().clone(), payload)
+            .express(true)
+            .wait()
+        {
+            warn!(%err, "reply failed");
+        }
+    });
+}
 
-    #[test]
-    fn a_stalled_host_listens_for_a_lease_grace_before_it_judges() {
-        let ms = Duration::from_millis;
-        let start = tokio::time::Instant::now();
-        let mut heard = Heard::new(start, ms(10), ms(250));
-        assert!(heard.judge(start + ms(10)));
-        assert!(heard.judge(start + ms(100)));
-        let back = start + ms(700);
-        assert!(!heard.judge(back));
-        assert!(!heard.judge(back + ms(10)));
-        assert!(!heard.judge(back + ms(240)));
-        assert!(heard.judge(back + ms(900)));
-        assert!(!heard.judge(back + ms(1500)));
-        assert!(heard.judge(back + ms(1760)));
-    }
+fn reply_state(
+    query: Query,
+    signed: Vec<u8>,
+    header: Result<Vec<u8>, String>,
+    at: zenoh::time::Timestamp,
+) {
+    tokio::task::spawn_blocking(move || {
+        let key = query.key_expr().clone();
+        let sent = query
+            .reply(key.clone(), signed)
+            .timestamp(at)
+            .express(true)
+            .wait()
+            .map_err(|err| err.to_string())
+            .and(header)
+            .and_then(|header| {
+                query
+                    .reply(key, header)
+                    .express(true)
+                    .wait()
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = sent {
+            warn!(%err, "reply failed");
+        }
+    });
 }

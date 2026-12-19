@@ -86,6 +86,15 @@ pub enum SessionError {
     /// The session (or one of its tasks) has stopped.
     #[error("the session has stopped")]
     Closed,
+    /// This process was forked from one that had opened a session. The
+    /// threads a session runs on do not survive a fork, so a session opened
+    /// here would never come up.
+    #[error(
+        "RLMesh cannot connect from a process forked after its parent opened an RLMesh \
+         connection. The threads a connection runs on do not survive a fork, so start the process \
+         with spawn or forkserver instead"
+    )]
+    Forked,
 }
 
 impl SessionError {

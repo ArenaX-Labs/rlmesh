@@ -25,7 +25,6 @@ pub const USER_ID: &str = "user_1";
 #[derive(Clone, Copy, Debug)]
 pub enum TokenReply {
     Pending,
-    SlowDown,
     AccessDenied,
     ExpiredToken,
     Grant,
@@ -283,7 +282,6 @@ async fn token(State(state): State<Shared>, Form(form): Form<HashMap<String, Str
                 .unwrap_or(TokenReply::Grant)
             {
                 TokenReply::Pending => oauth_error("authorization_pending"),
-                TokenReply::SlowDown => oauth_error("slow_down"),
                 TokenReply::AccessDenied => oauth_error("access_denied"),
                 TokenReply::ExpiredToken => oauth_error("expired_token"),
                 TokenReply::Grant => grant(&mut script),
@@ -438,7 +436,7 @@ async fn registry_info(State(state): State<Shared>, headers: HeaderMap) -> Respo
     axum::Json(json!({"host": script.registry_host, "namespaces": ["acme"]})).into_response()
 }
 
-/// The CLI confined to a temp directory (no keychain, no real config) and
+/// The CLI confined to a temp directory (no real config or credentials) and
 /// pointed at a mock platform.
 pub struct Harness {
     pub dir: TempDir,
@@ -489,7 +487,6 @@ impl Harness {
         command
             .env("RLMESH_CONFIG_DIR", self.dir.path().join("config"))
             .env("RLMESH_DATA_DIR", self.dir.path().join("data"))
-            .env("RLMESH_KEYCHAIN", "off")
             .env("DOCKER_CONFIG", self.dir.path().join("docker"))
             .env_remove("RLMESH_PROFILE")
             .env_remove("RLMESH_API_KEY")

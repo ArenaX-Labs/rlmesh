@@ -8,12 +8,15 @@ use std::sync::Arc;
 pub use crate::model::bind::{Binding, BoundStep};
 pub use crate::model::engine::AdaptedModelHandler;
 pub use crate::model::handler::{
-    HeldState, HistoryNeeds, ModelHandler, ModelResetOptions, ModelRouteSetup, PredictFrames,
-    ResolveOptions, RouteNeeds,
+    HeldState, HistoryNeeds, ModelHandler, ModelPreprocess, ModelResetOptions, ModelRouteSetup,
+    PredictFrames, PreprocessedBatch, ResolveOptions, RouteNeeds,
 };
 pub use crate::model::local::{ConnectedEnv, LockstepEnv};
-pub use crate::model::predict_fn::{PredictFn, RouteConfig, RouteResolver};
+pub use crate::model::predict_fn::{
+    Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver, SpecLessGroup,
+};
 pub use crate::model::random::RandomSampleHandler;
+pub use crate::model::stages::StageTimes;
 pub use crate::model::types::{EpisodeInfo, HistoryFrame, ModelObservation, ModelRouteContext};
 pub use crate::model::worker::{ModelWorker, RunLocalOptions};
 pub use crate::model::{DynPolicy, PolicyDecl};
@@ -74,14 +77,14 @@ pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
 /// Runs closures on the thread blocked in [`block_on_caller`]: a binding's
 /// hooks and signal checks on the thread that called a sync run (RUN-8).
 #[derive(Clone)]
-pub struct CallerJobs(crate::run::drive::CallerPort);
+pub struct CallerJobs(crate::drive::CallerPort);
 
 /// The caller's end of [`CallerJobs`].
-pub struct CallerQueue(crate::run::drive::CallerQueue);
+pub struct CallerQueue(crate::drive::CallerQueue);
 
 /// A job port and its queue.
 pub fn caller_jobs() -> (CallerJobs, CallerQueue) {
-    let (port, queue) = crate::run::drive::caller_channel();
+    let (port, queue) = crate::drive::caller_channel();
     (CallerJobs(port), CallerQueue(queue))
 }
 
@@ -100,11 +103,11 @@ impl CallerJobs {
 /// context), running each job between segments outside any async execution
 /// context: the facade's sync driver.
 pub fn block_on_caller<F: std::future::Future>(future: F, queue: &mut CallerQueue) -> F::Output {
-    let mut side = crate::run::drive::CallerSide {
+    let mut side = crate::drive::CallerSide {
         env: None,
         hooks: None,
     };
-    crate::run::drive::block_on_caller(future, &mut queue.0, &mut side)
+    crate::drive::block_on_caller(future, &mut queue.0, &mut side)
 }
 
 /// Drive `model` in-process against a remote env until the run's episode
@@ -157,8 +160,7 @@ pub struct PreparedModel {
     pub presentation: Option<Box<dyn Presentation>>,
     pub run_gate: Arc<std::sync::atomic::AtomicBool>,
     pub run_lease: Option<Arc<RunLease>>,
-    pub native_chunk: Option<u32>,
-    pub execution_horizon: Option<u32>,
+    pub cadence: crate::run::CadenceDecl,
     pub workflow_edition: Option<String>,
     pub has_chunk: Option<bool>,
 }
@@ -191,8 +193,10 @@ pub trait EnvAdapter: Send {
 
 pub struct AdaptedEnv {
     pub address: String,
-    pub invite_at: Option<String>,
     pub close_over_wire: bool,
+    /// The env is an object in the caller's process, served on a loopback address: hooks and
+    /// viewers can reach it other than through the run's events.
+    pub local: bool,
 }
 
 /// An owned target conversion; the core, rather than the host, decides when
@@ -236,7 +240,7 @@ impl Drop for OwnedTarget {
 /// Poll language signals on the caller between facade driver segments. The
 /// binding decides how a signal maps to its cancellation token and exception.
 pub fn with_caller_poll<R>(poll: Arc<dyn Fn() + Send + Sync>, call: impl FnOnce() -> R) -> R {
-    crate::run::drive::with_caller_poll(poll, call)
+    crate::drive::with_caller_poll(poll, call)
 }
 
 /// Presentation frames at the facade's binding seam.
@@ -260,7 +264,7 @@ pub fn claim_run(gate: Arc<std::sync::atomic::AtomicBool>) -> Result<Arc<RunLeas
     RunLease::claim(gate).map(Arc::new)
 }
 
-pub(crate) fn caller_port(port: crate::run::drive::CallerPort) -> CallerJobs {
+pub(crate) fn caller_port(port: crate::drive::CallerPort) -> CallerJobs {
     CallerJobs(port)
 }
 
@@ -296,5 +300,5 @@ pub fn binding_renderer(
 /// shared core supplies accounting and applies its truncation/quit requests.
 pub trait Presentation: Send {
     fn on_frame(&mut self, frame: &RunFrame<'_>) -> Result<()>;
-    fn directive(&mut self) -> Result<crate::run::runtime::RunDirective>;
+    fn directive(&mut self) -> Result<crate::Flow>;
 }

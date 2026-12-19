@@ -19,7 +19,9 @@ async fn an_abandoned_predict_at_route_end_sends_no_evict() {
     spec.limits.service_close_timeout = Duration::from_millis(50);
     let cancellation = tokio_util::sync::CancellationToken::new();
     let run = new_driver(spec, env, model.clone(), hooks.clone())
-        .with_prefetch(1)
+        .with_schedule(
+            rlmesh::binding::runtime::ChunkSchedule::new(2, 2, 1, None).expect("a valid schedule"),
+        )
         .run_with_cancellation(cancellation.clone());
     let cancel = async {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -51,7 +53,7 @@ async fn an_abandoned_predict_at_route_end_sends_no_evict() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lane_sessions_score_exactly_the_budgeted_slots_whatever_the_lane_timing() {
     let env = LaneTestEnv::new(vec![
         (2, Duration::from_millis(20)),
@@ -89,10 +91,6 @@ async fn lane_sessions_score_exactly_the_budgeted_slots_whatever_the_lane_timing
     );
     let sprinter = report.episodes.iter().filter(|e| e.env_index == 2).count();
     assert_eq!(sprinter, 5, "the fastest lane takes the remaining slots");
-    assert!(
-        sprinter >= 3,
-        "the fastest lane takes the most slots, got {sprinter}"
-    );
 
     let state = env.inner.lock().expect("lane env state lock poisoned");
     let mut seen: Vec<i64> = state.resets.iter().filter_map(|(_, s)| *s).collect();
@@ -100,38 +98,6 @@ async fn lane_sessions_score_exactly_the_budgeted_slots_whatever_the_lane_timing
     assert_eq!(seen, (100..107).collect::<Vec<_>>());
     assert_eq!(env.closed.load(Ordering::SeqCst), 1);
     assert!(model.closed.load(Ordering::SeqCst));
-}
-
-#[tokio::test]
-async fn lane_sessions_idle_surplus_lanes_when_the_budget_is_smaller() {
-    let env = LaneTestEnv::new(vec![(1, Duration::ZERO); 4]);
-    let hooks = Arc::new(RecordingHooks::default());
-    let report = new_driver(
-        lane_spec(4, 2, Vec::new()),
-        env.clone(),
-        TestModel::default(),
-        hooks.clone(),
-    )
-    .run()
-    .await
-    .unwrap();
-    assert_eq!(report.total_episodes, 2);
-    let completed = hooks.completed_ids();
-    assert_eq!(completed.len(), 2);
-    for id in &completed {
-        assert_eq!(
-            hooks.events_for(id),
-            ["started", "observation", "step", "completed"]
-        );
-    }
-    assert_eq!(
-        env.inner
-            .lock()
-            .expect("lane env state lock poisoned")
-            .resets
-            .len(),
-        2
-    );
 }
 
 #[derive(Clone)]

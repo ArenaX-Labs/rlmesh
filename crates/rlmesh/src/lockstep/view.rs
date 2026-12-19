@@ -244,6 +244,7 @@ pub struct ViewStep {
     /// Lockstep steps taken.
     pub steps: u32,
     /// Age of each input's newest sample, in ns of session time (`None`:
+    /// never published).
     pub ages_ns: Vec<(String, Option<u64>)>,
     /// Inputs older than their freshness bound, or never published.
     pub stale: Vec<String>,
@@ -313,7 +314,7 @@ impl Drop for GymView {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(keep) = keep {
-            crate::run::drive::runtime().spawn(keep.release());
+            crate::drive::runtime().spawn(keep.release());
         }
     }
 }
@@ -588,6 +589,7 @@ impl GymView {
     }
 
     /// [`Self::step`] with every bound action as a controller returns it:
+    /// `[chunk, ...]`, a chunk of 1 included.
     pub async fn step_chunks(&self, actions: &[(String, Value)]) -> Result<ViewStep, GymError> {
         self.play(actions, true).await
     }

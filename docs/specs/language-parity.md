@@ -1,18 +1,16 @@
 # Language parity
 
-Status: Reviewed (Opus rounds 2–6); user decisions settled 2026-10-15;
-implemented in Python, Rust, C (ABI 5) and C++17 (tested also at C++20; D-5
-amended 2026-10-16).
+Implemented in Python, Rust, C and C++17, and tested also at C++20.
 
 RLMesh is one library in four languages: Python (the reference), Rust (the
 `rlmesh` facade crate), C (`crates/rlmesh-capi/include/rlmesh.h`) and C++
 (`rlmesh.hpp`, wrapping C one to one).
 
 Python's Stable surface
-(`python/rlmesh/tests/api_surface/snapshots/api_surface.json`, labels in
+(`python/surface/api_surface.json`, labels in
 [compatibility](https://rlmesh.dev/docs/releases/compatibility/)) defines the nouns, verbs, defaults and
-field names. The wire contract (`crates/rlmesh-proto/proto/`) is frozen and
-this spec does not change it.
+field names. The wire contract is the realtime session protocol in
+`crates/rlmesh-protocol/proto/`, and this spec does not change it.
 
 ## Sessions in 0.2
 
@@ -40,9 +38,9 @@ follows it in the shared Rust core, so C, C++ and Unreal do too:
   A binding has no predict, run, hooks, view or cancel token; Python's
   `Model.bind` hooks and view have no native user yet. The area files still
   describe 0.1's `Session` and `RemoteModel`, and their samples v1 endpoints.
-- `python/rlmesh/tests/conformance/native_gate.py` runs the Gymnasium gate's
+- `python/tests/conformance/native_gate.py` runs the Gymnasium gate's
   rows over each language's env, model and clients against Python 0.2:
-  `test:cxx` for C++ and the Unreal plugin's game-thread env.
+  `test:cpp` for C++ and the Unreal plugin's game-thread env.
 
 ## How to read
 
@@ -116,7 +114,7 @@ settled; reversing one is a spec change.
 
 Five additive changes land in v0.2 because the user asked for them for C and
 C++ hosts (2026-10-19): X-12, X-13 and X-15 let a C or C++ engine host cancel
-one session or remote-client call from a worker, keep the factory envelope
+one remote-client call from a worker, keep the factory envelope
 while serving in the background, and serve a model from its own thread without
 signal handlers. No in-repo code calls them yet: the Unreal plugin serves a
 plain `EnvServer`
@@ -138,20 +136,6 @@ addition drops the feature that needs it from v0.2 (R-16), not its safety.
 /* Fenced (R-25). Each is its unfenced call plus `cancel`: NULL = exactly the
  * unfenced call; otherwise borrowed for the call and watched beside the
  * handle's own token, subscribed once at admission. */
-RLMESH_API RLMeshStatus rlmesh_ext_session_reset(RLMeshSession* session, const int64_t* seed,
-                                                 const int64_t* trial_index,
-                                                 const RLMeshExtCancelToken* cancel,
-                                                 RLMeshValue** out_observation,
-                                                 RLMeshValue** out_info);
-RLMESH_API RLMeshStatus rlmesh_ext_session_predict(RLMeshSession* session,
-                                                   const RLMeshValue* observation,
-                                                   const RLMeshExtCancelToken* cancel,
-                                                   RLMeshValue** out_action);
-RLMESH_API RLMeshStatus rlmesh_ext_session_step(RLMeshSession* session, const RLMeshValue* action,
-                                                const RLMeshExtCancelToken* cancel,
-                                                RLMeshValue** out_observation, double* out_reward,
-                                                bool* out_terminated, bool* out_truncated,
-                                                RLMeshValue** out_info);
 RLMESH_API RLMeshStatus rlmesh_ext_remote_env_reset(RLMeshRemoteEnv* remote_env,
                                                     const int64_t* seed, const RLMeshValue* options,
                                                     const RLMeshExtCancelToken* cancel,
@@ -186,9 +170,9 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   call made with that token, at its start.
 - **Subscribed once, at admission.** The call subscribes its handle token
   and `cancel` together, once, after native admission: after the NULL,
-  closed, busy and overlap checks pass (the capi handle's `try_lock`,
-  `Session::call`'s `context.busy()` in `rs/run/session.rs`) and before any
-  env, model or network work. A call refused at admission subscribes
+  closed, busy and overlap checks pass (the capi handle's `try_lock` in
+  `capi/remote_api.rs`, then the client's open check in `admit`,
+  `rs/env/client.rs`) and before any env, model or network work. A call refused at admission subscribes
   nothing, so a firing pending on its token stays pending for that token's
   next call (R-18's idle `cancel()`); subscribing earlier would lose it,
   because `CancelToken::subscribe` takes the pending flag (`rs/ext.rs`).
@@ -215,31 +199,25 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   calls cancels both, as R-18 says of `cancel` fields: a firing while
   either is subscribed advances the token's generation, which every live
   subscription sees.
-- **Why these seven, explicit.** Every other cancellable call already has
-  an explicit input: `rlmesh_run`, `rlmesh_model_run`, the session
-  constructors, `rlmesh_session_run`, `rlmesh_env_factory_serve`,
-  X-13's start and `rlmesh_model_serve` carry a `cancel` options field. The
-  single calls with fixed signatures are the gap, and v0.2's consumers need
-  only these seven: an engine host stepping a session or a remote env from a
-  worker and cancelling that one step. Other handle calls (`contract`, the edition reads, remote
+- **Why these four, explicit.** Every other cancellable call already has
+  an explicit input: `rlmesh_run`, `rlmesh_model_run`,
+  `rlmesh_env_factory_serve`, X-13's start and `rlmesh_model_serve` carry a
+  `cancel` options field. The single calls with fixed signatures are the gap,
+  and v0.2's consumers need only these four: an engine host stepping a
+  remote env from a worker and cancelling that one step. Other handle calls (`contract`, the edition reads, remote
   `render`, `close`, `shutdown`; dials stay uncancellable, RMT-6) keep only
-  their handle token. Round 1's thread-local scope is withdrawn: it had to
-  capture the subscription at admission and carry it through every watcher
-  anyway, so it only hid an explicit argument, while
-  adding ambient state that callbacks and reused workers had to save and
-  clear (Lessons, "no ambient TLS").
-- **Implementation note.** The capi passes `cancel` to crate-private
-  `binding` entry points beside the public facade calls: `Session::call`
-  already takes `cancel: Option<CancelToken>` and chains it after the
-  session's token (`rs/run/session.rs`; `reset`, `predict` and `step` pass
-  `None` today); the remote clients' `cancellable` builds its `CancelWatch`
-  from the handle token alone (`rs/env/client.rs`) and gains the extra
-  token. A session over a factory makes its env lazily inside the call
-  today; that make moves behind admission and the subscription, so a
-  firing during it cancels the call like any other, and a call refused at
-  admission makes nothing. No public Rust API changes (Rust cancels by
-  dropping futures and through `cancel` fields), and `CallbackFrame` needs
-  no change, since no thread state exists.
+  their handle token. A thread-local scope would have to capture the
+  subscription at admission and carry it through every watcher anyway, so it
+  would only hide an explicit argument while adding ambient state that
+  callbacks and reused workers must save and clear (Lessons, "no ambient TLS").
+- **Implementation note.** The capi passes `cancel` to the `binding` entry
+  points in `rs/binding/calls.rs`, which call the remote clients'
+  `reset_cancel` and `step_cancel`. The client's `admit` subscribes its
+  handle token and `cancel` together (`rs/env/client.rs`), and
+  `cancellable` watches both through one `CancelWatch`
+  (`rs/env/client/client_core.rs`). No public Rust API changes: Rust
+  cancels by dropping futures and through `cancel` fields. `CallbackFrame`
+  needs no change, since no thread state exists.
 - **Sizing (R-19), conventions (R-20).** No struct and no `user_data`;
   `cancel` follows the last input that precedes the first output, so
   `rlmesh_ext_remote_vector_env_step` keeps `capacity` (an input) after
@@ -249,10 +227,6 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
 
   ```cpp
   namespace rlmesh::ext {
-  ResetResult reset(Session&, const CancelToken&, std::optional<int64_t> seed = {},
-                    std::optional<int64_t> trial_index = {});
-  Value predict(Session&, const CancelToken&, const Value& observation);
-  StepResult step(Session&, const CancelToken&, const Value& action);
   ResetResult reset(RemoteEnv&, const CancelToken&, std::optional<int64_t> seed = {},
                     const std::optional<InfoDict>& options = {});
   StepResult step(RemoteEnv&, const CancelToken&, const Value& action);
@@ -262,23 +236,21 @@ RLMESH_API RLMeshStatus rlmesh_ext_remote_vector_env_step(
   }
   ```
 
-- **Tests** (E-3 Cancellation, in C and C++), each driven by a scripted
-  env blocking on a barrier: a `cancel` fired mid-call fails
-  `rlmesh_ext_session_step` and leaves the session usable; a `cancel` fired
-  after the call returned leaves a next call with NULL or another token
-  unaffected and fails the next call with the same token at its start,
-  once (completion, R-18's idle firing); a second thread's overlapping call
-  is refused with the RuntimeError class, its token then fired, and the
-  first call completes normally (admission);
-  a token fired before an overlapping call that is then refused still fails
-  that token's next admitted call at its start (no lost firing); a token
-  fired between admission and the watcher's start, through a test hook,
-  cancels the call; a call that fails with another error releases its
-  subscription; one worker thread running a call with token A and then a
-  call with none is unaffected by firing A; the handle token and `cancel`
-  each cancel when fired alone; a NULL `cancel` behaves as the unfenced
-  call; the remote variants cancel a blocked remote `step` with the
-  connection still usable.
+- **Tests** (E-3 Cancellation, `cpp/tests/cpp_cancel.cpp`
+  and `crates/rlmesh-capi/tests/c_remote.c`), driven by a scripted env
+  that blocks on a gate:
+  - A `cancel` fired while a remote `step` is blocked fails that step, and
+    the connection stays usable.
+  - A second call that overlaps the blocked one is refused with the
+    RuntimeError class. A token fired before that refusal still fails the
+    token's next admitted call at its start, once.
+  - A token fired while no call is in flight fails the next call with that
+    token at its start, once. A call with no token is unaffected.
+  - The handle token and `cancel` each cancel when fired alone, and a firing
+    during the env's own callback reports `Cancelled` for scalar and vector
+    clients.
+  - A NULL `cancel` behaves as the unfenced call, and a closed client fails
+    with the RuntimeError class.
 
 ### X-13 Background factory serve
 
@@ -348,7 +320,7 @@ RLMESH_API RLMeshStatus rlmesh_ext_env_factory_start(
   `rlmesh_env_server_wait` and `rlmesh_env_server_shutdown`, whichever first
   observes the stop returns that result, once, as either returns a
   background serve error today
-  (`h:2750`; `rs/env/server.rs` `shutdown`, `poll_wait`), and the other
+  (`h`; `rs/env/server.rs` `shutdown`, `poll_wait`), and the other
   then reports success; this is the foreground serve's cancellation
   (ENV-33) in background form. The caller's own `shutdown` before any
   firing reports success, and a firing after the stop began changes
@@ -465,18 +437,11 @@ typedef struct RLMeshEnvFactoryServeOptions {
 ```c
 typedef struct RLMeshExtModelServeOptions {
   size_t struct_size;
-  const char* token;
-  size_t predict_concurrency;
-  bool has_predict_concurrency;
+  bool no_signal_handlers; /* false: install ENV-11's handlers */
   uint8_t _reserved[sizeof(size_t) - 1];
-  /* Appended after ABI 5; starts exactly at the ABI-5 sizeof. */
-  bool no_signal_handlers;                /* false: install ENV-11's handlers, as today */
-  uint8_t _reserved1[sizeof(size_t) - 1];
 } RLMeshExtModelServeOptions;
-#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT \
-  {sizeof(RLMeshExtModelServeOptions), NULL, 0, false, {0}, false, {0}}
-#define RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE \
-  offsetof(RLMeshExtModelServeOptions, no_signal_handlers)
+#define RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT {sizeof(RLMeshExtModelServeOptions), false, {0}}
+#define RLMESH_EXT_MODEL_SERVE_OPTIONS_MIN_SIZE sizeof(RLMeshExtModelServeOptions)
 ```
 
 - **Contract.** With `no_signal_handlers` true, `rlmesh_model_serve`
@@ -635,7 +600,7 @@ channels, samples, action chunks, leases, epochs and the edge runtime.
 5. **Ownership of strings, tensors and samples.**
    - Every output is owned or borrowed by type, never by convention: owned
      text is one bytes type with one free; borrowed text states the call
-     that invalidates it (R-5's split, which round 1 found missing).
+     that invalidates it (R-5's split).
    - Sample and tensor buffers are leases: an explicit acquire and release
      with a reference the binding owns, so no API returns memory whose
      lifetime is a wrapper's reachability. Zero-copy channel samples
@@ -643,7 +608,7 @@ channels, samples, action chunks, leases, epochs and the edge runtime.
    - Foreign-buffer import (DLPack) takes the descriptor or leaves it with
      the caller, never anything between, and the core never runs the
      producer's deleter re-entrantly inside the import call (ABI 5 does,
-     `h:704-707`). That removes one hazard, not the binding's state machine:
+     `h`). That removes one hazard, not the binding's state machine:
      a binding must still reserve the descriptor exclusively for the
      duration of the import, because its owner can be
      disposed or finalized concurrently from another thread whatever the
@@ -651,7 +616,7 @@ channels, samples, action chunks, leases, epochs and the edge runtime.
 6. **Consuming transfers.** A call that takes ownership takes it exactly on
    success and leaves it with the caller on failure, the same rule for
    callback outputs as for arguments, marked in the signature (ABI 5's
-   factory `make` takes its outputs even on failure, `h:2758-2761`).
+   factory `make` takes its outputs even on failure, `h`).
    Chunk and sample publication follow it. A binding still needs an
    exclusive reservation for the duration of the call, since another thread may use or dispose the object
    meanwhile; success-only transfer makes the reservation's failure path a
@@ -680,7 +645,7 @@ channels, samples, action chunks, leases, epochs and the edge runtime.
    library mode, the default, installs none (ABI 5's foreground default
    needed X-13 and X-15 to opt out). Nor does creating a handle change
    process state: ABI 5 sets SIGPIPE to ignored on the first model or env
-   handle (`h:401-404`); v2 uses per-socket no-SIGPIPE options
+   handle (`h`); v2 uses per-socket no-SIGPIPE options
    (`MSG_NOSIGNAL`, `SO_NOSIGPIPE`) or an explicit host call instead.
 9. **Describe and host runtime.** The binding reports its runtime once, at
    host registration: language, runtime (CoreCLR, Mono, IL2CPP), versions
@@ -690,7 +655,7 @@ channels, samples, action chunks, leases, epochs and the edge runtime.
 10. **ABI and feature discovery.** The ABI exports one query returning its
     generation and the features it implements (a list or bitset), called
     once at load. ABI 5's check is a `static inline` header helper
-    (`rlmesh_abi_check`, `h:397`), which no foreign binding can call, so a
+    (`rlmesh_abi_check`, `h`), which no foreign binding can call, so a
     managed binding needs a hand-written gate; and additions appended without a
     bump (X-12 to X-16) are invisible to a generation check, so a binding
     finds a missing one only as `EntryPointNotFoundException` mid-call.
@@ -701,14 +666,14 @@ channels, samples, action chunks, leases, epochs and the edge runtime.
       `_init()` function per struct; no `_INIT` macro carries a value a
       binding must copy by hand;
     - no non-constant macros (MSVC's `RLMESH_HOST_RUNTIME_JSON` is a
-      function call, `h:2587`), no compound literals
-      (`RLMESH_RANDOM_SAMPLE`, `h:3167-3169`) and no `static inline`
+      function call, `h`), no compound literals
+      (`RLMESH_RANDOM_SAMPLE`, `h`) and no `static inline`
       functions; constants are enums or exported getters;
     - blittable types only, in every parameter, return and field: fixed-width
       integers, `size_t`, pointers, doubles and enums, with no C `bool`
       (`uint8_t` instead; .NET's `bool` is not blittable) and no
       struct or union passed by value (`rlmesh_box_new` takes two
-      `RLMeshBound` unions by value, `h:953`).
+      `RLMeshBound` unions by value, `h`).
 12. **Concurrency contract per function.** For each handle the ABI states
     which calls may run concurrently on it from different threads and what
     each does then: `shutdown` racing `wait`, either racing `free`, a

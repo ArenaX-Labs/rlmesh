@@ -1,31 +1,30 @@
 //! Running a model against an env: runs, bindings, hooks and results.
 
-pub(crate) mod drive;
 pub(crate) mod hooks;
 pub(crate) mod read;
 pub use read::{FrameSources, ReadFn, ReadItem, Reader, RenderFn};
 mod bind;
+mod cadence;
 mod lent;
 mod native;
 mod options;
-pub(crate) mod plan;
 pub(crate) mod report;
 mod results;
 pub(crate) mod routes;
 pub mod runtime;
 mod targets;
 
-#[cfg(test)]
-mod tests;
-
 pub use bind::Binding;
-pub use hooks::{RunContext, RunFrame, RunHooks};
+pub(crate) use cadence::default_cadence;
+pub use cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
+pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
 pub use options::{BindOptions, RunOptions, resolve_execution_horizon};
 pub use results::{EpisodeResult, RunResult, RunResultSaveOptions, StepEvent, TelemetryRow};
 pub(crate) use results::{success_rate, success_rate_of};
 pub use targets::{EnvTarget, ModelTarget, RANDOM_SAMPLE, RandomSample};
 
+use crate::drive;
 pub(crate) use native::Mode;
 use targets::ModelKind;
 
@@ -157,3 +156,6 @@ pub(crate) fn adapted_env(
 ) -> EnvTarget<'static> {
     EnvTarget(targets::EnvKind::Adapted(adapter))
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1,0 +1,104 @@
+#include <cmath>
+#include <cstdio>
+#include <rlmesh.hpp>
+#include <thread>
+
+namespace {
+class PointReach {
+  int step_ = 0;
+  std::vector<float> pos_{0, 0, 0}, target_{0, 0.2f, 0.3f};
+  bool announce_;
+  rlmesh::Value camera() const {
+    return rlmesh::ext::from_vector(std::vector<uint8_t>(8 * 8 * 3, 32), {8, 8, 3});
+  }
+  rlmesh::Value observe() const {
+    return rlmesh::Metadata{{"camera", camera()},
+                            {"eef_pos", rlmesh::ext::from_vector(pos_, {3})},
+                            {"target_pos", rlmesh::ext::from_vector(target_, {3})}};
+  }
+
+ public:
+  explicit PointReach(bool announce) : announce_(announce) {}
+  rlmesh::spaces::Space observation_space() const {
+    using namespace rlmesh::spaces;
+    return Dict({{"camera", Box(0, 255, {8, 8, 3},
+                                rlmesh::spaces::BoxOptions{}.with_dtype(rlmesh::DType::Uint8))},
+                 {"eef_pos", Box(-INFINITY, INFINITY, {3})},
+                 {"target_pos", Box(-INFINITY, INFINITY, {3})}});
+  }
+  rlmesh::spaces::Space action_space() const { return rlmesh::spaces::Box(-1, 1, {3}); }
+  std::optional<std::string> id() const { return "PointReach-cpp-v0"; }
+  std::optional<std::string> render_mode() const { return "rgb_array"; }
+  std::optional<rlmesh::Metadata> metadata() const {
+    return rlmesh::Metadata{
+        {std::string(rlmesh::ENV_RESET_OPTIONS_KEY), rlmesh::Value::list({"trial_index"})}};
+  }
+  rlmesh::ResetResult reset(std::optional<int64_t> seed,
+                            const std::optional<rlmesh::InfoDict>& options) {
+    step_ = 0;
+    pos_ = {0, 0, 0};
+    auto trial = rlmesh::trial_index(options);
+    target_[0] = 0.1f * static_cast<float>((seed.value_or(0) + trial.value_or(0)) % 7);
+    if (announce_) {
+      std::printf("reset seed=%lld trial=%lld\n", static_cast<long long>(seed.value_or(-1)),
+                  static_cast<long long>(trial.value_or(-1)));
+      std::fflush(stdout);
+    }
+    return {observe(), {{"target", "point"}}};
+  }
+  rlmesh::StepResult step(std::optional<rlmesh::Value> action) {
+    if (!action) throw rlmesh::TypeError("step without an action");
+    auto tensor = action->as_tensor();
+    if (tensor.dtype() != rlmesh::DType::Float32 || tensor.size() != 3)
+      throw rlmesh::TypeError("expected float32[3] action");
+    const auto delta = rlmesh::ext::to_vector<float>(tensor);
+    double distance = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      pos_[i] += 0.1f * delta[i];
+      distance += (pos_[i] - target_[i]) * (pos_[i] - target_[i]);
+    }
+    return {
+        observe(), -std::sqrt(distance), ++step_ >= 2, false, {{"distance", std::sqrt(distance)}}};
+  }
+  std::optional<rlmesh::Value> render() { return camera(); }
+  void close() {
+    if (announce_) {
+      std::puts("env closed");
+      std::fflush(stdout);
+    }
+  }
+};
+}  // namespace
+int main(int argc, char** argv) try {
+  const std::string address = argc > 1 ? argv[1] : ":7447/env";
+  const bool describe = address == "--describe";
+  const auto tags = rlmesh::adapters::EnvTags::from_json(R"({
+    "observation": {
+      "camera": {"type": "image", "role": "image/primary"},
+      "eef_pos": {"type": "state", "role": "proprio/eef_pos"}
+    },
+    "action": {
+      "components": [{"role": "action/delta_eef_pos", "dim": 3}],
+      "clip": [-1, 1]
+    }
+  })");
+  rlmesh::EnvServer server(
+      PointReach(!describe),
+      rlmesh::EnvServerOptions{}.with_address(describe ? ":0/env" : address).with_tags(tags));
+  if (describe) {
+    std::puts(rlmesh::ext::env_server_describe_json(server).c_str());
+    return 0;
+  }
+  server.start();
+  std::printf("listening on %s\n", server.address().c_str());
+  std::fflush(stdout);
+  while (std::fgetc(stdin) != EOF) {
+  }
+  server.shutdown();
+  return 0;
+} catch (const rlmesh::ext::CancelledError&) {
+  return 0;
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "%s\n", e.what());
+  return 1;
+}

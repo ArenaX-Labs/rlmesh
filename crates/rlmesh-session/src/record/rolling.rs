@@ -55,7 +55,7 @@ impl Rolling {
     }
 
     /// The user's default recordings root (`rlmesh/recordings` in the data
-    /// directory), shared by `rlmesh host` and the cockpit.
+    /// directory), where `rlmesh host` records.
     pub fn default_dir() -> Option<PathBuf> {
         dirs::data_dir().map(|d| d.join("rlmesh").join("recordings"))
     }
@@ -196,51 +196,6 @@ pub fn keep(rolling: &Rolling, session: SessionId, label: &str) -> Result<PathBu
         .join(session.to_string())
         .join(format!("{}-{}", unix_ms(now), file_name(label)));
     link_since(rolling, session, since, &dir)?;
-    Ok(dir)
-}
-
-/// A collected episode's outcome, written beside its segments as
-/// `episode.json` (`task`, `start_ns`, `end_ns`, `success`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Episode {
-    /// What the operator was doing.
-    pub task: String,
-    /// When it started, session time (as recorded log times count it).
-    pub start_ns: i64,
-    /// When it ended.
-    pub end_ns: i64,
-    /// The operator's verdict, if given.
-    pub success: Option<bool>,
-}
-
-/// Collects `session`'s rolling segments written since `started` (wall
-/// clock) as an episode of `dataset`, in `collected/{dataset}/{unix_ms}/`
-/// with its `episode.json`. Nothing purges collected episodes; returns
-/// the directory.
-// TODO: an episode longer than the rolling budget (30 min or 20 GB) loses
-pub fn collect(
-    rolling: &Rolling,
-    session: SessionId,
-    dataset: &str,
-    episode: &Episode,
-    started: std::time::SystemTime,
-) -> Result<PathBuf, RecordError> {
-    let dir = rolling
-        .dir
-        .join("collected")
-        .join(file_name(dataset))
-        .join(unix_ms(started).to_string());
-    link_since(rolling, session, started, &dir)?;
-    let json = serde_json::json!({
-        "session": session.to_string(),
-        "task": episode.task,
-        "start_ns": episode.start_ns,
-        "end_ns": episode.end_ns,
-        "success": episode.success,
-    });
-    let path = dir.join("episode.json");
-    std::fs::write(&path, format!("{json:#}\n"))
-        .map_err(|source| RecordError::Io { path, source })?;
     Ok(dir)
 }
 
@@ -425,6 +380,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
 }
 
 // TODO: no free-space floor off unix; add GetDiskFreeSpaceExW when the
+// recorder runs on Windows hosts.
 #[cfg(not(unix))]
 fn free_bytes(_: &Path) -> Option<u64> {
     None

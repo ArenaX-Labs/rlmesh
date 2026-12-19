@@ -69,6 +69,7 @@ pub fn segment(key: &KeySeg) -> String {
 
 /// `path` with its last segment made distinct for the leaf `origin` (its
 /// original keys): the segment's first 23 characters + `_` + 8 hex
+/// characters of the BLAKE3 hash of `origin`, as an over-long key is cut.
 pub fn distinct(path: &str, origin: &str) -> String {
     let (head, last) = path.rsplit_once('/').map_or(("", path), |(h, l)| (h, l));
     let mut segment: String = last.chars().take(23).collect();

@@ -1,0 +1,138 @@
+{
+  "action_space": {
+    "dtype": "float32",
+    "kind": "box",
+    "shape": [1]
+  },
+  "env_tags": {
+    "action": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    },
+    "observation": {
+      "rpy": {
+        "encoding": "euler_xyz",
+        "range": null,
+        "role": "proprio/eef_rot",
+        "type": "state"
+      },
+      "tilt": {
+        "encoding": "euler_xyz",
+        "range": null,
+        "role": "proprio/base_rot",
+        "type": "state"
+      }
+    }
+  },
+  "expect": {
+    "action": {
+      "data": [0.5],
+      "dtype": "float32",
+      "kind": "array",
+      "shape": [1]
+    },
+    "atol": 1e-6,
+    "payload": {
+      "data": {
+        "rot": {
+          "data": [0.0, 0.0, 1.5707963705062866],
+          "dtype": "float32",
+          "kind": "array",
+          "shape": [3]
+        },
+        "tilt": {
+          "data": [0.34276506304740906, -0.11973372846841812, 0.5245683789253235],
+          "dtype": "float32",
+          "kind": "array",
+          "shape": [3]
+        }
+      },
+      "kind": "map"
+    }
+  },
+  "kind": "apply",
+  "model_output": {
+    "data": [0.5],
+    "dtype": "float32",
+    "kind": "array",
+    "shape": [1]
+  },
+  "model_spec": {
+    "input": {
+      "rot": {
+        "components": [
+          {
+            "encoding": "axis_angle",
+            "role": "proprio/eef_rot"
+          }
+        ],
+        "dtype": "float32",
+        "type": "state"
+      },
+      "tilt": {
+        "components": [
+          {
+            "encoding": "axis_angle",
+            "role": "proprio/base_rot"
+          }
+        ],
+        "dtype": "float32",
+        "type": "state"
+      }
+    },
+    "output": {
+      "clip": null,
+      "components": [
+        {
+          "binary": false,
+          "dim": 1,
+          "encoding": null,
+          "range": null,
+          "role": "action/gripper"
+        }
+      ]
+    }
+  },
+  "observation": {
+    "data": {
+      "rpy": {
+        "data": [0.0, 0.0, 1.5707963267948966],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [3]
+      },
+      "tilt": {
+        "data": [0.3, -0.2, 0.5],
+        "dtype": "float32",
+        "kind": "array",
+        "shape": [3]
+      }
+    },
+    "kind": "map"
+  },
+  "observation_space": {
+    "children": [
+      {
+        "dtype": "float32",
+        "kind": "box",
+        "shape": [3]
+      },
+      {
+        "dtype": "float32",
+        "kind": "box",
+        "shape": [3]
+      }
+    ],
+    "dtype": "unspecified",
+    "keys": ["rpy", "tilt"],
+    "kind": "dict"
+  }
+}

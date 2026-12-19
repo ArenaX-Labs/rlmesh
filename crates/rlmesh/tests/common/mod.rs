@@ -1,29 +1,36 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod golden;
+pub mod toy;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use rlmesh::binding::data::{
-    EnvError, decode_batched_partial_values, encode_batched_partial_values, meta_map_from_proto,
-    meta_map_to_proto,
-};
+use rlmesh::binding::runtime::{DriverDefaults, RuntimeLimits, RuntimeSessionSpec};
 use rlmesh::lockstep::{Reset, Served, Step};
-use rlmesh_proto::EndpointPhases;
-use rlmesh_proto::env::v1::{
-    CloseEnvsResponse, RenderRequest, RenderResponse, ResetRequest, ResetResponse, StepRequest,
-    StepResponse,
-};
-use rlmesh_proto::spaces::v1::{MetaList, MetaMap, MetaValue as ProtoMeta, meta_value::Kind};
+use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, EnvContract, MetaValue,
-    MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, SpaceValue, Tensor, TextSpec,
-    TupleSpec, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, EnvContract, MetaMap,
+    MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, SpaceValue, Tensor,
+    TextSpec, TupleSpec, UniformBounds,
 };
 
 pub fn boxed(dtype: DType, shape: &[i64]) -> SpaceSpec {
     bounded(dtype, shape, -1.0, 1.0)
+}
+
+pub fn echo_contract() -> EnvContract {
+    EnvContract {
+        id: "Echo-v0".into(),
+        action_space: Some(boxed(DType::Float32, &[2])),
+        observation_space: Some(boxed(DType::Float32, &[2])),
+        metadata: None,
+        render_mode: String::new(),
+        num_envs: 1,
+        autoreset_mode: AutoresetMode::Disabled,
+    }
 }
 
 pub fn bounded(dtype: DType, shape: &[i64], low: f64, high: f64) -> SpaceSpec {
@@ -189,6 +196,29 @@ pub fn catalog_contract(num_envs: u32, autoreset: AutoresetMode) -> EnvContract 
     }
 }
 
+pub fn runner_spec(env_id: &str, contract: &EnvContract) -> RuntimeSessionSpec {
+    RuntimeSessionSpec {
+        session_id: "runner-1".into(),
+        env_id: env_id.into(),
+        env_component_id: "env".into(),
+        model_component_id: "model".into(),
+        driver_defaults: DriverDefaults::of(rlmesh::binding::Edition::E2026_12),
+        env_contract: contract.clone(),
+        num_envs: contract.num_envs as usize,
+        base_seed: None,
+        seed_key: env_id.into(),
+        episode_seeds: Vec::new(),
+        max_episodes: None,
+        trial_index_base: None,
+        max_episode_steps: None,
+        max_episode_seconds: None,
+        close_env_on_end: false,
+        close_model_on_end: false,
+        limits: RuntimeLimits::default(),
+        subset_step: false,
+    }
+}
+
 pub fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -196,7 +226,7 @@ pub fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
+pub fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
     })
@@ -342,10 +372,6 @@ impl Lane {
     }
 }
 
-fn meta(kind: Kind) -> ProtoMeta {
-    ProtoMeta { kind: Some(kind) }
-}
-
 pub type Trace = Arc<Mutex<BTreeMap<usize, Vec<String>>>>;
 
 pub struct CatalogEnv {
@@ -373,13 +399,9 @@ impl CatalogEnv {
         self
     }
 
-    fn observe(&self, lanes: &[usize], state: &[Lane]) -> rlmesh_proto::spaces::v1::SpaceValue {
+    fn observe(&self, lanes: &[usize], state: &[Lane]) -> Vec<Bytes> {
         let values: Vec<SpaceValue> = lanes.iter().map(|l| state[*l].value(*l)).collect();
-        rlmesh::binding::data::encode_batched_partial_values(
-            &values,
-            self.contract.observation_space.as_ref().unwrap(),
-        )
-        .unwrap()
+        encode_leaf_slab(&values, self.contract.observation_space.as_ref().unwrap()).unwrap()
     }
 
     fn log(&self, lane: usize, line: String) {
@@ -396,13 +418,8 @@ fn hex(bytes: &[u8]) -> String {
     format!("{:016x}:{}", fnv(bytes), bytes.len())
 }
 
-fn leaves_hex(value: &rlmesh_proto::spaces::v1::SpaceValue) -> String {
-    value
-        .leaves
-        .iter()
-        .map(|l| hex(l))
-        .collect::<Vec<_>>()
-        .join(",")
+fn leaves_hex(leaves: &[Bytes]) -> String {
+    leaves.iter().map(|l| hex(l)).collect::<Vec<_>>().join(",")
 }
 
 impl CatalogEnv {
@@ -422,72 +439,57 @@ impl CatalogEnv {
         self.lane_endpoint
     }
 
-    async fn reset(&self, req: ResetRequest) -> Result<(ResetResponse, EndpointPhases), EnvError> {
-        let n = self.num_envs();
-        let lanes: Vec<usize> = if req.env_indices.is_empty() {
-            (0..n).collect()
+    fn lanes_of(&self, env_indices: &[u32]) -> Vec<usize> {
+        if env_indices.is_empty() {
+            (0..self.num_envs()).collect()
         } else {
-            req.env_indices.iter().map(|l| *l as usize).collect()
-        };
+            env_indices.iter().map(|l| *l as usize).collect()
+        }
+    }
+
+    fn reset_lanes(
+        &self,
+        env_indices: &[u32],
+        seeds: &[i64],
+        options: Option<&MetaMap>,
+    ) -> (Vec<Bytes>, MetaMap) {
+        let lanes = self.lanes_of(env_indices);
         let mut state = self.lanes.lock().unwrap();
         for (pos, lane) in lanes.iter().enumerate() {
-            let seed = req
-                .seeds
-                .get(pos)
-                .map_or(1000 + *lane as u64, |s| *s as u64);
+            let seed = seeds.get(pos).map_or(1000 + *lane as u64, |s| *s as u64);
             state[*lane].start(seed);
         }
         let observation = self.observe(&lanes, &state);
-        let options = req.options.as_ref().map(|o| {
-            format!(
-                "{:?}",
-                o.entries.keys().collect::<std::collections::BTreeSet<_>>()
-            )
-        });
+        let options =
+            options.map(|o| format!("{:?}", o.keys().collect::<std::collections::BTreeSet<_>>()));
         let mut infos = MetaMap::default();
-        infos.entries.insert(
+        infos.insert(
             "seeds".into(),
-            meta(Kind::List(MetaList {
-                items: lanes
+            MetaValue::List(
+                lanes
                     .iter()
-                    .map(|l| meta(Kind::Integer(state[*l].seed as i64)))
+                    .map(|l| MetaValue::Int(state[*l].seed as i64))
                     .collect(),
-            })),
+            ),
         );
-        infos
-            .entries
-            .insert("nan".into(), meta(Kind::Number(f64::NAN)));
-        infos
-            .entries
-            .insert("blob".into(), meta(Kind::Bytes(vec![1, 2, 3])));
+        infos.insert("nan".into(), MetaValue::Float(f64::NAN));
+        infos.insert("blob".into(), MetaValue::Bytes(vec![1, 2, 3]));
         for (pos, lane) in lanes.iter().enumerate() {
             self.log(
                 *lane,
                 format!(
                     "reset seed={:?} options={options:?} obs={}",
-                    req.seeds.get(pos),
+                    seeds.get(pos),
                     leaves_hex(&observation)
                 ),
             );
         }
-        Ok((
-            ResetResponse {
-                observation: Some(observation),
-                infos: Some(infos),
-            },
-            EndpointPhases::default(),
-        ))
+        (observation, infos)
     }
 
-    async fn step(&self, req: StepRequest) -> Result<(StepResponse, EndpointPhases), EnvError> {
-        let n = self.num_envs();
-        let lanes: Vec<usize> = if req.env_indices.is_empty() {
-            (0..n).collect()
-        } else {
-            req.env_indices.iter().map(|l| *l as usize).collect()
-        };
-        let action = req.action.as_ref().unwrap();
-        let slab: &Bytes = &action.leaves[0];
+    fn step_lanes(&self, env_indices: &[u32], action: &[Bytes]) -> Stepped {
+        let lanes = self.lanes_of(env_indices);
+        let slab: &Bytes = &action[0];
         let stride = slab.len() / lanes.len();
         let next_step = self.contract.autoreset_mode == AutoresetMode::NextStep;
         let mut state = self.lanes.lock().unwrap();
@@ -500,8 +502,8 @@ impl CatalogEnv {
                 let seed = mix(s.seed);
                 s.start(seed);
                 rewards.push(0.0);
-                terminated.push(0);
-                truncated.push(0);
+                terminated.push(false);
+                truncated.push(false);
                 done_flags.push(false);
                 continue;
             }
@@ -509,8 +511,8 @@ impl CatalogEnv {
             s.last_action = fnv(bytes);
             let done = s.t >= s.length;
             rewards.push(s.reward());
-            terminated.push(u8::from(done && s.terminates));
-            truncated.push(u8::from(done && !s.terminates));
+            terminated.push(done && s.terminates);
+            truncated.push(done && !s.terminates);
             done_flags.push(done && s.terminates);
             if done {
                 if next_step {
@@ -523,21 +525,17 @@ impl CatalogEnv {
         let observation = self.observe(&lanes, &state);
         let mut infos = MetaMap::default();
         if lanes.len() == 1 {
-            infos
-                .entries
-                .insert("is_success".into(), meta(Kind::Bool(done_flags[0])));
-            infos
-                .entries
-                .insert("x".into(), meta(Kind::Number(rewards[0] * 2.0)));
+            infos.insert("is_success".into(), MetaValue::Bool(done_flags[0]));
+            infos.insert("x".into(), MetaValue::Float(rewards[0] * 2.0));
         } else {
-            infos.entries.insert(
+            infos.insert(
                 "t".into(),
-                meta(Kind::List(MetaList {
-                    items: lanes
+                MetaValue::List(
+                    lanes
                         .iter()
-                        .map(|l| meta(Kind::Integer(state[*l].t as i64)))
+                        .map(|l| MetaValue::Int(state[*l].t as i64))
                         .collect(),
-                })),
+                ),
             );
         }
         for (pos, lane) in lanes.iter().enumerate() {
@@ -547,45 +545,28 @@ impl CatalogEnv {
                     "step action={} reward={:016x} term={} trunc={} obs={}",
                     hex(&slab[pos * stride..(pos + 1) * stride]),
                     rewards[pos].to_bits(),
-                    terminated[pos],
-                    truncated[pos],
+                    u8::from(terminated[pos]),
+                    u8::from(truncated[pos]),
                     leaves_hex(&observation)
                 ),
             );
         }
-        Ok((
-            StepResponse {
-                observation: Some(observation),
-                rewards,
-                terminated_mask: terminated,
-                truncated_mask: truncated,
-                infos: Some(infos),
-                completed_episodes: Vec::new(),
-                env_indices: Vec::new(),
-            },
-            EndpointPhases::default(),
-        ))
-    }
-
-    async fn render(
-        &self,
-        _req: RenderRequest,
-    ) -> Result<(RenderResponse, EndpointPhases), EnvError> {
-        Ok((RenderResponse::default(), EndpointPhases::default()))
-    }
-
-    async fn close(&self) -> Result<CloseEnvsResponse, EnvError> {
-        Ok(CloseEnvsResponse::default())
+        Stepped {
+            observation,
+            rewards,
+            terminated,
+            truncated,
+            infos,
+        }
     }
 }
 
-fn failure(error: EnvError) -> rlmesh::EnvironmentError {
-    rlmesh::EnvironmentError {
-        code: rlmesh::ErrorCode::Internal,
-        message: error.message,
-        is_recoverable: error.is_recoverable,
-        class: None,
-    }
+struct Stepped {
+    observation: Vec<Bytes>,
+    rewards: Vec<f64>,
+    terminated: Vec<bool>,
+    truncated: Vec<bool>,
+    infos: MetaMap,
 }
 
 #[async_trait]
@@ -602,32 +583,17 @@ impl Served for CatalogEnv {
         &self,
         lanes: &[u32],
         seeds: Vec<i64>,
-        options: Option<rlmesh_spaces::MetaMap>,
+        options: Option<MetaMap>,
     ) -> Result<Reset, rlmesh::EnvironmentError> {
         let width = if lanes.is_empty() {
             self.num_envs()
         } else {
             lanes.len()
         };
-        let (ok, _) = CatalogEnv::reset(
-            self,
-            ResetRequest {
-                seeds,
-                options: options.as_ref().map(meta_map_to_proto),
-                env_indices: lanes.to_vec(),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(failure)?;
+        let (observation, infos) = self.reset_lanes(lanes, &seeds, options.as_ref());
         Ok(Reset {
-            observations: decode_batched_partial_values(
-                ok.observation.as_ref(),
-                self.observation_space(),
-                width,
-            )
-            .unwrap(),
-            info: ok.infos.map(meta_map_from_proto),
+            observations: decode_leaf_slab(&observation, self.observation_space(), width).unwrap(),
+            info: Some(infos),
         })
     }
 
@@ -637,28 +603,15 @@ impl Served for CatalogEnv {
         actions: Vec<SpaceValue>,
     ) -> Result<Step, rlmesh::EnvironmentError> {
         let width = actions.len();
-        let action = encode_batched_partial_values(&actions, self.action_space()).unwrap();
-        let (ok, _) = CatalogEnv::step(
-            self,
-            StepRequest {
-                action: Some(action),
-                env_indices: lanes.to_vec(),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(failure)?;
+        let action = encode_leaf_slab(&actions, self.action_space()).unwrap();
+        let stepped = self.step_lanes(lanes, &action);
         Ok(Step {
-            observations: decode_batched_partial_values(
-                ok.observation.as_ref(),
-                self.observation_space(),
-                width,
-            )
-            .unwrap(),
-            rewards: ok.rewards,
-            terminated: ok.terminated_mask.iter().map(|b| *b != 0).collect(),
-            truncated: ok.truncated_mask.iter().map(|b| *b != 0).collect(),
-            info: ok.infos.map(meta_map_from_proto),
+            observations: decode_leaf_slab(&stepped.observation, self.observation_space(), width)
+                .unwrap(),
+            rewards: stepped.rewards,
+            terminated: stepped.terminated,
+            truncated: stepped.truncated,
+            info: Some(stepped.infos),
         })
     }
 

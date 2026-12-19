@@ -157,7 +157,7 @@ fn old_forms_raise_an_upgrade_error_with_the_new_form() {
         "fe80::1/x",
         "a/b/c",
         "bad name",
-        "_lobby/x",
+        "_internal/x",
     ] {
         assert!(Address::participant(bad).is_err(), "{bad:?}");
     }
@@ -330,7 +330,7 @@ async fn an_embedded_host_stays_on_loopback_and_links_only_with_its_key() {
     }
     let started = std::time::Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let refused = open_client(placed.address.base, wrong.clone(), deadline)
+    let refused = open_client(placed.address.base, wrong.clone(), deadline, false)
         .await
         .expect_err("refused");
     assert_eq!(
@@ -348,7 +348,9 @@ async fn an_embedded_host_stays_on_loopback_and_links_only_with_its_key() {
     let mut lan = host_at(wide, "lan", grace, true).await.expect("insecure");
     let base = lan.address.base;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let offered = open_client(base, wrong, deadline).await.expect("links");
+    let offered = open_client(base, wrong, deadline, false)
+        .await
+        .expect("links");
     offered.close().await.expect("close");
     let transport = Transport::open(&client(base, None))
         .await
@@ -754,8 +756,8 @@ fn across(netem: Option<&str>) {
     ] {
         write_private(&dir.path().join(name), secret.as_bytes()).expect("write");
     }
-    let script =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-across-netns.sh");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev/test-across-netns.sh");
     let dispatch = format!(
         "if [ \"$RLMESH_TEST_ROLE\" = host ]; then \
          {HOST_IDENTITY_VAR}=$(cat \"${ACROSS}/identity\"); export {HOST_IDENTITY_VAR}; fi; \
@@ -813,7 +815,7 @@ fn no_parse_error_repeats_the_key() {
         participant(format!("h:1#{key}/t/s/p")),
         participant(format!("h:1#{key}/a/b/c/d")),
         participant(format!("h:1#{key}/bad!name/p")),
-        participant(format!("h:1#{key}/_lobby/p")),
+        participant(format!("h:1#{key}/_internal/p")),
         participant(format!("h:1#{key}/s/bad!name")),
         participant(format!("h:1/s#{key}/bad!name")),
         session(format!("h:1#{key}/t/s")),
@@ -867,6 +869,45 @@ fn redact_text_leaves_every_launch_secret_out_of_log_lines() {
 }
 
 #[test]
+fn every_extension_value_short_or_long_is_redacted_with_the_key() {
+    let (_, key) = launch_identity().unwrap();
+    let short = "nrqweorxgq2do";
+    let long = "mfrggzdf".repeat(30);
+    for fields in [
+        format!(".naa{short}"),
+        format!(".naa{long}"),
+        format!(".naa{short}.nzz{long}"),
+    ] {
+        let keyed = format!("{key}{fields}");
+        let address = format!("127.0.0.1:7447/eval#{keyed}/env");
+        let parsed = Address::participant(&address).expect(&address);
+        assert_eq!(parsed.invite(), address, "the invite keeps the extensions");
+        for shown in [
+            redact(&address),
+            redact_text(&format!("dialling {address} now")),
+            parsed.to_string(),
+            format!("{parsed:?}"),
+        ] {
+            assert!(!shown.contains(short), "{shown}");
+            assert!(!shown.contains(&long[..20]), "{shown}");
+            assert!(!shown.contains(&key.to_string()[..20]), "{shown}");
+        }
+        assert_eq!(redact(&address), "127.0.0.1:7447/eval#…/env");
+        assert_eq!(
+            redact_text(&format!("dialling {address} now")),
+            "dialling 127.0.0.1:7447/eval#…/env now"
+        );
+    }
+    let critical = format!("127.0.0.1:7447/eval#{key}.crl{short}/env");
+    let err = Address::participant(&critical).unwrap_err().to_string();
+    assert!(
+        !err.contains(short) && !err.contains(&key.to_string()[..20]),
+        "{err}"
+    );
+    assert!(err.contains("#…") && err.contains("\"rl\""), "{err}");
+}
+
+#[test]
 fn a_lone_host_and_port_is_short_for_its_default_participant() {
     for (short, full) in [
         ("127.0.0.1:5555", "127.0.0.1:5555/env"),
@@ -913,4 +954,29 @@ fn an_http2_servers_first_frame_reads_as_one() {
     assert_eq!(foreign(b"HTTP/1.1 400 Bad Request"), Foreign::Other);
     assert_eq!(foreign(&[0, 0, 0, 4]), Foreign::Other);
     assert_eq!(foreign(&[0, 0, 0, 4, 0, 0, 0, 0, 1]), Foreign::Other);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn a_daemon_key_with_an_unknown_critical_extension_is_refused_never_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, key) = launch_identity().unwrap();
+    std::fs::create_dir_all(dir.path()).unwrap();
+    std::fs::write(dir.path().join(LOCAL_KEY), format!("{key}.crl")).unwrap();
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var(STATE_DIR_VAR, dir.path()) };
+    let base: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let Err(err) = credential(base, None) else {
+        panic!("a critical extension the daemon's key carries was passed over")
+    };
+    let text = err.to_string();
+    assert!(text.contains("\"rl\""), "{text}");
+    assert!(!text.contains(&key.to_string()[..20]), "{text}");
+    std::fs::write(dir.path().join(LOCAL_KEY), format!("{key}.naa")).unwrap();
+    assert_eq!(
+        credential(base, None).unwrap().device_public(),
+        key.credential().device_public()
+    );
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(STATE_DIR_VAR) };
 }

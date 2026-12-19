@@ -1,7 +1,11 @@
 use super::core::{
-    ApplyError, CustomTransform, EncodingTransform, FrameBuffers, NodePath, ObsPlan, PathSeg,
+    self, ApplyError, CustomTransform, EncodingTransform, FrameBuffers, NodePath, ObsPlan, PathSeg,
 };
-use super::*;
+use super::metadata::{checked, value_json};
+use super::{
+    Advisory, CustomEncoding, ENV_METADATA_KEY, EnvTags, InputNode, ModelLeaf, ModelSpec,
+    ObsTransform, RotationEncoding, TextContainer, resolution_error,
+};
 use crate::ext::TensorExt;
 use crate::model::bridge::{from_adapter, to_adapter};
 use crate::{Error, Result, Value, spaces::SpaceSpec};
@@ -42,6 +46,14 @@ pub(crate) fn unregister(name: &str, expected: Option<&ObsTransform>) -> Result<
     drop(removed);
     Ok(found)
 }
+fn registered(name: &str) -> Option<ObsTransform> {
+    ENTRYPOINTS
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
+        .cloned()
+}
 fn callback_error(error: Error) -> ApplyError {
     ApplyError {
         message: error.to_string(),
@@ -75,13 +87,13 @@ struct ObsShim {
     width: usize,
     total: usize,
     dtype: crate::DType,
-    transform: RotationTransform,
+    transform: ObsTransform,
 }
 #[derive(Clone)]
 struct ActShim {
     offset: usize,
     width: usize,
-    transform: RotationTransform,
+    transform: ObsTransform,
 }
 #[derive(Clone, Default)]
 pub(crate) struct Encodings {
@@ -151,7 +163,7 @@ fn tree_mut<'a>(v: &'a mut core::Value, path: &[PathSeg]) -> Result<&'a mut core
         Ok(v)
     }
 }
-fn converted(transform: &RotationTransform, input: Value, width: usize) -> Result<Vec<f64>> {
+fn converted(transform: &ObsTransform, input: Value, width: usize) -> Result<Vec<f64>> {
     let out = numeric(&transform.call(&input)?)?;
     if out.len() != width {
         return Err(Error::invalid_argument(format!(
@@ -211,7 +223,9 @@ impl EncodingTransform for Encodings {
 /// an options field is a minor change by project policy.
 #[derive(Clone, Debug)]
 pub struct ResolveOptions {
-    /// Allow registered custom-input entrypoints; defaults to false.
+    /// Allow custom-input entrypoints this process has not registered; defaults to false. A
+    /// name registered with [`register_entrypoint`](crate::ext::register_entrypoint) runs
+    /// either way.
     pub trust_entrypoints: bool,
     /// Check that distinct two-arm custom encodings are inverses; defaults
     /// to true.
@@ -226,7 +240,7 @@ impl Default for ResolveOptions {
     }
 }
 impl ResolveOptions {
-    /// Set whether registered custom-input entrypoints may be used.
+    /// Set whether custom-input entrypoints this process has not registered may be used.
     pub fn trust_entrypoints(mut self, v: bool) -> Self {
         self.trust_entrypoints = v;
         self
@@ -237,12 +251,11 @@ impl ResolveOptions {
         self
     }
 }
-fn arm(arm: &Option<EncodingArm>, side: &str) -> Result<RotationTransform> {
+fn arm(arm: &Option<String>, side: &str) -> Result<ObsTransform> {
     match arm {
-        Some(EncodingArm::Transform(t)) => Ok(t.clone()),
-        Some(EncodingArm::Entrypoint(_)) => Err(Error::adapter_resolution(
-            "custom encoding entrypoint arms cannot be executed",
-        )),
+        Some(name) => registered(name).ok_or_else(|| {
+            Error::adapter_resolution(format!("unregistered custom encoding entrypoint {name:?}"))
+        }),
         None => Err(Error::adapter_resolution(format!(
             "custom encoding needs {side}"
         ))),
@@ -312,25 +325,26 @@ fn float64_array(value: &Value) -> Result<Value> {
     .map(Value::Tensor)
 }
 
-fn check_inverse(encodings: &[CustomEncoding]) -> Result<()> {
+fn check_inverse(encodings: &[&CustomEncoding]) -> Result<()> {
     let mut seen = Vec::new();
     for c in encodings {
         if seen.contains(&c) {
             continue;
         }
         seen.push(c);
-        let (Some(EncodingArm::Transform(from)), Some(EncodingArm::Transform(to))) =
-            (&c.from_base, &c.to_base)
-        else {
+        let (Some(from), Some(to)) = (
+            c.from_base.as_deref().and_then(registered),
+            c.to_base.as_deref().and_then(registered),
+        ) else {
             continue;
         };
         let probe: Vec<f64> = match c.base {
             RotationEncoding::QuatXyzw => vec![0., 0., 0., 1.],
             RotationEncoding::QuatWxyz => vec![1., 0., 0., 0.],
             RotationEncoding::Rot6d => vec![1., 0., 0., 0., 1., 0.],
-            RotationEncoding::Rot6dRowmajor => vec![1., 0., 0., 1., 0., 0.],
+            RotationEncoding::Rot6dRowMajor => vec![1., 0., 0., 1., 0., 0.],
             RotationEncoding::AxisAngle | RotationEncoding::EulerXyz => vec![0.1, -0.2, 0.3],
-            _ => continue,
+            RotationEncoding::GravityXyz => continue,
         };
         let result = (|| {
             let input = vector(&probe, crate::DType::Float64)?;
@@ -368,35 +382,16 @@ pub(crate) struct ResolvedParts {
     /// The authored model-input tree.
     pub input: InputNode,
 }
-fn walk<'a>(n: &'a InputNode, path: NodePath, out: &mut Vec<(NodePath, &'a ModelLeaf)>) {
-    match n {
-        InputNode::Leaf(l) => out.push((path, l)),
-        InputNode::Dict(v) => {
-            for (k, n) in v {
-                walk(n, path.push_key(k), out)
-            }
-        }
-        InputNode::Tuple(v) => {
-            for (i, n) in v.iter().enumerate() {
-                walk(n, path.push_index(i), out)
-            }
-        }
-    }
-}
-fn core_input_mut<'a>(n: &'a mut core::InputNode, path: &[PathSeg]) -> &'a mut core::InputNode {
-    if let Some((h, t)) = path.split_first() {
-        match (h, n) {
-            (PathSeg::Key(k), core::InputNode::Dict(m)) => core_input_mut(
-                m.get_mut(k)
-                    .expect("lowering retains every authored Dict placement"),
-                t,
-            ),
-            (PathSeg::Index(i), core::InputNode::Tuple(v)) => core_input_mut(&mut v[*i], t),
-            _ => unreachable!(),
-        }
-    } else {
-        n
-    }
+fn custom_encodings(state: &core::State) -> Vec<Option<&CustomEncoding>> {
+    state
+        .components
+        .iter()
+        .map(|part| {
+            part.encoding
+                .as_ref()
+                .and_then(|encoding| encoding.custom())
+        })
+        .collect()
 }
 pub(crate) fn resolve_parts(
     tags: &core::EnvTags,
@@ -406,68 +401,37 @@ pub(crate) fn resolve_parts(
     options: ResolveOptions,
 ) -> Result<ResolvedParts> {
     let run = || {
-        let mut wire = spec.wire()?;
+        let spec = checked(spec)?;
+        spec.timing.check().map_err(Error::invalid_argument)?;
         let mut customs = Customs::default();
-        let mut leaves = Vec::new();
-        walk(spec.input(), NodePath::root(), &mut leaves);
+        let leaves = spec.input.leaves();
         let mut all_encodings = Vec::new();
-        for (path, leaf) in &leaves {
-            if let ModelLeaf::Custom(c) = leaf {
-                let transform = if let Some(t) = &c.transform {
-                    t.clone()
-                } else {
-                    let name = c.entrypoint.as_deref().unwrap_or("");
-                    if !options.trust_entrypoints {
-                        return Err(Error::adapter_resolution(
-                            "custom input entrypoint requires trust_entrypoints=True",
-                        ));
-                    }
-                    ENTRYPOINTS
-                        .get_or_init(Default::default)
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(name)
-                        .cloned()
-                        .ok_or_else(|| {
-                            Error::adapter_resolution(format!(
-                                "unregistered custom input entrypoint {name:?}"
-                            ))
-                        })?
-                };
-                let token = format!("host:{}", customs.0.len());
-                customs.0.insert(token.clone(), transform);
-                let core::InputNode::Leaf(core::ModelLeaf::Custom(c)) =
-                    core_input_mut(&mut wire.input, &path.0)
-                else {
-                    unreachable!()
-                };
-                c.transform = token;
-            }
+        for (_, leaf) in &leaves {
             match leaf {
-                ModelLeaf::State(s) => {
-                    if let Some(StateEncoding::Custom(c)) = &s.encoding {
-                        all_encodings.push(c.clone())
-                    }
+                ModelLeaf::Custom(custom) => {
+                    let name = &custom.transform;
+                    let Some(transform) = registered(name) else {
+                        return Err(Error::adapter_resolution(if options.trust_entrypoints {
+                            format!("unregistered custom input entrypoint {name:?}")
+                        } else {
+                            "custom input entrypoint requires trust_entrypoints=True".to_owned()
+                        }));
+                    };
+                    customs.0.insert(name.clone(), transform);
                 }
-                ModelLeaf::Concat(c) => {
-                    for p in &c.parts {
-                        if let ConcatPart::State(State {
-                            encoding: Some(StateEncoding::Custom(c)),
-                            ..
-                        }) = p
-                        {
-                            all_encodings.push(c.clone())
-                        }
-                    }
+                ModelLeaf::State(state) => {
+                    all_encodings.extend(custom_encodings(state).into_iter().flatten())
                 }
                 _ => {}
             }
         }
-        for a in &spec.output().components {
-            if let Some(ActionEncoding::Custom(c)) = &a.encoding {
-                all_encodings.push(c.clone())
-            }
-        }
+        let output_encodings = || {
+            spec.output.components.iter().map(|actuator| {
+                let custom = actuator.encoding.as_ref().and_then(|e| e.custom());
+                (actuator, custom)
+            })
+        };
+        all_encodings.extend(output_encodings().filter_map(|(_, custom)| custom));
         if options.check_inverse {
             check_inverse(&all_encodings)?
         }
@@ -475,30 +439,16 @@ pub(crate) fn resolve_parts(
             tags,
             &core::SpaceView::from(observation.wire()),
             &core::SpaceView::from(action.wire()),
-            &wire,
+            &spec,
             true,
         )
         .map_err(resolution_error)?;
         let mut encodings = Encodings::default();
-        for (path, leaf) in leaves {
-            let parts: Vec<Option<&CustomEncoding>> = match leaf {
-                ModelLeaf::State(s) => vec![match &s.encoding {
-                    Some(StateEncoding::Custom(c)) => Some(c),
-                    _ => None,
-                }],
-                ModelLeaf::Concat(c) => c
-                    .parts
-                    .iter()
-                    .map(|p| match p {
-                        ConcatPart::State(State {
-                            encoding: Some(StateEncoding::Custom(c)),
-                            ..
-                        }) => Some(c),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => continue,
+        for (path, leaf) in &leaves {
+            let ModelLeaf::State(leaf) = leaf else {
+                continue;
             };
+            let parts = custom_encodings(leaf);
             if !parts.iter().any(Option::is_some) {
                 continue;
             }
@@ -506,7 +456,7 @@ pub(crate) fn resolve_parts(
                 .obs_plans
                 .iter()
                 .find_map(|p| match p {
-                    ObsPlan::State(s) if s.placement == path => Some(s),
+                    ObsPlan::State(s) if s.placement == *path => Some(s),
                     _ => None,
                 })
                 .ok_or_else(|| Error::adapter_resolution("custom encoding state plan missing"))?;
@@ -524,7 +474,7 @@ pub(crate) fn resolve_parts(
                     Error::adapter_resolution("custom encoding needs known part widths")
                 })? as usize;
                 if let Some(c) = encoding {
-                    if width != c.width() as usize {
+                    if width != c.base.dims() as usize {
                         return Err(Error::adapter_resolution(
                             "custom encoding part must keep its base width",
                         ));
@@ -543,26 +493,27 @@ pub(crate) fn resolve_parts(
             }
         }
         let mut offset = 0;
-        for a in &spec.output().components {
-            if let Some(ActionEncoding::Custom(c)) = &a.encoding {
-                if a.binary {
+        for (actuator, custom) in output_encodings() {
+            if let Some(c) = custom {
+                if actuator.binary {
                     return Err(Error::adapter_resolution(
                         "an actuator with CustomEncoding cannot be binary",
                     ));
                 }
                 encodings.action.push(ActShim {
                     offset,
-                    width: a.dim as usize,
+                    width: actuator.dim as usize,
                     transform: arm(&c.to_base, "to_base")?,
                 });
             }
-            offset += a.dim as usize;
+            offset += actuator.dim as usize;
         }
+        drop(leaves);
         Ok(ResolvedParts {
             plan,
             customs,
             encodings,
-            input: spec.input().clone(),
+            input: spec.input,
         })
     };
     run().map_err(resolution_error)
@@ -575,7 +526,7 @@ pub fn resolve(
     model_spec: &ModelSpec,
     options: ResolveOptions,
 ) -> Result<Adapter> {
-    let env_tags = env_tags.wire().map_err(resolution_error)?;
+    let env_tags = checked(env_tags).map_err(resolution_error)?;
     core::reject_unknowns_env(&env_tags).map_err(resolution_error)?;
     let parts = resolve_parts(
         &env_tags,
@@ -607,8 +558,7 @@ pub(crate) fn contract_tags(c: &crate::EnvContract) -> Result<core::EnvTags> {
         .metadata()
         .and_then(|m| m.get(ENV_METADATA_KEY))
         .ok_or_else(|| Error::adapter_resolution("env contract publishes no adapter tags"))?;
-    serde_json::from_str(&super::codec::value_json(tags).map_err(resolution_error)?)
-        .map_err(resolution_error)
+    serde_json::from_str(&value_json(tags).map_err(resolution_error)?).map_err(resolution_error)
 }
 struct AdapterState {
     parts: ResolvedParts,
@@ -631,10 +581,7 @@ impl Adapter {
     /// Non-fatal notes produced while resolving this adapter.
     pub fn advisories(&self) -> Vec<Advisory> {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        core::advisories(&state.parts.plan)
-            .into_iter()
-            .map(crate::adapters::Advisory::from_core)
-            .collect()
+        state.parts.plan.advisories()
     }
     /// Canonical placements requiring per-episode history.
     pub fn history_keys(&self) -> Vec<String> {

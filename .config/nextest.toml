@@ -1,8 +1,8 @@
-
+nextest-version = { required = "0.9.98" }
 experimental = ["setup-scripts"]
 
 [scripts.setup.runtime-dir]
-command = "sh scripts/dev/nextest-runtime-dir.sh"
+command = "sh tools/dev/nextest-runtime-dir.sh"
 
 [profile.default]
 fail-fast = false
@@ -13,12 +13,35 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 [test-groups]
 realtime = { max-threads = 2 }
 
+# First match wins per setting, so this must precede the realtime override: the ignored slow-peer
+# test needs tens of seconds of wall clock.
+[[profile.default.overrides]]
+filter = 'package(rlmesh-session) & binary(slow_peer)'
+slow-timeout = { period = "60s", terminate-after = 3, grace-period = "5s" }
+
 [[profile.default.overrides]]
 filter = '(package(rlmesh-session) & kind(test)) | (package(rlmesh-device) & binary(robot)) | (package(rlmesh-cli) & binary(host_process))'
 test-group = 'realtime'
 retries = 2
+slow-timeout = { period = "30s", terminate-after = 3, grace-period = "5s" }
+
+[[profile.default.overrides]]
+filter = 'kind(lib)'
+slow-timeout = { period = "10s", terminate-after = 6 }
 
 [[profile.default.scripts]]
 platform = 'cfg(unix)'
 filter = 'all()'
 setup = 'runtime-dir'
+
+[profile.ci.junit]
+path = "junit.xml"
+store-failure-output = true
+
+[profile.mutants]
+fail-fast = true
+
+# The default realtime override sets retries, and overrides beat profile settings.
+[[profile.mutants.overrides]]
+filter = 'all()'
+retries = 0

@@ -54,7 +54,7 @@ pub(super) enum GroupLane {
     Routed { entry: Arc<Mutex<RouteEntry>> },
 }
 
-fn assembles_in_parallel(lanes: &[GroupLane]) -> bool {
+pub(super) fn assembles_in_parallel(lanes: &[GroupLane]) -> bool {
     let mut seen: HashSet<*const Mutex<RouteEntry>> = HashSet::new();
     let mut routed = 0usize;
     for lane in lanes {
@@ -79,17 +79,17 @@ fn assembles_in_parallel(lanes: &[GroupLane]) -> bool {
 }
 
 // A fused call's context rows line up with its inputs only when every lane has its episode.
-fn fuses_spec_less(observation: &ModelObservation) -> bool {
+pub(super) fn fuses_spec_less(observation: &ModelObservation) -> bool {
     observation.observation.is_some()
         && observation.num_envs > 0
         && observation.route.episodes.len() == observation.num_envs
 }
 
-fn charge_wall<T>(adapter_ns: &AtomicU64, section: impl FnOnce(&AtomicU64) -> T) -> T {
+pub(super) fn charge_wall<T>(adapter_ns: &AtomicU64, section: impl FnOnce(&AtomicU64) -> T) -> T {
     let scratch = AtomicU64::new(0);
     let started = Instant::now();
     let out = section(&scratch);
-    adapter_ns.fetch_add(rlmesh_proto::elapsed_ns(started), Ordering::Relaxed);
+    adapter_ns.fetch_add(crate::timing::elapsed_ns(started), Ordering::Relaxed);
     out
 }
 

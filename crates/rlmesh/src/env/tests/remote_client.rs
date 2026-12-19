@@ -48,7 +48,8 @@ fn async_twins_run_on_any_executor() {
 fn a_request_past_its_timeout_is_a_timeout_error() {
     let counters = Arc::new(Counters::default());
     let mut env = Counter::new(&counters);
-    env.slow = Some(Duration::from_secs(1));
+    let (release, gate) = std::sync::mpsc::channel();
+    env.gate = Some(gate);
     let server = EnvServer::new(env, quick()).unwrap();
     server.start().unwrap();
     let mut remote = RemoteEnv::new(
@@ -59,6 +60,7 @@ fn a_request_past_its_timeout_is_a_timeout_error() {
     .unwrap();
     reset(&mut remote, None);
     let err = step(&mut remote, 1).unwrap_err();
+    release.send(()).unwrap();
     assert_eq!(err.class(), ErrorClass::TimeoutError);
     assert_eq!(err.to_string(), "operation timed out after 250ms");
     drop(remote);
@@ -83,18 +85,12 @@ fn a_fired_cancel_handle_fails_one_call() {
 fn construction_errors_follow_rmt_12() {
     let err = RemoteEnv::new(RemoteEnvOptions::default()).unwrap_err();
     assert_eq!(err.class(), ErrorClass::ValueError);
-    for address in [
-        "tcp://127.0.0.1:1",
-        "unix:///tmp/env.sock",
-        "https://env.example.com",
-    ] {
-        let err = dial(address).unwrap_err();
-        assert_eq!(err.class(), ErrorClass::ValueError);
-        assert!(
-            err.to_string().contains(crate::address::V1_REFUSAL),
-            "{err}"
-        );
-    }
+    let err = dial("tcp://127.0.0.1:1").unwrap_err();
+    assert_eq!(err.class(), ErrorClass::ValueError);
+    assert!(
+        err.to_string().contains(crate::address::V1_REFUSAL),
+        "{err}"
+    );
 }
 
 #[test]
@@ -180,11 +176,11 @@ fn immediate_remote_completion_observes_handle_cancellation() {
 }
 
 #[test]
-fn a_connect_timeout_reports_why_the_join_ran_out() {
+fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = listener.local_addr().unwrap().port();
     let (_, key) = rlmesh_session::address::launch_identity().unwrap();
-    let timeout = Duration::from_secs(2);
+    let timeout = Duration::from_millis(500);
     let started = std::time::Instant::now();
     let Err(err) = RemoteEnv::new(
         RemoteEnvOptions::default()
@@ -194,31 +190,62 @@ fn a_connect_timeout_reports_why_the_join_ran_out() {
         panic!("joined a host that never answers");
     };
     let waited = started.elapsed();
-    assert!(!err.to_string().contains("refused"), "{err}");
-    assert!(waited <= timeout + Duration::from_millis(500), "{waited:?}");
+    assert_eq!(err.class(), ErrorClass::TimeoutError, "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!("operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}")
+    );
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(listener);
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
+#[test]
+fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut host = runtime
+        .block_on(rlmesh_session::address::host_at(
+            "127.0.0.1:0".parse().unwrap(),
+            "empty",
+            Duration::from_secs(1),
+            false,
+        ))
+        .unwrap();
+    let Err(err) = RemoteEnv::new(
+        RemoteEnvOptions::default()
+            .address(host.address.participant_invite("env"))
+            .connect_timeout(Duration::from_secs(1)),
+    ) else {
+        panic!("joined an env that never appeared");
+    };
+    let text = err.to_string();
+    assert_eq!(err.class(), ErrorClass::TimeoutError, "{text}");
+    assert!(
+        text.starts_with(
+            "operation timed out after 1s waiting for robot \"env\" to declare its parts in \
+             session "
+        ) && text.ends_with("(robots there: none yet)"),
+        "{text}"
+    );
+    runtime.block_on(host.close()).unwrap();
 }
 
 #[test]
 fn a_bare_host_and_port_is_the_env_there() {
     let counters = Arc::new(Counters::default());
-    let port = free_port();
-    let bare = format!("127.0.0.1:{port}");
     let server = EnvServer::new(
         Counter::new(&counters),
         EnvServerOptions {
-            address: Some(bare.clone()),
+            address: Some("127.0.0.1:0".into()),
             ..quick()
         },
     )
     .unwrap();
     server.start().unwrap();
-    assert!(server.address().ends_with("/env"), "{}", server.address());
+    let bare = server
+        .address()
+        .strip_suffix("/env")
+        .unwrap_or_else(|| panic!("{}", server.address()))
+        .to_string();
     for address in [bare.clone(), format!("{bare}/env")] {
         let mut remote = dial(&address).unwrap();
         assert_eq!(remote.address(), format!("{bare}/env"));

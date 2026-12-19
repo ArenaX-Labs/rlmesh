@@ -7,28 +7,29 @@
 //! before the range) and the known gaps. A query must be sealed under the requester's `k_up`, and
 //! its pages are sealed under its `k_down` with the query's request id.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 use crate::wire::codec;
 use crate::wire::part::{MAX_BATCH, MAX_CHUNK_BYTES};
 use crate::wire::{
-    Applied, ChannelId, ChannelPriority, Epoch, HistoryQuery, ParticipantId, SampleBatch,
-    SampleMeta, SeqRange, SessionKeys, StreamSpec,
+    Applied, ChannelId, Epoch, HistoryQuery, ParticipantId, SampleBatch, SampleMeta, SeqRange,
+    SessionKeys, StreamSpec,
 };
 use bytes::Bytes;
-use rlmesh_session_core::auth::Keyring;
-use rlmesh_session_core::crypto::Kind;
-use rlmesh_session_core::crypto::sealed::Header;
+use rlmesh_protocol::auth::Keyring;
+use rlmesh_protocol::crypto::Kind;
+use rlmesh_protocol::crypto::sealed::Header;
 use tracing::{debug, warn};
 use zenoh::Wait;
 use zenoh::query::Query;
 
 use crate::authority::Access;
 use crate::clock::Clock;
-use crate::host::peer::SharedPeers;
-use crate::host::{HostActor, lock};
+use crate::host::lock;
+use crate::host::peer::Seals;
+use crate::host::state::Wanted;
 use crate::transport::Transport;
 
 const MAX_GAPS: usize = 64;
@@ -204,7 +205,7 @@ pub(super) struct HistoryStore {
     pub(super) depth: usize,
     pub(super) clock: Option<Arc<dyn Clock>>,
     pub(super) rings: Arc<RwLock<HashMap<StreamKey, Arc<Ring>>>>,
-    pub(super) peers: SharedPeers,
+    pub(super) seals: Seals,
     pub(super) access: Arc<RwLock<Access>>,
 }
 
@@ -226,28 +227,23 @@ impl HistoryStore {
             .payload()
             .map(|p| p.to_bytes().into_owned())
             .unwrap_or_default();
-        let Some(peer) = Header::parse(&raw).ok().and_then(|h| {
-            let peers = self.peers.read().ok()?;
-            let peer = peers.by_key.get(&h.key_id)?;
-            peers
-                .current
-                .get(&peer.participant)
-                .filter(|current| Arc::ptr_eq(current, peer))
-                .cloned()
-        }) else {
+        let Some(seal) = Header::parse(&raw)
+            .ok()
+            .and_then(|h| self.seals.by_key(h.key_id))
+        else {
             debug!(%key, "a history query not sealed by a member refused");
             return;
         };
         let reads = self
             .access
             .read()
-            .is_ok_and(|a| a.may_read(&peer.identity.device, &robot, path));
+            .is_ok_and(|a| a.may_read(seal.device(), &robot, path));
         if !reads {
-            let device = &peer.identity.device;
+            let device = seal.device();
             debug!(%key, %device, "a history query without read permission refused");
             return;
         }
-        let request = match lock(&peer.up).open(key, &mut raw) {
+        let request = match seal.open(key, &mut raw) {
             Ok(opened) if opened.header.kind == Kind::HistoryQuery => {
                 codec::decode_history_query(opened.body)
             }
@@ -276,8 +272,7 @@ impl HistoryStore {
             let sealed = codec::encode_batch(&page)
                 .map_err(|err| err.to_string())
                 .and_then(|encoded| {
-                    lock(&peer.down)
-                        .seal(Kind::HistoryPage, key, &encoded.to_vec())
+                    seal.seal(Kind::HistoryPage, key, &encoded.to_vec())
                         .map_err(|err| err.to_string())
                 });
             let sealed = match sealed {
@@ -318,8 +313,6 @@ struct Recorded {
     _subscriber: zenoh::pubsub::Subscriber<()>,
 }
 
-type Wanted = BTreeMap<StreamKey, StreamSpec>;
-
 pub(super) struct HistorySync {
     wanted: mpsc::Sender<Wanted>,
     last: Wanted,
@@ -353,7 +346,7 @@ impl HistorySync {
         })
     }
 
-    fn set(&mut self, wanted: Wanted) {
+    pub(super) fn set(&mut self, wanted: Wanted) {
         if wanted != self.last {
             self.last.clone_from(&wanted);
             let _ = self.wanted.send(wanted);
@@ -442,33 +435,10 @@ impl Subscriptions {
     }
 }
 
-impl HostActor {
-    pub(super) fn sync_history(&mut self) {
-        let Some(history) = &mut self.history else {
-            return;
-        };
-        let bulk = self.config.history.bulk;
-        let wanted: Wanted = self
-            .authority
-            .parts()
-            .flat_map(|part| {
-                [
-                    part.stream().ok(),
-                    part.applied_stream().and_then(Result::ok),
-                ]
-            })
-            .flatten()
-            .filter(|s| bulk || s.priority != ChannelPriority::Bulk)
-            .map(|s| ((s.owner.clone(), s.path.clone()), s))
-            .collect();
-        history.set(wanted);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Encoding, FieldSpec, Layout, Sample};
+    use crate::wire::{ChannelPriority, Encoding, FieldSpec, Layout, Sample};
 
     fn ring(fields: Vec<FieldSpec>) -> Ring {
         Ring {

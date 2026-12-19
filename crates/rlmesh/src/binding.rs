@@ -1,6 +1,7 @@
 //! Plumbing for the in-repo bindings (the Python extension and the C ABI).
 
-/// Legacy DLPack capsules are Python protocol plumbing, not a native API.
+/// DLPack's legacy (pre-1.0, unversioned) capsule. Python's `__dlpack__` protocol still requires it
+/// for a consumer that passes no `max_version`; the native tensor API is the versioned form.
 pub mod dlpack {
     pub use crate::dlpack::{DLManagedTensor, export_legacy, import_legacy};
 }
@@ -10,21 +11,25 @@ pub mod model;
 pub mod spaces;
 
 /// Shared action pacing selection and validation for language bindings.
-pub use crate::run::resolve_execution_horizon;
+pub use crate::run::{CadenceDecl, EnvChunk, Replan, replan_cadence, resolve_execution_horizon};
 
-/// The async-trait macro the binding seams (`ModelHandler`, the legacy env
+/// The async-trait macro the binding seams (`ModelHandler`, the wire-level env
 /// traits) are written with.
 pub use async_trait::async_trait;
 
+/// The build's wire identity and the host-supplied handshake `PeerInfo`
+/// override, for a non-Rust host (the C ABI) that describes itself.
+pub use crate::editions::{
+    CURRENT_WORKFLOW_EDITION, Edition, EditionDefaults, UnknownEdition,
+    defaults as edition_defaults, renamed_edition_hint,
+};
 pub use crate::editions::{
     described_driver_defaults, resolve_workflow_edition, validate_workflow_edition,
 };
-/// The build's wire identity and the host-supplied handshake `PeerInfo`
-/// override, for a non-Rust host (the C ABI) that describes itself.
-pub use rlmesh_proto::{
-    CURRENT_WORKFLOW_EDITION, PROTOCOL_GENERATION, PeerInfoOverride, peer_info_override,
-    update_peer_info_override,
+pub use crate::peer_info::{
+    PeerInfoOverride, peer_info_override, set_peer_info_override, update_peer_info_override,
 };
+pub use rlmesh_session::wire::version::PROTOCOL_GENERATION;
 
 /// The readiness signal: the serving hook a binding prints its line from,
 /// and the `RLMESH_READY_FILE` a launcher waits on.
@@ -64,6 +69,19 @@ pub fn box_elementwise(
     options: crate::spaces::BoxOptions,
 ) -> Result<crate::spaces::Box> {
     let spec = crate::spaces::box_space::box_elementwise_spec(low, high, shape, options.dtype)?;
+    crate::spaces::Box::from_spec(spec)
+}
+
+/// A uniform Box from a host whose integers can be wider than 64 bits (the
+/// Python binding): `Err(value)` is an integer that fits neither `i64` nor
+/// `u64`, given as its nearest float, and is never an exact integer bound.
+pub fn box_uniform(
+    low: std::result::Result<crate::spaces::Bound, f64>,
+    high: std::result::Result<crate::spaces::Bound, f64>,
+    shape: Vec<i64>,
+    options: crate::spaces::BoxOptions,
+) -> Result<crate::spaces::Box> {
+    let spec = crate::spaces::box_space::box_spec(low, high, shape, options.dtype)?;
     crate::spaces::Box::from_spec(spec)
 }
 
@@ -118,15 +136,21 @@ pub fn meta_value_from_wire(value: rlmesh_spaces::MetaValue) -> Value {
     crate::value::meta_codec::value_from_wire(value)
 }
 
-/// The reserved reset-option key a reset's `trial_index` travels under.
-pub use crate::run::runtime::TRIAL_INDEX_OPTION;
+/// A JSON document as a [`Value`].
+pub fn json_to_value(json: serde_json::Value) -> Value {
+    crate::specs::json_to_value(json)
+}
+
+/// The reserved reset-option key a reset's `trial_index` travels under, and
+/// the per-episode reset seed derived from a base seed.
+pub use crate::run::runtime::{TRIAL_INDEX_OPTION, episode_seed};
 
 /// The runtime driver's observer seam, its report and telemetry, and the
 /// driver's cancellation token: the bindings' native-loop plumbing.
 pub use crate::run::runtime::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, NoopRuntimeHooks,
-    ObservationEmittedEvent, RunDirective, RuntimeHooks, RuntimeReport, SessionStartedEvent,
-    StepCompletedEvent, telemetry,
+    ObservationEmittedEvent, RuntimeHooks, RuntimeReport, SessionStartedEvent, StepCompletedEvent,
+    telemetry,
 };
 pub use tokio_util::sync::CancellationToken;
 
@@ -135,11 +159,6 @@ pub use tokio_util::sync::CancellationToken;
 /// `eval report` and Python's `EvalReport`.
 pub mod report {
     pub use crate::run::report::*;
-}
-
-/// Evaluation plans: a request compiled into local workloads, driven by `eval run`.
-pub mod plan {
-    pub use crate::run::plan::*;
 }
 
 /// Many routes against one model in one process: a start barrier, env
@@ -159,62 +178,15 @@ pub mod artifacts {
     pub use crate::recorder::artifacts::*;
 }
 
-/// `rlmesh doctor` and `rlmesh bench`: checks and benchmarks on one machine,
-/// against a served env or model, reporting in the
-/// `probe-report.json` shape. Drives the CLI.
-pub mod doctor {
-    pub use crate::doctor::*;
-}
-
-/// The managed platform's profile store, session refresh and sign-in
-/// discovery behind [`crate::managed::Client`], for the CLI that signs in,
-/// lists and edits profiles. One store serves both, so `rlmesh login`
-/// signs in the library too.
-#[cfg(feature = "managed")]
-pub mod managed {
-    pub use crate::managed::http::{expect_json, get_json, http_client, require_trusted_endpoint};
-    pub use crate::managed::session::{
-        Refresh, Session, ensure_fresh_session, switch_organization,
-    };
-    pub use crate::managed::settings::Settings;
-    pub use crate::managed::sign_in::{
-        SignInEndpoints, TokenDenial, TokenResponse, fetch_auth_config,
-    };
-    pub use crate::managed::store::{
-        Config, CredentialStatus, CredentialStorage, Credentials, Identity, Profile, ProfileStore,
-        ResolvedProfile,
-    };
-
-    use crate::managed::{Client, Result};
-    use std::time::SystemTime;
-
-    /// A client for the CLI: the store's `RLMESH_API_KEY` first, then the
-    /// named (or default) profile's session.
-    pub async fn connect(store: ProfileStore, profile: Option<&str>) -> Result<Client> {
-        Client::from_store(store, profile).await
-    }
-
-    /// A client on `profile`'s session, whatever `RLMESH_API_KEY` says.
-    pub async fn connect_profile(store: ProfileStore, profile: ResolvedProfile) -> Result<Client> {
-        Client::signed_in(store, profile).await
-    }
-
-    /// The bearer credential the client sends.
-    pub fn access_token(client: &Client) -> &str {
-        client.access_token()
-    }
-
-    /// When that credential lapses; `None` for an API key or an opaque token.
-    pub fn expires_at(client: &Client) -> Option<SystemTime> {
-        client.expires_at()
-    }
-}
+pub use crate::drive::{block_on_library, runtime as library_runtime};
 
 /// The runtime driver itself, for tests and custom runners.
 #[doc(hidden)]
 pub use crate::run::runtime;
 
-/// The env envelope a served env publishes (ENV-13), for the C ABI:
+/// The env envelope a served env publishes, for the C ABI. `qualname`
+/// overrides `native:<id>`. `component` and `language` name the describing
+/// host, and `host_runtime` adds its runtime fields.
 pub fn env_describe_envelope(
     contract: &crate::EnvContract,
     qualname: Option<&str>,
@@ -481,11 +453,6 @@ pub fn env_factory_native_start<F: crate::EnvFactory>(
 
 /// Explicit per-call cancellation for native bindings.
 pub mod calls;
-
-/// Internal driver data conversions; no transport or wire contract.
-pub mod data {
-    pub use crate::data::*;
-}
 
 /// Shared shutdown primitives for native bindings.
 pub mod lifecycle {

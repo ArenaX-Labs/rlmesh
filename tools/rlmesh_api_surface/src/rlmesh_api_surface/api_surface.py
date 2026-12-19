@@ -7,6 +7,7 @@ import ast
 import json
 import re
 import subprocess
+import sys
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,12 +20,17 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_ROOT.parents[3]
 NATIVE_MODULE = "rlmesh._rlmesh"
 METADATA_PATH = PACKAGE_ROOT / "api_metadata.json"
-RLMESH_MANIFEST_PATH = REPO_ROOT / "rlmesh.toml"
+CONTRACT_SNAPSHOT = REPO_ROOT / "python/surface/api_surface.json"
+RLMESH_MANIFEST_PATH = REPO_ROOT / "registry.toml"
 DOCSTRING_PARSER = "google"
 DOCS_API_SURFACE_SCHEMA_VERSION = 2
-DOCS_API_SURFACE_KIND = "rlmesh.python-api-surface"
-DOCS_API_SURFACE_MANIFEST_KIND = "rlmesh.python-api-surface-manifest"
+STABLE_POLICY = "stable-labels"
+NATIVE_ACCESS = "early-access"
 SOURCE_REPO = "ArenaX-Labs/rlmesh"
+
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+import registry  # noqa: E402
 
 STABLE = "Stable"
 INTERNAL = "Internal"
@@ -61,11 +67,14 @@ class ApiMember:
     documentation: str = ""
     defined_at: SourceLocation | None = None
     stability: str | None = None
+    capability: tuple[str, ...] = ()
 
-    def to_contract(self) -> dict[str, str]:
-        result = {"kind": self.kind, "signature": self.signature}
+    def to_contract(self) -> dict[str, object]:
+        result: dict[str, object] = {"kind": self.kind, "signature": self.signature}
         if self.stability is not None:
             result["stability"] = self.stability
+        if self.capability:
+            result["capability"] = list(self.capability)
         return result
 
     def to_docs_api_surface(self) -> dict[str, object]:
@@ -76,6 +85,8 @@ class ApiMember:
         }
         if self.stability is not None:
             snapshot["stability"] = self.stability
+        if self.capability:
+            snapshot["capability"] = list(self.capability)
         if self.documentation:
             snapshot["documentation"] = self.documentation
         if self.defined_at is not None:
@@ -95,12 +106,15 @@ class ApiExport:
     exported_at: SourceLocation | None = None
     members: list[ApiMember] = field(default_factory=list)
     aliases: list[str] = field(default_factory=list)
+    capability: tuple[str, ...] = ()
 
     def to_contract(self) -> dict[str, object]:
         snapshot: dict[str, object] = {
             "kind": self.kind,
             "stability": self.stability,
         }
+        if self.capability:
+            snapshot["capability"] = list(self.capability)
         if self.signature:
             snapshot["signature"] = self.signature
         if self.members:
@@ -117,6 +131,8 @@ class ApiExport:
             "documentation": self.documentation,
             "members": [member.to_docs_api_surface() for member in self.members],
         }
+        if self.capability:
+            snapshot["capability"] = list(self.capability)
         if self.signature:
             snapshot["signature"] = self.signature
         if self.qualified_name:
@@ -197,14 +213,14 @@ def docs_api_surface_json(
     *,
     package_version: str,
     metadata: dict[str, Any],
-    manifest: dict[str, Any],
+    repo_root: Path = REPO_ROOT,
 ) -> str:
     return _json_dumps(
         docs_api_surface_payload(
             surface,
             package_version=package_version,
             metadata=metadata,
-            manifest=manifest,
+            repo_root=repo_root,
         )
     )
 
@@ -214,14 +230,13 @@ def docs_api_surface_payload(
     *,
     package_version: str,
     metadata: dict[str, Any],
-    manifest: dict[str, Any],
+    repo_root: Path = REPO_ROOT,
 ) -> dict[str, object]:
-    release = _release_policy(manifest)
     return {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
-        "kind": DOCS_API_SURFACE_KIND,
+        "kind": _surface_kind("python"),
         "language": "python",
-        "release": release,
+        "release": _release_policy(repo_root),
         "package": {
             "name": metadata.get("package", {}).get("name", "rlmesh"),
             "version": package_version,
@@ -240,18 +255,13 @@ def write_docs_api_surface(
     *,
     output_dir: Path,
     repo_root: Path,
-    manifest_path: Path,
     metadata_path: Path | None,
     package_version: str | None,
     check: bool,
 ) -> int:
-    manifest = _load_manifest(manifest_path)
-    python_policy = _python_api_surface_policy(manifest)
-    resolved_metadata_path = metadata_path or repo_root / python_policy["metadata"]
+    resolved_metadata_path = metadata_path or METADATA_PATH
     metadata = _load_metadata(resolved_metadata_path)
-    version = package_version or _package_version_for_artifact(
-        repo_root, manifest, python_policy["package_artifact"]
-    )
+    version = package_version or registry.load(repo_root).python_package()[1]
     surface = collect_python_api_surface(
         repo_root=repo_root, metadata_path=resolved_metadata_path
     )
@@ -259,7 +269,7 @@ def write_docs_api_surface(
         surface,
         package_version=version,
         metadata=metadata,
-        manifest=manifest,
+        repo_root=repo_root,
     )
     docs_manifest_text = _docs_manifest_json(output_dir, latest=version)
     snapshot_path = output_dir / f"{version}.json"
@@ -293,24 +303,29 @@ def write_native_docs_api_surface(
     """Write a Rust, C, or C++ docs snapshot: the Python envelope plus `access`.
 
     These references are early access: `access` carries the label and summary the
-    docs site shows on every page, from `[api_surface.<language>]` in rlmesh.toml.
+    docs site shows on every page, from `[api.<language>]` in registry.toml.
     """
     manifest = _load_manifest(manifest_path)
-    policy = _api_surface_policy(manifest, language)
-    version = package_version or _artifact_version(manifest, policy["package_artifact"])
+    policy = _api_policy(manifest, language)
+    version = package_version or registry.workspace_version(repo_root)
     modules = _collect_native_modules(language, policy, repo_root, rustdoc_json_dir)
-    package: dict[str, object] = {"name": policy["package_name"], "version": version}
+    package_name = (
+        policy["crate"]
+        if language == "rust"
+        else manifest["bindings"][language]["crates"][0]
+    )
+    package: dict[str, object] = {"name": package_name, "version": version}
     if "header" in policy:
         package["abiVersion"] = _abi_version(
-            repo_root / Path(policy["header"]).parent / "rlmesh.h"
+            repo_root / _api_policy(manifest, "c")["header"]
         )
     payload = {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
-        "kind": policy["kind"],
+        "kind": _surface_kind(language),
         "language": language,
-        "release": _release_policy(manifest),
+        "release": _release_policy(repo_root),
         "access": {
-            "level": policy["access"],
+            "level": NATIVE_ACCESS,
             "stability": policy["stability"],
             "summary": policy["summary"],
         },
@@ -327,7 +342,7 @@ def write_native_docs_api_surface(
 
     snapshot_text = _json_dumps(payload)
     docs_manifest_text = _docs_manifest_json(
-        output_dir, latest=version, language=language, kind=policy["manifest_kind"]
+        output_dir, latest=version, language=language
     )
     snapshot_path = output_dir / f"{version}.json"
     docs_manifest_path = output_dir / "manifest.json"
@@ -362,7 +377,6 @@ def _collect_native_modules(
                 stability=policy["stability"],
                 skipped_modules=tuple(policy.get("skipped_modules", [])),
                 document_hidden=bool(policy.get("document_hidden", False)),
-                features=tuple(policy.get("features", [])),
                 source_repo=SOURCE_REPO,
                 source_commit=commit,
             ),
@@ -383,23 +397,24 @@ def _collect_native_modules(
                 namespace=policy.get("namespace"),
                 source_repo=SOURCE_REPO,
                 source_commit=commit,
+                include_dirs=tuple(
+                    str(repo_root / directory)
+                    for directory in policy.get("include_dirs", ())
+                ),
             ),
         )
     return [module for module in modules if module.exports]
 
 
-def _api_surface_policy(manifest: dict[str, Any], language: str) -> dict[str, Any]:
-    policy = manifest.get("api_surface", {}).get(language)
+def _api_policy(manifest: dict[str, Any], language: str) -> dict[str, Any]:
+    policy = manifest.get("api", {}).get(language)
     if not isinstance(policy, dict):
-        raise ValueError(f"missing [api_surface.{language}] table in rlmesh manifest")
+        raise ValueError(f"missing [api.{language}] table in registry.toml")
     return policy
 
 
-def _artifact_version(manifest: dict[str, Any], artifact_id: str) -> str:
-    for artifact in manifest.get("artifact", []):
-        if isinstance(artifact, dict) and artifact.get("id") == artifact_id:
-            return str(artifact["version"])
-    raise ValueError(f"missing artifact {artifact_id!r} in rlmesh manifest")
+def _surface_kind(language: str) -> str:
+    return f"rlmesh.{language}-api-surface"
 
 
 def _abi_version(header: Path) -> int:
@@ -414,14 +429,15 @@ def _abi_version(header: Path) -> int:
 class _Collector:
     def __init__(self, repo_root: Path, metadata: dict[str, Any]) -> None:
         self.repo_root = repo_root
-        self.package_root = repo_root / "python" / "rlmesh"
-        self.src_root = self.package_root / "src"
+        self.src_root = registry.load(repo_root).path("bindings.python.package").parent
         self.metadata = metadata
         self.source_repo = str(metadata.get("source", {}).get("repo", SOURCE_REPO))
         self.source_commit = _git_commit(repo_root)
         self.modules = griffe.ModulesCollection()
+        self.tagged: dict[str, dict[str, Any]] = {}
 
     def collect(self) -> ApiSurface:
+        self.tagged = self._tagged_definitions()
         modules = [self._collect_module(name) for name in self.metadata["module_order"]]
         native_exports = self._collect_native_exports()
         return ApiSurface(modules=modules, native_exports=native_exports)
@@ -442,6 +458,35 @@ class _Collector:
             documentation=_documentation_for(module, module_metadata["description"]),
             exports=exports,
         )
+
+    def _tagged_definitions(self) -> dict[str, dict[str, Any]]:
+        exports = self.metadata.get("exports", {})
+        tagged: dict[str, dict[str, Any]] = {}
+        for module_name in self.metadata["module_order"]:
+            module = self._load_module(module_name)
+            for name in _module_exports(module):
+                entry = exports.get(f"{module_name}.{name}", {})
+                if "capability" in entry:
+                    tagged.setdefault(_definition_path(module.members[name]), entry)
+        return tagged
+
+    def _capability_metadata(
+        self, export_metadata: dict[str, Any], exported_obj: Any
+    ) -> tuple[tuple[str, ...], dict[str, Any]]:
+        members = export_metadata.get("members", {})
+        if "capability" in export_metadata:
+            return capabilities(export_metadata["capability"]), members
+        definition = self.tagged.get(_definition_path(exported_obj))
+        if definition is None:
+            return (), members
+        inherited = {
+            name: {"capability": entry["capability"]}
+            for name, entry in definition.get("members", {}).items()
+            if "capability" in entry
+        }
+        for name, entry in members.items():
+            inherited[name] = {**inherited.get(name, {}), **entry}
+        return capabilities(definition["capability"]), inherited
 
     def _collect_native_exports(self) -> list[ApiExport]:
         module = self._load_module(NATIVE_MODULE)
@@ -479,17 +524,28 @@ class _Collector:
                             obj = _resolved_object(obj.members[alias.name])
         fq_name = f"{module_name}.{export_name}"
         export_metadata = self.metadata.get("exports", {}).get(fq_name, {})
+        # An export built by `functools.wraps` around another function has that function's signature.
+        wrapped = export_metadata.get("wraps")
+        if wrapped is not None:
+            wrapped_module, _, wrapped_name = str(wrapped).rpartition(".")
+            obj = _resolved_object(
+                self._load_module(wrapped_module).members[wrapped_name]
+            )
         module_metadata = self.metadata["modules"][module_name]
         stability = export_metadata.get("stability", module_metadata["stability"])
         description = export_metadata.get("description", "")
+        capability, member_metadata = self._capability_metadata(
+            export_metadata, exported_obj
+        )
         return self._export_from_object(
             module_name=module_name,
             export_name=export_name,
             obj=obj,
             fallback_description=description,
             stability=stability,
+            capability=capability,
             exported_at=self._source_location(exported_obj),
-            member_metadata=export_metadata.get("members", {}),
+            member_metadata=member_metadata,
         )
 
     def _export_from_object(
@@ -500,6 +556,7 @@ class _Collector:
         obj: Any,
         fallback_description: str,
         stability: str,
+        capability: tuple[str, ...] = (),
         exported_at: SourceLocation | None = None,
         member_metadata: dict[str, Any] | None = None,
     ) -> ApiExport:
@@ -511,6 +568,7 @@ class _Collector:
             name=export_name,
             kind=kind,
             stability=stability,
+            capability=capability,
             signature=(
                 ""
                 if kind == "class"
@@ -524,7 +582,9 @@ class _Collector:
             exported_at=_distinct_source_location(
                 exported_at, self._source_location(obj)
             ),
-            members=_class_members(obj, self._source_location, member_metadata)
+            members=_class_members(
+                obj, self._source_location, member_metadata, capability
+            )
             if kind == "class"
             else [],
         )
@@ -560,44 +620,13 @@ def _load_manifest(path: Path) -> dict[str, Any]:
         return tomllib.load(handle)
 
 
-def _python_api_surface_policy(manifest: dict[str, Any]) -> dict[str, Any]:
-    api_surface = manifest.get("api_surface", {})
-    if not isinstance(api_surface, dict):
-        raise ValueError("missing [api_surface] table in rlmesh manifest")
-    python = api_surface.get("python", {})
-    if not isinstance(python, dict):
-        raise ValueError("missing [api_surface.python] table in rlmesh manifest")
-    return python
-
-
-def _release_policy(manifest: dict[str, Any]) -> dict[str, object]:
-    release = manifest.get("release", {})
-    api_surface = manifest.get("api_surface", {})
-    if not isinstance(release, dict):
-        release = {}
-    if not isinstance(api_surface, dict):
-        api_surface = {}
+def _release_policy(repo_root: Path) -> dict[str, object]:
+    version = registry.workspace_version(repo_root)
     return {
-        "status": release.get("status", "beta"),
-        "packageFamily": release.get("package_family", "0.1"),
-        "stablePolicy": api_surface.get("stability_policy", "stable-labels"),
+        "status": registry.release_status(version),
+        "packageFamily": registry.package_family(version),
+        "stablePolicy": STABLE_POLICY,
     }
-
-
-def _package_version_for_artifact(
-    repo_root: Path, manifest: dict[str, Any], artifact_id: str
-) -> str:
-    artifacts = manifest.get("artifact", [])
-    if not isinstance(artifacts, list):
-        raise ValueError("missing [[artifact]] entries in rlmesh manifest")
-    for artifact in artifacts:
-        if not isinstance(artifact, dict) or artifact.get("id") != artifact_id:
-            continue
-        manifest_path = artifact.get("manifest")
-        if not isinstance(manifest_path, str):
-            raise ValueError(f"{artifact_id}: missing manifest path")
-        return _read_project_version(repo_root / manifest_path)
-    raise ValueError(f"missing artifact {artifact_id!r} in rlmesh manifest")
 
 
 def _git_commit(repo_root: Path) -> str | None:
@@ -659,29 +688,11 @@ def _optional_int(value: object) -> int | None:
     return None
 
 
-def _read_project_version(path: Path) -> str:
-    in_project = False
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            in_project = line == "[project]"
-            continue
-        if in_project and line.startswith("version"):
-            _, value = line.split("=", 1)
-            version = ast.literal_eval(value.strip())
-            if isinstance(version, str) and version:
-                return version
-    raise ValueError(f"missing [project].version in {path}")
-
-
 def _docs_manifest_json(
     output_dir: Path,
     *,
     latest: str,
     language: str = "python",
-    kind: str = DOCS_API_SURFACE_MANIFEST_KIND,
 ) -> str:
     versions: list[str] = []
     manifest_path = output_dir / "manifest.json"
@@ -694,7 +705,7 @@ def _docs_manifest_json(
         versions.append(latest)
     manifest = {
         "schemaVersion": DOCS_API_SURFACE_SCHEMA_VERSION,
-        "kind": kind,
+        "kind": f"{_surface_kind(language)}-manifest",
         "language": language,
         "latest": latest,
         "versions": versions,
@@ -806,7 +817,10 @@ def _attribute_signature(export_name: str, obj: Any) -> str:
 
 
 def _class_members(
-    obj: Any, source_location: Any | None = None, metadata: dict[str, Any] | None = None
+    obj: Any,
+    source_location: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    capability: tuple[str, ...] = (),
 ) -> list[ApiMember]:
     if not hasattr(obj, "members"):
         return []
@@ -833,10 +847,34 @@ def _class_members(
                     documentation=_documentation_for(member),
                     defined_at=source_location(member) if source_location else None,
                     stability=(metadata or {}).get(name, {}).get("stability"),
+                    capability=_member_capability(
+                        (metadata or {}).get(name, {}), capability
+                    ),
                 )
             )
             seen.add(name)
     return members
+
+
+def capabilities(value: str | list[str] | None) -> tuple[str, ...]:
+    """A `capability` metadata value, one id or a list of them, as a tuple."""
+    if value is None:
+        return ()
+    return (value,) if isinstance(value, str) else tuple(value)
+
+
+def _member_capability(
+    metadata: dict[str, Any], export: tuple[str, ...]
+) -> tuple[str, ...]:
+    own = capabilities(metadata.get("capability"))
+    return () if own == export else own
+
+
+def _definition_path(exported_obj: Any) -> str:
+    try:
+        return str(getattr(exported_obj, "final_target", exported_obj).path)
+    except (griffe.AliasResolutionError, griffe.CyclicAliasError):
+        return str(getattr(exported_obj, "path", ""))
 
 
 def _class_and_bases(obj: Any) -> list[Any]:
@@ -1003,16 +1041,16 @@ def main() -> int:
         "--manifest",
         type=Path,
         default=RLMESH_MANIFEST_PATH,
-        help="RLMesh project policy manifest",
+        help="the repo registry, for the Rust, C and C++ references",
     )
     docs_parser.add_argument(
         "--metadata-path",
         type=Path,
-        help="API metadata JSON path; defaults to [api_surface.python].metadata",
+        help="API metadata JSON path; defaults to the tool's api_metadata.json",
     )
     docs_parser.add_argument(
         "--version",
-        help="package version override; defaults to python/rlmesh/pyproject.toml",
+        help="package version override; defaults to python/pyproject.toml",
     )
     docs_parser.add_argument(
         "--check",
@@ -1046,7 +1084,6 @@ def main() -> int:
         return write_docs_api_surface(
             output_dir=args.output_dir,
             repo_root=args.repo_root,
-            manifest_path=args.manifest,
             metadata_path=args.metadata_path,
             package_version=args.version,
             check=args.check,

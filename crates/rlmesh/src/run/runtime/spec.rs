@@ -4,9 +4,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::editions::DriverDefaults;
-use rlmesh_proto::core::v1::{AutoresetMode, EnvContract};
-use rlmesh_proto::spaces::v1::SpaceSpec;
-use rlmesh_proto::spaces::v1::meta_value::Kind as MetaKind;
+use rlmesh_spaces::{AutoresetMode, EnvContract, MetaValue, SpaceSpec};
 use serde::{Deserialize, Serialize};
 
 static EMPTY_SPACE_SPEC: LazyLock<SpaceSpec> = LazyLock::new(SpaceSpec::default);
@@ -26,15 +24,25 @@ pub const ENV_REQUIRES_EPISODE_CAP_KEY: &str = "rlmesh.env.v1.requires_episode_c
 /// runtime never reads it.
 pub const ENV_RENDER_PARAMS_KEY: &str = "rlmesh.env.v1.render_params";
 
+/// Contract metadata key under which an env declares its step rate: how many times it steps per
+/// second of the world it simulates, a positive number. A run turns a time-valued clock setting
+/// (`replan_every="100ms"`) into ticks at this rate. A display rate such as Gymnasium's
+/// `render_fps` is not it. Mirrored in Python as `rlmesh.ENV_TICK_HZ_KEY`.
+pub const ENV_TICK_HZ_KEY: &str = "rlmesh.env.v1.tick_hz";
+
+/// Contract metadata key under which an env declares its chunk: how many upcoming actions it
+/// wants handed over at once (a positive integer; absent is 1). A run hands an env that declares
+/// more than 1 each chunk of actions through its `plan` before stepping them one tick at a time,
+/// and replans on a multiple of it. Mirrored in Python as `rlmesh.ENV_CHUNK_KEY`.
+pub const ENV_CHUNK_KEY: &str = "rlmesh.env.v1.chunk";
+
 /// Whether `contract` declared [`ENV_REQUIRES_EPISODE_CAP_KEY`] as `true`.
 pub fn requires_episode_cap(contract: &EnvContract) -> bool {
     contract
-        .spec
+        .metadata
         .as_ref()
-        .and_then(|spec| spec.metadata.as_ref())
-        .and_then(|metadata| metadata.entries.get(ENV_REQUIRES_EPISODE_CAP_KEY))
-        .and_then(|declared| declared.kind.as_ref())
-        .is_some_and(|declared| matches!(declared, MetaKind::Bool(true)))
+        .and_then(|metadata| metadata.get(ENV_REQUIRES_EPISODE_CAP_KEY))
+        .is_some_and(|declared| matches!(declared.lowered(), MetaValue::Bool(true)))
 }
 
 /// The reserved reset option carrying the ordinal of the episode a reset
@@ -49,19 +57,17 @@ pub const TRIAL_INDEX_OPTION: &str = "trial_index";
 /// `options` blindly into a third-party `reset` never receives one.
 pub fn declares_reset_option(contract: &EnvContract, key: &str) -> bool {
     let Some(declared) = contract
-        .spec
+        .metadata
         .as_ref()
-        .and_then(|spec| spec.metadata.as_ref())
-        .and_then(|metadata| metadata.entries.get(ENV_RESET_OPTIONS_KEY))
-        .and_then(|declared| declared.kind.as_ref())
+        .and_then(|metadata| metadata.get(ENV_RESET_OPTIONS_KEY))
     else {
         return false;
     };
-    match declared {
-        MetaKind::List(list) => list.items.iter().any(
-            |item| matches!(item.kind.as_ref(), Some(MetaKind::Text(declared)) if declared == key),
-        ),
-        MetaKind::Text(declared) => declared == key,
+    match declared.lowered() {
+        MetaValue::List(items) => items
+            .iter()
+            .any(|item| matches!(item, MetaValue::String(declared) if declared == key)),
+        MetaValue::String(declared) => declared == key,
         _ => false,
     }
 }
@@ -74,7 +80,6 @@ pub fn reset_options_for(
     option_key: &str,
     trials: &[u64],
 ) -> Option<rlmesh_spaces::MetaMap> {
-    use rlmesh_spaces::MetaValue;
     if trials.is_empty() || !declares_reset_option(contract, option_key) {
         return None;
     }
@@ -187,8 +192,9 @@ impl RuntimeSessionSpec {
                     .to_string(),
             );
         }
-        let driver_owns_resets = AutoresetMode::try_from(self.env_contract.autoreset_mode)
-            .is_ok_and(|mode| self.driver_defaults.driver_resets(mode));
+        let driver_owns_resets = self
+            .driver_defaults
+            .driver_resets(self.env_contract.autoreset_mode);
         if !driver_owns_resets {
             if !self.episode_seeds.is_empty() {
                 return Err(
@@ -215,14 +221,7 @@ impl RuntimeSessionSpec {
                 );
             }
         }
-        if AutoresetMode::try_from(self.env_contract.autoreset_mode).is_err() {
-            return Err(format!(
-                "unknown autoreset mode {} on the wire; this build supports \
-                 UNSPECIFIED, NEXT_STEP, SAME_STEP, DISABLED only",
-                self.env_contract.autoreset_mode
-            ));
-        }
-        if self.env_contract.autoreset_mode == AutoresetMode::SameStep as i32 {
+        if self.env_contract.autoreset_mode == AutoresetMode::SameStep {
             return Err(
                 "SAME_STEP autoreset is reserved but not yet supported by the runtime; \
                  construct the env with NEXT_STEP or DISABLED autoreset"
@@ -231,7 +230,7 @@ impl RuntimeSessionSpec {
         }
         if self.num_envs > 1
             && !self.subset_step
-            && self.env_contract.autoreset_mode != AutoresetMode::NextStep as i32
+            && self.env_contract.autoreset_mode != AutoresetMode::NextStep
         {
             return Err(
                 "vectorized runtime sessions (num_envs > 1) require NEXT_STEP autoreset unless \
@@ -256,19 +255,13 @@ impl RuntimeSessionSpec {
     /// Returns the observation space, or `None` if the spec has not been
     /// populated/validated (`env_contract.observation_space` is unset). Never panics.
     pub fn observation_space(&self) -> Option<&SpaceSpec> {
-        self.env_contract
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.observation_space.as_ref())
+        self.env_contract.observation_space.as_ref()
     }
 
     /// Returns the action space, or `None` if the spec has not been
     /// populated/validated (`env_contract.action_space` is unset).
     pub fn action_space(&self) -> Option<&SpaceSpec> {
-        self.env_contract
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.action_space.as_ref())
+        self.env_contract.action_space.as_ref()
     }
 
     pub(crate) fn observation_space_validated(&self) -> &SpaceSpec {
@@ -337,6 +330,12 @@ pub struct RuntimeReport {
     /// (a zero-filled camera, an allowed projection), as its driver learned
     /// them; empty when the model reported none.
     pub advisories: Vec<rlmesh_adapters::v1::Advisory>,
+    /// The clock the run followed, resolved against its env and model; `None` for a driver
+    /// built directly, which is handed its schedule.
+    pub clock: Option<crate::clock::ClockSummary>,
+    /// How the env took the route's ticks, as [`ClockSummary::transport`](crate::clock::ClockSummary::transport)
+    /// reports it; `None` when the route never reached its first reset.
+    pub transport: Option<crate::clock::EnvTransport>,
 }
 
 /// Per-op timeouts and the telemetry window for one session. Serialized with
@@ -489,289 +488,4 @@ mod duration_millis {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use rlmesh_proto::core::v1::{AutoresetMode, EnvContract, EnvSpec};
-    use rlmesh_proto::spaces::v1::SpaceSpec;
-    use serde_json::json;
-
-    use crate::editions::DriverDefaults;
-
-    use rlmesh_proto::spaces::v1::{MetaList, MetaMap, MetaValue};
-
-    use super::{
-        ENV_REQUIRES_EPISODE_CAP_KEY, ENV_RESET_OPTIONS_KEY, MetaKind, RuntimeLimits,
-        RuntimeSessionSpec, TRIAL_INDEX_OPTION, declares_reset_option, reset_options_for,
-    };
-
-    fn valid_spec() -> RuntimeSessionSpec {
-        RuntimeSessionSpec {
-            session_id: "session".to_string(),
-            env_id: "env-id".to_string(),
-            env_component_id: "env".to_string(),
-            model_component_id: "model".to_string(),
-            driver_defaults: DriverDefaults::unpublished(),
-            env_contract: EnvContract {
-                spec: Some(EnvSpec {
-                    observation_space: Some(SpaceSpec::default()),
-                    action_space: Some(SpaceSpec::default()),
-                    ..Default::default()
-                }),
-                num_envs: 1,
-                ..Default::default()
-            },
-            num_envs: 1,
-            episode_seeds: Vec::new(),
-            base_seed: None,
-            seed_key: String::new(),
-            max_episodes: Some(1),
-            trial_index_base: None,
-            max_episode_steps: None,
-            max_episode_seconds: None,
-            close_env_on_end: true,
-            close_model_on_end: false,
-            subset_step: false,
-            limits: RuntimeLimits::default(),
-        }
-    }
-
-    #[test]
-    fn validate_rejects_a_trial_base_the_env_owns_the_resets_for() {
-        let mut spec = valid_spec();
-        spec.trial_index_base = Some(5);
-        assert!(spec.validate().is_ok());
-
-        spec.env_contract.autoreset_mode = AutoresetMode::NextStep as i32;
-        let error = spec.validate().unwrap_err();
-        assert!(
-            error.contains("trial_index_base requires an env with autoreset disabled"),
-            "expected the driver-owned-reset rule, got: {error}"
-        );
-    }
-
-    #[test]
-    fn validate_refuses_an_uncapped_run_against_an_env_that_requires_a_cap() {
-        let mut spec = valid_spec();
-        let declared = |flag: bool| MetaMap {
-            entries: [(
-                ENV_REQUIRES_EPISODE_CAP_KEY.to_string(),
-                MetaValue {
-                    kind: Some(MetaKind::Bool(flag)),
-                },
-            )]
-            .into(),
-        };
-        spec.env_contract.spec.as_mut().unwrap().metadata = Some(declared(false));
-        assert!(spec.validate().is_ok());
-
-        spec.env_contract.spec.as_mut().unwrap().metadata = Some(declared(true));
-        let error = spec.validate().unwrap_err();
-        assert!(error.contains("requires_episode_cap"), "got: {error}");
-
-        spec.max_episode_steps = Some(520);
-        assert!(spec.validate().is_ok());
-    }
-
-    #[test]
-    fn validate_accepts_the_default_trial_base_under_next_step() {
-        let mut spec = valid_spec();
-        spec.env_contract.autoreset_mode = AutoresetMode::NextStep as i32;
-        for base in [None, Some(0)] {
-            spec.trial_index_base = base;
-            assert_eq!(spec.trial_index_base(), 0);
-            assert!(spec.validate().is_ok(), "base {base:?} must validate");
-        }
-    }
-
-    #[test]
-    fn reset_options_key_is_the_published_string() {
-        assert_eq!(super::ENV_RESET_OPTIONS_KEY, "rlmesh.env.v1.reset_options");
-    }
-
-    #[test]
-    fn space_accessors_return_none_on_unvalidated_spec() {
-        let mut spec = valid_spec();
-        spec.env_contract = EnvContract::default();
-
-        assert!(spec.observation_space().is_none());
-        assert!(spec.action_space().is_none());
-    }
-
-    #[test]
-    fn space_accessors_return_some_on_populated_spec() {
-        let spec = valid_spec();
-        assert!(spec.observation_space().is_some());
-        assert!(spec.action_space().is_some());
-    }
-
-    #[test]
-    fn validate_accepts_vectorized_next_step_runtime_sessions() {
-        let mut spec = valid_spec();
-        spec.num_envs = 4;
-        spec.env_contract.num_envs = 4;
-        spec.env_contract.autoreset_mode = AutoresetMode::NextStep as i32;
-
-        assert!(spec.validate().is_ok());
-    }
-
-    #[test]
-    fn validate_rejects_disabled_vectorized_sessions() {
-        for mode in [AutoresetMode::Disabled, AutoresetMode::Unspecified] {
-            let mut spec = valid_spec();
-            spec.num_envs = 4;
-            spec.env_contract.num_envs = 4;
-            spec.env_contract.autoreset_mode = mode as i32;
-
-            let error = spec.validate().unwrap_err();
-            assert!(
-                error.contains("NEXT_STEP"),
-                "expected a NEXT_STEP-guidance rejection for {mode:?}, got: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_rejects_same_step_autoreset() {
-        let mut spec = valid_spec();
-        spec.env_contract.autoreset_mode = AutoresetMode::SameStep as i32;
-
-        let error = spec.validate().unwrap_err();
-        assert!(
-            error.contains("SAME_STEP"),
-            "expected SAME_STEP rejection, got: {error}"
-        );
-    }
-
-    #[test]
-    fn runtime_limits_json_uses_explicit_millisecond_fields() {
-        let value = serde_json::to_value(RuntimeLimits::default()).unwrap();
-
-        assert_eq!(value["envConnectTimeoutMs"], json!(60_000));
-        assert_eq!(value["modelConnectTimeoutMs"], json!(600_000));
-        assert_eq!(value["configureRouteTimeoutMs"], json!(600_000));
-        assert_eq!(value["envResetTimeoutMs"], json!(300_000));
-        assert_eq!(value["modelPredictTimeoutMs"], json!(300_000));
-        assert_eq!(value["envStepTimeoutMs"], json!(300_000));
-        assert_eq!(value["serviceCloseTimeoutMs"], json!(5_000));
-        assert_eq!(value["telemetryWindowMs"], json!(1_000));
-        assert!(value.get("envConnectTimeout").is_none());
-
-        let parsed: RuntimeLimits = serde_json::from_value(json!({
-            "envConnectTimeoutMs": 1,
-            "modelConnectTimeoutMs": 2,
-            "configureRouteTimeoutMs": 3,
-            "envResetTimeoutMs": 4,
-            "modelPredictTimeoutMs": 5,
-            "envStepTimeoutMs": 6,
-            "serviceCloseTimeoutMs": 7,
-            "telemetryWindowMs": 8
-        }))
-        .unwrap();
-
-        assert_eq!(parsed.env_connect_timeout, Duration::from_millis(1));
-        assert_eq!(parsed.model_connect_timeout, Duration::from_millis(2));
-        assert_eq!(parsed.configure_route_timeout, Duration::from_millis(3));
-        assert_eq!(parsed.env_reset_timeout, Duration::from_millis(4));
-        assert_eq!(parsed.model_predict_timeout, Duration::from_millis(5));
-        assert_eq!(parsed.env_step_timeout, Duration::from_millis(6));
-        assert_eq!(parsed.service_close_timeout, Duration::from_millis(7));
-        assert_eq!(parsed.telemetry_window, Duration::from_millis(8));
-    }
-
-    #[test]
-    fn runtime_limits_reject_legacy_unsuffixed_fields() {
-        let error = serde_json::from_value::<RuntimeLimits>(json!({
-            "envConnectTimeout": 1
-        }))
-        .unwrap_err();
-
-        assert!(error.to_string().contains("envConnectTimeout"));
-    }
-
-    fn contract_declaring(declared: MetaValue) -> EnvContract {
-        EnvContract {
-            spec: Some(EnvSpec {
-                metadata: Some(MetaMap {
-                    entries: [(ENV_RESET_OPTIONS_KEY.to_string(), declared)].into(),
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn text(value: &str) -> MetaValue {
-        MetaValue {
-            kind: Some(MetaKind::Text(value.to_string())),
-        }
-    }
-
-    fn list(items: Vec<MetaValue>) -> MetaValue {
-        MetaValue {
-            kind: Some(MetaKind::List(MetaList { items })),
-        }
-    }
-
-    #[test]
-    fn declares_reset_option_reads_a_list_or_a_bare_string() {
-        assert!(declares_reset_option(
-            &contract_declaring(list(vec![text("other"), text(TRIAL_INDEX_OPTION)])),
-            TRIAL_INDEX_OPTION,
-        ));
-        assert!(declares_reset_option(
-            &contract_declaring(text(TRIAL_INDEX_OPTION)),
-            TRIAL_INDEX_OPTION,
-        ));
-        assert!(!declares_reset_option(
-            &contract_declaring(list(vec![text("other")])),
-            TRIAL_INDEX_OPTION,
-        ));
-        assert!(!declares_reset_option(
-            &contract_declaring(MetaValue {
-                kind: Some(MetaKind::Integer(1)),
-            }),
-            TRIAL_INDEX_OPTION,
-        ));
-        assert!(!declares_reset_option(
-            &EnvContract::default(),
-            TRIAL_INDEX_OPTION,
-        ));
-    }
-
-    #[test]
-    fn reset_options_for_sends_an_integer_per_lane_and_a_list_for_many() {
-        let contract = contract_declaring(list(vec![text(TRIAL_INDEX_OPTION)]));
-
-        use rlmesh_spaces::MetaValue::{Int, List};
-        let single =
-            reset_options_for(&contract, TRIAL_INDEX_OPTION, &[7]).expect("single-lane options");
-        assert_eq!(single.get(TRIAL_INDEX_OPTION), Some(&Int(7)));
-
-        let many = reset_options_for(&contract, TRIAL_INDEX_OPTION, &[7, 8, 9])
-            .expect("multi-lane options");
-        assert_eq!(
-            many.get(TRIAL_INDEX_OPTION),
-            Some(&List(vec![Int(7), Int(8), Int(9)])),
-        );
-    }
-
-    #[test]
-    fn reset_options_for_withholds_without_trials_or_a_declaration() {
-        let contract = contract_declaring(list(vec![text(TRIAL_INDEX_OPTION)]));
-
-        assert_eq!(reset_options_for(&contract, TRIAL_INDEX_OPTION, &[]), None);
-        assert_eq!(
-            reset_options_for(
-                &contract_declaring(list(vec![text("other")])),
-                TRIAL_INDEX_OPTION,
-                &[7]
-            ),
-            None,
-        );
-        assert_eq!(
-            reset_options_for(&EnvContract::default(), TRIAL_INDEX_OPTION, &[7]),
-            None
-        );
-    }
-}
+mod tests;
