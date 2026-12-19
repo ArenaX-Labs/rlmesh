@@ -210,6 +210,13 @@ fn fail(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize]) {
     }
 }
 
+/// `call`, its panic caught: nothing beside the call's own state is held while it runs.
+fn unwound<F: std::future::Future>(
+    call: F,
+) -> futures::future::CatchUnwind<std::panic::AssertUnwindSafe<F>> {
+    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(call))
+}
+
 fn lost(why: String) -> EnvironmentError {
     EnvironmentError {
         code: ErrorCode::Internal,
@@ -400,6 +407,20 @@ impl GymEnv {
                 Err(lost(err.to_string()))
             })
         }
+    }
+
+    /// Fails `lanes` (empty: every lane) after a single-tick call of them panicked, and answers
+    /// with the panic.
+    fn panicked(
+        &self,
+        lanes: &[u32],
+        panic: Box<dyn std::any::Any + Send>,
+    ) -> Result<LockstepReply, GymError> {
+        fail(&self.lanes, &self.picked(lanes));
+        Err(GymError::Env(lost(format!(
+            "panicked: {}",
+            panic_text(panic.as_ref())
+        ))))
     }
 
     /// `lanes` (empty: every lane) played one tick, row `k` ending its episode when `done[k]`.
@@ -761,22 +782,21 @@ impl LockstepHandler for GymEnv {
     async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
         self.refuse_failed(request.lanes())?;
         let tee = self.tee.as_ref().map(|_| request.clone());
-        let picked = self.picked(request.lanes());
-        let call = async {
-            match request {
-                Request::Reset(reset) => self.reset(reset).await,
-                Request::Step(step) => self.step(&step).await,
+        let reply = match request {
+            // Boxed, so a step's future is not sized for a reset's.
+            Request::Reset(reset) => {
+                Box::pin(async {
+                    let lanes = reset.lanes.clone();
+                    unwound(self.reset(reset))
+                        .await
+                        .unwrap_or_else(|panic| self.panicked(&lanes, panic))
+                })
+                .await
             }
+            Request::Step(step) => unwound(self.step(&step))
+                .await
+                .unwrap_or_else(|panic| self.panicked(&step.lanes, panic)),
         };
-        let reply = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(call))
-            .await
-            .unwrap_or_else(|panic| {
-                fail(&self.lanes, &picked);
-                Err(GymError::Env(lost(format!(
-                    "panicked: {}",
-                    panic_text(panic.as_ref())
-                ))))
-            });
         if let (Some(tee), Some(request), Ok(reply)) = (&self.tee, tee, &reply) {
             tee.record(request, reply.clone());
         }
