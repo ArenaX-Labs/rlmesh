@@ -163,8 +163,12 @@ impl Leases {
         {
             self.park(snapshot, channel, &by);
         }
-        let held = self.group().lease(channel, now).map(|l| l.token);
+        #[cfg(test)]
+        tests::before_lost_takes_senders();
+        // The held lease is read under the senders' lock: a rebind or grant sets the group
+        // before it adds the next lease's sender, so a sender added meanwhile is seen as held.
         let mut publishers = self.publishers();
+        let held = self.group().lease(channel, now).map(|l| l.token);
         if publishers
             .get(&channel)
             .is_some_and(|p| Some(p.token()) != held)

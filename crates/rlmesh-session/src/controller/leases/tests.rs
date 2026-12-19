@@ -264,3 +264,93 @@ fn a_hand_back_resumes_only_the_parts_its_giver_took() {
         assert_eq!(*leases.parked(), after);
     }
 }
+
+static LOST_GATE: Mutex<Option<LostGate>> = Mutex::new(None);
+
+struct LostGate {
+    arrived: std::sync::mpsc::Sender<()>,
+    go: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+/// Stops `lost` just before it takes the senders, while a test holds the gate.
+pub(super) fn before_lost_takes_senders() {
+    let gate = LOST_GATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|gate| (gate.arrived.clone(), gate.go.clone()));
+    if let Some((arrived, go)) = gate {
+        let _ = arrived.send(());
+        let _ = go
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lease_lost_while_a_rebind_installs_the_next_keeps_the_next_ones_sender() {
+    let driver = id("driver");
+    let leases = Arc::new(Leases::new(&driver, &[PART], None, Arc::default()));
+    let first = lease("driver", PriorityClass::Model, 2);
+    let _ = leases.group().request_some(&[PART], first.binding, None, 0);
+    let granted = reply(Ok(()), snapshot(1, vec![first.clone()], Vec::new()));
+    leases.on_grant_reply(&driver, &[PART], &granted, None, MS);
+    let transport =
+        crate::transport::Transport::open(&crate::transport::TransportConfig::shared(&[], &[]))
+            .await
+            .expect("transport");
+    let clock = crate::clock::MonotonicClock::with_anchor(std::time::Instant::now(), 0).shared();
+    let sender = async |lease: &Lease| {
+        ChunkPublisher::declare(
+            &transport,
+            "c/robot/arm".into(),
+            arm("robot", PART.0),
+            driver.clone(),
+            lease,
+            Epoch(1),
+            ClockMode::Wall,
+            clock.clone(),
+            crate::participant::Sealer::detached(),
+        )
+        .await
+        .expect("sender")
+    };
+    let sending = sender(&first).await;
+    leases.publishers().insert(PART, sending);
+
+    let next = Lease {
+        token: LeaseToken(3),
+        binding: Fingerprint::from(8),
+        ..first.clone()
+    };
+    let reissued = snapshot(2, vec![next.clone()], Vec::new());
+    let (arrived, at_gate) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel();
+    *LOST_GATE.lock().expect("gate") = Some(LostGate {
+        arrived,
+        go: Arc::new(Mutex::new(gone)),
+    });
+    let losing = std::thread::spawn({
+        let (leases, driver, reissued) = (leases.clone(), driver.clone(), reissued.clone());
+        move || leases.apply(&driver, &reissued, None, 2 * MS)
+    });
+    at_gate.recv().expect("lost reached the senders");
+    let mut group = LeaseGroup::new(&driver, &[PART], 0);
+    let _ = group.request_some(&[PART], next.binding, None, 2 * MS);
+    group.on_reply_some(&[PART], &reply(Ok(()), reissued), None, 2 * MS);
+    *leases.group() = group;
+    let sending = sender(&next).await;
+    leases.publishers().insert(PART, sending);
+    go.send(()).expect("go");
+    losing.join().expect("apply");
+    *LOST_GATE.lock().expect("gate") = None;
+
+    let held = leases.group().lease(PART, 2 * MS).map(|l| l.token);
+    let sending = leases.publishers().get(&PART).map(ChunkPublisher::token);
+    assert_eq!(held, Some(LeaseToken(3)));
+    assert_eq!(
+        sending, held,
+        "the lease held has no sender, so every chunk is dropped while the lease looks held"
+    );
+}
