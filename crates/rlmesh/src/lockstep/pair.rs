@@ -1082,11 +1082,12 @@ impl PairLink {
             () = self.closing.cancelled() => return Err(closed_client()),
         };
         loop {
-            let answer = tokio::select! {
-                answer = replies.next() => answer,
+            let reply = tokio::select! {
+                reply = replies.next_reply() => reply,
                 () = self.closing.cancelled() => return Err(closed_client()),
             };
-            let ticks = match answer {
+            let last = reply.as_ref().is_some_and(|(_, last)| *last);
+            let ticks = match reply.map(|(answer, _)| answer) {
                 Some(Ok(Answer::Env(LockstepResponse {
                     result: LockstepResult::Ticks(ticks),
                     ..
@@ -1108,7 +1109,17 @@ impl PairLink {
                 Some(Err(err)) => return Err(call_error(err, &self.robot)),
                 None => return Err(gone(&self.robot)),
             };
-            if ticks.end.is_some() {
+            if ticks.end.is_some() != last {
+                return Err(GymError::Malformed(
+                    if last {
+                        "a play's last answer carries no end"
+                    } else {
+                        "a play's answer carries an end before its last answer"
+                    }
+                    .into(),
+                ));
+            }
+            if last {
                 return Ok(ticks);
             }
             out.send(ticks)?;

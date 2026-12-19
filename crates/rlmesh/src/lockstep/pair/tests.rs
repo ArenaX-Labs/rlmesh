@@ -1415,6 +1415,89 @@ mod play {
         }
     }
 
+    /// An env handler whose plays answer against the channel's rule: with an end on an interim
+    /// answer and then a failure (`early`), or a last answer with no end.
+    struct Misframed {
+        gym: GymEnv,
+        early: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl LockstepHandler for Misframed {
+        async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
+            self.gym.handle(request).await
+        }
+
+        fn plays(&self) -> bool {
+            true
+        }
+
+        async fn play(
+            &self,
+            play: LockstepPlay,
+            out: &mut (dyn TickOut + '_),
+            cancel: &CancellationToken,
+        ) -> Result<LockstepTicks, GymError> {
+            let mut honest = self.gym.play(play, &mut Collect::default(), cancel).await?;
+            if self.early {
+                out.send(honest)?;
+                Err(GymError::Closed("the env broke after its answer".into()))
+            } else {
+                honest.end = None;
+                Ok(honest)
+            }
+        }
+    }
+
+    /// Serves `handler` on the pair and reaches it as a driver does.
+    async fn pair_handler(handler: &Arc<dyn LockstepHandler>, gym: &GymEnv, name: &str) -> Paired {
+        let binding = bind_env(&format!("127.0.0.1:0/{name}"), false)
+            .await
+            .unwrap();
+        let address = binding.address();
+        let EnvBinding::Pair(server) = binding else {
+            panic!("a pair binding");
+        };
+        let description = describe(&server.robot, &mut gym.map().clone()).unwrap();
+        server.ready.send_replace(Phase::Serving(Ready {
+            handler: Arc::downgrade(handler),
+            description: Arc::new(description),
+        }));
+        std::mem::forget(server);
+        reach(&address, None, Duration::from_secs(10), false, None)
+            .await
+            .unwrap()
+            .expect("over the pair")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_play_answer_whose_end_disagrees_with_the_channel_reaches_no_consumer() {
+        for (early, name, why) in [
+            (true, "early-end", "carries an end before its last answer"),
+            (false, "no-end", "last answer carries no end"),
+        ] {
+            let gym = served(Arc::new(Ticker::new(1, 100)));
+            let handler: Arc<dyn LockstepHandler> = Arc::new(Misframed {
+                gym: served(Arc::new(Ticker::new(1, 100))),
+                early,
+            });
+            let paired = pair_handler(&handler, &gym, name).await;
+            reset(&paired.link, Vec::new()).await;
+            let mut out = Collect::default();
+            let refused = paired
+                .link
+                .play(play(&gym, Vec::new(), 0, 4), &mut out)
+                .await
+                .expect_err(name)
+                .to_string();
+            assert!(refused.contains(why), "{name}: {refused}");
+            assert!(
+                out.ticks.is_empty(),
+                "{name}: no tick of the bad answer reached the consumer"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn an_empty_render_in_a_play_reply_reads_as_no_frame() {
         use rlmesh_session::wire::{PlayEnd, TickLanes, TickParts, TickRender};

@@ -168,7 +168,9 @@ impl Default for DialOptions {
 /// over. Most requests have one answer, so it holds one without a larger buffer.
 #[derive(Debug, Default)]
 struct Mailbox {
-    state: Mutex<(VecDeque<Result<Answer, Error>>, bool)>,
+    /// The answers not yet taken, each with whether the channel said it was its request's last,
+    /// and whether the mailbox is closed.
+    state: Mutex<(VecDeque<(Result<Answer, Error>, bool)>, bool)>,
     ready: Notify,
 }
 
@@ -188,13 +190,19 @@ impl Mailbox {
 }
 
 impl Sink {
+    /// Hands on a failure that ends the request.
     fn send(&self, answer: Result<Answer, Error>) {
+        self.reply(answer, true);
+    }
+
+    /// Hands on an answer, and whether the channel said it was the request's last.
+    fn reply(&self, answer: Result<Answer, Error>, last: bool) {
         self.0
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .0
-            .push_back(answer);
+            .push_back((answer, last));
         self.0.ready.notify_one();
     }
 }
@@ -409,7 +417,7 @@ impl Inner {
                     None
                 };
                 if let Some(request) = request.as_ref().or(state.requests.get(&request_id)) {
-                    request.sink.send(answer);
+                    request.sink.reply(answer, last);
                 }
             }
             Ok(_) | Err(ChannelError::Closed) => {}
@@ -1261,6 +1269,12 @@ impl Replies {
 
     /// The next answer, or `None` after the last one (or the request's failure).
     pub async fn next(&mut self) -> Option<Result<Answer, Error>> {
+        self.next_reply().await.map(|(answer, _)| answer)
+    }
+
+    /// The next answer and whether the channel said it was the request's last (a failure
+    /// always is), or `None` after the last one.
+    pub async fn next_reply(&mut self) -> Option<(Result<Answer, Error>, bool)> {
         loop {
             {
                 let mut state = self
