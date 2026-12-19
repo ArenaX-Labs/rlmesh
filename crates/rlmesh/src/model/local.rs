@@ -148,6 +148,9 @@ where
         wants_history = needs.history.is_some();
         advisories = needs.advisories;
         chunks = needs.chunks.or(chunks);
+        if chunks.is_none() && schedule.env_chunk() > 1 {
+            chunks = handler.reported_chunks().await?;
+        }
         let checked = options
             .clock
             .with_route_chunk(schedule, clock, needs.native_chunk)
@@ -169,6 +172,9 @@ where
             }
         }
     } else {
+        if chunks.is_none() && schedule.env_chunk() > 1 {
+            chunks = handler.reported_chunks().await?;
+        }
         needs_chunks(schedule.env_chunk(), chunks)?;
     }
 

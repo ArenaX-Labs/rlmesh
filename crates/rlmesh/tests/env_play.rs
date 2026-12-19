@@ -1477,3 +1477,77 @@ fn an_action_transform_a_hook_did_not_declare_fails_the_run() {
         .to_string();
     assert!(why.contains("did not declare"), "{why}");
 }
+
+/// A handler with no route setup that says it computes chunks: every row's chunk of two of the
+/// toy's action 0.
+struct ReportsChunks(bool);
+
+#[async_trait]
+impl rlmesh::binding::model::ModelHandler for ReportsChunks {
+    async fn predict(
+        &mut self,
+        observation: rlmesh::binding::model::ModelObservation,
+    ) -> rlmesh::Result<Vec<rlmesh_spaces::SpaceValue>> {
+        Ok(vec![
+            rlmesh_spaces::SpaceValue::Discrete(0);
+            observation.num_envs
+        ])
+    }
+
+    async fn predict_chunked(
+        &mut self,
+        observation: rlmesh::binding::model::ModelObservation,
+    ) -> rlmesh::Result<rlmesh::binding::model::PredictFrames> {
+        let rows = vec![rlmesh_spaces::SpaceValue::Discrete(0); observation.num_envs];
+        Ok(rlmesh::binding::model::PredictFrames {
+            actions: rows.clone(),
+            replay: vec![rows],
+        })
+    }
+
+    async fn reported_chunks(&mut self) -> rlmesh::Result<Option<bool>> {
+        Ok(self.0.then_some(true))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_whose_handler_reports_chunks_runs_a_chunking_env() {
+    use rlmesh::binding::model::{ModelWorker, RunLocalOptions};
+    use rlmesh::{EnvServer, EnvServerOptions};
+    let _env = lock();
+    let plans = Arc::new(Mutex::new(Vec::new()));
+    let server = EnvServer::new(
+        PlannedToy {
+            toy: toy::Toy::new(),
+            plans: Arc::clone(&plans),
+        },
+        EnvServerOptions {
+            address: Some("127.0.0.1:0/planned-worker".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    server.start().unwrap();
+    let options = || {
+        RunLocalOptions::parse(server.address())
+            .unwrap()
+            .for_episodes(2)
+            .base_seed(1)
+    };
+    let silent = ModelWorker::new(ReportsChunks(false))
+        .run_local_async(options())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        silent.contains("does not say it computes chunks"),
+        "{silent}"
+    );
+    let report = ModelWorker::new(ReportsChunks(true))
+        .run_local_async(options())
+        .await
+        .unwrap();
+    server.shutdown().unwrap();
+    assert_eq!(report.total_episodes, 2);
+    assert!(!plans.lock().unwrap().is_empty());
+}
