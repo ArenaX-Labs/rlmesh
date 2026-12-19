@@ -49,6 +49,7 @@ __all__ = [
     "ENV_RESET_OPTIONS_KEY",
     "ENV_TICK_HZ_KEY",
     "EnvContract",
+    "EnvTransport",
     "GRIPPER_POS",
     "HEAD",
     "IMAGE_LAYOUTS",
@@ -493,11 +494,10 @@ class ClockSummary:
         followed them.
         """
     @property
-    def transport(self) -> typing.Optional[builtins.str]:
+    def transport(self) -> typing.Optional[EnvTransport]:
         r"""
-        How the env took the run's ticks: ``"plays chunks: ..."`` when it
-        played chunks of them, one request per replan, or ``"one request per
-        tick: <why>"``; ``None`` when the run never reached its first reset.
+        How the env took the run's ticks (:class:`EnvTransport`); ``None``
+        when the run never reached its first reset.
         """
     def __str__(self) -> builtins.str: ...
     def __repr__(self) -> builtins.str: ...
@@ -530,6 +530,47 @@ class EnvContract:
     def action_space(self) -> SpaceSpec: ...
     def to_dict(self) -> dict[str, object]: ...
     def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class EnvTransport:
+    r"""
+    How a run's routes took their env's ticks: whether they could play
+    chunks of them and, if not, why; and what they did. ``str()`` gives a
+    line for people.
+    """
+    @property
+    def kind(self) -> builtins.str:
+        r"""
+        ``"plays"`` when the routes could play chunks, ``"per_tick"`` when
+        they took one request per tick (see :attr:`reason`), ``"mixed"`` when
+        merged routes went different ways.
+        """
+    @property
+    def reason(self) -> typing.Optional[builtins.str]:
+        r"""
+        Why the routes took one request per tick: ``"switch"``,
+        ``"env_cannot_play"``, ``"replans_every_tick"``, ``"undeclared"``,
+        ``"reaches_env"``, ``"transforms_actions"``, ``"time_cap"`` or
+        ``"unseeded"``; ``None`` unless :attr:`kind` is ``"per_tick"``.
+        """
+    @property
+    def plays(self) -> builtins.int:
+        r"""
+        The plays sent.
+        """
+    @property
+    def played_ticks(self) -> builtins.int:
+        r"""
+        The ticks plays carried that the run applied.
+        """
+    @property
+    def stepped_ticks(self) -> builtins.int:
+        r"""
+        The ticks sent one request each.
+        """
+    def __str__(self) -> builtins.str: ...
+    def __repr__(self) -> builtins.str: ...
+    def __eq__(self, other: typing.Any) -> builtins.bool: ...
 
 @typing.final
 class PyBinding:

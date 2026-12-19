@@ -144,6 +144,7 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<lifecycle::PyServeOptions>()?;
     m.add_class::<clock::PyClock>()?;
     m.add_class::<clock::PyClockSummary>()?;
+    m.add_class::<clock::PyEnvTransport>()?;
     m.add_function(wrap_pyfunction!(lifecycle::current_workflow_edition, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::pair_suites, m)?)?;
     m.add_function(wrap_pyfunction!(lifecycle::validate_workflow_edition, m)?)?;

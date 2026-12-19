@@ -26,8 +26,9 @@ use super::{
     EnvOutcome, EnvPhase, EnvPlayRequest, EnvStepRequest, Group, LaneAction, PeerReport, PlayEnded,
     RuntimeDriver, RuntimeEnv, RuntimeEnvTick, RuntimeError,
 };
+use crate::clock::{PerTickReason, TransportKind};
 use crate::model::handler::ModelHandler;
-use crate::run::runtime::hooks::ActionReceivedEvent;
+use crate::run::runtime::hooks::{ActionReceivedEvent, StreamNeeds};
 use crate::run::runtime::state::RouteState;
 use crate::run::runtime::telemetry::Aggregator;
 
@@ -78,48 +79,20 @@ fn switched_on() -> bool {
     std::env::var(PLAY_SWITCH).map_or(true, |value| value.trim() != "0")
 }
 
-/// Why a route steps one request per tick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NoPlay {
-    Switch,
-    Env,
-    Cadence,
-    ReachesEnv,
-    Transform,
-    TimeCap,
-    Unseeded,
-}
-
-impl std::fmt::Display for NoPlay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Switch => "RLMESH_ENV_PLAY=0",
-            Self::Env => "the env does not play chunks",
-            Self::Cadence => "the run replans every tick",
-            Self::ReachesEnv => {
-                "a hook, viewer or recorder can reach the env object in this process"
-            }
-            Self::Transform => "a hook transforms actions one tick at a time",
-            Self::TimeCap => "max_episode_seconds is set",
-            Self::Unseeded => "a hook may end an episode and not every episode is seeded",
-        })
-    }
-}
-
 /// How a route takes its ticks, decided once before its first reset.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Transport {
     /// It plays chunks.
     Plays(StreamPlan),
     /// It steps one request per tick, and why.
-    PerTick(NoPlay),
+    PerTick(PerTickReason),
 }
 
-impl std::fmt::Display for Transport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Transport {
+    pub(crate) fn kind(&self) -> TransportKind {
         match self {
-            Self::Plays(_) => f.write_str("plays chunks: one request per replan"),
-            Self::PerTick(why) => write!(f, "one request per tick: {why}"),
+            Self::Plays(_) => TransportKind::Plays,
+            Self::PerTick(why) => TransportKind::PerTick(*why),
         }
     }
 }
@@ -182,7 +155,8 @@ where
         let needs = &self.needs;
         let whole_vector = self.spec.num_envs > 1 && !self.spec.subset_step;
         let env_chunk = self.schedule.env_chunk();
-        let per_tick_transform = needs.transforms_actions && !needs.transforms_ahead;
+        let transforms = needs.transforms_actions.is_some();
+        let per_tick_transform = transforms && !needs.transforms_ahead;
         if env_chunk > 1 {
             let refused = |why: String| Err(RuntimeError::InvalidSpec(why));
             if whole_vector {
@@ -201,7 +175,7 @@ where
                 ));
             }
             if per_tick_transform {
-                let hook = needs.transformer.as_deref().unwrap_or("a hook");
+                let hook = needs.transforms_actions.as_deref().unwrap_or("a hook");
                 return refused(format!(
                     "{hook} transforms actions one tick at a time, and the env plays {env_chunk} \
                      ticks per chunk, which it needs before the first is stepped: drop its \
@@ -219,19 +193,21 @@ where
                 .is_some_and(|episodes| self.spec.episode_seeds.len() as u64 >= episodes)
         };
         let why = if !switched_on() {
-            Some(NoPlay::Switch)
+            Some(PerTickReason::Switch)
         } else if !self.env.plays() || (env_chunk > 1 && !self.env.plans()) {
-            Some(NoPlay::Env)
+            Some(PerTickReason::EnvCannotPlay)
         } else if !self.scheduled || self.schedule.replan_every() <= 1 {
-            Some(NoPlay::Cadence)
+            Some(PerTickReason::ReplansEveryTick)
+        } else if *needs == StreamNeeds::unknown() {
+            Some(PerTickReason::Undeclared)
         } else if needs.reaches_env {
-            Some(NoPlay::ReachesEnv)
-        } else if per_tick_transform || (whole_vector && needs.transforms_actions) {
-            Some(NoPlay::Transform)
+            Some(PerTickReason::ReachesEnv)
+        } else if per_tick_transform || (whole_vector && transforms) {
+            Some(PerTickReason::TransformsActions)
         } else if self.spec.max_episode_seconds.is_some() {
-            Some(NoPlay::TimeCap)
+            Some(PerTickReason::TimeCap)
         } else if needs.ends_episodes && !seeded {
-            Some(NoPlay::Unseeded)
+            Some(PerTickReason::Unseeded)
         } else {
             None
         };
@@ -456,7 +432,7 @@ where
                 render_bytes: frame_bytes.max(RENDER_FLOOR * width),
             };
             let mut max_ticks = MAX_PLAY_TICKS;
-            if groups[gid].per_lane.is_empty() && self.needs.transforms_actions {
+            if groups[gid].per_lane.is_empty() && self.needs.transforms_actions.is_some() {
                 let ok = self
                     .transform_ahead(
                         &mut groups[gid],
@@ -485,7 +461,7 @@ where
         let plan = if block_start {
             let cap = views.first().and_then(|view| view.cap).unwrap_or(u64::MAX);
             let count = u64::from(env_chunk).min(cap.saturating_sub(lane_step)) as usize;
-            if self.needs.transforms_actions {
+            if self.needs.transforms_actions.is_some() {
                 let more = count.saturating_sub(1);
                 if self.transform_ahead(&mut groups[gid], event, more).await < more {
                     let failed = groups[gid].ahead.iter().position(Result::is_err);
@@ -645,6 +621,9 @@ where
             max_reply_bytes: REPLY_BYTES,
         };
         let (tx, rx) = mpsc::unbounded_channel();
+        if let Some(transport) = self.transport.as_mut() {
+            transport.plays += 1;
+        }
         group.play_generation += 1;
         let generation = group.play_generation;
         let cancel = CancellationToken::new();
@@ -725,6 +704,9 @@ where
             Err(err) => return Err(err),
         };
         play.applied += 1;
+        if let Some(transport) = self.transport.as_mut() {
+            transport.played_ticks += 1;
+        }
         play.received_bytes += leaf_bytes(&tick.step.observation)
             + tick.step.rewards.len() as u64 * 10
             + tick

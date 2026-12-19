@@ -436,9 +436,113 @@ pub struct ClockSummary {
     /// Why the run followed other settings than the clock asked for, or how merged runs'
     /// clocks differ.
     pub note: Option<String>,
-    /// How the env took the run's ticks: it played chunks of them, one request per replan, or
-    /// took one request per tick, and why; `None` when the run never reached its first reset.
-    pub transport: Option<String>,
+    /// How the env took the run's ticks; `None` when the run never reached its first reset.
+    pub transport: Option<EnvTransport>,
+}
+
+/// Why a route took one request per tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PerTickReason {
+    /// `RLMESH_ENV_PLAY=0`.
+    Switch,
+    /// The env does not play chunks (or, for an env that chunks itself, take plans).
+    EnvCannotPlay,
+    /// The run replans every tick.
+    ReplansEveryTick,
+    /// An observer has not said what it does.
+    Undeclared,
+    /// A hook, viewer or recorder can reach the env object in this process.
+    ReachesEnv,
+    /// A hook transforms actions one tick at a time, or any action on a whole vector.
+    TransformsActions,
+    /// `max_episode_seconds` is set.
+    TimeCap,
+    /// A hook may end an episode and not every episode is seeded.
+    Unseeded,
+}
+
+impl PerTickReason {
+    /// The reason's stable name (`"reaches_env"`).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Switch => "switch",
+            Self::EnvCannotPlay => "env_cannot_play",
+            Self::ReplansEveryTick => "replans_every_tick",
+            Self::Undeclared => "undeclared",
+            Self::ReachesEnv => "reaches_env",
+            Self::TransformsActions => "transforms_actions",
+            Self::TimeCap => "time_cap",
+            Self::Unseeded => "unseeded",
+        }
+    }
+
+    fn text(&self) -> &'static str {
+        match self {
+            Self::Switch => "RLMESH_ENV_PLAY=0",
+            Self::EnvCannotPlay => "the env does not play chunks",
+            Self::ReplansEveryTick => "the run replans every tick",
+            Self::Undeclared => "an observer has not said what it does",
+            Self::ReachesEnv => {
+                "a hook, viewer or recorder can reach the env object in this process"
+            }
+            Self::TransformsActions => "a hook transforms actions one tick at a time",
+            Self::TimeCap => "max_episode_seconds is set",
+            Self::Unseeded => "a hook may end an episode and not every episode is seeded",
+        }
+    }
+}
+
+/// Whether a route could play chunks of ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TransportKind {
+    /// It could: each tick a play could carry went in one, the rest one request each.
+    Plays,
+    /// It took one request per tick, for this reason.
+    PerTick(PerTickReason),
+    /// Merged routes went different ways.
+    Mixed,
+}
+
+/// How a run's routes took their env's ticks: whether they could play, and what they did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EnvTransport {
+    /// Whether the routes could play, or why not.
+    pub kind: TransportKind,
+    /// The plays sent.
+    pub plays: u64,
+    /// The ticks plays carried that the run applied.
+    pub played_ticks: u64,
+    /// The ticks sent one request each.
+    pub stepped_ticks: u64,
+}
+
+impl EnvTransport {
+    /// A route that could play or not, before any tick.
+    pub fn new(kind: TransportKind) -> Self {
+        Self {
+            kind,
+            plays: 0,
+            played_ticks: 0,
+            stepped_ticks: 0,
+        }
+    }
+}
+
+impl fmt::Display for EnvTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let counts = format!(
+            "{} plays carried {} ticks, {} ticks stepped alone",
+            self.plays, self.played_ticks, self.stepped_ticks
+        );
+        match self.kind {
+            TransportKind::Plays => write!(f, "plays chunks: {counts}"),
+            TransportKind::PerTick(why) => write!(f, "one request per tick: {}", why.text()),
+            TransportKind::Mixed => write!(f, "the routes went different ways: {counts}"),
+        }
+    }
 }
 
 impl ClockSummary {
@@ -511,27 +615,19 @@ pub fn merge_clocks<'c>(
 ) -> Option<ClockSummary> {
     let clocks: Vec<Option<&ClockSummary>> = clocks.into_iter().collect();
     let first = clocks.iter().find_map(|clock| *clock)?;
-    let transports: Vec<Option<&str>> = clocks
+    let transport = clocks
         .iter()
-        .map(|clock| clock.and_then(|clock| clock.transport.as_deref()))
-        .collect();
-    let transport = if transports
-        .iter()
-        .all(|transport| *transport == transports[0])
-    {
-        first.transport.clone()
-    } else {
-        Some(
-            transports
-                .iter()
-                .enumerate()
-                .map(|(index, transport)| {
-                    format!("route {index}: {}", transport.unwrap_or("no reset"))
-                })
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    };
+        .filter_map(|clock| clock.and_then(|clock| clock.transport))
+        .reduce(|merged, route| EnvTransport {
+            kind: if merged.kind == route.kind {
+                merged.kind
+            } else {
+                TransportKind::Mixed
+            },
+            plays: merged.plays + route.plays,
+            played_ticks: merged.played_ticks + route.played_ticks,
+            stepped_ticks: merged.stepped_ticks + route.stepped_ticks,
+        });
     let same = |clock: &&ClockSummary| ClockSummary {
         transport: None,
         ..(*clock).clone()

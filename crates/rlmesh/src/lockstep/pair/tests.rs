@@ -1222,7 +1222,7 @@ mod play {
         map: crate::lockstep::GymMap,
         step_timeout: Duration,
         hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
-    ) -> Result<String, String> {
+    ) -> Result<Option<crate::clock::EnvTransport>, String> {
         let contract = map.info.contract.clone();
         let client = crate::lockstep::LockstepClient::new(
             Arc::new(DirectLink::new(Arc::downgrade(&handler))),
@@ -1266,7 +1266,7 @@ mod play {
         .run()
         .await;
         drop(handler);
-        ran.map(|report| report.transport.unwrap_or_default())
+        ran.map(|report| report.transport)
             .map_err(|err| err.to_string())
     }
 
@@ -1309,7 +1309,7 @@ mod play {
         env: Ticker,
         step_timeout: Duration,
         hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
-    ) -> Result<String, String> {
+    ) -> Result<Option<crate::clock::EnvTransport>, String> {
         let gym = served(Arc::new(env));
         let map = gym.map().clone();
         drive(Arc::new(gym), map, step_timeout, hooks).await
@@ -1321,9 +1321,12 @@ mod play {
         env.pause = Duration::from_millis(40);
         let hooks = Arc::new(Applied::default());
         let ran = drive_ticker(env, Duration::from_millis(100), Arc::clone(&hooks) as _).await;
-        assert!(
-            ran.as_ref().is_ok_and(|t| t.starts_with("plays chunks")),
-            "{ran:?}"
+        let transport = ran.expect("the run finishes").expect("it reached its env");
+        assert_eq!(transport.kind, crate::clock::TransportKind::Plays);
+        assert_eq!(
+            (transport.plays, transport.played_ticks),
+            (2, 8),
+            "{transport:?}"
         );
         assert_eq!(
             hooks.0.load(Ordering::SeqCst),
@@ -1338,9 +1341,12 @@ mod play {
         env.pause = Duration::from_millis(95);
         let hooks = Arc::new(Applied::default());
         let ran = drive_ticker(env, Duration::from_millis(100), Arc::clone(&hooks) as _).await;
-        assert!(
-            ran.as_ref().is_ok_and(|t| t.starts_with("plays chunks")),
-            "{ran:?}"
+        let transport = ran.expect("the run finishes").expect("it reached its env");
+        assert_eq!(transport.kind, crate::clock::TransportKind::Plays);
+        assert_eq!(
+            (transport.plays, transport.played_ticks),
+            (2, 8),
+            "{transport:?}"
         );
         assert_eq!(hooks.0.load(Ordering::SeqCst), 8);
     }
@@ -1360,7 +1366,7 @@ mod play {
         );
         assert_eq!(
             *hooks.1.lock().unwrap(),
-            "env transport: plays chunks: one request per replan"
+            "env transport: plays chunks: 0 plays carried 0 ticks, 0 ticks stepped alone"
         );
     }
 
@@ -1382,7 +1388,7 @@ mod play {
         );
         assert_eq!(
             *hooks.1.lock().unwrap(),
-            "env transport: plays chunks: one request per replan"
+            "env transport: plays chunks: 0 plays carried 0 ticks, 0 ticks stepped alone"
         );
     }
 

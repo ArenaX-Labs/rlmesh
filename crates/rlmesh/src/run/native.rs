@@ -921,8 +921,7 @@ impl RuntimeHooks for HookRelay {
         let mut needs = StreamNeeds::none();
         needs.every_tick = true;
         needs.ends_episodes = true;
-        needs.transforms_actions = facts.transformer.is_some();
-        needs.transformer = facts.transformer;
+        needs.transforms_actions = facts.transformer;
         needs.reaches_env = facts.env_local;
         needs
     }

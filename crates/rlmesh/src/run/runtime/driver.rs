@@ -246,7 +246,7 @@ pub struct RuntimeDriver<E, M> {
     stream: Option<play::StreamPlan>,
     renders: Option<crate::run::runtime::hooks::RenderNeeds>,
     needs: crate::run::runtime::hooks::StreamNeeds,
-    transport: Option<String>,
+    transport: Option<crate::clock::EnvTransport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

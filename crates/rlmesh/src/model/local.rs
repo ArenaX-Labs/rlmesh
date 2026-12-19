@@ -208,7 +208,7 @@ where
     Ok(RuntimeReport {
         advisories,
         clock: Some(crate::clock::ClockSummary {
-            transport: report.transport.clone(),
+            transport: report.transport,
             ..clock
         }),
         ..report

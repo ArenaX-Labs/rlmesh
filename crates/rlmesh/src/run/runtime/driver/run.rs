@@ -139,7 +139,7 @@ where
                     telemetry: final_snapshot,
                     advisories: Vec::new(),
                     clock: None,
-                    transport: self.transport.clone(),
+                    transport: self.transport,
                 })
             }
             Err(error) => {
@@ -204,7 +204,7 @@ where
             super::play::Transport::Plays(stream) => Some(stream),
             super::play::Transport::PerTick(_) => None,
         };
-        self.transport = Some(transport.to_string());
+        self.transport = Some(crate::clock::EnvTransport::new(transport.kind()));
         fan_out_event!(
             self,
             log,
@@ -212,7 +212,10 @@ where
                 session_id: state.session_id().to_string(),
                 route: state.env_context(),
                 level: crate::run::runtime::hooks::LogLevel::Info,
-                message: format!("env transport: {transport}"),
+                message: format!(
+                    "env transport: {}",
+                    crate::clock::EnvTransport::new(transport.kind())
+                ),
                 source: Some("runtime".to_string()),
             }
         );

@@ -23,6 +23,7 @@ use rlmesh::binding::runtime::{
     RuntimeDriver, RuntimeEnv, RuntimeEnvReset, RuntimeEnvStep, RuntimeEnvTick, RuntimeError,
     RuntimeHooks, RuntimeReport, RuntimeSessionSpec, StreamNeeds,
 };
+use rlmesh::clock::{PerTickReason, TransportKind};
 use rlmesh_spaces::AutoresetMode;
 
 #[path = "runtime_common/mod.rs"]
@@ -666,7 +667,7 @@ impl RuntimeHooks for Watching {
         let mut needs = StreamNeeds::none();
         needs.every_tick = true;
         needs.ends_episodes = self.end_at.is_some();
-        needs.transforms_actions = self.transforms;
+        needs.transforms_actions = self.transforms.then(|| "Watching".to_string());
         needs.transforms_ahead = self.transforms;
         needs.renders = self
             .renders
@@ -730,8 +731,8 @@ async fn an_observing_hook_gets_every_tick_and_a_hook_ending_an_episode_mid_play
         "one seed for three episodes leaves two unseeded: one request per tick"
     );
     assert_eq!(
-        on.report.unwrap().transport.as_deref(),
-        Some("one request per tick: a hook may end an episode and not every episode is seeded")
+        on.report.unwrap().transport.map(|transport| transport.kind),
+        Some(TransportKind::PerTick(PerTickReason::Unseeded))
     );
     let partly: &Tweak = &|spec| {
         spec.base_seed = Some(9);
@@ -745,8 +746,8 @@ async fn an_observing_hook_gets_every_tick_and_a_hook_ending_an_episode_mid_play
         "a base seed beside a short list: resets take the list, so two are still unseeded: one request per tick"
     );
     assert_eq!(
-        on.report.unwrap().transport.as_deref(),
-        Some("one request per tick: a hook may end an episode and not every episode is seeded")
+        on.report.unwrap().transport.map(|transport| transport.kind),
+        Some(TransportKind::PerTick(PerTickReason::Unseeded))
     );
 }
 
@@ -870,8 +871,8 @@ async fn an_ordinary_env_without_plays_takes_one_request_per_tick_and_says_why()
         .unwrap();
     assert_eq!(report.total_episodes, 3);
     assert_eq!(
-        report.transport.as_deref(),
-        Some("one request per tick: the env does not play chunks")
+        report.transport.map(|transport| transport.kind),
+        Some(TransportKind::PerTick(PerTickReason::EnvCannotPlay))
     );
 }
 

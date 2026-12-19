@@ -418,6 +418,9 @@ where
                 groups[gid].env = Some(env);
                 let (step, renders) = result?;
                 super::telemetry::record_aux(telemetry, aux);
+                if let Some(transport) = self.transport.as_mut() {
+                    transport.stepped_ticks += 1;
+                }
                 let took = match (self.stream, step.endpoint_total_ns) {
                     (Some(_), Some(ns)) => Duration::from_nanos(ns),
                     _ => rpc,

@@ -100,7 +100,7 @@ class Reads(rlmesh.RunHooks):
             raise rlmesh.EndEpisode("seen enough")
 
 
-def _transport(result: Any) -> tuple[bool, str]:
+def _transport(result: Any) -> tuple[bool, Any]:
     played = any(
         row.op == "env.play" and row.metric == "rpc.total" for row in result.telemetry
     )
@@ -124,7 +124,8 @@ def test_a_local_env_with_a_hook_never_plays_ahead_of_the_tick_the_hook_is_on(
     assert hooks.ahead == [], "the env was on a later tick than the hook"
     played, transport = _transport(result)
     assert not played
-    assert "reach the env object" in transport
+    assert (transport.kind, transport.reason) == ("per_tick", "reaches_env")
+    assert (transport.plays, transport.stepped_ticks) == (0, result.total_steps)
 
 
 def test_a_local_env_with_nothing_watching_may_play(
@@ -132,7 +133,9 @@ def test_a_local_env_with_nothing_watching_may_play(
 ) -> None:
     result = _run(Counter(), None, monkeypatch, plays=True)
     played, transport = _transport(result)
-    assert played and transport.startswith("plays chunks"), transport
+    assert played and transport.kind == "plays", transport
+    assert transport.plays > 0
+    assert transport.played_ticks + transport.stepped_ticks == result.total_steps
 
 
 def test_a_hook_sees_the_same_run_both_ways_over_a_served_env(

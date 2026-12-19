@@ -335,7 +335,7 @@ pub struct RuntimeReport {
     pub clock: Option<crate::clock::ClockSummary>,
     /// How the env took the route's ticks, as [`ClockSummary::transport`](crate::clock::ClockSummary::transport)
     /// reports it; `None` when the route never reached its first reset.
-    pub transport: Option<String>,
+    pub transport: Option<crate::clock::EnvTransport>,
 }
 
 /// Per-op timeouts and the telemetry window for one session. Serialized with

@@ -40,8 +40,9 @@ impl RuntimeHooks for NoopRuntimeHooks {
 pub struct StreamNeeds {
     /// It reads every tick's observation.
     pub every_tick: bool,
-    /// It transforms actions ([`RuntimeHooks::transform_action`]).
-    pub transforms_actions: bool,
+    /// It transforms actions ([`RuntimeHooks::transform_action`]): the name a refusal gives
+    /// the hook that does.
+    pub transforms_actions: Option<String>,
     /// Its action transform may run for every tick of a chunk, in tick order, before the first
     /// of them is played: it depends on nothing those ticks change.
     pub transforms_ahead: bool,
@@ -54,8 +55,6 @@ pub struct StreamNeeds {
     /// each lane's frame right after every `n`th step of its episode. The driver takes them
     /// in the env's stream, or right after each step, so the frame is always the step's.
     pub renders: Option<RenderNeeds>,
-    /// The hook a refusal names when it transforms actions one tick at a time.
-    pub transformer: Option<String>,
 }
 
 /// Which renders an observer reads.
@@ -82,12 +81,11 @@ impl StreamNeeds {
     pub fn unknown() -> Self {
         Self {
             every_tick: true,
-            transforms_actions: true,
+            transforms_actions: Some("an observer that has not said what it does".into()),
             transforms_ahead: false,
             ends_episodes: true,
             reaches_env: true,
             renders: None,
-            transformer: None,
         }
     }
 
@@ -96,12 +94,11 @@ impl StreamNeeds {
     pub fn none() -> Self {
         Self {
             every_tick: false,
-            transforms_actions: false,
+            transforms_actions: None,
             transforms_ahead: false,
             ends_episodes: false,
             reaches_env: false,
             renders: None,
-            transformer: None,
         }
     }
 }

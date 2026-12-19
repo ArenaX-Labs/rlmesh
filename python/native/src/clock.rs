@@ -189,6 +189,82 @@ fn span(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Span> {
     )))
 }
 
+/// How a run's routes took their env's ticks: whether they could play
+/// chunks of them and, if not, why; and what they did. ``str()`` gives a
+/// line for people.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
+#[pyclass(module = "rlmesh._rlmesh", name = "EnvTransport", frozen)]
+pub struct PyEnvTransport {
+    transport: rlmesh::clock::EnvTransport,
+}
+
+#[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
+#[pymethods]
+impl PyEnvTransport {
+    /// ``"plays"`` when the routes could play chunks, ``"per_tick"`` when
+    /// they took one request per tick (see :attr:`reason`), ``"mixed"`` when
+    /// merged routes went different ways.
+    #[getter]
+    fn kind(&self) -> &'static str {
+        match self.transport.kind {
+            rlmesh::clock::TransportKind::Plays => "plays",
+            rlmesh::clock::TransportKind::PerTick(_) => "per_tick",
+            _ => "mixed",
+        }
+    }
+
+    /// Why the routes took one request per tick: ``"switch"``,
+    /// ``"env_cannot_play"``, ``"replans_every_tick"``, ``"undeclared"``,
+    /// ``"reaches_env"``, ``"transforms_actions"``, ``"time_cap"`` or
+    /// ``"unseeded"``; ``None`` unless :attr:`kind` is ``"per_tick"``.
+    #[getter]
+    fn reason(&self) -> Option<&'static str> {
+        match self.transport.kind {
+            rlmesh::clock::TransportKind::PerTick(why) => Some(why.code()),
+            _ => None,
+        }
+    }
+
+    /// The plays sent.
+    #[getter]
+    fn plays(&self) -> u64 {
+        self.transport.plays
+    }
+
+    /// The ticks plays carried that the run applied.
+    #[getter]
+    fn played_ticks(&self) -> u64 {
+        self.transport.played_ticks
+    }
+
+    /// The ticks sent one request each.
+    #[getter]
+    fn stepped_ticks(&self) -> u64 {
+        self.transport.stepped_ticks
+    }
+
+    fn __str__(&self) -> String {
+        self.transport.to_string()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "EnvTransport(kind={:?}, reason={:?}, plays={}, played_ticks={}, stepped_ticks={})",
+            self.kind(),
+            self.reason(),
+            self.transport.plays,
+            self.transport.played_ticks,
+            self.transport.stepped_ticks
+        )
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<PyEnvTransport>()
+            .is_ok_and(|other| other.get().transport == self.transport)
+    }
+}
+
 /// The clock a run followed, resolved against its env and model:
 /// ``print(result.clock)`` shows its tick rate, replan cadence, latency and
 /// what lateness costs.
@@ -258,12 +334,13 @@ impl PyClockSummary {
         self.summary.latency
     }
 
-    /// How the env took the run's ticks: ``"plays chunks: ..."`` when it
-    /// played chunks of them, one request per replan, or ``"one request per
-    /// tick: <why>"``; ``None`` when the run never reached its first reset.
+    /// How the env took the run's ticks (:class:`EnvTransport`); ``None``
+    /// when the run never reached its first reset.
     #[getter]
-    fn transport(&self) -> Option<String> {
-        self.summary.transport.clone()
+    fn transport(&self) -> Option<PyEnvTransport> {
+        self.summary
+            .transport
+            .map(|transport| PyEnvTransport { transport })
     }
 
     fn __str__(&self) -> String {

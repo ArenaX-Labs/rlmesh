@@ -97,10 +97,15 @@ def test_a_run_reports_the_clock_it_followed() -> None:
         "clock     stepped, 50 Hz ticks (env)\n"
         "replan    every 8 ticks (160 ms); model chunk 16; env chunk 1\n"
         "latency   2 ticks simulated (40 ms)\n"
-        "env       plays chunks: one request per replan\n"
+        f"env       {result.clock.transport}\n"
         "late      never (the world waits)"
     )
-    assert result.clock.transport == "plays chunks: one request per replan"
+    transport = result.clock.transport
+    assert transport is not None and (transport.kind, transport.reason) == (
+        "plays",
+        None,
+    )
+    assert transport.plays > 0
     assert (result.clock.replan_every, result.clock.latency) == (8, 2)
     assert (result.clock.tick_hz, result.clock.model_chunk) == (50.0, 16)
 
@@ -129,6 +134,9 @@ def test_no_clock_is_a_stepped_run_at_the_model_cadence_with_no_latency() -> Non
         "env       one request per tick: the run replans every tick\n"
         "late      never (the world waits)"
     )
+    transport = result.clock.transport
+    assert transport is not None
+    assert (transport.kind, transport.reason) == ("per_tick", "replans_every_tick")
 
 
 def test_the_schedule_rules_refuse_naming_both_numbers() -> None:
@@ -396,7 +404,13 @@ def test_close_env_on_an_address_is_refused_before_the_clock_is_resolved() -> No
 def test_merged_results_keep_each_route_clock() -> None:
     a = _Chunks().run(_Env(tick_hz=20), clock=rlmesh.Clock.stepped(replan_every=2))
     b = _Chunks().run(_Env(tick_hz=30), clock=rlmesh.Clock.stepped(replan_every=3))
-    assert rlmesh.RunResult.merge([a, a]).clock == a.clock
+    twice = rlmesh.RunResult.merge([a, a]).clock
+    assert twice is not None and a.clock is not None
+    assert str(twice).split("\n")[:3] == str(a.clock).split("\n")[:3]
+    assert twice.note is None
+    assert twice.transport is not None and a.clock.transport is not None
+    assert twice.transport.kind == a.clock.transport.kind
+    assert twice.transport.played_ticks == 2 * a.clock.transport.played_ticks
     merged = rlmesh.RunResult.merge([a, b]).clock
     assert merged is not None
     assert merged.replan_every == 2

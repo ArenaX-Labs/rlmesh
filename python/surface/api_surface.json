@@ -225,7 +225,7 @@
           },
           "transport": {
             "kind": "property",
-            "signature": "property transport: Optional[str]"
+            "signature": "property transport: Optional[EnvTransport]"
           }
         },
         "stability": "Stable"
