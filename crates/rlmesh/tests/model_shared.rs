@@ -182,8 +182,11 @@ async fn a_short_connect_limit_holds_behind_another_callers_long_dial_of_an_abse
         .unwrap();
     let address = format!("127.0.0.1:{port}/absent");
     let long = ServedModel::new(address.clone(), Duration::from_secs(60));
-    let long = tokio::spawn(async move { long.describe().await });
-    tokio::task::yield_now().await;
+    let mut long = Box::pin(long.describe());
+    assert!(
+        futures::poll!(long.as_mut()).is_pending(),
+        "the long caller dials"
+    );
 
     let short = ServedModel::new(address, Duration::from_millis(200));
     let failed = tokio::time::timeout(Duration::from_secs(10), short.describe())
@@ -194,8 +197,10 @@ async fn a_short_connect_limit_holds_behind_another_callers_long_dial_of_an_abse
         matches!(err, rlmesh::Error::Timeout(limit, _) if limit == Duration::from_millis(200)),
         "{err:?}"
     );
-    assert!(!long.is_finished(), "the long dial is still waiting");
-    long.abort();
+    assert!(
+        futures::poll!(long.as_mut()).is_pending(),
+        "the long dial is still waiting"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

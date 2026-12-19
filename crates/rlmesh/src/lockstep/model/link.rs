@@ -757,7 +757,14 @@ impl SharedKey {
     }
 }
 
-type Dialled = Result<Arc<ModelConnection>, crate::Error>;
+/// A shared dial's failure, and whether it was only its time limit running out.
+#[derive(Clone)]
+struct Failed {
+    error: crate::Error,
+    expired: bool,
+}
+
+type Dialled = Result<Arc<ModelConnection>, Failed>;
 
 enum Cached {
     Open(Weak<ModelConnection>),
@@ -787,7 +794,13 @@ async fn dial_shared(
     let dialled = ModelConnection::connect_by(&address, &id, deadline, timeout, &key.policy)
         .await
         .map(Arc::new)
-        .map_err(super::link_error);
+        .map_err(|err| Failed {
+            expired: matches!(
+                err,
+                GymError::Timeout(_) | GymError::Session(SessionError::Timeout(..))
+            ),
+            error: super::link_error(err),
+        });
     {
         let mut cache = cache();
         if matches!(cache.get(&key), Some(Cached::Dialling(at, _)) if *at == dial) {
@@ -813,7 +826,9 @@ async fn dial_shared(
 ///
 /// # Errors
 /// As [`ModelConnection::connect`], and [`crate::Error::Timeout`] when this caller's own
-/// `timeout` passes first.
+/// `timeout` passes first, its own dial running out of it included. A dial another caller
+/// started that fails, or runs out of that caller's limit while this one has time left, fails
+/// this one with the dial's error.
 pub(crate) async fn shared(
     address: &str,
     timeout: Duration,
@@ -857,7 +872,15 @@ pub(crate) async fn shared(
         )
     };
     match tokio::time::timeout_at(deadline, pending.wait_for(Option::is_some)).await {
-        Ok(Ok(dialled)) => dialled.clone().unwrap_or_else(|| Err(waiting())),
+        Ok(Ok(dialled)) => match dialled.clone() {
+            Some(Ok(connection)) => Ok(connection),
+            // A dial's deadline is taken after its dialler's, so its running out is past it too.
+            Some(Err(failed)) if failed.expired && tokio::time::Instant::now() >= deadline => {
+                Err(waiting())
+            }
+            Some(Err(failed)) => Err(failed.error),
+            None => Err(waiting()),
+        },
         Ok(Err(_)) => Err(crate::Error::Connection(
             "the dial to the served model stopped".into(),
         )),

@@ -334,3 +334,101 @@ async fn a_retried_predict_runs_the_model_once_and_gets_the_first_answer() {
     );
     assert_eq!(predicted(wire.last(replies)), MARKER, "the first answer");
 }
+
+fn absent_model() -> String {
+    let endpoint = free_local_tcp_endpoints(1).unwrap().remove(0);
+    let port = endpoint.rsplit(':').next().unwrap().to_owned();
+    format!("127.0.0.1:{port}/absent")
+}
+
+fn dialling(address: &str, policy: &PairPolicy) -> watch::Receiver<Option<Dialled>> {
+    match cache().get(&SharedKey::of(address, policy).unwrap()) {
+        Some(Cached::Dialling(_, outcome)) => outcome.clone(),
+        _ => panic!("no dial to {address} in the cache"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialler_whose_dial_runs_out_gets_its_timeout_though_it_sees_the_outcome_first() {
+    let address = absent_model();
+    let policy = PairPolicy::resolve(None, false).unwrap();
+    let limit = Duration::from_millis(200);
+    let mut dialler = Box::pin(shared(&address, limit, &policy));
+    assert!(
+        futures::poll!(dialler.as_mut()).is_pending(),
+        "the caller starts the dial"
+    );
+    let mut outcome = dialling(&address, &policy);
+    tokio::time::timeout(Duration::from_secs(10), outcome.wait_for(Option::is_some))
+        .await
+        .expect("the dial ends")
+        .map(|_| ())
+        .unwrap();
+    assert!(
+        matches!(&*outcome.borrow(), Some(Err(failed)) if failed.expired),
+        "the dial ran out of its limit"
+    );
+
+    let failed = dialler.await.err().expect("no model listens there");
+    assert!(
+        matches!(failed, crate::Error::Timeout(waited, _) if waited == limit),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiter_whose_limit_passed_gets_its_timeout_unless_the_dial_failed_for_a_reason() {
+    let policy = PairPolicy::resolve(None, false).unwrap();
+    let short = Duration::from_millis(100);
+    let ended = |address: &str, failed: Failed| {
+        let key = SharedKey::of(address, &policy).unwrap();
+        let (done, pending) = watch::channel(None);
+        cache().insert(key.clone(), Cached::Dialling(0, pending));
+        (done, failed, key)
+    };
+
+    let address = "127.0.0.1:9/ran-out";
+    let (ran_out, failed, key) = ended(
+        address,
+        Failed {
+            error: crate::Error::Connection("the dial ran out of its dialler's limit".into()),
+            expired: true,
+        },
+    );
+    let mut late = Box::pin(shared(address, short, &policy));
+    let mut patient = Box::pin(shared(address, Duration::from_secs(60), &policy));
+    assert!(futures::poll!(late.as_mut()).is_pending());
+    assert!(futures::poll!(patient.as_mut()).is_pending());
+    tokio::time::advance(short * 2).await;
+    ran_out.send_replace(Some(Err(failed)));
+    let late = late.await.err().unwrap();
+    assert!(
+        matches!(late, crate::Error::Timeout(waited, _) if waited == short),
+        "{late:?}"
+    );
+    let patient = patient.await.err().unwrap();
+    assert!(
+        matches!(&patient, crate::Error::Connection(why) if why.contains("ran out")),
+        "a caller with time left shares the dial's failure: {patient:?}"
+    );
+    cache().remove(&key);
+
+    let address = "127.0.0.1:9/refused";
+    let (refused, failed, key) = ended(
+        address,
+        Failed {
+            error: crate::Error::Protocol("refused by the host".into()),
+            expired: false,
+        },
+    );
+    let mut late = Box::pin(shared(address, short, &policy));
+    assert!(futures::poll!(late.as_mut()).is_pending());
+    tokio::time::advance(short * 2).await;
+    refused.send_replace(Some(Err(failed)));
+    let late = late.await.err().unwrap();
+    assert!(
+        matches!(&late, crate::Error::Protocol(why) if why.contains("refused")),
+        "a dial's own failure is the better answer: {late:?}"
+    );
+    cache().remove(&key);
+}
