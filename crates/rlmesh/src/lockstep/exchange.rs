@@ -417,22 +417,23 @@ pub(crate) async fn within<T>(
 /// remote one would instead of stepping an env that stopped serving.
 pub struct DirectLink {
     handler: Weak<dyn LockstepHandler>,
+    /// The hold it calls under, when it has one: checked after any wait, before the handler.
+    open: Option<Arc<AtomicBool>>,
 }
 
-/// A direct play given up on while its task finishes the tick it was in, and how it ended:
-/// `Err` when it panicked, which leaves its lanes in an unknown state.
+/// How a direct call's handler work ended: `Err` when it panicked, which leaves its lanes in an
+/// unknown state.
 type Finished = futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
 
-/// The lanes of one abandoned direct play (empty: every lane) on one handler.
+/// The lanes of one direct call's handler work (empty: every lane) on one handler, registered
+/// before the work starts and kept until it ends: a later call on any of those lanes, through
+/// any link to the handler, waits for it.
 struct Barrier {
     handler: Weak<dyn LockstepHandler>,
     lanes: Vec<u32>,
     finished: Finished,
 }
 
-/// Every abandoned direct play of this process, kept until it finished cleanly, so a later
-/// call on its lanes waits for it through any link to its handler, and one that panicked fails
-/// every later call on its lanes.
 static BARRIERS: std::sync::Mutex<Vec<Barrier>> = std::sync::Mutex::new(Vec::new());
 
 fn barriers() -> std::sync::MutexGuard<'static, Vec<Barrier>> {
@@ -445,10 +446,28 @@ fn overlap(a: &[u32], b: &[u32]) -> bool {
     a.is_empty() || b.is_empty() || a.iter().any(|lane| b.contains(lane))
 }
 
+fn panicked(why: String) -> GymError {
+    GymError::Closed(format!(
+        "an earlier call on these lanes panicked before it ended ({why}), so their state is \
+         unknown: serve the env again"
+    ))
+}
+
 impl DirectLink {
     /// A link to `handler`.
     pub fn new(handler: Weak<dyn LockstepHandler>) -> Self {
-        Self { handler }
+        Self {
+            handler,
+            open: None,
+        }
+    }
+
+    /// A link to `handler` under a hold that ends when `open` goes false.
+    pub fn held(handler: Weak<dyn LockstepHandler>, open: Arc<AtomicBool>) -> Self {
+        Self {
+            handler,
+            open: Some(open),
+        }
     }
 
     fn handler(&self) -> Result<Arc<dyn LockstepHandler>, GymError> {
@@ -457,31 +476,82 @@ impl DirectLink {
             .ok_or_else(|| GymError::Closed("the env stopped serving".into()))
     }
 
-    /// Waits until every play given up on that shares a lane with `lanes` has finished the tick
-    /// it was in, so nothing sent later runs on those lanes before it; fails when one panicked.
-    async fn settle(&self, lanes: &[u32]) -> Result<(), GymError> {
-        let waits: Vec<Finished> = {
-            let mut all = barriers();
-            all.retain(|barrier| {
-                barrier.handler.strong_count() > 0
-                    && !matches!(barrier.finished.peek(), Some(Ok(())))
-            });
-            all.iter()
-                .filter(|barrier| {
-                    Weak::ptr_eq(&barrier.handler, &self.handler) && overlap(&barrier.lanes, lanes)
-                })
-                .map(|barrier| barrier.finished.clone())
-                .collect()
-        };
-        for finished in waits {
-            finished.await.map_err(|why| {
-                GymError::Closed(format!(
-                    "an earlier play on these lanes panicked before its tick ended ({why}), so \
-                     their state is unknown: serve the env again"
-                ))
-            })?;
+    /// Runs `work` on the handler once no earlier call on a lane of `lanes` is running, on its
+    /// own task registered as the barrier on those lanes in the same step as the check, so no
+    /// later call overtakes it however this call's caller ends.
+    async fn admit<T, W>(
+        &self,
+        lanes: &[u32],
+        work: W,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<T, GymError>>, GymError>
+    where
+        T: Send + 'static,
+        W: FnOnce(
+            Arc<dyn LockstepHandler>,
+        ) -> futures::future::BoxFuture<'static, Result<T, GymError>>,
+    {
+        let mut work = Some(work);
+        loop {
+            let waits: Vec<Finished> = {
+                let mut all = barriers();
+                all.retain(|barrier| {
+                    barrier.handler.strong_count() > 0
+                        && !matches!(barrier.finished.peek(), Some(Ok(())))
+                });
+                let waits: Vec<Finished> = all
+                    .iter()
+                    .filter(|barrier| {
+                        Weak::ptr_eq(&barrier.handler, &self.handler)
+                            && overlap(&barrier.lanes, lanes)
+                    })
+                    .map(|barrier| barrier.finished.clone())
+                    .collect();
+                if waits.is_empty() {
+                    if self
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| !open.load(Ordering::Acquire))
+                    {
+                        return Err(GymError::Closed(
+                            "this driver's hold on the env ended".into(),
+                        ));
+                    }
+                    let handler = self.handler()?;
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let run = (work.take().expect("work runs once"))(handler);
+                    let task = tokio::spawn(async move {
+                        let _ = tx.send(run.await);
+                    });
+                    let finished: futures::future::BoxFuture<'static, Result<(), String>> =
+                        Box::pin(async move {
+                            match task.await {
+                                Err(err) if err.is_panic() => Err(err.to_string()),
+                                _ => Ok(()),
+                            }
+                        });
+                    let finished = futures::FutureExt::shared(finished);
+                    tokio::spawn(finished.clone());
+                    all.push(Barrier {
+                        handler: self.handler.clone(),
+                        lanes: lanes.to_vec(),
+                        finished,
+                    });
+                    return Ok(rx);
+                }
+                waits
+            };
+            for finished in waits {
+                finished.await.map_err(panicked)?;
+            }
         }
-        Ok(())
+    }
+
+    /// The result of admitted work, or the panic that ended it.
+    async fn result<T>(
+        rx: tokio::sync::oneshot::Receiver<Result<T, GymError>>,
+    ) -> Result<T, GymError> {
+        rx.await
+            .map_err(|_| panicked("the call's task ended without an answer".into()))?
     }
 }
 
@@ -495,37 +565,6 @@ impl TickOut for ChannelOut {
     }
 }
 
-/// A direct play's task: dropped before the play returns, it cancels the play, which stops
-/// before its next tick, and leaves a barrier on its lanes until the task finishes that tick.
-struct DirectPlay {
-    cancel: CancellationToken,
-    task: Option<tokio::task::JoinHandle<Result<LockstepTicks, GymError>>>,
-    handler: Weak<dyn LockstepHandler>,
-    lanes: Vec<u32>,
-}
-
-impl Drop for DirectPlay {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            self.cancel.cancel();
-            let finished: futures::future::BoxFuture<'static, Result<(), String>> =
-                Box::pin(async move {
-                    match task.await {
-                        Err(err) if err.is_panic() => Err(err.to_string()),
-                        _ => Ok(()),
-                    }
-                });
-            let finished = futures::FutureExt::shared(finished);
-            tokio::spawn(finished.clone());
-            barriers().push(Barrier {
-                handler: self.handler.clone(),
-                lanes: std::mem::take(&mut self.lanes),
-                finished,
-            });
-        }
-    }
-}
-
 #[async_trait]
 impl LockstepLink for DirectLink {
     async fn call(
@@ -533,8 +572,16 @@ impl LockstepLink for DirectLink {
         request: Request,
         timeout: Option<Duration>,
     ) -> Result<LockstepReply, GymError> {
-        self.settle(request.lanes()).await?;
-        within(timeout, self.handler()?.handle(request)).await
+        let lanes = request.lanes().to_vec();
+        within(timeout, async {
+            let rx = self
+                .admit(&lanes, move |handler| {
+                    Box::pin(async move { handler.handle(request).await })
+                })
+                .await?;
+            Self::result(rx).await
+        })
+        .await
     }
 
     async fn render(
@@ -542,8 +589,15 @@ impl LockstepLink for DirectLink {
         lane: u32,
         timeout: Option<Duration>,
     ) -> Result<Option<Bytes>, GymError> {
-        self.settle(&[lane]).await?;
-        within(timeout, self.handler()?.render(lane)).await
+        within(timeout, async {
+            let rx = self
+                .admit(&[lane], move |handler| {
+                    Box::pin(async move { handler.render(lane).await })
+                })
+                .await?;
+            Self::result(rx).await
+        })
+        .await
     }
 
     fn plays(&self) -> bool {
@@ -563,34 +617,33 @@ impl LockstepLink for DirectLink {
         play: LockstepPlay,
         out: &mut (dyn TickOut + '_),
     ) -> Result<LockstepTicks, GymError> {
-        self.settle(&play.lanes).await?;
-        let handler = self.handler()?;
         let cancel = CancellationToken::new();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let stop = cancel.clone();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        let (tx, mut ticks) = tokio::sync::mpsc::unbounded_channel();
         let lanes = play.lanes.clone();
-        let mut running = DirectPlay {
-            cancel,
-            task: Some(tokio::spawn(async move {
-                handler.play(play, &mut ChannelOut(tx), &stop).await
-            })),
-            handler: self.handler.clone(),
-            lanes,
-        };
-        while let Some(ticks) = rx.recv().await {
-            out.send(ticks)?;
+        let stop = cancel.clone();
+        let rx = self
+            .admit(&lanes, move |handler| {
+                Box::pin(async move { handler.play(play, &mut ChannelOut(tx), &stop).await })
+            })
+            .await?;
+        while let Some(batch) = ticks.recv().await {
+            out.send(batch)?;
         }
-        let task = running
-            .task
-            .take()
-            .expect("the play's task runs until it returns");
-        task.await
-            .map_err(|err| GymError::Closed(format!("the env's play stopped: {err}")))?
+        Self::result(rx).await
     }
 
     async fn plan(&self, plan: LockstepPlan, timeout: Option<Duration>) -> Result<(), GymError> {
-        self.settle(&plan.lanes).await?;
-        within(timeout, self.handler()?.plan(plan)).await
+        let lanes = plan.lanes.clone();
+        within(timeout, async {
+            let rx = self
+                .admit(&lanes, move |handler| {
+                    Box::pin(async move { handler.plan(plan).await })
+                })
+                .await?;
+            Self::result(rx).await
+        })
+        .await
     }
 }
 

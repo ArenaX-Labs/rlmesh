@@ -246,3 +246,114 @@ fn a_direct_link_states_plans_apart_from_plays() {
         "a chunking env still gets its plans one tick per request"
     );
 }
+
+/// Starts a play of `lanes` on `link` and returns it, still running, once its first tick has
+/// begun.
+async fn running<'a>(
+    gated: &Gated,
+    link: &'a DirectLink,
+    lanes: Vec<u32>,
+    discard: &'a mut Discard,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<LockstepTicks, GymError>> + Send + 'a>>
+{
+    let play = LockstepPlay {
+        lanes,
+        count: 1,
+        ..LockstepPlay::default()
+    };
+    let mut live = Box::pin(link.play(play, discard));
+    tokio::select! {
+        _ = live.as_mut() => panic!("the play waits on its first tick"),
+        () = gated.entered.notified() => {}
+    }
+    live
+}
+
+#[tokio::test]
+async fn a_new_hold_waits_for_a_live_play_its_old_hold_left_mid_step() {
+    let gated = Arc::new(Gated::default());
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    let old_hold = Arc::new(AtomicBool::new(true));
+    let old = DirectLink::held(Arc::downgrade(&handler), Arc::clone(&old_hold));
+    let mut discard = Discard;
+    let live = running(&gated, &old, vec![0], &mut discard).await;
+    old_hold.store(false, Ordering::Release);
+    let refused = old.call(reset(vec![1]), None).await.unwrap_err();
+    assert!(refused.to_string().contains("hold"), "{refused}");
+
+    let new = DirectLink::held(Arc::downgrade(&handler), Arc::new(AtomicBool::new(true)));
+    new.call(reset(vec![1]), None)
+        .await
+        .expect("lane 1 shares nothing with the live play");
+    let mut again = Box::pin(new.call(reset(vec![0]), None));
+    assert!(
+        waits(again.as_mut()).await,
+        "the new hold's reset waits for the old hold's step, though its play is still alive"
+    );
+    gated.release.notify_one();
+    again.await.unwrap();
+    live.await.unwrap();
+    assert_eq!(
+        *gated.events.lock().unwrap(),
+        ["tick", "call", "ticked", "call"]
+    );
+}
+
+#[tokio::test]
+async fn an_aborted_play_task_still_holds_its_lanes_until_its_step_ends() {
+    let gated = Arc::new(Gated::default());
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    let link = Arc::new(DirectLink::new(Arc::downgrade(&handler)));
+    let playing = Arc::clone(&link);
+    let task = tokio::spawn(async move {
+        let play = LockstepPlay {
+            count: 1,
+            ..LockstepPlay::default()
+        };
+        playing.play(play, &mut Discard).await
+    });
+    gated.entered.notified().await;
+    task.abort();
+    let fresh = DirectLink::new(Arc::downgrade(&handler));
+    let mut reset_now = Box::pin(fresh.call(reset(vec![0]), None));
+    assert!(
+        waits(reset_now.as_mut()).await,
+        "the aborted play's step still runs"
+    );
+    gated.release.notify_one();
+    reset_now.await.unwrap();
+    assert_eq!(*gated.events.lock().unwrap(), ["tick", "ticked", "call"]);
+}
+
+#[tokio::test]
+async fn a_panic_in_a_live_play_fails_the_next_holds_calls_on_its_lanes() {
+    let gated = Arc::new(Gated {
+        panics: true,
+        ..Gated::default()
+    });
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    let old = DirectLink::new(Arc::downgrade(&handler));
+    let mut discard = Discard;
+    let live = running(&gated, &old, vec![0], &mut discard).await;
+    gated.release.notify_one();
+    assert!(live.await.is_err(), "the play's own caller sees the panic");
+    let next = DirectLink::new(Arc::downgrade(&handler));
+    let refused = next.call(reset(vec![0]), None).await.unwrap_err();
+    assert!(refused.to_string().contains("panicked"), "{refused}");
+    next.call(reset(vec![1]), None)
+        .await
+        .expect("another lane is untouched");
+}
+
+#[tokio::test]
+async fn a_caller_calls_again_once_its_own_play_has_ended() {
+    let gated = Arc::new(Gated::default());
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    let link = DirectLink::new(Arc::downgrade(&handler));
+    let mut discard = Discard;
+    let live = running(&gated, &link, vec![0], &mut discard).await;
+    gated.release.notify_one();
+    live.await.unwrap();
+    link.call(reset(vec![0]), None).await.unwrap();
+    assert_eq!(*gated.events.lock().unwrap(), ["tick", "ticked", "call"]);
+}
