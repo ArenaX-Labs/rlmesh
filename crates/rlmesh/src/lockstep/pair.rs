@@ -916,11 +916,11 @@ impl PairProbe {
         self.shared.admission.until(|n| n >= count).await;
     }
 
-    /// Waits, up to `deadline`, until every reply it has handed over so far is delivered:
+    /// Waits, up to `within`, until every reply it has handed over so far is delivered:
     /// whether they all were. True once it stopped serving.
-    pub async fn settled(&self, deadline: tokio::time::Instant) -> bool {
+    pub async fn settled(&self, within: std::time::Duration) -> bool {
         match self.serving.upgrade() {
-            Some(serving) => serving.flush(deadline).await,
+            Some(serving) => serving.flush(tokio::time::Instant::now() + within).await,
             None => true,
         }
     }

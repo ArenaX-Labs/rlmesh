@@ -102,9 +102,7 @@ async fn a_served_env_and_a_driver_between_steps_send_nothing_but_the_keep_alive
     env.reset(&[], &[1], None, None).await.unwrap();
     env.step(&[], &actions(1), None).await.unwrap();
     assert!(
-        probe
-            .settled(tokio::time::Instant::now() + Duration::from_secs(10))
-            .await,
+        probe.settled(Duration::from_secs(10)).await,
         "the step's reply is delivered"
     );
     let stepped = probe.stats().unwrap();
