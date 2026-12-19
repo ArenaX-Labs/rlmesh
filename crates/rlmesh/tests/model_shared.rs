@@ -86,11 +86,10 @@ fn observation(route: &str) -> ModelObservation {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_shared_connection_is_dropped_by_every_holder_and_its_routes_must_resolve_again() {
-    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = squatter.local_addr().unwrap().port();
-    drop(squatter);
-    let keyless = format!("127.0.0.1:{port}/restarted");
-    let (_, cancel, served) = serve_at(&keyless).await;
+    let (address, cancel, served) = serve_at("127.0.0.1:0/restarted").await;
+    let mut keyless = rlmesh_session::address::Address::participant(&address).unwrap();
+    keyless.key = None;
+    let keyless = keyless.to_string();
 
     let mut a = ServedModel::new(keyless.clone(), Duration::from_secs(10));
     let mut b = ServedModel::new(keyless.clone(), Duration::from_secs(10));
