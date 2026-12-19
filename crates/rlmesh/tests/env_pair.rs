@@ -101,8 +101,14 @@ async fn a_served_env_and_a_driver_between_steps_send_nothing_but_the_keep_alive
         .unwrap();
     env.reset(&[], &[1], None, None).await.unwrap();
     env.step(&[], &actions(1), None).await.unwrap();
+    assert!(
+        probe
+            .settled(tokio::time::Instant::now() + Duration::from_secs(10))
+            .await,
+        "the step's reply is delivered"
+    );
     let stepped = probe.stats().unwrap();
-    let started = Instant::now();
+    assert_eq!(stepped.delivered, stepped.replies, "{stepped:?}");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(
         probe.stats().unwrap(),
@@ -110,7 +116,10 @@ async fn a_served_env_and_a_driver_between_steps_send_nothing_but_the_keep_alive
         "nothing either way between steps, before the keep-alive is due"
     );
     // The keep-alive goes out a quarter of the idle timeout (30 s) after the last request.
-    tokio::time::sleep(Duration::from_millis(8_500).saturating_sub(started.elapsed())).await;
+    until(Duration::from_secs(25), || {
+        probe.stats().unwrap().requests > stepped.requests
+    })
+    .await;
     let idle = probe.stats().unwrap();
     assert_eq!(idle.handshakes, stepped.handshakes);
     assert_eq!(
@@ -206,13 +215,17 @@ impl Drop for Child {
     }
 }
 
-async fn freed_within(probe: &PairProbe, bound: Duration) -> Duration {
+async fn until(bound: Duration, mut done: impl FnMut() -> bool) -> Duration {
     let started = Instant::now();
-    while !probe.live().is_empty() {
-        assert!(started.elapsed() < bound, "the env is still held");
+    while !done() {
+        assert!(started.elapsed() < bound, "not within {bound:?}");
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     started.elapsed()
+}
+
+async fn freed_within(probe: &PairProbe, bound: Duration) -> Duration {
+    until(bound, || probe.live().is_empty()).await
 }
 
 #[cfg(unix)]

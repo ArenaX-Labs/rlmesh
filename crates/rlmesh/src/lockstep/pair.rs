@@ -915,6 +915,15 @@ impl PairProbe {
     pub async fn until_calls(&self, count: usize) {
         self.shared.admission.until(|n| n >= count).await;
     }
+
+    /// Waits, up to `deadline`, until every reply it has handed over so far is delivered:
+    /// whether they all were. True once it stopped serving.
+    pub async fn settled(&self, deadline: tokio::time::Instant) -> bool {
+        match self.serving.upgrade() {
+            Some(serving) => serving.flush(deadline).await,
+            None => true,
+        }
+    }
 }
 
 impl EnvBinding {
