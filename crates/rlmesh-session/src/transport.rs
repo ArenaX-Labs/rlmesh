@@ -657,6 +657,16 @@ impl Transport {
         self.session(TrafficClass::of(priority))
     }
 
+    /// Waits, up to `deadline`, until the links it accepted have had their peers acknowledge
+    /// what they hold now, or are gone: whether they all did. True at once where it accepts
+    /// none or cannot see its links.
+    pub(crate) async fn drained(&self, deadline: tokio::time::Instant) -> bool {
+        match &self.guard {
+            Some(guard) => guard.drained(deadline).await,
+            None => true,
+        }
+    }
+
     /// Closes every session (once each, in the shared layout).
     ///
     /// A listening transport's close returns within 3 s whatever its peers do:

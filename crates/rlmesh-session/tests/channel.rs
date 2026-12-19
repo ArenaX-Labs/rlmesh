@@ -25,7 +25,7 @@ use rlmesh_session::wire::{
     Operation, PartValues, PriorityClass, Role, ServerKind,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_util::sync::CancellationToken;
 use zenoh::sample::Locality;
 
@@ -527,31 +527,63 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
 }
 
 /// A TCP proxy to a server that carries at most `rate` bytes a second each way on each
-/// connection, and can cut every connection it carries.
+/// connection, can hold what the server sends, and can cut every connection it carries.
 struct Throttle {
     address: SocketAddr,
     cut: Arc<Mutex<CancellationToken>>,
+    held: tokio::sync::watch::Sender<bool>,
 }
 
 impl Throttle {
     async fn start(target: SocketAddr, rate: usize) -> Self {
+        Self::start_with(target, rate, None).await
+    }
+
+    /// As [`Throttle::start`], each connection to the server receiving into at most
+    /// `buffer` bytes, whatever the kernel's defaults: about what the server's link can
+    /// hand on while the throttle holds.
+    async fn buffered(target: SocketAddr, rate: usize, buffer: u32) -> Self {
+        Self::start_with(target, rate, Some(buffer)).await
+    }
+
+    async fn start_with(target: SocketAddr, rate: usize, buffer: Option<u32>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let cut = Arc::new(Mutex::new(CancellationToken::new()));
         let cuts = cut.clone();
+        let (held, holding) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             while let Ok((inbound, _)) = listener.accept().await {
-                let Ok(outbound) = TcpStream::connect(target).await else {
+                let outbound = match buffer {
+                    Some(buffer) => {
+                        let socket = TcpSocket::new_v4().unwrap();
+                        socket.set_recv_buffer_size(buffer).unwrap();
+                        socket.connect(target).await
+                    }
+                    None => TcpStream::connect(target).await,
+                };
+                let Ok(outbound) = outbound else {
                     continue;
                 };
                 let token = cuts.lock().unwrap().clone();
                 let (from_client, to_client) = inbound.into_split();
                 let (from_server, to_server) = outbound.into_split();
-                tokio::spawn(pump(from_client, to_server, rate, token.clone()));
-                tokio::spawn(pump(from_server, to_client, rate, token));
+                tokio::spawn(pump(from_client, to_server, rate, token.clone(), None));
+                tokio::spawn(pump(
+                    from_server,
+                    to_client,
+                    rate,
+                    token,
+                    Some(holding.clone()),
+                ));
             }
         });
-        Self { address, cut }
+        Self { address, cut, held }
+    }
+
+    /// Stops, or resumes, carrying what the server sends.
+    fn hold(&self, held: bool) {
+        self.held.send_replace(held);
     }
 
     /// Closes every connection it carries now; later ones go through.
@@ -575,6 +607,7 @@ async fn pump(
     mut to: tokio::net::tcp::OwnedWriteHalf,
     rate: usize,
     cut: CancellationToken,
+    mut held: Option<tokio::sync::watch::Receiver<bool>>,
 ) {
     const TICKS_PER_SECOND: usize = 100;
     let mut ticks = tokio::time::interval(Duration::from_secs(1) / TICKS_PER_SECOND as u32);
@@ -584,6 +617,12 @@ async fn pump(
         tokio::select! {
             () = cut.cancelled() => return,
             _ = ticks.tick() => {}
+        }
+        if let Some(held) = held.as_mut() {
+            tokio::select! {
+                () = cut.cancelled() => return,
+                _ = held.wait_for(|held| !*held) => {}
+            }
         }
         let read = tokio::select! {
             () = cut.cancelled() => return,
@@ -1147,6 +1186,49 @@ async fn a_server_that_flushes_before_it_stops_delivers_its_last_answer() {
     serving.close().await;
     assert!(flushed, "{stats:?}");
     assert_eq!(stats.delivered, stats.replies, "{stats:?}");
+    let answer = call.await.unwrap().unwrap();
+    assert_eq!(frame(&answer).len(), 4 << 20);
+}
+
+/// A flush waits until the client's link has taken the last answer: a close resets a link its
+/// client sent to after the server stopped reading, and the reset discards what the link had
+/// not sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flush_waits_until_the_clients_link_takes_the_last_answer() {
+    let answered = Arc::new(tokio::sync::Notify::new());
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        AnswersThenSignals(answered.clone()),
+        ListenOptions {
+            security: Some(Security::Seal),
+            ..options()
+        },
+    )
+    .await
+    .unwrap();
+    let proxy = Throttle::buffered(serving.address().unwrap().base, 8 << 20, 64 << 10).await;
+    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    proxy.hold(true);
+    let call = tokio::spawn(async move { client.call(render(1)).await });
+    answered.notified().await;
+    let held = serving
+        .flush(tokio::time::Instant::now() + Duration::from_millis(300))
+        .await;
+    assert!(
+        !held,
+        "flushed while the link held most of a 4 MiB answer: {:?}",
+        serving.stats()
+    );
+
+    proxy.hold(false);
+    let flushed = serving
+        .flush(tokio::time::Instant::now() + Duration::from_secs(20))
+        .await;
+    assert!(flushed, "{:?}", serving.stats());
+    serving.close().await;
     let answer = call.await.unwrap().unwrap();
     assert_eq!(frame(&answer).len(), 4 << 20);
 }

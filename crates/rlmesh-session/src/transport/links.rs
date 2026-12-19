@@ -23,6 +23,7 @@ use tracing::{debug, warn};
 pub(crate) const SCAN: Duration = Duration::from_millis(250);
 pub(crate) const LINK_STALL: Duration = Duration::from_millis(2500);
 pub(crate) const STALL_PROGRESS: u64 = 1024;
+const DRAIN_POLL: Duration = Duration::from_millis(10);
 #[cfg(target_os = "linux")]
 pub(crate) const LINK_SILENCE: Duration = Duration::from_secs(2);
 
@@ -75,6 +76,37 @@ impl LinkGuard {
             }
         }
         cut
+    }
+
+    /// Waits, up to `deadline`, until every accepted link that holds bytes now has had them
+    /// acknowledged and then held nothing, or is gone: whether all did.
+    pub(crate) async fn drained(&self, deadline: tokio::time::Instant) -> bool {
+        let mut owed: HashMap<sys::Key, u64> = sys::accepted(&self.ports)
+            .into_iter()
+            .filter(|link| link.waiting > 0)
+            .map(|link| (link.key, link.taken.saturating_add(link.waiting)))
+            .collect();
+        loop {
+            if !owed.is_empty() {
+                let links: HashMap<sys::Key, Link> = sys::accepted(&self.ports)
+                    .into_iter()
+                    .map(|link| (link.key, link))
+                    .collect();
+                owed.retain(|key, until| {
+                    links
+                        .get(key)
+                        .is_some_and(|link| link.taken < *until || link.waiting > 0)
+                });
+            }
+            if owed.is_empty() {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            tokio::time::sleep_until(deadline.min(now + DRAIN_POLL)).await;
+        }
     }
 }
 

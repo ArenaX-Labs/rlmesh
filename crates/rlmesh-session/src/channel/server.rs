@@ -1172,8 +1172,9 @@ impl Serving {
     }
 
     /// Waits until every reply handed to it so far has been delivered (given to Zenoh, or
-    /// failed), up to `deadline`: whether they all were. Call it after the last answer and
-    /// before [`close`](Self::close), so a stop does not drop a final reply.
+    /// failed) and, when it listens on an address of its own, until its clients acknowledged
+    /// the bytes its links held, up to `deadline`: whether all were. Call it after the last
+    /// answer and before [`close`](Self::close), so a stop does not drop a final reply.
     pub async fn flush(&self, deadline: tokio::time::Instant) -> bool {
         let handed = self.shared.lock().stats.replies;
         loop {
@@ -1181,11 +1182,18 @@ impl Serving {
             tokio::pin!(woken);
             woken.as_mut().enable();
             if self.shared.lock().stats.delivered >= handed {
-                return true;
+                break;
             }
-            if tokio::time::timeout_at(deadline, woken).await.is_err() {
-                return self.shared.lock().stats.delivered >= handed;
+            if tokio::time::timeout_at(deadline, woken).await.is_err()
+                && self.shared.lock().stats.delivered < handed
+            {
+                return false;
             }
+        }
+        // A close resets a link its client has sent to since, discarding what it had not sent.
+        match &self.listening {
+            Some(listening) => listening.drained(deadline).await,
+            None => true,
         }
     }
 

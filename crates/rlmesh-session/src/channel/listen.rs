@@ -83,6 +83,10 @@ impl Listening {
         self.address.participant_invite(&self.server)
     }
 
+    pub(super) async fn drained(&self, deadline: tokio::time::Instant) -> bool {
+        self.transport.drained(deadline).await
+    }
+
     pub(super) async fn close(mut self) {
         forget(self.address.base);
         self.key_file.take();
