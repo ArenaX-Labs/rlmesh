@@ -214,6 +214,7 @@ pub struct WireEnvAdapter<E> {
     env_contract: spaces::EnvContract,
     num_envs: usize,
     conformance: Conformance,
+    off_runtime: bool,
 }
 
 impl<E: VectorEnv> WireEnvAdapter<E> {
@@ -225,6 +226,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
             action_space: inner.action_space().clone(),
             env_contract: inner.env_contract().clone(),
             num_envs: inner.num_envs(),
+            off_runtime: inner.steps_off_runtime(),
             inner: tokio::sync::Mutex::new(inner),
             conformance: Conformance::from_env(),
         }
@@ -637,6 +639,10 @@ mod served {
             false
         }
 
+        fn steps_off_runtime(&self) -> bool {
+            self.off_runtime
+        }
+
         async fn reset(
             &self,
             lanes: &[u32],
@@ -679,6 +685,10 @@ mod served {
         }
 
         fn subset_step(&self) -> bool {
+            true
+        }
+
+        fn steps_off_runtime(&self) -> bool {
             true
         }
 

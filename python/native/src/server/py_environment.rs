@@ -1326,6 +1326,10 @@ impl RLMeshVectorEnv for PyVectorEnv {
         &self.0.observation_space
     }
 
+    fn steps_off_runtime(&self) -> bool {
+        !matches!(self.0.dispatch, Dispatch::Pinned)
+    }
+
     fn action_space(&self) -> &SpaceSpec {
         &self.0.action_space
     }

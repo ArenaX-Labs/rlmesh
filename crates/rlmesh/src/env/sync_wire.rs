@@ -429,6 +429,10 @@ impl traits::VectorEnv for SyncVector {
         &self.observation
     }
 
+    fn steps_off_runtime(&self) -> bool {
+        true
+    }
+
     fn action_space(&self) -> &spaces::SpaceSpec {
         &self.action
     }

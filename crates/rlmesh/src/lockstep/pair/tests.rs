@@ -1351,9 +1351,9 @@ mod play {
         assert_eq!(hooks.0.load(Ordering::SeqCst), 8);
     }
 
-    /// The one test here on real time: a step that holds its thread cannot be modelled on a
-    /// paused clock. Step 1 takes 300 ms and step 2 holds its thread for 200 ms, each within the
-    /// 400 ms timeout; step 1's tick must leave within its 40 ms hold while step 2 runs.
+    /// On real time: a step that holds its thread cannot be modelled on a paused clock. Step 1
+    /// takes 300 ms and step 2 holds its thread for 200 ms, each within the 400 ms timeout; step
+    /// 1's tick must leave within its 10 ms hold (the hold's cap) while step 2 runs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_step_that_holds_its_thread_does_not_withhold_the_tick_before_it() {
         let mut env = Ticker::new(1, 100);
@@ -1786,4 +1786,6 @@ mod play {
         stop_played.cancel();
         stop_stepped.cancel();
     }
+
+    mod apart;
 }

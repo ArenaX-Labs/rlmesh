@@ -55,6 +55,9 @@ pub(crate) struct Ticker {
     pub(crate) panics_at: Option<u64>,
     /// Every plan panics after `pause`.
     pub(crate) plan_panics: bool,
+    /// Its answer to `steps_off_runtime`: yes unless a test sets it, since a paused clock does
+    /// not advance while a blocking thread runs.
+    pub(crate) off_runtime: bool,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
     stepped: tokio::sync::Notify,
@@ -76,6 +79,7 @@ impl Ticker {
             fail_at: None,
             panics_at: None,
             plan_panics: false,
+            off_runtime: true,
             state: Mutex::new(vec![(0, 0.0); lanes as usize]),
             steps: AtomicU64::new(0),
             stepped: tokio::sync::Notify::new(),
@@ -134,6 +138,10 @@ impl Served for Ticker {
 
     fn subset_step(&self) -> bool {
         self.subset
+    }
+
+    fn steps_off_runtime(&self) -> bool {
+        self.off_runtime
     }
 
     async fn reset(

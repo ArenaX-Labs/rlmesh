@@ -116,6 +116,9 @@ pub trait VectorEnv: Send + Sync {
     }
 
     /// Apply one action per sub-environment and return the batched transition.
+    ///
+    /// A step answering a single tick runs on the async runtime's worker that asked for it: one
+    /// that holds its thread holds that worker until it returns.
     async fn step(
         &mut self,
         req: VectorStepRequest,
@@ -140,5 +143,11 @@ pub trait VectorEnv: Send + Sync {
     /// `endpoint_total_ns`. The default measures nothing, so the whole call reports as `user_ns`.
     fn take_last_phases(&mut self) -> EndpointPhases {
         EndpointPhases::default()
+    }
+
+    /// Whether `step` runs on threads of the env's own rather than on the async runtime's
+    /// workers ([`crate::lockstep::Served::steps_off_runtime`]).
+    fn steps_off_runtime(&self) -> bool {
+        false
     }
 }

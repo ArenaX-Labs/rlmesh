@@ -71,8 +71,21 @@ pub trait Served: Send + Sync + 'static {
     ) -> Result<Reset, EnvironmentError>;
 
     /// Steps `lanes` with one action each.
+    ///
+    /// In a play, a step that holds its thread delays no tick before it
+    /// ([`Served::steps_off_runtime`]). A step answering a single tick runs on the async
+    /// runtime's worker that asked for it: one that holds its thread holds that worker until it
+    /// returns.
     async fn step(&self, lanes: &[u32], actions: Vec<SpaceValue>)
     -> Result<Step, EnvironmentError>;
+
+    /// Whether `step` and `plan` run on threads of the env's own rather than on the async
+    /// runtime's workers. A play runs the steps and plans of an env that says no on a blocking
+    /// thread, so one that holds its thread never keeps the play from sending the ticks before
+    /// it; an env that says yes and then blocks a worker inside one can delay them.
+    fn steps_off_runtime(&self) -> bool {
+        false
+    }
 
     /// Lane `lane`'s frame as PNG bytes, if it has one.
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError>;
@@ -144,6 +157,7 @@ pub struct GymEnv {
     tee: Option<Tee>,
     lanes: Arc<std::sync::Mutex<Vec<LaneTicks>>>,
     chunk: usize,
+    off_runtime: bool,
 }
 
 /// One lane's count, as plays are checked against it.
@@ -227,6 +241,7 @@ impl GymEnv {
             tee: None,
             lanes: Arc::new(std::sync::Mutex::new(vec![LaneTicks::default(); num_envs])),
             chunk: crate::clock::declared_env_chunk(&map.info.contract).unwrap_or(1) as usize,
+            off_runtime: env.steps_off_runtime(),
             env,
             map,
         }
@@ -351,9 +366,9 @@ impl GymEnv {
         }
     }
 
-    /// Runs a played env call of the lanes at `picked` to its end on a task of its own, whatever
-    /// becomes of its play. A call that panics or is lost fails those lanes before its result is
-    /// read.
+    /// Runs a played env call of the lanes at `picked` to its end whatever becomes of its play:
+    /// on a task of its own, or on a blocking thread when the env's calls run on the runtime's
+    /// workers. A call that panics or is lost fails those lanes before its result is read.
     fn played<T: Send + 'static>(
         &self,
         picked: Vec<usize>,
@@ -373,7 +388,12 @@ impl GymEnv {
                 }
             }
         };
-        let task = tokio::spawn(guarded);
+        let task = if self.off_runtime {
+            tokio::spawn(guarded)
+        } else {
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || runtime.block_on(guarded))
+        };
         async move {
             task.await.unwrap_or_else(|err| {
                 fail(&lanes, &picked);
@@ -538,9 +558,7 @@ impl GymEnv {
                 let counted = picked.clone();
                 let named = play.lanes.clone();
                 let action = std::mem::take(&mut actions[offset]);
-                // The step and its count run on their own task: a step that holds its thread
-                // never keeps this one from sending the ticks before it, and a play given up on
-                // mid-step still counts the step it finished.
+                // The count runs with the step: a play given up on mid-step still counts it.
                 self.played(picked.clone(), async move {
                     let step = env.step(&named, action).await?;
                     note_step(&ticks, &counted, &done_rows(&step, counted.len()));
