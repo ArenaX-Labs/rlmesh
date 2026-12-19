@@ -459,6 +459,23 @@ async fn both_ways(
         .ends_episodes;
     let off = run(shape, pace, Arc::clone(&hooks), tweak, false).await;
     let on = run(shape, pace, hooks, tweak, true).await;
+    assert!(
+        off.outcome.is_ok() && on.outcome.is_ok(),
+        "{shape:?} at {pace:?}: both arms finish: {:?} / {:?}",
+        off.outcome.as_ref().err(),
+        on.outcome.as_ref().err()
+    );
+    let stepped = |ran: &Ran| {
+        ran.report
+            .as_ref()
+            .and_then(|report| report.transport)
+            .map(|transport| transport.stepped_ticks)
+    };
+    assert_eq!(
+        stepped(&off),
+        Some(off.asked.steps.load(Ordering::SeqCst)),
+        "{shape:?}: off, the run counted every tick it stepped alone"
+    );
     let common = common_episodes([&on.outcome, &off.outcome]);
     assert!(
         !shape.lanes || common >= 1,
