@@ -1117,6 +1117,139 @@ gap = "G-35"
 status = "missing"
 gap = "G-35"
 
+["rlmesh:EnvTransport"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EnvTransport".rust]
+status = "present"
+path = "rlmesh::clock::EnvTransport"
+params = {}
+also = [
+  "rlmesh::clock::EnvTransport::Clone",
+  "rlmesh::clock::EnvTransport::Debug",
+  "rlmesh::clock::EnvTransport::StructuralPartialEq",
+  "rlmesh::clock::EnvTransport::PartialEq",
+  "rlmesh::clock::EnvTransport::Display",
+]
+rule = ["R-3"]
+
+also_rules = { "rlmesh::clock::EnvTransport::Clone" = [
+  "RUN-38",
+], "rlmesh::clock::EnvTransport::Debug" = [
+  "RUN-38",
+], "rlmesh::clock::EnvTransport::StructuralPartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::EnvTransport::PartialEq" = [
+  "RUN-38",
+], "rlmesh::clock::EnvTransport::Display" = [
+  "RUN-38",
+] }
+
+["rlmesh:EnvTransport".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.kind"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EnvTransport.kind".rust]
+status = "present"
+path = "rlmesh::clock::EnvTransport::kind"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:EnvTransport.kind".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.kind".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.played_ticks"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EnvTransport.played_ticks".rust]
+status = "present"
+path = "rlmesh::clock::EnvTransport::played_ticks"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:EnvTransport.played_ticks".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.played_ticks".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.plays"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EnvTransport.plays".rust]
+status = "present"
+path = "rlmesh::clock::EnvTransport::plays"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:EnvTransport.plays".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.plays".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.reason"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EnvTransport.reason".rust]
+status = "present"
+path = "rlmesh::clock::EnvTransport::reason"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:EnvTransport.reason".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.reason".cpp]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.stepped_ticks"]
+area = "running"
+rule = ["R-4"]
+parameters = {}
+
+["rlmesh:EnvTransport.stepped_ticks".rust]
+status = "present"
+path = "rlmesh::clock::EnvTransport::stepped_ticks"
+params = {}
+rule = ["R-3"]
+
+["rlmesh:EnvTransport.stepped_ticks".c]
+status = "missing"
+gap = "G-35"
+
+["rlmesh:EnvTransport.stepped_ticks".cpp]
+status = "missing"
+gap = "G-35"
+
 ["rlmesh:BuildInfo"]
 area = "core"
 rule = ["R-4"]

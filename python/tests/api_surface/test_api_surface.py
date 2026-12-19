@@ -20,6 +20,7 @@ def test_root_namespace_is_small() -> None:
         "EndEpisode",
         "EnvFactory",
         "EnvServer",
+        "EnvTransport",
         "EnvironmentException",
         "EpisodeResult",
         "EvalReport",

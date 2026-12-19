@@ -110,6 +110,21 @@ def test_a_run_reports_the_clock_it_followed() -> None:
     assert (result.clock.tick_hz, result.clock.model_chunk) == (50.0, 16)
 
 
+def test_a_run_transport_is_an_env_transport_matched_by_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rlmesh import EnvTransport
+
+    monkeypatch.setenv("RLMESH_ENV_PLAY", "0")
+    result = _Chunks().run(_Env(), clock=rlmesh.Clock.stepped(replan_every=8))
+    assert result.clock is not None
+    match result.clock.transport:
+        case EnvTransport(kind="per_tick", reason="switch", plays=0) as transport:
+            assert transport.stepped_ticks == 16
+        case other:
+            pytest.fail(f"unexpected transport {other!r}")
+
+
 def test_a_time_resolves_at_the_env_tick_rate() -> None:
     clock = rlmesh.Clock.stepped(replan_every="160ms", latency="40ms")
     result = _Chunks().run(_Env(), clock=clock)

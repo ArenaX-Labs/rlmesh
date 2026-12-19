@@ -16,6 +16,7 @@
       "EndEpisode",
       "EnvFactory",
       "EnvServer",
+      "EnvTransport",
       "EnvironmentException",
       "EpisodeResult",
       "EvalReport",
@@ -415,6 +416,32 @@
           }
         },
         "signature": "EnvServer(env: EnvLike[Any, Any] | VectorServerEnvLike | Sequence[EnvLike[Any, Any]], address: str | None = None, *, options: ServeOptions | None = None, tags: EnvTags | None = None, framework: str | ValueBridge | None = None, device: object | None = None, close_env_on_shutdown: bool = True)",
+        "stability": "Stable"
+      },
+      "EnvTransport": {
+        "kind": "class",
+        "members": {
+          "kind": {
+            "kind": "property",
+            "signature": "property kind: str"
+          },
+          "played_ticks": {
+            "kind": "property",
+            "signature": "property played_ticks: int"
+          },
+          "plays": {
+            "kind": "property",
+            "signature": "property plays: int"
+          },
+          "reason": {
+            "kind": "property",
+            "signature": "property reason: Optional[str]"
+          },
+          "stepped_ticks": {
+            "kind": "property",
+            "signature": "property stepped_ticks: int"
+          }
+        },
         "stability": "Stable"
       },
       "EnvironmentException": {

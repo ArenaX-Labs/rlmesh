@@ -529,6 +529,15 @@ impl EnvTransport {
             stepped_ticks: 0,
         }
     }
+
+    /// Why the routes took one request per tick; `None` unless [`kind`](Self::kind) is
+    /// [`TransportKind::PerTick`].
+    pub fn reason(&self) -> Option<PerTickReason> {
+        match self.kind {
+            TransportKind::PerTick(why) => Some(why),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for EnvTransport {

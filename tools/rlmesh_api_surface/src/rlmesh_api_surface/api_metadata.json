@@ -365,6 +365,9 @@
     "rlmesh.ClockSummary": {
       "description": "The clock a run followed, resolved against its env and model; RunResult.clock, printed as a four-line summary."
     },
+    "rlmesh.EnvTransport": {
+      "description": "How a run's routes took their env's ticks, ClockSummary.transport: kind (plays, per_tick or mixed), the per-tick reason, and the plays and ticks sent."
+    },
     "rlmesh.BuildInfo": {
       "description": "Immutable build identity returned by build_info(): version, protocol_generation, session_wire_revision, workflow_edition, build_source, and git."
     },
@@ -1082,13 +1085,14 @@
     "rlmesh.adapters.specs.vocabularies",
     "rlmesh.adapters.tag"
   ],
-  "capability_pending_max": 387,
+  "capability_pending_max": 388,
   "capability_pending": [
     "rlmesh.BatchOptions",
     "rlmesh.Binding",
     "rlmesh.BuildInfo",
     "rlmesh.Clock",
     "rlmesh.ClockSummary",
+    "rlmesh.EnvTransport",
     "rlmesh.ENV_TICK_HZ_KEY",
     "rlmesh.ENV_CHUNK_KEY",
     "rlmesh.DESCRIBE_METADATA_KEY",

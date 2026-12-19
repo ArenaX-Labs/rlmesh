@@ -219,10 +219,7 @@ impl PyEnvTransport {
     /// ``"unseeded"``; ``None`` unless :attr:`kind` is ``"per_tick"``.
     #[getter]
     fn reason(&self) -> Option<&'static str> {
-        match self.transport.kind {
-            rlmesh::clock::TransportKind::PerTick(why) => Some(why.code()),
-            _ => None,
-        }
+        self.transport.reason().map(|why| why.code())
     }
 
     /// The plays sent.
