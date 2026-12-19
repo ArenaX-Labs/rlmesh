@@ -593,6 +593,16 @@ impl ModelRouteSetup for ServedRoutes {
         env_contract: &EnvContract,
         options: ResolveOptions,
     ) -> crate::Result<crate::model::handler::RouteNeeds> {
+        // Read before the route is allocated, so a failed describe leaves nothing to release.
+        let chunking = crate::clock::declared_env_chunk(env_contract).is_ok_and(|chunk| chunk > 1);
+        let described = if chunking {
+            match self.0.call(ModelRequest::Describe).await? {
+                ModelReply::Described(json) => envelope_chunks(&json)?,
+                other => return Err(unexpected(&other)),
+            }
+        } else {
+            None
+        };
         let reply = self
             .0
             .call(ModelRequest::Resolve(ModelResolve {
@@ -618,14 +628,9 @@ impl ModelRouteSetup for ServedRoutes {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(env_id.to_string(), space.clone());
         }
-        let chunking = crate::clock::declared_env_chunk(env_contract).is_ok_and(|chunk| chunk > 1);
         let chunks = match resolved.native_chunk {
             Some(_) => Some(true),
-            None if chunking => match self.0.call(ModelRequest::Describe).await? {
-                ModelReply::Described(json) => envelope_chunks(&json)?,
-                other => return Err(unexpected(&other)),
-            },
-            None => None,
+            None => described,
         };
         Ok(crate::model::handler::RouteNeeds {
             chunks,

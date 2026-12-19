@@ -512,3 +512,43 @@ async fn a_served_models_describe_states_the_suites_its_listener_enforces() {
     model.on_close().await.unwrap();
     cancel.cancel();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_served_model_whose_describe_fails_against_a_chunking_env_leaves_no_route() {
+    let _wire = wired().await;
+    let binding = ModelBinding::bind("127.0.0.1:0/broken").await.unwrap();
+    let probe = binding.probe();
+    let address = binding.address();
+    let cancel = CancellationToken::new();
+    let service = Arc::new(ModelService::new(Slow::default(), "not json".to_string()));
+    tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
+    let mut chunking = echo_contract();
+    chunking.metadata = Some(
+        [(
+            rlmesh::ENV_CHUNK_KEY.to_string(),
+            rlmesh_spaces::meta::MetaValue::Int(4),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let model = ServedModel::new(address, Duration::from_secs(10));
+    let refused = model
+        .route_setup()
+        .unwrap()
+        .resolve_adapter(
+            "a",
+            &chunking,
+            ResolveOptions {
+                execution_horizon: 4,
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(refused.is_err(), "the describe is not JSON");
+    assert_eq!(
+        probe.counts().requests,
+        1,
+        "the model answered the describe and never resolved the route"
+    );
+    cancel.cancel();
+}
