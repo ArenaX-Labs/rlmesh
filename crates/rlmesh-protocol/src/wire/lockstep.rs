@@ -104,8 +104,11 @@ pub struct LockstepPlay {
     /// The longest the env may hold a played tick before sending it, in microseconds (0: the
     /// env's own bound).
     pub max_hold_us: u32,
-    /// The most bytes one reply may hold before it is sent (0: the env's own bound).
+    /// A reply is sent once it holds this many bytes (0: the env's own threshold); a tick is
+    /// never split.
     pub max_reply_bytes: u32,
+    /// The tick the play stops at carries the lanes' observation.
+    pub observe_stop: bool,
 }
 
 /// The lanes to render after one tick of a play.

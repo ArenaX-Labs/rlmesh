@@ -96,8 +96,10 @@ pub struct PlayAsks {
     /// The longest the env may hold a played tick before sending it, in microseconds (0: the
     /// env's own bound).
     pub max_hold_us: u32,
-    /// The most bytes one reply may hold (0: the env's own bound).
+    /// A reply is sent once it holds this many bytes (0: the env's own threshold).
     pub max_reply_bytes: u32,
+    /// The tick the play stops at carries the observation.
+    pub observe_stop: bool,
 }
 
 /// What a driver holds for its run: the session participant whose lease
@@ -416,6 +418,7 @@ impl LockstepClient {
             renders: asks.renders.clone(),
             max_hold_us: asks.max_hold_us,
             max_reply_bytes: asks.max_reply_bytes,
+            observe_stop: asks.observe_stop,
         };
         let count = play.count;
         let mut sink = Ticks {
@@ -585,7 +588,10 @@ impl Ticks<'_, '_> {
                 end.played, self.next
             )));
         }
-        if let Some(tick) = self.unseen.filter(|_| self.next > 0) {
+        if let Some(tick) = self
+            .unseen
+            .filter(|_| self.next > 0 && self.asks.observe_stop)
+        {
             return Err(Self::bad(format!(
                 "leaves out the observation of tick {tick}, the one it stopped at"
             )));

@@ -308,6 +308,7 @@ fn play_to_pb(play: &LockstepPlay) -> pb::LockstepPlay {
             .collect(),
         max_hold_us: play.max_hold_us,
         max_reply_bytes: play.max_reply_bytes,
+        observe_stop: play.observe_stop,
     }
 }
 
@@ -358,6 +359,7 @@ fn play_from_pb(play: pb::LockstepPlay) -> Result<LockstepPlay, WireError> {
             .collect(),
         max_hold_us: play.max_hold_us,
         max_reply_bytes: play.max_reply_bytes,
+        observe_stop: play.observe_stop,
     })
 }
 

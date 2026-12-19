@@ -1619,7 +1619,7 @@ message LockstepPlay {
   // One slab per command part: count x lanes x stride bytes, tick-major.
   repeated PartValues commands = 4;
   // Every tick carries the lanes' observation. Offset k is the tick of the k-th action
-  // (0-based); the tick a play stops at always carries one.
+  // (0-based).
   bool observe_every = 5;
   // Offsets whose observation the driver needs at once, ascending: each is sent the moment it is
   // played.
@@ -1632,8 +1632,12 @@ message LockstepPlay {
   // own bound, at most 10 ms). The env may pack ticks that are ready together, and sends at once
   // a tick in observe_at or renders and the tick it stops at.
   uint32 max_hold_us = 8;
-  // The most bytes one reply may hold before it is sent (0: the env's own bound, at most 4 MiB).
+  // A reply is sent once it holds this many bytes (0: the env's own threshold, at most 4 MiB); a
+  // tick is never split, so a reply can exceed it by one tick.
   uint32 max_reply_bytes = 9;
+  // The tick the play stops at carries the lanes' observation, whether the play ran its count or
+  // an episode ended on it.
+  bool observe_stop = 10;
 }
 
 // The lanes to render after one tick of a play.
@@ -1696,7 +1700,8 @@ enum PlayStop {
   PLAY_STOP_COUNT = 1;
   // A lane's episode ended on the last tick played.
   PLAY_STOP_EPISODE_END = 2;
-  // `start` was not where these lanes are; nothing was played.
+  // Nothing was played: `start` was not where these lanes are, the last tick played ended one of
+  // their episodes with no step or reset since, or the play starts inside the env's chunk.
   PLAY_STOP_NOT_CONTINUOUS = 3;
 }
 

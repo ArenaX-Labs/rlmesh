@@ -536,6 +536,7 @@ impl RuntimeEnv for LockstepEnv {
                 .unwrap_or(u32::MAX)
                 .max(1),
             max_reply_bytes: request.max_reply_bytes,
+            observe_stop: true,
         };
         let mut out = |tick: crate::lockstep::LeafTick| {
             let timing = tick.timing;

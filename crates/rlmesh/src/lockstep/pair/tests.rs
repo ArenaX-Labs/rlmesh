@@ -1612,6 +1612,7 @@ mod play {
                 } else {
                     Vec::new()
                 },
+                observe_stop: true,
                 ..crate::lockstep::PlayAsks::default()
             };
             let refused = client

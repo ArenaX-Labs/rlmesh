@@ -201,6 +201,7 @@ fn plays_ticks_and_plans_round_trip() {
         }],
         max_hold_us: 5_000,
         max_reply_bytes: 262_144,
+        observe_stop: true,
     };
     let plan = LockstepPlan {
         lanes: Vec::new(),
