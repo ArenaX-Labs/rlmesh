@@ -139,9 +139,24 @@ pub fn sockets() -> usize {
         .unwrap_or(0)
 }
 
-/// Established TCP connections whose local port is `port` (Linux): the links a server on
-/// `port` has accepted.
+/// Established TCP connections of this process whose local port is `port` (Linux): the links a
+/// server in this process on `port` has accepted. Other processes' sockets can share the port
+/// number under `SO_REUSEADDR`, so only sockets this process holds count.
 pub fn links_to(port: u16) -> usize {
+    let held: std::collections::HashSet<String> = std::fs::read_dir("/proc/self/fd")
+        .into_iter()
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+        .filter_map(|target| {
+            let target = target.to_str()?;
+            Some(
+                target
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?
+                    .to_string(),
+            )
+        })
+        .collect();
     ["/proc/net/tcp", "/proc/net/tcp6"]
         .iter()
         .filter_map(|path| std::fs::read_to_string(path).ok())
@@ -153,7 +168,9 @@ pub fn links_to(port: u16) -> usize {
                     let fields: Vec<&str> = line.split_whitespace().collect();
                     let local = fields.get(1).and_then(|l| l.rsplit(':').next());
                     let local = local.and_then(|p| u16::from_str_radix(p, 16).ok());
-                    local == Some(port) && fields.get(3) == Some(&"01")
+                    local == Some(port)
+                        && fields.get(3) == Some(&"01")
+                        && fields.get(9).is_some_and(|inode| held.contains(*inode))
                 })
                 .map(str::to_string)
                 .collect::<Vec<_>>()
