@@ -123,15 +123,58 @@ struct Frame {
     bytes: Bytes,
 }
 
+/// The one-frame mailbox between `offer` and the sender thread.
+#[derive(Default)]
+struct Mailbox {
+    slot: Mutex<Option<Frame>>,
+    ready: Condvar,
+    stop: AtomicBool,
+}
+
+impl Mailbox {
+    /// Puts `frame` in the slot, returning the unsent frame it replaced.
+    fn put(&self, frame: Frame) -> Option<Frame> {
+        let replaced = self
+            .slot
+            .lock()
+            .map(|mut slot| slot.replace(frame))
+            .ok()
+            .flatten();
+        self.ready.notify_one();
+        replaced
+    }
+
+    /// The next frame, waiting for one; `None` once stopped.
+    fn take(&self) -> Option<Frame> {
+        let mut slot = self.slot.lock().ok()?;
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(frame) = slot.take() {
+                return Some(frame);
+            }
+            slot = self.ready.wait(slot).ok()?;
+        }
+    }
+
+    fn stop(&self) {
+        // Under the slot lock: `take` checks the flag under it before it waits, so the
+        // wakeup cannot fall between its check and its wait.
+        let slot = self.slot.lock();
+        self.stop.store(true, Ordering::Relaxed);
+        drop(slot);
+        self.ready.notify_all();
+    }
+}
+
 struct Inner {
     publisher: SamplePublisher,
     width: u16,
     height: u16,
     epoch: Instant,
     bucket: Mutex<Bucket>,
-    slot: Mutex<Option<Frame>>,
-    ready: Condvar,
-    stop: AtomicBool,
+    mailbox: Mailbox,
     stats: Mutex<MediaStats>,
 }
 
@@ -147,24 +190,7 @@ impl Inner {
     }
 
     fn send_loop(&self) {
-        loop {
-            let frame = {
-                let Ok(mut slot) = self.slot.lock() else {
-                    return;
-                };
-                loop {
-                    if self.stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if let Some(frame) = slot.take() {
-                        break frame;
-                    }
-                    slot = match self.ready.wait(slot) {
-                        Ok(slot) => slot,
-                        Err(_) => return,
-                    };
-                }
-            };
+        while let Some(frame) = self.mailbox.take() {
             let len = frame.bytes.len() as u64;
             // A BLOCK channel waits here while the link is congested; newer
             // frames meanwhile replace each other in the slot.
@@ -205,9 +231,7 @@ impl ImagePublisher {
             height,
             epoch: Instant::now(),
             bucket: Mutex::new(Bucket::new(max_bitrate_bps, max_frame, 0)),
-            slot: Mutex::new(None),
-            ready: Condvar::new(),
-            stop: AtomicBool::new(false),
+            mailbox: Mailbox::default(),
             stats: Mutex::new(MediaStats::default()),
             publisher,
         });
@@ -339,13 +363,7 @@ impl ImagePublisher {
         if let Ok(mut bucket) = inner.bucket.lock() {
             bucket.spend(bytes.len());
         }
-        let replaced = inner
-            .slot
-            .lock()
-            .map(|mut slot| slot.replace(Frame { capture_ns, bytes }))
-            .ok()
-            .flatten();
-        inner.ready.notify_one();
+        let replaced = inner.mailbox.put(Frame { capture_ns, bytes });
         if let Some(old) = &replaced
             && let Ok(mut bucket) = inner.bucket.lock()
         {
@@ -403,8 +421,7 @@ fn jpeg_header(jpeg: &[u8]) -> Option<JpegHeader> {
 
 impl Drop for ImagePublisher {
     fn drop(&mut self) {
-        self.inner.stop.store(true, Ordering::Relaxed);
-        self.inner.ready.notify_all();
+        self.inner.mailbox.stop();
         if let Some(sender) = self.sender.take() {
             let _ = sender.join();
         }
@@ -505,6 +522,36 @@ pub fn synthetic_frame(width: usize, height: usize, t: u32, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_while_the_sender_checks_its_slot_still_wakes_it() {
+        let mailbox = Arc::new(Mailbox::default());
+        let checked = mailbox.slot.lock().expect("slot");
+        let (stopped, stop_returned) = std::sync::mpsc::channel();
+        let stopper = std::thread::spawn({
+            let mailbox = mailbox.clone();
+            move || {
+                mailbox.stop();
+                let _ = stopped.send(());
+            }
+        });
+        assert!(
+            stop_returned
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "stopped while the sender held its slot between its check and its wait"
+        );
+        let (slot, waited) = mailbox
+            .ready
+            .wait_timeout_while(checked, std::time::Duration::from_secs(10), |_| {
+                !mailbox.stop.load(Ordering::Relaxed)
+            })
+            .expect("slot");
+        assert!(!waited.timed_out(), "the stop's wakeup was lost");
+        drop(slot);
+        stopper.join().expect("stopper");
+        assert!(mailbox.take().is_none());
+    }
 
     #[test]
     fn the_bucket_skips_frames_over_budget_and_refills_at_the_cap() {
