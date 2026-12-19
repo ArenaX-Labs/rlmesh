@@ -3492,11 +3492,11 @@ also_rules = { "rlmesh::Policy::preprocessor" = ["R-12"], "rlmesh::Preprocess" =
 
 ["rlmesh:Model.preprocess".c]
 status = "missing"
-gap = "G-36"
+gap = "G-39"
 
 ["rlmesh:Model.preprocess".cpp]
 status = "missing"
-gap = "G-36"
+gap = "G-39"
 
 ["rlmesh:Model.preprocess_batch"]
 area = "model"
@@ -3510,11 +3510,11 @@ params = { "observations" = "rlmesh::Preprocess::preprocess_batch#observations" 
 
 ["rlmesh:Model.preprocess_batch".c]
 status = "missing"
-gap = "G-36"
+gap = "G-39"
 
 ["rlmesh:Model.preprocess_batch".cpp]
 status = "missing"
-gap = "G-36"
+gap = "G-39"
 
 ["rlmesh:Model.reset_options"]
 area = "model"
