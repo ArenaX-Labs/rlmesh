@@ -139,9 +139,9 @@ pub fn sockets() -> usize {
         .unwrap_or(0)
 }
 
-/// Established TCP connections of this process whose local port is `port` (Linux): the links a
-/// server in this process on `port` has accepted. Other processes' sockets can share the port
-/// number under `SO_REUSEADDR`, so only sockets this process holds count.
+/// Established TCP connections this process holds to `port` (Linux): the links a driver in this
+/// process has open to a server there. The server's accepted side is not counted: a client in
+/// another process still retrying a port the kernel has since handed to this server would count.
 pub fn links_to(port: u16) -> usize {
     let held: std::collections::HashSet<String> = std::fs::read_dir("/proc/self/fd")
         .into_iter()
@@ -166,9 +166,9 @@ pub fn links_to(port: u16) -> usize {
                 .skip(1)
                 .filter(|line| {
                     let fields: Vec<&str> = line.split_whitespace().collect();
-                    let local = fields.get(1).and_then(|l| l.rsplit(':').next());
-                    let local = local.and_then(|p| u16::from_str_radix(p, 16).ok());
-                    local == Some(port)
+                    let remote = fields.get(2).and_then(|r| r.rsplit(':').next());
+                    let remote = remote.and_then(|p| u16::from_str_radix(p, 16).ok());
+                    remote == Some(port)
                         && fields.get(3) == Some(&"01")
                         && fields.get(9).is_some_and(|inode| held.contains(*inode))
                 })
