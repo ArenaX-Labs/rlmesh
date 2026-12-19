@@ -282,8 +282,8 @@ async fn a_served_model_rests_silent_and_a_slow_predict_keeps_its_connection_unt
     let waited = started.elapsed();
     assert!(matches!(err, rlmesh::Error::Timeout(..)), "{err}");
     assert!(
-        (Duration::from_secs(1)..Duration::from_millis(2_500)).contains(&waited),
-        "{waited:?}"
+        (Duration::from_secs(1)..Duration::from_secs(5)).contains(&waited),
+        "ended by its 1 s timeout, before the 5 s predict: {waited:?}"
     );
     bounded.on_close().await.unwrap();
     cancel.cancel();
