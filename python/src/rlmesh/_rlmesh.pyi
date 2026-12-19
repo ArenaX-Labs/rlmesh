@@ -833,6 +833,10 @@ class ServeOptions:
         `suites` names the crypto suites its drivers' handshakes may run (`["classical"]`); a
         driver is accepted only on the best suite both sides allow. `None` follows
         `RLMESH_PAIR_SUITES`, else classical only. An experimental suite runs only when named.
+        The published wheel leaves out the experimental suite `x25519-mlkem768-hfs-experimental`,
+        so `classical` is the only suite Python can name, here and in every `suites=` and
+        `post_quantum_integrity=` argument; the experimental suite needs a build with the Rust
+        feature `x25519-mlkem768-experimental`.
         
         `post_quantum_integrity=True` lets it serve when every allowed suite has a post-quantum
         key exchange yet payloads are integrity-only, which such a key exchange does not protect

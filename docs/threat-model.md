@@ -52,6 +52,10 @@ post-quantum and whose payloads are `integrity` refuses to start unless
 authenticates against a quantum attacker: every suite authenticates with X25519 keys. Each
 connection's suite and level are in the `pair connection opened` log line on both sides, on the
 driver's connection and in the server's list of connections.
+The experimental suite `x25519-mlkem768-hfs-experimental` exists only in a build with the Rust
+feature `x25519-mlkem768-experimental`. The published Python wheel is built without it, so Python's
+`suites=` can name only `classical` today and `post_quantum_integrity=` has nothing to apply to;
+naming the experimental suite there fails with "is not in this build".
 It serves one driver at a time. A driver dials under a fresh random name unless its caller gives
 an id, and another driver is refused as busy. A driver that gives the id of the live connection
 takes it over: the id is a name, not a credential, so any holder of the address that gives it can
