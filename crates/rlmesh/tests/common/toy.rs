@@ -142,38 +142,54 @@ pub fn sockets() -> usize {
 /// Established TCP connections this process holds to `port` (Linux): the links a driver in this
 /// process has open to a server there. The server's accepted side is not counted: a client in
 /// another process still retrying a port the kernel has since handed to this server would count.
+///
+/// The kernel writes `/proc/net/tcp` a chunk at a time, so a read while other sockets open or
+/// close can list a socket twice or miss it: sockets count once by inode, and a count stands
+/// once two reads in a row agree.
 pub fn links_to(port: u16) -> usize {
-    let held: std::collections::HashSet<String> = std::fs::read_dir("/proc/self/fd")
-        .into_iter()
-        .flatten()
-        .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
-        .filter_map(|target| {
-            let target = target.to_str()?;
-            Some(
-                target
-                    .strip_prefix("socket:[")?
-                    .strip_suffix(']')?
-                    .to_string(),
-            )
-        })
-        .collect();
-    ["/proc/net/tcp", "/proc/net/tcp6"]
-        .iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .flat_map(|table| {
-            table
-                .lines()
-                .skip(1)
-                .filter(|line| {
-                    let fields: Vec<&str> = line.split_whitespace().collect();
-                    let remote = fields.get(2).and_then(|r| r.rsplit(':').next());
-                    let remote = remote.and_then(|p| u16::from_str_radix(p, 16).ok());
-                    remote == Some(port)
-                        && fields.get(3) == Some(&"01")
-                        && fields.get(9).is_some_and(|inode| held.contains(*inode))
-                })
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .count()
+    let read = || -> std::collections::BTreeSet<String> {
+        let held: std::collections::HashSet<String> = std::fs::read_dir("/proc/self/fd")
+            .into_iter()
+            .flatten()
+            .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+            .filter_map(|target| {
+                let target = target.to_str()?;
+                Some(
+                    target
+                        .strip_prefix("socket:[")?
+                        .strip_suffix(']')?
+                        .to_string(),
+                )
+            })
+            .collect();
+        ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .filter_map(|path| std::fs::read_to_string(path).ok())
+            .flat_map(|table| {
+                table
+                    .lines()
+                    .skip(1)
+                    .filter_map(|line| {
+                        let fields: Vec<&str> = line.split_whitespace().collect();
+                        let remote = fields.get(2).and_then(|r| r.rsplit(':').next());
+                        let remote = remote.and_then(|p| u16::from_str_radix(p, 16).ok());
+                        let inode = fields.get(9)?;
+                        (remote == Some(port)
+                            && fields.get(3) == Some(&"01")
+                            && held.contains(*inode))
+                        .then(|| (*inode).to_string())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let mut last = read();
+    for _ in 0..100 {
+        let now = read();
+        if now == last {
+            return now.len();
+        }
+        last = now;
+    }
+    panic!("the TCP table of port {port} never read the same twice")
 }
