@@ -6,6 +6,8 @@ struct Gated {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
     panics: bool,
+    /// Single-tick calls wait inside the env, as ticks do.
+    gates_calls: bool,
 }
 
 impl Gated {
@@ -18,6 +20,12 @@ impl Gated {
 impl LockstepHandler for Gated {
     async fn handle(&self, _request: Request) -> Result<LockstepReply, GymError> {
         self.note("call");
+        if self.gates_calls {
+            self.entered.notify_one();
+            self.release.notified().await;
+            assert!(!self.panics, "the env broke inside its call");
+            self.note("called");
+        }
         Ok(LockstepReply::default())
     }
 
@@ -382,4 +390,91 @@ fn a_tick_its_runtime_cancelled_fails_its_lanes_for_a_link_on_another_runtime() 
         assert!(refused.to_string().contains("cancelled"), "{refused}");
         fresh.call(reset(vec![1]), None).await.unwrap();
     });
+}
+
+fn gating(panics: bool) -> Arc<Gated> {
+    Arc::new(Gated {
+        gates_calls: true,
+        panics,
+        ..Gated::default()
+    })
+}
+
+/// Starts a single-tick reset of `lanes` on `link` and gives it up inside the env.
+async fn abandon_call(gated: &Gated, link: &DirectLink, lanes: Vec<u32>) {
+    tokio::select! {
+        _ = link.call(reset(lanes), None) => panic!("the call waits inside the env"),
+        () = gated.entered.notified() => {}
+    }
+}
+
+#[tokio::test]
+async fn a_single_tick_call_given_up_inside_the_env_holds_its_lanes_until_it_ends() {
+    let gated = gating(false);
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    abandon_call(&gated, &DirectLink::new(Arc::downgrade(&handler)), vec![0]).await;
+    let fresh = DirectLink::new(Arc::downgrade(&handler));
+    let next = fresh.call(reset(vec![0]), None);
+    tokio::pin!(next);
+    assert!(waits(next.as_mut()).await);
+    assert_eq!(
+        *gated.events.lock().unwrap(),
+        ["call"],
+        "the next call stays out of the env while the abandoned one runs"
+    );
+    gated.release.notify_one();
+    tokio::select! {
+        _ = &mut next => panic!("the next call waits inside the env"),
+        () = gated.entered.notified() => {}
+    }
+    gated.release.notify_one();
+    next.await.unwrap();
+    assert_eq!(
+        *gated.events.lock().unwrap(),
+        ["call", "called", "call", "called"]
+    );
+}
+
+#[tokio::test]
+async fn a_single_tick_call_that_panics_fails_every_later_call_on_its_lanes() {
+    let gated = gating(true);
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    let link = DirectLink::new(Arc::downgrade(&handler));
+    let live = link.call(reset(vec![0]), None);
+    tokio::pin!(live);
+    tokio::select! {
+        _ = &mut live => panic!("the call waits inside the env"),
+        () = gated.entered.notified() => {}
+    }
+    gated.release.notify_one();
+    let err = live.await.unwrap_err();
+    assert!(err.to_string().contains("panicked"), "{err}");
+    let refused = futures::FutureExt::now_or_never(
+        DirectLink::new(Arc::downgrade(&handler)).call(reset(vec![0]), None),
+    )
+    .expect("refused before it reaches the env")
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("state is unknown"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_single_tick_call_that_panics_after_its_caller_left_fails_every_later_call_on_its_lanes()
+{
+    let gated = gating(true);
+    let handler: Arc<dyn LockstepHandler> = gated.clone();
+    abandon_call(&gated, &DirectLink::new(Arc::downgrade(&handler)), vec![0]).await;
+    let fresh = DirectLink::new(Arc::downgrade(&handler));
+    let next = fresh.call(reset(vec![0]), None);
+    tokio::pin!(next);
+    assert!(waits(next.as_mut()).await);
+    gated.release.notify_one();
+    let refused = next.await.unwrap_err();
+    assert!(
+        refused.to_string().contains("state is unknown"),
+        "{refused}"
+    );
+    assert_eq!(*gated.events.lock().unwrap(), ["call"]);
 }
