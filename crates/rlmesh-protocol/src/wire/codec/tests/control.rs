@@ -8,6 +8,26 @@ use crate::wire::error::{Unread, WireError};
 use crate::wire::ids::IdError;
 
 #[test]
+fn a_refusal_naming_a_revision_mismatch_is_incompatible_whatever_its_status() {
+    let older = "participant driver-1 speaks session wire revision 3 (a later pre-release); this \
+                 host speaks revision 2 (declared editions); rebuild both from the same release";
+    assert_eq!(crate::wire::codec::pb::CtlStatus::GroupBusy as i32, 13);
+    let reply = encode_handshake_reply(&Err(CtlError::new(CtlStatus::GroupBusy, older)));
+    assert_eq!(
+        decode_handshake_reply(&reply).expect("decode"),
+        Err(CtlError::new(CtlStatus::Incompatible, older))
+    );
+    let busy = Err(CtlError::new(
+        CtlStatus::GroupBusy,
+        "a group member is held",
+    ));
+    assert_eq!(
+        decode_handshake_reply(&encode_handshake_reply(&busy)).expect("decode"),
+        busy
+    );
+}
+
+#[test]
 fn a_device_view_decodes_on_its_own_path() {
     let mut g = Goldens::new("device_view");
     let state = snapshot();

@@ -23,7 +23,9 @@ use crate::wire::channel::{
 };
 use crate::wire::codec;
 use crate::wire::error::WireError;
-use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
+use crate::wire::version::{
+    PAIR_REVISION, WIRE_REVISION, missing_features, pair_revision_mismatch,
+};
 use crate::wire::{CtlError, CtlStatus, Epoch, LeaseToken, LockstepOp, ParticipantId};
 
 /// The transport's handle on one received query, which the server answers through
@@ -983,16 +985,12 @@ impl ChannelServer {
             )
             .into());
         }
-        if request.pair_revision != PAIR_REVISION {
-            return Err(refused(
-                CtlStatus::Incompatible,
-                format!(
-                    "client {} speaks pair revision {}; server {} speaks pair revision \
-                     {PAIR_REVISION}; rebuild both from the same release",
-                    request.client, request.pair_revision, address.server
-                ),
-            )
-            .into());
+        if let Some(why) = pair_revision_mismatch(
+            &format!("client {}", request.client),
+            request.pair_revision,
+            &format!("server {}", address.server),
+        ) {
+            return Err(refused(CtlStatus::Incompatible, why).into());
         }
         let suite = choose(address, &request, allowed)?;
         if request.noise.len() != suite.msg1_len() {
@@ -1330,15 +1328,12 @@ impl ChannelServer {
         let id = request.request_id;
         let refusal = if id == 0 {
             Some(refused(CtlStatus::InvalidRequest, "request ids start at 1"))
-        } else if hello.pair_revision != PAIR_REVISION {
-            Some(refused(
-                CtlStatus::Incompatible,
-                format!(
-                    "the client {} speaks pair revision {}; server {} speaks pair revision \
-                     {PAIR_REVISION}; rebuild both from the same release",
-                    candidate.name, hello.pair_revision, self.config.address.server
-                ),
-            ))
+        } else if let Some(why) = pair_revision_mismatch(
+            &format!("client {}", candidate.name),
+            hello.pair_revision,
+            &format!("server {}", self.config.address.server),
+        ) {
+            Some(refused(CtlStatus::Incompatible, why))
         } else if !missing.is_empty() {
             Some(refused(
                 CtlStatus::Incompatible,

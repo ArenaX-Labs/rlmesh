@@ -185,6 +185,7 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(launch::launch_identity, m)?)?;
     m.add_function(wrap_pyfunction!(launch::identity_key, m)?)?;
     m.add_function(wrap_pyfunction!(launch::redact_secrets, m)?)?;
+    m.add_function(wrap_pyfunction!(launch::names_revision_mismatch, m)?)?;
     m.add_function(wrap_pyfunction!(launch::launched_address, m)?)?;
 
     session::register(m)?;

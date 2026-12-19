@@ -13,6 +13,7 @@ from os import PathLike, fspath
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from .._client._endpoint import redact_address
+from .._rlmesh import names_revision_mismatch as _names_revision_mismatch
 from .._rlmesh import redact_secrets as _redact_secrets
 from . import _docker
 from ._sources import (
@@ -175,7 +176,8 @@ def wait_serving(
     """Wait up to ``timeout`` seconds for the container to serve, or raise.
 
     ``ready(attempt_timeout)`` connects to what it serves, raising a dial error
-    until it answers. An image built with rlmesh 0.1 is refused naming it. If the
+    until it answers. An image built with rlmesh 0.1, or with a release on
+    another wire or pair revision, is refused at once naming it. If the
     container exited, the error leads with its exit code and last log lines.
     """
     deadline = time.monotonic() + timeout
@@ -191,6 +193,14 @@ def wait_serving(
             ready(attempt)
             return
         except Exception as exc:
+            if _names_revision_mismatch(str(exc)):
+                from .. import __version__
+
+                raise ValueError(
+                    f"{source!r} was built with an rlmesh release on another wire "
+                    f"revision; rebuild it with this release, rlmesh {__version__}: "
+                    f"{exc}"
+                ) from exc
             transient = isinstance(exc, _TRANSIENT_DIAL_ERRORS)
             if transient and _answers_v1(sandbox.address):
                 raise ValueError(

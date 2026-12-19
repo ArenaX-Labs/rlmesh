@@ -520,3 +520,83 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
         sandbox.wait_serving(info, 30.0, never)
     thread.join(timeout=5)
     listener.close()
+
+
+_OLDER_HOST = (
+    "participant driver-1 speaks session wire revision 3 (a later pre-release); "
+    "this host speaks revision 2 (declared editions); rebuild both from the same release"
+)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        rlmesh.ProtocolException(f"refused by the host: Incompatible: {_OLDER_HOST}"),
+        rlmesh.ProtocolException(
+            "the model server refused a dial for model 'model': "
+            + _OLDER_HOST.replace("driver-1", "probe-1")
+        ),
+        ValueError(
+            "env speaks pair revision 2; this build speaks pair revision 1; "
+            "rebuild both from the same release"
+        ),
+        ConnectionError(
+            "could not connect to an env at '127.0.0.1:40000#…/env'; is the "
+            f"EnvServer running? (refused by the host: GroupBusy: {_OLDER_HOST})"
+        ),
+    ],
+)
+def test_an_image_on_another_wire_revision_is_refused_on_the_first_attempt(
+    fake_docker: FakeDocker, refusal: Exception
+) -> None:
+    info = sandbox.SandboxInfo(
+        requested_source="image://old-env:a5",
+        resolved_source="docker://old-env:a5",
+        address="127.0.0.1:40000/env",
+        container_id="container-1",
+    )
+    attempts: list[float] = []
+
+    def refused(attempt: float) -> None:
+        attempts.append(attempt)
+        raise refusal
+
+    with pytest.raises(ValueError) as failed:
+        sandbox.wait_serving(info, 30.0, refused)
+
+    assert str(failed.value) == (
+        "'image://old-env:a5' was built with an rlmesh release on another wire "
+        f"revision; rebuild it with this release, rlmesh {rlmesh.__version__}: "
+        f"{refusal}"
+    )
+    assert failed.value.__cause__ is refusal
+    assert len(attempts) == 1
+    assert fake_docker.runs == []
+
+
+def test_a_container_not_serving_yet_is_dialled_again(
+    monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
+) -> None:
+    fake_docker.reply("docker", "inspect", stdout="true 0\n")
+    monkeypatch.setattr(sandbox.time, "sleep", lambda _seconds: None)
+    info = sandbox.SandboxInfo(**_start_result())
+    failures: list[Exception] = [
+        ConnectionError(
+            "could not connect to an env at '127.0.0.1:40000#…/env'; is the "
+            "EnvServer running? (no reply from the session host within 900ms)"
+        ),
+        TimeoutError(
+            "operation timed out after 900ms waiting for model model to answer at "
+            "127.0.0.1:40000"
+        ),
+    ]
+    attempts: list[float] = []
+
+    def comes_up(attempt: float) -> None:
+        attempts.append(attempt)
+        if failures:
+            raise failures.pop(0)
+
+    sandbox.wait_serving(info, 30.0, comes_up)
+
+    assert len(attempts) == 3

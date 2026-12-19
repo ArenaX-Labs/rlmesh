@@ -87,6 +87,24 @@ pub fn participant_revision_mismatch(participant: &str, revision: u32) -> Option
     })
 }
 
+/// Why `this` (`"server env"`) refuses `peer` (`"client driver-1"`), which speaks pair revision
+/// `revision`, or `None` when it is this build's.
+pub fn pair_revision_mismatch(peer: &str, revision: u32, this: &str) -> Option<String> {
+    (revision != PAIR_REVISION).then(|| {
+        format!(
+            "{peer} speaks pair revision {revision}; {this} speaks pair revision \
+             {PAIR_REVISION}; rebuild both from the same release"
+        )
+    })
+}
+
+/// Whether a refusal's `message` is a wire or pair revision mismatch, as every 0.2 release
+/// words one. The text is what a peer on another revision keeps: its status codes may be
+/// numbered otherwise (`INCOMPATIBLE` is 13 on revision 2, `GROUP_BUSY` here).
+pub fn names_revision_mismatch(message: &str) -> bool {
+    message.contains(" speaks session wire revision ") || message.contains(" speaks pair revision ")
+}
+
 /// Why the pair server `server` serving `kind` cannot serve `participant`, which waits at its
 /// address for a robot session's host: such a driver is from before the pair channel, and its
 /// build cannot say so itself.
@@ -240,6 +258,38 @@ mod tests {
                  host speaks revision 3 (no lobby); rebuild both from the same release"
             )
         );
+    }
+
+    #[test]
+    fn every_revision_mismatch_reads_as_one_and_nothing_else_does() {
+        let mismatches = [
+            host_revision_mismatch("the host at 10.0.0.2:7500", 2),
+            participant_revision_mismatch("eye-3", 4),
+            pair_revision_mismatch("client driver-1", 2, "server env"),
+            pair_revision_mismatch("server env", 0, "this build"),
+            Some(
+                "participant driver-c4264ae8 speaks session wire revision 3 (a later \
+                 pre-release); this host speaks revision 2 (declared editions); rebuild both \
+                 from the same release"
+                    .to_string(),
+            ),
+        ];
+        for message in mismatches {
+            let message = message.expect("a mismatch");
+            assert!(names_revision_mismatch(&message), "{message}");
+        }
+        assert_eq!(
+            pair_revision_mismatch("client driver-1", PAIR_REVISION, "server env"),
+            None
+        );
+        for other in [
+            "the handshake failed: the address is stale or names another host instance",
+            "this device is not enrolled",
+            "lease busy: robot arm already has 4 grants",
+            &missing_features(&["frame.fixed".into()], &[]).join(", "),
+        ] {
+            assert!(!names_revision_mismatch(other), "{other}");
+        }
     }
 
     #[test]

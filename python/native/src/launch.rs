@@ -37,6 +37,22 @@ pub fn redact_secrets(text: &str) -> String {
     rlmesh_session::address::redact_text(text)
 }
 
+/// Whether `text` (a refusal) names a session wire or pair revision mismatch: a peer built
+/// from another release, which waiting cannot change.
+#[cfg_attr(
+    feature = "stub-gen",
+    gen_stub_pyfunction(
+        module = "rlmesh._rlmesh",
+        python = r#"
+def names_revision_mismatch(text: str) -> bool: ...
+"#
+    )
+)]
+#[pyfunction]
+pub fn names_revision_mismatch(text: &str) -> bool {
+    rlmesh_session::wire::version::names_revision_mismatch(text)
+}
+
 /// The address key of a host identity.
 #[cfg_attr(
     feature = "stub-gen",

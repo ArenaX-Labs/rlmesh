@@ -40,7 +40,8 @@ pub fn episode_seed(base_seed: i64, seed_key: &str, slot: u64) -> i64 {
 }
 
 /// Waits up to `timeout_s` seconds for the model at the participant address
-/// `address` to answer: ConnectionError when it does not. A sandbox's
+/// `address` to answer: ConnectionError or TimeoutError when it does not yet,
+/// ProtocolException when it answered and refused for good. A sandbox's
 /// readiness check.
 #[cfg_attr(
     feature = "stub-gen",
@@ -59,7 +60,15 @@ pub fn model_answers(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<
         model_runtime().block_on(async {
             let connection = rlmesh::lockstep::ModelConnection::connect(address, &id, timeout)
                 .await
-                .map_err(|err| pyo3::exceptions::PyConnectionError::new_err(err.to_string()))?;
+                .map_err(|err| {
+                    to_py_err(match err {
+                        rlmesh::lockstep::GymError::Timeout(after) => {
+                            rlmesh::Error::Timeout(after, None)
+                        }
+                        err if err.is_transient() => rlmesh::Error::Connection(err.to_string()),
+                        err => rlmesh::Error::Protocol(err.to_string()),
+                    })
+                })?;
             connection.close().await;
             Ok(())
         })

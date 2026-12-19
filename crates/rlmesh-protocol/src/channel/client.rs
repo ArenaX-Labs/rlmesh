@@ -23,7 +23,9 @@ use crate::wire::channel::{
 };
 use crate::wire::codec;
 use crate::wire::error::WireError;
-use crate::wire::version::{PAIR_REVISION, WIRE_REVISION, missing_features};
+use crate::wire::version::{
+    PAIR_REVISION, WIRE_REVISION, missing_features, pair_revision_mismatch,
+};
 use crate::wire::{CtlError, ParticipantId};
 
 /// A pair client's configuration.
@@ -412,12 +414,10 @@ fn check(
             Profile::Pair
         ));
     }
-    if accept.pair_revision != PAIR_REVISION {
-        return refuse(format!(
-            "{server} speaks pair revision {}; this build speaks pair revision {PAIR_REVISION}; \
-             rebuild both from the same release",
-            accept.pair_revision
-        ));
+    if let Some(why) =
+        pair_revision_mismatch(&server.to_string(), accept.pair_revision, "this build")
+    {
+        return refuse(why);
     }
     if accept.server_kind != Some(config.address.kind) {
         return refuse(format!(

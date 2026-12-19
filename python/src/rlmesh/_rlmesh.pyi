@@ -119,6 +119,7 @@ __all__ = [
     "model_describe",
     "multi_binary_space_spec",
     "multi_discrete_space_spec",
+    "names_revision_mismatch",
     "nested_predict",
     "normalize_connect_address",
     "pair_suites",
@@ -1570,6 +1571,8 @@ def model_describe(address: str, timeout_s: float) -> str: ...
 def multi_binary_space_spec(shape: list[int], dtype: str | None = None) -> SpaceSpec: ...
 
 def multi_discrete_space_spec(nvec: list[int], dtype: str | None = None) -> SpaceSpec: ...
+
+def names_revision_mismatch(text: str) -> bool: ...
 
 def nested_predict(key: int, observation: typing.Any) -> typing.Any: ...
 

@@ -12,6 +12,7 @@ use crate::wire::authority::{CtlError, CtlStatus, HandshakeAccept, HandshakeRequ
 use crate::wire::datagram::DatagramOffer;
 use crate::wire::error::WireError;
 use crate::wire::ids::ParticipantId;
+use crate::wire::version::names_revision_mismatch;
 
 /// Encodes msg 1 of the handshake.
 pub fn encode_handshake_request(request: &HandshakeRequest) -> Vec<u8> {
@@ -74,15 +75,23 @@ pub fn decode_handshake_reply_suites(buf: &[u8]) -> Vec<u32> {
 }
 
 /// Decodes the host's answer to a handshake: `Ok(msg 2)`, or its refusal
-/// (`Err(Ok(refusal))`, an unauthenticated hint).
+/// (`Err(Ok(refusal))`, an unauthenticated hint). A refusal that names a revision mismatch is
+/// `Incompatible` whatever status it carries, since a peer on another revision may number
+/// statuses otherwise.
 pub fn decode_handshake_reply(buf: &[u8]) -> Result<Result<Vec<u8>, CtlError>, WireError> {
     use pb::handshake_reply::Result as Answer;
     super::bound::check(buf, &super::bound::HANDSHAKE_REPLY)?;
     match pb::HandshakeReply::decode(buf)?.result {
         Some(Answer::Noise(noise)) => Ok(Ok(noise.to_vec())),
-        Some(Answer::Error(err)) => Ok(Err(status_from_pb(err.status, err.message)
-            .err()
-            .unwrap_or_else(|| CtlError::new(CtlStatus::InvalidRequest, "a refusal with OK")))),
+        Some(Answer::Error(err)) => {
+            let mut refusal = status_from_pb(err.status, err.message)
+                .err()
+                .unwrap_or_else(|| CtlError::new(CtlStatus::InvalidRequest, "a refusal with OK"));
+            if names_revision_mismatch(&refusal.message) {
+                refusal.status = CtlStatus::Incompatible;
+            }
+            Ok(Err(refusal))
+        }
         None => Err(WireError::malformed("handshake reply", "no result")),
     }
 }
