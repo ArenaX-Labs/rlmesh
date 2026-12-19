@@ -288,6 +288,9 @@ enum PredictState {
     InFlight,
 }
 
+/// A transform run ahead for one tick, with the time it took, or the failure its tick meets.
+type Ahead = Result<(Option<Vec<Bytes>>, std::time::Duration), RuntimeError>;
+
 struct Group<E> {
     lanes: Vec<u32>,
     positions: Vec<usize>,
@@ -324,7 +327,7 @@ struct Group<E> {
     deferred_reset: Option<DeferredReset>,
     /// `transform_action`'s answers computed ahead for the ticks queued next, up to and
     /// including the first that failed; that failure is the run's only if its tick is dispatched.
-    ahead: VecDeque<Result<(Option<Vec<Bytes>>, std::time::Duration), RuntimeError>>,
+    ahead: VecDeque<Ahead>,
     /// The bytes of the group's last observation.
     obs_bytes: u64,
 }

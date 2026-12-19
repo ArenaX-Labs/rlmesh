@@ -341,9 +341,7 @@ where
 
     /// The transform kept for the tick about to be dispatched, if one ran ahead, with the time
     /// it took when it ran: its failure is the run's now that its tick is dispatched.
-    pub(super) fn take_ahead(
-        group: &mut Group<E>,
-    ) -> Option<Result<(Option<Vec<Bytes>>, Duration), RuntimeError>> {
+    pub(super) fn take_ahead(group: &mut Group<E>) -> Option<super::Ahead> {
         group.ahead.pop_front()
     }
 

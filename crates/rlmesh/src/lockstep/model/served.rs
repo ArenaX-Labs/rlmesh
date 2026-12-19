@@ -623,7 +623,7 @@ impl ModelRouteSetup for ServedRoutes {
             Some(_) => Some(true),
             None if chunking => match self.0.call(ModelRequest::Describe).await? {
                 ModelReply::Described(json) => envelope_chunks(&json)?,
-                other => return Err(unexpected(&other).into()),
+                other => return Err(unexpected(&other)),
             },
             None => None,
         };

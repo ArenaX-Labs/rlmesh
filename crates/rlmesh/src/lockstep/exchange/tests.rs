@@ -179,8 +179,7 @@ async fn every_later_caller_waits_for_an_abandoned_tick_and_an_unrelated_lane_do
     let first = DirectLink::new(Arc::downgrade(&handler));
     abandon(&gated, &first, vec![0]).await;
 
-    let cancelled = first.call(reset(vec![0]), None);
-    tokio::pin!(cancelled);
+    let mut cancelled = Box::pin(first.call(reset(vec![0]), None));
     assert!(waits(cancelled.as_mut()).await);
     drop(cancelled);
 
