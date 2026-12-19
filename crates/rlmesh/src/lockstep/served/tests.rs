@@ -252,6 +252,7 @@ fn play(gym: &GymEnv, start: u64, firsts: &[f32]) -> LockstepPlay {
         commands: commands(gym, firsts, 1),
         max_hold_us: 60_000_000,
         max_reply_bytes: 1 << 20,
+        observe_stop: true,
         ..LockstepPlay::default()
     }
 }
@@ -405,6 +406,28 @@ async fn ticks_are_packed_to_a_size_and_sent_at_once_when_waited_on() {
 }
 
 #[tokio::test]
+async fn the_stop_tick_carries_its_observation_only_when_the_play_asks() {
+    let gym = served(Arc::new(Ticker::new(1, 100)));
+    let mut asked = play(&gym, 0, &[1.0; 3]);
+    let last = gym
+        .play(
+            asked.clone(),
+            &mut Sent::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(observed(&[last]), vec![2]);
+    asked.start = 3;
+    asked.observe_stop = false;
+    let last = gym
+        .play(asked, &mut Sent::default(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(observed(&[last]), Vec::<u32>::new(), "not asked, not sent");
+}
+
+#[tokio::test]
 async fn a_cancelled_play_stops_between_ticks() {
     struct CancelAfter(usize, CancellationToken);
     impl TickOut for CancelAfter {
@@ -498,16 +521,31 @@ async fn a_chunking_env_gets_each_block_before_its_first_tick() {
         blocks,
         vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0], vec![7.0]]
     );
-    gym.plan(LockstepPlan {
+    let plan = |count: u32| LockstepPlan {
         lanes: Vec::new(),
-        count: 2,
-        commands: commands(&gym, &[8.0, 9.0], 1),
-    })
-    .await
-    .unwrap();
+        count,
+        commands: commands(&gym, &vec![8.0; count as usize], 1),
+    };
+    for (count, why) in [
+        (2, "off the chunk's boundary: the episode is at tick 7"),
+        (0, "no actions"),
+    ] {
+        assert!(gym.plan(plan(count)).await.is_err(), "{why}");
+    }
+    gym.handle(Request::Reset(LockstepReset::default()))
+        .await
+        .unwrap();
+    assert!(gym.plan(plan(4)).await.is_err(), "more than one chunk of 3");
+    gym.plan(plan(2)).await.unwrap();
     assert_eq!(
         env.plans.lock().unwrap().last().unwrap().1,
-        vec![vec![8.0], vec![9.0]]
+        vec![vec![8.0], vec![8.0]],
+        "a short chunk from the reset is the author's"
+    );
+    assert_eq!(
+        env.plans.lock().unwrap().len(),
+        4,
+        "no refused plan reached the env"
     );
 }
 

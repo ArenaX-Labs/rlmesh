@@ -328,6 +328,18 @@ impl GymEnv {
 
     async fn plan_ahead(&self, plan: LockstepPlan) -> Result<(), GymError> {
         let lanes = self.width("subset step", &plan.lanes, 0)?;
+        let chunk = self.chunk.max(1) as u64;
+        let tick = self.episode_tick(&plan.lanes);
+        if plan.count == 0 || u64::from(plan.count) > chunk || !tick.is_multiple_of(chunk) {
+            return Err(refused(
+                ErrorCode::InvalidAction,
+                format!(
+                    "a plan of {} actions at tick {tick} of the episode: this env takes one \
+                     chunk of at most {chunk} at a time, from a tick that is a multiple of {chunk}",
+                    plan.count
+                ),
+            ));
+        }
         let actions = self.actions(&plan.commands, plan.count as usize, lanes)?;
         self.env
             .plan(&plan.lanes, actions)
@@ -491,7 +503,10 @@ impl GymEnv {
         lanes: usize,
     ) -> Result<Staged, GymError> {
         let mut staged = Staged::default();
-        if play.observe_every || last || play.observe_at.binary_search(&tick).is_ok() {
+        if play.observe_every
+            || (last && play.observe_stop)
+            || play.observe_at.binary_search(&tick).is_ok()
+        {
             let parts = tagged(
                 &self.map.observation,
                 self.observations(&step.observations, lanes)?,
