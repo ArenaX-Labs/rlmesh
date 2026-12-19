@@ -576,6 +576,7 @@ impl GymEnv {
         let slabs = self.observations(&ok.observations, lanes)?;
         Ok(LockstepReply {
             timing: Some(EndpointTiming {
+                total_ns: ns(decoded.elapsed()),
                 decode_ns,
                 user_ns,
                 encode_ns: ns(encoded.elapsed()),

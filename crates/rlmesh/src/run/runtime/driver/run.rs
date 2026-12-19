@@ -269,6 +269,9 @@ where
                     )))?;
                     self.on_env_outcome(outcome, &mut groups, state, env_ops, telemetry)
                         .await?;
+                    for gid in 0..groups.len() {
+                        self.retire_play(gid, &mut groups, telemetry);
+                    }
                 }
                 Some(outcome) = predicts.next(), if !predicts.is_empty() => {
                     self.on_predict_outcome(outcome, &mut groups, state, telemetry)?;

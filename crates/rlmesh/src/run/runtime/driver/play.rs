@@ -120,7 +120,8 @@ pub(super) struct Play {
     cancel: CancellationToken,
     started: Instant,
     request_bytes: u64,
-    received_bytes: u64,
+    /// The ticks and payload bytes the env delivered, counted as they arrived.
+    delivered: (u32, u64),
     applied: u32,
     /// The step of the tick the loop awaits: a failure of the play is that step's.
     awaited: i64,
@@ -128,7 +129,6 @@ pub(super) struct Play {
     hold: Duration,
     /// The play's round trip, timed by its task, and the ticks the env said it ran.
     rpc: Option<Duration>,
-    ran: Option<u32>,
 }
 
 impl Play {
@@ -318,10 +318,12 @@ where
                 raw_action: None,
                 ..event.clone()
             };
+            let started = Instant::now();
             let transformed = self
                 .hooks
                 .transform_action(&ahead)
                 .await
+                .map(|transformed| (transformed, started.elapsed()))
                 .map_err(|err| super::observe::transform_failed("transform_action", err));
             group.ahead.push_back(transformed);
         }
@@ -337,11 +339,11 @@ where
             .unwrap_or(group.ahead.len())
     }
 
-    /// The transform kept for the tick about to be dispatched, if one ran ahead: its failure
-    /// is the run's now that its tick is dispatched.
+    /// The transform kept for the tick about to be dispatched, if one ran ahead, with the time
+    /// it took when it ran: its failure is the run's now that its tick is dispatched.
     pub(super) fn take_ahead(
         group: &mut Group<E>,
-    ) -> Option<Result<Option<Vec<Bytes>>, RuntimeError>> {
+    ) -> Option<Result<(Option<Vec<Bytes>>, Duration), RuntimeError>> {
         group.ahead.pop_front()
     }
 
@@ -571,7 +573,7 @@ where
             .into_iter()
             .enumerate()
             .map(|(offset, action)| match group.ahead.get(offset) {
-                Some(Ok(Some(transformed))) => transformed.clone(),
+                Some(Ok((Some(transformed), _))) => transformed.clone(),
                 _ => action,
             })
             .collect())
@@ -639,12 +641,11 @@ where
             cancel: cancel.clone(),
             started: Instant::now(),
             request_bytes,
-            received_bytes: 0,
+            delivered: (0, 0),
             applied: 0,
             awaited: dispatched.step,
             hold: self.max_hold(),
             rpc: None,
-            ran: None,
         });
         let mut env = group
             .env
@@ -652,16 +653,31 @@ where
             .expect("group env handle present while ready");
         group.phase = EnvPhase::Stepping;
         env_ops.spawn(async move {
-            let started = Instant::now();
-            let result = tokio::select! {
-                result = env.play(request, tx) => result,
-                () = cancel.cancelled() => Err(RuntimeError::Protocol("the play was cancelled".into())),
+            let (inner, mut arriving) = mpsc::unbounded_channel::<RuntimeEnvTick>();
+            let delivering = async move {
+                let (mut ticks, mut bytes) = (0_u32, 0_u64);
+                while let Some(tick) = arriving.recv().await {
+                    ticks += 1;
+                    bytes += tick_bytes(&tick);
+                    let _ = tx.send(tick);
+                }
+                (ticks, bytes)
             };
+            let playing = async {
+                let started = Instant::now();
+                let result = tokio::select! {
+                    result = env.play(request, inner) => result,
+                    () = cancel.cancelled() => Err(RuntimeError::Protocol("the play was cancelled".into())),
+                };
+                (result, started.elapsed())
+            };
+            let ((result, rpc), delivered) = tokio::join!(playing, delivering);
             EnvOutcome::PlayEnd {
                 group: gid,
                 generation,
                 env,
-                rpc: started.elapsed(),
+                rpc,
+                delivered,
                 result,
             }
         });
@@ -707,13 +723,6 @@ where
         if let Some(transport) = self.transport.as_mut() {
             transport.played_ticks += 1;
         }
-        play.received_bytes += leaf_bytes(&tick.step.observation)
-            + tick.step.rewards.len() as u64 * 10
-            + tick
-                .renders
-                .iter()
-                .map(|(_, png)| png.len() as u64)
-                .sum::<u64>();
         let ended = tick
             .step
             .terminated
@@ -772,6 +781,7 @@ where
         generation: u64,
         env: E,
         rpc: Duration,
+        delivered: (u32, u64),
         result: Result<PlayEnded, RuntimeError>,
         groups: &mut [Group<E>],
         env_ops: &mut JoinSet<EnvOutcome<E>>,
@@ -787,7 +797,7 @@ where
         {
             play.returned = true;
             play.rpc = Some(rpc);
-            play.ran = result.as_ref().ok().map(|end| end.played);
+            play.delivered = delivered;
         }
         if let Some(play) = group
             .play
@@ -816,7 +826,12 @@ where
 
     /// Forgets the group's play once the env is back and no tick of it is awaited, recording
     /// the play's round trip and bytes.
-    fn retire_play(&self, gid: usize, groups: &mut [Group<E>], telemetry: &Arc<Mutex<Aggregator>>) {
+    pub(super) fn retire_play(
+        &self,
+        gid: usize,
+        groups: &mut [Group<E>],
+        telemetry: &Arc<Mutex<Aggregator>>,
+    ) {
         let group = &mut groups[gid];
         let finished = group
             .play
@@ -838,12 +853,12 @@ where
                 group_size: None,
             },
             play.request_bytes,
-            play.received_bytes,
+            play.delivered.1,
         );
         super::telemetry::record_play_ticks(
             telemetry,
             u64::from(play.applied),
-            play.ran.map(u64::from),
+            u64::from(play.delivered.0),
         );
     }
 }
@@ -885,6 +900,18 @@ fn spawn_tick_wait<E: Send + 'static>(
             tick,
         }
     });
+}
+
+/// The payload bytes a played tick delivered: its observation's leaves, 10 bytes per lane of
+/// reward and flags, and its renders.
+fn tick_bytes(tick: &RuntimeEnvTick) -> u64 {
+    leaf_bytes(&tick.step.observation)
+        + tick.step.rewards.len() as u64 * 10
+        + tick
+            .renders
+            .iter()
+            .map(|(_, png)| png.len() as u64)
+            .sum::<u64>()
 }
 
 /// Refuses, before it is sent, an env's chunk of `count` actions whose plan, `bytes` long, is

@@ -711,6 +711,24 @@ async fn an_observing_hook_gets_every_tick_and_a_hook_ending_an_episode_mid_play
         on.asked.ticks.load(Ordering::SeqCst) >= off.asked.steps.load(Ordering::SeqCst),
         "the env may play void ticks past the end"
     );
+    let report = on.report.as_ref().expect("a report");
+    let total = |metric: &str| {
+        row(report, "env.play", metric).map_or(0.0, |(count, avg)| count as f64 * avg)
+    };
+    assert_eq!(
+        row(report, "env.play", "rpc.total").map(|(count, _)| count),
+        Some(on.asked.plays.load(Ordering::SeqCst)),
+        "every play is recorded, those a hook ended included"
+    );
+    assert_eq!(
+        total("play.delivered") as u64,
+        on.asked.ticks.load(Ordering::SeqCst),
+        "the ticks the env delivered, void ones included"
+    );
+    assert!(
+        total("play.delivered") > total("play.ticks"),
+        "void ticks were delivered, not applied"
+    );
 
     let unseeded = |spec: &mut RuntimeSessionSpec| spec.base_seed = None;
     let (_, on) = both_ways(shape, pace, watched(Some(2)), &unseeded).await;

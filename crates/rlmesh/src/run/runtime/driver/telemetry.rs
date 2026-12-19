@@ -113,13 +113,11 @@ pub(super) fn record_peer(telemetry: &Mutex<Aggregator>, src: Source, peer: Peer
     record_peer_into(&mut lock_agg(telemetry), src, peer);
 }
 
-/// Records how many ticks of a play the driver applied and, when the env said, how many it ran.
-pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, applied: u64, ran: Option<u64>) {
+/// Records how many ticks of a play the driver applied and how many the env delivered.
+pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, applied: u64, delivered: u64) {
     let mut agg = lock_agg(telemetry);
     agg.record(Sample::count(SRC_PLAY, metrics::PLAY_TICKS, applied));
-    if let Some(ran) = ran {
-        agg.record(Sample::count(SRC_PLAY, metrics::PLAY_DELIVERED, ran));
-    }
+    agg.record(Sample::count(SRC_PLAY, metrics::PLAY_DELIVERED, delivered));
 }
 
 /// The calls a per-tick step made besides the step: the env's plan before it, and renders

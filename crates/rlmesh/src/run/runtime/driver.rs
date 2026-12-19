@@ -324,7 +324,7 @@ struct Group<E> {
     deferred_reset: Option<DeferredReset>,
     /// `transform_action`'s answers computed ahead for the ticks queued next, up to and
     /// including the first that failed; that failure is the run's only if its tick is dispatched.
-    ahead: VecDeque<Result<Option<Vec<Bytes>>, RuntimeError>>,
+    ahead: VecDeque<Result<(Option<Vec<Bytes>>, std::time::Duration), RuntimeError>>,
     /// The bytes of the group's last observation.
     obs_bytes: u64,
 }
@@ -378,6 +378,7 @@ enum EnvOutcome<E> {
         generation: u64,
         env: E,
         rpc: Duration,
+        delivered: (u32, u64),
         result: Result<PlayEnded, RuntimeError>,
     },
 }

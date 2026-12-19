@@ -216,21 +216,20 @@ where
                 action: Some(model_action),
                 raw_action: None,
             };
-            let started = Instant::now();
-            let transformed = match Self::take_ahead(group) {
+            let (transformed, took) = match Self::take_ahead(group) {
                 Some(ahead) => ahead?,
-                None => self
-                    .hooks
-                    .transform_action(&action_event)
-                    .await
-                    .map_err(|err| transform_failed("transform_action", err))?,
+                None => {
+                    let started = Instant::now();
+                    let transformed = self
+                        .hooks
+                        .transform_action(&action_event)
+                        .await
+                        .map_err(|err| transform_failed("transform_action", err))?;
+                    (transformed, started.elapsed())
+                }
             };
             if let Some(action) = transformed {
-                record_transform(
-                    &mut lock_agg(telemetry),
-                    SRC_TRANSFORM_ACTION,
-                    started.elapsed(),
-                );
+                record_transform(&mut lock_agg(telemetry), SRC_TRANSFORM_ACTION, took);
                 action_event.raw_action = action_event.action.replace(action);
             }
             if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
@@ -465,9 +464,10 @@ where
                 generation,
                 env,
                 rpc,
+                delivered,
                 result,
             } => self.on_play_end(
-                group, generation, env, rpc, result, groups, env_ops, telemetry,
+                group, generation, env, rpc, delivered, result, groups, env_ops, telemetry,
             ),
         }
     }
