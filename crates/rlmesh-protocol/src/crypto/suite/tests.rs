@@ -20,6 +20,29 @@ fn the_registry_names_ranks_and_sizes_the_classical_suite() {
     assert_eq!(ranks.len(), distinct.len(), "no two suites share a rank");
 }
 
+#[cfg(not(feature = "x25519-mlkem768-experimental"))]
+#[test]
+fn the_experimental_suite_in_a_build_without_it_is_refused_as_not_in_this_build() {
+    for name in [
+        " X25519-MLKEM768-HFS-EXPERIMENTAL ",
+        "Noise_IKhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s",
+    ] {
+        let err = Suites::parse(&format!("classical,{name}")).unwrap_err();
+        assert_eq!(
+            err,
+            SuiteError::NotBuilt("x25519-mlkem768-hfs-experimental")
+        );
+        let text = err.to_string();
+        for part in [
+            "\"x25519-mlkem768-hfs-experimental\" is not in this build",
+            "x25519-mlkem768-experimental",
+            "this build has classical",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
+}
+
 #[test]
 fn a_list_parses_by_name_any_case_and_never_from_an_unknown_name() {
     assert_eq!(Suites::parse("classical").unwrap(), Suites::default());

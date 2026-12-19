@@ -33,6 +33,8 @@ pub const HYBRID_EXPERIMENTAL_ID: u32 = 0x8000_0001;
 /// Ids held for suites not built: 2 (the final hybrid), 3 (a pre-shared key from the address
 /// secret), 4 (CNSA-shaped); 5 and up are held for post-quantum authentication.
 pub const RESERVED: [u32; 3] = [2, 3, 4];
+const HYBRID_EXPERIMENTAL_NAME: &str = "x25519-mlkem768-hfs-experimental";
+const HYBRID_EXPERIMENTAL_NOISE: &str = "Noise_IKhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s";
 /// The most suites one offer or allow-list holds.
 pub const MAX_SUITES: usize = 8;
 /// The environment variable naming a side's allowed suites when its options name none:
@@ -90,7 +92,7 @@ impl Suite {
         match self {
             Self::Classical => "classical",
             #[cfg(feature = "x25519-mlkem768-experimental")]
-            Self::HybridMlKem768Experimental => "x25519-mlkem768-hfs-experimental",
+            Self::HybridMlKem768Experimental => HYBRID_EXPERIMENTAL_NAME,
         }
     }
 
@@ -99,7 +101,7 @@ impl Suite {
         match self {
             Self::Classical => "Noise_IK_25519_ChaChaPoly_BLAKE2s",
             #[cfg(feature = "x25519-mlkem768-experimental")]
-            Self::HybridMlKem768Experimental => "Noise_IKhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s",
+            Self::HybridMlKem768Experimental => HYBRID_EXPERIMENTAL_NOISE,
         }
     }
 
@@ -163,14 +165,24 @@ impl Suite {
     /// any case.
     ///
     /// # Errors
-    /// [`SuiteError::Unknown`] for a name no built suite has.
+    /// [`SuiteError::NotBuilt`] for the experimental suite in a build without its feature,
+    /// [`SuiteError::Unknown`] for any other name no built suite has.
     pub fn parse(text: &str) -> Result<Self, SuiteError> {
         let text = text.trim();
-        Self::BUILT
+        let named = |name: &str, noise: &str| {
+            name.eq_ignore_ascii_case(text) || noise.eq_ignore_ascii_case(text)
+        };
+        if let Some(suite) = Self::BUILT
             .iter()
             .copied()
-            .find(|s| s.name().eq_ignore_ascii_case(text) || s.noise().eq_ignore_ascii_case(text))
-            .ok_or_else(|| SuiteError::Unknown(text.to_string()))
+            .find(|s| named(s.name(), s.noise()))
+        {
+            return Ok(suite);
+        }
+        if named(HYBRID_EXPERIMENTAL_NAME, HYBRID_EXPERIMENTAL_NOISE) {
+            return Err(SuiteError::NotBuilt(HYBRID_EXPERIMENTAL_NAME));
+        }
+        Err(SuiteError::Unknown(text.to_string()))
     }
 }
 
@@ -186,6 +198,15 @@ pub enum SuiteError {
     /// A name no suite in this build has.
     #[error("unknown pair suite {0:?}; this build has {built}", built = built_names())]
     Unknown(String),
+    /// The experimental suite, named in a build without the `x25519-mlkem768-experimental`
+    /// feature.
+    #[error(
+        "pair suite {0:?} is not in this build: it needs the Rust feature \
+         x25519-mlkem768-experimental, which no prebuilt package (the Python wheel included) \
+         enables; this build has {built}",
+        built = built_names()
+    )]
+    NotBuilt(&'static str),
     /// No suite at all.
     #[error("no pair suite allowed; this build has {built}", built = built_names())]
     Empty,

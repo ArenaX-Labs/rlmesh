@@ -38,6 +38,17 @@ def test_serve_options_name_the_allowed_suites() -> None:
         rlmesh.ServeOptions(suites=["classical", "quantum"])
 
 
+def test_the_experimental_suite_is_refused_as_not_in_this_wheel() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r'suites: pair suite "x25519-mlkem768-hfs-experimental" is not in this '
+        r"build: it needs the Rust feature x25519-mlkem768-experimental",
+    ):
+        rlmesh.ServeOptions(suites=["x25519-mlkem768-hfs-experimental"])
+    with pytest.raises(ValueError, match="is not in this build"):
+        rlmesh.RemoteEnv("127.0.0.1:1", suites=["x25519-mlkem768-hfs-experimental"])
+
+
 def test_a_served_env_takes_its_suites_from_its_options_over_the_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
