@@ -364,7 +364,9 @@ where
     /// void, and the env comes back when the play task returns.
     pub(super) fn drop_play(group: &mut Group<E>) {
         group.ahead.clear();
-        if let Some(play) = group.play.as_mut() {
+        // A play whose every tick the run consumed is not given up on: its end, error included,
+        // is still the run's.
+        if let Some(play) = group.play.as_mut().filter(|play| !play.over()) {
             play.dropped = true;
             play.sent.clear();
             play.cancel.cancel();

@@ -33,6 +33,9 @@ use common::{EchoModel, EchoVectorEnv, RecordingHooks, contract, vector_spec};
 
 static ENV: Mutex<()> = Mutex::new(());
 
+/// Every play of the next run fails once it delivered all its ticks.
+static FAILS_AFTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn switch(on: bool) {
     // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
     unsafe { std::env::set_var("RLMESH_ENV_PLAY", if on { "1" } else { "0" }) }
@@ -65,6 +68,8 @@ struct Playing<E> {
     stall_at: Option<usize>,
     /// A step of a lane that has run this many ticks since its reset fails, either way.
     fail_at: Option<u64>,
+    /// A play that delivered every tick it was asked for then fails.
+    fails_after: bool,
 }
 
 impl<E> Playing<E> {
@@ -76,6 +81,7 @@ impl<E> Playing<E> {
             chunk: 1,
             stall_at: None,
             fail_at: None,
+            fails_after: false,
         }
     }
 
@@ -194,6 +200,9 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
                     stop: PlayStop::EpisodeEnd,
                 });
             }
+        }
+        if self.fails_after {
+            return Err(RuntimeError::Protocol("the env lost the play's end".into()));
         }
         Ok(PlayEnded {
             played: count as u32,
@@ -334,6 +343,7 @@ async fn run_on(
     env.chunk = pace.env_chunk as usize;
     env.stall_at = stall_at;
     env.fail_at = fail_at;
+    env.fails_after = FAILS_AFTER.load(Ordering::SeqCst);
     let asked = Arc::clone(&env.asked);
     let model = EchoModel {
         chunk: pace.every as usize,
@@ -980,6 +990,21 @@ async fn a_tick_by_tick_route_times_its_plans_and_renders_apart_from_its_steps()
         row(&report, "env.step", "rpc.total").map(|row| row.0),
         Some(steps)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_play_that_fails_after_its_last_tick_at_a_cap_fails_the_run() {
+    let _env = lock();
+    let capped: &Tweak = &|spec| {
+        spec.max_episode_steps = Some(4);
+        spec.max_episodes = Some(2);
+    };
+    FAILS_AFTER.store(true, Ordering::SeqCst);
+    let ran = run(SINGLE_DRIVER_RESET, PACES[0], noop(), capped, true).await;
+    FAILS_AFTER.store(false, Ordering::SeqCst);
+    assert!(ran.asked.plays.load(Ordering::SeqCst) > 0);
+    let why = ran.outcome.expect_err("the play's error is the run's");
+    assert!(why.contains("lost the play's end"), "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
