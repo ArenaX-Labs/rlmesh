@@ -142,7 +142,7 @@ pub struct GymEnv {
     map: GymMap,
     num_envs: usize,
     tee: Option<Tee>,
-    lanes: std::sync::Mutex<Vec<LaneTicks>>,
+    lanes: Arc<std::sync::Mutex<Vec<LaneTicks>>>,
     chunk: usize,
 }
 
@@ -155,6 +155,44 @@ struct LaneTicks {
     episode: u64,
     /// The lane's last tick ended its episode, and no step or reset followed.
     ended: bool,
+}
+
+/// Counts a step of the lanes at `picked` that ended the episodes of the rows in `done`.
+fn note_step(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize], done: &[bool]) {
+    let mut ticks = lanes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (row, &lane) in picked.iter().enumerate() {
+        if let Some(lane) = ticks.get_mut(lane) {
+            lane.played += 1;
+            lane.episode = if lane.ended { 0 } else { lane.episode + 1 };
+            lane.ended = done.get(row).copied().unwrap_or(false);
+        }
+    }
+}
+
+/// Which of a step's `lanes` rows ended their episode.
+fn done_rows(step: &Step, lanes: usize) -> Vec<bool> {
+    (0..lanes)
+        .map(|row| {
+            step.terminated.get(row).copied().unwrap_or(false)
+                || step.truncated.get(row).copied().unwrap_or(false)
+        })
+        .collect()
+}
+
+/// An env call run on its own task, its panic an env failure.
+async fn joined<T>(
+    task: tokio::task::JoinHandle<Result<T, EnvironmentError>>,
+) -> Result<T, EnvironmentError> {
+    task.await.unwrap_or_else(|err| {
+        Err(EnvironmentError {
+            code: ErrorCode::Internal,
+            message: format!("the env's call panicked: {err}"),
+            is_recoverable: false,
+            class: None,
+        })
+    })
 }
 
 /// How long a played tick waits to be sent at most when the driver names no bound.
@@ -170,7 +208,7 @@ impl GymEnv {
             env,
             num_envs,
             tee: None,
-            lanes: std::sync::Mutex::new(vec![LaneTicks::default(); num_envs]),
+            lanes: Arc::new(std::sync::Mutex::new(vec![LaneTicks::default(); num_envs])),
             chunk: crate::clock::declared_env_chunk(&map.info.contract).unwrap_or(1) as usize,
             map,
         }
@@ -275,14 +313,7 @@ impl GymEnv {
     /// `lanes` (empty: every lane) played one tick, row `k` ending its episode when `done[k]`.
     /// A tick after an ended one is the env's own reset of that lane: its episode starts again.
     fn note_step(&self, lanes: &[u32], done: &[bool]) {
-        let mut ticks = self.ticks();
-        for (row, lane) in self.picked(lanes).into_iter().enumerate() {
-            if let Some(lane) = ticks.get_mut(lane) {
-                lane.played += 1;
-                lane.episode = if lane.ended { 0 } else { lane.episode + 1 };
-                lane.ended = done.get(row).copied().unwrap_or(false);
-            }
-        }
+        note_step(&self.lanes, &self.picked(lanes), done);
     }
 
     /// Whether a play of `lanes` from `start` continues them: their count is there, none ended
@@ -410,9 +441,10 @@ impl GymEnv {
             if chunk > 1 && self.episode_tick(&play.lanes).is_multiple_of(chunk as u64) {
                 let block = actions[offset..count.min(offset + chunk)].to_vec();
                 let planned = std::time::Instant::now();
-                let result = batch
-                    .hold(hold, out, self.env.plan(&play.lanes, block))
-                    .await;
+                let env = Arc::clone(&self.env);
+                let planning = play.lanes.clone();
+                let task = tokio::spawn(async move { env.plan(&planning, block).await });
+                let result = batch.hold(hold, out, joined(task)).await;
                 if let Some(err) = batch.failed.take() {
                     return Err(err);
                 }
@@ -423,10 +455,22 @@ impl GymEnv {
                 plan_ns = ns(planned.elapsed());
             }
             let called = std::time::Instant::now();
-            let stepping = self
-                .env
-                .step(&play.lanes, std::mem::take(&mut actions[offset]));
-            let stepped = batch.hold(hold, out, stepping).await;
+            let stepping = {
+                let env = Arc::clone(&self.env);
+                let ticks = Arc::clone(&self.lanes);
+                let picked = self.picked(&play.lanes);
+                let named = play.lanes.clone();
+                let action = std::mem::take(&mut actions[offset]);
+                // The step and its count run on their own task: a step that holds its thread
+                // never keeps this one from sending the ticks before it, and a play given up on
+                // mid-step still counts the step it finished.
+                tokio::spawn(async move {
+                    let step = env.step(&named, action).await?;
+                    note_step(&ticks, &picked, &done_rows(&step, picked.len()));
+                    Ok(step)
+                })
+            };
+            let stepped = batch.hold(hold, out, joined(stepping)).await;
             let completed = tokio::time::Instant::now();
             let step = match stepped {
                 Ok(step) => step,
@@ -439,13 +483,7 @@ impl GymEnv {
                 }
             };
             let user_ns = ns(called.elapsed()).map(|user| user + plan_ns.unwrap_or(0));
-            let done: Vec<bool> = (0..lanes)
-                .map(|row| {
-                    step.terminated.get(row).copied().unwrap_or(false)
-                        || step.truncated.get(row).copied().unwrap_or(false)
-                })
-                .collect();
-            self.note_step(&play.lanes, &done);
+            let done = done_rows(&step, lanes);
             if let Some(err) = batch.failed.take() {
                 return Err(err);
             }

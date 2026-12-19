@@ -47,6 +47,9 @@ pub(crate) struct Ticker {
     /// Step `n` (1-based) takes this long instead of `pause`.
     pub(crate) stall_at: Option<(u64, Duration)>,
     pub(crate) render_pause: Duration,
+    /// Step `n` (1-based) holds its thread this long without yielding, as an env computing
+    /// in one poll does.
+    pub(crate) holds_thread: Vec<(u64, Duration)>,
     pub(crate) fail_at: Option<u64>,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
@@ -65,6 +68,7 @@ impl Ticker {
             pause: Duration::ZERO,
             stall_at: None,
             render_pause: Duration::ZERO,
+            holds_thread: Vec::new(),
             fail_at: None,
             state: Mutex::new(vec![(0, 0.0); lanes as usize]),
             steps: AtomicU64::new(0),
@@ -154,6 +158,11 @@ impl Served for Ticker {
             _ => self.pause,
         };
         nap(pause).await;
+        if let Some(&(_, held)) = self.holds_thread.iter().find(|(at, _)| *at == next) {
+            let (gate, waiting) = std::sync::mpsc::channel::<()>();
+            let _ = waiting.recv_timeout(held);
+            drop(gate);
+        }
         let n = self.steps.fetch_add(1, Ordering::SeqCst) + 1;
         self.stepped.notify_waiters();
         if self.fail_at == Some(n) {
