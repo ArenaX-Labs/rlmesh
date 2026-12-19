@@ -329,14 +329,22 @@ impl GymEnv {
     async fn plan_ahead(&self, plan: LockstepPlan) -> Result<(), GymError> {
         let lanes = self.width("subset step", &plan.lanes, 0)?;
         let chunk = self.chunk.max(1) as u64;
-        let tick = self.episode_tick(&plan.lanes);
-        if plan.count == 0 || u64::from(plan.count) > chunk || !tick.is_multiple_of(chunk) {
+        let off = {
+            let ticks = self.ticks();
+            self.picked(&plan.lanes)
+                .into_iter()
+                .filter_map(|lane| ticks.get(lane).map(|ticks| ticks.episode))
+                .find(|tick| !tick.is_multiple_of(chunk))
+        };
+        if plan.count == 0 || u64::from(plan.count) > chunk || off.is_some() {
             return Err(refused(
                 ErrorCode::InvalidAction,
                 format!(
-                    "a plan of {} actions at tick {tick} of the episode: this env takes one \
-                     chunk of at most {chunk} at a time, from a tick that is a multiple of {chunk}",
-                    plan.count
+                    "a plan of {} actions{}: this env takes one chunk of at most {chunk} at a \
+                     time, for lanes whose episodes are all at a multiple of {chunk}",
+                    plan.count,
+                    off.map(|tick| format!(" for a lane at tick {tick} of its episode"))
+                        .unwrap_or_default()
                 ),
             ));
         }

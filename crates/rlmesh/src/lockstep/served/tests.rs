@@ -550,6 +550,38 @@ async fn a_chunking_env_gets_each_block_before_its_first_tick() {
 }
 
 #[tokio::test]
+async fn a_plan_is_refused_unless_every_lane_it_names_is_on_a_chunk_boundary() {
+    let mut toy = Ticker::new(2, 100);
+    toy.chunk = Some(3);
+    let env = Arc::new(toy);
+    let gym = served(Arc::clone(&env));
+    let mut lane1 = play(&gym, 0, &[1.0]);
+    lane1.lanes = vec![1];
+    gym.play(lane1, &mut Sent::default(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let plans = env.plans.lock().unwrap().len();
+    let plan = |lanes: Vec<u32>, count: u32| LockstepPlan {
+        commands: commands(&gym, &vec![1.0; count as usize * lanes.len()], lanes.len()),
+        lanes,
+        count,
+    };
+    for (lanes, count, why) in [
+        (vec![0, 1], 3, "lane 1 is at tick 1 of its episode"),
+        (vec![1, 0], 3, "in either order"),
+        (vec![0], 0, "no actions, on a boundary"),
+    ] {
+        assert!(gym.plan(plan(lanes, count)).await.is_err(), "{why}");
+    }
+    gym.plan(plan(vec![0], 3)).await.unwrap();
+    assert_eq!(
+        env.plans.lock().unwrap().len(),
+        plans + 1,
+        "only the valid plan reached the env"
+    );
+}
+
+#[tokio::test]
 async fn a_lane_scoped_play_counts_only_its_lanes() {
     let env = Arc::new(Ticker::new(3, 100));
     let gym = served(Arc::clone(&env));
