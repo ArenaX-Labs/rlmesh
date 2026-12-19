@@ -861,6 +861,59 @@ mod play {
         shutdown.cancel();
     }
 
+    fn step(gym: &GymEnv, lane: u32) -> Request {
+        Request::Step(rlmesh_session::wire::LockstepStep {
+            lanes: vec![lane],
+            commands: commands(gym, &[1.0], 1),
+            ..rlmesh_session::wire::LockstepStep::default()
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_single_tick_step_that_panics_fails_its_lanes_for_every_later_connection() {
+        let mut toy = Ticker::new(2, 1000);
+        toy.panics_at = Some(1);
+        let gym = served(Arc::new(Ticker::new(2, 1000)));
+        let binding = bind_env("127.0.0.1:0/step-panics", false).await.unwrap();
+        let address = binding.address();
+        let shutdown = CancellationToken::new();
+        tokio::spawn(binding.serve(Arc::new(toy), ServeOptions::default(), shutdown.clone()));
+        let driver = || async {
+            reach(&address, None, Duration::from_secs(10), false, None)
+                .await
+                .unwrap()
+                .expect("over the pair")
+        };
+
+        let first = driver().await;
+        reset(&first.link, vec![0]).await;
+        reset(&first.link, vec![1]).await;
+        let err = first
+            .link
+            .call(step(&gym, 0), None)
+            .await
+            .expect_err("the step panicked");
+        assert!(err.to_string().contains("panicked"), "{err}");
+        first.keep.expect("a hold").release().await;
+
+        let fresh = driver().await;
+        let refused = fresh
+            .link
+            .call(step(&gym, 0), None)
+            .await
+            .expect_err("lane 0's state is unknown");
+        assert!(
+            refused.to_string().contains("state is unknown"),
+            "{refused}"
+        );
+        fresh
+            .link
+            .call(step(&gym, 1), None)
+            .await
+            .expect("lane 1 is served");
+        shutdown.cancel();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_render_of_a_lane_waits_for_its_play_and_other_lanes_do_not() {
         let mut toy = Ticker::new(2, 1000);

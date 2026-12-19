@@ -169,7 +169,7 @@ struct LaneTicks {
     episode: u64,
     /// The lane's last tick ended its episode, and no step or reset followed.
     ended: bool,
-    /// A played step or plan of the lane panicked or was lost before it ended: its state is
+    /// A step, reset or plan of the lane panicked or was lost before it ended: its state is
     /// unknown, and every later call on it is refused.
     failed: bool,
 }
@@ -359,7 +359,7 @@ impl GymEnv {
         };
         match failed {
             Some(lane) => Err(GymError::Closed(format!(
-                "a played step or plan of lane {lane} panicked or was lost before it ended, so \
+                "a step, reset or plan of lane {lane} panicked or was lost before it ended, so \
                  its state is unknown: serve the env again"
             ))),
             None => Ok(()),
@@ -761,10 +761,22 @@ impl LockstepHandler for GymEnv {
     async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
         self.refuse_failed(request.lanes())?;
         let tee = self.tee.as_ref().map(|_| request.clone());
-        let reply = match request {
-            Request::Reset(reset) => self.reset(reset).await,
-            Request::Step(step) => self.step(&step).await,
+        let picked = self.picked(request.lanes());
+        let call = async {
+            match request {
+                Request::Reset(reset) => self.reset(reset).await,
+                Request::Step(step) => self.step(&step).await,
+            }
         };
+        let reply = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(call))
+            .await
+            .unwrap_or_else(|panic| {
+                fail(&self.lanes, &picked);
+                Err(GymError::Env(lost(format!(
+                    "panicked: {}",
+                    panic_text(panic.as_ref())
+                ))))
+            });
         if let (Some(tee), Some(request), Ok(reply)) = (&self.tee, tee, &reply) {
             tee.record(request, reply.clone());
         }
