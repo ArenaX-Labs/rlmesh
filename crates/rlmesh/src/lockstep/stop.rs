@@ -42,6 +42,22 @@ pub(crate) async fn drain(
     flushed.await
 }
 
+/// [`drain`], once the calls finished also waiting until `deadline` for what was answered to be
+/// recorded (`recorded`) while the answers leave, so a client's link that does not drain never
+/// costs the recording: whether the calls finished and the answers left.
+pub(crate) async fn drain_recorded(
+    idle: impl Future<Output = ()>,
+    busy: bool,
+    flushed: impl Future<Output = bool>,
+    recorded: impl Future<Output = ()>,
+    deadline: Instant,
+) -> bool {
+    if busy && tokio::time::timeout_at(deadline, idle).await.is_err() {
+        return false;
+    }
+    tokio::join!(flushed, by(deadline, recorded)).0
+}
+
 /// [`drain`] for calls that hold `order` for reading until they have handed their answer over.
 pub(crate) async fn drain_order(
     order: &RwLock<()>,
@@ -106,6 +122,26 @@ mod tests {
         assert!(
             !drain_order(&order, async { false }, deadline).await,
             "an answer that never left is not drained"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_records_what_was_answered_though_a_dead_clients_link_never_drains() {
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let recorded = std::sync::atomic::AtomicBool::new(false);
+        let link_never_drains = async {
+            tokio::time::sleep_until(deadline).await;
+            false
+        };
+        let record = async {
+            tokio::task::yield_now().await;
+            recorded.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        let drained = drain_recorded(async {}, false, link_never_drains, record, deadline).await;
+        assert!(!drained, "the link did not drain");
+        assert!(
+            recorded.load(std::sync::atomic::Ordering::SeqCst),
+            "the recording does not wait on the link"
         );
     }
 

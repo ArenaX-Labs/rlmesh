@@ -522,18 +522,16 @@ impl EnvBinding {
                 drop(announced);
                 ready.send_replace(Phase::Stopped);
                 let busy = !shared.admission.idle();
-                let drained = stop::drain(
+                let drained = stop::drain_recorded(
                     shared.admission.until_idle(),
                     busy,
                     serving.flush(deadline),
+                    handler.flush(),
                     deadline,
                 )
                 .await;
                 stop::by(deadline + CLOSE_GRACE, close_serving(serving)).await;
                 drop(listed);
-                if drained {
-                    stop::by(deadline, handler.flush()).await;
-                }
                 match ended {
                     stop::Ended::Failed(why) => Err(GymError::Closed(why)),
                     stop::Ended::Shutdown if !drained => Err(GymError::Timeout(within)),
