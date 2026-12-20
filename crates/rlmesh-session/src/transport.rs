@@ -686,14 +686,16 @@ impl Transport {
     /// links it can see.
     pub(crate) fn links_alive(&self) -> HashMap<ZenohId, std::time::Instant> {
         let mut alive = HashMap::new();
-        let Some(guard) = &self.guard else {
+        let Some(guard) = self.guard.as_ref().filter(|guard| guard.sees()) else {
             return alive;
         };
-        for (peer, local, remote) in self.tcp_links() {
-            if let Some(at) = guard.alive((local, remote)) {
-                let latest = alive.entry(peer).or_insert(at);
-                *latest = (*latest).max(at);
-            }
+        let links: Vec<_> = self
+            .tcp_links()
+            .map(|(peer, local, remote)| (peer, (local, remote)))
+            .collect();
+        for (peer, at) in guard.alive(links) {
+            let latest = alive.entry(peer).or_insert(at);
+            *latest = (*latest).max(at);
         }
         alive
     }

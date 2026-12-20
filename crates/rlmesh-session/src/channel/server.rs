@@ -504,21 +504,38 @@ impl Shared {
         });
     }
 
-    /// Runs what the core says is due, once each connection whose link `transport` saw moving
-    /// counts as heard then.
+    /// Runs what the core says is due. When a connection is due to fall idle, each connection
+    /// whose link `transport` saw moving first counts as heard then; the links are read outside
+    /// the state lock, and only then.
     fn tick(self: &Arc<Self>, transport: &Transport) {
-        let alive = transport.links_alive();
         let now = self.clock.now_ns();
+        let bound: Vec<(u32, ZenohId)> = {
+            let mut state = self.lock();
+            let due = state.core.peer_active(&[], self.hold_ns);
+            if due.is_some_and(|at| at <= now) {
+                let bound = state.links.bound.iter();
+                bound
+                    .map(|(generation, (zid, _))| (*generation, *zid))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        let seen: Vec<(u32, u64)> = if bound.is_empty() {
+            Vec::new()
+        } else {
+            let alive = transport.links_alive();
+            bound
+                .iter()
+                .filter_map(|(generation, zid)| {
+                    Some((*generation, self.clock.ns_at(*alive.get(zid)?)))
+                })
+                .collect()
+        };
         let mut state = self.lock();
-        let seen: Vec<(u32, u64)> = state
-            .links
-            .bound
-            .iter()
-            .filter_map(|(generation, (zid, _))| {
-                Some((*generation, self.clock.ns_at(*alive.get(zid)?)))
-            })
-            .collect();
-        state.core.peer_active(&seen, self.hold_ns);
+        if !seen.is_empty() {
+            state.core.peer_active(&seen, self.hold_ns);
+        }
         let mut events = state.core.tick(now);
         route(self, &mut state, &mut events, None);
     }

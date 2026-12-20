@@ -92,10 +92,22 @@ impl LinkGuard {
         })
     }
 
-    /// When the accepted link `ends` was last seen carrying bytes from its peer ([`Motion`]),
-    /// if it was.
-    pub(crate) fn alive(&self, ends: Ends) -> Option<Instant> {
-        last_moved(&self.alive, ends)
+    /// When each of `links` was last seen carrying bytes from its peer ([`Motion`]), for those
+    /// accepted links that were.
+    pub(crate) fn alive<K>(&self, links: impl IntoIterator<Item = (K, Ends)>) -> Vec<(K, Instant)> {
+        if !sys::SUPPORTED {
+            return Vec::new();
+        }
+        let alive = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
+        links
+            .into_iter()
+            .filter_map(|(key, ends)| Some((key, *alive.get(&ends)?)))
+            .collect()
+    }
+
+    /// Whether it can see its links at all.
+    pub(crate) fn sees(&self) -> bool {
+        sys::SUPPORTED
     }
 
     pub(crate) fn cut(&self, which: Cut) -> usize {
@@ -235,14 +247,6 @@ fn stalled(stall: &mut Option<Stall>, waiting: u64, taken: u64, now: Instant) ->
             false
         }
     }
-}
-
-fn last_moved(alive: &Mutex<HashMap<Ends, Instant>>, ends: Ends) -> Option<Instant> {
-    alive
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&ends)
-        .copied()
 }
 
 /// Records, for every link in one scan at `now`, whether its peer moved bytes to it, keeping
@@ -667,6 +671,9 @@ mod tests {
             received,
         };
         let alive = Mutex::default();
+        let last_moved = |alive: &Mutex<HashMap<Ends, Instant>>, ends| {
+            alive.lock().expect("lock").get(&ends).copied()
+        };
         let mut motions = HashMap::new();
         record_motion(
             &mut motions,

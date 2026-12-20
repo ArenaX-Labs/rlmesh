@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use rlmesh_session::channel::core::{
     Address, ChannelClient, ChannelServer, ClientConfig, ClientHandshake, Clients, Incoming,
-    QueryId, ServerConfig, ServerEvent,
+    Policy, QueryId, ServerConfig, ServerEvent,
 };
 use rlmesh_session::channel::{
     Answers, Call, DialOptions, Handler, ListenOptions, connect, listen,
@@ -289,5 +289,75 @@ async fn protection_cost_over_loopback() {
             }
         }
         println!("| {name} | {} |", row.join(" | "));
+    }
+}
+
+/// A model server's core holding `n` live connections, each its own client.
+fn shared_server(n: u32) -> ChannelServer {
+    let address = Address {
+        kind: ServerKind::Model,
+        ..address()
+    };
+    let server_key = StaticKeypair::generate(&mut OsRng).unwrap();
+    let public = *server_key.public();
+    let mut config = ServerConfig::new(address.clone(), Clients::Any);
+    config.policy = Policy::Shared { max: n as usize };
+    let mut server = ChannelServer::new(server_key, config);
+    for i in 0..n {
+        let client_key = StaticKeypair::generate(&mut OsRng).unwrap();
+        let name = ParticipantId::new(format!("driver{i}")).unwrap();
+        let (handshake, msg1) = ClientHandshake::start(
+            &mut OsRng,
+            &client_key,
+            &public,
+            ClientConfig::new(address.clone(), name),
+        )
+        .unwrap();
+        let answer = server.handshake(&mut OsRng, &msg1, 1);
+        let mut client = handshake.finish(&answer.reply, 1).unwrap();
+        let hello = client.hello(1).unwrap();
+        let events = server.receive(QueryId(u64::from(i)), hello.message, 1);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ServerEvent::Opened { .. }))
+        );
+    }
+    assert_eq!(server.live().len(), n as usize);
+    server
+}
+
+/// What a pair server's look at its connections' link motion costs inside its core, under the
+/// transport's lock, by how many connections it holds: one lookup per connection, the check
+/// that none is due to fall idle, and every connection's motion in one call.
+#[test]
+#[ignore = "a benchmark: run it with --release --ignored"]
+fn link_motion_through_the_server_core_by_connections() {
+    const HOLD: u64 = 60_000_000_000;
+    println!("server core, microseconds per server tick");
+    println!("| connections | one call per connection | none due | all in one call |");
+    println!("|---|---|---|---|");
+    for n in [1_u32, 32, 256] {
+        let mut server = shared_server(n);
+        let seen: Vec<(u32, u64)> = server.live().into_iter().map(|g| (g, 2)).collect();
+        let ticks = 200_000 / n;
+        let started = Instant::now();
+        for _ in 0..ticks {
+            for one in &seen {
+                std::hint::black_box(server.peer_active(std::slice::from_ref(one), HOLD));
+            }
+        }
+        let each = per_message(started.elapsed(), ticks);
+        let started = Instant::now();
+        for _ in 0..ticks {
+            std::hint::black_box(server.peer_active(&[], HOLD));
+        }
+        let none = per_message(started.elapsed(), ticks);
+        let started = Instant::now();
+        for _ in 0..ticks {
+            std::hint::black_box(server.peer_active(&seen, HOLD));
+        }
+        let all = per_message(started.elapsed(), ticks);
+        println!("| {n} | {each:.2} | {none:.2} | {all:.2} |");
     }
 }
