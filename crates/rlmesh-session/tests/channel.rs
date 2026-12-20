@@ -817,10 +817,10 @@ fn narrow_send(peer: SocketAddr, bytes: usize) -> std::os::fd::RawFd {
     socket
 }
 
-/// As above, but the caller gives up on the request long before it crosses: its bytes still
-/// hold back every keep-alive for longer than the idle timeout, and the client, waiting on no
-/// answer, still holds the connection while its link moves. Once they cross the connection
-/// answers again.
+/// As above, the throttle taking 64 KiB more, but the caller gives up on the request long
+/// before it crosses: its bytes still hold back every keep-alive and the cancel for longer than
+/// the idle timeout, and the client, waiting on no answer, still holds the connection while its
+/// link moves. Once they cross the connection answers again.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_given_up_on_while_it_waits_on_its_socket_keeps_the_connection() {
@@ -833,7 +833,7 @@ async fn a_request_given_up_on_while_it_waits_on_its_socket_keeps_the_connection
     )
     .await
     .unwrap();
-    let proxy = Throttle::narrow(serving.address().unwrap().base, RATE, 16 << 10).await;
+    let proxy = Throttle::narrow(serving.address().unwrap().base, RATE, 64 << 10).await;
     let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
         .await
         .unwrap();
@@ -851,10 +851,9 @@ async fn a_request_given_up_on_while_it_waits_on_its_socket_keeps_the_connection
         "{answer:?}"
     );
     queued.expect("more than three quarters of the idle timeout's link waited on the socket");
-    until(IDLE * 4, || waiting(socket) == 0)
-        .await
-        .expect("the request crosses");
+    let crossed = until(IDLE * 4, || waiting(socket) == 0).await;
     assert!(client.is_open(), "the client held the connection");
+    crossed.expect("the request crosses");
     assert_eq!(serving.live(), vec![client.generation()]);
     let answer = client.call(step(2, Bytes::new())).await.unwrap();
     assert_eq!(frame(&answer).as_ref(), b"ok");
