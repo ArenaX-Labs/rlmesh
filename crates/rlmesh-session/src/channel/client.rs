@@ -46,7 +46,7 @@ const HANDSHAKE_ASK: Duration = Duration::from_secs(2);
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The wait before the first retry of a request whose replies ended early; doubled after.
 const RETRY_BACKOFF: Duration = Duration::from_millis(50);
-/// How often a client samples its link to the server while a request is in flight.
+/// How often a client samples its link to the server while it waits on an answer from it.
 const LINK_SAMPLE: Duration = Duration::from_millis(250);
 
 /// How [`connect`](super::connect) dials.
@@ -235,6 +235,8 @@ struct State {
     core: ChannelClient,
     requests: HashMap<u64, Request>,
     mailboxes: Vec<Arc<Mailbox>>,
+    /// When it last took an authenticated reply.
+    replied_ns: u64,
 }
 
 /// What a query's callback hands the receiver, in the order Zenoh delivers it.
@@ -283,7 +285,7 @@ struct Inner {
     /// Cancels every call query of the connection at once, when it ends.
     queries: Queries,
     wake: Arc<Notify>,
-    /// Its link to the server, watched while a request is in flight, where it can be seen.
+    /// Its link to the server, where it can be seen.
     probe: Mutex<Option<LinkProbe>>,
     transport: Transport,
     owned: bool,
@@ -411,7 +413,11 @@ impl Inner {
     fn take(self: &Arc<Self>, call: Option<u64>, inbound: InboundReply) {
         let now = self.clock.now_ns();
         let mut state = self.lock();
-        match state.core.take(inbound, now) {
+        let taken = state.core.take(inbound, now);
+        if taken.is_ok() {
+            state.replied_ns = now;
+        }
+        match taken {
             Ok(Incoming::Reply {
                 request_id,
                 last,
@@ -466,15 +472,25 @@ impl Inner {
         }
     }
 
-    /// Whether its link to the server is watched now: it can be seen and a request is in
-    /// flight.
-    fn watching(&self) -> bool {
-        !self.lock().requests.is_empty()
-            && self
-                .probe
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some()
+    /// When its link to the server is watched from: a quarter of the idle timeout after the
+    /// last authenticated reply, when a keep-alive waits for its acknowledgement. A request,
+    /// cancel or keep-alive still crossing the link, its own or one given up on, holds back
+    /// every reply behind it. `None` when the link cannot be seen or the connection is closed.
+    fn watched_from(&self) -> Option<u64> {
+        if self
+            .probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+        {
+            return None;
+        }
+        let state = self.lock();
+        let quarter = u64::try_from((self.idle / 4).as_nanos()).unwrap_or(u64::MAX);
+        state
+            .core
+            .is_open()
+            .then(|| state.replied_ns.saturating_add(quarter))
     }
 
     /// Samples its link to the server: one seen moving counts as the server heard from then,
@@ -849,8 +865,10 @@ async fn keep(inner: Weak<Inner>) {
     loop {
         let Some((at, wake)) = inner.upgrade().and_then(|inner| {
             let mut at = inner.clock.instant(inner.lock().core.next_deadline()?);
-            if inner.watching() {
-                at = at.min(tokio::time::Instant::now() + LINK_SAMPLE);
+            if let Some(from) = inner.watched_from() {
+                let from = inner.clock.instant(from);
+                let now = tokio::time::Instant::now();
+                at = at.min(if from <= now { now + LINK_SAMPLE } else { from });
             }
             Some((at, inner.wake.clone()))
         }) else {
@@ -863,7 +881,10 @@ async fn keep(inner: Weak<Inner>) {
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        if inner.watching() {
+        if inner
+            .watched_from()
+            .is_some_and(|from| from <= inner.clock.now_ns())
+        {
             inner.watch_link();
         }
         inner.tick().await;
@@ -1147,6 +1168,7 @@ impl Connection {
                 core,
                 requests: HashMap::new(),
                 mailboxes: Vec::new(),
+                replied_ns: clock.now_ns(),
             }),
             calls: tokio::sync::Mutex::new(()),
             events,

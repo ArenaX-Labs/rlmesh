@@ -791,15 +791,7 @@ async fn a_request_waiting_on_its_socket_longer_than_the_idle_timeout_keeps_the_
     let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
         .await
         .unwrap();
-    let socket = socket_to(proxy.address).expect("the client's socket to the link");
-    {
-        // SAFETY: borrowed for one call while the connection holds the socket.
-        #[allow(unsafe_code)]
-        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(socket) };
-        socket2::SockRef::from(&fd)
-            .set_send_buffer_size(200 << 10)
-            .unwrap();
-    }
+    let socket = narrow_send(proxy.address, 200 << 10);
     let behind = usize::try_from(IDLE.as_millis()).unwrap() * RATE * 3 / 4 / 1000;
     let (answer, queued) = tokio::join!(
         client.call(step(1, Bytes::from(vec![7_u8; 1 << 20]))),
@@ -809,6 +801,63 @@ async fn a_request_waiting_on_its_socket_longer_than_the_idle_timeout_keeps_the_
     assert_eq!(frame(&answer.unwrap()).as_ref(), b"ok");
     assert_eq!(serving.live(), vec![client.generation()]);
     assert!(client.is_open());
+}
+
+/// A client whose own send buffer is `bytes`, whatever the kernel's defaults, on its socket to
+/// `peer`.
+#[cfg(target_os = "linux")]
+fn narrow_send(peer: SocketAddr, bytes: usize) -> std::os::fd::RawFd {
+    let socket = socket_to(peer).expect("the client's socket to the link");
+    // SAFETY: borrowed for one call while the connection holds the socket.
+    #[allow(unsafe_code)]
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(socket) };
+    socket2::SockRef::from(&fd)
+        .set_send_buffer_size(bytes)
+        .unwrap();
+    socket
+}
+
+/// As above, but the caller gives up on the request long before it crosses: its bytes still
+/// hold back every keep-alive for longer than the idle timeout, and the client, waiting on no
+/// answer, still holds the connection while its link moves. Once they cross the connection
+/// answers again.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_given_up_on_while_it_waits_on_its_socket_keeps_the_connection() {
+    const RATE: usize = 80 << 10;
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
+        options(),
+    )
+    .await
+    .unwrap();
+    let proxy = Throttle::narrow(serving.address().unwrap().base, RATE, 16 << 10).await;
+    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    let socket = narrow_send(proxy.address, 200 << 10);
+    let behind = usize::try_from(IDLE.as_millis()).unwrap() * RATE * 3 / 4 / 1000;
+    let (answer, queued) = tokio::join!(
+        client.call_within(
+            step(1, Bytes::from(vec![7_u8; 1 << 20])),
+            Duration::from_millis(500)
+        ),
+        until(IDLE, || waiting(socket) > behind)
+    );
+    assert!(
+        matches!(answer, Err(Error::Channel(ChannelError::TimedOut { .. }))),
+        "{answer:?}"
+    );
+    queued.expect("more than three quarters of the idle timeout's link waited on the socket");
+    until(IDLE * 4, || waiting(socket) == 0)
+        .await
+        .expect("the request crosses");
+    assert!(client.is_open(), "the client held the connection");
+    assert_eq!(serving.live(), vec![client.generation()]);
+    let answer = client.call(step(2, Bytes::new())).await.unwrap();
+    assert_eq!(frame(&answer).as_ref(), b"ok");
 }
 
 /// A client whose own tasks stop while its Zenoh keeps the link up: its link carries only
