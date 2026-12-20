@@ -214,7 +214,7 @@ A runner relies on these rules:
 
 ## The previous-release test
 
-`test:python:wire-previous` installs the last release from PyPI and serves an env on each side for the other to drive. `test:ci` runs it, so every pull request checks it; `test` does not, so the inner loop stays offline. It needs network access to PyPI and fails, quoting uv's error, when it cannot install the release. When the session wire revision has changed since, both refuse each other by name over a robot session; on the env path, each side that can tell names both revisions (a release from before the pair channel cannot, so the env server it dials logs them). When the pair revision has changed, both refuse each other by name on the env path, and when only the session wire revision has, the env path connects. It skips when neither revision has changed.
+`test:python:wire-previous` installs the last release from PyPI and serves an env on each side for the other to drive. `test:ci` runs it, so every pull request checks it; `test` does not, so the inner loop stays offline. It needs network access to PyPI and fails, quoting uv's error, when it cannot install the release. When the session wire revision has changed since, both refuse each other by name over a robot session; on the env path, each side that can tell names both revisions (a release from before the pair channel cannot, so the env server it dials logs its own revision and the last one before the pair). When the pair revision has changed, both refuse each other by name on the env path, and when only the session wire revision has, the env path connects. It skips when neither revision has changed.
 
 ## When check:parity or conformance fails
 

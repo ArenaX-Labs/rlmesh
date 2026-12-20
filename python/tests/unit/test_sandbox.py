@@ -523,8 +523,12 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
 
 
 _OLDER_HOST = (
-    "participant driver-1 speaks session wire revision 3 (a later pre-release); "
+    "participant driver-1 speaks session wire revision 4 (a later pre-release); "
     "this host speaks revision 2 (declared editions); rebuild both from the same release"
+)
+_UNRELEASED_HOST = (
+    "participant driver-1 speaks session wire revision 4 (a later pre-release); "
+    "this host speaks revision 3 (no lobby); rebuild both from the same release"
 )
 
 
@@ -532,6 +536,9 @@ _OLDER_HOST = (
     "refusal",
     [
         rlmesh.ProtocolException(f"refused by the host: Incompatible: {_OLDER_HOST}"),
+        rlmesh.ProtocolException(
+            f"refused by the host: Incompatible: {_UNRELEASED_HOST}"
+        ),
         rlmesh.ProtocolException(
             "the model server refused a dial for model 'model': "
             + _OLDER_HOST.replace("driver-1", "probe-1")

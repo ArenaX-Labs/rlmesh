@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[3]
 VERSION_RS = "crates/rlmesh-protocol/src/wire/version.rs"
 WIRE = re.compile(r"pub const WIRE_REVISION: u32 = (\d+);")
 PAIR = re.compile(r"pub const PAIR_REVISION: u32 = (\d+);")
+PAIR_SINCE = re.compile(r"pub const PAIR_SINCE_WIRE_REVISION: u32 = (\d+);")
 ADVICE = "rebuild both from the same release"
 
 pytestmark = pytest.mark.timeout(300)
@@ -48,6 +49,7 @@ else:
 class Revisions:
     wire: int
     pair: int | None
+    pair_since: int | None = None
 
 
 @dataclass(frozen=True)
@@ -91,9 +93,12 @@ def previous(tmp_path_factory: pytest.TempPathFactory) -> Previous:
     released = Revisions(wire, _at_tag(tag, PAIR, "PAIR_REVISION"))
     source = (ROOT / VERSION_RS).read_text(encoding="utf-8")
     current_wire, current_pair = WIRE.search(source), PAIR.search(source)
-    assert current_wire and current_pair
-    current = Revisions(int(current_wire.group(1)), int(current_pair.group(1)))
-    if released == current:
+    pair_since = PAIR_SINCE.search(source)
+    assert current_wire and current_pair and pair_since
+    current = Revisions(
+        int(current_wire.group(1)), int(current_pair.group(1)), int(pair_since.group(1))
+    )
+    if (released.wire, released.pair) == (current.wire, current.pair):
         pytest.skip(f"{tag} speaks this tree's revisions {current}")
     venv = tmp_path_factory.mktemp("previous") / "venv"
     subprocess.run(["uv", "venv", "-q", "-p", "3.11", str(venv)], check=True)
@@ -184,10 +189,18 @@ def test_a_previous_release_and_this_tree_name_both_revisions_on_the_env_path(
         assert outcome.startswith("REFUSED"), outcome
         _names_both(outcome, "revision", released.wire, current.wire)
         # A release from before the pair waits for a session host and cannot say why; the
-        # server it dialled says so.
+        # server it dialled says so, naming its own revision and the last one before the pair.
+        assert current.pair_since is not None and released.wire < current.pair_since
         outcome, log = _session(sys.executable, old, tmp_path, connect_timeout=5)
         assert outcome.startswith("REFUSED"), outcome
-        _names_both(log, "revision", released.wire, current.wire)
+        before = current.pair_since - 1
+        for named in (
+            f"session wire revision {current.wire}",
+            f"session wire revision {before} (",
+            "or earlier dials it as a robot session",
+            ADVICE,
+        ):
+            assert named in log, log
     elif released.pair != current.pair:
         for host, client in ((old, sys.executable), (sys.executable, old)):
             outcome, _ = _session(host, client, tmp_path)

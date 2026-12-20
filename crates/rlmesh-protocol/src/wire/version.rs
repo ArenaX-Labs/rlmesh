@@ -29,7 +29,7 @@ pub const SPEC_VERSION: u32 = 1;
 /// pre-release speaks, so two builds of one version that cannot talk say so
 /// instead of timing out. Bumped on any wire-breaking change before 0.2.0
 /// freezes the protocol, frozen from then on. 0 on the wire means absent.
-pub const WIRE_REVISION: u32 = 3;
+pub const WIRE_REVISION: u32 = 4;
 
 /// This build's pair channel revision: sent in a pair `HandshakeRequest` and
 /// `HandshakeAccept`, separate from [`WIRE_REVISION`] so the session can change
@@ -37,9 +37,9 @@ pub const WIRE_REVISION: u32 = 3;
 /// naming both. Frozen at 0.2.0.
 pub const PAIR_REVISION: u32 = 1;
 
-/// The first session wire revision whose releases serve an env on the pair channel. A driver
+/// The first session wire revision whose builds serve an env on the pair channel. A driver
 /// on an earlier one dials a served env as a robot session and waits for its host.
-pub const PAIR_SINCE_WIRE_REVISION: u32 = 3;
+pub const PAIR_SINCE_WIRE_REVISION: u32 = 4;
 
 /// The workflow editions this build knows, oldest first: the names a participant can declare.
 pub const WORKFLOW_EDITIONS: &[&str] = &["2026.12"];
@@ -49,6 +49,7 @@ const REVISIONS: &[&str] = &[
     "negotiated editions: 0.2.0-alpha.1",
     "declared editions: 0.2.0-alpha.2 to 0.2.0-alpha.7",
     "no lobby",
+    "the pair channel",
 ];
 
 /// What wire revision `revision` is (`"one port"`).
@@ -245,37 +246,63 @@ mod tests {
             host_revision_mismatch("the host at 10.0.0.2:7500", 0).as_deref(),
             Some(
                 "the host at 10.0.0.2:7500 speaks session wire revision 0 (four ports: an earlier \
-                 0.2 pre-release); this build speaks revision 3 (no lobby); rebuild both from the \
-                 same release"
+                 0.2 pre-release); this build speaks revision 4 (the pair channel); rebuild both \
+                 from the same release"
+            )
+        );
+        assert_eq!(
+            host_revision_mismatch("the host at 10.0.0.2:7500", 3).as_deref(),
+            Some(
+                "the host at 10.0.0.2:7500 speaks session wire revision 3 (no lobby); this build \
+                 speaks revision 4 (the pair channel); rebuild both from the same release"
             )
         );
         assert!(participant_revision_mismatch("eye-3", 0).is_some());
         assert_eq!(participant_revision_mismatch("eye-3", WIRE_REVISION), None);
         assert_eq!(
-            participant_revision_mismatch("eye-3", 4).as_deref(),
+            participant_revision_mismatch("eye-3", 2).as_deref(),
             Some(
-                "participant eye-3 speaks session wire revision 4 (a later pre-release); this \
-                 host speaks revision 3 (no lobby); rebuild both from the same release"
+                "participant eye-3 speaks session wire revision 2 (declared editions: \
+                 0.2.0-alpha.2 to 0.2.0-alpha.7); this host speaks revision 4 (the pair \
+                 channel); rebuild both from the same release"
+            )
+        );
+        assert_eq!(
+            participant_revision_mismatch("eye-3", 5).as_deref(),
+            Some(
+                "participant eye-3 speaks session wire revision 5 (a later pre-release); this \
+                 host speaks revision 4 (the pair channel); rebuild both from the same release"
             )
         );
     }
 
     #[test]
     fn every_revision_mismatch_reads_as_one_and_nothing_else_does() {
-        let mismatches = [
-            host_revision_mismatch("the host at 10.0.0.2:7500", 2),
-            participant_revision_mismatch("eye-3", 4),
+        let mut mismatches = vec![
             pair_revision_mismatch("client driver-1", 2, "server env"),
             pair_revision_mismatch("server env", 0, "this build"),
-            Some(
-                "participant driver-c4264ae8 speaks session wire revision 3 (a later \
-                 pre-release); this host speaks revision 2 (declared editions); rebuild both \
-                 from the same release"
-                    .to_string(),
-            ),
         ];
+        for older in [2, 3] {
+            mismatches.push(host_revision_mismatch("the host at 10.0.0.2:7500", older));
+            mismatches.push(participant_revision_mismatch("eye-3", older));
+        }
+        let mut mismatches: Vec<String> = mismatches
+            .into_iter()
+            .map(|m| m.expect("a mismatch"))
+            .collect();
+        // As builds on revisions 2 and 3 word a refusal of this one.
+        for (older, name) in [(2, "declared editions"), (3, "no lobby")] {
+            mismatches.push(format!(
+                "participant driver-c4264ae8 speaks session wire revision 4 (a later \
+                 pre-release); this host speaks revision {older} ({name}); rebuild both from the \
+                 same release"
+            ));
+            mismatches.push(format!(
+                "the host at 10.0.0.2:7500 speaks session wire revision 4 (a later pre-release); \
+                 this build speaks revision {older} ({name}); rebuild both from the same release"
+            ));
+        }
         for message in mismatches {
-            let message = message.expect("a mismatch");
             assert!(names_revision_mismatch(&message), "{message}");
         }
         assert_eq!(
@@ -293,14 +320,22 @@ mod tests {
     }
 
     #[test]
+    fn this_build_names_every_earlier_revision_and_none_as_later() {
+        for earlier in 0..WIRE_REVISION {
+            assert_ne!(wire_revision_name(earlier), "a later pre-release");
+        }
+        assert_eq!(wire_revision_name(WIRE_REVISION), "the pair channel");
+        assert_eq!(wire_revision_name(WIRE_REVISION + 1), "a later pre-release");
+    }
+
+    #[test]
     fn a_session_participant_at_a_pair_server_hears_both_revisions() {
         assert_eq!(
             session_participant_at_pair("driver-1", "env", crate::wire::ServerKind::Env),
             "participant driver-1 waits here for a robot session's host, but env serves an env \
-             on the pair channel, on pair revision 1 and session wire revision 3 (no lobby): a \
-             driver on session wire revision 2 (declared editions: 0.2.0-alpha.2 to \
-             0.2.0-alpha.7) or earlier dials it as a robot session and times out; rebuild both \
-             from the same release"
+             on the pair channel, on pair revision 1 and session wire revision 4 (the pair \
+             channel): a driver on session wire revision 3 (no lobby) or earlier dials it as a \
+             robot session and times out; rebuild both from the same release"
         );
     }
 
