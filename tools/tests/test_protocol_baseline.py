@@ -109,7 +109,9 @@ def fake_git(refs: dict[str, dict[str, Any]]) -> Callable[..., str]:
             return "base\n"
         if args[0] == "show":
             ref, path = args[1].split(":", 1)
-            if path == protocol_baseline.WIRE_VERSION:
+            if path.endswith("/src/wire/version.rs"):
+                if path != refs[ref].get("version_at", protocol_baseline.WIRE_VERSION):
+                    raise subprocess.CalledProcessError(128, ["git", *args])
                 return VERSION.format(refs[ref]["revision"])
             assert path == protocol_baseline.CRYPTO_VECTORS
             if "crypto" not in refs[ref]:
@@ -172,6 +174,32 @@ def test_a_second_wire_change_after_a_bump_needs_its_own(tmp_path: Path) -> None
         errors = protocol_baseline._unbumped_wire_change(root, entry, git, "main")
         assert bool(errors) == refused, (current, base, errors)
         assert all("since the base main (v/model.txt)" in e for e in errors), errors
+
+
+def test_a_reference_from_before_the_crate_rename_is_read_at_the_old_path(
+    tmp_path: Path,
+) -> None:
+    old = "crates/rlmesh-session-core/src/wire/version.rs"
+    git = fake_git(
+        {
+            "v0.2.0-alpha.2": {
+                "revision": 3,
+                "version_at": old,
+                "proto": ["p/session.proto"],
+            },
+            "base": {"revision": 3, "version_at": old, "proto": ["p/session.proto"]},
+        }
+    )
+    errors = protocol_baseline._unbumped_wire_change(
+        tree(tmp_path, 3), {"proto": "p"}, git
+    )
+    assert len(errors) == 2, errors
+    assert (
+        "since v0.2.0-alpha.2 (p/session.proto) but WIRE_REVISION is still 3"
+        in errors[0]
+    )
+    assert "since the base base (p/session.proto)" in errors[1]
+    assert all(protocol_baseline.WIRE_VERSION in e for e in errors), errors
 
 
 def test_the_base_defaults_to_the_merge_base_with_origin_main(tmp_path: Path) -> None:

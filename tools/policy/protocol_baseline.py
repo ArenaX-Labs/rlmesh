@@ -33,6 +33,8 @@ import registry
 RESERVED_RE = re.compile(r"(?:^|[{};])\s*reserved\b")
 WIRE_REVISION_RE = re.compile(r"pub const WIRE_REVISION: u32 = (\d+);")
 WIRE_VERSION = "crates/rlmesh-protocol/src/wire/version.rs"
+# Where WIRE_VERSION lived before, newest first: an older ref keeps the constant there.
+EARLIER_WIRE_VERSIONS = ("crates/rlmesh-session-core/src/wire/version.rs",)
 WIRE_VECTORS = "crates/rlmesh-protocol/tests/vectors/wire"
 CRYPTO_VECTORS = "crates/rlmesh-protocol/tests/vectors/crypto.json"
 
@@ -244,10 +246,12 @@ def _wire_changes(root: Path, entry: dict, git: Git, ref: str) -> list[str]:
 
 
 def _revision_at(git: Git, ref: str) -> int | None:
-    try:
-        return _wire_revision(git("show", f"{ref}:{WIRE_VERSION}"))
-    except subprocess.CalledProcessError:
-        return None
+    for path in (WIRE_VERSION, *EARLIER_WIRE_VERSIONS):
+        try:
+            return _wire_revision(git("show", f"{ref}:{path}"))
+        except subprocess.CalledProcessError:
+            continue
+    return None
 
 
 def _unbumped_wire_change(
