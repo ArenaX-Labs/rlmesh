@@ -7,6 +7,9 @@
 //! [`LINK_STALL`] while its peer acknowledged neither what waited at first nor
 //! [`STALL_PROGRESS`] bytes. A slow or idle link acknowledges far more than that.
 //!
+//! The same scan tells a peer that is still taking or sending bytes from one that went
+//! quiet: [`LinkGuard::alive`] for an accepted link, [`LinkProbe`] for a dialled one.
+//!
 //! The scan runs on Linux (`/proc/self/fd`, `TCP_INFO`) and macOS (`/dev/fd`,
 //! `TCP_CONNECTION_INFO`). On Linux listening sockets also carry a `TCP_USER_TIMEOUT` of
 //! `LINK_SILENCE`, inherited by accepted sockets. Elsewhere the guard cuts nothing, and only
@@ -14,8 +17,9 @@
 //!
 //! [`Transport::close`]: super::Transport::close
 
-use std::collections::HashMap;
-use std::sync::mpsc;
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, warn};
@@ -26,10 +30,16 @@ pub(crate) const STALL_PROGRESS: u64 = 1024;
 const DRAIN_POLL: Duration = Duration::from_millis(10);
 #[cfg(target_os = "linux")]
 pub(crate) const LINK_SILENCE: Duration = Duration::from_secs(2);
+/// What a link must move, both ways together, over [`MOTION_WINDOW`] to [`MOTION_WINDOW`]
+/// twice for its peer to count as alive: an idle link's keep-alives move a few hundred bytes.
+pub(crate) const MOTION_BYTES: u64 = 4096;
+pub(crate) const MOTION_WINDOW: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub(crate) struct LinkGuard {
     ports: Vec<u16>,
+    /// Each accepted link's peer, and when the link was last seen moving.
+    alive: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
     /// Dropped to stop the thread.
     _stop: mpsc::Sender<()>,
 }
@@ -51,21 +61,40 @@ impl LinkGuard {
             return None;
         }
         let (stop, stopped) = mpsc::channel();
+        let alive = Arc::default();
         if !sys::SUPPORTED {
-            return Some(Self { ports, _stop: stop });
+            return Some(Self {
+                ports,
+                alive,
+                _stop: stop,
+            });
         }
         sys::bound_silent_links(&ports);
         let watched = ports.clone();
+        let seen = Arc::clone(&alive);
         let spawned = std::thread::Builder::new()
             .name("rlmesh-links".into())
-            .spawn(move || watch(&watched, &stopped));
+            .spawn(move || watch(&watched, &seen, &stopped));
         match spawned {
             Ok(_) => debug!(?ports, "watching accepted links"),
             Err(err) => {
                 warn!(%err, "no thread to watch links: a peer that stops reading is not cut")
             }
         }
-        Some(Self { ports, _stop: stop })
+        Some(Self {
+            ports,
+            alive,
+            _stop: stop,
+        })
+    }
+
+    /// When the accepted link from `peer` was last seen moving ([`Motion`]), if it was.
+    pub(crate) fn alive(&self, peer: SocketAddr) -> Option<Instant> {
+        self.alive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&peer)
+            .copied()
     }
 
     pub(crate) fn cut(&self, which: Cut) -> usize {
@@ -116,11 +145,67 @@ struct Link {
     fd: i32,
     /// Tells this socket from a later one on the same descriptor.
     key: sys::Key,
-    peer: Option<std::net::SocketAddr>,
+    peer: Option<SocketAddr>,
     /// Bytes sent but unacknowledged, or not sent yet.
     waiting: u64,
     /// A count that grows as the peer takes bytes.
     taken: u64,
+    /// Bytes received from the peer.
+    received: u64,
+}
+
+/// Whether a link moves: what it carried both ways, sampled now and then.
+#[derive(Debug, Default)]
+pub(crate) struct Motion {
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl Motion {
+    /// Records that the link had carried `moved` bytes by `now`: the start of a window of
+    /// [`MOTION_WINDOW`] to twice that, ending now, over which it carried [`MOTION_BYTES`].
+    pub(crate) fn observe(&mut self, now: Instant, moved: u64) -> Option<Instant> {
+        self.samples
+            .retain(|(at, _)| now.saturating_duration_since(*at) <= MOTION_WINDOW * 2);
+        let base = self
+            .samples
+            .iter()
+            .rev()
+            .find(|(at, _)| now.saturating_duration_since(*at) >= MOTION_WINDOW)
+            .copied();
+        if let Some((from, _)) = base {
+            self.samples.retain(|(at, _)| *at >= from);
+        }
+        self.samples.push_back((now, moved));
+        base.filter(|(_, carried)| moved.saturating_sub(*carried) >= MOTION_BYTES)
+            .map(|(at, _)| at)
+    }
+}
+
+/// A dialled TCP link, found by its two addresses, watched for [`Motion`].
+#[derive(Debug)]
+pub(crate) struct LinkProbe {
+    fd: i32,
+    key: sys::Key,
+    motion: Motion,
+}
+
+impl LinkProbe {
+    /// The process's connected socket from `local` to `peer`, where the scan can see it.
+    pub(crate) fn find(local: SocketAddr, peer: SocketAddr) -> Option<Self> {
+        let (fd, key) = sys::connected(local, peer)?;
+        Some(Self {
+            fd,
+            key,
+            motion: Motion::default(),
+        })
+    }
+
+    /// Samples the link at `now`: when it was last seen moving, if it was; `None` too once
+    /// its socket is gone.
+    pub(crate) fn sample(&mut self, now: Instant) -> Option<Instant> {
+        let (_, taken, received) = sys::sample(self.fd, &self.key)?;
+        self.motion.observe(now, taken.saturating_add(received))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -150,13 +235,24 @@ fn stalled(stall: &mut Option<Stall>, waiting: u64, taken: u64, now: Instant) ->
     }
 }
 
-fn watch(ports: &[u16], stop: &mpsc::Receiver<()>) {
+fn watch(ports: &[u16], alive: &Mutex<HashMap<SocketAddr, Instant>>, stop: &mpsc::Receiver<()>) {
     let mut stalls: HashMap<sys::Key, Option<Stall>> = HashMap::new();
+    let mut motions: HashMap<sys::Key, Motion> = HashMap::new();
     let mut quiet = crate::quiet::Quiet::default();
     while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(SCAN) {
         let now = Instant::now();
         let mut seen = HashMap::with_capacity(stalls.len());
+        let mut moving = HashMap::with_capacity(motions.len());
+        let mut peers = HashMap::with_capacity(motions.len());
+        let mut present = Vec::with_capacity(motions.len());
         for link in sys::accepted(ports) {
+            present.extend(link.peer);
+            let mut motion = motions.remove(&link.key).unwrap_or_default();
+            let moved = motion.observe(now, link.taken.saturating_add(link.received));
+            if let (Some(peer), Some(at)) = (link.peer, moved) {
+                peers.insert(peer, at);
+            }
+            moving.insert(link.key, motion);
             let mut stall = stalls.get(&link.key).copied().flatten();
             let since = stall.map(|s| s.since);
             if stalled(&mut stall, link.waiting, link.taken, now) {
@@ -182,6 +278,10 @@ fn watch(ports: &[u16], stop: &mpsc::Receiver<()>) {
             seen.insert(link.key, stall);
         }
         stalls = seen;
+        motions = moving;
+        let mut alive = alive.lock().unwrap_or_else(PoisonError::into_inner);
+        alive.retain(|peer, _| present.contains(peer));
+        alive.extend(peers);
     }
 }
 
@@ -297,9 +397,11 @@ mod sys {
         Some((fd, local(fd), peer(fd)))
     }
 
+    /// Bytes waiting, a count that grows as the peer takes bytes, and bytes received.
     #[cfg(target_os = "linux")]
-    fn counters(fd: RawFd) -> Option<(u64, u64)> {
+    fn counters(fd: RawFd) -> Option<(u64, u64, u64)> {
         const BYTES_ACKED: usize = 120;
+        const BYTES_RECEIVED: usize = 128;
         let mut info = [0_u8; 256];
         let mut len = info.len() as libc::socklen_t;
         // SAFETY: `info` is valid for `len` bytes.
@@ -312,20 +414,22 @@ mod sys {
                 &raw mut len,
             )
         } == 0;
-        if !ok || (len as usize) < BYTES_ACKED + 8 {
+        if !ok || (len as usize) < BYTES_RECEIVED + 8 {
             return None;
         }
         let acked = u64::from_ne_bytes(info[BYTES_ACKED..BYTES_ACKED + 8].try_into().ok()?);
+        let received =
+            u64::from_ne_bytes(info[BYTES_RECEIVED..BYTES_RECEIVED + 8].try_into().ok()?);
         let mut waiting: libc::c_int = 0;
         // SAFETY: SIOCOUTQ writes one int.
         if unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &raw mut waiting) } != 0 {
             return None;
         }
-        Some((u64::try_from(waiting).unwrap_or(0), acked))
+        Some((u64::try_from(waiting).unwrap_or(0), acked, received))
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn counters(fd: RawFd) -> Option<(u64, u64)> {
+    fn counters(fd: RawFd) -> Option<(u64, u64, u64)> {
         // SAFETY: an all-zero `tcp_connection_info` is valid.
         let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
         let mut len = size_of::<libc::tcp_connection_info>() as libc::socklen_t;
@@ -344,6 +448,7 @@ mod sys {
                 u64::from(info.tcpi_snd_sbbytes),
                 info.tcpi_txbytes
                     .saturating_sub(info.tcpi_txretransmitbytes),
+                info.tcpi_rxbytes,
             )
         })
     }
@@ -356,16 +461,32 @@ mod sys {
                     return None;
                 }
                 let key = key(fd)?;
-                let (waiting, taken) = counters(fd)?;
+                let (waiting, taken, received) = counters(fd)?;
                 Some(Link {
                     fd,
                     key,
                     peer: peer(fd),
                     waiting,
                     taken,
+                    received,
                 })
             })
             .collect()
+    }
+
+    /// The descriptor and key of the process's connected TCP socket from `local` to `remote`.
+    pub(super) fn connected(local: SocketAddr, remote: SocketAddr) -> Option<(RawFd, Key)> {
+        descriptors().into_iter().find_map(|fd| {
+            let stream = int_option(fd, libc::SOL_SOCKET, libc::SO_TYPE)? == libc::SOCK_STREAM;
+            (stream && self::local(fd)? == local && peer(fd)? == remote)
+                .then(|| key(fd).map(|key| (fd, key)))
+                .flatten()
+        })
+    }
+
+    /// The counters of descriptor `fd`, while it still holds the socket `held` names.
+    pub(super) fn sample(fd: RawFd, held: &Key) -> Option<(u64, u64, u64)> {
+        (key(fd)? == *held).then(|| counters(fd)).flatten()
     }
 
     pub(super) fn cut(link: &Link) -> bool {
@@ -445,6 +566,17 @@ mod sys {
         Vec::new()
     }
 
+    pub(super) fn connected(
+        _local: std::net::SocketAddr,
+        _remote: std::net::SocketAddr,
+    ) -> Option<(i32, Key)> {
+        None
+    }
+
+    pub(super) fn sample(_fd: i32, _key: &Key) -> Option<(u64, u64, u64)> {
+        None
+    }
+
     pub(super) fn cut(_link: &Link) -> bool {
         false
     }
@@ -455,6 +587,39 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_moves_when_it_carries_enough_over_one_to_two_windows_and_never_on_keep_alives() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let window = u64::try_from(MOTION_WINDOW.as_millis()).expect("ms");
+        let mut motion = Motion::default();
+        let mut carried = 0;
+        for ms in (0..window * 30).step_by(250) {
+            carried += 200;
+            assert_eq!(motion.observe(at(ms), carried), None, "{ms} ms");
+        }
+        let mut motion = Motion::default();
+        assert_eq!(motion.observe(at(0), 0), None);
+        assert_eq!(motion.observe(at(window - 1), MOTION_BYTES * 9), None);
+        assert_eq!(motion.observe(at(window), MOTION_BYTES * 9), Some(at(0)));
+        assert_eq!(motion.observe(at(window * 2 + 1), MOTION_BYTES * 9), None);
+        assert_eq!(
+            motion.observe(at(window * 3 + 1), MOTION_BYTES * 10 - 1),
+            None
+        );
+        assert_eq!(
+            motion.observe(at(window * 4 + 1), MOTION_BYTES * 11),
+            Some(at(window * 3 + 1))
+        );
+        let mut motion = Motion::default();
+        assert_eq!(motion.observe(at(0), 0), None);
+        assert_eq!(
+            motion.observe(at(window * 2 + 1), MOTION_BYTES),
+            None,
+            "a sample older than two windows is no base"
+        );
+    }
 
     #[test]
     fn a_link_stalls_only_when_its_peer_takes_almost_nothing_for_the_whole_window() {

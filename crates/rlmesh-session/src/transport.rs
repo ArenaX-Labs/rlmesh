@@ -27,6 +27,7 @@
 //! listener, in-process tests, Unix sockets, QUIC); priorities are still set
 //! on every message.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -38,11 +39,13 @@ use bytes::Bytes;
 use tracing::{debug, warn};
 use zenoh::bytes::ZBytes;
 use zenoh::qos::{CongestionControl, Priority, Reliability};
+use zenoh::session::ZenohId;
 
 use crate::error::SessionError;
 
 mod links;
 
+pub(crate) use links::LinkProbe;
 use links::{Cut, LinkGuard};
 
 const CLOSE_STEP: Duration = Duration::from_secs(1);
@@ -665,6 +668,41 @@ impl Transport {
             Some(guard) => guard.drained(deadline).await,
             None => true,
         }
+    }
+
+    /// The control session's TCP links: each peer's Zenoh id, and the local and peer
+    /// addresses.
+    fn tcp_links(&self) -> impl Iterator<Item = (ZenohId, SocketAddr, SocketAddr)> {
+        let address = |locator: &zenoh::config::Locator| {
+            (locator.protocol().as_str() == "tcp")
+                .then(|| locator.address().as_str().parse::<SocketAddr>().ok())
+                .flatten()
+        };
+        zenoh::Wait::wait(self.control().info().links())
+            .filter_map(move |link| Some((*link.zid(), address(link.src())?, address(link.dst())?)))
+    }
+
+    /// When each peer's link it accepted was last seen moving bytes either way, for the links
+    /// it can see.
+    pub(crate) fn links_alive(&self) -> HashMap<ZenohId, std::time::Instant> {
+        let mut alive = HashMap::new();
+        let Some(guard) = &self.guard else {
+            return alive;
+        };
+        for (peer, _, remote) in self.tcp_links() {
+            if let Some(at) = guard.alive(remote) {
+                let latest = alive.entry(peer).or_insert(at);
+                *latest = (*latest).max(at);
+            }
+        }
+        alive
+    }
+
+    /// A probe on its control session's TCP link to `peer`, where it can see it.
+    pub(crate) fn link_probe(&self, peer: ZenohId) -> Option<LinkProbe> {
+        self.tcp_links()
+            .filter(|(zid, _, _)| *zid == peer)
+            .find_map(|(_, local, remote)| LinkProbe::find(local, remote))
     }
 
     /// Closes every session (once each, in the shared layout).

@@ -25,7 +25,7 @@ use rlmesh_session::wire::{
     Operation, PartValues, PriorityClass, Role, ServerKind,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_util::sync::CancellationToken;
 use zenoh::sample::Locality;
 
@@ -536,18 +536,34 @@ struct Throttle {
 
 impl Throttle {
     async fn start(target: SocketAddr, rate: usize) -> Self {
-        Self::start_with(target, rate, None).await
+        Self::start_with(target, rate, None, None).await
+    }
+
+    /// As [`Throttle::start`], each client's connection receiving into at most `inbound`
+    /// bytes, whatever the kernel's defaults: what a client sends waits on its own socket.
+    async fn narrow(target: SocketAddr, rate: usize, inbound: u32) -> Self {
+        Self::start_with(target, rate, None, Some(inbound)).await
     }
 
     /// As [`Throttle::start`], each connection to the server receiving into at most
     /// `buffer` bytes, whatever the kernel's defaults: about what the server's link can
     /// hand on while the throttle holds.
     async fn buffered(target: SocketAddr, rate: usize, buffer: u32) -> Self {
-        Self::start_with(target, rate, Some(buffer)).await
+        Self::start_with(target, rate, Some(buffer), None).await
     }
 
-    async fn start_with(target: SocketAddr, rate: usize, buffer: Option<u32>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    async fn start_with(
+        target: SocketAddr,
+        rate: usize,
+        buffer: Option<u32>,
+        inbound: Option<u32>,
+    ) -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        if let Some(inbound) = inbound {
+            socket.set_recv_buffer_size(inbound).unwrap();
+        }
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(64).unwrap();
         let address = listener.local_addr().unwrap();
         let cut = Arc::new(Mutex::new(CancellationToken::new()));
         let cuts = cut.clone();
@@ -705,8 +721,9 @@ async fn thirty_two_mebibytes_each_way_on_a_slow_link_and_keep_alives_cross_both
     assert!(client.is_open());
 }
 
-/// One 24 MiB request through a link of 2 MiB/s: pushing it takes Zenoh well over its default
-/// 5 s for one blocking message, which a pair's link allows.
+/// One 24 MiB request through a link of 2 MiB/s that takes almost nothing ahead of what it
+/// carries: pushing it takes Zenoh well over its default 5 s for one blocking message, which a
+/// pair's link allows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_request_on_a_slow_link_keeps_the_link() {
     let serving = listen(
@@ -717,7 +734,7 @@ async fn a_large_request_on_a_slow_link_keeps_the_link() {
     )
     .await
     .unwrap();
-    let proxy = Throttle::start(serving.address().unwrap().base, 2 << 20).await;
+    let proxy = Throttle::narrow(serving.address().unwrap().base, 2 << 20, 16 << 10).await;
     let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
         .await
         .unwrap();
@@ -726,6 +743,112 @@ async fn a_large_request_on_a_slow_link_keeps_the_link() {
     assert_eq!(frame(&answer).as_ref(), b"ok");
     assert_eq!(serving.live(), vec![client.generation()]);
     assert!(client.is_open());
+}
+
+/// This process's TCP socket connected to `peer`.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn socket_to(peer: SocketAddr) -> Option<std::os::fd::RawFd> {
+    std::fs::read_dir("/proc/self/fd")
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .find(|fd| {
+            // SAFETY: borrowed for one call; a descriptor closed meanwhile fails it.
+            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(*fd) };
+            let socket = socket2::SockRef::from(&fd);
+            socket.peer_addr().ok().and_then(|a| a.as_socket()) == Some(peer)
+        })
+}
+
+/// The bytes waiting on socket `fd`: sent and unacknowledged, or not sent yet.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn waiting(fd: std::os::fd::RawFd) -> usize {
+    let mut waiting: libc::c_int = 0;
+    // SAFETY: TIOCOUTQ writes one int.
+    unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &raw mut waiting) };
+    usize::try_from(waiting).unwrap_or(0)
+}
+
+/// A request through a link of 80 KiB/s, with up to 400 KiB of it waiting on the client's own
+/// socket: a keep-alive sent a quarter of the idle timeout after the last reply waits behind
+/// more than the link carries in the rest of it, so no message reaches either side within the
+/// idle timeout. Both still hold the connection, each seeing its link move.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_waiting_on_its_socket_longer_than_the_idle_timeout_keeps_the_connection() {
+    const RATE: usize = 80 << 10;
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
+        options(),
+    )
+    .await
+    .unwrap();
+    let proxy = Throttle::narrow(serving.address().unwrap().base, RATE, 16 << 10).await;
+    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    let socket = socket_to(proxy.address).expect("the client's socket to the link");
+    {
+        // SAFETY: borrowed for one call while the connection holds the socket.
+        #[allow(unsafe_code)]
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(socket) };
+        socket2::SockRef::from(&fd)
+            .set_send_buffer_size(200 << 10)
+            .unwrap();
+    }
+    let behind = usize::try_from(IDLE.as_millis()).unwrap() * RATE * 3 / 4 / 1000;
+    let (answer, queued) = tokio::join!(
+        client.call(step(1, Bytes::from(vec![7_u8; 1 << 20]))),
+        until(IDLE, || waiting(socket) > behind)
+    );
+    queued.expect("more than three quarters of the idle timeout's link waited on the socket");
+    assert_eq!(frame(&answer.unwrap()).as_ref(), b"ok");
+    assert_eq!(serving.live(), vec![client.generation()]);
+    assert!(client.is_open());
+}
+
+/// A client whose own tasks stop while its Zenoh keeps the link up: its link carries only
+/// Zenoh's keep-alives, which do not count as the client heard from, and the server's idle
+/// timeout ends the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_stops_with_its_link_up_is_ended_by_the_idle_timeout() {
+    let (serving, _) = env_server(options()).await;
+    let invite = serving.invite().unwrap();
+    let (joined, generation) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let stopped = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = runtime
+            .block_on(connect(&invite, ServerKind::Env, dial()))
+            .unwrap();
+        // Holds the runtime's one worker: none of the client's tasks runs until released.
+        let held = runtime.spawn(async move {
+            let _ = released.recv();
+        });
+        joined.send(client.generation()).unwrap();
+        runtime.block_on(held).unwrap();
+        drop(client);
+    });
+    let generation = generation.await.unwrap();
+    assert_eq!(serving.live(), vec![generation]);
+    until(IDLE * 3, || serving.live().is_empty())
+        .await
+        .expect("the idle timeout ends the connection");
+    assert_eq!(
+        serving.stats().links_lost,
+        0,
+        "ended by the idle timeout, its link still up"
+    );
+    release.send(()).unwrap();
+    stopped.join().unwrap();
 }
 
 /// A request over the server's limit is dropped by Zenoh as its fragments arrive: the server's

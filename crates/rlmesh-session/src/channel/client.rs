@@ -18,6 +18,7 @@ use zenoh::key_expr::KeyExpr;
 use zenoh::qos::{CongestionControl, Priority};
 use zenoh::query::{ConsolidationMode, QueryTarget, Reply};
 use zenoh::sample::SourceInfo;
+use zenoh::session::ZenohId;
 
 use super::core::{
     Address as ChannelAddress, ChannelClient, ChannelError, ClientConfig, ClientHandshake,
@@ -33,7 +34,7 @@ use crate::crypto::suite::{Suite, Suites};
 use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
 use crate::host::OsRng;
-use crate::transport::{Transport, segmented_payload};
+use crate::transport::{LinkProbe, Transport, segmented_payload};
 use crate::wire::keys::SessionKeys;
 use crate::wire::{
     Answer, ChannelAccept, ChannelLimits, CtlError, CtlStatus, Operation, ParticipantId,
@@ -45,6 +46,8 @@ const HANDSHAKE_ASK: Duration = Duration::from_secs(2);
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The wait before the first retry of a request whose replies ended early; doubled after.
 const RETRY_BACKOFF: Duration = Duration::from_millis(50);
+/// How often a client samples its link to the server while a request is in flight.
+const LINK_SAMPLE: Duration = Duration::from_millis(250);
 
 /// How [`connect`](super::connect) dials.
 #[derive(Clone, Debug)]
@@ -280,6 +283,8 @@ struct Inner {
     /// Cancels every call query of the connection at once, when it ends.
     queries: Queries,
     wake: Arc<Notify>,
+    /// Its link to the server, watched while a request is in flight, where it can be seen.
+    probe: Mutex<Option<LinkProbe>>,
     transport: Transport,
     owned: bool,
     key: String,
@@ -458,6 +463,36 @@ impl Inner {
             );
         } else {
             tokio::spawn(retry(self.clone(), request_id, attempt));
+        }
+    }
+
+    /// Whether its link to the server is watched now: it can be seen and a request is in
+    /// flight.
+    fn watching(&self) -> bool {
+        !self.lock().requests.is_empty()
+            && self
+                .probe
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+    }
+
+    /// Samples its link to the server: one seen moving counts as the server heard from then,
+    /// since a large request or answer can hold back every reply on it for longer than the
+    /// idle timeout.
+    fn watch_link(&self) {
+        let seen = match self
+            .probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            Some(probe) => probe.sample(std::time::Instant::now()),
+            None => return,
+        };
+        if let Some(at) = seen {
+            let at = self.clock.ns_at(at);
+            self.lock().core.peer_active(at);
         }
     }
 
@@ -813,8 +848,11 @@ async fn receive(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<Event>)
 async fn keep(inner: Weak<Inner>) {
     loop {
         let Some((at, wake)) = inner.upgrade().and_then(|inner| {
-            let at = inner.lock().core.next_deadline()?;
-            Some((inner.clock.instant(at), inner.wake.clone()))
+            let mut at = inner.clock.instant(inner.lock().core.next_deadline()?);
+            if inner.watching() {
+                at = at.min(tokio::time::Instant::now() + LINK_SAMPLE);
+            }
+            Some((at, inner.wake.clone()))
         }) else {
             return;
         };
@@ -825,6 +863,9 @@ async fn keep(inner: Weak<Inner>) {
         let Some(inner) = inner.upgrade() else {
             return;
         };
+        if inner.watching() {
+            inner.watch_link();
+        }
         inner.tick().await;
     }
 }
@@ -884,7 +925,8 @@ async fn handshake_reply(replies: FifoChannelHandler<Reply>) -> Option<Vec<u8>> 
 
 /// How a hello ended.
 enum Hello {
-    Welcomed,
+    /// Welcomed by the server with this Zenoh id, when Zenoh names it.
+    Welcomed(Option<ZenohId>),
     /// Its query ended with no welcome: the server shed it, no longer held its handshake or
     /// did not answer by the deadline.
     Unanswered,
@@ -921,7 +963,9 @@ async fn hello(
         };
         let payload = sample.payload();
         match core.open(payload.to_bytes().into_owned(), clock.now_ns()) {
-            Ok(Incoming::Welcome { .. }) => return Ok(Hello::Welcomed),
+            Ok(Incoming::Welcome { .. }) => {
+                return Ok(Hello::Welcomed(reply.replier_id().map(|id| id.zid())));
+            }
             Err(ChannelError::Refused(refusal)) if refusal.status == CtlStatus::Busy => {
                 return Err(Error::Busy(refusal));
             }
@@ -1013,7 +1057,7 @@ impl Connection {
             waited,
         };
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
-        let core = loop {
+        let (core, server) = loop {
             if left().is_zero() {
                 return Err(no_server());
             }
@@ -1069,7 +1113,7 @@ impl Connection {
                 return Err(no_server());
             }
             let why = match hello(&session, &mut core, &clock, deadline).await? {
-                Hello::Welcomed => break core,
+                Hello::Welcomed(server) => break (core, server),
                 Hello::Unanswered => "pair hello unanswered; dialling again".to_string(),
                 Hello::Redial(hint) => {
                     format!("pair server dropped the handshake ({hint}); dialling again")
@@ -1092,6 +1136,7 @@ impl Connection {
             protection = accept.security.map_or("unset", super::protection_name),
             "pair connection opened"
         );
+        let probe = server.and_then(|server| transport.link_probe(server));
         let (events, arrivals) = mpsc::unbounded_channel();
         let query_key =
             KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
@@ -1107,6 +1152,7 @@ impl Connection {
             events,
             queries: Queries::default(),
             wake: Arc::new(Notify::new()),
+            probe: Mutex::new(probe),
             transport,
             owned,
             clock,

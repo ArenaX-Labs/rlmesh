@@ -31,6 +31,13 @@
 //! hangs while its server stays alive is bounded only by the caller's deadline
 //! ([`Connection::request_within`]).
 //!
+//! A large message holds back every message after it on its link, keep-alives too, for as long
+//! as the bytes ahead of them take to cross. So on Linux and macOS each side also counts its
+//! peer heard from while the TCP link between them moves bytes either way (several KiB a
+//! second, far more than an idle link's keep-alives). Elsewhere, and for bytes a proxy or
+//! router has already taken, a message that holds the rest back for over three quarters of the
+//! idle timeout can end a healthy connection.
+//!
 //! Zenoh closes a link whose blocking push of one message takes longer than its
 //! `wait_before_close` (5 s): a message near the size limit needs a link fast enough to carry it
 //! in that time.
@@ -125,8 +132,8 @@ pub enum Error {
         attempts: u32,
     },
     /// Nothing authenticated came from the server for the idle timeout (no answer, working
-    /// notice or keep-alive acknowledgement): every request in flight fails with this, and the
-    /// connection is closed.
+    /// notice or keep-alive acknowledgement), and its link moved no bytes the client could see:
+    /// every request in flight fails with this, and the connection is closed.
     #[error(
         "request {request_id}: nothing from the server for the idle timeout ({idle:?}): it is \
          stuck or unreachable, and the connection is closed"
@@ -184,6 +191,11 @@ impl Clock {
 
     pub(crate) fn now_ns(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn ns_at(&self, at: std::time::Instant) -> u64 {
+        let since = tokio::time::Instant::from_std(at).saturating_duration_since(self.start);
+        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
     }
 
     pub(crate) fn instant(&self, ns: u64) -> tokio::time::Instant {

@@ -501,9 +501,18 @@ impl Shared {
         });
     }
 
-    fn tick(self: &Arc<Self>) {
+    /// Runs what the core says is due, once each connection whose link `transport` saw moving
+    /// counts as heard then.
+    fn tick(self: &Arc<Self>, transport: &Transport) {
+        let alive = transport.links_alive();
         let now = self.clock.now_ns();
         let mut state = self.lock();
+        let State { core, links, .. } = &mut *state;
+        for (generation, (zid, _)) in &links.bound {
+            if let Some(at) = alive.get(zid) {
+                core.peer_active(*generation, self.clock.ns_at(*at));
+            }
+        }
         let mut events = state.core.tick(now);
         route(self, &mut state, &mut events, None);
     }
@@ -814,6 +823,7 @@ struct Queues {
 
 async fn serve(
     shared: Arc<Shared>,
+    transport: Transport,
     mut queues: Queues,
     handshake_key: String,
     cancel: CancellationToken,
@@ -834,7 +844,7 @@ async fn serve(
             biased;
             () = cancel.cancelled() => break,
             Some((zid, open)) = queues.transports.recv() => shared.transport(zid, open),
-            () = due => shared.tick(),
+            () = due => shared.tick(&transport),
             Some((query, permit)) = queues.handshakes.recv() => {
                 if rate.take(tokio::time::Instant::now()) {
                     shared.handshake(&mut rng, query, &handshake_key, permit);
@@ -1072,7 +1082,13 @@ impl Serving {
         let tasks = vec![
             tokio::spawn(supervise(
                 "serve",
-                serve(shared.clone(), queues, handshake_key, cancel.clone()),
+                serve(
+                    shared.clone(),
+                    transport.clone(),
+                    queues,
+                    handshake_key,
+                    cancel.clone(),
+                ),
                 status_tx.clone(),
                 cancel.clone(),
             )),
