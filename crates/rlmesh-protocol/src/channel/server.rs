@@ -1815,6 +1815,15 @@ impl ChannelServer {
         candidates.chain(connections).min()
     }
 
+    /// The transport saw connection `generation`'s client at `at_ns`, moving bytes on its link
+    /// while no message of it could arrive yet (one large request still on its way): its idle
+    /// timeout counts from then, as from an authenticated message.
+    pub fn peer_active(&mut self, generation: u32, at_ns: u64) {
+        if let Some(connection) = self.live.iter_mut().find(|c| c.generation == generation) {
+            connection.last_heard_ns = connection.last_heard_ns.max(at_ns);
+        }
+    }
+
     /// The transport reports connection `generation`'s client gone: the connection ends.
     pub fn peer_lost(&mut self, generation: u32) -> Vec<ServerEvent> {
         let mut out = Vec::with_capacity(1);

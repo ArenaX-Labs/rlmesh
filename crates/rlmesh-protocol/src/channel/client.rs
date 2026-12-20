@@ -1042,6 +1042,16 @@ impl ChannelClient {
         Ok(poll)
     }
 
+    /// The transport saw the server at `at_ns`, taking or sending bytes on its link while no
+    /// reply could arrive yet (one large request or answer still on its way): the connection
+    /// falls silent the idle timeout after that at the earliest, as after an authenticated
+    /// reply.
+    pub fn peer_active(&mut self, at_ns: u64) {
+        if self.state == State::Open {
+            self.heard_ns = self.heard_ns.max(at_ns);
+        }
+    }
+
     /// When [`poll`](Self::poll) next has work: a keep-alive, the connection falling silent or
     /// a call's deadline. A time past `u64::MAX` never falls due.
     pub fn next_deadline(&self) -> Option<u64> {

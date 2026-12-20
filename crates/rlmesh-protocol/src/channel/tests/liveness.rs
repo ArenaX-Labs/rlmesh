@@ -485,3 +485,39 @@ fn the_last_reply_index_is_kept_for_a_final_reply() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_link_seen_moving_holds_both_sides_and_the_idle_timeout_counts_from_its_last_motion() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let heard = rig.now;
+    let generation = client.generation();
+    client.request(step(1), heard).expect("request");
+    let mut last = heard;
+    for n in 1..=12 {
+        rig.now = heard + n * QUARTER;
+        let poll = client.poll(rig.now).expect("poll");
+        assert!(!poll.silent, "round {n}");
+        assert!(
+            poll.keep_alive.is_some(),
+            "keep-alives still go out, unanswered"
+        );
+        assert!(rig.server.tick(rig.now).is_empty(), "round {n}");
+        last = rig.now - QUARTER / 2;
+        client.peer_active(last);
+        rig.server.peer_active(generation, last);
+    }
+    client.peer_active(heard);
+    rig.server.peer_active(generation, heard);
+    rig.server.peer_active(generation + 1, last + IDLE);
+    assert!(!client.poll(last + IDLE - 1).expect("poll").silent);
+    assert!(rig.server.tick(last + IDLE - 1).is_empty());
+    assert!(client.poll(last + IDLE).expect("poll").silent);
+    assert!(rig.server.tick(last + IDLE).contains(&ServerEvent::Ended {
+        generation,
+        reason: EndReason::Idle,
+        cancelled: Vec::new(),
+    }));
+    client.peer_active(last + IDLE);
+    assert!(!client.is_open() && client.next_deadline().is_none());
+}
