@@ -396,6 +396,7 @@ impl ClientHandshake {
             next_id: 1,
             last_sent_ns: now_ns,
             heard_ns: now_ns,
+            replied_ns: now_ns,
             pending: BTreeMap::new(),
         })
     }
@@ -539,6 +540,9 @@ pub struct ChannelClient {
     next_id: u64,
     last_sent_ns: u64,
     heard_ns: u64,
+    /// When the last authenticated reply came: link motion holds the connection only so long
+    /// past it.
+    replied_ns: u64,
     pending: BTreeMap<u64, Pending>,
 }
 
@@ -893,6 +897,7 @@ impl ChannelClient {
         };
         self.down.commit(&header)?;
         self.heard_ns = self.heard_ns.max(now_ns);
+        self.replied_ns = self.replied_ns.max(now_ns);
         let reply = reply?;
         let kind = header.kind;
         if reply_kind(reply.is_answer()) != kind {
@@ -1042,13 +1047,15 @@ impl ChannelClient {
         Ok(poll)
     }
 
-    /// The transport saw the server at `at_ns`, taking or sending bytes on its link while no
-    /// reply could arrive yet (one large request or answer still on its way): the connection
-    /// falls silent the idle timeout after that at the earliest, as after an authenticated
-    /// reply.
-    pub fn peer_active(&mut self, at_ns: u64) {
+    /// The transport saw the server's link move bytes at `at_ns` while no reply could arrive
+    /// yet (a large request or answer holding the rest back): the connection falls silent the
+    /// idle timeout after that at the earliest, as after an authenticated reply. Motion counts
+    /// only up to `hold_ns` after the last authenticated reply, so a server whose link moves but
+    /// which answers nothing still falls silent `hold_ns` plus the idle timeout after it.
+    pub fn peer_active(&mut self, at_ns: u64, hold_ns: u64) {
         if self.state == State::Open {
-            self.heard_ns = self.heard_ns.max(at_ns);
+            let at = at_ns.min(self.replied_ns.saturating_add(hold_ns));
+            self.heard_ns = self.heard_ns.max(at);
         }
     }
 

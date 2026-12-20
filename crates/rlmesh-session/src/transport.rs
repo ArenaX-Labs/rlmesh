@@ -682,8 +682,8 @@ impl Transport {
             .filter_map(move |link| Some((*link.zid(), address(link.src())?, address(link.dst())?)))
     }
 
-    /// When each peer's link it accepted was last seen moving bytes either way, for the links
-    /// it can see.
+    /// When each peer's link it accepted was last seen carrying bytes from the peer, for the
+    /// links it can see.
     pub(crate) fn links_alive(&self) -> HashMap<ZenohId, std::time::Instant> {
         let mut alive = HashMap::new();
         let Some(guard) = &self.guard else {

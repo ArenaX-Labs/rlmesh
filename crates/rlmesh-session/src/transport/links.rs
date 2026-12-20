@@ -7,8 +7,9 @@
 //! [`LINK_STALL`] while its peer acknowledged neither what waited at first nor
 //! [`STALL_PROGRESS`] bytes. A slow or idle link acknowledges far more than that.
 //!
-//! The same scan tells a peer that is still taking or sending bytes from one that went
-//! quiet: [`LinkGuard::alive`] for an accepted link, [`LinkProbe`] for a dialled one.
+//! The same scan tells a peer that is still moving bytes from one that went quiet:
+//! [`LinkGuard::alive`] for an accepted link, counting what the peer sends, and [`LinkProbe`]
+//! for a dialled one, counting what the peer takes or sends.
 //!
 //! The scan runs on Linux (`/proc/self/fd`, `TCP_INFO`) and macOS (`/dev/fd`,
 //! `TCP_CONNECTION_INFO`). On Linux listening sockets also carry a `TCP_USER_TIMEOUT` of
@@ -38,7 +39,7 @@ pub(crate) const MOTION_WINDOW: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub(crate) struct LinkGuard {
     ports: Vec<u16>,
-    /// Each accepted link's peer, and when the link was last seen moving.
+    /// Each accepted link's peer, and when the link was last seen carrying bytes from it.
     alive: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
     /// Dropped to stop the thread.
     _stop: mpsc::Sender<()>,
@@ -88,7 +89,8 @@ impl LinkGuard {
         })
     }
 
-    /// When the accepted link from `peer` was last seen moving ([`Motion`]), if it was.
+    /// When the accepted link from `peer` was last seen carrying bytes from it ([`Motion`]),
+    /// if it was.
     pub(crate) fn alive(&self, peer: SocketAddr) -> Option<Instant> {
         self.alive
             .lock()
@@ -248,7 +250,7 @@ fn watch(ports: &[u16], alive: &Mutex<HashMap<SocketAddr, Instant>>, stop: &mpsc
         for link in sys::accepted(ports) {
             present.extend(link.peer);
             let mut motion = motions.remove(&link.key).unwrap_or_default();
-            let moved = motion.observe(now, link.taken.saturating_add(link.received));
+            let moved = motion.observe(now, link.received);
             if let (Some(peer), Some(at)) = (link.peer, moved) {
                 peers.insert(peer, at);
             }

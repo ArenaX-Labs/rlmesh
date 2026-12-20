@@ -358,6 +358,9 @@ pub(super) struct Shared {
     replying: Arc<AtomicUsize>,
     /// Woken each time a reply is delivered.
     delivered: Notify,
+    /// How long past a client's last authenticated message its link moving bytes still counts
+    /// as the client heard.
+    hold_ns: u64,
 }
 
 impl Shared {
@@ -507,12 +510,15 @@ impl Shared {
         let alive = transport.links_alive();
         let now = self.clock.now_ns();
         let mut state = self.lock();
-        let State { core, links, .. } = &mut *state;
-        for (generation, (zid, _)) in &links.bound {
-            if let Some(at) = alive.get(zid) {
-                core.peer_active(*generation, self.clock.ns_at(*at));
-            }
-        }
+        let seen: Vec<(u32, u64)> = state
+            .links
+            .bound
+            .iter()
+            .filter_map(|(generation, (zid, _))| {
+                Some((*generation, self.clock.ns_at(*alive.get(zid)?)))
+            })
+            .collect();
+        state.core.peer_active(&seen, self.hold_ns);
         let mut events = state.core.tick(now);
         route(self, &mut state, &mut events, None);
     }
@@ -1005,6 +1011,7 @@ impl Serving {
         let session = transport.control();
         let handshake_key = config.address.handshake_key();
         let limit = config.limits.max_message_bytes as usize + OVERHEAD;
+        let hold_ns = super::listen::hold_ns(config.limits.max_message_bytes);
         let core = ChannelServer::new(identity, config);
         let request_key = core.request_key().to_string();
         let (jobs, job_rx) = mpsc::unbounded_channel();
@@ -1028,6 +1035,7 @@ impl Serving {
             oversized: AtomicU64::new(0),
             replying: Arc::new(AtomicUsize::new(0)),
             delivered: Notify::new(),
+            hold_ns,
         });
         let (transports_tx, transports) = mpsc::unbounded_channel();
         let watched = session

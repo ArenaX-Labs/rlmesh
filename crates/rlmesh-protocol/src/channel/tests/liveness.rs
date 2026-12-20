@@ -504,12 +504,13 @@ fn a_link_seen_moving_holds_both_sides_and_the_idle_timeout_counts_from_its_last
         );
         assert!(rig.server.tick(rig.now).is_empty(), "round {n}");
         last = rig.now - QUARTER / 2;
-        client.peer_active(last);
-        rig.server.peer_active(generation, last);
+        client.peer_active(last, u64::MAX);
+        rig.server.peer_active(&[(generation, last)], u64::MAX);
     }
-    client.peer_active(heard);
-    rig.server.peer_active(generation, heard);
-    rig.server.peer_active(generation + 1, last + IDLE);
+    client.peer_active(heard, u64::MAX);
+    rig.server.peer_active(&[(generation, heard)], u64::MAX);
+    rig.server
+        .peer_active(&[(generation + 1, last + IDLE)], u64::MAX);
     assert!(!client.poll(last + IDLE - 1).expect("poll").silent);
     assert!(rig.server.tick(last + IDLE - 1).is_empty());
     assert!(client.poll(last + IDLE).expect("poll").silent);
@@ -518,6 +519,43 @@ fn a_link_seen_moving_holds_both_sides_and_the_idle_timeout_counts_from_its_last
         reason: EndReason::Idle,
         cancelled: Vec::new(),
     }));
-    client.peer_active(last + IDLE);
+    client.peer_active(last + IDLE, u64::MAX);
     assert!(!client.is_open() && client.next_deadline().is_none());
+}
+
+#[test]
+fn link_motion_holds_a_connection_only_so_long_past_the_last_authenticated_message() {
+    const HOLD: u64 = 3 * QUARTER;
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let start = rig.now;
+    let generation = client.generation();
+    assert_eq!(rig.server.peer_active(&[], HOLD), Some(start + IDLE));
+    rig.now = start + QUARTER;
+    let keep = client.poll(rig.now).expect("poll").keep_alive.expect("due");
+    let (_, got) = rig.send(&keep.message);
+    rig.take(&mut client, &got);
+    let heard = rig.now;
+    client.request(step(1), heard).expect("request");
+    let moving = heard + 10 * IDLE;
+    client.peer_active(moving, HOLD);
+    assert_eq!(
+        rig.server.peer_active(&[(generation, moving)], HOLD),
+        Some(heard + HOLD + IDLE),
+        "credited up to the hold past the keep-alive, never to the motion"
+    );
+    let silent = heard + HOLD + IDLE;
+    let mut at = heard;
+    while at + QUARTER < silent {
+        at += QUARTER;
+        assert!(!client.poll(at).expect("poll").silent, "{at}");
+    }
+    assert!(!client.poll(silent - 1).expect("poll").silent);
+    assert!(rig.server.tick(silent - 1).is_empty());
+    assert!(client.poll(silent).expect("poll").silent);
+    assert!(rig.server.tick(silent).contains(&ServerEvent::Ended {
+        generation,
+        reason: EndReason::Idle,
+        cancelled: Vec::new(),
+    }));
 }

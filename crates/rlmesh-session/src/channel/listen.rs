@@ -163,6 +163,12 @@ pub(super) fn block_wait(limit: u32) -> Duration {
     (BLOCK_MARGIN + transfer).min(MAX_BLOCK_WAIT)
 }
 
+/// How long past a peer's last authenticated message its link moving bytes still counts as the
+/// peer heard: the time its link lets one message of `limit` bytes take to be pushed.
+pub(super) fn hold_ns(limit: u32) -> u64 {
+    u64::try_from(block_wait(limit).as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// The largest message a pair server's link reassembles for a request limit of `limit`.
 fn receive_limit(limit: u32) -> usize {
     (limit as usize).saturating_add(OVERHEAD + ZENOH_FRAMING)

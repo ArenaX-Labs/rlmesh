@@ -326,6 +326,8 @@ struct Connection {
     up: SealReceiver,
     down: SealSender,
     last_heard_ns: u64,
+    /// When its last authenticated message came: link motion holds it only so long past it.
+    last_message_ns: u64,
     /// Calls run in id order (an env); otherwise within [`ReplayWindow`]'s reach.
     ordered: bool,
     calls: ReplayWindow,
@@ -1369,6 +1371,7 @@ impl ChannelServer {
             up: candidate.up,
             down: candidate.down,
             last_heard_ns: now_ns,
+            last_message_ns: now_ns,
             ordered: self.config.address.kind == ServerKind::Env,
             calls,
             controls: ReplayWindow::new(),
@@ -1485,7 +1488,8 @@ impl ChannelServer {
         let max_in_flight = self.config.limits.max_in_flight as usize;
         let connection = &mut self.live[at];
         if opened.is_ok() {
-            connection.last_heard_ns = now_ns;
+            connection.last_heard_ns = connection.last_heard_ns.max(now_ns);
+            connection.last_message_ns = now_ns;
         }
         let (request, seq) = match opened {
             Ok(Decoded::Request { request, seq }) => (request, seq),
@@ -1815,13 +1819,30 @@ impl ChannelServer {
         candidates.chain(connections).min()
     }
 
-    /// The transport saw connection `generation`'s client at `at_ns`, moving bytes on its link
-    /// while no message of it could arrive yet (one large request still on its way): its idle
-    /// timeout counts from then, as from an authenticated message.
-    pub fn peer_active(&mut self, generation: u32, at_ns: u64) {
-        if let Some(connection) = self.live.iter_mut().find(|c| c.generation == generation) {
-            connection.last_heard_ns = connection.last_heard_ns.max(at_ns);
-        }
+    /// The transport saw each `(generation, at_ns)` connection's client move bytes on its link
+    /// at `at_ns`, while no message of it could arrive yet (a large request still on its way):
+    /// its idle timeout counts from then, as from an authenticated message, but motion counts
+    /// only up to `hold_ns` after its last authenticated message. Unknown generations are
+    /// ignored. Returns when the first live connection falls idle from then on: a transport
+    /// passes no motion (`&[]`) to learn whether any is due before it looks at its links.
+    pub fn peer_active(&mut self, seen: &[(u32, u64)], hold_ns: u64) -> Option<u64> {
+        let idle = self.idle_ns();
+        let mut seen = seen.to_vec();
+        seen.sort_unstable();
+        self.live
+            .iter_mut()
+            .filter_map(|connection| {
+                let from = seen.partition_point(|(g, _)| *g < connection.generation);
+                let held = connection.last_message_ns.saturating_add(hold_ns);
+                for (_, at) in seen[from..]
+                    .iter()
+                    .take_while(|(g, _)| *g == connection.generation)
+                {
+                    connection.last_heard_ns = connection.last_heard_ns.max((*at).min(held));
+                }
+                connection.last_heard_ns.checked_add(idle)
+            })
+            .min()
     }
 
     /// The transport reports connection `generation`'s client gone: the connection ends.

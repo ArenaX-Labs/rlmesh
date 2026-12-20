@@ -900,6 +900,77 @@ async fn a_client_that_stops_with_its_link_up_is_ended_by_the_idle_timeout() {
     stopped.join().unwrap();
 }
 
+/// A server whose own tasks stop while its Zenoh keeps reading: a call with no deadline waits
+/// while other calls on the connection keep its link moving, and still fails silent once that
+/// motion stops counting, a 1 MiB limit's hold plus the idle timeout after the last reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_to_a_server_that_stops_with_its_link_up_fails_though_other_calls_move_its_link() {
+    const LIMIT: u32 = 1 << 20;
+    let (invited, invite) = tokio::sync::oneshot::channel();
+    let (hold, holding) = std::sync::mpsc::channel::<()>();
+    let (held, server_held) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let stopped = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let options = ListenOptions {
+            limits: Some(ChannelLimits {
+                max_message_bytes: LIMIT,
+                ..limits()
+            }),
+            ..ListenOptions::default()
+        };
+        let serving = runtime
+            .block_on(listen(
+                "127.0.0.1:0/eval/cartpole",
+                ServerKind::Env,
+                handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
+                options,
+            ))
+            .unwrap();
+        invited.send(serving.invite().unwrap()).unwrap();
+        holding.recv().unwrap();
+        // Holds the runtime's one worker: none of the server's tasks runs until released.
+        let stuck = runtime.spawn(async move {
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        runtime.block_on(stuck).unwrap();
+        runtime.block_on(serving.close());
+    });
+    let client = connect(&invite.await.unwrap(), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    hold.send(()).unwrap();
+    server_held.await.unwrap();
+    let moving = async {
+        for n in 2_u64.. {
+            if !client.is_open() {
+                break;
+            }
+            let payload = Bytes::from(vec![7_u8; 64 << 10]);
+            let _ = client
+                .call_within(step(n, payload), Duration::from_millis(100))
+                .await;
+        }
+    };
+    let ended = tokio::time::timeout(IDLE * 6, async {
+        tokio::join!(client.call(step(1, Bytes::new())), moving).0
+    })
+    .await;
+    release.send(()).unwrap();
+    stopped.join().unwrap();
+    let waited = ended.expect("the hold ends the call while the link still moves");
+    assert!(
+        matches!(waited, Err(Error::Silent { idle, .. }) if idle == IDLE),
+        "{waited:?}"
+    );
+    assert!(!client.is_open());
+}
+
 /// A request over the server's limit is dropped by Zenoh as its fragments arrive: the server's
 /// queryable never sees it, and the next request on the link arrives as usual.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

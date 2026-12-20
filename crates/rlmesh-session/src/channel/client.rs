@@ -294,6 +294,8 @@ struct Inner {
     query_key: KeyExpr<'static>,
     clock: Clock,
     idle: Duration,
+    /// How long past the last authenticated reply link motion still counts as the server heard.
+    hold_ns: u64,
     max_len: usize,
     retries: u32,
 }
@@ -508,7 +510,7 @@ impl Inner {
         };
         if let Some(at) = seen {
             let at = self.clock.ns_at(at);
-            self.lock().core.peer_active(at);
+            self.lock().core.peer_active(at, self.hold_ns);
         }
     }
 
@@ -1179,6 +1181,7 @@ impl Connection {
             owned,
             clock,
             idle: Duration::from_millis(u64::from(limits.idle_timeout_ms)),
+            hold_ns: super::listen::hold_ns(limits.max_message_bytes),
             max_len: limits.max_message_bytes as usize + OVERHEAD,
             retries: options.retries,
         });

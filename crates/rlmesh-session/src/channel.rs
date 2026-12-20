@@ -33,10 +33,13 @@
 //!
 //! A large message holds back every message after it on its link, keep-alives too, for as long
 //! as the bytes ahead of them take to cross. So on Linux and macOS each side also counts its
-//! peer heard from while the TCP link between them moves bytes either way (several KiB a
-//! second, far more than an idle link's keep-alives). Elsewhere, and for bytes a proxy or
-//! router has already taken, a message that holds the rest back for over three quarters of the
-//! idle timeout can end a healthy connection.
+//! peer heard from while the TCP link between them moves several KiB a second, far more than
+//! an idle link's keep-alives: a server counts the bytes its client sends, a client the bytes
+//! its server sends or takes. Motion counts for at most the time the link lets one message of
+//! the size limit take to be pushed past the peer's last authenticated message, so a peer whose
+//! link moves but which answers nothing still ends that long plus the idle timeout after it.
+//! Elsewhere, and for bytes a proxy or router has already taken, a message that holds the rest
+//! back for over three quarters of the idle timeout can end a healthy connection.
 //!
 //! Zenoh closes a link whose blocking push of one message takes longer than its
 //! `wait_before_close` (5 s): a message near the size limit needs a link fast enough to carry it
@@ -132,8 +135,10 @@ pub enum Error {
         attempts: u32,
     },
     /// Nothing authenticated came from the server for the idle timeout (no answer, working
-    /// notice or keep-alive acknowledgement), and its link moved no bytes the client could see:
-    /// every request in flight fails with this, and the connection is closed.
+    /// notice or keep-alive acknowledgement), counted from when its link last moved bytes the
+    /// client could see if that is later, but never from later than one message of the size
+    /// limit may take to be pushed past the last reply: every request in flight fails with
+    /// this, and the connection is closed.
     #[error(
         "request {request_id}: nothing from the server for the idle timeout ({idle:?}): it is \
          stuck or unreachable, and the connection is closed"
