@@ -18,7 +18,7 @@
 //!
 //! [`Transport::close`]: super::Transport::close
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -36,11 +36,14 @@ pub(crate) const LINK_SILENCE: Duration = Duration::from_secs(2);
 pub(crate) const MOTION_BYTES: u64 = 4096;
 pub(crate) const MOTION_WINDOW: Duration = Duration::from_secs(1);
 
+/// A TCP link by its local and peer addresses: one socket among those a guard watches.
+pub(crate) type Ends = (SocketAddr, SocketAddr);
+
 #[derive(Debug)]
 pub(crate) struct LinkGuard {
     ports: Vec<u16>,
-    /// Each accepted link's peer, and when the link was last seen carrying bytes from it.
-    alive: Arc<Mutex<HashMap<SocketAddr, Instant>>>,
+    /// When each accepted link was last seen carrying bytes from its peer.
+    alive: Arc<Mutex<HashMap<Ends, Instant>>>,
     /// Dropped to stop the thread.
     _stop: mpsc::Sender<()>,
 }
@@ -89,14 +92,10 @@ impl LinkGuard {
         })
     }
 
-    /// When the accepted link from `peer` was last seen carrying bytes from it ([`Motion`]),
+    /// When the accepted link `ends` was last seen carrying bytes from its peer ([`Motion`]),
     /// if it was.
-    pub(crate) fn alive(&self, peer: SocketAddr) -> Option<Instant> {
-        self.alive
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&peer)
-            .copied()
+    pub(crate) fn alive(&self, ends: Ends) -> Option<Instant> {
+        last_moved(&self.alive, ends)
     }
 
     pub(crate) fn cut(&self, which: Cut) -> usize {
@@ -147,6 +146,7 @@ struct Link {
     fd: i32,
     /// Tells this socket from a later one on the same descriptor.
     key: sys::Key,
+    local: Option<SocketAddr>,
     peer: Option<SocketAddr>,
     /// Bytes sent but unacknowledged, or not sent yet.
     waiting: u64,
@@ -237,24 +237,50 @@ fn stalled(stall: &mut Option<Stall>, waiting: u64, taken: u64, now: Instant) ->
     }
 }
 
-fn watch(ports: &[u16], alive: &Mutex<HashMap<SocketAddr, Instant>>, stop: &mpsc::Receiver<()>) {
+fn last_moved(alive: &Mutex<HashMap<Ends, Instant>>, ends: Ends) -> Option<Instant> {
+    alive
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&ends)
+        .copied()
+}
+
+/// Records, for every link in one scan at `now`, whether its peer moved bytes to it, keeping
+/// each link's [`Motion`] in `motions`; links gone since the last scan are dropped from both.
+fn record_motion(
+    motions: &mut HashMap<sys::Key, Motion>,
+    alive: &Mutex<HashMap<Ends, Instant>>,
+    links: &[Link],
+    now: Instant,
+) {
+    let mut moving = HashMap::with_capacity(links.len());
+    let mut moved = Vec::new();
+    let mut present = HashSet::with_capacity(links.len());
+    for link in links {
+        let ends = link.local.zip(link.peer);
+        present.extend(ends);
+        let mut motion = motions.remove(&link.key).unwrap_or_default();
+        if let (Some(ends), Some(at)) = (ends, motion.observe(now, link.received)) {
+            moved.push((ends, at));
+        }
+        moving.insert(link.key, motion);
+    }
+    *motions = moving;
+    let mut alive = alive.lock().unwrap_or_else(PoisonError::into_inner);
+    alive.retain(|ends, _| present.contains(ends));
+    alive.extend(moved);
+}
+
+fn watch(ports: &[u16], alive: &Mutex<HashMap<Ends, Instant>>, stop: &mpsc::Receiver<()>) {
     let mut stalls: HashMap<sys::Key, Option<Stall>> = HashMap::new();
     let mut motions: HashMap<sys::Key, Motion> = HashMap::new();
     let mut quiet = crate::quiet::Quiet::default();
     while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(SCAN) {
         let now = Instant::now();
+        let links = sys::accepted(ports);
+        record_motion(&mut motions, alive, &links, now);
         let mut seen = HashMap::with_capacity(stalls.len());
-        let mut moving = HashMap::with_capacity(motions.len());
-        let mut peers = HashMap::with_capacity(motions.len());
-        let mut present = Vec::with_capacity(motions.len());
-        for link in sys::accepted(ports) {
-            present.extend(link.peer);
-            let mut motion = motions.remove(&link.key).unwrap_or_default();
-            let moved = motion.observe(now, link.received);
-            if let (Some(peer), Some(at)) = (link.peer, moved) {
-                peers.insert(peer, at);
-            }
-            moving.insert(link.key, motion);
+        for link in links {
             let mut stall = stalls.get(&link.key).copied().flatten();
             let since = stall.map(|s| s.since);
             if stalled(&mut stall, link.waiting, link.taken, now) {
@@ -280,10 +306,6 @@ fn watch(ports: &[u16], alive: &Mutex<HashMap<SocketAddr, Instant>>, stop: &mpsc
             seen.insert(link.key, stall);
         }
         stalls = seen;
-        motions = moving;
-        let mut alive = alive.lock().unwrap_or_else(PoisonError::into_inner);
-        alive.retain(|peer, _| present.contains(peer));
-        alive.extend(peers);
     }
 }
 
@@ -467,6 +489,7 @@ mod sys {
                 Some(Link {
                     fd,
                     key,
+                    local: local(fd),
                     peer: peer(fd),
                     waiting,
                     taken,
@@ -620,6 +643,50 @@ mod tests {
             motion.observe(at(window * 2 + 1), MOTION_BYTES),
             None,
             "a sample older than two windows is no base"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_links_motion_counts_for_that_link_alone_though_another_on_another_port_shares_its_peer() {
+        let start = Instant::now();
+        let window = u64::try_from(MOTION_WINDOW.as_millis()).expect("ms");
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let peer: SocketAddr = "127.0.0.1:40000".parse().expect("address");
+        let (one, two): (SocketAddr, SocketAddr) = (
+            "127.0.0.1:7447".parse().expect("address"),
+            "127.0.0.1:7448".parse().expect("address"),
+        );
+        let link = |key, local, received| Link {
+            fd: 0,
+            key,
+            local: Some(local),
+            peer: Some(peer),
+            waiting: 0,
+            taken: 0,
+            received,
+        };
+        let alive = Mutex::default();
+        let mut motions = HashMap::new();
+        record_motion(
+            &mut motions,
+            &alive,
+            &[link(2, two, 0), link(1, one, 0)],
+            at(0),
+        );
+        let scan = [link(2, two, MOTION_BYTES), link(1, one, 0)];
+        record_motion(&mut motions, &alive, &scan, at(window));
+        assert_eq!(last_moved(&alive, (two, peer)), Some(at(0)));
+        assert_eq!(
+            last_moved(&alive, (one, peer)),
+            None,
+            "its own link never moved"
+        );
+        record_motion(&mut motions, &alive, &scan[1..], at(window * 2));
+        assert_eq!(
+            last_moved(&alive, (two, peer)),
+            None,
+            "a link gone is forgotten"
         );
     }
 

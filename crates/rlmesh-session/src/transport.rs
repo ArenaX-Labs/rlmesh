@@ -689,8 +689,8 @@ impl Transport {
         let Some(guard) = &self.guard else {
             return alive;
         };
-        for (peer, _, remote) in self.tcp_links() {
-            if let Some(at) = guard.alive(remote) {
+        for (peer, local, remote) in self.tcp_links() {
+            if let Some(at) = guard.alive((local, remote)) {
                 let latest = alive.entry(peer).or_insert(at);
                 *latest = (*latest).max(at);
             }
