@@ -25,11 +25,19 @@ async fn a_pair_bindings_debug_shows_its_address_without_the_key() {
     binding.close().await;
 }
 
+/// A loopback port nobody listens on, below the range the kernel hands to `:0` binds, so no
+/// other test is given it while this one checks that it stays unbound.
+fn unbound_port() -> u16 {
+    let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
+    (first..30_000)
+        .chain(20_000..first)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free port below the kernel's range")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_driver_that_finds_no_env_by_its_deadline_times_out_and_hosts_nothing() {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
+    let port = unbound_port();
     let address = format!("127.0.0.1:{port}/absent");
     let reached = reach(&address, None, Duration::from_millis(300), false, None).await;
     let Err(err) = reached else {

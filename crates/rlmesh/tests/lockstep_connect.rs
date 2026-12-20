@@ -49,6 +49,16 @@ fn options(timeout: Duration) -> ConnectOptions {
     }
 }
 
+/// A loopback port nobody listens on, below the range the kernel hands to `:0` binds, so no
+/// other test is given it while this one checks that it stays unbound.
+fn unbound_port() -> u16 {
+    let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
+    (first..30_000)
+        .chain(20_000..first)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free port below the kernel's range")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_connect_failure_says_whether_retrying_can_succeed() {
     let (identity, key) = rlmesh_session::address::launch_identity().unwrap();
@@ -108,9 +118,7 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
     );
 
     drop(child);
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let free_port = free.local_addr().unwrap().port();
-    drop(free);
+    let free_port = unbound_port();
     let keyed = format!("127.0.0.1:{free_port}#{key}/env");
     let dialing = tokio::spawn(async move {
         rlmesh::lockstep::connect(&keyed, options(Duration::from_secs(3))).await
