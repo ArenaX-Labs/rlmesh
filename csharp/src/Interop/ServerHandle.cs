@@ -77,19 +77,29 @@ internal sealed unsafe class ServerHandle : SafeHandle
                 };
                 Status.Check(Native.rlmesh_env_new(&table, (void*)GCHandle.ToIntPtr(root), &attributes, &output));
             }
+            if (env.Tags is { } tags) Tag(output, tags);
         }
-        catch { root.Free(); throw; }
+        catch { if (output != null) Native.rlmesh_env_free(output); root.Free(); throw; }
         GC.KeepAlive(observation); GC.KeepAlive(action); GC.KeepAlive(metadataValue);
         return ((IntPtr)output, root);
+    }
+
+    private static void Tag(RLMeshEnv* env, Adapters.EnvTags tags)
+    {
+        using var pins = new Pins();
+        var written = tags.Write(pins);
+        RLMeshEnvTags* native;
+        Status.Check(Native.rlmesh_env_tags_new(&written, &native));
+        try { Status.Check(Native.rlmesh_adapters_tag(env, native, null)); }
+        finally { Native.rlmesh_env_tags_free(native); }
     }
 
     private RLMeshEnvServer* Bind(string? address, EnvServerOptions options)
     {
         using var pins = new Pins();
-        var suites = options.Suites?.Select(suite => pins.Add(Utf8.Encode(suite)!)).Append(IntPtr.Zero).ToArray();
         var serve = new RLMeshServeOptions
         {
-            struct_size = (UIntPtr)sizeof(RLMeshServeOptions), suites = suites == null ? null : (sbyte**)pins.Add(suites), suites_len = (UIntPtr)(options.Suites?.Count ?? 0),
+            struct_size = (UIntPtr)sizeof(RLMeshServeOptions), suites = pins.Texts(options.Suites), suites_len = pins.Length(options.Suites),
             has_close_timeout_seconds = (byte)(options.CloseTimeout.HasValue ? 1 : 0), close_timeout_seconds = options.CloseTimeout?.TotalSeconds ?? 0,
             has_protection = (byte)(options.Protection.HasValue ? 1 : 0), protection = (RLMeshProtection)options.Protection.GetValueOrDefault(),
             post_quantum_integrity = (byte)(options.PostQuantumIntegrity ? 1 : 0),

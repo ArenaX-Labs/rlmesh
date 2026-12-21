@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RLMesh.Interop;
 using UnityEngine;
 
 namespace RLMesh.Unity
@@ -19,6 +20,7 @@ namespace RLMesh.Unity
                 var holder = new GameObject("RLMesh") { hideFlags = HideFlags.HideInHierarchy };
                 DontDestroyOnLoad(holder);
                 host = holder.AddComponent<EnvHost>();
+                Callbacks.SendWarningsTo(Debug.LogWarning);
             }
             host.arriving.Add(env);
         }
@@ -42,6 +44,7 @@ namespace RLMesh.Unity
         {
             if (!MainThread.PumpUntilDone(() => EnvServer.ShutdownAll(MainThread.StopTimeout), MainThread.StopTimeout))
                 Debug.LogError("RLMesh could not stop every server. An environment call has not returned.");
+            Callbacks.SendWarningsTo(null);
         }
     }
 }

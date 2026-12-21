@@ -81,14 +81,15 @@ on each.
 
 ## Override what you need
 
-| Member                                     | When you leave it out                                |
-| ------------------------------------------ | ---------------------------------------------------- |
-| `void Close()`                             | Nothing is released                                  |
-| `string? Id`                               | The name is `UnknownEnv-v1`                          |
-| `Value? Render()` and `string? RenderMode` | There are no frames to watch                         |
-| `double? TickHz`                           | A run takes its timing in steps only                 |
-| `int? Chunk` and `void Plan(actions)`      | The environment is not told of actions ahead of time |
-| `Metadata`                                 | There is no metadata                                 |
+| Member                                     | When you leave it out                                   |
+| ------------------------------------------ | ------------------------------------------------------- |
+| `void Close()`                             | Nothing is released                                     |
+| `string? Id`                               | The name is `UnknownEnv-v1`                             |
+| `Value? Render()` and `string? RenderMode` | There are no frames to watch                            |
+| `double? TickHz`                           | A run takes its timing in steps only                    |
+| `int? Chunk` and `void Plan(actions)`      | The environment is not told of actions ahead of time    |
+| `EnvTags? Tags`                            | Only a model written for this environment can run on it |
+| `Metadata`                                 | There is no metadata                                    |
 
 - For frames, return an image from `Render` and `"rgb_array"` from `RenderMode`. Then
   `Model.run(..., view=True)` in Python shows them.
@@ -131,6 +132,47 @@ there:
 ```csharp
 return new(Observe(), Reward: 1, Terminated: true, Info: new() { ["is_success"] = true });
 ```
+
+## Say what the numbers mean
+
+Tags let a model that was written for other environments run on yours. This is the cart with a push
+between -1 and 1 as its action, and its tags:
+
+```csharp
+using RLMesh.Adapters;
+
+public override EnvSpace ActionSpace { get; } = new BoxSpace(-1, 1, [1]);
+
+public override EnvTags? Tags => new(
+    Observation: new Split(new Field(Roles.JointPos, 1), new Field(Roles.JointVel, 1)),
+    Action: new Actuator(Roles.ActionJointVel, 1));
+```
+
+A Python model that names the same roles then runs on it, in its own order and format:
+
+```python
+from rlmesh import adapters
+
+class Push(rlmesh.Model):
+    spec = adapters.ModelSpec(
+        input=adapters.State(adapters.JOINT_VEL),
+        output=adapters.Action(adapters.Actuator(adapters.ACTION_JOINT_VEL, 1)),
+    )
+
+    def predict(self, velocity):
+        return [0.5]
+```
+
+| Tag                                                  | For                                      |
+| ---------------------------------------------------- | ---------------------------------------- |
+| `new ImageTag(Roles.ImagePrimary)`                   | A camera                                 |
+| `new StateTag(Roles.EefPos) { Frame = Frame.World }` | Numbers that mean one thing              |
+| `new Split(new Field(...), ...)`                     | One array that holds several things      |
+| `new TextTag(Roles.Instruction)`                     | Text                                     |
+| `new DictTag(new() { ["camera"] = ... })`            | A `DictSpace`, with a tag for each entry |
+
+The server refuses tags that do not fit the spaces, and names the place that is wrong. It warns about
+a word it does not know, on the error output or in Unity's Console.
 
 ## Errors
 

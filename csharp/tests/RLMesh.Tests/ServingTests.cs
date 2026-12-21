@@ -243,7 +243,7 @@ public sealed class ServingTests
             Assert.Equal(type, typeof(Callbacks).GetMethod(type.Name[..^2], BindingFlags.Static | BindingFlags.NonPublic)!.CustomAttributes.Single(a => a.AttributeType == typeof(MonoPInvokeCallbackAttribute)).ConstructorArguments[0].Value);
     }
 
-    private static void Python(string address, string scenario, string expected = "") =>
+    internal static void Python(string address, string scenario, string expected = "") =>
         Run("uv", "run", "--no-sync", "python", Path.Combine(Root, "csharp/tests/python_client.py"), address, scenario, expected);
     private static void Run(string command, params string[] args)
     {

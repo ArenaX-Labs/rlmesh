@@ -22,12 +22,17 @@ internal static unsafe class Callbacks
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate RLMeshStatus CloseFn(IntPtr env);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate RLMeshStatus WarnFn(IntPtr data, RLMeshWarningCategory category, sbyte* message);
+
     // The library keeps the pointers, so the delegates must live as long as the process.
     private static readonly ResetFn ResetDelegate = Reset;
     private static readonly StepFn StepDelegate = Step;
     private static readonly PlanFn PlanDelegate = Plan;
     private static readonly RenderFn RenderDelegate = Render;
     private static readonly CloseFn CloseDelegate = Close;
+    private static readonly WarnFn WarnDelegate = Warn;
+    private static Action<string>? warnings;
     private static readonly Dictionary<string, Value> NoOptions = new();
 
     internal static RLMeshEnvVtable Table => new()
@@ -111,6 +116,20 @@ internal static unsafe class Callbacks
         try { Target(env).Close(); return RLMeshStatus.RLMESH_OK; }
         catch (Exception error) { return Fail(error); }
         finally { Inside = false; }
+    }
+
+    /// <summary>Sends the library's warnings somewhere else than to stderr. Null sends them back there, and must come before an unload.</summary>
+    internal static void SendWarningsTo(Action<string>? sink)
+    {
+        warnings = sink ?? warnings;
+        Status.Check(Native.rlmesh_set_warning_handler(sink == null ? IntPtr.Zero : Marshal.GetFunctionPointerForDelegate(WarnDelegate), null, IntPtr.Zero));
+    }
+
+    [MonoPInvokeCallback(typeof(WarnFn))]
+    private static RLMeshStatus Warn(IntPtr data, RLMeshWarningCategory category, sbyte* message)
+    {
+        try { warnings?.Invoke(Utf8.Decode(message)!); } catch { /* A warning must not fail the call that gives it. */ }
+        return RLMeshStatus.RLMESH_OK;
     }
 
     private static void Write(Value? observation, Dictionary<string, Value>? info, RLMeshValue** observationOut, RLMeshValue** infoOut)

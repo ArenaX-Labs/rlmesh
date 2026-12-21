@@ -87,12 +87,12 @@ comes first. `Texture2D.GetRawTextureData` gives you the bottom row first, so tu
 `EnvBehaviour` has the members of `Env` in [RLMesh for C#](../../csharp/README.md). Its methods end
 in `Env`, because Unity calls `Reset` itself:
 
-| `Env`                                       | `EnvBehaviour`                     |
-| ------------------------------------------- | ---------------------------------- |
-| `Reset`, `Step`                             | `ResetEnv`, `StepEnv`              |
-| `Plan`, `Render`, `Close`                   | `PlanEnv`, `RenderEnv`, `CloseEnv` |
-| `Id`                                        | The `envId` field in the Inspector |
-| `RenderMode`, `TickHz`, `Chunk`, `Metadata` | The same names                     |
+| `Env`                                               | `EnvBehaviour`                     |
+| --------------------------------------------------- | ---------------------------------- |
+| `Reset`, `Step`                                     | `ResetEnv`, `StepEnv`              |
+| `Plan`, `Render`, `Close`                           | `PlanEnv`, `RenderEnv`, `CloseEnv` |
+| `Id`                                                | The `envId` field in the Inspector |
+| `RenderMode`, `TickHz`, `Chunk`, `Tags`, `Metadata` | The same names                     |
 
 The signatures are those of `Env`, so `RenderEnv` returns a `Value`. `CloseEnv` runs each time the
 component stops serving, before Unity destroys it. An error goes to the client, and one that stops

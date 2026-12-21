@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RLMesh.Adapters;
 using UnityEngine;
 
 namespace RLMesh.Unity
@@ -44,6 +45,8 @@ namespace RLMesh.Unity
         public virtual double? TickHz => null;
         /// <summary>How many upcoming actions <see cref="PlanEnv"/> receives at once. Read once, when the component starts to serve.</summary>
         public virtual int? Chunk => null;
+        /// <summary>What the numbers of the observation and the action mean. See <see cref="Env.Tags"/>.</summary>
+        public virtual EnvTags Tags => null;
         /// <summary>Anything else a client should be able to read about the environment.</summary>
         public virtual IReadOnlyDictionary<string, Value> Metadata => null;
 
@@ -101,6 +104,7 @@ namespace RLMesh.Unity
             public override string RenderMode => owner.RenderMode;
             public override double? TickHz => owner.TickHz;
             public override int? Chunk => owner.Chunk;
+            public override EnvTags Tags => owner.Tags;
             public override IReadOnlyDictionary<string, Value> Metadata => owner.Metadata;
         }
     }

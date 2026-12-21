@@ -1,3 +1,128 @@
+sealed class Actuator
+  Boolean Binary { get; init; }
+  Boolean Clip { get; init; }
+  Boolean Invert { get; init; }
+  Boolean Optional { get; init; }
+  Double Fill { get; init; }
+  Double? Threshold { get; init; }
+  Double? Unit { get; init; }
+  Frame? Frame { get; init; }
+  IReadOnlyList<Double>? Offset { get; init; }
+  IReadOnlyList<Double>? Scale { get; init; }
+  IReadOnlyList<String>? Labels { get; init; }
+  Int32 Dim { get; init; }
+  Polarity? Polarity { get; init; }
+  Reference? Reference { get; init; }
+  RotationEncoding? Encoding { get; init; }
+  String? Extra { get; init; }
+  String? Part { get; init; }
+  String? Role { get; init; }
+  ValueTuple<Double, Double>? Range { get; init; }
+  new(String? Role, Int32 Dim)
+sealed class DictTag : ObservationTag
+  Dictionary<String, ObservationTag> Entries { get; init; }
+  new(Dictionary<String, ObservationTag> Entries)
+sealed class EnvTags
+  Actuator[] Action { get; init; }
+  ObservationTag Observation { get; init; }
+  ValueTuple<Double, Double>? Clip { get; init; }
+  new(ObservationTag Observation, params Actuator[] Action)
+sealed class Field
+  Frame? Frame { get; init; }
+  IReadOnlyList<String>? Labels { get; init; }
+  Int32 Dim { get; init; }
+  Polarity? Polarity { get; init; }
+  Provenance? Provenance { get; init; }
+  RotationEncoding? Encoding { get; init; }
+  String? Extra { get; init; }
+  String? Part { get; init; }
+  String? Role { get; init; }
+  ValueTuple<Double, Double>? Range { get; init; }
+  new(String? Role, Int32 Dim)
+enum Frame
+  RobotBase = 2
+  Tool = 3
+  World = 1
+enum ImageLayout
+  Chw = 2
+  Hwc = 1
+sealed class ImageTag : ObservationTag
+  Boolean UpsideDown { get; init; }
+  ImageLayout? Layout { get; init; }
+  String Role { get; init; }
+  String? Extra { get; init; }
+  String? Part { get; init; }
+  new(String Role)
+abstract class ObservationTag
+static class Parts
+  Base = base
+  Head = head
+  LeftArm = left_arm
+  LeftLeg = left_leg
+  RightArm = right_arm
+  RightLeg = right_leg
+  Torso = torso
+enum Polarity
+  Close = 2
+  Open = 1
+enum Provenance
+  Estimated = 2
+  Privileged = 3
+  Sensed = 1
+enum Reference
+  Current = 1
+  Target = 2
+static class Roles
+  ActionDeltaPos = action/delta_eef_pos
+  ActionDeltaRot = action/delta_eef_rot
+  ActionEefPos = action/eef_pos
+  ActionEefRot = action/eef_rot
+  ActionGripper = action/gripper
+  ActionJointPos = action/joint_pos
+  ActionJointVel = action/joint_vel
+  BaseAngVel = proprio/base_ang_vel
+  BaseRot = proprio/base_rot
+  CommandBaseVel = command/base_vel
+  EefPos = proprio/eef_pos
+  EefRot = proprio/eef_rot
+  EefWrench = proprio/eef_wrench
+  GripperPos = proprio/gripper
+  ImagePrimary = image/primary
+  ImageSecondary = image/secondary
+  ImageWrist = image/wrist
+  Instruction = text/instruction
+  JointPos = proprio/joint_pos
+  JointVel = proprio/joint_vel
+enum RotationEncoding
+  AxisAngle = 3
+  EulerXyz = 6
+  GravityXyz = 7
+  QuatWxyz = 2
+  QuatXyzw = 1
+  Rot6D = 4
+  Rot6DRowMajor = 5
+sealed class Split : ObservationTag
+  Field[] Fields { get; init; }
+  String? Extra { get; init; }
+  new(params Field[] Fields)
+sealed class StateTag : ObservationTag
+  Frame? Frame { get; init; }
+  IReadOnlyList<String>? Labels { get; init; }
+  Polarity? Polarity { get; init; }
+  Provenance? Provenance { get; init; }
+  RotationEncoding? Encoding { get; init; }
+  String Role { get; init; }
+  String? Extra { get; init; }
+  String? Part { get; init; }
+  ValueTuple<Double, Double>? Range { get; init; }
+  new(String Role)
+sealed class TextTag : ObservationTag
+  String Role { get; init; }
+  String? Extra { get; init; }
+  new(String Role)
+sealed class TupleTag : ObservationTag
+  ObservationTag[] Entries { get; init; }
+  new(params ObservationTag[] Entries)
 sealed class BoxSpace : EnvSpace
   new(Double low, Double high, IReadOnlyList<Int32> shape, DType dtype = Float32)
 enum DType
@@ -24,6 +149,7 @@ abstract class Env
   abstract StepResult Step(Value action)
   new()
   virtual Double? TickHz { get; }
+  virtual EnvTags? Tags { get; }
   virtual IReadOnlyDictionary<String, Value>? Metadata { get; }
   virtual Int32? Chunk { get; }
   virtual String? Id { get; }
@@ -107,7 +233,7 @@ sealed class Value
   static Value None { get; }
   static Value Tuple(params Value[] items)
   static Value op_Implicit(Boolean value)
-  static Value op_Implicit(Boolean[] value)
+  static Value op_Implicit(Byte[] value)
   static Value op_Implicit(Dictionary<String, Value> value)
   static Value op_Implicit(Double value)
   static Value op_Implicit(Int64 value)

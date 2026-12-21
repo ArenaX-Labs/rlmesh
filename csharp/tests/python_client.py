@@ -61,6 +61,29 @@ elif scenario == "copies":
         assert list(observations) == [0] * 8, observations
         observations, rewards, *_ = env.step(env.action_space.sample())
         assert list(observations) == [1] * 8 and list(rewards) == [1] * 8
+elif scenario == "tagged":
+    from rlmesh import adapters
+
+    class Reach(rlmesh.numpy.Model):
+        spec = adapters.ModelSpec(
+            input={
+                "arm": adapters.State(adapters.JOINT_POS),
+                "say": adapters.Text(adapters.INSTRUCTION),
+            },
+            output=adapters.Action(adapters.Actuator(adapters.ACTION_JOINT_POS, 1)),
+        )
+
+        def predict(self, observation: dict[str, object]) -> object:
+            assert list(observation) == ["arm", "say"], observation
+            assert observation["say"] == "go", observation
+            return np.array([0.75], np.float32)
+
+    result = Reach().run(address, episodes=1)
+    assert [episode.steps for episode in result.episodes] == [3], result
+    with rlmesh.numpy.RemoteEnv(address) as env:
+        published = adapters.EnvTags.from_metadata(env.metadata)
+        assert published is not None and env.metadata["author"] == "test"
+        assert published.observation_roles.images == ("image/primary",), published
 elif scenario == "protected":
     os.environ["RLMESH_PAIR_MIN_PROTECTION"] = "encrypted"
     try:

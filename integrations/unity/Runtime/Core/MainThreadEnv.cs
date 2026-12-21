@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using RLMesh.Adapters;
 
 namespace RLMesh.Unity
 {
@@ -20,6 +21,7 @@ namespace RLMesh.Unity
         public override string RenderMode => env.RenderMode;
         public override double? TickHz => env.TickHz;
         public override int? Chunk => env.Chunk;
+        public override EnvTags Tags => env.Tags;
         public override IReadOnlyDictionary<string, Value> Metadata => env.Metadata;
     }
 }

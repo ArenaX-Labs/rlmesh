@@ -56,7 +56,9 @@ namespace UnityEngine
     public static class Debug
     {
         public static readonly List<Exception> Exceptions = new List<Exception>();
+        public static readonly List<object> Warnings = new List<object>();
         public static void Log(object message, Object context) { }
+        public static void LogWarning(object message) { Warnings.Add(message); }
         public static void LogError(object message) { Exceptions.Add(new Exception(message.ToString())); }
         public static void LogException(Exception error, Object context) { Exceptions.Add(error); }
     }

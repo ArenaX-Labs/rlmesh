@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -34,14 +35,29 @@ internal static unsafe class Utf8
     }
 }
 
-/// <summary>Arrays pinned for one native call.</summary>
-internal sealed class Pins : IDisposable
+/// <summary>Arrays, texts and structs that stay in place for one native call.</summary>
+internal sealed unsafe class Pins : IDisposable
 {
     private readonly List<GCHandle> pins = new();
     internal IntPtr Add(Array array)
     {
         pins.Add(GCHandle.Alloc(array, GCHandleType.Pinned));
         return pins[^1].AddrOfPinnedObject();
+    }
+    internal IntPtr Struct<T>(T value) where T : unmanaged => Add(new[] { value });
+    internal UIntPtr Size<T>() where T : unmanaged => (UIntPtr)sizeof(T);
+    internal byte Flag(bool value) => (byte)(value ? 1 : 0);
+    internal sbyte* Text(string? text) => text == null ? null : (sbyte*)Add(Utf8.Encode(text)!);
+    /// <summary>An empty list keeps an address, since null means that there is none.</summary>
+    internal sbyte** Texts(IReadOnlyList<string>? texts) => texts == null ? null : (sbyte**)Add(texts.Select(text => (IntPtr)Text(text)).Append(IntPtr.Zero).ToArray());
+    internal double* Numbers(IReadOnlyList<double>? numbers) => numbers == null ? null : (double*)Add(numbers.ToArray());
+    internal double* Range((double Low, double High)? range) => range is var (low, high) ? Numbers(new[] { low, high }) : null;
+    internal UIntPtr Length<T>(IReadOnlyList<T>? items) => (UIntPtr)(items?.Count ?? 0);
+    internal RLMeshNode Node<T>(RLMeshNodeKind kind, T value) where T : unmanaged => new() { kind = kind, value = (void*)Struct(value) };
+    internal RLMeshNode Node(RLMeshNodeKind kind, IEnumerable<RLMeshNodeEntry> entries)
+    {
+        var list = entries.ToArray();
+        return Node(kind, new RLMeshNodeList { entries = (RLMeshNodeEntry*)Add(list), len = (UIntPtr)list.Length });
     }
     public void Dispose() { foreach (var pin in pins) pin.Free(); }
 }

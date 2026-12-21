@@ -16,7 +16,7 @@ static string Kind(Type type) => type.IsEnum ? "enum" : type.IsValueType ? "stru
 static bool Open(MethodBase? method) => method is { IsPublic: true } or { IsFamily: true } or { IsFamilyOrAssembly: true };
 string? Describe(MemberInfo member) => member switch
 {
-    FieldInfo { IsLiteral: true, IsPublic: true } field => $"{field.Name} = {Convert.ToInt64(field.GetRawConstantValue())}",
+    FieldInfo { IsLiteral: true, IsPublic: true } field => field.Name + " = " + field.GetRawConstantValue(),
     ConstructorInfo made when Open(made) => $"new({Parameters(made)})",
     PropertyInfo property when Open(property.GetMethod) =>
         $"{Virtual(property.GetMethod!)}{Type(property.PropertyType, nullness.Create(property).ReadState)} {property.Name} {{ get;{(Open(property.SetMethod) ? " init;" : "")} }}",

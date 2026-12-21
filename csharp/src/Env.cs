@@ -57,6 +57,9 @@ public abstract class Env
     /// </summary>
     public virtual int? Chunk => null;
 
+    /// <summary>What the numbers of the observation and the action mean, so that a model written for other environments can run on this one.</summary>
+    public virtual Adapters.EnvTags? Tags => null;
+
     /// <summary>Anything else a client should be able to read about the environment.</summary>
     public virtual IReadOnlyDictionary<string, Value>? Metadata => null;
 }

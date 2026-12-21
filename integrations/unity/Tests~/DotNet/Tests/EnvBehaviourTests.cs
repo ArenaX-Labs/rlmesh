@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using RLMesh.Adapters;
 using RLMesh.Tests;
 using UnityEngine;
 using Xunit;
@@ -20,6 +21,8 @@ public sealed class EnvBehaviourTests : IDisposable
         public override EnvSpace ActionSpace => new DiscreteSpace(3);
         public override ResetResult ResetEnv(long? seed, IReadOnlyDictionary<string, Value> options) { Steps = 0; return new(0); }
         public override StepResult StepEnv(Value action) { OnStep(); return new(++Steps, 1, Steps == 3); }
+        internal EnvTags Meaning;
+        public override EnvTags Tags => Meaning;
         public override void CloseEnv() { Closes++; OnClose(); }
     }
 
@@ -117,6 +120,17 @@ public sealed class EnvBehaviourTests : IDisposable
         counter.OnClose = () => { };
         client.Join(Deadline);
         Drive(counter.ServedAddress);
+    }
+
+    [Fact]
+    public void AWarningAboutTagsReachesTheConsole()
+    {
+        Debug.Warnings.Clear();
+        var counter = new GameObject("counter").AddComponent<Counter>();
+        counter.address = ":0";
+        counter.Meaning = new EnvTags(new StateTag(Roles.JointPos) { Extra = "{\"frame\": \"moon\"}" }, new Actuator(Roles.ActionJointPos, 1));
+        TwoFrames();
+        Assert.Contains("moon", Assert.Single(Debug.Warnings).ToString());
     }
 
     [Fact]
