@@ -74,6 +74,8 @@ struct Playing<E> {
     fail_at: Option<u64>,
     /// A play that delivered every tick it was asked for then fails.
     fails_after: bool,
+    /// Episodes end and render by their seed rather than by lane.
+    seeded: Option<Arc<Seeded>>,
 }
 
 impl<E> Playing<E> {
@@ -87,6 +89,7 @@ impl<E> Playing<E> {
             stall_at: None,
             fail_at: None,
             fails_after: false,
+            seeded: None,
         }
     }
 
@@ -138,31 +141,165 @@ impl<E> Playing<E> {
 
     fn frame(&self, lane: u32) -> Bytes {
         let (episode, tick, _) = self.shown.lock().unwrap()[lane as usize];
+        if let Some(seeded) = &self.seeded {
+            let seed = seeded.seed(lane);
+            return Bytes::from(format!("seed {seed:?} tick {tick}"));
+        }
         Bytes::from(format!("lane {lane} episode {episode} tick {tick}"))
+    }
+
+    /// Notes the seeds a reset starts the lanes' episodes with, and holds the next reset of a
+    /// lane other than [`Seeded::first`]'s until that episode's end frame is being rendered.
+    /// Whether it held the reset.
+    async fn reset_seeded(&self, request: &EnvResetRequest) -> bool {
+        let Some(seeded) = &self.seeded else {
+            return false;
+        };
+        let mut holds = false;
+        {
+            let mut seeds = seeded.seeds.lock().unwrap();
+            let lanes: Vec<usize> = if request.env_indices.is_empty() {
+                (0..seeds.len()).collect()
+            } else {
+                request.env_indices.iter().map(|&l| l as usize).collect()
+            };
+            for (row, lane) in lanes.into_iter().enumerate() {
+                let previous = seeds[lane];
+                seeds[lane] = request.seeds.get(row).copied().or(previous);
+                match previous {
+                    Some(seed) if seed == seeded.first => {
+                        seeded.first_settled.send_replace(true);
+                    }
+                    Some(_) => holds = true,
+                    None => {}
+                }
+            }
+        }
+        if holds {
+            let mut settled = seeded.first_settled.subscribe();
+            settled.wait_for(|settled| *settled).await.unwrap();
+        }
+        holds
+    }
+
+    /// Holds [`Seeded::second`]'s second tick, mid-chunk, until [`Seeded::first`] has ended.
+    async fn before_tick(&self, env_indices: &[u32]) {
+        let Some(seeded) = &self.seeded else { return };
+        let lane = env_indices.first().copied().unwrap_or(0);
+        let tick = self.lane_ticks.lock().unwrap()[lane as usize] + 1;
+        if seeded.seed(lane) == Some(seeded.second) && tick == 2 {
+            let mut ended = seeded.first_ended.subscribe();
+            ended.wait_for(|ended| *ended).await.unwrap();
+            seeded.held.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Ends each lane's episode at the tick its seed names.
+    fn end_seeded(&self, env_indices: &[u32], step: &mut RuntimeEnvStep) {
+        let Some(seeded) = &self.seeded else { return };
+        let ticks = self.lane_ticks.lock().unwrap();
+        let lanes: Vec<usize> = if env_indices.is_empty() {
+            (0..ticks.len()).collect()
+        } else {
+            env_indices.iter().map(|&lane| lane as usize).collect()
+        };
+        for (row, lane) in lanes.into_iter().enumerate() {
+            let seed = seeded.seed(lane as u32);
+            let ended = seed.is_some_and(|seed| ticks[lane] == Seeded::length(seed));
+            step.terminated[row] = ended;
+            if ended && seed == Some(seeded.first) {
+                seeded.first_ended.send_replace(true);
+            }
+        }
+    }
+
+    /// Holds [`Seeded::first`]'s end frame until another lane has reset into a new episode.
+    async fn render_seeded(&self, lane: u32) {
+        let Some(seeded) = &self.seeded else { return };
+        let tick = self.shown.lock().unwrap()[lane as usize].1;
+        if seeded.seed(lane) == Some(seeded.first) && tick == Seeded::length(seeded.first) {
+            seeded.first_settled.send_replace(true);
+            let mut reset = seeded.other_reset.subscribe();
+            reset.wait_for(|reset| *reset).await.unwrap();
+            seeded.overlapped.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A lanes env whose episodes are their seeds: an episode lasts its seed's last two digits in
+/// ticks and its frames name its seed and tick, whichever lane runs it. Two gates force the
+/// interleavings the lanes comparison needs, whatever the timing; neither waits on the driver
+/// for anything but a request it must send anyway.
+struct Seeded {
+    seeds: Mutex<Vec<Option<i64>>>,
+    /// Its end frame is rendered while another lane's next reset is in flight.
+    first: i64,
+    /// Its second tick, mid-chunk, waits until `first` has ended.
+    second: i64,
+    first_ended: tokio::sync::watch::Sender<bool>,
+    /// `first`'s end frame is being rendered, or its lane has moved on without it.
+    first_settled: tokio::sync::watch::Sender<bool>,
+    /// Another lane has reset into a new episode.
+    other_reset: tokio::sync::watch::Sender<bool>,
+    overlapped: std::sync::atomic::AtomicBool,
+    held: std::sync::atomic::AtomicBool,
+    /// Per play a lane's episode ended in: its seed, the offset it ended at, the play's length.
+    ends: Mutex<Vec<(i64, u32, u32)>>,
+}
+
+impl Seeded {
+    fn new(lanes: usize, first: i64, second: i64) -> Self {
+        Self {
+            seeds: Mutex::new(vec![None; lanes]),
+            first,
+            second,
+            first_ended: tokio::sync::watch::Sender::new(false),
+            first_settled: tokio::sync::watch::Sender::new(false),
+            other_reset: tokio::sync::watch::Sender::new(false),
+            overlapped: std::sync::atomic::AtomicBool::new(false),
+            held: std::sync::atomic::AtomicBool::new(false),
+            ends: Mutex::default(),
+        }
+    }
+
+    fn length(seed: i64) -> u64 {
+        (seed % 100) as u64
+    }
+
+    fn seed(&self, lane: u32) -> Option<i64> {
+        self.seeds.lock().unwrap()[lane as usize]
     }
 }
 
 #[async_trait]
 impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
     async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        let held = self.reset_seeded(&request).await;
         self.asked.resets.fetch_add(1, Ordering::SeqCst);
         self.count(&request.env_indices, true);
         self.show(&request.env_indices, None);
-        self.inner.reset(request).await
+        let reset = self.inner.reset(request).await;
+        if let (true, Some(seeded)) = (held, &self.seeded) {
+            seeded.other_reset.send_replace(true);
+        }
+        reset
     }
 
     async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
         self.fails(&request.env_indices)?;
+        self.before_tick(&request.env_indices).await;
         self.asked.steps.fetch_add(1, Ordering::SeqCst);
         self.count(&request.env_indices, false);
         let lanes = request.env_indices.clone();
-        let step = self.inner.step(request).await?;
+        let mut step = self.inner.step(request).await?;
+        self.end_seeded(&lanes, &mut step);
         self.show(&lanes, Some(&step));
         Ok(step)
     }
 
     async fn render(&mut self, lane: u32) -> Result<Option<Bytes>, RuntimeError> {
         self.asked.renders.fetch_add(1, Ordering::SeqCst);
+        self.render_seeded(lane).await;
         Ok(Some(self.frame(lane)))
     }
 
@@ -188,6 +325,7 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
                 std::future::pending::<()>().await;
             }
             self.fails(&request.env_indices)?;
+            self.before_tick(&request.env_indices).await;
             if every > 1 && offset % every == 0 {
                 let block = request.actions[offset..count.min(offset + every)].to_vec();
                 self.plan(request.env_indices.clone(), block).await?;
@@ -200,9 +338,19 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
                 })
                 .await?;
             self.count(&request.env_indices, false);
+            self.end_seeded(&request.env_indices, &mut step);
             self.show(&request.env_indices, Some(&step));
             self.asked.ticks.fetch_add(1, Ordering::SeqCst);
             let ended = step.terminated.iter().chain(&step.truncated).any(|&d| d);
+            if let (true, Some(seeded)) = (ended, &self.seeded) {
+                let lane = request.env_indices.first().copied().unwrap_or(0);
+                let seed = seeded.seed(lane).unwrap_or_default();
+                seeded
+                    .ends
+                    .lock()
+                    .unwrap()
+                    .push((seed, offset as u32, count as u32));
+            }
             let last = ended || offset + 1 == count;
             let observed =
                 request.observe_every || last || request.observe_at.contains(&(offset as u32));
@@ -1490,7 +1638,11 @@ async fn a_recorded_episode_takes_its_frames_in_five_requests_with_plays_where_i
 
 /// [`Playing`] served as a pair env: the served env's own loop plays its chunks, one step of
 /// the wrapped env per tick, and its renders show what the wrapped env shows.
-struct Served(Playing<common::EchoVectorEnv>, rlmesh_spaces::EnvContract);
+struct Served(
+    Playing<common::EchoVectorEnv>,
+    rlmesh_spaces::EnvContract,
+    bool,
+);
 
 #[async_trait]
 impl rlmesh::lockstep::Served for Served {
@@ -1499,7 +1651,7 @@ impl rlmesh::lockstep::Served for Served {
     }
 
     fn subset_step(&self) -> bool {
-        false
+        self.2
     }
 
     async fn reset(
@@ -1550,7 +1702,8 @@ impl rlmesh::lockstep::Served for Served {
     }
 
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, rlmesh::EnvironmentError> {
-        Ok(Some(self.0.frame(lane).to_vec()))
+        let frame = self.0.clone().render(lane).await.unwrap();
+        Ok(frame.map(|frame| frame.to_vec()))
     }
 
     async fn close(&self) -> Result<(), rlmesh::EnvironmentError> {
@@ -1588,7 +1741,7 @@ async fn served_frames(shape: Shape, plays: bool) -> (Vec<Frame>, u64, Transport
     let address = binding.address();
     let shutdown = tokio_util::sync::CancellationToken::new();
     tokio::spawn(binding.serve(
-        Arc::new(Served(env, contract)),
+        Arc::new(Served(env, contract, false)),
         rlmesh::lockstep::ServeOptions::default(),
         shutdown.clone(),
     ));
@@ -1659,6 +1812,256 @@ async fn a_pair_env_shows_the_tick_an_episode_ended_on_to_the_render_after_its_p
             rendered_on < rendered_off,
             "{shape:?}: {rendered_on} render requests with plays, {rendered_off} without"
         );
+    }
+}
+
+/// The seed plan of the lanes comparison: each seed's last two digits are its episode's length.
+/// Lengths 1, 5 and 9 end on the first tick of a four-tick chunk, 4, 8 and 12 on its last, and
+/// 3, 6, 9 and 12 on the stride.
+const LANE_PLAN: [i64; 12] = [
+    105, 207, 304, 408, 501, 606, 709, 803, 912, 1002, 1111, 1204,
+];
+
+/// Every frame a [`SeedRecorder`] kept, by the episode's seed: the event's kind, the step, the frame.
+type SeedFrames = std::collections::BTreeMap<i64, Vec<(&'static str, i64, String)>>;
+
+/// Hooks that record renders by episode seed: every third step and each episode's reset and end
+/// frames, of the episodes at even positions in [`LANE_PLAN`].
+struct SeedRecorder {
+    needs: rlmesh::binding::runtime::RenderNeeds,
+    state: Mutex<SeedRecorderState>,
+}
+
+#[derive(Default)]
+struct SeedRecorderState {
+    /// Per lane: the running episode's seed, its tick, and whether its renders are read.
+    lanes: std::collections::BTreeMap<u32, (i64, i64, bool)>,
+    frames: SeedFrames,
+    wrong: Vec<String>,
+}
+
+impl SeedRecorder {
+    fn new() -> Self {
+        Self {
+            needs: Recorder::new().needs,
+            state: Mutex::default(),
+        }
+    }
+
+    fn wanted(seed: i64) -> bool {
+        LANE_PLAN.iter().position(|&s| s == seed).unwrap() % 2 == 0
+    }
+}
+
+impl SeedRecorderState {
+    fn check(&mut self, kind: &'static str, step: i64, expected: &[u32], renders: &[(u32, Bytes)]) {
+        let mut carried: Vec<u32> = renders.iter().map(|(lane, _)| *lane).collect();
+        carried.sort_unstable();
+        if carried != expected {
+            self.wrong.push(format!(
+                "{kind} at step {step}: frames of lanes {carried:?}, expected {expected:?}"
+            ));
+        }
+        for (lane, png) in renders {
+            let (seed, tick, _) = self.lanes[lane];
+            let png = String::from_utf8(png.to_vec()).unwrap();
+            if png != format!("seed Some({seed}) tick {tick}") || step != tick {
+                self.wrong.push(format!(
+                    "{kind}: lane {lane} at seed {seed} tick {tick}, step {step}, showed {png}"
+                ));
+            }
+            self.frames.entry(seed).or_default().push((kind, step, png));
+        }
+    }
+}
+
+#[async_trait]
+impl RuntimeHooks for SeedRecorder {
+    fn wants_renders(&self, episode: &rlmesh::binding::runtime::EpisodeStartedEvent) -> bool {
+        let seed = episode.seed.expect("every episode is seeded");
+        let wanted = Self::wanted(seed);
+        let lane = u32::try_from(episode.env_index).unwrap();
+        self.state
+            .lock()
+            .unwrap()
+            .lanes
+            .insert(lane, (seed, 0, wanted));
+        wanted
+    }
+
+    async fn observation_emitted(
+        &self,
+        event: rlmesh::binding::runtime::ObservationEmittedEvent,
+    ) -> Result<(), rlmesh::binding::runtime::HookError> {
+        let mut state = self.state.lock().unwrap();
+        let lane = event.route.lane.expect("each lane is its own route");
+        let expected: Vec<u32> = (event.is_reset && state.lanes.get(&lane).is_some_and(|l| l.2))
+            .then_some(lane)
+            .into_iter()
+            .collect();
+        state.check("reset", 0, &expected, &event.renders);
+        Ok(())
+    }
+
+    async fn step_completed(
+        &self,
+        event: rlmesh::binding::runtime::StepCompletedEvent,
+    ) -> Result<(), rlmesh::binding::runtime::HookError> {
+        let mut state = self.state.lock().unwrap();
+        let lane = event.route.lane.expect("each lane is its own route");
+        let (_, tick, wanted) = state.lanes.get_mut(&lane).unwrap();
+        *tick += 1;
+        let ended = event.terminated[0] || event.truncated[0];
+        let expected: Vec<u32> = (*wanted && (*tick % 3 == 0 || ended))
+            .then_some(lane)
+            .into_iter()
+            .collect();
+        if ended {
+            *wanted = false;
+        }
+        state.check("step", event.step, &expected, &event.renders);
+        Ok(())
+    }
+
+    fn stream_needs(&self, _route: &rlmesh::binding::runtime::RuntimeEnvContext) -> StreamNeeds {
+        let mut needs = StreamNeeds::none();
+        needs.renders = Some(self.needs);
+        needs
+    }
+}
+
+/// What a lanes run gave: the frames by seed, the gates' witnesses, the plays' ends, the transport.
+struct LaneRun {
+    frames: SeedFrames,
+    seeded: Arc<Seeded>,
+    kind: TransportKind,
+}
+
+/// Runs [`LANE_PLAN`] over three RLMesh lanes with a [`SeedRecorder`], plays on or off, against
+/// the env in this process or served as a pair env.
+async fn lane_run(plays: bool, served: bool) -> LaneRun {
+    switch(plays);
+    let lanes = 3;
+    let mut spec = RuntimeSessionSpec {
+        subset_step: true,
+        ..vector_spec(lanes, LANE_PLAN.len() as u64)
+    };
+    spec.env_contract.autoreset_mode = AutoresetMode::Disabled;
+    spec.episode_seeds = LANE_PLAN.to_vec();
+    let mut contract = contract(&spec);
+    contract.autoreset_mode = AutoresetMode::Disabled;
+    let mut env = Playing::new(EchoVectorEnv::new(0, vec![1000; lanes]), lanes);
+    let seeded = Arc::new(Seeded::new(lanes, LANE_PLAN[0], LANE_PLAN[1]));
+    env.seeded = Some(Arc::clone(&seeded));
+    let hooks = Arc::new(SeedRecorder::new());
+    let model = EchoModel {
+        chunk: PACES[0].every as usize,
+        surplus: 2,
+        ..Default::default()
+    };
+    let schedule = ChunkSchedule::new(PACES[0].every, 0, 1, None).unwrap();
+    let report = if served {
+        let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+            .await
+            .unwrap();
+        let address = binding.address();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        tokio::spawn(binding.serve(
+            Arc::new(Served(env, contract, true)),
+            rlmesh::lockstep::ServeOptions::default(),
+            shutdown.clone(),
+        ));
+        let connected = rlmesh::binding::model::LockstepEnv::connect(&address, Default::default())
+            .await
+            .unwrap();
+        assert!(connected.env.plays(), "the pair env plays");
+        spec.env_contract = connected.contract.clone();
+        let report = RuntimeDriver::new(
+            spec,
+            connected.env,
+            model,
+            connected.contract,
+            hooks.clone(),
+        )
+        .with_schedule(schedule)
+        .run()
+        .await;
+        shutdown.cancel();
+        report
+    } else {
+        RuntimeDriver::new(spec, env, model, contract, hooks.clone())
+            .with_schedule(schedule)
+            .run()
+            .await
+    };
+    let report = report.expect("the run completes");
+    assert_eq!(report.total_episodes, LANE_PLAN.len() as i64);
+    let state = std::mem::take(&mut *hooks.state.lock().unwrap());
+    assert!(
+        state.wrong.is_empty(),
+        "served {served}, plays {plays}: {:#?}",
+        state.wrong
+    );
+    LaneRun {
+        frames: state.frames,
+        seeded,
+        kind: report.transport.expect("a transport").kind,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_episode_s_frames_over_rlmesh_lanes_are_the_same_both_ways_by_its_seed() {
+    let _env = lock();
+    let expected: SeedFrames = LANE_PLAN
+        .iter()
+        .filter(|&&seed| SeedRecorder::wanted(seed))
+        .map(|&seed| {
+            let length = Seeded::length(seed) as i64;
+            let ticks = std::iter::once(0)
+                .chain((3..length).step_by(3))
+                .chain([length]);
+            let frames = ticks
+                .map(|tick| {
+                    let kind = if tick == 0 { "reset" } else { "step" };
+                    (kind, tick, format!("seed Some({seed}) tick {tick}"))
+                })
+                .collect();
+            (seed, frames)
+        })
+        .collect();
+    for served in [false, true] {
+        let off = lane_run(false, served).await;
+        let on = lane_run(true, served).await;
+        assert_eq!(off.kind, TransportKind::PerTick(PerTickReason::Switch));
+        assert_eq!(on.kind, TransportKind::Plays, "served {served}");
+        assert_eq!(off.frames, expected, "served {served}, plays off");
+        assert_eq!(
+            on.frames, off.frames,
+            "served {served}: the same frames both ways"
+        );
+        for (arm, ran) in [("off", &off), ("on", &on)] {
+            assert!(
+                ran.seeded.held.load(Ordering::SeqCst),
+                "served {served}, {arm}: a lane was mid-chunk while another's episode ended"
+            );
+            assert!(
+                ran.seeded.overlapped.load(Ordering::SeqCst),
+                "served {served}, {arm}: a lane reset while another's end frame was fetched"
+            );
+        }
+        if !served {
+            let ends = on.seeded.ends.lock().unwrap().clone();
+            assert!(
+                ends.iter()
+                    .any(|&(_, offset, count)| offset == 0 && count > 1),
+                "an episode ended on a chunk's first tick: {ends:?}"
+            );
+            assert!(
+                ends.iter()
+                    .any(|&(_, offset, count)| count > 1 && offset + 1 == count),
+                "an episode ended on a chunk's last tick: {ends:?}"
+            );
+        }
     }
 }
 
