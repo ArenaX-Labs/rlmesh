@@ -77,6 +77,33 @@ class Factory(rlmesh.EnvFactory):
         return Busy(work)
 
 
+class Filmed(Busy):
+    """Its frame is its seed, its step and its last action."""
+
+    def __init__(self) -> None:
+        super().__init__(0)
+        self.shown = (0, 0, 0)
+
+    def reset(
+        self, *, seed: int | None = None, options: dict[str, object] | None = None
+    ) -> tuple[Any, dict[str, object]]:
+        self.shown = (seed or 0, 0, 0)
+        return super().reset(seed=seed, options=options)
+
+    def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, object]]:
+        stepped = super().step(action)
+        self.shown = (self.shown[0], self.steps, int(action))
+        return stepped
+
+    def render(self) -> Any:
+        return np.full((2, 2, 3), self.shown, dtype=np.uint8)
+
+
+class FilmedFactory(rlmesh.EnvFactory):
+    def make(self) -> Filmed:
+        return Filmed()
+
+
 class DeclaresProvisionalName(Factory):
     workflow_edition = "2026.10"
 

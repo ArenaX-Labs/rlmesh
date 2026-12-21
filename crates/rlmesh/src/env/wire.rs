@@ -554,8 +554,9 @@ impl WireLaneAdapter {
         lane: usize,
         timeout_ms: i64,
     ) -> Result<(RenderResult, EndpointPhases), EnvError> {
+        // The lane's env is a single env, which has no other index to render.
         let request = RenderRequest {
-            env_index: Some(lane),
+            env_index: None,
             timeout_ms,
         };
         let call_started = Instant::now();

@@ -309,3 +309,22 @@ def test_a_command_line_target_a_child_can_resolve_again_runs_in_processes(
     served = serve(2, None, "instance", work=1000)
     assert len(set(_lane_pids(_client(served.address)))) == 2
     assert "2 lanes in 2 processes" in served.output()
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_each_lane_renders_its_own_env(serve: Any, mode: str) -> None:
+    client = _client(serve(3, mode, target="FilmedFactory").address)
+    try:
+
+        def frames() -> list[tuple[int, ...]]:
+            shown = [client.render(env_index=lane) for lane in range(3)]
+            return [tuple(int(v) for v in frame[0, 0]) for frame in shown]
+
+        client.reset(seed=[11, 12, 13])
+        assert frames() == [(11, 0, 0), (12, 0, 0), (13, 0, 0)]
+        client.step(np.array([0, 1, 0]))
+        assert frames() == [(11, 1, 0), (12, 1, 1), (13, 1, 0)]
+        with pytest.raises(Exception, match="out of range"):
+            client.render(env_index=3)
+    finally:
+        client.close()

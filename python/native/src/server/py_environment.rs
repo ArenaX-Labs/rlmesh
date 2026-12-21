@@ -1446,4 +1446,193 @@ env = Env()
             );
         }
     }
+
+    const FILMED: &std::ffi::CStr = pyo3::ffi::c_str!(
+        r#"import numpy as np, gymnasium as gym
+class Filmed:
+    """Its frame is its lane, its seed and its step."""
+    metadata = {'render_modes': ['rgb_array']}
+    render_mode = 'rgb_array'
+    observation_space = gym.spaces.Box(0.0, 1.0, (2,), np.float32)
+    action_space = gym.spaces.Discrete(5)
+    def __init__(self, lane): self.lane, self.seed, self.steps = lane, 0, 0
+    def reset(self, *, seed=None, options=None):
+        self.seed, self.steps = seed, 0
+        return np.zeros(2, np.float32), {}
+    def step(self, action):
+        self.steps += 1
+        return np.zeros(2, np.float32), 1.0, self.steps >= 5 + self.seed % 3, False, {}
+    def render(self): return np.full((2, 2, 3), (self.lane, self.seed, self.steps), np.uint8)
+    def close(self): pass
+lanes = [Filmed(lane) for lane in range(3)]
+"#
+    );
+
+    struct Chunks(usize);
+
+    #[async_trait]
+    impl rlmesh::binding::model::ModelHandler for Chunks {
+        async fn predict(
+            &mut self,
+            observation: rlmesh::binding::model::ModelObservation,
+        ) -> rlmesh::Result<Vec<SpaceValue>> {
+            Ok(vec![SpaceValue::Discrete(0); observation.num_envs])
+        }
+
+        async fn predict_chunked(
+            &mut self,
+            observation: rlmesh::binding::model::ModelObservation,
+        ) -> rlmesh::Result<rlmesh::binding::model::PredictFrames> {
+            let actions = vec![SpaceValue::Discrete(0); observation.num_envs];
+            Ok(rlmesh::binding::model::PredictFrames {
+                replay: vec![actions.clone(); self.0 - 1],
+                actions,
+            })
+        }
+    }
+
+    /// The frames an observer got: `(lane, seed, step)` of its event, and what the frame shows.
+    #[derive(Default)]
+    struct Film {
+        seeds: std::sync::Mutex<BTreeMap<u32, i64>>,
+        frames: std::sync::Mutex<Vec<([i64; 3], [u8; 3])>>,
+    }
+
+    impl Film {
+        fn keep(&self, step: i64, renders: &[(u32, bytes::Bytes)]) {
+            for (lane, png) in renders {
+                let seed = self.seeds.lock().unwrap()[lane];
+                let shown = image::load_from_memory(png).unwrap().to_rgb8()[(0, 0)].0;
+                let frame = ([i64::from(*lane), seed, step], shown);
+                self.frames.lock().unwrap().push(frame);
+            }
+        }
+    }
+
+    #[async_trait]
+    impl rlmesh::binding::RuntimeHooks for Film {
+        async fn episode_started(
+            &self,
+            event: rlmesh::binding::EpisodeStartedEvent,
+        ) -> Result<(), rlmesh::binding::HookError> {
+            let lane = u32::try_from(event.env_index).unwrap();
+            self.seeds.lock().unwrap().insert(lane, event.seed.unwrap());
+            Ok(())
+        }
+
+        async fn observation_emitted(
+            &self,
+            event: rlmesh::binding::ObservationEmittedEvent,
+        ) -> Result<(), rlmesh::binding::HookError> {
+            self.keep(0, &event.renders);
+            Ok(())
+        }
+
+        async fn step_completed(
+            &self,
+            event: rlmesh::binding::StepCompletedEvent,
+        ) -> Result<(), rlmesh::binding::HookError> {
+            self.keep(event.step, &event.renders);
+            Ok(())
+        }
+
+        fn stream_needs(
+            &self,
+            _route: &rlmesh::binding::runtime::RuntimeEnvContext,
+        ) -> rlmesh::binding::runtime::StreamNeeds {
+            let mut renders = rlmesh::binding::runtime::RenderNeeds::every(1);
+            renders.at_reset = true;
+            let mut needs = rlmesh::binding::runtime::StreamNeeds::none();
+            needs.renders = Some(renders);
+            needs
+        }
+    }
+
+    async fn film(chunk: u32, seeds: &[i64]) -> Vec<[i64; 3]> {
+        use rlmesh::binding::runtime::{ChunkSchedule, RuntimeDriver, RuntimeSessionSpec};
+        let lanes = Python::attach(|py| {
+            let module = pyo3::types::PyModule::from_code(
+                py,
+                FILMED,
+                pyo3::ffi::c_str!("test_filmed.py"),
+                pyo3::ffi::c_str!("test_filmed"),
+            )
+            .unwrap();
+            let lanes = module.getattr("lanes").unwrap().extract().unwrap();
+            match build_lane_server_env(lanes, false).unwrap() {
+                PyServerEnv::Lanes(lanes) => lanes,
+                PyServerEnv::Vector(_) => unreachable!("three single envs"),
+            }
+        });
+        let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+            .await
+            .unwrap();
+        let address = binding.address();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        tokio::spawn(binding.serve(
+            Arc::new(rlmesh::binding::env::WireLaneAdapter::new(lanes).unwrap()),
+            rlmesh::lockstep::ServeOptions::default(),
+            shutdown.clone(),
+        ));
+        let env = rlmesh::binding::model::LockstepEnv::connect(&address, Default::default())
+            .await
+            .unwrap();
+        let film = Arc::new(Film::default());
+        let spec = RuntimeSessionSpec {
+            session_id: "filmed".into(),
+            env_id: "filmed".into(),
+            env_component_id: "env".into(),
+            model_component_id: "model".into(),
+            driver_defaults: env.driver_defaults().clone(),
+            env_contract: env.contract.clone(),
+            num_envs: env.num_envs,
+            episode_seeds: seeds.to_vec(),
+            base_seed: None,
+            seed_key: String::new(),
+            max_episodes: Some(seeds.len() as u64),
+            trial_index_base: None,
+            max_episode_steps: None,
+            max_episode_seconds: None,
+            close_env_on_end: false,
+            close_model_on_end: false,
+            subset_step: env.subset_step,
+            limits: Default::default(),
+        };
+        let model = Chunks(chunk as usize);
+        let report = RuntimeDriver::new(spec, env.env, model, env.contract, film.clone())
+            .with_schedule(ChunkSchedule::new(chunk, 0, 1, None).unwrap())
+            .run()
+            .await
+            .unwrap();
+        shutdown.cancel();
+        assert_eq!(
+            report.transport.unwrap().plays > 0,
+            chunk > 1,
+            "chunk {chunk}"
+        );
+        let mut frames = film.frames.lock().unwrap().clone();
+        frames.sort_unstable();
+        for (event, shown) in &frames {
+            assert_eq!(*event, shown.map(i64::from), "chunk {chunk}");
+        }
+        let mut seen: Vec<[i64; 3]> = frames.iter().map(|(event, _)| *event).collect();
+        for lane in 0..3 {
+            assert!(seen.iter().any(|frame| frame[0] == lane), "lane {lane}");
+        }
+        seen.iter_mut().for_each(|frame| frame[0] = 0);
+        seen.sort_unstable();
+        seen
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_observer_gets_every_lanes_frames_of_a_python_env_in_plays_and_in_steps() {
+        let seeds = [21, 22, 23, 24, 25, 26];
+        let every_frame: Vec<[i64; 3]> = seeds
+            .iter()
+            .flat_map(|&seed| (0..=5 + seed % 3).map(move |step| [0, seed, step]))
+            .collect();
+        for chunk in [1, 4] {
+            assert_eq!(film(chunk, &seeds).await, every_frame, "chunk {chunk}");
+        }
+    }
 }
