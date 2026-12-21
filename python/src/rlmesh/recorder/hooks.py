@@ -125,6 +125,7 @@ class CaptureHooks(RunHooks):
         self._disabled: set[str] = set()
         self._captured: set[str] = set()
         self._video_path: str | None = None
+        self._render_warned = False
 
     def on_run_start(self, context: RunContext) -> None:
         """Adopt the run's context, so ``capture(binding=...)`` is optional.
@@ -139,7 +140,7 @@ class CaptureHooks(RunHooks):
             self._tree[0].set_episode_offset(len(self._workload.episodes))
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
-        """Reset the per-episode writers and env-video path."""
+        """Reset the per-episode writers, env-video path and render warning."""
         if (
             self._binding is not None
             and (self._cameras or not self._explicit)
@@ -151,6 +152,7 @@ class CaptureHooks(RunHooks):
             )
         self._writers = {}
         self._video_path = None
+        self._render_warned = False
 
     def _render_thunk(self) -> Callable[[], object] | None:
         if not self._render_resolved:
@@ -205,7 +207,14 @@ class CaptureHooks(RunHooks):
                 return None
             try:
                 value = thunk()
-            except Exception:
+            except Exception as exc:
+                if not self._render_warned:
+                    self._render_warned = True
+                    _warn(
+                        "recorder: the environment failed to render lane 0 at tick "
+                        f"{event.step + 1} of episode {event.episode}: {exc}. The recording "
+                        "goes on without that frame and does not warn again for this episode."
+                    )
                 return None
             return as_frame(value)
         return read_frame(event, camera)

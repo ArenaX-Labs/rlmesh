@@ -317,6 +317,47 @@ def test_viewer_selects_the_image_role_not_render_by_default(
     assert pv.selected_source() == "render"
 
 
+def test_a_render_that_raises_is_a_missing_frame_warned_once_per_episode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pv = _FakePV()
+    monkeypatch.setattr(native, "PyViewer", lambda *a, **k: pv)
+
+    def render() -> object:
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(
+        _view,
+        "discover_frame_sources",
+        lambda contract, client: FrameSources(
+            roles=(), render_label="render", render=render
+        ),
+    )
+    driver = ViewerDriver(View(), clock=_Clock(), interactive=False)
+    obs = np.zeros(2, np.float32)
+    with pytest.warns(UserWarning) as caught:
+        for episode, steps in [(0, 1), (0, 2), (1, 1), (1, 2)]:
+            driver.feed(
+                contract=None,
+                client=None,
+                obs=obs,
+                read=lambda obs, item: obs,
+                steps=steps,
+                reward=0.0,
+                outcome="running",
+                episode=episode,
+            )
+    failed = [str(w.message) for w in caught if "failed to render" in str(w.message)]
+    assert failed == [
+        f"rlmesh view: the environment failed to render lane 0 at tick 1 of episode {e}: "
+        "no display. The view goes on without that frame and does not warn again for this "
+        "episode."
+        for e in (0, 1)
+    ]
+    assert pv.frames == [] and pv.outcomes == ["running"] * 4
+    assert not driver.quit_requested()
+
+
 def test_viewer_closes_immediately_without_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

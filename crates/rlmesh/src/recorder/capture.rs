@@ -52,6 +52,8 @@ pub(super) struct Capture {
     captured: BTreeSet<String>,
     video_path: Option<String>,
     tap: Option<super::ArtifactTap>,
+    /// A failed `render()` of the running episode was warned about.
+    render_warned: bool,
 }
 impl Capture {
     pub(super) fn new(
@@ -75,6 +77,7 @@ impl Capture {
             disabled: BTreeSet::new(),
             captured: BTreeSet::new(),
             video_path: None,
+            render_warned: false,
             options,
         }
     }
@@ -95,18 +98,40 @@ impl Capture {
         }
         self.cameras = Some(cameras);
     }
-    fn read(&self, event: &StepEvent, camera: &str) -> Option<crate::view::Frame> {
+    fn read(&mut self, event: &StepEvent, camera: &str) -> Option<crate::view::Frame> {
         if Some(camera) == self.render_camera.as_deref() {
             if self.explicit
                 && let Some(frame) = crate::view::read_frame(&event.read, camera)
             {
                 return Some(frame);
             }
-            let ctx = self.context.as_ref()?;
+            let ctx = Arc::clone(self.context.as_ref()?);
             let mut sources = ctx.frame_sources().ok()?;
-            return crate::view::frame(&sources.render.as_mut()?.call().ok()?);
+            let rendered = sources.render.as_mut()?.call();
+            drop(sources);
+            let frame = match rendered {
+                Ok(frame) => frame,
+                Err(err) => {
+                    self.missed_render(event, &err);
+                    return None;
+                }
+            };
+            return crate::view::frame(&frame);
         }
         crate::view::read_frame(&event.read, camera)
+    }
+    /// Warns, once per episode, that the env's `render()` failed on `event`'s step, which
+    /// records no frame for it.
+    fn missed_render(&mut self, event: &StepEvent, err: &Error) {
+        if std::mem::replace(&mut self.render_warned, true) {
+            return;
+        }
+        warn(format!(
+            "recorder: the environment failed to render lane 0 at tick {} of episode {}: {err}. \
+             The recording goes on without that frame and does not warn again for this episode.",
+            event.step + 1,
+            event.episode
+        ));
     }
     fn write_frame(&mut self, camera: &str, frame: crate::view::Frame) -> Result<()> {
         if !self.writers.contains_key(camera) {
@@ -238,6 +263,7 @@ impl RunHooks for Capture {
         }
         self.writers.clear();
         self.video_path = None;
+        self.render_warned = false;
         Ok(Flow::Continue)
     }
     fn on_step(&mut self, event: &StepEvent) -> Result<Flow> {

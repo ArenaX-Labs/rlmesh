@@ -36,6 +36,26 @@ static ENV: Mutex<()> = Mutex::new(());
 /// Every play of the next run fails once it delivered all its ticks.
 static FAILS_AFTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the env of the next run fails to render a lane at a tick of an episode:
+/// `(lane, episode, tick)`, the episode counted from 1 at the lane's first reset.
+type RenderFails = fn(u32, u64, u64) -> bool;
+
+static RENDER_FAILS: Mutex<Option<RenderFails>> = Mutex::new(None);
+
+fn render_fails() -> Option<RenderFails> {
+    *RENDER_FAILS.lock().unwrap()
+}
+
+/// The env's own failure to render.
+fn no_display() -> rlmesh::EnvironmentError {
+    rlmesh::EnvironmentError {
+        code: rlmesh::ErrorCode::Internal,
+        message: "no display".into(),
+        is_recoverable: false,
+        class: None,
+    }
+}
+
 fn switch(on: bool) {
     // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
     unsafe { std::env::set_var("RLMESH_ENV_PLAY", if on { "1" } else { "0" }) }
@@ -76,6 +96,8 @@ struct Playing<E> {
     fails_after: bool,
     /// Episodes end and render by their seed rather than by lane.
     seeded: Option<Arc<Seeded>>,
+    /// The frames the env fails to render, which a play leaves out as a served env does.
+    render_fails: Option<RenderFails>,
 }
 
 impl<E> Playing<E> {
@@ -90,6 +112,7 @@ impl<E> Playing<E> {
             fail_at: None,
             fails_after: false,
             seeded: None,
+            render_fails: render_fails(),
         }
     }
 
@@ -137,6 +160,13 @@ impl<E> Playing<E> {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the env fails to render `lane` at the tick it shows.
+    fn render_fails(&self, lane: u32) -> bool {
+        let (episode, tick, _) = self.shown.lock().unwrap()[lane as usize];
+        self.render_fails
+            .is_some_and(|fails| fails(lane, episode, tick))
     }
 
     fn frame(&self, lane: u32) -> Bytes {
@@ -300,6 +330,9 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
     async fn render(&mut self, lane: u32) -> Result<Option<Bytes>, RuntimeError> {
         self.asked.renders.fetch_add(1, Ordering::SeqCst);
         self.render_seeded(lane).await;
+        if self.render_fails(lane) {
+            return Err(RuntimeError::env_rpc("env.render", 0, no_display()));
+        }
         Ok(Some(self.frame(lane)))
     }
 
@@ -363,7 +396,9 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
                 .renders
                 .iter()
                 .filter(|(tick, _)| *tick == offset as u32)
-                .flat_map(|(_, lanes)| lanes.iter().map(|&lane| (lane, self.frame(lane))))
+                .flat_map(|(_, lanes)| lanes.iter().copied())
+                .filter(|&lane| !self.render_fails(lane))
+                .map(|lane| (lane, self.frame(lane)))
                 .collect();
             let tick = RuntimeEnvTick {
                 offset: offset as u32,
@@ -1384,6 +1419,8 @@ type Frame = (&'static str, u32, u64, u64, String);
 struct Recorder {
     needs: rlmesh::binding::runtime::RenderNeeds,
     state: Mutex<RecorderState>,
+    /// The frames the env fails to render, which no event carries.
+    fails: Option<RenderFails>,
 }
 
 #[derive(Default)]
@@ -1395,6 +1432,10 @@ struct RecorderState {
     rolled: Vec<u32>,
     frames: Vec<Frame>,
     wrong: Vec<String>,
+    /// The frames the hooks read that the env failed to render: kind, lane, episode, tick.
+    missed: Vec<(&'static str, u32, u64, u64)>,
+    /// The warnings the driver logged to the hooks.
+    warned: Vec<String>,
 }
 
 impl Recorder {
@@ -1405,7 +1446,31 @@ impl Recorder {
         Self {
             needs,
             state: Mutex::default(),
+            fails: render_fails(),
         }
+    }
+
+    /// `expected`, less the lanes whose frame at their current tick the env fails to render,
+    /// which are noted as missed.
+    fn rendered(
+        &self,
+        state: &mut RecorderState,
+        kind: &'static str,
+        expected: Vec<u32>,
+    ) -> Vec<u32> {
+        let Some(fails) = self.fails else {
+            return expected;
+        };
+        let mut rendered = Vec::new();
+        for lane in expected {
+            let (episode, tick, _) = state.lanes[&lane];
+            if fails(lane, episode, tick) {
+                state.missed.push((kind, lane, episode, tick));
+            } else {
+                rendered.push(lane);
+            }
+        }
+        rendered
     }
 
     fn lanes(route: &rlmesh::binding::runtime::RuntimeEnvContext, width: usize) -> Vec<u32> {
@@ -1444,6 +1509,16 @@ impl RecorderState {
 
 #[async_trait]
 impl RuntimeHooks for Recorder {
+    async fn log(
+        &self,
+        event: rlmesh::binding::runtime::LogEvent,
+    ) -> Result<(), rlmesh::binding::runtime::HookError> {
+        if event.level == rlmesh::binding::runtime::LogLevel::Warn {
+            self.state.lock().unwrap().warned.push(event.message);
+        }
+        Ok(())
+    }
+
     fn wants_renders(&self, episode: &rlmesh::binding::runtime::EpisodeStartedEvent) -> bool {
         let wanted = episode.episode_index % 2 == 1;
         let lane = u32::try_from(episode.env_index).unwrap();
@@ -1470,6 +1545,7 @@ impl RuntimeHooks for Recorder {
             .into_iter()
             .filter(|lane| state.lanes[lane].2)
             .collect();
+        let expected = self.rendered(&mut state, "reset", expected);
         state.check("reset", &expected, &event.renders);
         Ok(())
     }
@@ -1496,6 +1572,7 @@ impl RuntimeHooks for Recorder {
                 *wanted = false;
             }
         }
+        let expected = self.rendered(&mut state, "step", expected);
         state.check("step", &expected, &event.renders);
         Ok(())
     }
@@ -1702,6 +1779,9 @@ impl rlmesh::lockstep::Served for Served {
     }
 
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, rlmesh::EnvironmentError> {
+        if self.0.render_fails(lane) {
+            return Err(no_display());
+        }
         let frame = self.0.clone().render(lane).await.unwrap();
         Ok(frame.map(|frame| frame.to_vec()))
     }
@@ -1722,6 +1802,27 @@ impl Served {
 /// Runs `shape` against [`Served`] over the pair with a [`Recorder`], plays on or off: the
 /// frames, the render requests the driver sent apart from its plays and the transport.
 async fn served_frames(shape: Shape, plays: bool) -> (Vec<Frame>, u64, TransportKind) {
+    let hooks = Arc::new(Recorder::new());
+    let report = served_run(shape, plays, hooks.clone())
+        .await
+        .expect("the run completes");
+    let state = std::mem::take(&mut *hooks.state.lock().unwrap());
+    assert!(
+        state.wrong.is_empty(),
+        "{shape:?}, plays {plays}: {:#?}",
+        state.wrong
+    );
+    let kind = report.transport.expect("a transport").kind;
+    let renders = row(&report, "env.render", "rpc.total").map_or(0, |row| row.0);
+    (state.frames, renders, kind)
+}
+
+/// Runs `shape` against [`Served`] over the pair with `hooks`, plays on or off.
+async fn served_run(
+    shape: Shape,
+    plays: bool,
+    hooks: Arc<dyn RuntimeHooks>,
+) -> Result<RuntimeReport, RuntimeError> {
     switch(plays);
     let mut spec = RuntimeSessionSpec {
         subset_step: false,
@@ -1750,33 +1851,17 @@ async fn served_frames(shape: Shape, plays: bool) -> (Vec<Frame>, u64, Transport
         .unwrap();
     assert!(connected.env.plays(), "the pair env plays");
     spec.env_contract = connected.contract.clone();
-    let hooks = Arc::new(Recorder::new());
     let model = EchoModel {
         chunk: PACES[0].every as usize,
         surplus: 2,
         ..Default::default()
     };
-    let report = RuntimeDriver::new(
-        spec,
-        connected.env,
-        model,
-        connected.contract,
-        hooks.clone(),
-    )
-    .with_schedule(ChunkSchedule::new(PACES[0].every, 0, 1, None).unwrap())
-    .run()
-    .await
-    .expect("the run completes");
+    let report = RuntimeDriver::new(spec, connected.env, model, connected.contract, hooks)
+        .with_schedule(ChunkSchedule::new(PACES[0].every, 0, 1, None).unwrap())
+        .run()
+        .await;
     shutdown.cancel();
-    let state = std::mem::take(&mut *hooks.state.lock().unwrap());
-    assert!(
-        state.wrong.is_empty(),
-        "{shape:?}, plays {plays}: {:#?}",
-        state.wrong
-    );
-    let kind = report.transport.expect("a transport").kind;
-    let renders = row(&report, "env.render", "rpc.total").map_or(0, |row| row.0);
-    (state.frames, renders, kind)
+    report
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2451,4 +2536,247 @@ async fn a_worker_whose_handler_reports_chunks_runs_a_chunking_env() {
     server.shutdown().unwrap();
     assert_eq!(report.total_episodes, 2);
     assert!(!plans.lock().unwrap().is_empty());
+}
+
+/// The warnings logged in this process, each its fields by name (`message` among them).
+static WARNINGS: Mutex<Vec<std::collections::BTreeMap<String, String>>> = Mutex::new(Vec::new());
+
+struct Warnings;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        struct Fields(std::collections::BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0
+                    .insert(field.name().to_string(), format!("{value:?}"));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().to_string(), value.to_string());
+            }
+        }
+        if *event.metadata().level() == tracing::Level::WARN {
+            let mut fields = Fields(std::collections::BTreeMap::new());
+            event.record(&mut fields);
+            WARNINGS.lock().unwrap().push(fields.0);
+        }
+    }
+}
+
+/// The warnings about failed renders logged since the last call.
+fn render_warnings() -> Vec<std::collections::BTreeMap<String, String>> {
+    use tracing_subscriber::layer::SubscriberExt;
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Warnings))
+            .unwrap();
+    });
+    std::mem::take(&mut *WARNINGS.lock().unwrap())
+        .into_iter()
+        .filter(|warning| warning["message"].contains("failed to render"))
+        .collect()
+}
+
+/// The env fails to render lanes 0 and 2 at chosen ticks, among them reset, stride and end
+/// frames, and lane 1 never.
+fn fails_some(lane: u32, episode: u64, tick: u64) -> bool {
+    lane != 1 && (u64::from(lane) + episode + tick).is_multiple_of(3)
+}
+
+/// What a run with a [`Recorder`] gave: its episodes, the frames the hooks got and the ones the
+/// env failed to render, and the failed-render warnings it logged.
+struct SoftRun {
+    episodes: Vec<(i32, i64, u64, bool, bool)>,
+    frames: Vec<Frame>,
+    missed: Vec<(&'static str, u32, u64, u64)>,
+    warnings: Vec<std::collections::BTreeMap<String, String>>,
+    warned: Vec<String>,
+    kind: TransportKind,
+}
+
+async fn soft_run(shape: Shape, plays: bool, served: bool) -> SoftRun {
+    render_warnings();
+    let hooks = Arc::new(Recorder::new());
+    let report = if served {
+        served_run(shape, plays, hooks.clone()).await
+    } else {
+        let ran = run(shape, PACES[0], hooks.clone(), &|_| {}, plays).await;
+        ran.outcome
+            .map_err(RuntimeError::Protocol)
+            .map(|_| ran.report.unwrap())
+    };
+    let report = report.unwrap_or_else(|err| {
+        panic!("{shape:?}, plays {plays}, served {served}: the run completes: {err}")
+    });
+    let state = std::mem::take(&mut *hooks.state.lock().unwrap());
+    assert!(
+        state.wrong.is_empty(),
+        "{shape:?}, plays {plays}, served {served}: {:#?}",
+        state.wrong
+    );
+    let mut episodes: Vec<_> = report
+        .episodes
+        .iter()
+        .map(|e| {
+            (
+                e.env_index,
+                e.step_count,
+                e.cumulative_reward.to_bits(),
+                e.terminated,
+                e.truncated,
+            )
+        })
+        .collect();
+    episodes.sort_unstable();
+    SoftRun {
+        episodes,
+        frames: state.frames,
+        missed: state.missed,
+        warnings: render_warnings(),
+        warned: state.warned,
+        kind: report.transport.expect("a transport").kind,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_render_the_env_fails_is_a_missing_frame_warned_once_per_episode_and_the_run_goes_on() {
+    let _env = lock();
+    for shape in [
+        Shape {
+            lengths: &[7],
+            lanes: false,
+            autoreset: AutoresetMode::Disabled,
+        },
+        Shape {
+            lengths: &[5],
+            lanes: false,
+            autoreset: AutoresetMode::NextStep,
+        },
+        Shape {
+            lengths: &[4, 6, 5],
+            lanes: false,
+            autoreset: AutoresetMode::NextStep,
+        },
+    ] {
+        *RENDER_FAILS.lock().unwrap() = None;
+        let clean = soft_run(shape, false, false).await;
+        assert!(clean.missed.is_empty() && clean.warnings.is_empty());
+        *RENDER_FAILS.lock().unwrap() = Some(fails_some);
+        for served in [false, true] {
+            let off = soft_run(shape, false, served).await;
+            let on = soft_run(shape, true, served).await;
+            let case = format!("{shape:?}, served {served}");
+            assert_eq!(off.kind, TransportKind::PerTick(PerTickReason::Switch));
+            assert_eq!(on.kind, TransportKind::Plays, "{case}");
+            assert_eq!(
+                off.episodes, clean.episodes,
+                "{case}: the episodes a clean run has"
+            );
+            assert_eq!(
+                on.episodes, off.episodes,
+                "{case}: the same episodes both ways"
+            );
+            assert_eq!(on.frames, off.frames, "{case}: the same frames both ways");
+            assert_eq!(
+                on.missed, off.missed,
+                "{case}: the same frames missed both ways"
+            );
+            let kept: Vec<&Frame> = clean
+                .frames
+                .iter()
+                .filter(|frame| !fails_some(frame.1, frame.2, frame.3))
+                .collect();
+            assert_eq!(
+                off.frames.iter().collect::<Vec<_>>(),
+                kept,
+                "{case}: every frame the env renders, on the event it rode on in a clean run"
+            );
+            let missed_kind = |kind: &str| off.missed.iter().any(|m| m.0 == kind);
+            assert!(
+                missed_kind("reset") && missed_kind("step"),
+                "{case}: reset and step frames are missed: {:?}",
+                off.missed
+            );
+            if shape.lengths == [7] {
+                assert!(
+                    off.missed.contains(&("step", 0, 5, 7)),
+                    "{case}: an end frame off the stride is missed: {:?}",
+                    off.missed
+                );
+            }
+            let episodes: std::collections::BTreeSet<(u32, u64)> =
+                off.missed.iter().map(|m| (m.1, m.2)).collect();
+            let ticks: std::collections::BTreeSet<(String, String)> = off
+                .missed
+                .iter()
+                .map(|m| (m.1.to_string(), m.3.to_string()))
+                .collect();
+            for (arm, ran) in [("off", &off), ("on", &on)] {
+                let mut seen = std::collections::BTreeSet::new();
+                for warning in &ran.warnings {
+                    let message = &warning["message"];
+                    assert!(message.contains("no display"), "{case}, {arm}: {message}");
+                    let at = (warning["lane"].clone(), warning["tick"].clone());
+                    assert!(
+                        ticks.contains(&at),
+                        "{case}, {arm}: {at:?} was not missed: {message}"
+                    );
+                    if let Some(id) = warning.get("episode_id") {
+                        assert!(seen.insert(id.clone()), "{case}, {arm}: {id} warned twice");
+                    }
+                }
+                let logged: Vec<&String> = ran
+                    .warnings
+                    .iter()
+                    .filter(|warning| warning.contains_key("episode_id"))
+                    .map(|warning| &warning["message"])
+                    .collect();
+                assert_eq!(
+                    ran.warned.iter().collect::<Vec<_>>(),
+                    logged,
+                    "{case}, {arm}: the hooks get each warning the driver logs"
+                );
+            }
+            let driver = |ran: &SoftRun| {
+                ran.warnings
+                    .iter()
+                    .filter(|warning| warning.contains_key("episode_id"))
+                    .count()
+            };
+            assert_eq!(
+                off.warnings.len(),
+                episodes.len(),
+                "{case}, off: one warning per episode that missed a frame: {:#?}",
+                off.warnings
+            );
+            assert_eq!(
+                driver(&off),
+                off.warnings.len(),
+                "{case}: off, the driver warns"
+            );
+            if served {
+                assert!(
+                    on.warnings.len() >= episodes.len() && on.warnings.len() <= 2 * episodes.len(),
+                    "{case}, on: each such episode warned once by the side that rendered it, \
+                     at most once per side: {:#?}",
+                    on.warnings
+                );
+                assert!(
+                    driver(&on) < on.warnings.len(),
+                    "{case}, on: the served env warned of a frame it left out of a play"
+                );
+            } else {
+                assert!(
+                    driver(&on) <= episodes.len(),
+                    "{case}, on: {:#?}",
+                    on.warnings
+                );
+            }
+        }
+    }
+    *RENDER_FAILS.lock().unwrap() = None;
 }

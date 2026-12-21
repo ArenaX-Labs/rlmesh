@@ -179,6 +179,12 @@ pub trait RuntimeEnv: Send {
     }
 
     /// Lane `lane`'s current frame as PNG bytes, if it has one.
+    ///
+    /// # Errors
+    /// The env's own failure to render is a [`RuntimeError::EnvRpc`] whose source is the
+    /// [`EnvironmentError`](crate::EnvironmentError) it answered with (code other than
+    /// `TIMEOUT`, `CANCELLED`, `CLOSED` or `CRASHED`): the driver leaves that frame out and the
+    /// run goes on, warning once per episode. Any other error fails the run.
     async fn render(&mut self, _lane: u32) -> Result<Option<Bytes>, RuntimeError> {
         Ok(None)
     }
@@ -250,6 +256,8 @@ pub struct RuntimeDriver<E, M> {
     clock: Option<crate::clock::ClockSummary>,
     /// The running episodes whose renders the observer declined.
     unwanted_renders: HashSet<String>,
+    /// The episodes a failed render of was warned about.
+    missed_frames: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,6 +444,7 @@ where
             transport: None,
             clock: None,
             unwanted_renders: HashSet::new(),
+            missed_frames: HashSet::new(),
         }
     }
 

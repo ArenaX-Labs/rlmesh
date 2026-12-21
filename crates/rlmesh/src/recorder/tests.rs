@@ -342,11 +342,23 @@ fn vector_capture_refusal_and_missing_frames_warning_never_aborts() {
         read: Arc::new(|_| Ok(Value::None)),
     };
     capture.on_step(&event).unwrap();
+    capture
+        .on_step(&crate::StepEvent {
+            step: 1,
+            ..event.clone()
+        })
+        .unwrap();
     capture.on_episode_end(&result().episodes[0]).unwrap();
     capture.on_run_end(&result()).unwrap();
     crate::set_warning_handler(None);
-    assert_eq!(warnings.lock().unwrap().len(), 1);
-    assert!(warnings.lock().unwrap()[0].contains("no frames captured"));
+    let warnings = warnings.lock().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("failed to render lane 0 at tick 1 of episode 0: render failed"),
+        "one warning for the episode's failed renders: {}",
+        warnings[0]
+    );
+    assert!(warnings[1].contains("no frames captured"));
     assert!(rec.workloads()[1].episodes[0].media.is_empty());
 }
 #[tokio::test]

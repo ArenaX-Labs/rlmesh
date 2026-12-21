@@ -172,6 +172,8 @@ struct LaneTicks {
     /// A step, reset or plan of the lane panicked or was lost before it ended: its state is
     /// unknown, and every later call on it is refused.
     failed: bool,
+    /// A render of the lane's running episode in a play failed, and was warned about.
+    render_warned: bool,
 }
 
 /// Counts a step of the lanes at `picked` that ended the episodes of the rows in `done`.
@@ -182,7 +184,12 @@ fn note_step(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize], done: &
     for (row, &lane) in picked.iter().enumerate() {
         if let Some(lane) = ticks.get_mut(lane) {
             lane.played += 1;
-            lane.episode = if lane.ended { 0 } else { lane.episode + 1 };
+            if lane.ended {
+                lane.episode = 0;
+                lane.render_warned = false;
+            } else {
+                lane.episode += 1;
+            }
             lane.ended = done.get(row).copied().unwrap_or(false);
         }
     }
@@ -338,6 +345,27 @@ impl GymEnv {
         } else {
             lanes.iter().map(|&lane| lane as usize).collect()
         }
+    }
+
+    /// Notes that the env failed to render `lane` in a play, which leaves the lane out of the
+    /// tick's renders, warning once per episode of the lane.
+    fn missed_frame(&self, lane: u32, failure: &EnvironmentError) {
+        let mut ticks = self.ticks();
+        let Some(state) = ticks.get_mut(lane as usize) else {
+            return;
+        };
+        if std::mem::replace(&mut state.render_warned, true) {
+            return;
+        }
+        let tick = state.episode;
+        drop(ticks);
+        tracing::warn!(
+            lane,
+            tick,
+            "the environment failed to render lane {lane} at tick {tick} of its episode in a \
+             play: {failure}. The play goes on without that frame and does not warn again for \
+             this episode."
+        );
     }
 
     /// `lanes` (empty: every lane) were reset.
@@ -678,7 +706,15 @@ impl GymEnv {
         }
         for ask in play.renders.iter().filter(|ask| ask.tick == tick) {
             for &lane in &ask.lanes {
-                if let Some(png) = self.env.render(lane).await.map_err(GymError::Env)? {
+                let frame = match self.env.render(lane).await {
+                    Ok(frame) => frame,
+                    Err(failure) if failure.misses_only_the_frame() => {
+                        self.missed_frame(lane, &failure);
+                        None
+                    }
+                    Err(failure) => return Err(GymError::Env(failure)),
+                };
+                if let Some(png) = frame {
                     staged.bytes += png.len();
                     staged.renders.push(TickRender {
                         tick,

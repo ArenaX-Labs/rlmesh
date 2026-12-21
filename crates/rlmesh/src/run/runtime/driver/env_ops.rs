@@ -421,7 +421,7 @@ where
             } => {
                 groups[gid].env = Some(env);
                 let (step, renders) = result?;
-                super::telemetry::record_aux(telemetry, aux);
+                self.record_aux(state, telemetry, aux).await;
                 if let Some(transport) = self.transport.as_mut() {
                     transport.stepped_ticks += 1;
                 }
@@ -472,9 +472,12 @@ where
                 delivered,
                 aux,
                 result,
-            } => self.on_play_end(
-                group, generation, env, rpc, delivered, aux, result, groups, env_ops, telemetry,
-            ),
+            } => {
+                self.record_aux(state, telemetry, aux).await;
+                self.on_play_end(
+                    group, generation, env, rpc, delivered, result, groups, env_ops, telemetry,
+                )
+            }
         }
     }
 
@@ -724,7 +727,7 @@ where
     /// The frames of the group's `lanes` right after the reset or roll that started their
     /// episodes, for an observer that reads them, one render request each.
     async fn reset_frames(
-        &self,
+        &mut self,
         group: &mut Group<E>,
         state: &RouteState,
         lanes: &[u32],
@@ -734,12 +737,13 @@ where
             return Ok(Vec::new());
         }
         let wanted = self.render_wanted(group, state);
-        let lanes: Vec<u32> = group
+        let lanes: Vec<(u32, String, u64)> = group
             .lanes
             .iter()
             .zip(wanted)
-            .filter(|(lane, wanted)| *wanted && lanes.contains(lane))
-            .map(|(lane, _)| *lane)
+            .zip(state.episode_ids_at(&group.positions))
+            .filter(|((lane, wanted), _)| *wanted && lanes.contains(lane))
+            .map(|((lane, _), id)| (*lane, id, 0))
             .collect();
         self.render_now(group, state, lanes, telemetry).await
     }
@@ -748,7 +752,7 @@ where
     /// on this step, which no request could know ahead; a time cap keeps the route on steps, so
     /// the env is here.
     async fn time_capped_frames(
-        &self,
+        &mut self,
         group: &mut Group<E>,
         state: &RouteState,
         capped: &[CompletedEpisode],
@@ -760,7 +764,7 @@ where
         {
             return Ok(renders);
         }
-        let lanes: Vec<u32> = capped
+        let lanes: Vec<(u32, String, u64)> = capped
             .iter()
             .filter(|ended| {
                 self.episode_step_cap()
@@ -768,19 +772,22 @@ where
                     && self.wants_episode(state, &ended.episode_id)
                     && !renders.iter().any(|(lane, _)| *lane == ended.env_index)
             })
-            .map(|ended| ended.env_index)
+            .map(|ended| {
+                let step = u64::try_from(ended.step_count).unwrap_or(0);
+                (ended.env_index, ended.episode_id.clone(), step)
+            })
             .collect();
         renders.extend(self.render_now(group, state, lanes, telemetry).await?);
         Ok(renders)
     }
 
     /// Renders `lanes` of the group's env, which no play holds, one request each, within the
-    /// step timeout.
+    /// step timeout: `(lane, episode id, tick of the episode)`.
     async fn render_now(
-        &self,
+        &mut self,
         group: &mut Group<E>,
         state: &RouteState,
-        lanes: Vec<u32>,
+        lanes: Vec<(u32, String, u64)>,
         telemetry: &Arc<Mutex<Aggregator>>,
     ) -> Result<Vec<(u32, Bytes)>, RuntimeError> {
         if lanes.is_empty() {
@@ -796,8 +803,8 @@ where
         let rendered = {
             let rendering = async {
                 let mut renders = Vec::new();
-                for lane in lanes {
-                    if let Some(png) = aux.render(&mut env, lane).await? {
+                for (lane, id, step) in lanes {
+                    if let Some(png) = aux.render(&mut env, lane, (&id, step)).await? {
                         renders.push((lane, png));
                     }
                 }
@@ -806,7 +813,7 @@ where
             tokio::time::timeout(timeout, rendering).await
         };
         group.env = Some(env);
-        super::telemetry::record_aux(telemetry, aux);
+        self.record_aux(state, telemetry, aux).await;
         let step = state.snapshot_at(&group.positions).step;
         rendered.unwrap_or_else(|_| {
             Err(RuntimeError::operation_timeout(
@@ -817,6 +824,50 @@ where
                 timeout,
             ))
         })
+    }
+}
+
+impl<E, M> RuntimeDriver<E, M>
+where
+    E: RuntimeEnv + Clone + 'static,
+    M: ModelHandler,
+{
+    /// Records `aux`, warning once per episode about a frame the env failed to render, in the
+    /// log and to the observer's [`RuntimeHooks::log`](crate::run::runtime::RuntimeHooks::log).
+    pub(super) async fn record_aux(
+        &mut self,
+        state: &RouteState,
+        telemetry: &Mutex<Aggregator>,
+        mut aux: AuxCalls,
+    ) {
+        for missed in std::mem::take(&mut aux.missed) {
+            if !self.missed_frames.insert(missed.episode_id.clone()) {
+                continue;
+            }
+            let message = format!(
+                "the environment failed to render lane {} at tick {} of episode {}: {}. The run \
+                 goes on without that frame and does not warn again for this episode.",
+                missed.lane, missed.step, missed.episode_id, missed.error
+            );
+            tracing::warn!(
+                lane = missed.lane,
+                episode_id = %missed.episode_id,
+                tick = missed.step,
+                "{message}"
+            );
+            fan_out_event!(
+                self,
+                log,
+                LogEvent {
+                    session_id: state.session_id().to_string(),
+                    route: state.env_context(),
+                    level: LogLevel::Warn,
+                    message,
+                    source: Some("runtime".to_string()),
+                }
+            );
+        }
+        super::telemetry::record_aux(telemetry, aux);
     }
 }
 

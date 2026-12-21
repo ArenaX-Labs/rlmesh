@@ -169,6 +169,26 @@ impl RuntimeError {
         }
     }
 
+    /// The env's own failure to render, which leaves only that frame missing: an env call whose
+    /// source is an [`EnvironmentError`](crate::EnvironmentError) the env answered with, as
+    /// against a lost link, a timeout, a cancelled request or a protocol fault, which are `None`.
+    pub(crate) fn frame_failure(&self) -> Option<&crate::EnvironmentError> {
+        let Self::EnvRpc {
+            source: Some(source),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        source
+            .downcast_ref::<crate::EnvironmentError>()
+            .or_else(|| match source.downcast_ref::<crate::Error>() {
+                Some(crate::Error::Environment(failure)) => Some(failure),
+                _ => None,
+            })
+            .filter(|failure| failure.misses_only_the_frame())
+    }
+
     /// Whether this error is recoverable (retryable): for an RPC failure, as the transport error
     /// reported it; every other variant is not.
     pub fn is_recoverable(&self) -> bool {

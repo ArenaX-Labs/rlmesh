@@ -462,6 +462,17 @@ impl fmt::Display for EnvironmentError {
 
 impl std::error::Error for EnvironmentError {}
 
+impl EnvironmentError {
+    /// Whether a render that failed with this leaves only that frame missing: the env's own
+    /// failure, not a timeout, a cancellation, a closed env or a crash.
+    pub(crate) fn misses_only_the_frame(&self) -> bool {
+        !matches!(
+            self.code,
+            ErrorCode::Timeout | ErrorCode::Cancelled | ErrorCode::Closed | ErrorCode::Crashed
+        )
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

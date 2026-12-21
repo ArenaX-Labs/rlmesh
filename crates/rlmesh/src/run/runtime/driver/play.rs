@@ -509,6 +509,7 @@ where
         let render_rows = self.render_lanes(&views, &wanted, 0);
         let end_rows = self.end_rows(&views, &wanted);
         let lanes = group.lanes.clone();
+        let marks = episode_marks(&views, state.episode_ids_at(&group.positions));
         env_ops.spawn(async move {
             let mut aux = AuxCalls::default();
             let mut rpc = Duration::ZERO;
@@ -529,7 +530,8 @@ where
                 let mut renders = Vec::new();
                 for row in rows {
                     let lane = lanes[row];
-                    if let Some(png) = aux.render(&mut env, lane).await? {
+                    let (id, step) = &marks[row];
+                    if let Some(png) = aux.render(&mut env, lane, (id, step + 1)).await? {
                         renders.push((lane, png));
                     }
                 }
@@ -638,6 +640,7 @@ where
             .into_iter()
             .map(|row| (row, groups[gid].lanes[row]))
             .collect();
+        let marks = episode_marks(&views, state.episode_ids_at(&groups[gid].positions));
         let renders: Vec<(u32, Vec<u32>)> = (0..plan.count)
             .filter_map(|offset| {
                 let rows = self.render_lanes(&views, &wanted, u64::from(offset));
@@ -730,8 +733,10 @@ where
                 && result.is_ok()
             {
                 let rendering = async {
-                    for lane in unrendered_ends(ended, &end_rows) {
-                        if let Some(png) = aux.render(&mut env, lane).await? {
+                    for (row, lane) in unrendered_ends(ended, &end_rows) {
+                        let (id, step) = &marks[row];
+                        let tick = step + u64::from(ended.offset) + 1;
+                        if let Some(png) = aux.render(&mut env, lane, (id, tick)).await? {
                             ended.renders.push((lane, png));
                         }
                     }
@@ -860,13 +865,11 @@ where
         env: E,
         rpc: Duration,
         delivered: (u32, u64),
-        aux: AuxCalls,
         result: Result<PlayEnded, RuntimeError>,
         groups: &mut [Group<E>],
         env_ops: &mut JoinSet<EnvOutcome<E>>,
         telemetry: &Arc<Mutex<Aggregator>>,
     ) -> Result<(), RuntimeError> {
-        super::telemetry::record_aux(telemetry, aux);
         let group = &mut groups[gid];
         group.env = Some(env);
         let mut failed = None;
@@ -988,15 +991,26 @@ fn ends(step: &super::RuntimeEnvStep, row: usize) -> bool {
         || step.truncated.get(row).copied().unwrap_or(false)
 }
 
-/// The lanes of `end_rows`, `(row, lane)`, whose episode `tick` ended and which it carries no
+/// The rows of `end_rows`, `(row, lane)`, whose episode `tick` ended and which it carries no
 /// frame of.
-fn unrendered_ends(tick: &RuntimeEnvTick, end_rows: &[(usize, u32)]) -> Vec<u32> {
+fn unrendered_ends(tick: &RuntimeEnvTick, end_rows: &[(usize, u32)]) -> Vec<(usize, u32)> {
     end_rows
         .iter()
         .filter(|(row, lane)| {
             ends(&tick.step, *row) && !tick.renders.iter().any(|(done, _)| done == lane)
         })
-        .map(|(_, lane)| *lane)
+        .copied()
+        .collect()
+}
+
+/// Per row, the lane's running episode and the ticks it has played, which a missed frame names.
+fn episode_marks(views: &[LaneView], ids: Vec<String>) -> Vec<(String, u64)> {
+    ids.into_iter()
+        .enumerate()
+        .map(|(row, id)| {
+            let step = views.get(row).or(views.first()).map_or(0, |view| view.step);
+            (id, step)
+        })
         .collect()
 }
 

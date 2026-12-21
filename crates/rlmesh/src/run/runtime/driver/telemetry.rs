@@ -121,22 +121,50 @@ pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, applied: u64, del
 }
 
 /// The calls a step or play made besides itself: the env's plan before a step, and each render
-/// request after it.
+/// request after it, with the frames the env failed to render.
 #[derive(Clone, Debug, Default)]
 pub(super) struct AuxCalls {
     pub(super) plan: Option<(Duration, u64)>,
     pub(super) renders: Vec<(Duration, u64)>,
+    pub(super) missed: Vec<MissedFrame>,
+}
+
+/// A frame the env failed to render itself, which the run goes on without.
+#[derive(Clone, Debug)]
+pub(super) struct MissedFrame {
+    pub(super) lane: u32,
+    pub(super) episode_id: String,
+    /// The tick of the lane's episode the frame was for, 0 right after its reset.
+    pub(super) step: u64,
+    pub(super) error: String,
 }
 
 impl AuxCalls {
-    /// Renders `lane` of `env` as its own request, timing it.
+    /// Renders `lane` of `env` as its own request, timing it: the frame of tick `step` of the
+    /// lane's episode `episode_id`. A render the env itself fails is no frame, noted in
+    /// `missed`; any other failure is the error.
     pub(super) async fn render<E: super::RuntimeEnv>(
         &mut self,
         env: &mut E,
         lane: u32,
+        (episode_id, step): (&str, u64),
     ) -> Result<Option<Bytes>, super::RuntimeError> {
         let started = tokio::time::Instant::now();
-        let png = env.render(lane).await?;
+        let png = match env.render(lane).await {
+            Ok(png) => png,
+            Err(err) => {
+                let Some(error) = err.frame_failure().map(ToString::to_string) else {
+                    return Err(err);
+                };
+                self.missed.push(MissedFrame {
+                    lane,
+                    episode_id: episode_id.to_string(),
+                    step,
+                    error,
+                });
+                None
+            }
+        };
         let bytes = png.as_ref().map_or(0, |png| png.len() as u64);
         self.renders.push((started.elapsed(), bytes));
         Ok(png)

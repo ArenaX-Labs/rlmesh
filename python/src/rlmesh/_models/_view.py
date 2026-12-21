@@ -218,6 +218,7 @@ class ViewerDriver:
         self._render_ok = False
         self._render_label = RENDER_SOURCE
         self._render_call: Callable[[], object] | None = None
+        self._render_warned: int | None = None
         self._disabled = False
         self._quit = False
         self._frame_w = 0
@@ -419,10 +420,25 @@ class ViewerDriver:
         if selected == self._render_label and self._render_call is not None:
             try:
                 return self._render_call()
-            except Exception:
+            except Exception as exc:
+                self._missed_render(exc)
                 return None
         item = self._items.get(selected)
         return read(obs, item) if item is not None else None
+
+    def _missed_render(self, exc: Exception) -> None:
+        """Warn, once per episode, that the env's ``render()`` failed for this frame."""
+        hud = self._last_hud or {}
+        episode = hud.get("episode", 0)
+        if self._render_warned == episode:
+            return
+        self._render_warned = episode
+        warnings.warn(
+            "rlmesh view: the environment failed to render lane 0 at tick "
+            f"{hud.get('steps', 0)} of episode {episode}: {exc}. The view goes on without "
+            "that frame and does not warn again for this episode.",
+            stacklevel=2,
+        )
 
     def consume_skip(self) -> bool:
         """Whether the viewer asked to end the current episode early (one-shot).

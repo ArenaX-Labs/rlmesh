@@ -171,7 +171,8 @@ pub struct StepCompletedEvent {
     /// PNG frames of lanes, `(env_index, png)`, taken right after this step when the
     /// observer's [`StreamNeeds::renders`](super::StreamNeeds) asked for this step's, on its
     /// stride or because the step ended the lane's episode; empty otherwise, and for a lane
-    /// whose env rendered nothing.
+    /// whose env rendered nothing or failed to render (warned once per episode, also to
+    /// [`RuntimeHooks::log`](super::RuntimeHooks::log)).
     pub renders: Vec<(u32, Bytes)>,
 }
 
@@ -202,7 +203,7 @@ pub struct ObservationEmittedEvent {
     /// PNG frames of lanes, `(env_index, png)`, taken right after the reset or autoreset roll
     /// whose observation this carries, when the observer's
     /// [`RenderNeeds::at_reset`](super::RenderNeeds) asked for them; empty otherwise, and for a
-    /// lane whose env rendered nothing.
+    /// lane whose env rendered nothing or failed to render.
     pub renders: Vec<(u32, Bytes)>,
 }
 
