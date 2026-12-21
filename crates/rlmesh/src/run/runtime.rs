@@ -14,6 +14,7 @@ mod episodes;
 mod state;
 
 pub use crate::editions::DriverDefaults;
+pub use crate::lockstep::GymEnvInfo;
 pub use crate::timing::EndpointPhases;
 #[cfg(test)]
 pub(crate) use driver::override_plays;

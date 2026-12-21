@@ -50,6 +50,28 @@ impl GymEnvInfo {
         self.capabilities.iter().any(|c| c == SUBSET_STEP)
     }
 
+    /// The ticks the env plays per chunk, as it declares under
+    /// [`ENV_CHUNK_KEY`](crate::ENV_CHUNK_KEY): 1 when it declares none. Read the way
+    /// `Model.run` reads it, for a custom driver's
+    /// [`ChunkSchedule`](crate::binding::runtime::ChunkSchedule).
+    ///
+    /// # Errors
+    /// [`GymError::Config`] for a declaration that is not a whole number of actions from 1 to
+    /// [`MAX_REPLAN_EVERY`](crate::binding::runtime::MAX_REPLAN_EVERY).
+    pub fn env_chunk(&self) -> Result<u32, GymError> {
+        crate::clock::declared_env_chunk(&self.contract).map_err(GymError::Config)
+    }
+
+    /// The env's tick rate in steps per second, as it declares under
+    /// [`ENV_TICK_HZ_KEY`](crate::ENV_TICK_HZ_KEY) or describes on the pair: `None` when it
+    /// declares none. Read the way `Model.run` reads it.
+    ///
+    /// # Errors
+    /// [`GymError::Config`] for a declaration that is not a positive number.
+    pub fn tick_hz(&self) -> Result<Option<f64>, GymError> {
+        crate::clock::declared_tick_hz(&self.contract).map_err(GymError::Config)
+    }
+
     fn to_json(&self) -> Value {
         let mut info = json!({
             "contract": contract_to_json(&self.contract),

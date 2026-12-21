@@ -241,3 +241,91 @@ fn a_run_of_an_env_in_this_process_reads_no_pair_suite_setting() {
     unsafe { std::env::remove_var("RLMESH_PAIR_SUITES") };
     assert_eq!(ran.episodes.len(), SEEDS.len());
 }
+
+/// The toy, declaring a chunk of 16 ticks at 20 ticks a second.
+struct Declaring(Toy);
+
+impl rlmesh::Env for Declaring {
+    fn observation_space(&self) -> rlmesh::spaces::Space {
+        self.0.observation_space()
+    }
+
+    fn action_space(&self) -> rlmesh::spaces::Space {
+        self.0.action_space()
+    }
+
+    fn metadata(&self) -> Option<rlmesh::Metadata> {
+        let mut metadata = rlmesh::Metadata::new();
+        metadata.insert(rlmesh::ENV_CHUNK_KEY, rlmesh::Value::Int(16));
+        metadata.insert(rlmesh::ENV_TICK_HZ_KEY, rlmesh::Value::Float(20.0));
+        Some(metadata)
+    }
+
+    fn reset(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&rlmesh::InfoDict>,
+    ) -> rlmesh::Result<(rlmesh::Value, rlmesh::InfoDict)> {
+        self.0.reset(seed, options)
+    }
+
+    fn step(
+        &mut self,
+        action: Option<rlmesh::Value>,
+    ) -> rlmesh::Result<(rlmesh::Value, f64, bool, bool, rlmesh::InfoDict)> {
+        self.0.step(action)
+    }
+
+    fn plan(&mut self, _actions: &[rlmesh::Value]) -> rlmesh::Result<()> {
+        Ok(())
+    }
+}
+
+/// The chunk and tick rate a custom driver reads off the env info of `env`, served in this
+/// process and reached through `lockstep::connect`.
+fn declared(env: impl rlmesh::Env + Send + 'static) -> (u32, Option<f64>) {
+    let server = EnvServer::new(
+        env,
+        EnvServerOptions {
+            address: Some("127.0.0.1:0/declaring".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    server.start().unwrap();
+    let address = server.address().to_string();
+    let read = rlmesh::binding::block_on_library(async move {
+        let client = rlmesh::lockstep::connect(&address, Default::default())
+            .await
+            .unwrap();
+        let info: &rlmesh::binding::runtime::GymEnvInfo = client.info();
+        let read = (info.env_chunk().unwrap(), info.tick_hz().unwrap());
+        client.close().await;
+        read
+    });
+    server.shutdown().unwrap();
+    read
+}
+
+#[test]
+fn a_custom_driver_reads_the_env_s_declared_chunk_and_tick_rate_off_its_info_on_both_paths() {
+    let _env = ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    set(IN_PROCESS_WIRE_VAR, false);
+    for over_session in [false, true] {
+        set(ENV_OVER_SESSION_VAR, over_session);
+        let before = env_path_counts();
+        let chunked = declared(Declaring(Toy::new()));
+        let plain = declared(Toy::new());
+        let listens = env_path_counts().listens - before.listens;
+        set(ENV_OVER_SESSION_VAR, false);
+        assert_eq!(listens, if over_session { 0 } else { 2 }, "pair servers");
+        assert_eq!(
+            chunked,
+            (16, Some(20.0)),
+            "over the session: {over_session}"
+        );
+        assert_eq!(plain, (1, None), "over the session: {over_session}");
+    }
+}
