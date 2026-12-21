@@ -153,11 +153,11 @@ pub enum Error {
     #[error("request {0} was cancelled")]
     Cancelled(u64),
     /// The request is over the connection's size limit; nothing was sent.
-    #[error("the request is {len} bytes sealed, over the server's limit of {limit}")]
+    #[error("the request is {len} bytes, over the server's limit of {limit}")]
     TooLarge {
-        /// The sealed request's size.
+        /// The request's size, as the limit counts it ([`call_len`](core::call_len)).
         len: usize,
-        /// The limit, sealed.
+        /// The connection's [`max_message_bytes`](crate::wire::ChannelLimits::max_message_bytes).
         limit: usize,
     },
     /// The connection is closed.

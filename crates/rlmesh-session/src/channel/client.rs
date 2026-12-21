@@ -29,7 +29,6 @@ use super::{
     bulk, off_thread,
 };
 use crate::auth::Credential;
-use crate::crypto::sealed::OVERHEAD;
 use crate::crypto::suite::{Suite, Suites};
 use crate::crypto::{Kind, Security, StaticKeypair};
 use crate::error::SessionError;
@@ -595,7 +594,7 @@ impl Inner {
                     other => Error::Channel(other),
                 })?;
             let request_id = prepared.request_id;
-            let len = prepared.message.sealed_len();
+            let len = prepared.counted_len();
             if len > self.max_len {
                 state.core.forget(request_id);
                 return Err(Error::TooLarge {
@@ -1199,7 +1198,7 @@ impl Connection {
             clock,
             idle: Duration::from_millis(u64::from(limits.idle_timeout_ms)),
             hold_ns: super::listen::hold_ns(limits.max_message_bytes),
-            max_len: limits.max_message_bytes as usize + OVERHEAD,
+            max_len: limits.max_message_bytes as usize,
             retries: options.retries,
         });
         tokio::spawn(receive(Arc::downgrade(&inner), arrivals));

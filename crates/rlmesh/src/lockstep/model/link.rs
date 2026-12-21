@@ -446,8 +446,8 @@ fn call_error(err: channel::Error, model: &ParticipantId) -> GymError {
             )))
         }
         Error::TooLarge { len, limit } => GymError::Value(format!(
-            "a request to the served model '{model}' is {len} bytes sealed, over its server's \
-             limit of {limit}"
+            "a request to the served model '{model}' is {len} bytes, over its server's limit of \
+             {limit}"
         )),
         Error::Refused { refusal, .. } => GymError::Refused(format!(
             "the served model '{model}' refused the request: {}",

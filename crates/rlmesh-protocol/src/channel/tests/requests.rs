@@ -607,3 +607,51 @@ fn an_env_describe_runs_on_an_env_and_is_refused_by_a_model() {
         CtlStatus::Unsupported
     );
 }
+
+fn predict(rows: &[usize]) -> Operation {
+    Operation::Model(ModelRequest::Predict(
+        rows.iter()
+            .map(|&bytes| crate::wire::ModelGroup {
+                route: "route".into(),
+                observation: vec![bytes::Bytes::from(vec![7; bytes])],
+                ..crate::wire::ModelGroup::default()
+            })
+            .collect(),
+    ))
+}
+
+#[test]
+fn a_call_counts_its_request_with_its_id_and_send_time_at_their_widest() {
+    let calls = [
+        (ServerKind::Env, step(1)),
+        (ServerKind::Env, big_step()),
+        (ServerKind::Model, predict(&[])),
+        (ServerKind::Model, predict(&[0, 3])),
+        (ServerKind::Model, predict(&[300, 70_000])),
+    ];
+    for (kind, operation) in calls {
+        let request = |id, sent| ChannelRequest::new(id, sent, ChannelOp::Call(operation.clone()));
+        let len = |id, sent| Plain::new(codec::ChannelMessage::request(&request(id, sent))).len();
+        let widest = len(u64::MAX, u64::MAX);
+        assert_eq!(call_len(&operation), widest, "{operation:?}");
+        for (id, sent) in [(1, 0), (5, 1), (300, SECOND), (u64::MAX - 1, u64::MAX)] {
+            assert!(len(id, sent) <= widest);
+            assert_eq!(counted_len(len(id, sent), id, sent), widest);
+        }
+        let mut config = ServerConfig::new(address(kind), Clients::Any);
+        config.limits.max_message_bytes = u32::try_from(widest).unwrap();
+        let mut rig = Rig::with(config);
+        rig.now = 3 * SECOND;
+        let mut client = rig.join(2, "driver");
+        let prepared = client
+            .prepare_request(operation.clone(), rig.now)
+            .expect("request");
+        assert_eq!(prepared.counted_len(), widest);
+        let (events, _) = rig.send(&prepared.message.seal().expect("sealed"));
+        assert_eq!(
+            runs(&events),
+            vec![(1, prepared.request_id)],
+            "a server at the count's limit runs it"
+        );
+    }
+}

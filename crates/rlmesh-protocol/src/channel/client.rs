@@ -155,6 +155,16 @@ pub struct Prepared {
     pub request_id: u64,
     /// The request, to seal.
     pub message: Outgoing,
+    counted: usize,
+}
+
+impl Prepared {
+    /// The bytes it counts against the connection's
+    /// [`max_message_bytes`](crate::wire::channel::ChannelLimits::max_message_bytes):
+    /// [`call_len`](super::call_len) of its operation.
+    pub fn counted_len(&self) -> usize {
+        self.counted
+    }
 }
 
 /// A reply on its way in ([`ChannelClient::inbound`]): [`open`](Self::open) it outside the
@@ -636,6 +646,7 @@ impl ChannelClient {
         }
         let request = ChannelRequest::new(request_id, now_ns, op);
         let plain = Plain::new(codec::ChannelMessage::request(&request));
+        let counted = super::counted_len(plain.len(), request_id, now_ns);
         let sealing = self.up.begin(kind)?;
         let message = Outgoing::new(sealing, &self.keyexpr, plain.clone());
         self.next_id += 1;
@@ -655,6 +666,7 @@ impl ChannelClient {
         Ok(Prepared {
             request_id,
             message,
+            counted,
         })
     }
 

@@ -302,8 +302,8 @@ impl ServedModel {
     }
 
     /// The most bytes one request may take on this model's connection, as its server stated
-    /// when the connection opened: 64 MiB unless the server states less. A request is counted
-    /// as the connection's client counts it, and one over the limit fails without being sent.
+    /// when the connection opened: 64 MiB unless the server states less. A predict counts
+    /// [`predict_bytes`](Self::predict_bytes), and one over the limit fails without being sent.
     /// `None` while this driver holds no open connection: before its first request (a
     /// [`describe`](Self::describe) opens one), and after a lost connection until its next
     /// request dials again.
@@ -312,6 +312,17 @@ impl ServedModel {
             .as_ref()
             .filter(|connection| connection.link.is_open())
             .map(|connection| connection.link.max_message_bytes())
+    }
+
+    /// The bytes a [`predict_grouped`](ModelHandler::predict_grouped) of `observations` counts
+    /// against the connection's [`max_message_bytes`](Self::max_message_bytes), whatever the
+    /// connection: a predict at or under the limit is sent, and one over it fails without being
+    /// sent, with an [`Error::Protocol`] that names both.
+    pub fn predict_bytes(observations: &[ModelObservation]) -> usize {
+        let groups = observations.iter().cloned().map(group_of).collect();
+        rlmesh_session::channel::core::call_len(&rlmesh_session::wire::channel::Operation::Model(
+            ModelRequest::Predict(groups),
+        ))
     }
 
     /// Whether the model computes chunks of actions, from the corners its describe envelope

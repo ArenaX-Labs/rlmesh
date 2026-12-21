@@ -114,3 +114,142 @@ mod limits {
         }
     }
 }
+
+mod counted {
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use rlmesh_session::channel::core::DEFAULT_LIMITS;
+    use rlmesh_session::wire::ChannelLimits;
+    use rlmesh_spaces::{
+        AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, UniformBounds,
+    };
+
+    use super::limits::serve;
+    use crate::lockstep::ServedModel;
+    use crate::model::handler::{ModelHandler, ResolveOptions};
+    use crate::model::types::{EpisodeInfo, ModelObservation, ModelRouteContext};
+
+    const LIMIT: u32 = 8192;
+
+    fn contract() -> EnvContract {
+        let space = SpaceSpec {
+            shape: vec![4],
+            dtype: DType::Uint8,
+            spec: Some(SpaceKind::Box(BoxSpec {
+                bounds: Some(BoxBounds::Uniform(UniformBounds {
+                    low: 0.0,
+                    high: 255.0,
+                })),
+            })),
+        };
+        EnvContract {
+            id: "Counted-v0".into(),
+            action_space: Some(space.clone()),
+            observation_space: Some(space),
+            metadata: None,
+            render_mode: String::new(),
+            num_envs: 1,
+            autoreset_mode: AutoresetMode::Disabled,
+        }
+    }
+
+    /// One observation per `(rows, bytes)`: that many rows, carrying that many bytes, the first
+    /// row's episode id `pad` bytes longer.
+    fn observations(shape: &[(usize, usize)], pad: usize) -> Vec<ModelObservation> {
+        shape
+            .iter()
+            .enumerate()
+            .map(|(group, &(rows, bytes))| ModelObservation {
+                observation: Some(vec![Bytes::from(vec![9; bytes])]),
+                num_envs: rows,
+                step: Some(3),
+                route: ModelRouteContext {
+                    env_id: "a".into(),
+                    episodes: (0..rows)
+                        .map(|row| EpisodeInfo {
+                            episode_id: format!(
+                                "{group}-{row}{}",
+                                "x".repeat(if group + row == 0 { pad } else { 0 })
+                            ),
+                            seed: Some(row as i64),
+                            ..EpisodeInfo::default()
+                        })
+                        .collect(),
+                    ..ModelRouteContext::default()
+                },
+                ..ModelObservation::default()
+            })
+            .collect()
+    }
+
+    /// `shape`'s observations padded to count exactly `bytes`.
+    fn counting(shape: &[(usize, usize)], bytes: usize) -> Vec<ModelObservation> {
+        let base = ServedModel::predict_bytes(&observations(shape, 0));
+        let from = bytes.saturating_sub(base).saturating_sub(8);
+        (from..from + 16)
+            .map(|pad| observations(shape, pad))
+            .find(|observations| ServedModel::predict_bytes(observations) == bytes)
+            .unwrap_or_else(|| panic!("{shape:?} pads to {bytes} bytes"))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_predict_is_sent_at_the_limit_its_count_says_and_refused_one_byte_over() {
+        let limits = ChannelLimits {
+            max_message_bytes: LIMIT,
+            ..DEFAULT_LIMITS
+        };
+        let (address, cancel) = serve("counted", Some(limits)).await;
+        let mut model = ServedModel::new(address, Duration::from_secs(10));
+        model
+            .route_setup()
+            .unwrap()
+            .resolve_adapter(
+                "a",
+                &contract(),
+                ResolveOptions {
+                    execution_horizon: 1,
+                    ..ResolveOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        let limit = LIMIT as usize;
+        let refused =
+            |bytes: usize| format!("is {bytes} bytes, over its server's limit of {LIMIT}");
+        for shape in [
+            &[(1, 0)][..],
+            &[(1, 3000)],
+            &[(3, 500), (2, 1200)],
+            &[(16, 4), (1, 0), (2, 64)],
+        ] {
+            for (bytes, sent) in [(limit, true), (limit + 1, false)] {
+                let observations = counting(shape, bytes);
+                let outcomes = model.predict_grouped(observations).await;
+                assert_eq!(outcomes.len(), shape.len());
+                for outcome in outcomes {
+                    match outcome {
+                        Ok(frames) => assert!(sent, "{shape:?} at {bytes}: {frames:?}"),
+                        Err(err) => assert!(
+                            !sent && err.to_string().contains(&refused(bytes)),
+                            "{shape:?} at {bytes}: {err}"
+                        ),
+                    }
+                }
+            }
+        }
+        for shape in [&[(2, 20_000)][..], &[(1, 9000), (40, 100)]] {
+            let observations = observations(shape, 0);
+            let bytes = ServedModel::predict_bytes(&observations);
+            let outcomes = model.predict_grouped(observations).await;
+            for outcome in outcomes {
+                let err = outcome.expect_err("over the limit");
+                assert!(
+                    err.to_string().contains(&refused(bytes)),
+                    "{shape:?}: {err}"
+                );
+            }
+        }
+        cancel.cancel();
+    }
+}
