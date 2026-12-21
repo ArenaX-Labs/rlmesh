@@ -189,7 +189,7 @@ public sealed class DispatcherTests
         server.Start();
         string root = System.Environment.GetEnvironmentVariable("RLMESH_TEST_ROOT") ?? throw new Exception("run through test:csharp");
         var start = new ProcessStartInfo("uv") { WorkingDirectory = root, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (string arg in new[] { "run", "--no-sync", "python", Path.Combine(root, "integrations/unity/Tests~/client.py"), "--address", server.Address, "--episodes", "3", "--counter" }) start.ArgumentList.Add(arg);
+        foreach (string arg in new[] { "run", "--no-sync", "python", Path.Combine(root, "integrations/unity/Tests~/client.py"), server.Address }) start.ArgumentList.Add(arg);
         using var client = Process.Start(start);
         var stdout = client.StandardOutput.ReadToEndAsync();
         var stderr = client.StandardError.ReadToEndAsync();
