@@ -532,6 +532,54 @@ public sealed unsafe class FoundationTests
         Assert.Equal(prefix + "why", new EnvironmentException("why").Message);
         Assert.Equal(prefix + "why", new ModelException("why", isRecoverable: true).Message);
     }
+    private sealed class DescribedEnv : IEnv, IRender, IRenderMode, IMetadata, IId
+    {
+        private int steps;
+        public Space ObservationSpace { get; } = new Box(-10, 10, new long[] { 2 });
+        public Space ActionSpace { get; } = new Box(-1, 1, new long[] { 2 });
+        public string? RenderMode => "rgb_array";
+        public string? Id => "Described-v0";
+        public Metadata? Metadata { get; } = new()
+        {
+            [RLMeshApi.EnvTickHzKey] = 20, [RLMeshApi.EnvResetOptionsKey] = Value.List("trial_index"), ["author"] = "test",
+        };
+        internal readonly List<long?> Trials = new();
+        private static Tensor Floats(float a, float b) => new(MemoryMarshal.AsBytes<float>(new[] { a, b }), new long[] { 2 }, DType.Float32);
+        public ResetResult Reset(long? seed, Metadata? options)
+        {
+            steps = 0;
+            Trials.Add(RLMeshApi.TrialIndex(options));
+            return new(Floats(0, 0), new() { ["seed"] = seed.HasValue ? seed.Value : Value.None });
+        }
+        public StepResult Step(Value? action)
+        {
+            var tensor = action!.AsTensor();
+            Assert.Equal(DType.Float32, tensor.Dtype); Assert.Equal(new long[] { 2 }, tensor.Shape);
+            using var lease = tensor.Buffer();
+            var values = MemoryMarshal.Cast<byte, float>(lease.Span);
+            return new(Floats(values[0] * 2, values[1] * 2), values[0], ++steps == 6, false, new());
+        }
+        public Value? Render()
+        {
+            if (steps == 0) return null;
+            return new Tensor(new byte[] { 1, 2, 3, 4, 5, (byte)steps }, new long[] { 1, 2, 3 }, DType.Uint8);
+        }
+    }
+    [Fact]
+    public void PythonReadsTheEnvsAttributesAndRunsAModelOnIt()
+    {
+        var authored = new DescribedEnv();
+        using var server = new EnvServer(authored); server.Start();
+        Python(server.Address, "described");
+        Assert.Equal(new long?[] { null, null, 0, 1 }, authored.Trials);
+        Assert.Null(RLMeshApi.TrialIndex(null));
+    }
+    [Fact]
+    public void AnEnvThatDeclaresNothingServesTheDefaults()
+    {
+        using var server = new EnvServer(new Counter()); server.Start();
+        Python(server.Address, "undeclared");
+    }
     private sealed class ImageStateEnv : IEnv
     {
         public Space ObservationSpace { get; } = new Dict(new KeyValuePair<string, Space>[]
@@ -588,15 +636,12 @@ public sealed unsafe class FoundationTests
         Assert.Throws<ObjectDisposedException>(() => valid.Start());
     }
     [Fact]
-    public void ClosePolicyAndNoRenderAndDefaultHostRuntimeAreCorrect()
+    public void ClosePolicyAndDefaultHostRuntimeAreCorrect()
     {
         var authored = new Counter();
         using (var server = new EnvServer(authored, new() { CloseEnvOnShutdown = false })) { server.Start(); server.Shutdown(); }
         Assert.Equal(0, authored.Closes);
         var json = EnvServer.HostRuntime(); Assert.Contains("\"language\":\"csharp\"", json); Assert.Contains("framework_versions", json); Assert.DoesNotContain("toolchain", json);
-        Assert.Equal(IntPtr.Zero, Callbacks.EnvVtable(true).render);
-        Assert.NotEqual(IntPtr.Zero, Callbacks.EnvVtable(true).close);
-        Assert.Equal(IntPtr.Zero, Callbacks.EnvVtable(false).close);
         using var described = new EnvServer(new Counter());
         using var call = described.Record.Acquire(described);
         RLMeshBytes text = default;
@@ -670,7 +715,7 @@ public sealed unsafe class FoundationTests
         Assert.NotEqual(RLMeshStatus.RLMESH_OK, Native.rlmesh_value_as_float(call.Value, &output));
         string before = Utf8.Borrowed(Native.rlmesh_last_error_message());
         var data = GCHandle.Alloc(new object());
-        var table = Callbacks.EnvVtable(false);
+        var table = Callbacks.EnvVtable(false, false);
         var cleanup = Marshal.GetDelegateForFunctionPointer<Callbacks.FreeFn>(table.free_user_data);
         var expected = new InvalidOperationException("cleanup test failure");
         Callbacks.CleanupHook = pointer => { if (pointer == GCHandle.ToIntPtr(data)) throw expected; };

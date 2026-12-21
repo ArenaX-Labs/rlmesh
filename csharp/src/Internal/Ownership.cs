@@ -227,10 +227,10 @@ internal sealed unsafe class NativeHandle : SafeHandle
 
 internal readonly unsafe struct HandleLease : IDisposable
 {
-    private readonly NativeHandle record;
+    private readonly NativeHandle? record;
     private readonly object? keepAlive;
     internal HandleLease(NativeHandle record, object? keepAlive) { this.record = record; this.keepAlive = keepAlive; }
-    internal IntPtr Pointer => record.DangerousGetHandle();
+    internal IntPtr Pointer => record!.DangerousGetHandle();
     internal RLMeshValue* Value => (RLMeshValue*)Pointer;
     internal RLMeshTensor* Tensor => (RLMeshTensor*)Pointer;
     internal RLMeshSpace* Space => (RLMeshSpace*)Pointer;
@@ -238,7 +238,7 @@ internal readonly unsafe struct HandleLease : IDisposable
     internal RLMeshEnvServer* Server => (RLMeshEnvServer*)Pointer;
     public void Dispose()
     {
-        try { record.Release(); }
+        try { record?.Release(); }
         finally { GC.KeepAlive(keepAlive); }
     }
 }

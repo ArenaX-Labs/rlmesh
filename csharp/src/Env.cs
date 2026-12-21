@@ -121,18 +121,30 @@ public sealed unsafe class Env : IDisposable
     {
         var observation = env.ObservationSpace ?? throw new TypeError("ObservationSpace cannot be null");
         var action = env.ActionSpace ?? throw new TypeError("ActionSpace cannot be null");
+        string? mode = (env as IRenderMode)?.RenderMode, id = (env as IId)?.Id;
+        Metadata? declared = (env as IMetadata)?.Metadata;
+        byte[]? modeText = mode == null ? null : Utf8.Encode(mode, true), idText = id == null ? null : Utf8.Encode(id, true);
+        Value? metadata = declared is null ? null : Value.Dict(declared);
         using var obs = observation.Handle.Acquire(observation);
         using var act = action.Handle.Acquire(action);
+        using var meta = metadata is null ? default : metadata.Handle.Acquire(metadata);
         var attributes = Initializers.EnvAttributes();
         attributes.observation_space = obs.Space;
         attributes.action_space = act.Space;
-        var vtable = Callbacks.EnvVtable(env is IClose);
+        if (metadata is not null) attributes.metadata = meta.Value;
+        var vtable = Callbacks.EnvVtable(env is IRender, env is IClose);
         var root = new Root(env, entry);
         var data = ManagedRoots.Allocate(root, "Env vtable");
         RLMeshEnv* output = null;
         try
         {
-            Status.Check(Native.rlmesh_env_new(&vtable, (void*)GCHandle.ToIntPtr(data), &attributes, &output));
+            fixed (byte* modeData = modeText)
+            fixed (byte* idData = idText)
+            {
+                attributes.render_mode = (sbyte*)modeData;
+                attributes.id = (sbyte*)idData;
+                Status.Check(Native.rlmesh_env_new(&vtable, (void*)GCHandle.ToIntPtr(data), &attributes, &output));
+            }
         }
         catch { ManagedRoots.Free(data); throw; }
         var record = new NativeHandle((IntPtr)output, HandleKind.Env, () => Retire(env, entry));

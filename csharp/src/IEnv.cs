@@ -13,6 +13,18 @@ public interface IEnv
 }
 /// <summary>Experimental. Optional environment close, invoked at most once by the server.</summary>
 public interface IClose { void Close(); }
+/// <summary>Experimental. Optional rendering.</summary>
+public interface IRender
+{
+    /// <summary>The current frame, an image of shape [H, W, 3], [H, W, 4], [3, H, W], [4, H, W] or [H, W], cast to uint8. Null or any other shape is no frame.</summary>
+    Value? Render();
+}
+/// <summary>Experimental. Optional render mode, read once when the environment is wrapped.</summary>
+public interface IRenderMode { string? RenderMode { get; } }
+/// <summary>Experimental. Optional metadata, read once when the environment is wrapped.</summary>
+public interface IMetadata { Metadata? Metadata { get; } }
+/// <summary>Experimental. Optional environment identifier, read once when the environment is wrapped.</summary>
+public interface IId { string? Id { get; } }
 
 /// <summary>Experimental. Observation and information returned by reset.</summary>
 public readonly struct ResetResult

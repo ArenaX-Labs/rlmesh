@@ -99,6 +99,18 @@ interface RLMesh.IEnv
   ActionSpace : RLMesh.Spaces.Space { get; }
   ObservationSpace : RLMesh.Spaces.Space { get; }
 
+interface RLMesh.IId
+  Id : System.String { get; }
+
+interface RLMesh.IMetadata
+  Metadata : RLMesh.Metadata { get; }
+
+interface RLMesh.IRender
+  Render() : RLMesh.Value
+
+interface RLMesh.IRenderMode
+  RenderMode : System.String { get; }
+
 class RLMesh.Metadata
   implements System.Collections.Generic.ICollection`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Value}}
   implements System.Collections.Generic.IDictionary`2{System.String,RLMesh.Value}
@@ -148,6 +160,11 @@ class RLMesh.OSError : System.IO.IOException
 class RLMesh.ProtocolException : RLMesh.RLMeshException
   #ctor(System.String) : System.Void
   #ctor(System.String,System.Exception) : System.Void
+
+class RLMesh.RLMeshApi
+  EnvResetOptionsKey : rlmesh.env.v1.reset_options
+  EnvTickHzKey : rlmesh.env.v1.tick_hz
+  TrialIndex(RLMesh.Metadata) : System.Nullable`1{System.Int64}
 
 class RLMesh.RLMeshException : RLMesh.RuntimeError
   #ctor(System.String) : System.Void

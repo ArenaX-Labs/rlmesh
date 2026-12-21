@@ -42,6 +42,41 @@ elif scenario == "dict":
                 value["state"], np.array([5, 6], dtype=np.uint8)
             )
     random_episodes(2)
+elif scenario == "undeclared":
+    with remote_env() as env:
+        assert env.env_contract.id == "UnknownEnv-v1", env.env_contract
+        assert env.render_mode is None, env.render_mode
+        assert not env.metadata, env.metadata
+        env.reset()
+        assert env.render() is None
+elif scenario == "described":
+    import numpy as np
+
+    with remote_env() as env:
+        assert env.env_contract.id == "Described-v0", env.env_contract
+        assert env.render_mode == "rgb_array", env.render_mode
+        assert env.metadata["author"] == "test", env.metadata
+        assert env.reset()[1] == {"seed": None}
+        assert env.reset(seed=7)[1] == {"seed": 7}
+        assert env.render() is None
+        observation, reward, *_ = env.step(np.array([0.25, -0.5], np.float32))
+        np.testing.assert_array_equal(observation, np.array([0.5, -1.0], np.float32))
+        assert reward == 0.25
+        np.testing.assert_array_equal(
+            env.render(), np.array([[[1, 2, 3], [4, 5, 1]]], np.uint8)
+        )
+
+    class Hold(rlmesh.numpy.Model):
+        def predict_chunk(self, observation: object) -> object:
+            return np.full((3, 2), 0.5, np.float32)
+
+    # 150 ms is 3 ticks only at the 20 Hz the env declares.
+    clock = rlmesh.Clock.stepped(replan_every="150ms")
+    result = Hold().run(address, episodes=2, clock=clock)
+    assert result.clock.tick_hz == 20, result.clock
+    assert result.clock.replan_every == 3, result.clock
+    assert [episode.steps for episode in result.episodes] == [6, 6], result
+    assert [episode.reward for episode in result.episodes] == [3.0, 3.0], result
 else:
     with remote_env() as env:
         env.reset()

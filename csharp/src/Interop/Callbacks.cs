@@ -16,12 +16,15 @@ internal static unsafe class Callbacks
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate RLMeshStatus StepFn(IntPtr data, RLMeshValue* action, RLMeshValue** observation, double* reward, byte* terminated, byte* truncated, RLMeshValue** info);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate RLMeshStatus RenderFn(IntPtr data, RLMeshValue** frame);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate RLMeshStatus CloseFn(IntPtr data);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void FreeFn(IntPtr data);
 
     private static readonly ResetFn ResetDelegate = Reset;
     private static readonly StepFn StepDelegate = Step;
+    private static readonly RenderFn RenderDelegate = Render;
     private static readonly CloseFn CloseDelegate = Close;
     private static readonly FreeFn FreeEnvDelegate = FreeEnv;
     private static readonly FreeFn FreePayloadDelegate = FreePayload;
@@ -43,11 +46,12 @@ internal static unsafe class Callbacks
         Marshal.Copy(bytes, 0, pointer, bytes.Length);
         return pointer;
     }
-    internal static RLMeshEnvVtable EnvVtable(bool close)
+    internal static RLMeshEnvVtable EnvVtable(bool render, bool close)
     {
         var table = Initializers.EnvVtable();
         table.reset = Marshal.GetFunctionPointerForDelegate(ResetDelegate);
         table.step = Marshal.GetFunctionPointerForDelegate(StepDelegate);
+        if (render) table.render = Marshal.GetFunctionPointerForDelegate(RenderDelegate);
         if (close) table.close = Marshal.GetFunctionPointerForDelegate(CloseDelegate);
         table.free_user_data = Marshal.GetFunctionPointerForDelegate(FreeEnvDelegate);
         return table;
@@ -116,6 +120,29 @@ internal static unsafe class Callbacks
             *terminated = result.Terminated ? (byte)1 : (byte)0;
             *truncated = result.Truncated ? (byte)1 : (byte)0;
             GC.KeepAlive(input);
+            return RLMeshStatus.RLMESH_OK;
+        }
+        catch (Exception e) { return Report(e); }
+        finally { if (entered) { CallbackContext.HostedBy = previousHost; CallbackContext.Exit(); } }
+    }
+    [MonoPInvokeCallback(typeof(RenderFn))]
+    private static RLMeshStatus Render(IntPtr data, RLMeshValue** frame)
+    {
+        NativeHandle? previousHost = null;
+        bool entered = false;
+        try
+        {
+            CallbackContext.Enter(); entered = true;
+            previousHost = CallbackContext.HostedBy;
+            *frame = null;
+            var root = Root(data);
+            CallbackContext.HostedBy = Host(root);
+            Value? result = ((IRender)root.Authored).Render();
+            if (result is not null)
+            {
+                using var call = result.Handle.Acquire(result);
+                *frame = Native.rlmesh_value_clone(call.Value);
+            }
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception e) { return Report(e); }

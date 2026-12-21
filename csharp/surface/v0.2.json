@@ -265,6 +265,20 @@
     "value": null,
     "attributes": []
   },
+  "F:RLMesh.RLMeshApi.EnvResetOptionsKey": {
+    "kind": "field",
+    "signature": "System.String",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": "rlmesh.env.v1.reset_options",
+    "attributes": []
+  },
+  "F:RLMesh.RLMeshApi.EnvTickHzKey": {
+    "kind": "field",
+    "signature": "System.String",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": "rlmesh.env.v1.tick_hz",
+    "attributes": []
+  },
   "F:RLMesh.ValueKind.Bool": {
     "kind": "enum_value",
     "signature": "RLMesh.ValueKind",
@@ -951,6 +965,38 @@
     "generics": [],
     "attributes": []
   },
+  "M:RLMesh.IId.get_Id()": {
+    "kind": "method",
+    "signature": "System.String",
+    "flags": "Public, Virtual, HideBySig, VtableLayoutMask, Abstract, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.IMetadata.get_Metadata()": {
+    "kind": "method",
+    "signature": "RLMesh.Metadata",
+    "flags": "Public, Virtual, HideBySig, VtableLayoutMask, Abstract, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.IRender.Render()": {
+    "kind": "method",
+    "signature": "RLMesh.Value",
+    "flags": "Public, Virtual, HideBySig, VtableLayoutMask, Abstract",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.IRenderMode.get_RenderMode()": {
+    "kind": "method",
+    "signature": "System.String",
+    "flags": "Public, Virtual, HideBySig, VtableLayoutMask, Abstract, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": []
+  },
   "M:RLMesh.Metadata.#ctor()": {
     "kind": "method",
     "signature": "System.Void",
@@ -1394,6 +1440,23 @@
     ],
     "generics": [],
     "attributes": []
+  },
+  "M:RLMesh.RLMeshApi.TrialIndex(RLMesh.Metadata)": {
+    "kind": "method",
+    "signature": "System.Nullable`1{System.Int64}",
+    "flags": "Public, Static, HideBySig",
+    "params": [
+      {
+        "name": "options",
+        "sequence": 1,
+        "type": "RLMesh.Metadata",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
   },
   "M:RLMesh.RLMeshException.#ctor(System.String)": {
     "kind": "method",
@@ -3125,6 +3188,30 @@
     "set": false,
     "attributes": []
   },
+  "P:RLMesh.IId.Id": {
+    "kind": "property",
+    "signature": "System.String",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.IMetadata.Metadata": {
+    "kind": "property",
+    "signature": "RLMesh.Metadata",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.IRenderMode.RenderMode": {
+    "kind": "property",
+    "signature": "System.String",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
   "P:RLMesh.Metadata.Count": {
     "kind": "property",
     "signature": "System.Int32",
@@ -3496,6 +3583,38 @@
     "generics": [],
     "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100010000"]
   },
+  "T:RLMesh.IId": {
+    "kind": "interface",
+    "signature": "Public, ClassSemanticsMask, Abstract, BeforeFieldInit",
+    "base": "",
+    "protocols": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
+  },
+  "T:RLMesh.IMetadata": {
+    "kind": "interface",
+    "signature": "Public, ClassSemanticsMask, Abstract, BeforeFieldInit",
+    "base": "",
+    "protocols": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
+  },
+  "T:RLMesh.IRender": {
+    "kind": "interface",
+    "signature": "Public, ClassSemanticsMask, Abstract, BeforeFieldInit",
+    "base": "",
+    "protocols": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
+  },
+  "T:RLMesh.IRenderMode": {
+    "kind": "interface",
+    "signature": "Public, ClassSemanticsMask, Abstract, BeforeFieldInit",
+    "base": "",
+    "protocols": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.NullableContextAttribute:0100020000"]
+  },
   "T:RLMesh.Metadata": {
     "kind": "class",
     "signature": "Public, Sealed, BeforeFieldInit",
@@ -3550,6 +3669,17 @@
     "kind": "class",
     "signature": "Public, BeforeFieldInit",
     "base": "RLMesh.RLMeshException",
+    "protocols": [],
+    "generics": [],
+    "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
+  "T:RLMesh.RLMeshApi": {
+    "kind": "class",
+    "signature": "Public, Abstract, Sealed, BeforeFieldInit",
+    "base": "System.Object",
     "protocols": [],
     "generics": [],
     "attributes": [
