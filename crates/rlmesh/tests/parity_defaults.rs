@@ -74,6 +74,10 @@ fn defaults_match_python_literals() {
     );
     assert!(value.view.is_none(), "rlmesh:Model.run.view");
     assert!(value.suites.is_none(), "rlmesh:Model.run.suites");
+    assert!(value.duration.is_none(), "rlmesh:Model.run.duration");
+    assert!(value.mode.is_none(), "rlmesh:Model.run.mode");
+    assert!(value.priority.is_none(), "rlmesh:Model.run.priority");
+    assert!(value.resume.is_none(), "rlmesh:Model.run.resume");
     let value = rlmesh::ModelServeOptions::default();
     assert!(value.options.is_none(), "rlmesh:Model.serve.options");
     assert!(value.name.is_none(), "rlmesh:Model.serve.name");
@@ -136,6 +140,7 @@ fn defaults_match_python_literals() {
     assert!(value.advisories.is_empty(), "rlmesh:RunResult.advisories");
     assert!(value.stop_reason.is_none(), "rlmesh:RunResult.stop_reason");
     assert!(value.clock.is_none(), "rlmesh:RunResult.clock");
+    assert!(value.wall.is_none(), "rlmesh:RunResult.wall");
     let value = rlmesh::RunResultSaveOptions::default();
     assert_eq!(
         value.model.to_string(),
