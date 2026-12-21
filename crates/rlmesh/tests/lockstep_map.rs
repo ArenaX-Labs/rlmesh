@@ -412,18 +412,14 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
                     continue;
                 };
                 seen.insert(key);
-                let back = match (derived.get(*entry), part.fields.len()) {
-                    (Some(ObsNode::Leaf(leaf)), 1) => Some(leaf),
-                    (Some(ObsNode::Dict(fields)), _) => match fields.get(&field.name) {
+                let back = match derived.get(*entry) {
+                    Some(ObsNode::Leaf(leaf)) => Some(leaf),
+                    Some(ObsNode::Dict(fields)) => match fields.get(&field.name) {
                         Some(ObsNode::Leaf(leaf)) => Some(leaf),
                         _ => None,
                     },
                     _ => None,
                 };
-                if tag_of(tagged).0 == "proprio/eef_wrench" {
-                    assert!(back.is_none(), "a wrench's view splits force from torque");
-                    continue;
-                }
                 let back = back.unwrap_or_else(|| panic!("{key} lost its tag"));
                 assert_eq!(tag_of(back), tag_of(tagged), "{key}");
             }

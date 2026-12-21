@@ -1,7 +1,8 @@
-//! A lockstep robot as the one-lane env a model runs.
+//! A robot as the one-lane env a model runs.
 //!
-//! - The observation is the robot's [`GymView`] without a controller: every
-//!   part, keyed by entry.
+//! - The observation is every part, keyed by entry (its dotted path): its
+//!   fields as [`part_space`](super::part_space) gives them, except that a
+//!   part whose role reads several fields as one vector is that vector.
 //! - The action is one flat float `Box`: each commanded part's command
 //!   fields, in part order, bounded by the part's declared limits.
 //! - The v1 tags a model's adapter matches come from each part's kind,
@@ -18,14 +19,15 @@ use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::wire::{DType, PartSpec};
 use rlmesh_spaces::{
     AutoresetMode, BoxBounds, BoxSpec, ElementwiseBounds, EnvContract, SpaceKind, SpaceSpec,
-    UniformBounds,
+    SpaceValue, UniformBounds,
 };
 use serde_json::{Value as Json, json};
 
 use crate::lockstep::error::GymError;
 use crate::lockstep::meta_json;
-use crate::lockstep::part_roles as roles;
-use crate::lockstep::view::GymView;
+use crate::lockstep::part_roles::{self as roles, At};
+use crate::lockstep::part_space;
+use crate::lockstep::view::{GymView, dotted, observation_value};
 
 /// One command field's place in the flat action vector.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,18 +53,21 @@ pub struct CommandSlice {
     pub fields: Vec<CommandField>,
 }
 
-/// A lockstep robot presented to a model: its contract, and where each
-/// commanded part sits in the action vector.
+/// A robot presented to a model: its contract, and where each commanded part
+/// sits in the action vector.
 #[derive(Clone, Debug)]
 pub struct RobotContract {
-    /// One env named for the robot, its observation the view's, its action
-    /// the flat vector, its tags (when they hold) in its metadata.
+    /// One env named for the robot, its observation every part by entry, its
+    /// action the flat vector, its tags (when they hold) in its metadata.
     pub contract: EnvContract,
     /// The commanded parts, in vector order.
     pub commands: Vec<CommandSlice>,
     /// The vector's dtype: `float64` when any command field is, else
     /// `float32`.
     pub dtype: DType,
+    /// The observation entries a role reads as one vector of several fields,
+    /// and those fields in order.
+    pub fused: Vec<(String, Vec<String>)>,
 }
 
 impl RobotContract {
@@ -70,25 +75,36 @@ impl RobotContract {
     /// presents it.
     ///
     /// # Errors
-    /// The robot commands nothing, or a commanded part takes a command that
-    /// is not `float32` or `float64` (a model's action is one float vector).
+    /// As [`Self::new`].
     pub fn of(robot: &str, view: &GymView) -> Result<Self, GymError> {
-        Self::new(
-            robot,
-            view.spaces().0,
-            &view.observed_parts(),
-            &view.commanded_parts(),
-        )
+        Self::new(robot, &view.observed_parts(), &view.commanded_parts())
     }
 
-    /// The contract of `robot` with `observation` (its view's observation
-    /// space), whose `observed` and `commanded` parts are keyed by entry.
+    /// The contract of `robot` whose `parts` are keyed by their dotted path,
+    /// each part observed and each commandable part commanded.
     ///
     /// # Errors
-    /// As [`Self::of`].
+    /// As [`Self::new`].
+    pub fn from_parts(robot: &str, parts: &[PartSpec]) -> Result<Self, GymError> {
+        let entries: Vec<String> = parts.iter().map(|p| dotted(p.path.as_str())).collect();
+        let observed: Vec<(&str, &PartSpec)> =
+            entries.iter().map(String::as_str).zip(parts).collect();
+        let commanded: Vec<(&str, &PartSpec)> = observed
+            .iter()
+            .copied()
+            .filter(|(_, p)| p.command.is_some())
+            .collect();
+        Self::new(robot, &observed, &commanded)
+    }
+
+    /// The contract of `robot` whose `observed` and `commanded` parts are
+    /// keyed by entry.
+    ///
+    /// # Errors
+    /// The robot commands nothing, or a commanded part takes a command that
+    /// is not `float32` or `float64` (a model's action is one float vector).
     pub fn new(
         robot: &str,
-        observation: SpaceSpec,
         observed: &[(&str, &PartSpec)],
         commanded: &[(&str, &PartSpec)],
     ) -> Result<Self, GymError> {
@@ -146,6 +162,25 @@ impl RobotContract {
             });
         }
         let dtype = if wide { DType::F64 } else { DType::F32 };
+        let mut fused = Vec::new();
+        let observation = part_space::dict_of(
+            observed
+                .iter()
+                .map(|(entry, part)| {
+                    let space = fused_row(part)
+                        .and_then(|row| Some((row, part_space::concat_space(part, row.fields)?)));
+                    let space = match space {
+                        Some((row, space)) => {
+                            let fields = row.fields.iter().map(|f| (*f).to_string()).collect();
+                            fused.push(((*entry).to_string(), fields));
+                            space
+                        }
+                        None => part_space::observed_space(part),
+                    };
+                    ((*entry).to_string(), space)
+                })
+                .collect(),
+        );
         let tags = robot_tags(observed, commanded, &bounds);
         let metadata = tags
             .and_then(|tags| serde_json::to_value(tags).ok())
@@ -169,7 +204,53 @@ impl RobotContract {
             },
             commands,
             dtype,
+            fused,
         })
+    }
+
+    /// The parts' values by entry as a value of the contract's observation
+    /// space.
+    ///
+    /// # Errors
+    /// A value is not of its part's fields.
+    pub fn observation(&self, values: Vec<(String, Value)>) -> Result<SpaceValue, GymError> {
+        let values = values
+            .into_iter()
+            .map(|(entry, value)| {
+                let fields = self
+                    .fused
+                    .iter()
+                    .find_map(|(fused, fields)| (*fused == entry).then_some(fields));
+                let value =
+                    match (fields, value) {
+                        (Some(fields), Value::Dict(mut by_field)) => {
+                            let mut joined: Option<Tensor> = None;
+                            for name in fields {
+                                let at = by_field.iter().position(|(n, _)| n == name).ok_or_else(
+                                    || GymError::Value(format!("{entry}: no field {name}")),
+                                )?;
+                                let (_, tensor) = by_field.swap_remove(at);
+                                joined = Some(match joined {
+                                    None => tensor,
+                                    Some(mut head) => {
+                                        let len = head.shape.first().copied().unwrap_or(0)
+                                            + tensor.shape.first().copied().unwrap_or(0);
+                                        head.data.extend_from_slice(&tensor.data);
+                                        head.shape = vec![len];
+                                        head
+                                    }
+                                });
+                            }
+                            joined
+                                .map(Value::Tensor)
+                                .ok_or_else(|| GymError::Value(format!("{entry}: no fields")))?
+                        }
+                        (_, value) => value,
+                    };
+                Ok((entry, value))
+            })
+            .collect::<Result<Vec<_>, GymError>>()?;
+        observation_value(values)
     }
 
     /// One action vector (raw little-endian, [`Self::dtype`]) as the view's
@@ -267,44 +348,209 @@ fn joined(head: &str) -> Option<String> {
     (!head.is_empty()).then(|| head.split('/').collect::<Vec<_>>().join("_"))
 }
 
+/// Whether a row at `at` fits a part at `path`, and if so the body part it
+/// names.
+fn fits(at: At, path: &str) -> Option<Option<String>> {
+    match at {
+        At::Any(tail) => Some(body_part(path, tail)),
+        At::Tail(tail) => strip_tail(path, tail).map(joined),
+        At::Exact(exact) => (path == exact).then_some(None),
+    }
+}
+
+/// A part's path without [`PRIVILEGED`](roles::PRIVILEGED), and whether it
+/// was under it.
+fn unprivileged(path: &str) -> (&str, bool) {
+    match path
+        .strip_prefix(roles::PRIVILEGED)
+        .and_then(|r| r.strip_prefix('/'))
+    {
+        Some(rest) => (rest, true),
+        None => (path, false),
+    }
+}
+
+fn elements(part: &PartSpec, field: &str) -> Option<u32> {
+    let field = part.fields.iter().find(|f| f.name == field)?;
+    u32::try_from(field.elements()?).ok()
+}
+
+/// The rows of [`OBSERVED`](roles::OBSERVED) that apply to `part`, each with
+/// the body part it names.
+pub fn observed_rows(part: &PartSpec) -> Vec<(&'static roles::Observed, Option<String>)> {
+    let (rest, privileged) = unprivileged(part.path.as_str());
+    let fitting: Vec<(&'static roles::Observed, Option<String>)> = roles::OBSERVED
+        .iter()
+        .filter(|row| row.kind == part.kind && (!privileged || row.leaf == roles::Leaf::State))
+        .filter_map(|row| Some((row, fits(row.at, rest)?)))
+        .collect();
+    let specific = fitting.iter().any(|(row, _)| !matches!(row.at, At::Any(_)));
+    fitting
+        .into_iter()
+        .filter(|(row, _)| specific != matches!(row.at, At::Any(_)))
+        .filter(|(row, _)| {
+            let width: Option<u32> = row.fields.iter().map(|f| elements(part, f)).sum();
+            width.is_some()
+                && row.width.is_none_or(|w| width == Some(w))
+                && row
+                    .unless
+                    .is_none_or(|f| !part.fields.iter().any(|g| g.name == f))
+                && (row.fields.len() == 1
+                    || part
+                        .fields
+                        .iter()
+                        .map(|f| f.name.as_str())
+                        .eq(row.fields.iter().copied()))
+        })
+        .collect()
+}
+
+fn fused_row(part: &PartSpec) -> Option<&'static roles::Observed> {
+    observed_rows(part)
+        .into_iter()
+        .map(|(row, _)| row)
+        .find(|row| row.fields.len() > 1)
+}
+
+/// One leaf a part gives, before its `part` is settled.
+struct Given<'p> {
+    entry: &'p str,
+    field: Option<&'static str>,
+    row: &'static roles::Observed,
+    body: Option<String>,
+    part: &'p PartSpec,
+    privileged: bool,
+}
+
+/// The `part` each of `given` names, in order: when it alone gives its role,
+/// its body part if `alone` says so, else none; among several that give one
+/// role, their body parts when they all differ, else their paths.
+fn settle<T>(
+    given: &[T],
+    alone: bool,
+    group: impl Fn(&T) -> (String, bool),
+    entry: impl Fn(&T) -> &str,
+    body: impl Fn(&T) -> Option<String>,
+    path: impl Fn(&T) -> String,
+) -> Vec<Option<String>> {
+    given
+        .iter()
+        .map(|this| {
+            let key = group(this);
+            let peers: Vec<&T> = given.iter().filter(|g| group(g) == key).collect();
+            let mut entries: Vec<&str> = peers.iter().map(|g| entry(g)).collect();
+            entries.dedup();
+            if entries.len() < 2 {
+                return body(this).filter(|_| alone);
+            }
+            let bodies: Option<Vec<String>> = peers.iter().map(|g| body(g)).collect();
+            let distinct = bodies.is_some_and(|mut bodies| {
+                let n = bodies.len();
+                bodies.sort();
+                bodies.dedup();
+                bodies.len() == n
+            });
+            if distinct {
+                body(this)
+            } else {
+                Some(path(this))
+            }
+        })
+        .collect()
+}
+
 /// The v1 tags of a robot whose `observed` and `commanded` parts are keyed
-/// by entry, `bounds` holding each action element's limits: `None` when
-/// they do not hold together (two components under one role and part).
-/// An action role only one part takes names no body part, so a model that
-/// names none drives it; an observation keeps its part, which a model that
+/// by entry, `bounds` holding each action element's limits, by the rows of
+/// [`part_roles`](super::part_roles): `None` when they do not hold together.
+/// An action role only one part takes names no part, so a model that names
+/// none drives it; an observation keeps its body part, which a model that
 /// names none still binds.
 pub fn robot_tags(
     observed: &[(&str, &PartSpec)],
     commanded: &[(&str, &PartSpec)],
     bounds: &[(f64, f64)],
 ) -> Option<EnvTags> {
-    let observation: BTreeMap<String, ObsNode> = observed
-        .iter()
-        .filter_map(|(entry, part)| Some(((*entry).to_string(), observation_node(part)?)))
-        .collect();
+    let mut given = Vec::new();
+    for (entry, part) in observed {
+        let privileged = unprivileged(part.path.as_str()).1;
+        let rows = observed_rows(part);
+        for (row, body) in rows {
+            let field = match (row.fields, part.fields.len()) {
+                ([field], n) if n > 1 => Some(*field),
+                _ => None,
+            };
+            given.push(Given {
+                entry,
+                field,
+                row,
+                body,
+                part,
+                privileged,
+            });
+        }
+    }
+    let parts = settle(
+        &given,
+        true,
+        |g| (g.row.role.to_string(), g.privileged),
+        |g| g.entry,
+        |g| g.body.clone(),
+        |g| g.part.path.to_string(),
+    );
+    let mut observation: BTreeMap<String, ObsNode> = BTreeMap::new();
+    for (g, part) in given.iter().zip(parts) {
+        let Some(leaf) = observed_leaf(g, part) else {
+            continue;
+        };
+        match g.field {
+            None => {
+                observation.insert(g.entry.to_string(), ObsNode::Leaf(leaf));
+            }
+            Some(field) => {
+                let node = observation
+                    .entry(g.entry.to_string())
+                    .or_insert_with(|| ObsNode::Dict(BTreeMap::new()));
+                if let ObsNode::Dict(fields) = node {
+                    fields.insert(field.to_string(), ObsNode::Leaf(leaf));
+                }
+            }
+        }
+    }
     let mut components = Vec::new();
     let mut offset = 0;
     for (_, part) in commanded {
         for mut component in action_components(part) {
-            let dim = component["dim"].as_u64().unwrap_or(0) as usize;
+            let dim = component.json["dim"].as_u64().unwrap_or(0) as usize;
             if let Some(range) = uniform(bounds.get(offset..offset + dim).unwrap_or_default()) {
-                component["range"] = json!([range.0, range.1]);
+                component.json["range"] = json!([range.0, range.1]);
             }
             offset += dim;
             components.push(component);
         }
     }
-    let roles: Vec<Json> = components.iter().map(|c| c["role"].clone()).collect();
-    for component in &mut components {
-        let alone = roles
-            .iter()
-            .filter(|role| **role == component["role"])
-            .count()
-            == 1;
-        if let (true, Some(component)) = (alone, component.as_object_mut()) {
-            component.remove("part");
-        }
-    }
+    let parts = settle(
+        &components,
+        false,
+        |c| {
+            (
+                c.json["role"].as_str().unwrap_or_default().to_string(),
+                false,
+            )
+        },
+        |c| c.path.as_str(),
+        |c| c.body.clone(),
+        |c| c.path.clone(),
+    );
+    let components: Vec<Json> = components
+        .into_iter()
+        .zip(parts)
+        .map(|(mut component, part)| {
+            if let Some(part) = part {
+                component.json["part"] = json!(part);
+            }
+            component.json
+        })
+        .collect();
     let tags = json!({
         "observation": serde_json::to_value(ObsNode::Dict(observation)).ok()?,
         "action": {"components": components},
@@ -324,102 +570,61 @@ fn uniform(bounds: &[(f64, f64)]) -> Option<(f64, f64)> {
         .then_some(first)
 }
 
-fn observation_node(part: &PartSpec) -> Option<ObsNode> {
-    let mut leaves = field_tags(part);
-    match part.fields.as_slice() {
-        [_] => leaves.pop().map(|(_, leaf)| ObsNode::Leaf(leaf)),
-        _ if leaves.is_empty() => None,
-        _ => Some(ObsNode::Dict(
-            leaves
-                .into_iter()
-                .map(|(field, leaf)| (field.to_string(), ObsNode::Leaf(leaf)))
-                .collect(),
-        )),
-    }
-}
-
-fn state(role: &str, part: Option<String>, provenance: bool, labels: &[String]) -> ObsLeaf {
-    ObsLeaf::State(StateTag {
-        role: role.to_string(),
-        encoding: None,
-        range: None,
-        frame: None,
-        provenance: provenance.then(|| FrameRef::from(roles::PRIVILEGED_PROVENANCE)),
-        part,
-        labels: (!labels.is_empty()).then(|| labels.to_vec()),
-        polarity: None,
-        unknown: BTreeMap::new(),
+fn observed_leaf(given: &Given<'_>, part: Option<String>) -> Option<ObsLeaf> {
+    let Given {
+        row,
+        part: spec,
+        privileged,
+        ..
+    } = given;
+    Some(match row.leaf {
+        roles::Leaf::Image => ObsLeaf::Image(ImageTag {
+            role: row.role.to_string(),
+            layout: ImageLayout::Hwc,
+            upside_down: spec.attrs.get(attrs::MOUNT).map(String::as_str) == Some("upside_down"),
+            part,
+            unknown: BTreeMap::new(),
+        }),
+        roles::Leaf::Text => ObsLeaf::Text(TextTag {
+            role: row.role.to_string(),
+            unknown: BTreeMap::new(),
+        }),
+        roles::Leaf::State => {
+            let encoding = match row.rotation {
+                roles::Rotation::None => None,
+                roles::Rotation::Field => {
+                    let field = spec.fields.iter().find(|f| f.name == row.fields[0])?;
+                    Some(serde_json::from_value(json!(field.rotation)).ok()?)
+                }
+                roles::Rotation::Named(name) => Some(serde_json::from_value(json!(name)).ok()?),
+            };
+            let frame = (row.framed && FRAMES.contains(&spec.frame.as_str()))
+                .then(|| FrameRef::from(spec.frame.as_str()));
+            let labels = (row.labels && !spec.names.is_empty()).then(|| spec.names.clone());
+            ObsLeaf::State(StateTag {
+                role: row.role.to_string(),
+                encoding,
+                range: None,
+                frame,
+                provenance: privileged.then(|| FrameRef::from(roles::PRIVILEGED_PROVENANCE)),
+                part,
+                labels,
+                polarity: None,
+                unknown: BTreeMap::new(),
+            })
+        }
     })
 }
 
-fn field_tags(part: &PartSpec) -> Vec<(&'static str, ObsLeaf)> {
-    let path = part.path.as_str();
-    let (rest, privileged) = match path
-        .strip_prefix(roles::PRIVILEGED)
-        .and_then(|r| r.strip_prefix('/'))
-    {
-        Some(rest) => (rest, true),
-        None => (path, false),
-    };
-    match part.kind.as_str() {
-        "camera" if !privileged => roles::CAMERAS
-            .iter()
-            .find_map(|(role, tail)| Some((*role, strip_tail(rest, tail)?)))
-            .map(|(role, head)| {
-                let image = ImageTag {
-                    role: role.to_string(),
-                    layout: ImageLayout::Hwc,
-                    upside_down: part.attrs.get(attrs::MOUNT).map(String::as_str)
-                        == Some("upside_down"),
-                    part: joined(head),
-                    unknown: BTreeMap::new(),
-                };
-                ("image", ObsLeaf::Image(image))
-            })
-            .into_iter()
-            .collect(),
-        "text" if path == roles::INSTRUCTION.1 => vec![(
-            "text",
-            ObsLeaf::Text(TextTag {
-                role: roles::INSTRUCTION.0.to_string(),
-                unknown: BTreeMap::new(),
-            }),
-        )],
-        "gripper" => vec![(
-            "pos",
-            state(
-                roles::GRIPPER_STATE,
-                body_part(rest, roles::GRIPPER),
-                privileged,
-                &[],
-            ),
-        )],
-        "joints" => match strip_tail(rest, roles::FINGERS) {
-            Some(head) => part
-                .fields
-                .iter()
-                .filter(|f| f.name == "pos")
-                .map(|_| {
-                    (
-                        "pos",
-                        state(roles::GRIPPER_STATE, joined(head), privileged, &[]),
-                    )
-                })
-                .collect(),
-            None => roles::JOINT_FIELDS
-                .iter()
-                .filter(|(field, _)| part.fields.iter().any(|f| f.name == *field))
-                .map(|(field, role)| {
-                    let body = body_part(rest, roles::ARM);
-                    (*field, state(role, body, privileged, &part.names))
-                })
-                .collect(),
-        },
-        _ => Vec::new(),
-    }
+/// One action component a commanded part gives, before its `part` is
+/// settled.
+struct Component {
+    json: Json,
+    body: Option<String>,
+    path: String,
 }
 
-fn action_components(part: &PartSpec) -> Vec<Json> {
+fn action_components(part: &PartSpec) -> Vec<Component> {
     let Some(command) = &part.command else {
         return Vec::new();
     };
@@ -431,58 +636,51 @@ fn action_components(part: &PartSpec) -> Vec<Json> {
         .collect();
     let dim: usize = dims.iter().sum();
     let labels = (part.names.len() == dim).then_some(&part.names);
-    let component = |role: &str, dim: usize, body: Option<String>| {
-        let mut out = json!({"role": role, "dim": dim});
-        if let Some(body) = body {
-            out["part"] = json!(body);
-        }
-        out
+    let component = |json: Json, body: Option<String>| Component {
+        json,
+        body,
+        path: path.to_string(),
     };
-    let joints = roles::JOINT_COMMANDS
+    let row = roles::COMMANDED
         .iter()
-        .find(|(mode, _)| part.kind == "joints" && *mode == command.mode);
-    if let Some((_, role)) = joints {
-        let mut out = component(role, dim, body_part(path, roles::ARM));
-        if let Some(labels) = labels {
-            out["labels"] = json!(labels);
+        .filter(|row| row.kind == part.kind && row.mode == command.mode)
+        .find_map(|row| Some((row, fits(row.at, path)?)));
+    match row {
+        Some((row, body)) if row.kind == "pose" => {
+            if let Some(pose) = pose_components(part, &dims, row) {
+                return pose
+                    .into_iter()
+                    .map(|json| component(json, body.clone()))
+                    .collect();
+            }
         }
-        return vec![out];
+        Some((row, body)) => {
+            let mut out = json!({"role": row.roles[0], "dim": dim});
+            if let (true, Some(labels)) = (row.kind == "joints", labels) {
+                out["labels"] = json!(labels);
+            }
+            return vec![component(out, body)];
+        }
+        None => {}
     }
-    if part.kind == "gripper" && command.mode == "position" {
-        return vec![component(
-            roles::GRIPPER_COMMAND,
-            dim,
-            body_part(path, roles::GRIPPER),
-        )];
-    }
-    if part.kind == "pose"
-        && let Some(pose) = pose_components(part, &dims)
-    {
-        return pose;
-    }
-    let mut out = component(
-        &format!("x/{}", part.kind.replace('/', "_")),
-        dim,
-        joined(path),
-    );
+    let mut out = json!({"role": format!("x/{}", part.kind.replace('/', "_")), "dim": dim});
     if let Some(labels) = labels {
         out["labels"] = json!(labels);
     }
-    vec![out]
+    vec![component(out, joined(path))]
 }
 
-fn pose_components(part: &PartSpec, dims: &[usize]) -> Option<Vec<Json>> {
+fn pose_components(part: &PartSpec, dims: &[usize], row: &roles::Commanded) -> Option<Vec<Json>> {
     let command = part.command.as_ref()?;
-    let ([pos, rot], [3, rot_dim]) = (command.fields.as_slice(), dims) else {
+    let ([pos, rot], [3, rot_dim], [pos_role, rot_role]) =
+        (command.fields.as_slice(), dims, row.roles)
+    else {
         return None;
     };
     if pos.name != "pos" || rot.name != "rot" {
         return None;
     }
     serde_json::from_value::<ActionEncoding>(json!(rot.rotation)).ok()?;
-    let (_, pos_role, rot_role) = roles::POSE_COMMANDS
-        .iter()
-        .find(|(mode, _, _)| *mode == command.mode)?;
     let frame = FRAMES.contains(&part.frame.as_str()).then_some(&part.frame);
     let reference = REFERENCES
         .contains(&command.reference.as_str())
@@ -491,7 +689,6 @@ fn pose_components(part: &PartSpec, dims: &[usize]) -> Option<Vec<Json>> {
     if !delta && frame.is_none() {
         return None;
     }
-    let body = joined(part.path.as_str());
     Some(
         [
             (pos_role, 3, None),
@@ -504,7 +701,6 @@ fn pose_components(part: &PartSpec, dims: &[usize]) -> Option<Vec<Json>> {
                 ("encoding", encoding),
                 ("frame", frame),
                 ("reference", reference.filter(|_| delta)),
-                ("part", body.as_ref()),
             ] {
                 if let Some(value) = value {
                     out[key] = json!(value);
@@ -517,169 +713,4 @@ fn pose_components(part: &PartSpec, dims: &[usize]) -> Option<Vec<Json>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rlmesh_session::wire::ParticipantId;
-
-    fn parts(robot_json: &str) -> Vec<PartSpec> {
-        let map = crate::lockstep::session::lockstep_robot_map(robot_json).unwrap();
-        rlmesh_session::spec::normalise(
-            &ParticipantId::new("sim").unwrap(),
-            rlmesh_session::wire::version::SPEC_VERSION,
-            &map,
-        )
-        .unwrap()
-    }
-
-    fn contract(robot_json: &str) -> Result<RobotContract, GymError> {
-        let parts = parts(robot_json);
-        let observed: Vec<(&str, &PartSpec)> = parts.iter().map(|p| (p.path.as_str(), p)).collect();
-        let commanded: Vec<(&str, &PartSpec)> = observed
-            .iter()
-            .copied()
-            .filter(|(_, p)| p.command.is_some())
-            .collect();
-        let observation = SpaceSpec::default();
-        RobotContract::new("sim", observation, &observed, &commanded)
-    }
-
-    #[test]
-    fn a_body_part_is_the_path_without_its_kind_tail() {
-        for (path, tail, part) in [
-            ("arm", "arm", None),
-            ("left/arm/arm", "arm", Some("left_arm")),
-            ("servos", "arm", Some("servos")),
-            ("farm", "arm", Some("farm")),
-            ("left/gripper", "gripper", Some("left")),
-            ("scene/cam", "scene/cam", None),
-            ("tool/tcp", "", Some("tool_tcp")),
-        ] {
-            assert_eq!(body_part(path, tail).as_deref(), part, "{path} - {tail}");
-        }
-    }
-
-    #[test]
-    fn a_command_a_float_vector_cannot_carry_is_refused_by_part() {
-        let err = contract(
-            r#"{"led": {"kind": "switch", "command": "set", "safe": "stop"},
-                "arm": {"kind": "joints", "count": 2, "command": "position", "safe": "hold"}}"#,
-        )
-        .unwrap_err()
-        .to_string();
-        for named in ["led", "switch", "set", "bool", "realtime.Controller"] {
-            assert!(err.contains(named), "{named}: {err}");
-        }
-    }
-
-    #[test]
-    fn a_float_command_with_no_role_takes_an_escape_role_by_kind() {
-        let robot = contract(
-            r#"{"arm": {"kind": "joints", "names": ["a", "b"], "command": "torque",
-                        "safe": "stop"},
-                "dial": {"kind": "value", "command": "set", "safe": "stop"},
-                "base/servo": {"kind": "acme/servo", "fields": {"v": ["float64", [3]]},
-                               "command": "go", "safe": "stop"}}"#,
-        )
-        .unwrap();
-        assert_eq!(robot.dtype, DType::F64);
-        let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
-        let roles: Vec<(Option<&str>, u32, Option<&str>)> = tags
-            .action
-            .components
-            .iter()
-            .map(|c| (c.role.as_deref(), c.dim, c.part.as_deref()))
-            .collect();
-        assert_eq!(
-            roles,
-            [
-                (Some(roles::JOINT_TORQUE), 2, None),
-                (Some("x/value"), 1, None),
-                (Some("x/acme_servo"), 3, None),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_action_vector_splits_into_each_parts_typed_fields() {
-        let robot = contract(
-            r#"{"arm/tcp": {"kind": "pose", "frame": "robot_base", "child": "tool0",
-                            "command": "delta", "safe": "stop"},
-                "base/servo": {"kind": "acme/servo", "fields": {"v": ["float64", [2]]},
-                               "command": "go", "safe": "stop"}}"#,
-        )
-        .unwrap();
-        assert_eq!(robot.dtype, DType::F64);
-        let vector: Vec<u8> = (1..=8).flat_map(|i| f64::from(i).to_le_bytes()).collect();
-        let floats = |tensor: &Tensor| -> Vec<f64> {
-            match tensor.dtype {
-                DType::F64 => tensor
-                    .data
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|b| f64::from_le_bytes(*b))
-                    .collect(),
-                _ => tensor
-                    .data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| f64::from(f32::from_le_bytes(*b)))
-                    .collect(),
-            }
-        };
-        let actions = robot.actions(&vector).unwrap();
-        let [(tcp, Value::Dict(pose)), (servo, Value::Tensor(v))] = actions.as_slice() else {
-            panic!("{actions:?}");
-        };
-        assert_eq!((tcp.as_str(), servo.as_str()), ("arm/tcp", "base/servo"));
-        let pose: Vec<(&str, DType, Vec<f64>)> = pose
-            .iter()
-            .map(|(name, t)| (name.as_str(), t.dtype, floats(t)))
-            .collect();
-        assert_eq!(
-            pose,
-            [
-                ("pos", DType::F32, vec![1.0, 2.0, 3.0]),
-                ("rot", DType::F32, vec![4.0, 5.0, 6.0]),
-            ]
-        );
-        assert_eq!((v.dtype, floats(v)), (DType::F64, vec![7.0, 8.0]));
-        let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
-        let components: Vec<_> = tags
-            .action
-            .components
-            .iter()
-            .map(|c| (c.role.as_deref(), c.dim, c.part.as_deref()))
-            .collect();
-        assert_eq!(
-            components,
-            [
-                (Some("action/delta_eef_pos"), 3, None),
-                (Some("action/delta_eef_rot"), 3, None),
-                (Some("x/acme_servo"), 2, None),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_action_names_its_body_part_only_to_tell_two_parts_apart() {
-        let parts = |robot: &str| -> Vec<Option<String>> {
-            let robot = contract(robot).unwrap();
-            let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
-            tags.action
-                .components
-                .iter()
-                .map(|c| c.part.clone())
-                .collect()
-        };
-        let joints = r#"{"kind": "joints", "count": 2, "command": "position", "safe": "hold"}"#;
-        assert_eq!(parts(&format!(r#"{{"servos": {joints}}}"#)), [None]);
-        assert_eq!(
-            parts(&format!(
-                r#"{{"left/arm": {joints}, "right/arm": {joints}}}"#
-            )),
-            [Some("left".to_string()), Some("right".to_string())]
-        );
-    }
-}
+mod tests;

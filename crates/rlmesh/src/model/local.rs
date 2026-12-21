@@ -630,7 +630,12 @@ impl RobotEnv {
     {
         let failed =
             |error: Error| RuntimeError::env_rpc_with_recoverability(operation, 0, false, error);
-        let (observation, info) = crate::env::client::view_outcome(step).map_err(failed)?;
+        let lockstep = |e| failed(crate::env::client::lockstep_error(e));
+        let info = crate::lockstep::view::info(&step).map_err(lockstep)?;
+        let observation = self
+            .contract
+            .observation(step.observation)
+            .map_err(lockstep)?;
         let observation =
             rlmesh_spaces::leaves::encode_leaf_slab(&[observation], &self.observation)
                 .map_err(|e| failed(Error::Protocol(e.to_string())))?;
