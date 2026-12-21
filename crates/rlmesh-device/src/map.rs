@@ -3,16 +3,27 @@ use alloc::vec::Vec;
 
 use rlmesh_protocol::wire::PartPath;
 
-/// The top-level keys of `json`, in order, each a valid part path, or `None` when `json`
-/// isn't one JSON object (well formed throughout) with distinct valid keys.
-pub fn paths(json: &str) -> Option<Vec<String>> {
+/// One part as its map declares it: what a robot knows of it before a host has normalised it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authored {
+    /// Its path.
+    pub path: String,
+    /// Whether it takes commands.
+    pub commanded: bool,
+    /// Its declared safe behaviour.
+    pub safe: Option<String>,
+}
+
+/// The parts of `json`, in order, or `None` when `json` isn't one JSON object (well formed
+/// throughout) whose keys are distinct valid part paths.
+pub fn parts(json: &str) -> Option<Vec<Authored>> {
     let mut s = Scanner {
         b: json.as_bytes(),
         at: 0,
     };
     s.ws();
     s.eat(b'{')?;
-    let mut keys: Vec<String> = Vec::new();
+    let mut parts: Vec<Authored> = Vec::new();
     s.ws();
     if s.peek() == Some(b'}') {
         s.at += 1;
@@ -21,13 +32,12 @@ pub fn paths(json: &str) -> Option<Vec<String>> {
             s.ws();
             let key = s.string()?;
             PartPath::new(&key).ok()?;
-            if keys.contains(&key) {
+            if parts.iter().any(|p| p.path == key) {
                 return None;
             }
-            keys.push(key);
             s.ws();
             s.eat(b':')?;
-            s.value(0)?;
+            parts.push(s.part(key)?);
             s.ws();
             match s.next()? {
                 b',' => {}
@@ -37,7 +47,7 @@ pub fn paths(json: &str) -> Option<Vec<String>> {
         }
     }
     s.ws();
-    (s.at == s.b.len()).then_some(keys)
+    (s.at == s.b.len()).then_some(parts)
 }
 
 const MAX_DEPTH: u32 = 32;
@@ -122,6 +132,48 @@ impl Scanner<'_> {
                     out.push_str(core::str::from_utf8(&self.b[start..end]).ok()?);
                     self.at = end;
                 }
+            }
+        }
+    }
+
+    fn part(&mut self, path: String) -> Option<Authored> {
+        let mut part = Authored {
+            path,
+            commanded: false,
+            safe: None,
+        };
+        self.ws();
+        if self.peek() != Some(b'{') {
+            self.value(0)?;
+            return Some(part);
+        }
+        self.at += 1;
+        self.ws();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+            return Some(part);
+        }
+        loop {
+            self.ws();
+            let key = self.string()?;
+            self.ws();
+            self.eat(b':')?;
+            self.ws();
+            if self.peek() == Some(b'"') {
+                let value = self.string()?;
+                match key.as_str() {
+                    "command" => part.commanded = true,
+                    "safe" => part.safe = Some(value),
+                    _ => {}
+                }
+            } else {
+                self.value(1)?;
+            }
+            self.ws();
+            match self.next()? {
+                b',' => {}
+                b'}' => return Some(part),
+                _ => return None,
             }
         }
     }
@@ -221,9 +273,39 @@ impl Scanner<'_> {
 
 #[cfg(test)]
 mod tests {
-    use rlmesh_protocol::spec::normalise::authored_paths;
+    use rlmesh_protocol::spec::normalise::{authored_paths, normalise};
+    use rlmesh_protocol::wire::ParticipantId;
+    use rlmesh_protocol::wire::version::SPEC_VERSION;
 
     use super::*;
+
+    fn paths(json: &str) -> Option<Vec<String>> {
+        Some(parts(json)?.into_iter().map(|p| p.path).collect())
+    }
+
+    #[test]
+    fn a_parts_safe_behaviour_is_the_normalisers() {
+        let map = r#"{
+            "arm": {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 50,
+                "command": "position", "\u0073afe": "brake", "group": "arm",
+                "limits": {"pos": [-1, 1]}},
+            "arm/tcp": {"kind": "x/tcp", "hz": 50, "fields": {"safe": ["float32", [3]]},
+                "command": "delta", "safe": "brake", "group": "arm"},
+            "wheel": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
+                "command": "velocity", "safe": "stop", "group": null},
+            "eyes": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50, "safe": null}}"#;
+        let me = ParticipantId::new("robot").unwrap();
+        let declared = normalise(&me, SPEC_VERSION, map).unwrap();
+        let expected: Vec<Authored> = declared
+            .iter()
+            .map(|p| Authored {
+                path: p.path.as_str().into(),
+                commanded: p.command.is_some(),
+                safe: p.command.as_ref().map(|c| c.safe_behavior.clone()),
+            })
+            .collect();
+        assert_eq!(parts(map), Some(expected));
+    }
 
     #[test]
     fn the_paths_are_the_normalisers() {

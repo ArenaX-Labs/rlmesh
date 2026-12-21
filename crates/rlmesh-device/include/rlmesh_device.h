@@ -250,16 +250,30 @@ void rlmesh_device_checked_free(rlmesh_device_checked_t* checked);
 int rlmesh_device_robot_sample_checked(rlmesh_device_robot_t* robot, uint8_t sub,
                                        rlmesh_device_checked_t* checked, uint64_t now_us);
 /* Latches this robot's e-stop for its own stop (an e-stop pin; reason may be
- * NULL): every part stops at once, with or without a host, and the host is
- * told. */
+ * NULL): every commanded part's next tick is its safe behaviour, with or without
+ * a host, on a board that has never joined one too, and the host is told. */
 int rlmesh_device_robot_estop(rlmesh_device_robot_t* robot, const char* reason, uint64_t now_us);
 /* Clears the e-stop latch, whoever set it: the only way to. Call it only from a
  * local action on the board, with the e-stop released. */
 int rlmesh_device_robot_clear_estop(rlmesh_device_robot_t* robot);
+/* Leaves the session because the sketch asked to: close the transport first. A
+ * part the robot drove answers rlmesh_device_robot_tick with its safe behaviour
+ * from now on; rlmesh_device_robot_next would join again. */
+int rlmesh_device_robot_leave(rlmesh_device_robot_t* robot);
+/* Makes robot take over from before, the robot it replaces on the same motors: a
+ * part before drove runs its safe behaviour first, and a latched e-stop stays
+ * latched. Call it before robot's first rlmesh_device_robot_next, then free
+ * before. */
+int rlmesh_device_robot_follow(rlmesh_device_robot_t* robot, const rlmesh_device_robot_t* before);
 /* One control tick of part's command group: 1 with *out written when there is
  * something to do (an action, a safe behaviour, a handover), 0 when there is
- * nothing, RLMESH_DEVICE_ERR_NOT_READY before the robot runs or for a part that
- * takes no commands. */
+ * nothing. Call it at the part's control rate whether or not the robot runs:
+ * - once a part has applied a command, losing the host answers with its safe
+ *   behaviour until the robot joins again, and the first tick after that is the
+ *   safe behaviour too, before any new command;
+ * - a latched e-stop answers with the safe behaviour in every state.
+ * RLMESH_DEVICE_ERR_NOT_READY is for a part that takes no commands, or one
+ * nothing has driven yet while the robot isn't running. */
 int rlmesh_device_robot_tick(rlmesh_device_robot_t* robot, uint8_t part, uint64_t now_us,
                              rlmesh_device_tick_t* out);
 /* The robot finished the handover of part's group: it may dispatch again. */

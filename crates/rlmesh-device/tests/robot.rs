@@ -968,6 +968,47 @@ async fn a_board_latched_before_it_joins_still_joins_and_reports_the_latch() {
     );
 }
 
+#[allow(unsafe_code)]
+unsafe extern "C" fn no_randomness(_: *mut u8, _: usize) -> std::ffi::c_int {
+    -1
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn an_e_stop_on_a_board_that_never_joined_answers_through_the_c_api_without_allocating() {
+    use rlmesh_device::ffi;
+    let identity = HostIdentity::generate(&mut seeded()).expect("identity");
+    let address = format!("127.0.0.1:7447#{}", AddressKey::of(&identity));
+    let text = |s: &str| std::ffi::CString::new(s).expect("text");
+    let (address, name, map) = (text(&address), text("eyes"), text(MAP));
+    let config = ffi::RlmeshDeviceRobotConfig {
+        address: address.as_ptr(),
+        name: name.as_ptr(),
+        robot_json: map.as_ptr(),
+        heartbeat_ms: 50,
+        random: Some(no_randomness),
+    };
+    let mut robot = std::ptr::null_mut();
+    let mut out = std::mem::MaybeUninit::uninit();
+    // SAFETY: the config's strings and `out` outlive the robot, freed once here.
+    unsafe {
+        let made = ffi::rlmesh_device_robot_new(&raw const config, &raw mut robot);
+        assert_eq!(made, ffi::RLMESH_DEVICE_OK);
+        let idle = ffi::rlmesh_device_robot_tick(robot, 0, 1, out.as_mut_ptr());
+        assert_eq!(idle, ffi::RLMESH_DEVICE_ERR_NOT_READY);
+        ffi::rlmesh_device_robot_estop(robot, std::ptr::null(), 2);
+        for now in 3..6 {
+            let (ready, allocs) =
+                counted(|| ffi::rlmesh_device_robot_tick(robot, 0, now, out.as_mut_ptr()));
+            assert_eq!((ready, allocs.count), (1, 0), "{allocs:?}");
+            let tick = out.assume_init_ref();
+            assert_eq!((tick.mode, tick.part, tick.has_action), (4, 0, 0));
+            assert_eq!(std::ffi::CStr::from_ptr(tick.safe), c"hold");
+        }
+        ffi::rlmesh_device_robot_free(robot);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_controller_drives_the_board_and_reads_its_samples() {
     let world = World::start().await;

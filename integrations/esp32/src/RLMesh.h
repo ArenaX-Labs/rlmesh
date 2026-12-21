@@ -52,7 +52,7 @@ class Robot {
   Robot() = default;
   Robot(const Robot&) = delete;
   Robot& operator=(const Robot&) = delete;
-  ~Robot() { end(); }
+  ~Robot();
 
   // Joins the session at `address`, as `rlmesh host` prints it
   // ("192.168.1.20:7447#secret.hostkey"), as robot `name` with the map
@@ -74,14 +74,18 @@ class Robot {
   }
   // Runs the robot: call it every loop().
   void poll();
+  // Leaves the session and closes its links. Keep ticking: a part that was
+  // driven answers with its safe behaviour until begin() joins again.
   void end();
 
   // The index of the part at `path` in the map, which tick() and publish()
   // take, or -1.
   int part(const char* path) const;
-  // One control tick of `part`'s command group, at the part's control rate:
-  // Ready with `out` filled (valid until the next call) when there is an action
-  // to dispatch, a safe behaviour to run, or a handover.
+  // One control tick of `part`'s command group, at the part's control rate,
+  // whether or not the robot runs: Ready with `out` filled (valid until the next
+  // call) when there is an action to dispatch, a safe behaviour to run, or a
+  // handover. Once a part was driven, losing the host is Ready with its safe
+  // behaviour, and so is a latched e-stop in every state.
   TickResult tick(int part, rlmesh_device_tick_t& out);
   // The robot switched its control mode for a handover: the group may dispatch
   // again.
@@ -94,8 +98,9 @@ class Robot {
     return publish(part, &value, sizeof value);
   }
 
-  // Latches this robot's e-stop (an e-stop pin): every part stops at once, with
-  // or without the host, and the host is told.
+  // Latches this robot's e-stop (an e-stop pin): every commanded part's next tick
+  // is its safe behaviour, with or without the host, and the host is told. Call
+  // it after begin().
   void estop(const char* reason = "e-stop pin");
   // Clears the e-stop latch, whoever set it: call it only from a local action
   // on the board, with the e-stop released.

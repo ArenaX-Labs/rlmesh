@@ -213,11 +213,13 @@ void write(MapWriter& out, const char* path, const Custom<T>& part) {
 template <typename T>
 class Part {
  public:
-  // One control tick, at the part's rate: the command to apply now, if
-  // there is one. With none, safe() says whether to run the safe behaviour.
+  // One control tick, at the part's rate, whether or not the robot runs: the
+  // command to apply now, if there is one. With none, check safe(): a motor
+  // keeps its last command until the sketch gives it another.
   std::optional<T> due();
-  // Whether the last due() asked for the part's safe behaviour: the
-  // session is disarmed or e-stopped, or nothing has driven it for too long.
+  // Whether the last due() asked for the part's safe behaviour: the session is
+  // disarmed or e-stopped, nothing has driven the part for too long, or the
+  // host is lost.
   bool safe() const { return safe_; }
   // Publishes the part's state, captured now. False before the robot runs.
   bool publish(const T& value);

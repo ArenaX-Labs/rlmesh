@@ -41,10 +41,11 @@ bool Robot::begin(const char* address, const char* name, const char* robotJson,
 
 bool Robot::start(const rlmesh_device_robot_config_t& config) {
   end();
-  if (rlmesh_device_robot_new(&config, &robot_) != RLMESH_DEVICE_OK) {
-    robot_ = nullptr;
-    return false;
-  }
+  rlmesh_device_robot_t* next = nullptr;
+  if (rlmesh_device_robot_new(&config, &next) != RLMESH_DEVICE_OK) return false;
+  if (robot_ != nullptr) rlmesh_device_robot_follow(next, robot_);
+  rlmesh_device_robot_free(robot_);
+  robot_ = next;
   if (storedLatch()) {
     rlmesh_device_robot_estop(robot_, "latched before a reboot", esp32::nowUs());
     persisted_ = 1;
@@ -53,7 +54,6 @@ bool Robot::start(const rlmesh_device_robot_config_t& config) {
   if (zenoh_ == nullptr || rlmesh_zenoh_open(zenoh_, robot_, &esp32::nowUs) != 0) {
     free(zenoh_);
     zenoh_ = nullptr;
-    end();
     return false;
   }
   rlmesh_zenoh_on_input(zenoh_, &wakeLoop, xTaskGetCurrentTaskHandle());
@@ -61,9 +61,9 @@ bool Robot::start(const rlmesh_device_robot_config_t& config) {
 }
 
 void Robot::poll() {
+  if (zenoh_ != nullptr) rlmesh_zenoh_poll(zenoh_);
+  if (robot_ != nullptr) persistLatch();
   if (zenoh_ == nullptr) return;
-  rlmesh_zenoh_poll(zenoh_);
-  persistLatch();
   uint64_t due = rlmesh_device_robot_next_due(robot_, esp32::nowUs());
   TickType_t ticks =
       TickType_t((due < kMaxWaitUs ? due : kMaxWaitUs) / (1000 * portTICK_PERIOD_MS));
@@ -83,8 +83,12 @@ void Robot::end() {
     free(zenoh_);
     zenoh_ = nullptr;
   }
+  if (robot_ != nullptr) rlmesh_device_robot_leave(robot_);
+}
+
+Robot::~Robot() {
+  end();
   rlmesh_device_robot_free(robot_);
-  robot_ = nullptr;
 }
 
 int Robot::part(const char* path) const {

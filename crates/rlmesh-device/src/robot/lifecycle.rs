@@ -278,6 +278,7 @@ impl Robot {
         self.pending = None;
         self.queue.clear();
         self.hint = None;
+        self.keep_driven();
         self.parts.clear();
         self.samples.clear();
         self.applied_streams.clear();
@@ -288,7 +289,7 @@ impl Robot {
         self.spare = self.view.take().or_else(|| self.spare.take());
     }
 
-    fn restart(&mut self) {
+    pub(super) fn restart(&mut self) {
         self.reset_session();
         self.out.push(Action::Reset);
         self.subscribed = alloc::vec![false; self.paths.len()];

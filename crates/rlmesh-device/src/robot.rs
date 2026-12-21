@@ -16,11 +16,13 @@ mod edge;
 mod lifecycle;
 mod publish;
 mod receive;
+mod rest;
 
 use self::ctl::{Asked, Pending};
 use self::datagram::DatagramLink;
 use self::edge::Edge;
 use self::publish::{Outlet, Published};
+use self::rest::Rest;
 
 pub use self::datagram::{PROBE_FIRST_MS, PROBE_LANE, PROBE_MS, PathTime};
 pub use self::edge::Tick;
@@ -214,6 +216,7 @@ pub struct Robot {
     command_keys: Vec<String>,
     edges: Vec<Edge>,
     edge_of: Vec<Option<usize>>,
+    rest: Vec<Rest>,
     refused_before: Vec<u64>,
     attaches: u32,
     subscribed: Vec<bool>,
@@ -277,8 +280,14 @@ impl Robot {
             return Err(ConfigError::Heartbeat);
         }
         crate::heap::room();
-        let paths = crate::map::paths(&config.robot_json)
+        let parts = crate::map::parts(&config.robot_json)
             .ok_or_else(|| ConfigError::Map(String::from("not a JSON object of parts")))?;
+        if let Some(part) = parts.iter().find(|p| p.commanded && p.safe.is_none()) {
+            let why = alloc::format!("{}: a commanded part needs a safe behaviour", part.path);
+            return Err(ConfigError::Map(why));
+        }
+        let rest = rest::of(&parts);
+        let paths: Vec<String> = parts.into_iter().map(|p| p.path).collect();
         let keys = SessionKeys::new(&config.tenant, config.session);
         let routes = Routes::new(&keys, &config.name);
         let target = config.homes.first().cloned().ok_or(ConfigError::NoHome)?;
@@ -292,6 +301,7 @@ impl Robot {
                 ticked: alloc::vec![None; paths.len()],
                 streamed: alloc::vec![[Streamed::default(); 2]; paths.len()],
                 paths,
+                rest,
                 config,
                 keys,
                 routes,

@@ -137,13 +137,19 @@ impl Robot {
     }
 
     /// One control tick of part `part`'s command group at `now_us`: what to dispatch, hold,
-    /// or the safe behaviour to run.
+    /// or the safe behaviour to run. Out of a session no edge can say, so a group that has
+    /// applied a command answers its safe behaviour until the robot joins again, and its first
+    /// tick after that is the safe behaviour too ([`EdgeCore::owe_safe`]). A latched e-stop is
+    /// answered in every state. `None` is only for a part that takes no commands, or one
+    /// nothing has driven yet while the robot isn't running.
     pub fn tick(&mut self, part: usize, now_us: u64) -> Option<Tick> {
         if let Some(at) = self.ticked.get_mut(part) {
             *at = Some(now_us);
         }
         let now = ns(now_us);
-        let index = (*self.edge_of.get(part)?)?;
+        let Some(index) = self.edge_of.get(part).copied().flatten() else {
+            return self.at_rest(part);
+        };
         let latch = self.latch_now();
         let edge = self.edges.get_mut(index)?;
         apply_latch(edge, latch);
@@ -289,8 +295,20 @@ impl Robot {
             at_ns: reason.at_ns,
         });
         self.last_code = reason.code;
+        for rest in &mut self.rest {
+            rest.stopped = Some(reason.code);
+        }
         self.estop = Some(reason);
         self.latches += 1;
+    }
+
+    /// Has every edge take in the latch as it stands, a stop set and cleared since its last
+    /// tick included.
+    pub(super) fn see_latch(&mut self) {
+        let latch = self.latch_now();
+        for edge in &mut self.edges {
+            apply_latch(edge, latch);
+        }
     }
 
     fn latch_now(&self) -> Latch {
@@ -336,9 +354,15 @@ impl Robot {
                 None => alloc::vec![i],
             };
             let specs = members.iter().map(|&j| parts[j].clone()).collect();
-            let Ok(core) = EdgeCore::new(specs, me.clone(), EdgeConfig::default()) else {
+            let Ok(mut core) = EdgeCore::new(specs, me.clone(), EdgeConfig::default()) else {
                 return false;
             };
+            if let Some(driven) = self.driven(i).and_then(|j| parts.get(j)) {
+                core.owe_safe(driven.channel);
+            }
+            if let Some(code) = self.rest.get(i).and_then(|r| r.stopped) {
+                core.stop(code);
+            }
             for &j in &members {
                 edge_of[j] = Some(edges.len());
             }

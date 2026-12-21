@@ -236,6 +236,7 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
         return RLMESH_DEVICE_ERR_CONFIG;
     };
     let host = nul(robot.host().0);
+    let safe = Vec::with_capacity(robot.longest_safe() + 1);
     let robot = Box::new(DeviceRobot {
         robot,
         rng: CRng(random),
@@ -244,7 +245,7 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
         key: Vec::new(),
         payload: Vec::new(),
         value: Vec::new(),
-        safe: Vec::new(),
+        safe,
     });
     // SAFETY: checked non-null; valid for a write per the contract.
     unsafe { out.write(Box::into_raw(robot)) };
@@ -875,10 +876,50 @@ fn part_u8(part: Option<usize>) -> u8 {
         .unwrap_or(RLMESH_DEVICE_NO_PART)
 }
 
+/// Leaves the session because the sketch asked to: the caller closes the transport first. A
+/// part the robot drove answers `rlmesh_device_robot_tick` with its safe behaviour from now
+/// on, and `rlmesh_device_robot_next` would join again.
+///
+/// # Safety
+/// `robot` is null or from `rlmesh_device_robot_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_robot_leave(robot: *mut DeviceRobot) -> c_int {
+    // SAFETY: per the contract.
+    let Some(r) = (unsafe { robot_mut(robot) }) else {
+        return RLMESH_DEVICE_ERR_ARG;
+    };
+    r.robot.leave();
+    r.queue.clear();
+    RLMESH_DEVICE_OK
+}
+
+/// Makes `robot` take over from `before`, the robot it replaces on the same motors: a part
+/// `before` drove runs its safe behaviour first, and a latched e-stop stays latched. Call it
+/// before `robot`'s first `rlmesh_device_robot_next`; `before` stays the caller's to free.
+///
+/// # Safety
+/// `robot` and `before` are null or from `rlmesh_device_robot_new`, and not the same robot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_robot_follow(
+    robot: *mut DeviceRobot,
+    before: *const DeviceRobot,
+) -> c_int {
+    if core::ptr::eq(robot, before) {
+        return RLMESH_DEVICE_ERR_ARG;
+    }
+    // SAFETY: per the contract, and two robots.
+    let (Some(r), Some(before)) = (unsafe { robot_mut(robot) }, unsafe { before.as_ref() }) else {
+        return RLMESH_DEVICE_ERR_ARG;
+    };
+    r.robot.follow(&before.robot);
+    RLMESH_DEVICE_OK
+}
+
 /// One control tick of part `part`'s command group: 1 with `*out` written (valid until the
 /// next call on `robot`) when there is something to do (an action, a safe behaviour to run,
-/// or a handover), 0 when there is nothing, `RLMESH_DEVICE_ERR_NOT_READY` before the robot
-/// runs or for a part that takes no commands.
+/// or a handover), 0 when there is nothing. `RLMESH_DEVICE_ERR_NOT_READY` is for a part that
+/// takes no commands, or one nothing has driven yet while the robot isn't running: a latched
+/// e-stop, and a part that was driven, always get their safe behaviour (`Robot::tick`).
 ///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
@@ -903,20 +944,15 @@ pub unsafe extern "C" fn rlmesh_device_robot_tick(
     if edge.action.is_none() && edge.safe_behavior.is_none() && edge.handover.is_none() {
         return 0;
     }
-    r.value = edge
-        .action
-        .as_ref()
-        .map(|a| a.value.to_vec())
-        .unwrap_or_default();
-    r.safe = edge
-        .safe_behavior
-        .as_ref()
-        .map(|s| {
-            let mut name = s.as_bytes().to_vec();
-            name.push(0);
-            name
-        })
-        .unwrap_or_default();
+    r.value.clear();
+    if let Some(action) = &edge.action {
+        r.value.extend_from_slice(&action.value);
+    }
+    r.safe.clear();
+    if let Some(safe) = &edge.safe_behavior {
+        r.safe.extend_from_slice(safe.as_bytes());
+        r.safe.push(0);
+    }
     let member = |channel| r.robot.part_of(channel);
     let (handover_from, handover_to) = edge
         .handover

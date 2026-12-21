@@ -7,7 +7,14 @@ use rlmesh_protocol::wire::Member;
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::codec::MAX_VIEW_MEMBERS;
 
+const PUBLISHES: &str =
+    r#"{"eyes": {"kind": "joints", "names": ["pan"], "fields": ["pos"], "hz": 50}}"#;
+
 fn robot() -> Box<Robot> {
+    robot_with(PUBLISHES)
+}
+
+pub(super) fn robot_with(map: &str) -> Box<Robot> {
     let keypair = |b: u8| {
         let mut private = zeroize::Zeroizing::new([b; 32]);
         rlmesh_protocol::crypto::StaticKeypair::from_private(&mut private)
@@ -17,9 +24,7 @@ fn robot() -> Box<Robot> {
         session: SessionId::named("default"),
         name: ParticipantId::new("eyes").unwrap(),
         credential: Credential::new(keypair(1), *keypair(2).public()),
-        robot_json: String::from(
-            r#"{"eyes": {"kind": "joints", "names": ["pan"], "fields": ["pos"], "hz": 50}}"#,
-        ),
+        robot_json: String::from(map),
         heartbeat_ms: 50,
         homes: alloc::vec![(String::from("127.0.0.1"), 7447)],
     })
@@ -62,10 +67,14 @@ fn its_hello_carries_this_builds_wire_revision() {
 }
 
 fn attached() -> (Box<Robot>, rlmesh_protocol::auth::Candidate) {
+    attached_with(PUBLISHES)
+}
+
+pub(super) fn attached_with(map: &str) -> (Box<Robot>, rlmesh_protocol::auth::Candidate) {
     use rlmesh_protocol::auth::{HostAuth, HostIdentity};
     let mut rng = Counter(0);
     let identity = HostIdentity::generate(&mut rng).expect("identity");
-    let mut robot = robot();
+    let mut robot = robot_with(map);
     robot.config.credential = identity.local_credential();
     let session = robot.config.session.to_string();
     let mut auth = HostAuth::new(&identity, robot.config.tenant.as_str(), &session, 7);
