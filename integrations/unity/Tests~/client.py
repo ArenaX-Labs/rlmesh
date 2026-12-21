@@ -17,6 +17,9 @@ def main() -> None:
                 observation, reward, terminated, truncated, _ = env.step(1)
                 assert observation == step and reward == -step, (observation, reward)
                 assert terminated == (step == 3) and not truncated
+        assert (env.env_contract.id, env.render_mode) == ("Fake-v0", "rgb_array")
+        assert env.metadata["scene"] == "test", env.metadata
+        assert env.render().shape == (1, 1, 3)
 
 
 if __name__ == "__main__":

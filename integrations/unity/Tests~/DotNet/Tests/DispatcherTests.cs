@@ -210,8 +210,12 @@ public sealed class DispatcherTests
 
     private static void AwaitQueued(MainThreadDispatcher dispatcher) => Assert.True(SpinWait.SpinUntil(() => dispatcher.PendingCount > 0, Deadline));
 
-    private sealed class Counter : IEnv
+    private sealed class Counter : IEnv, IRender, IRenderMode, IMetadata, IId
     {
+        public string Id { get { OnMain(); return "Fake-v0"; } }
+        public string RenderMode { get { OnMain(); return "rgb_array"; } }
+        public Metadata Metadata { get { OnMain(); return new Metadata { ["scene"] = "test" }; } }
+        public Value Render() { OnMain(); return new Tensor(new byte[3], new long[] { 1, 1, 3 }, DType.Uint8); }
         private readonly int thread = Thread.CurrentThread.ManagedThreadId;
         public int Resets, Steps;
         private int position;

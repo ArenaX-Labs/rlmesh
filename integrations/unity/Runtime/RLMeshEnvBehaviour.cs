@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using RLMesh.Adapters;
 using RLMesh.Ext;
 using RLMesh.Spaces;
 using UnityEngine;
@@ -7,7 +8,7 @@ using Space = RLMesh.Spaces.Space;
 
 namespace RLMesh.Unity
 {
-    public abstract class RLMeshEnvBehaviour : MonoBehaviour, IEnv
+    public abstract class RLMeshEnvBehaviour : MonoBehaviour, IEnv, IId
     {
         public string Address = "127.0.0.1:7447/env";
         public string EnvId = "Unity-v0";
@@ -25,15 +26,12 @@ namespace RLMesh.Unity
         protected abstract Space ActionSpace { get; }
         protected abstract ResetResult ResetEnv(long? seed, Metadata options);
         protected abstract StepResult StepEnv(Value action);
+        protected virtual EnvTags Tags => null;
 
         Space IEnv.ObservationSpace => ObservationSpace;
         Space IEnv.ActionSpace => ActionSpace;
-        ResetResult IEnv.Reset(long? seed, Metadata options)
-        {
-            var result = ResetEnv(seed, options);
-            result.Info["env_id"] = EnvId;
-            return result;
-        }
+        string IId.Id => EnvId;
+        ResetResult IEnv.Reset(long? seed, Metadata options) => ResetEnv(seed, options);
         StepResult IEnv.Step(Value action) => StepEnv(action);
 
         protected virtual void Start() { started = true; StartServing(); }
@@ -61,6 +59,7 @@ namespace RLMesh.Unity
                 server = new EnvServer(new MainThreadEnv(dispatcher, this), new RLMesh.EnvServerOptions
                 {
                     Address = Address,
+                    Tags = Tags,
                     Ext = new RLMesh.Ext.EnvServerOptions
                     {
                         HostRuntimeJson = hostRuntimeJson
