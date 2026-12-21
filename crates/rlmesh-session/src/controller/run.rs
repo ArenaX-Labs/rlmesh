@@ -543,7 +543,7 @@ impl Controller {
         let result = state.drive(self, predictor, &now, |wake| sleep_until(now, wake));
         self.leases.want.store(false, Ordering::Relaxed);
         self.leases.auto_resume.store(false, Ordering::Relaxed);
-        let handed = config.hand_back && self.hand_back_taken();
+        let handed = config.hand_back && result.is_ok() && self.hand_back_taken();
         if !handed
             && let Err(err) = self
                 .runtime
