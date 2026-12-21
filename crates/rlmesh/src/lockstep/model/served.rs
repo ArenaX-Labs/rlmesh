@@ -644,6 +644,7 @@ impl ModelRouteSetup for ServedRoutes {
         };
         Ok(crate::model::handler::RouteNeeds {
             chunks,
+            reads: None,
             native_chunk: resolved.native_chunk,
             history: resolved
                 .history

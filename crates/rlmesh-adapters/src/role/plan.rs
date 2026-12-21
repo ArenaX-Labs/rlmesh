@@ -264,6 +264,27 @@ impl Binding {
             .collect()
     }
 
+    /// The raw-observation paths the plans read, each once, in plan order: `None` when a
+    /// custom input reads the whole observation. A filled image, state piece or text reads
+    /// nothing.
+    pub fn sources(&self) -> Option<Vec<NodePath>> {
+        let mut sources: Vec<NodePath> = Vec::new();
+        let mut add = |source: &NodePath| {
+            if !source.0.is_empty() && !sources.contains(source) {
+                sources.push(source.clone());
+            }
+        };
+        for plan in &self.obs_plans {
+            match plan {
+                ObsPlan::Image(image) => add(&image.source),
+                ObsPlan::State(state) => state.pieces.iter().for_each(|piece| add(&piece.source)),
+                ObsPlan::Text(text) => text.source.iter().for_each(&mut add),
+                ObsPlan::Custom(_) => return None,
+            }
+        }
+        Some(sources)
+    }
+
     /// Whether any input holds per-episode history (see
     /// [`history_keys`](Self::history_keys)), without allocating the list.
     pub fn holds_history(&self) -> bool {

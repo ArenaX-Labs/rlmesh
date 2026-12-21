@@ -89,6 +89,20 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             }
         }
         needs.advisories = advisories;
+        needs.reads = config.adapter.sources().map(|sources| {
+            sources
+                .into_iter()
+                .map(|path| {
+                    path.0
+                        .into_iter()
+                        .map(|seg| match seg {
+                            rlmesh_adapters::v1::PathSeg::Key(key) => key,
+                            rlmesh_adapters::v1::PathSeg::Index(i) => i.to_string(),
+                        })
+                        .collect()
+                })
+                .collect()
+        });
         config.execution_horizon = execution_horizon.max(1);
         if config.execution_horizon > 1 && !self.predict.has_chunk() {
             tracing::warn!(

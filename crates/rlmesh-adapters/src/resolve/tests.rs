@@ -284,6 +284,31 @@ mod part {
     }
 
     #[test]
+    fn a_binding_names_the_leaves_it_reads_and_none_for_a_custom_input() {
+        let adapter = do_resolve(
+            &env_two_arms(),
+            TWO_POS,
+            ACTION_SPACE,
+            &model_part(Some("right_arm")),
+        )
+        .expect("resolves");
+        let sources = adapter.sources().expect("no custom input");
+        let keys: Vec<String> = sources.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            keys,
+            [crate::path::NodePath::root().push_key("r").to_string()]
+        );
+        let custom = format!(
+            r#"{{"input":{{"raw":{{"type":"custom","transform":"host:raw"}}}},"output":{ACTION_OUT}}}"#
+        );
+        let tags: EnvTags = serde_json::from_str(&env_two_arms()).expect("parse env tags");
+        let spec: ModelSpec = serde_json::from_str(&custom).expect("parse model spec");
+        let adapter =
+            resolve(&tags, &space(TWO_POS), &space(ACTION_SPACE), &spec, true).expect("resolves");
+        assert_eq!(adapter.sources(), None);
+    }
+
+    #[test]
     fn a_named_part_binds_only_its_leaf() {
         let adapter = do_resolve(
             &env_two_arms(),

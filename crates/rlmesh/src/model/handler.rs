@@ -72,6 +72,9 @@ pub struct RouteNeeds {
     /// Whether the model computes chunks of actions (a chunk or chunk-batch corner); `None`
     /// when the route cannot tell.
     pub chunks: Option<bool>,
+    /// The observation leaves the route's adapter reads, as key paths from the root: `None`
+    /// when the route cannot tell, or its adapter reads the whole observation.
+    pub reads: Option<Vec<Vec<String>>>,
 }
 
 /// The frame windows a route keeps, answered on `ResolveAdapterResponse.history`.
