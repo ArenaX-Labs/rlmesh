@@ -219,6 +219,15 @@ impl ModelBinding {
     /// `RLMESH_PAIR_SUITES` that names no level or an unknown suite, or post-quantum suites only
     /// with integrity-only payloads.
     pub async fn bind_with(address: &str, serve: &crate::ServeOptions) -> Result<Self, GymError> {
+        Self::bind_limited(address, serve, None).await
+    }
+
+    /// [`bind_with`](Self::bind_with), stating `limits` to its drivers (`None`: the defaults).
+    pub(crate) async fn bind_limited(
+        address: &str,
+        serve: &crate::ServeOptions,
+        limits: Option<rlmesh_session::wire::ChannelLimits>,
+    ) -> Result<Self, GymError> {
         let (protection, suites, post_quantum_integrity) = (
             serve.protection,
             serve.suites.clone(),
@@ -243,6 +252,7 @@ impl ModelBinding {
                 security: protection.map(crate::Protection::security),
                 suites,
                 post_quantum_integrity,
+                limits,
                 ..ListenOptions::default()
             };
             channel::listen(&owned, ServerKind::Model, handler, options).await
@@ -560,6 +570,11 @@ impl ModelLink {
     /// This connection's identity in this process: a redial gets another.
     pub(crate) fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The most bytes one request may take on this connection, as its server stated.
+    pub(crate) fn max_message_bytes(&self) -> u32 {
+        self.connection.limits().max_message_bytes
     }
 }
 

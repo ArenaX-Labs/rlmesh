@@ -301,6 +301,19 @@ impl ServedModel {
         envelope_execution_horizon(&self.describe().await?)
     }
 
+    /// The most bytes one request may take on this model's connection, as its server stated
+    /// when the connection opened: 64 MiB unless the server states less. A request is counted
+    /// as the connection's client counts it, and one over the limit fails without being sent.
+    /// `None` while this driver holds no open connection: before its first request (a
+    /// [`describe`](Self::describe) opens one), and after a lost connection until its next
+    /// request dials again.
+    pub fn max_message_bytes(&self) -> Option<u32> {
+        locked(&self.remote.connection)
+            .as_ref()
+            .filter(|connection| connection.link.is_open())
+            .map(|connection| connection.link.max_message_bytes())
+    }
+
     /// Whether the model computes chunks of actions, from the corners its describe envelope
     /// lists; `None` when it lists none.
     pub(crate) async fn chunks(&self) -> Result<Option<bool>, Error> {
@@ -679,49 +692,4 @@ impl ModelRouteSetup for ServedRoutes {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::envelope_execution_horizon as read;
-
-    #[test]
-    fn served_timing_is_validated_and_loaded_timing_wins() {
-        assert_eq!(read("").unwrap(), None);
-        assert_eq!(read("{}").unwrap(), None);
-        assert_eq!(
-            read(r#"{"model_spec":{"timing":{"execution":2}}}"#).unwrap(),
-            Some(2)
-        );
-        assert_eq!(
-            read(r#"{"execution_horizon":3,"model_spec":{"timing":{"execution":2}}}"#).unwrap(),
-            Some(3)
-        );
-        assert_eq!(
-            read(r#"{"execution_horizon":null,"model_spec":{"timing":{"execution":2}}}"#).unwrap(),
-            Some(2)
-        );
-        for bad in ["-1", "0", "1025", "4294967296", "1.5", r#""3""#] {
-            assert!(read(&format!(r#"{{"execution_horizon":{bad}}}"#)).is_err());
-        }
-        assert!(read("broken").is_err());
-    }
-
-    #[test]
-    fn a_describe_says_it_chunks_only_by_listing_its_corners() {
-        use super::envelope_chunks as chunks;
-        assert_eq!(chunks("").unwrap(), None, "blank: unknown");
-        assert_eq!(chunks("{}").unwrap(), None, "no corners: unknown");
-        assert_eq!(
-            chunks(r#"{"corners":[]}"#).unwrap(),
-            None,
-            "empty corners: unknown"
-        );
-        assert_eq!(chunks(r#"{"corners":["predict"]}"#).unwrap(), Some(false));
-        assert_eq!(
-            chunks(r#"{"corners":["predict","predict_chunk"]}"#).unwrap(),
-            Some(true)
-        );
-        assert_eq!(
-            chunks(r#"{"corners":["predict_chunk_batch"]}"#).unwrap(),
-            Some(true)
-        );
-    }
-}
+mod tests;
