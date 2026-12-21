@@ -15,7 +15,7 @@ typedef struct State {
 static RLMeshStatus predict(void* ud, const RLMeshValue* obs, const RLMeshPredictContext* ctx,
                             RLMeshValue** out) {
   (void)ud;
-  CHECK(ctx == NULL);
+  CHECK(ctx != NULL && ctx->episode_id != NULL);
   *out = rlmesh_value_clone(obs);
   return *out ? RLMESH_OK : RLMESH_ERR_MODEL;
 }

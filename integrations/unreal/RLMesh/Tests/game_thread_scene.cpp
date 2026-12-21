@@ -40,7 +40,7 @@ public:
 
 	rlmesh::Metadata Metadata() const
 	{
-		return {{std::string(rlmesh::ENV_RESET_OPTIONS_KEY), rlmesh::Value::list({"trial_index"})}};
+		return {{rlmesh::ENV_RESET_OPTIONS_KEY, rlmesh::Value::list({"trial_index"})}};
 	}
 
 	rlmesh::ResetResult Reset(std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)

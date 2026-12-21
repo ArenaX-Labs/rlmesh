@@ -130,6 +130,16 @@ inline constexpr bool enable_view<rlmesh::Span<T>> = true;
 #endif
 namespace rlmesh {
 
+/// Everything with a `to_string` prints to a stream.
+template <class T>
+auto to_string(const T& v) -> decltype(v.to_string()) {
+  return v.to_string();
+}
+template <class T, std::enable_if_t<std::is_class_v<T>, int> = 0>
+auto operator<<(std::ostream& out, const T& v) -> decltype(out << to_string(v)) {
+  return out << to_string(v);
+}
+
 namespace detail {
 template <class T>
 using remove_cvref_t = std::remove_cv_t<std::remove_reference_t<T>>;
@@ -144,11 +154,6 @@ inline constexpr bool value_integer =
     std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char> &&
     !std::is_same_v<T, wchar_t> && !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t> &&
     !std::is_same_v<T, decltype(u8'a')>;
-// Compare member types without accessing an incomplete enclosing class in
-// a hidden friend's exception specification (also supported by libclang).
-template <class... T>
-inline constexpr bool nothrow_equal =
-    (noexcept(std::declval<const T&>() == std::declval<const T&>()) && ...);
 template <class T>
 struct IsPolicyPointer : std::false_type {};
 template <class T>
@@ -641,11 +646,6 @@ inline std::string to_string(const BuildInfo& info) {
   return out.str() + ")";
 }
 
-template <class Stream>
-auto operator<<(Stream& out, const BuildInfo& info) -> decltype(out << std::string()) {
-  return out << to_string(info);
-}
-
 /// The newest bare `YYYY.MM` workflow edition this build knows: the value to
 /// declare. A participant that declares none runs at the oldest this build knows.
 inline std::string_view current_workflow_edition() {
@@ -675,20 +675,13 @@ struct Warning {
   WarningCategory category{};
   std::string message{};
 
-  friend bool operator==(const Warning& self, const Warning& other) noexcept(
-      detail::nothrow_equal<decltype(category), decltype(message)>) {
+  friend bool operator==(const Warning& self, const Warning& other) {
     return self.category == other.category && self.message == other.message;
   }
-  friend bool operator!=(const Warning& self,
-                         const Warning& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
-  }
 };
-
 /// `<Category>: <message>`.
-template <class Stream>
-auto operator<<(Stream& out, const Warning& warning) -> decltype(out << std::string()) {
-  return out << std::string(name(warning.category)) + ": " + warning.message;
+inline std::string to_string(const Warning& warning) {
+  return std::string(name(warning.category)) + ": " + warning.message;
 }
 
 namespace detail {
@@ -952,8 +945,6 @@ class Tensor {
     return {t, i};
   }
 };
-inline std::string to_string(const Tensor& v) { return v.to_string(); }
-inline std::ostream& operator<<(std::ostream& s, const Tensor& v) { return s << v.to_string(); }
 class Metadata;
 enum class ValueKind { None = 1, Bool, Int, Float, Text, Bytes, Tensor, List, Tuple, Dict };
 class Value {
@@ -1109,7 +1100,7 @@ class Metadata {
 
  public:
   Metadata() = default;
-  Metadata(std::initializer_list<std::pair<std::string, Value>> entries) {
+  Metadata(std::initializer_list<std::pair<std::string_view, Value>> entries) {
     for (const auto& [k, v] : entries) insert_or_assign(k, v);
   }
   auto begin() const { return entries_.begin(); }
@@ -1148,10 +1139,6 @@ class Metadata {
       if (i == m.end() || !(v == i->second)) return false;
     }
     return true;
-  }
-  friend bool operator!=(const Metadata& self,
-                         const Metadata& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 using InfoDict = Metadata;
@@ -1198,16 +1185,13 @@ class OptionalList {
   const std::vector<T>& operator*() const { return value_.value(); }
   const std::vector<T>* operator->() const { return &value_.value(); }
 
-  friend constexpr bool operator==(const OptionalList& self, const OptionalList& other) noexcept(
-      detail::nothrow_equal<decltype(value_)>) {
+  friend constexpr bool operator==(const OptionalList& self, const OptionalList& other) {
     return self.value_ == other.value_;
-  }
-  friend constexpr bool operator!=(const OptionalList& self,
-                                   const OptionalList& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 namespace spaces {
+using rlmesh::operator<<;
+using rlmesh::to_string;
 
 /// A space's kind.
 enum class SpaceKind : int {
@@ -1438,9 +1422,6 @@ class Space {
  public:
   friend bool operator==(const Space& self, const Space& other) {
     return rlmesh_space_equals(self.ptr_, other.ptr_);
-  }
-  friend bool operator!=(const Space& self, const Space& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 
@@ -1824,10 +1805,6 @@ class Tuple : public Space {
     return v;
   }
 };
-inline std::string to_string(const Space& v) { return v.to_string(); }
-inline std::string to_string(const SpaceSpec& v) { return v.to_string(); }
-inline std::ostream& operator<<(std::ostream& s, const Space& v) { return s << v.to_string(); }
-inline std::ostream& operator<<(std::ostream& s, const SpaceSpec& v) { return s << v.to_string(); }
 }  // namespace spaces
 
 namespace ext {
@@ -1857,6 +1834,8 @@ inline spaces::Box box_elementwise(const std::vector<spaces::Bound>& low,
 }  // namespace ext
 
 namespace specs {
+using rlmesh::operator<<;
+using rlmesh::to_string;
 using SpaceSpec = spaces::SpaceSpec;
 /// How a server restarts a finished lane.
 enum class AutoresetMode {
@@ -1964,6 +1943,8 @@ const T* data(const std::vector<T>& values) {
 }
 }  // namespace detail
 namespace adapters {
+using rlmesh::operator<<;
+using rlmesh::to_string;
 enum class AdvisorySeverity {
   Info = RLMESH_ADVISORY_SEVERITY_INFO,
   Caution = RLMESH_ADVISORY_SEVERITY_CAUTION
@@ -1994,10 +1975,6 @@ class ObsTransform {
   friend bool operator==(const ObsTransform& self, const ObsTransform& v) {
     return rlmesh_obs_transform_equals(self.raw(), v.raw());
   }
-  friend bool operator!=(const ObsTransform& self,
-                         const ObsTransform& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
-  }
 };
 struct Advisory {
   AdvisorySeverity severity = AdvisorySeverity::Info;
@@ -2014,17 +1991,11 @@ struct Advisory {
     return detail::text(rlmesh_advisory_repr, &c);
   }
 
-  friend bool operator==(const Advisory& self, const Advisory& other) noexcept(
-      detail::nothrow_equal<decltype(severity), decltype(message)>) {
+  friend bool operator==(const Advisory& self, const Advisory& other) {
     return self.severity == other.severity && self.message == other.message;
-  }
-  friend bool operator!=(const Advisory& self,
-                         const Advisory& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 inline std::string to_string(const Advisory& a) { return a.message; }
-inline std::ostream& operator<<(std::ostream& s, const Advisory& a) { return s << a.message; }
 // Env tags and model specs as structs. An unset field keeps its default, which its comment
 // names. `extra` holds a JSON object of fields these structs do not have.
 //
@@ -2517,13 +2488,7 @@ class ModelSpec {
   friend bool operator==(const ModelSpec& self, const ModelSpec& v) {
     return rlmesh_model_spec_equals(self.raw(), v.raw());
   }
-  friend bool operator!=(const ModelSpec& self,
-                         const ModelSpec& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
-  }
 };
-inline std::string to_string(const ModelSpec& v) { return v.to_string(); }
-inline std::ostream& operator<<(std::ostream& s, const ModelSpec& v) { return s << v.to_string(); }
 class EnvTags {
   std::shared_ptr<RLMeshEnvTags> handle_{};
 
@@ -2575,13 +2540,7 @@ class EnvTags {
   friend bool operator==(const EnvTags& self, const EnvTags& v) {
     return rlmesh_env_tags_equals(self.raw(), v.raw());
   }
-  friend bool operator!=(const EnvTags& self,
-                         const EnvTags& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
-  }
 };
-inline std::string to_string(const EnvTags& v) { return v.to_string(); }
-inline std::ostream& operator<<(std::ostream& s, const EnvTags& v) { return s << v.to_string(); }
 inline constexpr const char* IMAGE_PRIMARY = "image/primary";
 inline constexpr const char* IMAGE_SECONDARY = "image/secondary";
 inline constexpr const char* INSTRUCTION = "text/instruction";
@@ -2785,10 +2744,6 @@ using AdapterResolutionError = rlmesh::AdapterResolutionError;
 namespace adapt = adapters;
 struct NoAdapter {
   friend constexpr bool operator==(const NoAdapter&, const NoAdapter&) noexcept { return true; }
-  friend constexpr bool operator!=(const NoAdapter& self,
-                                   const NoAdapter& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
-  }
 };
 inline constexpr NoAdapter NO_ADAPTER{};
 using SpecArg = std::variant<adapters::ModelSpec, NoAdapter>;
@@ -2884,57 +2839,25 @@ using loaded_execution_horizon_expression =
 template <class T>
 using policy_reset_options_expression =
     decltype((void)std::declval<T&>().reset_options(std::declval<const InfoDict&>()));
-template <class From, class To, class = void>
-struct ConvertibleTo : std::false_type {};
-template <class From, class To>
-struct ConvertibleTo<From, To, std::void_t<decltype(static_cast<To>(std::declval<From>()))>>
-    : std::is_convertible<From, To> {};
-template <class From, class To>
-inline constexpr bool convertible_to = ConvertibleTo<From, To>::value;
 template <class E>
-using ScalarEnv_expression_0 = decltype(std::declval<E&>().observation_space());
+using scalar_env_expression =
+    decltype(spaces::Space(std::declval<E&>().observation_space()),
+             spaces::Space(std::declval<E&>().action_space()),
+             ResetResult(std::declval<E&>().reset(std::optional<int64_t>(),
+                                                  std::declval<const InfoDict&>())),
+             StepResult(std::declval<E&>().step(std::declval<const Value&>())));
 template <class E>
-using ScalarEnv_expression_1 = decltype(std::declval<E&>().action_space());
+inline constexpr bool ScalarEnv = is_detected<scalar_env_expression, E>;
 template <class E>
-using ScalarEnv_expression_2 = decltype(std::declval<E&>().reset(
-    std::declval<std::optional<int64_t>&>(), std::declval<const InfoDict&>()));
+using batched_env_expression =
+    decltype(spaces::Space(std::declval<E&>().single_observation_space()),
+             spaces::Space(std::declval<E&>().single_action_space()),
+             static_cast<uint64_t>(std::declval<E&>().num_envs()),
+             ResetResult(std::declval<E&>().reset(std::optional<VectorSeed>(),
+                                                  std::declval<const InfoDict&>())),
+             VectorStepResult(std::declval<E&>().step(std::declval<const Value&>())));
 template <class E>
-using ScalarEnv_expression_3 = decltype(std::declval<E&>().step(std::declval<const Value&>()));
-template <class E, class = void>
-struct ScalarEnv_trait : std::false_type {};
-template <class E>
-struct ScalarEnv_trait<E, std::void_t<ScalarEnv_expression_0<E>, ScalarEnv_expression_1<E>,
-                                      ScalarEnv_expression_2<E>, ScalarEnv_expression_3<E>>>
-    : std::bool_constant<convertible_to<ScalarEnv_expression_0<E>, spaces::Space> &&
-                         convertible_to<ScalarEnv_expression_1<E>, spaces::Space> &&
-                         std::is_same_v<ScalarEnv_expression_2<E>, ResetResult> &&
-                         std::is_same_v<ScalarEnv_expression_3<E>, StepResult>> {};
-template <class E>
-inline constexpr bool ScalarEnv = ScalarEnv_trait<E>::value;
-template <class E>
-using BatchedEnv_expression_0 = decltype(std::declval<E&>().single_observation_space());
-template <class E>
-using BatchedEnv_expression_1 = decltype(std::declval<E&>().single_action_space());
-template <class E>
-using BatchedEnv_expression_2 = decltype(std::declval<E&>().num_envs());
-template <class E>
-using BatchedEnv_expression_3 = decltype(std::declval<E&>().reset(
-    std::declval<std::optional<VectorSeed>&>(), std::declval<const InfoDict&>()));
-template <class E>
-using BatchedEnv_expression_4 = decltype(std::declval<E&>().step(std::declval<const Value&>()));
-template <class E, class = void>
-struct BatchedEnv_trait : std::false_type {};
-template <class E>
-struct BatchedEnv_trait<E, std::void_t<BatchedEnv_expression_0<E>, BatchedEnv_expression_1<E>,
-                                       BatchedEnv_expression_2<E>, BatchedEnv_expression_3<E>,
-                                       BatchedEnv_expression_4<E>>>
-    : std::bool_constant<convertible_to<BatchedEnv_expression_0<E>, spaces::Space> &&
-                         convertible_to<BatchedEnv_expression_1<E>, spaces::Space> &&
-                         convertible_to<BatchedEnv_expression_2<E>, uint64_t> &&
-                         std::is_same_v<BatchedEnv_expression_3<E>, ResetResult> &&
-                         std::is_same_v<BatchedEnv_expression_4<E>, VectorStepResult>> {};
-template <class E>
-inline constexpr bool BatchedEnv = BatchedEnv_trait<E>::value;
+inline constexpr bool BatchedEnv = is_detected<batched_env_expression, E>;
 template <class N>
 uint64_t checked_num_envs(N count) {
   if constexpr (std::is_signed_v<N>)
@@ -3243,10 +3166,10 @@ struct ModelServeOptions {
 }  // namespace ext
 struct EnvServerOptions {
   std::optional<std::string> address{};
-  std::optional<ServeOptions> options{};
+  ServeOptions options{};
   std::optional<adapters::EnvTags> tags{};
   bool close_env_on_shutdown = true;
-  std::optional<ext::EnvServerOptions> ext{};
+  ext::EnvServerOptions ext{};
 };
 class EnvServer;
 class EnvFactoryBase;
@@ -3272,16 +3195,11 @@ class EnvServer {
     c.address = detail::ptr(options.address);
     c.close_env_on_shutdown = options.close_env_on_shutdown;
     if (options.tags) c.tags = options.tags->raw();
-    std::optional<RLMeshServeOptions> so;
     std::vector<const char*> suites;
-    if (options.options) {
-      so = options.options->raw(suites);
-      c.options = &*so;
-    }
+    const RLMeshServeOptions serve = options.options.raw(suites);
+    c.options = &serve;
     RLMeshExtEnvServerOptions extra = RLMESH_EXT_ENV_SERVER_OPTIONS_INIT;
-    if (options.ext) {
-      extra.publish_describe = options.ext->publish_describe;
-    }
+    extra.publish_describe = options.ext.publish_describe;
     c.ext = &extra;
     RLMeshEnvServer* p = nullptr;
     if (auto v = std::get_if<VectorEnv>(&state_->env))
@@ -3380,20 +3298,14 @@ struct Variant {
             detail::info(rlmesh_variant_metadata(v))};
   }
 
-  friend bool operator==(const Variant& self, const Variant& other) noexcept(
-      detail::nothrow_equal<decltype(id), decltype(params), decltype(metadata)>) {
+  friend bool operator==(const Variant& self, const Variant& other) {
     return self.id == other.id && self.params == other.params && self.metadata == other.metadata;
-  }
-  friend bool operator!=(const Variant& self,
-                         const Variant& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 inline std::string to_string(const Variant& v) {
   auto p = detail::own<RLMeshVariant, rlmesh_variant_free>(v.raw());
   return detail::text(rlmesh_variant_repr, p.get());
 }
-inline std::ostream& operator<<(std::ostream& s, const Variant& v) { return s << to_string(v); }
 struct TagParam {
   std::string name{};
   Value default_{};
@@ -3670,9 +3582,9 @@ struct ModelOptions {
   bool trust_entrypoints = false;
 };
 struct ModelServeOptions {
-  std::optional<ServeOptions> options{};
+  ServeOptions options{};
   std::optional<ext::CancelToken> cancel{};
-  std::optional<ext::ModelServeOptions> ext{};
+  ext::ModelServeOptions ext{};
   // The name the model is reached by at address; nullopt reads it off address.
   std::optional<std::string> name{};
 };
@@ -3693,178 +3605,127 @@ struct Contexts {
     }
   }
 };
-template <class P>
-using predict_c_expression_0 = decltype(std::declval<P&>().predict(
-    std::declval<const Value&>(), std::declval<const PredictContext&>()));
-template <class P, class = void>
-struct predict_c_trait : std::false_type {};
-template <class P>
-struct predict_c_trait<P, std::void_t<predict_c_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_c_expression_0<P>, Value>> {};
-template <class P>
-inline constexpr bool predict_c = predict_c_trait<P>::value;
-template <class P>
-using predict_plain_expression_0 =
-    decltype(std::declval<P&>().predict(std::declval<const Value&>()));
-template <class P, class = void>
-struct predict_plain_trait : std::false_type {};
-template <class P>
-struct predict_plain_trait<P, std::void_t<predict_plain_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_plain_expression_0<P>, Value>> {};
-template <class P>
-inline constexpr bool predict_plain = predict_plain_trait<P>::value;
-template <class P>
-inline constexpr bool callable_c =
-    std::is_invocable_r_v<Value, P&, const Value&, const PredictContext&>;
-template <class P>
-inline constexpr bool callable_plain = std::is_invocable_r_v<Value, P&, const Value&>;
-template <class P>
-inline constexpr bool has_predict =
-    predict_c<P> || predict_plain<P> || callable_c<P> || callable_plain<P>;
-template <class P>
-inline constexpr bool context_predict = predict_c<P> || (!predict_plain<P> && callable_c<P>);
-template <class P>
-using predict_chunk_hc_expression_0 = decltype(std::declval<P&>().predict_chunk(
-    std::declval<const Value&>(), std::declval<uint32_t&>(),
-    std::declval<const PredictContext&>()));
-template <class P, class = void>
-struct predict_chunk_hc_trait : std::false_type {};
-template <class P>
-struct predict_chunk_hc_trait<P, std::void_t<predict_chunk_hc_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_chunk_hc_expression_0<P>, Value>> {};
-template <class P>
-inline constexpr bool predict_chunk_hc = predict_chunk_hc_trait<P>::value;
-template <class P>
-using predict_chunk_c_expression_0 = decltype(std::declval<P&>().predict_chunk(
-    std::declval<const Value&>(), std::declval<const PredictContext&>()));
-template <class P, class = void>
-struct predict_chunk_c_trait : std::false_type {};
-template <class P>
-struct predict_chunk_c_trait<P, std::void_t<predict_chunk_c_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_chunk_c_expression_0<P>, Value>> {};
-template <class P>
-inline constexpr bool predict_chunk_c = predict_chunk_c_trait<P>::value;
-template <class P>
-using predict_chunk_h_expression_0 = decltype(std::declval<P&>().predict_chunk(
-    std::declval<const Value&>(), std::declval<uint32_t&>()));
-template <class P, class = void>
-struct predict_chunk_h_trait : std::false_type {};
-template <class P>
-struct predict_chunk_h_trait<P, std::void_t<predict_chunk_h_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_chunk_h_expression_0<P>, Value>> {};
-template <class P>
-inline constexpr bool predict_chunk_h = predict_chunk_h_trait<P>::value;
-template <class P>
-using predict_chunk_plain_expression_0 =
-    decltype(std::declval<P&>().predict_chunk(std::declval<const Value&>()));
-template <class P, class = void>
-struct predict_chunk_plain_trait : std::false_type {};
-template <class P>
-struct predict_chunk_plain_trait<P, std::void_t<predict_chunk_plain_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_chunk_plain_expression_0<P>, Value>> {};
-template <class P>
-inline constexpr bool predict_chunk_plain = predict_chunk_plain_trait<P>::value;
-template <class P>
-inline constexpr bool has_predict_chunk =
-    predict_chunk_hc<P> || predict_chunk_c<P> || predict_chunk_h<P> || predict_chunk_plain<P>;
-template <class P>
-inline constexpr bool context_predict_chunk = predict_chunk_hc<P> || predict_chunk_c<P>;
-template <class P>
-using predict_batch_c_expression_0 = decltype(std::declval<P&>().predict_batch(
-    std::declval<Span<const Value>&>(), std::declval<BatchPredictContext&>()));
-template <class P, class = void>
-struct predict_batch_c_trait : std::false_type {};
-template <class P>
-struct predict_batch_c_trait<P, std::void_t<predict_batch_c_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_batch_c_expression_0<P>, std::vector<Value>>> {};
-template <class P>
-inline constexpr bool predict_batch_c = predict_batch_c_trait<P>::value;
-template <class P>
-using predict_batch_plain_expression_0 =
-    decltype(std::declval<P&>().predict_batch(std::declval<Span<const Value>&>()));
-template <class P, class = void>
-struct predict_batch_plain_trait : std::false_type {};
-template <class P>
-struct predict_batch_plain_trait<P, std::void_t<predict_batch_plain_expression_0<P>>>
-    : std::bool_constant<std::is_same_v<predict_batch_plain_expression_0<P>, std::vector<Value>>> {
+// A predict member by name, for `Corner` to try its argument lists on.
+struct CallSelf {
+  template <class P, class... A>
+  auto operator()(P& p, A&&... a) const -> decltype(p(a...)) {
+    return p(a...);
+  }
+};
+struct CallPredict {
+  template <class P, class... A>
+  auto operator()(P& p, A&&... a) const -> decltype(p.predict(a...)) {
+    return p.predict(a...);
+  }
+};
+struct CallPredictChunk {
+  template <class P, class... A>
+  auto operator()(P& p, A&&... a) const -> decltype(p.predict_chunk(a...)) {
+    return p.predict_chunk(a...);
+  }
+};
+struct CallPredictBatch {
+  template <class P, class... A>
+  auto operator()(P& p, A&&... a) const -> decltype(p.predict_batch(a...)) {
+    return p.predict_batch(a...);
+  }
+};
+struct CallPredictChunkBatch {
+  template <class P, class... A>
+  auto operator()(P& p, A&&... a) const -> decltype(p.predict_chunk_batch(a...)) {
+    return p.predict_chunk_batch(a...);
+  }
+};
+struct CallPreprocess {
+  template <class P, class... A>
+  auto operator()(P& p, A&&... a) const -> decltype(p.preprocess(a...)) {
+    return p.preprocess(a...);
+  }
+};
+struct CallPreprocessBatch {
+  template <class P, class... A>
+  auto operator()(P& p, A&&... a) const -> decltype(p.preprocess_batch(a...)) {
+    return p.preprocess_batch(a...);
+  }
+};
+// One predict member of `P`: it takes the observation, then the horizon, the context, both or
+// neither.
+template <class P, class Call, bool Batch, bool Horizon>
+struct Corner {
+  using Observation = std::conditional_t<Batch, Span<const Value>, const Value&>;
+  using Context = std::conditional_t<Batch, BatchPredictContext, const PredictContext&>;
+  using Result = std::conditional_t<Batch, std::vector<Value>, Value>;
+  template <class... A>
+  static constexpr bool takes() {
+    return std::is_invocable_r_v<Result, Call, P&, Observation, A...>;
+  }
+  static constexpr bool both = Horizon && takes<uint32_t, Context>();
+  static constexpr bool context = both || takes<Context>();
+  static constexpr bool horizon = both || (!context && Horizon && takes<uint32_t>());
+  static constexpr bool exists = context || horizon || takes<>();
+
+  static Result run(P& p, Observation observation, uint32_t steps,
+                    const RLMeshPredictContext* const* contexts, size_t n) {
+    if constexpr (context) {
+      Contexts read(contexts, n);
+      auto last = [&]() -> Context {
+        if constexpr (Batch)
+          return read.contexts;
+        else
+          return read.contexts[0];
+      };
+      if constexpr (both)
+        return Call{}(p, observation, steps, last());
+      else
+        return Call{}(p, observation, last());
+    } else if constexpr (horizon) {
+      return Call{}(p, observation, steps);
+    } else {
+      return Call{}(p, observation);
+    }
+  }
+  static RLMeshStatus one(void* u, const RLMeshValue* observation, uint32_t steps,
+                          const RLMeshPredictContext* given, RLMeshValue** out) noexcept {
+    return callback(
+        [&] {
+          auto& p = **static_cast<std::shared_ptr<P>*>(u);
+          *out = run(p, Value::copy_of(observation), steps, &given, 1).clone_raw();
+        },
+        RLMESH_ERR_MODEL);
+  }
+  static RLMeshStatus many(void* u, const RLMeshValue* const* observations, size_t n,
+                           uint32_t steps, const RLMeshPredictContext* const* contexts,
+                           RLMeshValue** out) noexcept {
+    return callback(
+        [&] {
+          auto& p = **static_cast<std::shared_ptr<P>*>(u);
+          const auto values = copies_of(observations, n);
+          const std::vector<Value> result = run(p, values, steps, contexts, n);
+          if (result.size() != n) throw ValueError("policy output length must equal batch size");
+          for (size_t i = 0; i < n; ++i) out[i] = result[i].clone_raw();
+        },
+        RLMESH_ERR_MODEL);
+  }
 };
 template <class P>
-inline constexpr bool predict_batch_plain = predict_batch_plain_trait<P>::value;
+using Predict =
+    Corner<P,
+           std::conditional_t<Corner<P, CallPredict, false, false>::exists, CallPredict, CallSelf>,
+           false, false>;
 template <class P>
-inline constexpr bool has_predict_batch = predict_batch_c<P> || predict_batch_plain<P>;
+using PredictChunk = Corner<P, CallPredictChunk, false, true>;
 template <class P>
-inline constexpr bool context_predict_batch = predict_batch_c<P>;
+using PredictBatch = Corner<P, CallPredictBatch, true, false>;
 template <class P>
-using predict_chunk_batch_hc_expression_0 = decltype(std::declval<P&>().predict_chunk_batch(
-    std::declval<Span<const Value>&>(), std::declval<uint32_t&>(),
-    std::declval<BatchPredictContext&>()));
-template <class P, class = void>
-struct predict_chunk_batch_hc_trait : std::false_type {};
+using PredictChunkBatch = Corner<P, CallPredictChunkBatch, true, true>;
 template <class P>
-struct predict_chunk_batch_hc_trait<P, std::void_t<predict_chunk_batch_hc_expression_0<P>>>
-    : std::bool_constant<
-          std::is_same_v<predict_chunk_batch_hc_expression_0<P>, std::vector<Value>>> {};
+using Preprocess = Corner<P, CallPreprocess, false, false>;
 template <class P>
-inline constexpr bool predict_chunk_batch_hc = predict_chunk_batch_hc_trait<P>::value;
-template <class P>
-using predict_chunk_batch_c_expression_0 = decltype(std::declval<P&>().predict_chunk_batch(
-    std::declval<Span<const Value>&>(), std::declval<BatchPredictContext&>()));
-template <class P, class = void>
-struct predict_chunk_batch_c_trait : std::false_type {};
-template <class P>
-struct predict_chunk_batch_c_trait<P, std::void_t<predict_chunk_batch_c_expression_0<P>>>
-    : std::bool_constant<
-          std::is_same_v<predict_chunk_batch_c_expression_0<P>, std::vector<Value>>> {};
-template <class P>
-inline constexpr bool predict_chunk_batch_c = predict_chunk_batch_c_trait<P>::value;
-template <class P>
-using predict_chunk_batch_h_expression_0 = decltype(std::declval<P&>().predict_chunk_batch(
-    std::declval<Span<const Value>&>(), std::declval<uint32_t&>()));
-template <class P, class = void>
-struct predict_chunk_batch_h_trait : std::false_type {};
-template <class P>
-struct predict_chunk_batch_h_trait<P, std::void_t<predict_chunk_batch_h_expression_0<P>>>
-    : std::bool_constant<
-          std::is_same_v<predict_chunk_batch_h_expression_0<P>, std::vector<Value>>> {};
-template <class P>
-inline constexpr bool predict_chunk_batch_h = predict_chunk_batch_h_trait<P>::value;
-template <class P>
-using predict_chunk_batch_plain_expression_0 =
-    decltype(std::declval<P&>().predict_chunk_batch(std::declval<Span<const Value>&>()));
-template <class P, class = void>
-struct predict_chunk_batch_plain_trait : std::false_type {};
-template <class P>
-struct predict_chunk_batch_plain_trait<P, std::void_t<predict_chunk_batch_plain_expression_0<P>>>
-    : std::bool_constant<
-          std::is_same_v<predict_chunk_batch_plain_expression_0<P>, std::vector<Value>>> {};
-template <class P>
-inline constexpr bool predict_chunk_batch_plain = predict_chunk_batch_plain_trait<P>::value;
-template <class P>
-inline constexpr bool has_predict_chunk_batch =
-    predict_chunk_batch_hc<P> || predict_chunk_batch_c<P> || predict_chunk_batch_h<P> ||
-    predict_chunk_batch_plain<P>;
-template <class P>
-inline constexpr bool context_predict_chunk_batch =
-    predict_chunk_batch_hc<P> || predict_chunk_batch_c<P>;
+using PreprocessBatch = Corner<P, CallPreprocessBatch, true, false>;
 template <class P>
 using preprocess_member_expression = decltype(&P::preprocess);
 template <class P>
-using preprocess_expression = decltype(std::declval<P&>().preprocess(std::declval<const Value&>()));
-template <class P>
 using preprocess_batch_member_expression = decltype(&P::preprocess_batch);
-template <class P>
-using preprocess_batch_expression =
-    decltype(std::declval<P&>().preprocess_batch(std::declval<Span<const Value>&>()));
-template <template <class> class Expression, class P, class Result, class = void>
-struct Returns : std::false_type {};
-template <template <class> class Expression, class P, class Result>
-struct Returns<Expression, P, Result, std::void_t<Expression<P>>>
-    : std::is_same<Expression<P>, Result> {};
-template <class P>
-inline constexpr bool has_preprocess = Returns<preprocess_expression, P, Value>::value;
-template <class P>
-inline constexpr bool has_preprocess_batch =
-    Returns<preprocess_batch_expression, P, std::vector<Value>>::value;
 template <class P>
 struct PolicyTable {
   RLMeshModelVtable table = RLMESH_MODEL_VTABLE_INIT;
@@ -3878,12 +3739,12 @@ struct PolicyTable {
                       !(detail::is_detected<detail::reset_expression, P>) &&
                       !(detail::is_detected<detail::reset_id_expression, P>),
                   "Policy.reset is unsupported; use on_episode_end");
-    static_assert(has_predict<P> || has_predict_batch<P> || has_predict_chunk<P> ||
-                      has_predict_chunk_batch<P>,
+    static_assert(Predict<P>::exists || PredictBatch<P>::exists || PredictChunk<P>::exists ||
+                      PredictChunkBatch<P>::exists,
                   "rlmesh::Model: the policy type has none of "
                   "predict/predict_batch/predict_chunk/predict_chunk_batch");
     if constexpr (detail::is_detected<detail::native_chunk_expression, P>)
-      static_assert(!P::native_chunk || has_predict_chunk<P> || has_predict_chunk_batch<P>,
+      static_assert(!P::native_chunk || PredictChunk<P>::exists || PredictChunkBatch<P>::exists,
                     "native_chunk requires a chunk corner");
     static_assert(!(detail::is_detected<detail::load_member_expression, P>) ||
                       detail::is_detected<detail::load_kwargs_expression, P> ||
@@ -3898,156 +3759,36 @@ struct PolicyTable {
                       !(detail::is_detected<detail::load_keys_expression, P>),
                   "nullary load cannot declare load_keys");
     static_assert(
-        !detail::is_detected<detail::preprocess_member_expression, P> || has_preprocess<P>,
+        !detail::is_detected<detail::preprocess_member_expression, P> || Preprocess<P>::exists,
         "preprocess must take const Value& and return Value");
     static_assert(!detail::is_detected<detail::preprocess_batch_member_expression, P> ||
-                      has_preprocess_batch<P>,
+                      PreprocessBatch<P>::exists,
                   "preprocess_batch must take Span<const Value> and return std::vector<Value>");
-    if constexpr (has_preprocess<P>)
-      table.preprocess = [](void* u, const RLMeshValue* obs, RLMeshValue** output) noexcept {
-        return detail::callback(
-            [&] {
-              const auto o = Value::copy_of(obs);
-              *output = (**static_cast<std::shared_ptr<P>*>(u)).preprocess(o).clone_raw();
-            },
-            RLMESH_ERR_MODEL);
+    if constexpr (Preprocess<P>::exists)
+      table.preprocess = [](void* u, const RLMeshValue* o, RLMeshValue** out) noexcept {
+        return Preprocess<P>::one(u, o, 0, nullptr, out);
       };
-    if constexpr (has_preprocess_batch<P>)
-      table.preprocess_batch = [](void* u, const RLMeshValue* const* obs, size_t n,
-                                  RLMeshValue** output) noexcept {
-        return detail::callback(
-            [&] {
-              const auto observations = copies_of(obs, n);
-              Span<const Value> o(observations);
-              auto result = (**static_cast<std::shared_ptr<P>*>(u)).preprocess_batch(o);
-              if (result.size() != n)
-                throw ValueError("preprocess_batch output length must equal batch size");
-              for (size_t i = 0; i < n; ++i) output[i] = result[i].clone_raw();
-            },
-            RLMESH_ERR_MODEL);
+    if constexpr (PreprocessBatch<P>::exists)
+      table.preprocess_batch = [](void* u, const RLMeshValue* const* o, size_t n,
+                                  RLMeshValue** out) noexcept {
+        return PreprocessBatch<P>::many(u, o, n, 0, nullptr, out);
       };
-    if constexpr (has_predict<P>) {
-      if constexpr (context_predict<P>) table.context_corners |= RLMESH_CORNER_PREDICT;
-      table.predict = [](void* u, const RLMeshValue* obs, const RLMeshPredictContext* cs,
-                         RLMeshValue** output) noexcept {
-        return detail::callback(
-            [&] {
-              auto& p = **static_cast<std::shared_ptr<P>*>(u);
-              auto o = Value::copy_of(obs);
-              auto invoke = [&]() -> Value {
-                if constexpr (predict_c<P>) {
-                  const RLMeshPredictContext* array[] = {cs};
-                  Contexts ctx(array, 1);
-                  const auto& c = ctx.contexts[0];
-                  return p.predict(o, c);
-                } else if constexpr (predict_plain<P>) {
-                  return p.predict(o);
-                } else if constexpr (callable_c<P>) {
-                  const RLMeshPredictContext* array[] = {cs};
-                  Contexts ctx(array, 1);
-                  return p(o, ctx.contexts[0]);
-                } else {
-                  return p(o);
-                }
-              };
-              auto result = invoke();
-              *output = result.clone_raw();
-            },
-            RLMESH_ERR_MODEL);
+    if constexpr (Predict<P>::exists)
+      table.predict = [](void* u, const RLMeshValue* o, const RLMeshPredictContext* c,
+                         RLMeshValue** out) noexcept { return Predict<P>::one(u, o, 0, c, out); };
+    if constexpr (PredictChunk<P>::exists) table.predict_chunk = PredictChunk<P>::one;
+    if constexpr (PredictBatch<P>::exists)
+      table.predict_batch = [](void* u, const RLMeshValue* const* o, size_t n,
+                               const RLMeshPredictContext* const* c, RLMeshValue** out) noexcept {
+        return PredictBatch<P>::many(u, o, n, 0, c, out);
       };
-    }
-    if constexpr (has_predict_chunk<P>) {
-      if constexpr (context_predict_chunk<P>) table.context_corners |= RLMESH_CORNER_PREDICT_CHUNK;
-      table.predict_chunk = [](void* u, const RLMeshValue* obs, uint32_t h,
-                               const RLMeshPredictContext* cs, RLMeshValue** output) noexcept {
-        return detail::callback(
-            [&] {
-              auto& p = **static_cast<std::shared_ptr<P>*>(u);
-              auto o = Value::copy_of(obs);
-              auto invoke = [&]() -> Value {
-                if constexpr (predict_chunk_hc<P>) {
-                  const RLMeshPredictContext* array[] = {cs};
-                  Contexts ctx(array, 1);
-                  const auto& c = ctx.contexts[0];
-                  return p.predict_chunk(o, h, c);
-                } else if constexpr (predict_chunk_c<P>) {
-                  const RLMeshPredictContext* array[] = {cs};
-                  Contexts ctx(array, 1);
-                  const auto& c = ctx.contexts[0];
-                  return p.predict_chunk(o, c);
-                } else if constexpr (predict_chunk_h<P>) {
-                  return p.predict_chunk(o, h);
-                } else if constexpr (predict_chunk_plain<P>) {
-                  return p.predict_chunk(o);
-                }
-              };
-              auto result = invoke();
-              *output = result.clone_raw();
-            },
-            RLMESH_ERR_MODEL);
-      };
-    }
-    if constexpr (has_predict_batch<P>) {
-      if constexpr (context_predict_batch<P>) table.context_corners |= RLMESH_CORNER_PREDICT_BATCH;
-      table.predict_batch = [](void* u, const RLMeshValue* const* obs, size_t n,
-                               const RLMeshPredictContext* const* cs,
-                               RLMeshValue** output) noexcept {
-        return detail::callback(
-            [&] {
-              auto& p = **static_cast<std::shared_ptr<P>*>(u);
-              const auto observations = copies_of(obs, n);
-              Span<const Value> o(observations);
-              auto invoke = [&]() -> std::vector<Value> {
-                if constexpr (predict_batch_c<P>) {
-                  Contexts ctx(cs, n);
-                  BatchPredictContext c(ctx.contexts);
-                  return p.predict_batch(o, c);
-                } else if constexpr (predict_batch_plain<P>) {
-                  return p.predict_batch(o);
-                }
-              };
-              auto result = invoke();
-              if (result.size() != n)
-                throw ValueError("policy output length must equal batch size");
-              for (size_t i = 0; i < n; ++i) output[i] = result[i].clone_raw();
-            },
-            RLMESH_ERR_MODEL);
-      };
-    }
-    if constexpr (has_predict_chunk_batch<P>) {
-      if constexpr (context_predict_chunk_batch<P>)
-        table.context_corners |= RLMESH_CORNER_PREDICT_CHUNK_BATCH;
-      table.predict_chunk_batch = [](void* u, const RLMeshValue* const* obs, size_t n, uint32_t h,
-                                     const RLMeshPredictContext* const* cs,
-                                     RLMeshValue** output) noexcept {
-        return detail::callback(
-            [&] {
-              auto& p = **static_cast<std::shared_ptr<P>*>(u);
-              const auto observations = copies_of(obs, n);
-              Span<const Value> o(observations);
-              auto invoke = [&]() -> std::vector<Value> {
-                if constexpr (predict_chunk_batch_hc<P>) {
-                  Contexts ctx(cs, n);
-                  BatchPredictContext c(ctx.contexts);
-                  return p.predict_chunk_batch(o, h, c);
-                } else if constexpr (predict_chunk_batch_c<P>) {
-                  Contexts ctx(cs, n);
-                  BatchPredictContext c(ctx.contexts);
-                  return p.predict_chunk_batch(o, c);
-                } else if constexpr (predict_chunk_batch_h<P>) {
-                  return p.predict_chunk_batch(o, h);
-                } else if constexpr (predict_chunk_batch_plain<P>) {
-                  return p.predict_chunk_batch(o);
-                }
-              };
-              auto result = invoke();
-              if (result.size() != n)
-                throw ValueError("policy output length must equal batch size");
-              for (size_t i = 0; i < n; ++i) output[i] = result[i].clone_raw();
-            },
-            RLMESH_ERR_MODEL);
-      };
-    }
+    if constexpr (PredictChunkBatch<P>::exists)
+      table.predict_chunk_batch = PredictChunkBatch<P>::many;
+    table.context_corners =
+        (Predict<P>::context ? RLMESH_CORNER_PREDICT : 0u) |
+        (PredictChunk<P>::context ? RLMESH_CORNER_PREDICT_CHUNK : 0u) |
+        (PredictBatch<P>::context ? RLMESH_CORNER_PREDICT_BATCH : 0u) |
+        (PredictChunkBatch<P>::context ? RLMESH_CORNER_PREDICT_CHUNK_BATCH : 0u);
     if constexpr (detail::is_detected<detail::spec_expression, P>) {
       spec = P::spec();
       table.spec = spec_arg(spec);
@@ -4147,8 +3888,9 @@ struct PolicyTable {
 /// result the predict members then receive. They run on another thread while the predict
 /// before them runs, so they must be safe beside it and must not touch per-episode state.
 template <class P>
-inline constexpr bool Policy = detail::has_predict<P> || detail::has_predict_batch<P> ||
-                               detail::has_predict_chunk<P> || detail::has_predict_chunk_batch<P>;
+inline constexpr bool Policy =
+    detail::Predict<P>::exists || detail::PredictBatch<P>::exists ||
+    detail::PredictChunk<P>::exists || detail::PredictChunkBatch<P>::exists;
 /// How a model served elsewhere is dialled. The fields are as in `ServeOptions`, for the
 /// connection to it.
 struct RemoteModelOptions {
@@ -4279,19 +4021,14 @@ class Model {
   /// Serves on this thread until the cancel token, SIGTERM or Ctrl-C.
   void serve(std::string_view address, const ModelServeOptions& options = {}) {
     RLMeshModelServeOptions c = RLMESH_MODEL_SERVE_OPTIONS_INIT;
-    std::optional<RLMeshServeOptions> so;
     std::vector<const char*> suites;
-    if (options.options) {
-      so = options.options->raw(suites);
-      c.options = &*so;
-    }
+    const RLMeshServeOptions serve = options.options.raw(suites);
+    c.options = &serve;
     if (options.cancel) c.cancel = options.cancel->raw();
     c.name = detail::ptr(options.name);
     RLMeshExtModelServeOptions extra = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
-    if (options.ext) {
-      extra.no_signal_handlers = options.ext->no_signal_handlers;
-      c.ext = &extra;
-    }
+    extra.no_signal_handlers = options.ext.no_signal_handlers;
+    c.ext = &extra;
     detail::check_served(rlmesh_model_serve(raw(), std::string(address).c_str(), &c));
   }
   RunResult run([[maybe_unused]] EnvTarget env_or_address,
@@ -4510,14 +4247,9 @@ struct RandomSample {
   friend constexpr bool operator==(const RandomSample&, const RandomSample&) noexcept {
     return true;
   }
-  friend constexpr bool operator!=(const RandomSample& self,
-                                   const RandomSample& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
-  }
 };
 inline constexpr RandomSample RANDOM_SAMPLE{};
 inline std::string to_string(RandomSample) { return "RANDOM_SAMPLE"; }
-inline std::ostream& operator<<(std::ostream& s, RandomSample) { return s << "RANDOM_SAMPLE"; }
 class ModelTarget {
   friend class Binding;
   RLMeshModelTarget target_{};
@@ -4594,9 +4326,6 @@ class ClockSpan {
     return self.raw_.kind == other.raw_.kind && self.raw_.ticks == other.raw_.ticks &&
            self.raw_.seconds == other.raw_.seconds;
   }
-  friend bool operator!=(const ClockSpan& self, const ClockSpan& other) noexcept {
-    return !(self == other);
-  }
 };
 /// A run's timing. Start from `Clock::stepped()`: the model's own cadence and no latency.
 struct Clock {
@@ -4630,15 +4359,11 @@ struct Clock {
     return self.kind == other.kind && self.replan_every == other.replan_every &&
            self.latency == other.latency && self.tick_hz == other.tick_hz;
   }
-  friend bool operator!=(const Clock& self, const Clock& other) noexcept {
-    return !(self == other);
-  }
 };
 inline std::string to_string(const Clock& v) {
   auto c = v.raw();
   return detail::text(rlmesh_clock_repr, &c);
 }
-inline std::ostream& operator<<(std::ostream& s, const Clock& v) { return s << to_string(v); }
 /// Whether a run could send its env chunks of ticks.
 enum class TransportKind {
   Plays = RLMESH_TRANSPORT_KIND_PLAYS,       ///< it could
@@ -4692,17 +4417,11 @@ struct EnvTransport {
     return self.kind == other.kind && self.reason == other.reason && self.plays == other.plays &&
            self.played_ticks == other.played_ticks && self.stepped_ticks == other.stepped_ticks;
   }
-  friend bool operator!=(const EnvTransport& self, const EnvTransport& other) noexcept {
-    return !(self == other);
-  }
 };
 /// One line for people.
 inline std::string to_string(const EnvTransport& v) {
   auto c = v.raw();
   return detail::text(rlmesh_env_transport_str, &c);
-}
-inline std::ostream& operator<<(std::ostream& s, const EnvTransport& v) {
-  return s << to_string(v);
 }
 /// The clock a run followed, resolved against its env and model.
 struct ClockSummary {
@@ -4757,9 +4476,6 @@ struct ClockSummary {
            self.latency == other.latency && self.note == other.note &&
            self.transport == other.transport;
   }
-  friend bool operator!=(const ClockSummary& self, const ClockSummary& other) noexcept {
-    return !(self == other);
-  }
 };
 /// The summary for people, a line each for the clock, replan cadence, latency, env and
 /// lateness.
@@ -4767,9 +4483,6 @@ inline std::string to_string(const ClockSummary& v) {
   RLMeshEnvTransport transport;
   auto c = v.raw(transport);
   return detail::text(rlmesh_clock_summary_str, &c);
-}
-inline std::ostream& operator<<(std::ostream& s, const ClockSummary& v) {
-  return s << to_string(v);
 }
 struct EpisodeResult {
   int64_t index = 0;
@@ -4821,21 +4534,13 @@ struct EpisodeResult {
             c.end_reason ? std::optional<std::string>(c.end_reason) : std::nullopt};
   }
 
-  friend bool operator==(const EpisodeResult& self, const EpisodeResult& other) noexcept(
-      detail::nothrow_equal<decltype(index), decltype(seed), decltype(steps), decltype(reward),
-                            decltype(terminated), decltype(truncated), decltype(success),
-                            decltype(duration_s), decltype(predict_ms), decltype(step_ms),
-                            decltype(trial), decltype(end_reason)>) {
+  friend bool operator==(const EpisodeResult& self, const EpisodeResult& other) {
     return self.index == other.index && self.seed == other.seed && self.steps == other.steps &&
            self.reward == other.reward && self.terminated == other.terminated &&
            self.truncated == other.truncated && self.success == other.success &&
            self.duration_s == other.duration_s && self.predict_ms == other.predict_ms &&
            self.step_ms == other.step_ms && self.trial == other.trial &&
            self.end_reason == other.end_reason;
-  }
-  friend bool operator!=(const EpisodeResult& self,
-                         const EpisodeResult& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 inline std::string to_string(const EpisodeResult& v) {
@@ -4865,18 +4570,11 @@ struct TelemetryRow {
             rlmesh_telemetry_row_p99(c)};
   }
 
-  friend bool operator==(const TelemetryRow& self, const TelemetryRow& other) noexcept(
-      detail::nothrow_equal<decltype(op), decltype(component), decltype(metric), decltype(unit),
-                            decltype(count), decltype(avg), decltype(p50), decltype(p95),
-                            decltype(p99)>) {
+  friend bool operator==(const TelemetryRow& self, const TelemetryRow& other) {
     return self.op == other.op && self.component == other.component &&
            self.metric == other.metric && self.unit == other.unit && self.count == other.count &&
            self.avg == other.avg && self.p50 == other.p50 && self.p95 == other.p95 &&
            self.p99 == other.p99;
-  }
-  friend bool operator!=(const TelemetryRow& self,
-                         const TelemetryRow& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 inline std::string to_string(const TelemetryRow& v) {
@@ -4998,16 +4696,10 @@ struct RunResult {
     return take(p);
   }
 
-  friend bool operator==(const RunResult& self, const RunResult& other) noexcept(
-      detail::nothrow_equal<decltype(episodes), decltype(telemetry), decltype(advisories),
-                            decltype(stop_reason), decltype(clock)>) {
+  friend bool operator==(const RunResult& self, const RunResult& other) {
     return self.episodes == other.episodes && self.telemetry == other.telemetry &&
            self.advisories == other.advisories && self.stop_reason == other.stop_reason &&
            self.clock == other.clock;
-  }
-  friend bool operator!=(const RunResult& self,
-                         const RunResult& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 
  private:
@@ -5080,14 +4772,8 @@ class SharedFunction<R(A...), EmptyError> {
 
   const void* identity() const { return function_.get(); }
 
-  friend constexpr bool operator==(
-      const SharedFunction& self,
-      const SharedFunction& other) noexcept(noexcept(self.function_ == other.function_)) {
+  friend constexpr bool operator==(const SharedFunction& self, const SharedFunction& other) {
     return self.function_ == other.function_;
-  }
-  friend constexpr bool operator!=(const SharedFunction& self,
-                                   const SharedFunction& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 using ReadFn = SharedFunction<Value(const ReadItem&)>;
@@ -5137,14 +4823,9 @@ struct FrameSources {
     return v;
   }
 
-  friend bool operator==(const FrameSources& self, const FrameSources& other) noexcept(
-      detail::nothrow_equal<decltype(roles), decltype(render_label), decltype(render)>) {
+  friend bool operator==(const FrameSources& self, const FrameSources& other) {
     return self.roles == other.roles && self.render_label == other.render_label &&
            self.render == other.render;
-  }
-  friend bool operator!=(const FrameSources& self,
-                         const FrameSources& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 class RunContext {
@@ -5201,22 +4882,13 @@ struct StepEvent {
   /// the episode's final observation, which no action follows. Empty on every other step.
   std::optional<Value> final_observation{};
 
-  friend bool operator==(const StepEvent& self, const StepEvent& other) noexcept(
-      detail::nothrow_equal<decltype(episode), decltype(seed), decltype(step),
-                            decltype(observation), decltype(action), decltype(reward),
-                            decltype(terminated), decltype(truncated), decltype(info),
-                            decltype(predict_ms), decltype(step_ms), decltype(read),
-                            decltype(final_observation)>) {
+  friend bool operator==(const StepEvent& self, const StepEvent& other) {
     return self.episode == other.episode && self.seed == other.seed && self.step == other.step &&
            self.observation == other.observation && self.action == other.action &&
            self.reward == other.reward && self.terminated == other.terminated &&
            self.truncated == other.truncated && self.info == other.info &&
            self.predict_ms == other.predict_ms && self.step_ms == other.step_ms &&
            self.read == other.read && self.final_observation == other.final_observation;
-  }
-  friend bool operator!=(const StepEvent& self,
-                         const StepEvent& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 /// Observes a run. A hook that throws fails the run with what it threw, except `EndEpisode`
@@ -5347,17 +5019,11 @@ struct View {
     return v;
   }
 
-  friend bool operator==(const View& self, const View& other) noexcept(
-      detail::nothrow_equal<decltype(backend), decltype(port), decltype(fps), decltype(source),
-                            decltype(format), decltype(quality), decltype(hold),
-                            decltype(step_hz)>) {
+  friend bool operator==(const View& self, const View& other) {
     return self.backend == other.backend && self.port == other.port && self.fps == other.fps &&
            self.source == other.source && self.format == other.format &&
            self.quality == other.quality && self.hold == other.hold &&
            self.step_hz == other.step_hz;
-  }
-  friend bool operator!=(const View& self, const View& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 inline std::string to_string(const View& v) {
@@ -5373,8 +5039,7 @@ struct RunOptions {
   std::optional<std::string> instruction{};
   bool close_env = false;
   std::optional<bool> trust_entrypoints{};
-  /// The run's timing. Unset is `Clock::stepped()`.
-  std::optional<Clock> clock{};
+  Clock clock{};
   /// This and `post_quantum_integrity` are as in `ServeOptions`, for the connection to an env
   /// reached by address.
   OptionalList<std::string> suites{};
@@ -5511,11 +5176,8 @@ inline RunResult run(ModelTarget model, EnvTarget env, const RunOptions& options
   }
   std::vector<const char*> suites;
   detail::pair_suites(c, options.suites, options.post_quantum_integrity, suites);
-  std::optional<RLMeshClock> clock{};
-  if (options.clock) {
-    clock = options.clock->raw();
-    c.clock = &*clock;
-  }
+  const RLMeshClock clock = options.clock.raw();
+  c.clock = &clock;
   RLMeshRunResult* p = nullptr;
   detail::check_status(rlmesh_run(model.raw(), env.raw(), &c, &p));
   return RunResult::take(p);
@@ -5549,8 +5211,10 @@ inline Binding Model::bind(EnvTarget target, const BindOptions& options) {
 }
 inline Binding Model::bind(EnvTarget target) { return bind(std::move(target), {}); }
 namespace recorder {
+using rlmesh::operator<<;
+using rlmesh::to_string;
 inline constexpr std::string_view SCHEMA = RLMESH_RECORDER_SCHEMA;
-}
+}  // namespace recorder
 struct MediaRef {
   std::string camera{}, kind{}, path{}, format{};
   std::optional<int64_t> frame_count{}, width{}, height{};
@@ -5595,17 +5259,10 @@ struct MediaRef {
     return Value::adopt(v).as_dict();
   }
 
-  friend bool operator==(const MediaRef& self, const MediaRef& other) noexcept(
-      detail::nothrow_equal<decltype(camera), decltype(kind), decltype(path), decltype(format),
-                            decltype(frame_count), decltype(width), decltype(height),
-                            decltype(fps)>) {
+  friend bool operator==(const MediaRef& self, const MediaRef& other) {
     return self.camera == other.camera && self.kind == other.kind && self.path == other.path &&
            self.format == other.format && self.frame_count == other.frame_count &&
            self.width == other.width && self.height == other.height && self.fps == other.fps;
-  }
-  friend bool operator!=(const MediaRef& self,
-                         const MediaRef& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 struct EpisodeRecord {
@@ -5673,21 +5330,13 @@ struct EpisodeRecord {
     return Value::adopt(v).as_dict();
   }
 
-  friend bool operator==(const EpisodeRecord& self, const EpisodeRecord& other) noexcept(
-      detail::nothrow_equal<decltype(index), decltype(seed), decltype(steps), decltype(reward),
-                            decltype(terminated), decltype(truncated), decltype(success),
-                            decltype(duration_s), decltype(included_in_metrics), decltype(media),
-                            decltype(end_reason)>) {
+  friend bool operator==(const EpisodeRecord& self, const EpisodeRecord& other) {
     return self.index == other.index && self.seed == other.seed && self.steps == other.steps &&
            self.reward == other.reward && self.terminated == other.terminated &&
            self.truncated == other.truncated && self.success == other.success &&
            self.duration_s == other.duration_s &&
            self.included_in_metrics == other.included_in_metrics && self.media == other.media &&
            self.end_reason == other.end_reason;
-  }
-  friend bool operator!=(const EpisodeRecord& self,
-                         const EpisodeRecord& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 struct WorkloadRecord {
@@ -5756,16 +5405,10 @@ struct WorkloadRecord {
     return rlmesh_workload_record_total_steps(p.get());
   }
 
-  friend bool operator==(const WorkloadRecord& self, const WorkloadRecord& other) noexcept(
-      detail::nothrow_equal<decltype(model), decltype(env), decltype(task), decltype(config),
-                            decltype(episodes), decltype(stop_reason)>) {
+  friend bool operator==(const WorkloadRecord& self, const WorkloadRecord& other) {
     return self.model == other.model && self.env == other.env && self.task == other.task &&
            self.config == other.config && self.episodes == other.episodes &&
            self.stop_reason == other.stop_reason;
-  }
-  friend bool operator!=(const WorkloadRecord& self,
-                         const WorkloadRecord& other) noexcept(noexcept(self == other)) {
-    return !(self == other);
   }
 };
 struct RecorderOptions {
@@ -6089,11 +5732,6 @@ std::string describe_json([[maybe_unused]] P& obj, const DescribeJsonOptions& op
   return detail::text(rlmesh_model_vtable_describe_json, &vt.table, &c);
 }
 inline std::string to_string(NoAdapter) { return "NO_ADAPTER"; }
-inline std::ostream& operator<<(std::ostream& s, NoAdapter) { return s << "NO_ADAPTER"; }
-inline std::string to_string(const specs::EnvContract& v) { return v.to_string(); }
-inline std::ostream& operator<<(std::ostream& s, const specs::EnvContract& v) {
-  return s << v.to_string();
-}
 inline std::string to_string(const StepEvent& e) {
   Value info(e.info);
   RLMeshStepEvent c = RLMESH_STEP_EVENT_INIT;
@@ -6112,7 +5750,6 @@ inline std::string to_string(const StepEvent& e) {
   c.final_observation = e.final_observation ? e.final_observation->raw() : nullptr;
   return detail::text(rlmesh_step_event_repr, &c);
 }
-inline std::ostream& operator<<(std::ostream& s, const StepEvent& e) { return s << to_string(e); }
 template <class F>
 Metadata EnvFactory<F>::describe() {
   return rlmesh::describe<F>();
@@ -6190,29 +5827,10 @@ inline void register_entrypoint(std::string_view entrypoint,
       rlmesh_ext_register_entrypoint(std::string(entrypoint).c_str(), transform.raw()));
 }
 }  // namespace ext
-inline std::ostream& operator<<(std::ostream& s, const EpisodeResult& v) {
-  return s << to_string(v);
-}
-inline std::ostream& operator<<(std::ostream& s, const TelemetryRow& v) {
-  return s << to_string(v);
-}
-inline std::ostream& operator<<(std::ostream& s, const RunResult& v) { return s << to_string(v); }
 inline std::string to_string(const FrameSources& v) {
   auto p = detail::own<RLMeshFrameSources, rlmesh_frame_sources_free>(v.raw());
   return detail::text(rlmesh_frame_sources_repr, p.get());
 }
-inline std::ostream& operator<<(std::ostream& s, const FrameSources& v) {
-  return s << to_string(v);
-}
-inline std::ostream& operator<<(std::ostream& s, const View& v) { return s << to_string(v); }
-inline std::ostream& operator<<(std::ostream& s, const MediaRef& v) { return s << to_string(v); }
-inline std::ostream& operator<<(std::ostream& s, const EpisodeRecord& v) {
-  return s << to_string(v);
-}
-inline std::ostream& operator<<(std::ostream& s, const WorkloadRecord& v) {
-  return s << to_string(v);
-}
-inline std::ostream& operator<<(std::ostream& s, const EnvServer& v) { return s << v.to_string(); }
 }  // namespace rlmesh
 namespace std {
 template <>

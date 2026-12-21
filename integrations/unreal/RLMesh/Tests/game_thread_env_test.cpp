@@ -88,8 +88,7 @@ try
 	FRLMeshEnvParts parts = counter();
 	parts.Render = frame;
 	parts.RenderMode = "rgb_array";
-	parts.Metadata =
-		rlmesh::Metadata{{std::string(rlmesh::ENV_RESET_OPTIONS_KEY), rlmesh::Value::list({"trial_index"})}};
+	parts.Metadata = rlmesh::Metadata{{rlmesh::ENV_RESET_OPTIONS_KEY, rlmesh::Value::list({"trial_index"})}};
 	parts.Tags = counter_tags();
 	FRLMeshGameThreadServer server(std::move(parts), ":0/env");
 	const std::string address = server.Address();
@@ -177,7 +176,7 @@ try
 	{
 		std::vector<size_t> plans;
 		FRLMeshEnvParts chunked = counter();
-		chunked.Metadata = rlmesh::Metadata{{std::string(rlmesh::ENV_CHUNK_KEY), 2}};
+		chunked.Metadata = rlmesh::Metadata{{rlmesh::ENV_CHUNK_KEY, 2}};
 		chunked.Plan = [&](rlmesh::Span<const rlmesh::Value> actions)
 		{
 			every_call_on_game_thread &= std::this_thread::get_id() == game_thread;

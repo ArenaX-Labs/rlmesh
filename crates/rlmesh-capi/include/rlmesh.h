@@ -2120,8 +2120,7 @@ typedef struct RLMeshLoadKey { /* by value, frozen per ABI generation */
 } RLMeshLoadKey;
 
 /* Corners write OWNED values into pre-zeroed out slots. On nonzero the library
- * frees rows already written. context(s) is NULL unless the corner's bit is set
- * in context_corners. */
+ * frees rows already written. context(s) is NULL for a slot context_corners leaves out. */
 typedef struct RLMeshModelVtable {
   size_t struct_size;
   RLMeshStatus (*predict)(void* user_data, const RLMeshValue* observation,
@@ -2149,7 +2148,7 @@ typedef struct RLMeshModelVtable {
   RLMeshStatus (*load)(void* user_data, const RLMeshValue* kwargs);
   RLMeshStatus (*loaded_native_chunk)(void* user_data, bool* out_has, uint32_t* out);
   void (*free_user_data)(void* user_data);
-  uint32_t context_corners; /* 0; bits of non-NULL slots only, else RLMESH_ERR_TYPE */
+  uint32_t context_corners; /* 0: every slot; else bits of non-NULL slots, or RLMESH_ERR_TYPE */
   uint32_t _reserved0;
   RLMeshSpecArg spec; /* {RLMESH_SPEC_KIND_NONE, NULL} */
   bool allow_fusion;  /* true */

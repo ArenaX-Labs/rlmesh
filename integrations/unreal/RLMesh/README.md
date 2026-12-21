@@ -98,19 +98,14 @@ This environment renders a frame, reads the `trial_index` reset option, and tags
 
 	std::optional<rlmesh::Metadata> EnvMetadata() const override
 	{
-		return rlmesh::Metadata{
-			{std::string(rlmesh::ENV_RESET_OPTIONS_KEY), rlmesh::Value::list({"trial_index"})}};
+		return rlmesh::Metadata{{rlmesh::ENV_RESET_OPTIONS_KEY, rlmesh::Value::list({"trial_index"})}};
 	}
 
 	std::optional<rlmesh::adapters::EnvTags> Tags() const override
 	{
-		return rlmesh::adapters::EnvTags::from_json(R"({
-			"observation": {
-				"camera": {"type": "image", "role": "image/primary"},
-				"eef_pos": {"type": "state", "role": "proprio/eef_pos"}
-			},
-			"action": {"components": [{"role": "action/delta_eef_pos", "dim": 3}]}
-		})");
+		using namespace rlmesh::adapters;
+		return EnvTags({{"camera", ImageTag{IMAGE_PRIMARY}}, {"eef_pos", StateTag{EEF_POS}}},
+					   {{{ACTION_DELTA_POS, 3}}});
 	}
 ```
 

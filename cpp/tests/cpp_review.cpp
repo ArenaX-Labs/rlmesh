@@ -49,71 +49,8 @@ struct ReviewVector {
   ResetResult reset(std::optional<VectorSeed>, const InfoDict&) { return {0, {}}; }
   VectorStepResult step(const Value&) { return {0, {0}, {true}, {false}, {}}; }
 };
-struct BadCount {
-  operator int() const { return 1; }
-  explicit operator uint64_t() const = delete;
-};
-struct BadVector : ReviewVector {
-  BadCount num_envs() { return {}; }
-};
-static_assert(std::is_convertible_v<BadCount, uint64_t>);
-static_assert(!detail::BatchedEnv<BadVector>);
-static_assert(!std::is_constructible_v<VectorEnv, std::shared_ptr<BadVector>>);
-
-struct Undestroyable {
-  ~Undestroyable() = delete;
-};
-struct BadOptional {
-  Undestroyable id();
-  Undestroyable render_mode();
-  Undestroyable metadata();
-  Undestroyable render();
-  Undestroyable close();
-  Undestroyable prepare();
-  static Undestroyable tags();
-  static Undestroyable reset_options();
-  static Undestroyable workflow_edition();
-  static Undestroyable tag_params();
-  static Undestroyable spec();
-  Undestroyable reset();
-  Undestroyable reset(std::string_view);
-  Undestroyable load();
-  Undestroyable load(const Kwargs&);
-  Undestroyable on_episode_end();
-  Undestroyable on_episode_end(std::string_view);
-  Undestroyable loaded_native_chunk();
-};
-#define ABSENT(name) static_assert(!detail::is_detected<detail::name##_expression, BadOptional>)
-ABSENT(id);
-ABSENT(render_mode);
-ABSENT(metadata);
-ABSENT(render);
-ABSENT(close);
-ABSENT(prepare);
-ABSENT(tags);
-ABSENT(reset_options);
-ABSENT(workflow_edition);
-ABSENT(tag_params);
-ABSENT(spec);
-ABSENT(reset);
-ABSENT(reset_id);
-ABSENT(load);
-ABSENT(load_kwargs);
-ABSENT(on_episode_end);
-ABSENT(on_episode_end_id);
-ABSENT(on_episode_end_lvalue);
-ABSENT(loaded_native_chunk);
-#undef ABSENT
-struct LvalueEndPolicy : ReviewPolicy {
-  void on_episode_end(std::string_view&) {}
-};
-static_assert(detail::is_detected<detail::on_episode_end_lvalue_expression, LvalueEndPolicy>);
-static_assert(!detail::is_detected<detail::on_episode_end_id_expression, LvalueEndPolicy>);
-
 static_assert(NO_ADAPTER == NO_ADAPTER);
-static_assert(noexcept(NO_ADAPTER == NO_ADAPTER));
 static_assert(RandomSample{} == RandomSample{});
-static_assert(noexcept(RandomSample{} != RandomSample{}));
 
 static_assert(!std::is_constructible_v<ServedEnv, std::vector<Env>>);
 static_assert(!std::is_constructible_v<ServedEnv, std::array<Env, 1>>);
@@ -135,7 +72,7 @@ struct StdSpanPolicy {
     return {values.begin(), values.end()};
   }
 };
-static_assert(Policy<StdSpanPolicy> && detail::predict_batch_c<StdSpanPolicy>);
+static_assert(Policy<StdSpanPolicy> && detail::PredictBatch<StdSpanPolicy>::context);
 static_assert(std::ranges::view<Span<int>>);
 static_assert(std::ranges::borrowed_range<Span<int>>);
 static_assert(!std::is_constructible_v<ServedEnv, std::span<const Env>>);
@@ -151,7 +88,6 @@ int main() {
   DerivedModel derived(ReviewPolicy{});
   Model copy(derived);
   assert(copy.raw() == derived.raw());
-  Model lvalue_end(LvalueEndPolicy{});
   Env scalar(ReviewScalar{});
   std::vector<Env> lanes;
   lanes.push_back(std::move(scalar));

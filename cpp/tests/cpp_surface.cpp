@@ -94,9 +94,13 @@ struct BatchReferences {
   }
 };
 struct WrongReturn {
+  std::vector<int> predict(const rlmesh::Value&) { return {}; }
+};
+struct ConvertibleReturn {
   int predict(const rlmesh::Value&) { return 0; }
 };
 static_assert(!rlmesh::Policy<WrongReturn>);
+static_assert(rlmesh::Policy<ConvertibleReturn>);
 static_assert(!rlmesh::Policy<int>);
 static_assert(rlmesh::Policy<BatchReferences>);
 rlmesh::Value function_policy(const rlmesh::Value& value) { return value; }

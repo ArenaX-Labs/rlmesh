@@ -230,7 +230,8 @@ private:
 		rlmesh::EnvServerOptions Options;
 		Options.address = InAddress;
 		Options.tags = std::move(InParts.Tags);
-		Options.options = std::move(InServe);
+		if (InServe)
+			Options.options = std::move(*InServe);
 		return rlmesh::EnvServer(FRLMeshGameThreadEnv(std::move(InGameThread), std::move(InParts)), std::move(Options));
 	}
 

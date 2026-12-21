@@ -674,7 +674,7 @@ void a_clock_reaches_the_run_and_comes_back() {
   assert(clock.name() == "stepped" && clock.latency->time() == rlmesh::Duration(0.1));
   assert(clock.replan_every->ticks() == 3u && !clock.replan_every->time());
   assert(to_string(clock) == "Clock.stepped(replan_every=3, latency=\"100ms\", tick_hz=20)");
-  assert(clock != Clock::stepped() && clock == Clock(clock));
+  assert(!(clock == Clock::stepped()) && clock == Clock(clock));
   try {
     ClockSpan negative(-1);
     assert(false);
@@ -697,12 +697,12 @@ void a_clock_reaches_the_run_and_comes_back() {
   authored.clock->note = "changed";
   authored.clock->transport->kind = TransportKind::PerTick;
   authored.clock->transport->reason = PerTickReason::TimeCap;
-  assert(authored != result);
+  assert(!(authored == result));
   assert(RunResult::take(authored.raw()) == authored);
   authored.clock.reset();
   assert(RunResult::take(authored.raw()) == authored);
 
-  env->declared = Metadata{{std::string(ENV_CHUNK_KEY), 2}, {std::string(ENV_TICK_HZ_KEY), 12.5}};
+  env->declared = Metadata{{ENV_CHUNK_KEY, 2}, {ENV_TICK_HZ_KEY, 12.5}};
   Env chunked(env);
   const auto planned = model.run(chunked, with<rlmesh::RunOptions>([&](auto& o) {
                                    o.clock = with<Clock>([&](auto& o) { o.replan_every = 160ms; });
@@ -869,7 +869,7 @@ void records_keep_their_reasons() {
   assert(WorkloadRecord::from_raw(raw.get()) == workload);
   WorkloadRecord other = workload;
   other.episodes[0].end_reason.reset();
-  assert(other != workload);
+  assert(!(other == workload));
   RunResult result;
   result.episodes.resize(1);
   result.episodes[0].end_reason = "hook";
@@ -1100,7 +1100,7 @@ void local_runs_refuse_a_retired_edition() {
 void adapter_callable_identity() {
   using namespace adapters;
   ObsTransform observation([](const Value& value) { return value; });
-  assert(ObsTransform([](const Value& value) { return value; }) != observation);
+  assert(!(ObsTransform([](const Value& value) { return value; }) == observation));
 }
 Value vector(float f) { return Tensor(&f, sizeof(f), {1}, DType::Float32); }
 struct Tagged {

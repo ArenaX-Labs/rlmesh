@@ -656,7 +656,10 @@ pub(crate) unsafe fn declaration(vt: RLMeshModelVtable) -> Result<PolicyDecl, Ca
     };
     Ok(PolicyDecl {
         corners: corners_from_bits(bits)?,
-        context: corners_from_bits(vt.context_corners)?,
+        context: match vt.context_corners {
+            0 => corners_from_bits(bits)?,
+            some => corners_from_bits(some)?,
+        },
         native_chunk: vt.has_native_chunk.then_some(vt.native_chunk),
         load_keys: keys,
         spec: vt.spec.read()?,

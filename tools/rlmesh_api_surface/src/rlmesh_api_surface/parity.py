@@ -293,6 +293,9 @@ def protocol_metadata(
             depth += (text[end] == "(") - (text[end] == ")")
             end += 1
         calls[match[1]] = max(calls.get(match[1], 0), len(split(text[start : end - 1])))
+    if receiver == "P":
+        # A policy's members are called through a pack, so any arity may match.
+        calls |= dict.fromkeys(re.findall(r"decltype\(p\.(\w+)\(a\.\.\.\)\)", text), 99)
     item.protocols = []
     item.protocol_params = {}
     for method, arity in calls.items():
