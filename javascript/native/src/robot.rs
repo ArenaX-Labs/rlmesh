@@ -1,91 +1,51 @@
+use std::collections::HashMap;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 
 use napi::bindgen_prelude::{BigInt, Either, Uint8Array};
 use napi::{Result, tokio};
 use napi_derive::napi;
-use rlmesh_session::edge::{Due, Rejection, Robot};
+use rlmesh_session::edge::{Rejection, Robot};
 use rlmesh_session::sdk::{self, EmbeddedHost};
-use rlmesh_session::wire::{Encoding, ParticipantId, ReasonCode};
+use rlmesh_session::spec::apply::Tensor;
+use rlmesh_session::wire::{Encoding, FieldSpec, PartSpec, ParticipantId, ReasonCode};
 
-use crate::errors::{exception, invalid, session_err};
-use crate::health::{
-    EdgeClockRefusal, EdgeStats, ModeCount, RejectionCount, SessionHealth, read_health,
-};
-use crate::values::{PartInfo, TensorData, part_info, tensor_out};
-use crate::{ns, place, seq, timeout};
+use crate::errors::{invalid, session, session_err};
+use crate::{place, seconds};
+
+/// Packed values, or a text.
+type Bytes = Either<String, Uint8Array>;
 
 #[napi(object)]
-pub struct InputSeqs {
-    pub path: String,
-    pub seq_first: i64,
-    pub seq_last: i64,
+pub struct Field {
+    pub name: String,
+    pub dtype: String,
+    pub elements: u32,
 }
 
 #[napi(object)]
-pub struct Handover {
-    pub group: String,
-    pub from: String,
-    pub to: String,
+pub struct Value {
+    pub name: String,
+    pub dtype: String,
+    pub data: Uint8Array,
 }
 
 #[napi(object)]
-pub struct DueTick {
+pub struct Tick {
     pub path: String,
-    pub mode: String,
-    pub fields: Option<Vec<TensorData>>,
+    pub value: Option<Vec<Value>>,
     pub safe: Option<String>,
-    pub handover: Option<Handover>,
-    pub lease_token: Option<BigInt>,
-    pub chunk_seq: Option<i64>,
-    pub index: Option<u32>,
-    pub received_ns: Option<BigInt>,
-    pub slot_ns: Option<BigInt>,
-    pub based_on: Vec<InputSeqs>,
+    pub handover: Option<Vec<String>>,
 }
 
-fn due_tick(robot: &Robot, due: Due) -> Result<DueTick> {
-    let fields = sdk::due_fields(robot, &due)
-        .map_err(exception)?
-        .map(|fields| {
-            fields
-                .into_iter()
-                .map(|(name, tensor)| tensor_out(Some(name), tensor))
-                .collect()
-        });
-    let based_on = sdk::due_based_on(robot, &due)
-        .into_iter()
-        .map(|(path, first, last)| InputSeqs {
-            path,
-            seq_first: seq(first),
-            seq_last: seq(last),
-        })
-        .collect();
-    let Due {
-        path,
-        mode,
-        action,
-        safe,
-        handover,
-    } = due;
-    let chunk = action.as_ref().map(|a| &a.chunk);
-    Ok(DueTick {
-        mode: sdk::mode_name(mode).to_string(),
-        fields,
-        safe: safe.map(|s| s.to_string()),
-        handover: handover.map(|h| Handover {
-            group: h.group,
-            from: h.from,
-            to: h.to,
-        }),
-        lease_token: chunk.map(|c| BigInt::from(c.lease_token.0)),
-        chunk_seq: chunk.map(|c| seq(c.seq)),
-        index: action.as_ref().map(|a| a.index),
-        received_ns: chunk.map(|c| BigInt::from(c.receive_ns)),
-        slot_ns: action.as_ref().map(|a| BigInt::from(a.slot_ns)),
-        based_on,
-        path,
-    })
+#[napi(object)]
+pub struct EdgeStats {
+    pub accepted: i64,
+    pub rejected: HashMap<String, i64>,
+    pub clock_refused: Option<String>,
+    pub clamped: i64,
+    pub lost: i64,
+    pub late_max_ms: f64,
 }
 
 #[napi]
@@ -134,16 +94,16 @@ pub async fn connect_robot(
     address: String,
     name: String,
     robot_json: String,
-    timeout_s: f64,
+    timeout: f64,
 ) -> Result<NativeRobot> {
-    let wait = timeout(timeout_s)?;
-    let session = place(&address).await?;
-    let address = session.address().clone();
+    let wait = seconds(timeout)?;
+    let hosted = place(&address).await?;
+    let address = hosted.address().clone();
     let robot = sdk::connect_robot(&address, &name, &robot_json, wait)
         .await
         .map_err(|err| match err {
             rlmesh_session::edge::EdgeError::Session(err) => session_err(err),
-            other => exception(other.to_string()),
+            other => session(other),
         })?;
     let slot: sdk::RobotSlot = Arc::new(Mutex::new(Some(Arc::new(robot))));
     let keeper = sdk::keep_joined(slot.clone(), address, name.clone(), robot_json);
@@ -152,7 +112,7 @@ pub async fn connect_robot(
         robot: slot,
         keeper: Mutex::new(Some(keeper)),
         encoder: Mutex::new(None),
-        session,
+        session: hosted,
     })
 }
 
@@ -162,88 +122,89 @@ impl NativeRobot {
             .lock()
             .ok()
             .and_then(|r| r.clone())
-            .ok_or_else(|| exception(format!("robot {} is closed", self.name)))
+            .ok_or_else(|| session(format!("robot {} is closed", self.name)))
+    }
+
+    /// A raw frame of a JPEG part goes to the encoder thread; anything else is `Err`, handed back.
+    fn encode(
+        &self,
+        robot: &Robot,
+        path: &str,
+        capture: i64,
+        mut fields: Vec<Vec<u8>>,
+    ) -> Result<std::result::Result<(), Vec<Vec<u8>>>> {
+        let jpeg = |p: &PartSpec| matches!(p.encoding, Encoding::Jpeg { .. });
+        if fields.len() != 1 || !robot.part(path).is_some_and(jpeg) {
+            return Ok(Err(fields));
+        }
+        let mut encoder = self.encoder.lock().map_err(session)?;
+        if encoder.is_none() {
+            *encoder = Some(Encoder::start(self.robot.clone()).map_err(session)?);
+        }
+        if let Some(encoder) = encoder.as_ref() {
+            let _ = encoder
+                .frames
+                .try_send((path.into(), capture, fields.remove(0)));
+        }
+        Ok(Ok(()))
+    }
+}
+
+fn capture(robot: &Robot, at: Option<BigInt>) -> Result<i64> {
+    match at.map(|at| at.get_i64()) {
+        None => Ok(robot.participant().clock().now_ns()),
+        Some((ns, true)) => Ok(ns),
+        Some(_) => Err(invalid("captureNs: out of range for nanoseconds")),
     }
 }
 
 #[napi]
 impl NativeRobot {
-    #[napi(getter)]
-    pub fn name(&self) -> String {
-        self.name.clone()
-    }
-
-    /// The robot's participant address, `{ip}:{port}[/{session}]#{key}/{name}`:
-    /// its host's real port, and its key (a credential).
+    /// `{ip}:{port}[/{session}]#{key}/{name}`: its host's real port, and its key (a credential).
     #[napi(getter)]
     pub fn address(&self) -> String {
         self.session.address().participant_invite(&self.name)
     }
 
-    #[napi]
-    pub fn parts(&self) -> Result<Vec<PartInfo>> {
-        Ok(self.robot()?.parts().iter().map(part_info).collect())
+    /// Each part's published fields, by path.
+    #[napi(getter)]
+    pub fn fields(&self) -> Result<HashMap<String, Vec<Field>>> {
+        let field = |f: &FieldSpec| Field {
+            name: f.name.clone(),
+            dtype: f.dtype.name().to_string(),
+            elements: f.shape.iter().product(),
+        };
+        let parts = self.robot()?.parts().to_vec();
+        Ok(parts
+            .iter()
+            .map(|p| (p.path.to_string(), p.fields.iter().map(field).collect()))
+            .collect())
     }
 
-    /// Publishes one sample of `path` from its fields in declaration order
-    /// (packed bytes; a string for text), captured at `capture_ns` (now by
-    /// default). The values are copied before this returns. Returns the
-    /// sample's seq, or `null` when coalesced or handed to the image
-    /// encoder (a JPEG part's frame is encoded off the JS thread).
+    /// Publishes one sample of `path`, its fields in declaration order. Never waits.
     #[napi]
     pub fn publish(
         &self,
         path: String,
-        fields: Vec<Either<String, Uint8Array>>,
+        fields: Vec<Bytes>,
         capture_ns: Option<BigInt>,
-    ) -> Result<Option<i64>> {
+    ) -> Result<()> {
         let robot = self.robot()?;
-        let mut owned: Vec<Vec<u8>> = fields
+        let at = capture(&robot, capture_ns)?;
+        let fields = fields
             .into_iter()
             .map(|field| match field {
                 Either::A(text) => text.into_bytes(),
                 Either::B(bytes) => bytes.to_vec(),
             })
             .collect();
-        let capture = match capture_ns {
-            Some(at) => ns(&at, "captureNs")?,
-            None => robot.participant().clock().now_ns(),
-        };
-        if let Some(part) = robot.part(&path)
-            && matches!(part.encoding, Encoding::Jpeg { .. })
-            && let [pixels] = owned.as_mut_slice()
-        {
-            let expected: u64 = part
-                .fields
-                .iter()
-                .flat_map(|f| &f.shape)
-                .map(|d| u64::from(*d))
-                .product();
-            if u64::try_from(pixels.len()).ok() != Some(expected) {
-                return Err(invalid(format!(
-                    "{path}: frame is {} bytes, not {expected}",
-                    pixels.len()
-                )));
-            }
-            let frame = (path, capture, std::mem::take(pixels));
-            let mut encoder = self.encoder.lock().map_err(|_| exception("poisoned"))?;
-            if encoder.is_none() {
-                *encoder =
-                    Some(Encoder::start(self.robot.clone()).map_err(|e| exception(e.to_string()))?);
-            }
-            if let Some(encoder) = encoder.as_ref() {
-                let _ = encoder.frames.try_send(frame);
-            }
-            return Ok(None);
+        if let Err(fields) = self.encode(&robot, &path, at, fields)? {
+            sdk::publish(robot.published(), &path, at, fields).map_err(session_err)?;
         }
-        let sent = sdk::publish(robot.published(), &path, capture, owned).map_err(session_err)?;
-        Ok(sent.map(seq))
+        Ok(())
     }
 
-    /// Publishes one frame of the camera `path` already encoded as JPEG,
-    /// sent as it is: for a part declared `encoding: jpeg`, at its declared
-    /// size. Captured at `capture_ns` (now by default); copied before this
-    /// returns.
+    /// Publishes a frame that is already a JPEG of the part's declared size.
     #[napi]
     pub fn publish_jpeg(
         &self,
@@ -252,181 +213,123 @@ impl NativeRobot {
         capture_ns: Option<BigInt>,
     ) -> Result<()> {
         let robot = self.robot()?;
-        let capture = match capture_ns {
-            Some(at) => ns(&at, "captureNs")?,
-            None => robot.participant().clock().now_ns(),
-        };
+        let at = capture(&robot, capture_ns)?;
+        let jpeg = bytes::Bytes::copy_from_slice(&jpeg);
         robot
             .published()
-            .publish_jpeg(&path, capture, bytes::Bytes::copy_from_slice(&jpeg))
+            .publish_jpeg(&path, at, jpeg)
             .map_err(session_err)
     }
 
-    /// One control tick of the edge serving `path` and its command group:
-    /// what to dispatch now, or `null`. Call it once per tick per group.
+    /// One control tick of the edge serving `path` and its command group.
     #[napi]
-    pub fn due(&self, path: String) -> Result<Option<DueTick>> {
+    pub fn due(&self, path: String) -> Result<Option<Tick>> {
         let robot = self.robot()?;
-        let due = robot.due(&path).map_err(session_err)?;
-        due.map(|due| due_tick(&robot, due)).transpose()
+        let Some(due) = robot.due(&path).map_err(session_err)? else {
+            return Ok(None);
+        };
+        let value = |(name, t): (String, Tensor)| Value {
+            name,
+            dtype: t.dtype.name().to_string(),
+            data: t.data.into(),
+        };
+        let fields = sdk::due_fields(&robot, &due).map_err(session)?;
+        Ok(Some(Tick {
+            path: due.path,
+            value: fields.map(|fields| fields.into_iter().map(value).collect()),
+            safe: due.safe.map(|s| s.to_string()),
+            handover: due.handover.map(|h| vec![h.group, h.from, h.to]),
+        }))
     }
 
-    /// The robot switched control modes after a handover of `path`'s group:
-    /// the group may dispatch again.
+    /// The robot switched control modes after a handover: the group may dispatch again.
     #[napi]
     pub fn handover_done(&self, path: String) -> Result<()> {
         self.robot()?.handover_done(&path).map_err(session_err)
     }
 
+    /// Asks the host for `arm`, `disarm`, `rearm` (of the robot `arg`) or `keep` (labelled `arg`).
     #[napi]
-    pub async fn arm(&self) -> Result<()> {
+    pub async fn ask(&self, verb: String, arg: String) -> Result<()> {
         let robot = self.robot()?;
-        robot.participant().arm().await.map_err(session_err)?;
-        Ok(())
+        let host = robot.participant();
+        match verb.as_str() {
+            "arm" => host.arm().await.map(drop),
+            "disarm" => host.disarm().await.map(drop),
+            "keep" => host.keep(&arg).await,
+            _ => {
+                let id = ParticipantId::new(arg).map_err(invalid)?;
+                host.rearm(&id).await.map(drop)
+            }
+        }
+        .map_err(session_err)
     }
 
-    /// Lets `robot`, stopped on its own, take leases again, in a session
-    /// already armed.
-    #[napi]
-    pub async fn rearm(&self, robot: String) -> Result<()> {
-        let id = ParticipantId::new(robot).map_err(|e| invalid(e.to_string()))?;
-        let handle = self.robot()?;
-        handle.participant().rearm(&id).await.map_err(session_err)?;
-        Ok(())
-    }
-
-    #[napi]
-    pub async fn disarm(&self) -> Result<()> {
-        let robot = self.robot()?;
-        robot.participant().disarm().await.map_err(session_err)?;
-        Ok(())
-    }
-
-    /// The session's live link health as the host last published it (once
-    /// a second); with `wait`, the next publication. The first call
-    /// subscribes and waits for one.
-    #[napi]
-    pub async fn health(&self, wait: bool, timeout_s: f64) -> Result<SessionHealth> {
-        let robot = self.robot()?;
-        read_health(robot.participant(), wait, timeout_s).await
-    }
-
-    /// Asks the host to keep its recent recording as an incident named
-    /// `label`.
-    #[napi]
-    pub async fn keep(&self, label: String) -> Result<()> {
-        let robot = self.robot()?;
-        robot.participant().keep(&label).await.map_err(session_err)
-    }
-
-    /// Emergency stop, latched locally with no network (any thread): the
-    /// next `due` purges every queue and returns `estop`, and the host is
-    /// told in the background. Latched until `clearEstop`, then disarm and
-    /// arm.
+    /// Latches a local e-stop with no network: the next `due` returns `estop`.
     #[napi]
     pub fn estop(&self, reason: String) -> Result<()> {
         self.robot()?.estop(reason);
         Ok(())
     }
 
-    /// Clears the local e-stop latch and tells the host `Clear` (after any
-    /// unsent e-stop): the session stays ESTOP, unlatched, until disarm and
-    /// arm.
     #[napi]
     pub fn clear_estop(&self) -> Result<()> {
         self.robot()?.clear_estop();
         Ok(())
     }
 
-    /// Tells the host the robot fell back on its own account (a device
-    /// watchdog fired): the host ends its leases and holds it until `rearm`.
-    /// Never blocks.
+    /// Tells the host this robot stopped on its own: it is held until `rearm`.
     #[napi]
     pub fn report_safe(&self, reason: String) -> Result<()> {
         let robot = self.robot()?;
-        let participant = robot.participant();
-        participant.report_safe(
-            participant.authority_view().epoch(),
+        let host = robot.participant();
+        host.report_safe(
+            host.authority_view().epoch(),
             ReasonCode::DeviceWatchdog,
             reason,
         );
         Ok(())
     }
 
+    /// The session's mode and why, as its host last published them.
     #[napi(getter)]
-    pub fn mode(&self) -> Result<String> {
-        Ok(self
-            .robot()?
-            .participant()
-            .authority()
-            .map_or_else(|| "disarmed".into(), |v| v.mode.to_string().to_lowercase()))
-    }
-
-    #[napi(getter)]
-    pub fn mode_reason(&self) -> Result<String> {
-        Ok(sdk::reason_name(
-            self.robot()?
-                .participant()
-                .authority_view()
-                .with(|v| v.map_or(ReasonCode::Unspecified, |v| v.mode_reason.code)),
+    pub fn mode(&self) -> Result<Vec<String>> {
+        let view = self.robot()?.participant().authority();
+        Ok(view.map_or_else(
+            || vec!["disarmed".into(), "unspecified".into()],
+            |v| {
+                vec![
+                    v.mode.to_string().to_lowercase(),
+                    sdk::reason_name(v.mode_reason.code),
+                ]
+            },
         ))
-    }
-
-    #[napi]
-    pub fn now_ns(&self) -> Result<BigInt> {
-        Ok(BigInt::from(self.robot()?.participant().clock().now_ns()))
     }
 
     #[napi]
     pub fn edge_stats(&self, path: String) -> Result<EdgeStats> {
         let robot = self.robot()?;
         let stats = robot.edge_stats(&path).map_err(session_err)?;
-        let count = |n: u64| seq(n);
-        let clock_refused = stats.clock_refused.as_ref().map(|r| {
-            let part = robot.path_of(r.channel).unwrap_or(&path);
-            EdgeClockRefusal {
-                part: part.to_string(),
-                participant: r.participant.to_string(),
-                error_ms: r.error_ns as f64 * 1e-6,
-                bound_ms: r.bound_ns as f64 * 1e-6,
-                message: r.explain(robot.participant().id(), part),
-            }
-        });
         let timing = robot
             .part(&path)
             .and_then(|part| stats.timing(part.channel).copied())
             .unwrap_or_default();
         Ok(EdgeStats {
-            accepted: count(stats.accepted),
-            rejected: count(stats.rejected_total()),
-            rejected_by: Rejection::ALL
+            accepted: stats.accepted as i64,
+            rejected: Rejection::ALL
                 .into_iter()
                 .filter(|r| stats.rejected(*r) > 0)
-                .map(|r| RejectionCount {
-                    reason: sdk::rejection_name(r),
-                    count: count(stats.rejected(r)),
-                })
+                .map(|r| (sdk::rejection_name(r), stats.rejected(r) as i64))
                 .collect(),
-            clock_refused,
-            clamped: count(stats.clamped),
-            handovers: count(stats.handovers),
-            safe_reports: count(stats.safe_reports),
-            modes: sdk::EDGE_MODES
-                .into_iter()
-                .map(|mode| {
-                    let m = stats.mode(mode);
-                    ModeCount {
-                        mode: sdk::mode_name(mode).to_string(),
-                        ticks: count(m.ticks),
-                        entries: count(m.entries),
-                    }
-                })
-                .collect(),
-            received: count(timing.received),
+            clock_refused: stats.clock_refused.as_ref().map(|r| {
+                r.explain(
+                    robot.participant().id(),
+                    robot.path_of(r.channel).unwrap_or(&path),
+                )
+            }),
+            clamped: stats.clamped as i64,
             lost: i64::from(timing.lost),
-            late_ms: timing.late_ms.to_vec(),
             late_max_ms: f64::from(timing.late_max_us) * 1e-3,
-            gap_max_ms: f64::from(timing.gap_max_us) * 1e-3,
         })
     }
 

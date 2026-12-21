@@ -13,7 +13,7 @@ if (suite) {
 } else {
   rmSync('.test-dist', { recursive: true, force: true });
   const entryPoints = readdirSync('tests').filter((f) => f.endsWith('.test.ts')).map((f) => `tests/${f}`);
-  await esbuild.build({ entryPoints, outdir: '.test-dist', bundle: true, format: 'esm', platform: 'node', target: 'es2022', sourcemap: 'inline', logLevel: 'warning', outExtension: { '.js': '.mjs' } });
+  await esbuild.build({ entryPoints, outdir: '.test-dist', bundle: true, format: 'esm', platform: 'node', target: 'es2022', sourcemap: 'inline', logLevel: 'warning', define: { RLMESH_VERSION: '"test"' }, outExtension: { '.js': '.mjs' } });
   files = entryPoints.map((f) => f.replace(/^tests\//, '.test-dist/').replace(/\.ts$/, '.mjs'));
 }
 const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...files], { stdio: 'inherit' });

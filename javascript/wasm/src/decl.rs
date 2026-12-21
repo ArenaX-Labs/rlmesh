@@ -1,84 +1,31 @@
-//! What a session declares, as the browser names it, and the value codec.
+//! What a session declares, as JavaScript sees it, and the value codec.
 //!
-//! A stream or control path is `{robot}/{part}` (the robot's participant id,
-//! then the part path), and a part's applied stream is
-//! `{robot}/{part}/_applied`. Streams ride the `state` socket, except bulk
-//! ones (cameras) which ride `bulk`. Numeric values cross into JS as `f64`,
-//! field by field in declaration order; JPEG frames, raw `u8 [H, W, 3]`
+//! A part's path is `{robot}/{part}`; the commands its robot plays are the stream
+//! `{robot}/{part}/_applied`. Numbers cross as `f64`, field by field in declaration order;
 //! images and text cross as bytes.
 
+use js_sys::{Array, Object, Reflect};
 use rlmesh_protocol::spec::apply::{decode, encode};
 use rlmesh_protocol::wire::part::{DType, FieldSpec, Layout};
 use rlmesh_protocol::wire::path::APPLIED;
 use rlmesh_protocol::wire::{
-    AuthoritySnapshot, ChannelId, ChannelPriority, CommandSpec, EdgeMode, Encoding, Mode, PartSpec,
-    ParticipantId, PriorityClass, ReasonCode, StreamSpec,
+    AuthoritySnapshot, ChannelPriority, CommandSpec, EdgeMode, Encoding, Mode, PartSpec,
+    ParticipantId, StreamSpec,
 };
+use wasm_bindgen::JsValue;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    F64,
-    Jpeg,
-    Rgb8,
-    Text,
+pub fn set(o: &Object, k: &str, v: impl Into<JsValue>) {
+    let _ = Reflect::set(o, &JsValue::from_str(k), &v.into());
 }
 
-impl Kind {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::F64 => "f64",
-            Self::Jpeg => "jpeg",
-            Self::Rgb8 => "rgb8",
-            Self::Text => "text",
-        }
+/// How a stream's value reaches JS: `numbers`, `jpeg`, `rgb8` or `text`.
+pub fn format_of(spec: &StreamSpec) -> &'static str {
+    match (&spec.layout, spec.encoding, spec.fields.as_slice()) {
+        (Layout::Text, ..) => "text",
+        (_, Encoding::Jpeg { .. }, _) => "jpeg",
+        (_, _, [field]) if field.rgb8_dims().is_some() => "rgb8",
+        _ => "numbers",
     }
-
-    pub fn is_frame(self) -> bool {
-        matches!(self, Self::Jpeg | Self::Rgb8)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FieldDecl {
-    pub name: String,
-    pub dtype: &'static str,
-    pub shape: Vec<u32>,
-    pub unit: String,
-    pub offset: usize,
-    pub len: usize,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct StreamDecl {
-    pub path: String,
-    pub robot: String,
-    pub part: String,
-    pub applied: bool,
-    pub channel: ChannelId,
-    pub class: &'static str,
-    pub kind: Kind,
-    pub hz: f64,
-    /// The declared freshness bound, ms (`NaN`: none).
-    pub max_age_ms: f64,
-    pub fields: Vec<FieldDecl>,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ControlDecl {
-    pub path: String,
-    pub robot: String,
-    pub part: String,
-    pub channel: ChannelId,
-    pub kind: String,
-    pub mode: String,
-    pub group: Option<String>,
-    pub fields: Vec<FieldDecl>,
-    pub hz: f64,
-    /// How long the edge holds before going safe, ms.
-    pub hold_max_ms: f64,
-    pub bound: bool,
 }
 
 pub fn split_path(path: &str) -> Option<(ParticipantId, &str, bool)> {
@@ -91,123 +38,64 @@ pub fn split_path(path: &str) -> Option<(ParticipantId, &str, bool)> {
     }
 }
 
-pub fn class_of(priority: ChannelPriority) -> &'static str {
-    match priority {
-        ChannelPriority::Bulk => "bulk",
-        _ => "state",
-    }
-}
-
-pub fn kind_of(spec: &StreamSpec) -> Kind {
-    match (&spec.layout, spec.encoding) {
-        (Layout::Text, _) => Kind::Text,
-        (_, Encoding::Jpeg { .. }) => Kind::Jpeg,
-        (_, Encoding::Raw) => match spec.fields.as_slice() {
-            [field] if field.rgb8_dims().is_some() => Kind::Rgb8,
-            _ => Kind::F64,
-        },
-    }
-}
-
-fn fields(specs: &[FieldSpec]) -> Vec<FieldDecl> {
+fn fields(specs: &[FieldSpec]) -> Array {
     let mut offset = 0;
-    specs
-        .iter()
-        .map(|f| {
-            let len = f
-                .elements()
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(0);
-            let decl = FieldDecl {
-                name: f.name.clone(),
-                dtype: f.dtype.name(),
-                shape: f.shape.clone(),
-                unit: f.unit.clone(),
-                offset,
-                len,
-            };
-            offset += len;
-            decl
-        })
-        .collect()
-}
-
-fn stream_decl(part: &PartSpec, spec: &StreamSpec) -> StreamDecl {
-    let (height, width) = match spec.fields.as_slice() {
-        [field] => field.rgb8_dims().unwrap_or((0, 0)),
-        _ => (0, 0),
+    let field = |f: &FieldSpec| {
+        let length = f.elements().unwrap_or(0) as f64;
+        let o = Object::new();
+        set(&o, "name", f.name.as_str());
+        set(&o, "dtype", f.dtype.name());
+        set(
+            &o,
+            "shape",
+            f.shape.iter().map(|d| JsValue::from(*d)).collect::<Array>(),
+        );
+        set(&o, "unit", f.unit.as_str());
+        set(&o, "offset", f64::from(offset));
+        set(&o, "length", length);
+        offset += length as u32;
+        o
     };
-    let path = format!("{}/{}", part.owner, spec.path);
-    StreamDecl {
-        path,
-        robot: part.owner.to_string(),
-        part: part.path.to_string(),
-        applied: spec.applied,
-        channel: spec.channel,
-        class: class_of(spec.priority),
-        kind: kind_of(spec),
-        hz: if spec.applied {
-            part.control_hz
-        } else {
-            part.hz
-        },
-        max_age_ms: spec.max_age.map_or(f64::NAN, |d| d.as_secs_f64() * 1e3),
-        fields: fields(&spec.fields),
-        width,
-        height,
-    }
+    specs.iter().map(field).collect()
 }
 
-pub fn streams(snapshot: &AuthoritySnapshot) -> Vec<StreamDecl> {
-    let mut out = Vec::new();
-    for part in &snapshot.parts {
-        if let Ok(spec) = part.stream() {
-            out.push(stream_decl(part, &spec));
+fn part(snapshot: &AuthoritySnapshot, part: &PartSpec) -> Object {
+    let o = Object::new();
+    set(&o, "path", format!("{}/{}", part.owner, part.path));
+    set(&o, "robot", part.owner.as_str());
+    set(&o, "kind", part.kind.as_str());
+    set(&o, "hz", part.hz);
+    set(&o, "fields", fields(&part.fields));
+    let bulk = |s: StreamSpec| s.priority == ChannelPriority::Bulk;
+    set(&o, "bulk", part.stream().is_ok_and(bulk));
+    if let Some(command) = &part.command {
+        let c = Object::new();
+        set(&c, "mode", command.mode.as_str());
+        set(&c, "hz", part.control_hz);
+        set(&c, "fields", fields(&command.fields));
+        if let Some(group) = &command.group {
+            set(&c, "group", group.as_str());
         }
-        if let Some(Ok(spec)) = part.applied_stream() {
-            out.push(stream_decl(part, &spec));
-        }
+        set(&o, "command", c);
     }
-    out
+    if let Some(lease) = snapshot.lease(part.channel) {
+        set(&o, "holder", lease.holder.as_str());
+    }
+    o
 }
 
-pub fn stream(snapshot: &AuthoritySnapshot, path: &str) -> Option<(StreamSpec, StreamDecl)> {
+pub fn parts(snapshot: &AuthoritySnapshot) -> Array {
+    snapshot.parts.iter().map(|p| part(snapshot, p)).collect()
+}
+
+pub fn stream(snapshot: &AuthoritySnapshot, path: &str) -> Option<StreamSpec> {
     let (robot, part_path, applied) = split_path(path)?;
     let part = snapshot.part_at(&robot, part_path)?;
-    let spec = if applied {
-        part.applied_stream()?.ok()?
+    if applied {
+        part.applied_stream()?.ok()
     } else {
-        part.stream().ok()?
-    };
-    let decl = stream_decl(part, &spec);
-    Some((spec, decl))
-}
-
-pub fn controls(snapshot: &AuthoritySnapshot, me: Option<&ParticipantId>) -> Vec<ControlDecl> {
-    let bound = me
-        .and_then(|me| snapshot.binding(me))
-        .map(|b| b.channels.clone())
-        .unwrap_or_default();
-    snapshot
-        .parts
-        .iter()
-        .filter_map(|part| {
-            let command = part.command.as_ref()?;
-            Some(ControlDecl {
-                path: format!("{}/{}", part.owner, part.path),
-                robot: part.owner.to_string(),
-                part: part.path.to_string(),
-                channel: part.channel,
-                kind: part.kind.clone(),
-                mode: command.mode.clone(),
-                group: command.group.clone(),
-                fields: fields(&command.fields),
-                hz: part.control_hz,
-                hold_max_ms: command.hold_max.as_secs_f64() * 1e3,
-                bound: bound.contains(&part.channel),
-            })
-        })
-        .collect()
+        part.stream().ok()
+    }
 }
 
 pub fn control<'a>(snapshot: &'a AuthoritySnapshot, path: &str) -> Option<&'a PartSpec> {
@@ -230,10 +118,6 @@ pub fn mode_name(mode: Mode) -> &'static str {
     }
 }
 
-pub fn reason_name(code: ReasonCode) -> String {
-    code.name().to_ascii_lowercase()
-}
-
 pub fn edge_mode_name(mode: EdgeMode) -> &'static str {
     match mode {
         EdgeMode::Idle => "idle",
@@ -241,15 +125,6 @@ pub fn edge_mode_name(mode: EdgeMode) -> &'static str {
         EdgeMode::Hold => "hold",
         EdgeMode::Safe => "safe",
         EdgeMode::Estop => "estop",
-    }
-}
-
-pub fn priority_name(priority: PriorityClass) -> &'static str {
-    match priority {
-        PriorityClass::Scripted => "scripted",
-        PriorityClass::Model => "model",
-        PriorityClass::Operator => "operator",
-        PriorityClass::Safety => "safety",
     }
 }
 

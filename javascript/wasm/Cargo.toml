@@ -28,9 +28,6 @@ rlmesh-protocol = { workspace = true }
 # Must equal the wasm-bindgen CLI exactly (mise.toml), or the generated
 # glue does not match the module.
 wasm-bindgen = "=0.2.129"
-# `Instant::now` compiles for wasm32-unknown-unknown and panics at run time;
-# web-time reads `performance.now()` there (and std elsewhere).
-web-time = "1"
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"

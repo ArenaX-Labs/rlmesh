@@ -24,11 +24,7 @@ crate-type = ["cdylib"]
 napi = { version = "3", default-features = false, features = ["napi8", "tokio_rt"] }
 napi-derive = "3"
 bytes = { workspace = true }
-# The real-time controller on either clock (`rlmesh::realtime`), as the PyO3
-# binding runs it.
-rlmesh = { workspace = true, default-features = false }
 rlmesh-session = { workspace = true, features = ["record"] }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 [build-dependencies]

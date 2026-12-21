@@ -289,23 +289,12 @@ dir = "{{ config_root }}/javascript"
 run = "node tests/run.mjs"
 
 [tasks."test:javascript:native"]
-description = "Run javascript's native tests: a Node host, robots and controllers in one session over the addon (the twin of test_v2_session.py)"
+description = "Run javascript's native tests: Node hosts, robots and recorders over the addon, one robot driven from Python"
 depends = ["setup:javascript"]
 run = [
   "mise run build:javascript:native",
   "cd javascript && node build.mjs --node-only",
   "node javascript/tests/run.mjs --native",
-  "node examples/javascript/node/hold.mjs > /dev/null",
-]
-
-[tasks."bench:javascript:native"]
-description = "Benchmark the Node binding against Python's rlmesh.realtime: a 1 kHz robot loop and a 50 Hz controller with a camera, in one process each (BENCH_SECONDS, default 10)"
-depends = ["setup:javascript"]
-run = [
-  "mise run build:javascript:native",
-  "cd javascript && node build.mjs --node-only",
-  "node javascript/bench/session.mjs",
-  "uv run python javascript/bench/session.py",
 ]
 
 [tasks."test:system"]

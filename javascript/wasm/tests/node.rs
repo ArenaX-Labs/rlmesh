@@ -143,115 +143,64 @@ fn joints(seq: u64, capture_ms: f64, value: f32) -> Sample {
     }
 }
 
-#[wasm_bindgen_test]
-fn web_time_works_where_std_time_does_not() {
-    let now = web_time_now_ms();
-    let date = js_sys::Date::now();
-    assert!((now - date).abs() < 1000.0, "{now} vs {date}");
+fn control_frame(tag: u8, body: &[u8]) -> Vec<u8> {
+    frame::tagged(tag, body)
+}
+
+fn text(o: &JsValue, k: &str) -> String {
+    get(o, k).as_string().unwrap_or_default()
+}
+
+fn list(o: &JsValue, k: &str) -> Vec<JsValue> {
+    Array::from(&get(o, k)).iter().collect()
 }
 
 #[wasm_bindgen_test]
-#[should_panic]
-fn std_instant_now_panics_on_wasm32_unknown_unknown() {
-    std_instant_now_panics();
-}
-
-#[wasm_bindgen_test]
-fn samples_decode_with_gaps_stats_and_copies_into_caller_buffers() {
+fn samples_decode_to_what_a_page_reads_and_the_receive_rules_drop_the_rest() {
     let mut s = Streams::new();
-    assert!(s.add_stream("arm7/arm", 2.0).is_err(), "no snapshot yet");
+    assert!(s.add_stream("arm7/arm").is_err(), "no snapshot yet");
     s.set_state(&codec::encode_state(&snapshot(1, Vec::new())))
         .unwrap();
-    s.set_clock("web-1", 0.0, 0.1);
-    let decl = s.add_stream("arm7/arm", 2.0).unwrap();
-    assert_eq!(get(&decl, "kind").as_string().as_deref(), Some("f64"));
-    assert_eq!(get(&decl, "class").as_string().as_deref(), Some("state"));
-    assert_eq!(get(&decl, "index").as_f64(), Some(0.0));
-    for n in 0..10_u64 {
-        let seq = if n >= 5 { n + 3 } else { n + 1 };
-        let t = T0 + n as f64;
-        assert_eq!(
-            s.push(sample_frame(0, &joints(seq, t, 0.5)), t + 0.25)
-                .unwrap(),
-            1
-        );
-    }
-    assert_eq!(s.seq(), 12.0);
-    assert!((s.latency_ms() - 0.2).abs() < 1e-3);
-    assert!((s.age_ms() - 0.25).abs() < 1e-3);
-    let values = s.data_f64().unwrap();
-    assert_eq!(values.length(), 14);
-    assert_eq!(values.get_index(3), 3.5);
-    let into = Float64Array::new_with_length(32);
-    assert_eq!(s.data_f64_into(&into).unwrap(), 14);
-    assert_eq!(into.get_index(13), 13.5);
-    let st = s.stats(0);
-    assert_eq!(get(&st, "received").as_f64(), Some(10.0));
-    assert_eq!(get(&st, "lost").as_f64(), Some(2.0));
-    assert_eq!(get(&st, "late_pct").as_f64(), Some(0.0));
-    assert_eq!(
-        s.push(sample_frame(0, &joints(12, T0, 0.0)), T0).unwrap(),
-        0
-    );
-    assert_eq!(get(&s.stats(0), "out_of_order").as_f64(), Some(1.0));
-    assert!(!s.is_stale(0, T0 + 9.0 + 40.0));
-    assert!(s.is_stale(0, T0 + 9.0 + 60.0));
-}
-
-#[wasm_bindgen_test]
-fn garbage_and_misfits_are_errors_or_counts_never_panics() {
-    let mut s = Streams::new();
-    assert!(s.set_state(&[0xff, 0xff, 0xff]).is_err());
-    s.set_state(&codec::encode_state(&snapshot(1, Vec::new())))
+    s.set_clock(0.0);
+    s.add_stream("arm7/arm").unwrap();
+    let sample = s
+        .decode(sample_frame(0, &joints(2, T0, 0.5)), T0 + 0.25)
         .unwrap();
-    s.add_stream("arm7/arm", 2.0).unwrap();
-    assert!(s.push(vec![0xff, 0xff, 0xff], T0).is_err());
-    assert!(
-        s.push(vec![frame::SAMPLE, 0, 0, 0, 0, 0, 0xff, 0xff], T0)
-            .is_err()
-    );
-    assert!(s.push(vec![], T0).is_err());
-    assert_eq!(s.push(sample_frame(9, &joints(1, T0, 0.0)), T0).unwrap(), 0);
-    let mut short = joints(1, T0, 0.0);
+    assert_eq!(get(&sample, "seq").as_f64(), Some(2.0));
+    assert_eq!(get(&sample, "capturedAt").as_f64(), Some(T0));
+    assert!((get(&sample, "ageMs").as_f64().unwrap() - 0.25).abs() < 1e-3);
+    assert_eq!(text(&sample, "format"), "numbers");
+    let values: Float64Array = get(&sample, "data").into();
+    assert_eq!((values.length(), values.get_index(3)), (14, 3.5));
+    s.set_clock(5.0);
+    let shifted = s.decode(sample_frame(0, &joints(3, T0, 0.5)), T0).unwrap();
+    assert_eq!(get(&shifted, "capturedAt").as_f64(), Some(T0 - 5.0));
+
+    let mut short = joints(4, T0, 0.0);
     short.payload = Bytes::from_static(&[0; 8]);
-    assert_eq!(s.push(sample_frame(0, &short), T0).unwrap(), 0);
-    assert_eq!(get(&s.stats(0), "malformed").as_f64(), Some(1.0));
-    assert!(s.data_f64().is_err());
-    let mut c = ControlSession::new();
-    assert!(c.on_frame(vec![], T0).is_err());
-    assert!(c.on_frame(vec![frame::STATE, 0xff, 0xff], T0).is_err());
-    assert!(c.on_frame(vec![0x7f, 1, 2], T0).is_err());
-    assert!(c.set_participant("not an id").is_err());
+    for refused in [
+        sample_frame(0, &joints(2, T0, 0.0)),
+        sample_frame(0, &short),
+        sample_frame(9, &joints(1, T0, 0.0)),
+    ] {
+        assert!(s.decode(refused, T0).unwrap().is_undefined());
+    }
 }
 
 #[wasm_bindgen_test]
-fn frames_copy_into_pooled_buffers_and_applied_samples_carry_the_edge_mode() {
+fn images_and_applied_samples_carry_their_format_and_mode() {
     let mut s = Streams::new();
     s.set_state(&codec::encode_state(&snapshot(1, Vec::new())))
         .unwrap();
-    let decl = s.add_stream("arm7/scene/cam", 2.0).unwrap();
-    assert_eq!(get(&decl, "class").as_string().as_deref(), Some("bulk"));
-    assert_eq!(get(&decl, "kind").as_string().as_deref(), Some("jpeg"));
-    let jpeg: Vec<u8> = (0..50_000_u32).map(|i| (i % 251) as u8).collect();
-    let cam = Sample {
-        channel: ChannelId(30),
-        epoch: Epoch(1),
-        seq: 1,
-        capture_ns: 0,
-        publish_ns: 0,
-        tick: 0,
-        payload: Bytes::from(jpeg),
-        applied: None,
-    };
-    assert_eq!(s.push(sample_frame(0, &cam), T0).unwrap(), 1);
-    assert_eq!((s.width(), s.height()), (640, 480));
-    let small = Uint8Array::new_with_length(1000);
-    assert!(s.data_into(&small).is_err());
-    let pool = Uint8Array::new_with_length(64 * 1024);
-    assert_eq!(s.data_into(&pool).unwrap(), 50_000);
-    assert_eq!(pool.get_index(49_999), (49_999 % 251) as u8);
-
-    s.add_stream("arm7/arm/_applied", 2.0).unwrap();
+    s.add_stream("arm7/scene/cam").unwrap();
+    s.add_stream("arm7/arm/_applied").unwrap();
+    let mut cam = joints(1, T0, 0.0);
+    cam.channel = ChannelId(30);
+    cam.payload = Bytes::from(vec![7_u8; 50_000]);
+    let image = s.decode(sample_frame(0, &cam), T0).unwrap();
+    assert_eq!(text(&image, "format"), "jpeg");
+    assert_eq!(get(&image, "width").as_f64(), Some(640.0));
+    assert_eq!(Uint8Array::from(get(&image, "data")).length(), 50_000);
     let mut applied = joints(1, T0, 1.0);
     applied.channel = ChannelId(11);
     applied.payload = applied.payload.slice(..32);
@@ -263,244 +212,157 @@ fn frames_copy_into_pooled_buffers_and_applied_samples_carry_the_edge_mode() {
         action_index: 0,
         reason: ReasonCode::Unspecified,
     });
-    assert_eq!(s.push(sample_frame(1, &applied), T0).unwrap(), 1);
-    assert_eq!(s.applied_mode(), "hold");
-    assert_eq!(s.applied_token(), 5.0);
-    assert_eq!(s.data_f64().unwrap().length(), 7);
-}
-
-fn attached() -> ControlSession {
-    let mut c = ControlSession::new();
-    assert!(c.heartbeat(T0).is_none(), "no heartbeat before the hello");
-    c.set_participant("web-1").unwrap();
-    let ev = c
-        .on_frame(
-            frame::tagged(frame::STATE, &codec::encode_state(&snapshot(1, Vec::new()))),
-            T0,
-        )
-        .unwrap();
-    assert_eq!(get(&ev, "mode").as_string().as_deref(), Some("active"));
-    let hb = c.heartbeat(T0).unwrap();
-    assert_eq!(hb[0], frame::HEARTBEAT);
-    let hb = codec::decode_heartbeat(&hb[1..]).unwrap();
-    assert_eq!(hb.participant, id("web-1"));
-    let t1 = hb.t1_ns;
-    let echo = HeartbeatEcho {
-        seq: hb.seq,
-        t1_ns: t1,
-        t2_ns: t1 + 2 * MS + 100_000,
-        t3_ns: t1 + 2 * MS + 110_000,
-        epoch: Epoch(1),
-    };
-    let ev = c
-        .on_frame(
-            frame::tagged(frame::ECHO, &codec::encode_echo(&echo)),
-            T0 + 0.21,
-        )
-        .unwrap();
-    assert_eq!(get(&ev, "ours").as_bool(), Some(true));
-    let foreign = HeartbeatEcho { t1_ns: 7, ..echo };
-    let ev = c
-        .on_frame(
-            frame::tagged(frame::ECHO, &codec::encode_echo(&foreign)),
-            T0 + 0.3,
-        )
-        .unwrap();
-    assert_eq!(get(&ev, "ours").as_bool(), Some(false));
-    let clock = c.clock(T0 + 0.3);
-    let offset = get(&clock, "offset_ms").as_f64().unwrap();
-    assert!((offset - 2.0).abs() < 1e-3, "offset {offset}");
-    let next = codec::decode_heartbeat(&c.heartbeat(T0 + 50.0).unwrap()[1..]).unwrap();
-    assert_eq!(next.previous.map(|p| p.seq), Some(hb.seq));
-    c
-}
-
-fn grant(
-    c: &mut ControlSession,
-    path: &str,
-    channel: u32,
-    token: u64,
-    expires_ns: i64,
-    revision: u64,
-    held: &[Lease],
-) {
-    let req = c.request_lease(path, f64::NAN, T0 + 1.0).unwrap();
-    assert_eq!(req[0], frame::REQUEST);
-    let rid = frame::read_id(&req).unwrap();
-    let request = codec::decode_request(&req[5..]).unwrap();
-    assert_eq!(request.from, id("web-1"));
-    assert!(matches!(
-        request.command,
-        Command::GrantLease { ref channels, binding, .. } if channels == &[ChannelId(channel)] && binding == Fingerprint::from(0xabcd)
-    ));
-    let granted = lease(channel, "web-1", token, expires_ns);
-    let reply = CtlReply {
-        request_id: 0,
-        result: Ok(()),
-        state: snapshot(
-            revision,
-            held.iter().cloned().chain([granted.clone()]).collect(),
-        ),
-        leases: vec![granted],
-        keys: Vec::new(),
-    };
-    let ev = c
-        .on_frame(
-            frame::with_id(frame::REPLY, rid, &codec::encode_reply(&reply)),
-            T0 + 1.5,
-        )
-        .unwrap();
-    assert_eq!(
-        get(&ev, "event").as_string().as_deref(),
-        Some("grant"),
-        "{ev:?}"
-    );
-    assert_eq!(get(&ev, "token").as_f64(), Some(token as f64));
-    assert_eq!(
-        get(&ev, "priority").as_string().as_deref(),
-        Some("operator")
-    );
+    let applied = s.decode(sample_frame(1, &applied), T0).unwrap();
+    assert_eq!(text(&applied, "mode"), "hold");
 }
 
 #[wasm_bindgen_test]
-fn clock_lease_chunks_and_fencing() {
+fn garbage_is_an_error_never_a_panic() {
+    let mut s = Streams::new();
+    assert!(s.set_state(&[0xff; 3]).is_err());
+    s.set_state(&codec::encode_state(&snapshot(1, Vec::new())))
+        .unwrap();
+    s.add_stream("arm7/arm").unwrap();
+    for bytes in [
+        vec![],
+        vec![0xff; 3],
+        vec![frame::SAMPLE, 0, 0, 0, 0, 0, 0xff, 0xff],
+    ] {
+        assert!(s.decode(bytes, T0).is_err());
+    }
+    let mut c = ControlSession::new();
+    for bytes in [vec![], vec![frame::STATE, 0xff, 0xff], vec![0x7f, 1, 2]] {
+        assert!(c.on_frame(bytes, T0).is_err());
+    }
+    assert!(c.set_participant("not an id").is_err());
+    assert!(c.request_lease("arm7/arm", T0).is_err(), "not connected");
+}
+
+/// A session attached as `web-1`, its clock 2 ms behind the host's.
+fn attached() -> ControlSession {
+    let mut c = ControlSession::new();
+    assert!(c.heartbeat(T0).is_err(), "no heartbeat before the hello");
+    c.set_participant("web-1").unwrap();
+    let state = codec::encode_state(&snapshot(1, Vec::new()));
+    let event = c.on_frame(control_frame(frame::STATE, &state), T0).unwrap();
+    assert_eq!(text(&event, "mode"), "active");
+    assert_eq!(get(&event, "bound").as_bool(), Some(true));
+    assert!(c.offset_ms(T0).is_nan());
+    let sent = c.heartbeat(T0).unwrap();
+    let sent = codec::decode_heartbeat(&sent[1..]).unwrap();
+    let t1_ns = sent.t1_ns;
+    let echo = HeartbeatEcho {
+        seq: sent.seq,
+        t1_ns,
+        t2_ns: t1_ns + 2 * MS + 100_000,
+        t3_ns: t1_ns + 2 * MS + 110_000,
+        epoch: Epoch(1),
+    };
+    let foreign = HeartbeatEcho { t1_ns: 7, ..echo };
+    for (echo, known) in [(foreign, false), (echo, true)] {
+        let bytes = control_frame(frame::ECHO, &codec::encode_echo(&echo));
+        c.on_frame(bytes, T0 + 0.21).unwrap();
+        assert_eq!(!c.offset_ms(T0).is_nan(), known);
+    }
+    assert!((c.offset_ms(T0) - 2.0).abs() < 1e-3);
+    let next = codec::decode_heartbeat(&c.heartbeat(T0 + 50.0).unwrap()[1..]).unwrap();
+    assert_eq!(next.previous.map(|p| p.seq), Some(sent.seq));
+    c
+}
+
+fn command(request: &[u8]) -> Command {
+    codec::decode_request(&request[5..]).unwrap().command
+}
+
+fn grant(c: &mut ControlSession, path: &str, granted: Lease, held: &[Lease], revision: u64) {
+    let request = c.request_lease(path, T0 + 1.0).unwrap();
+    assert!(matches!(
+        command(&request),
+        Command::GrantLease { ref channels, binding, .. }
+            if channels == &[granted.channel] && binding == Fingerprint::from(0xabcd)
+    ));
+    let leases = held.iter().cloned().chain([granted.clone()]).collect();
+    let reply = CtlReply {
+        request_id: 0,
+        result: Ok(()),
+        state: snapshot(revision, leases),
+        leases: vec![granted],
+        keys: Vec::new(),
+    };
+    let id = frame::read_id(&request).unwrap();
+    let bytes = frame::with_id(frame::REPLY, id, &codec::encode_reply(&reply));
+    let event = c.on_frame(bytes, T0 + 1.5).unwrap();
+    assert_eq!(get(&event, "request").as_f64(), Some(f64::from(id)));
+    assert!(get(&event, "error").is_undefined());
+    assert!(c.holds(path, T0 + 2.0));
+}
+
+#[wasm_bindgen_test]
+fn a_command_is_timed_in_the_session_clock_and_a_lapsed_lease_sends_none() {
     let mut c = attached();
-    assert!(
-        c.command("arm7/arm", &[0.1; 7], 10.0, T0 + 1.0).is_err(),
-        "no lease"
-    );
-    assert!(
-        c.request_lease("arm7/scene/cam", f64::NAN, T0).is_err(),
-        "not commandable"
-    );
+    assert!(c.command("arm7/arm", &[0.1; 7], 10.0, T0).is_err());
     let expires = (T0 as i64) * MS + 1_000 * MS;
-    grant(&mut c, "arm7/arm", 10, 42, expires, 2, &[]);
-    assert_eq!(c.lease_state("arm7/arm", T0 + 2.0), "held");
-    let chunk = c.command("arm7/arm", &[0.1; 7], 10.0, T0 + 2.0).unwrap();
-    assert_eq!(chunk[0], frame::CHUNK);
-    let chunk = codec::decode_chunk(Bytes::from(chunk).slice(1..)).unwrap();
+    grant(&mut c, "arm7/arm", lease(10, "web-1", 42, expires), &[], 2);
+    let sent = c.command("arm7/arm", &[0.1; 7], 10.0, T0 + 2.0).unwrap();
+    assert_eq!(sent[0], frame::CHUNK);
+    let chunk = codec::decode_chunk(Bytes::from(sent).slice(1..)).unwrap();
     assert_eq!(
         (chunk.lease_token, chunk.count, chunk.source.as_str()),
         (LeaseToken(42), 2, "web-1")
     );
     assert_eq!(chunk.binding, Fingerprint::from(0xabcd));
-    assert_eq!(
-        chunk.actions.len(),
-        64,
-        "two 32-byte actions (7 f32, 8-aligned)"
-    );
+    assert_eq!(chunk.actions.len(), 64, "two actions of 7 f32, 8-aligned");
     assert_eq!(chunk.dt_ns, 10 * MS as u64);
     assert!((chunk.t0_ns - ((T0 + 2.0) as i64 * MS + 2 * MS)).abs() < 1_000);
-    assert!(
-        c.command("arm7/arm", &[0.1; 3], 10.0, T0 + 2.0).is_err(),
-        "wrong value count"
-    );
-    let remaining = c.lease_remaining_ms("arm7/arm", T0 + 2.0);
-    assert!(remaining > 900.0 && remaining < 998.0, "{remaining}");
-    assert!(
-        c.command("arm7/arm", &[0.1; 7], 10.0, T0 + 1_000.0)
-            .is_err()
-    );
-    assert_eq!(c.lease_state("arm7/arm", T0 + 1_000.0), "expired");
-    let late = snapshot(3, vec![lease(10, "web-1", 42, expires + 9_000 * MS)]);
-    c.on_frame(
-        frame::tagged(frame::STATE, &codec::encode_state(&late)),
-        T0 + 1_001.0,
-    )
-    .unwrap();
-    assert_eq!(c.lease_state("arm7/arm", T0 + 1_001.0), "expired");
-    let out: Array = c
-        .command_with_token("arm7/arm", &[0.0; 7], 41.0, T0 + 1_001.0)
-        .unwrap();
-    let verdict = out.get(1).as_string().unwrap();
-    assert!(
-        verdict.contains("t41") && verdict.contains("fenced"),
-        "{verdict}"
-    );
-    let release = c.release("arm7/arm").unwrap().unwrap();
-    let request = codec::decode_request(&release[5..]).unwrap();
-    assert_eq!(
-        request.command,
-        Command::ReleaseLease {
-            channels: vec![ChannelId(10)],
-            token: LeaseToken(42),
-            to: None,
-        }
-    );
-    assert_eq!(c.lease_state("arm7/arm", T0 + 1_002.0), "idle");
+    assert_eq!(chunk.valid_until_ns, chunk.t0_ns + 20 * MS);
+    assert!(c.command("arm7/arm", &[0.1; 3], 10.0, T0 + 2.0).is_err());
+
+    assert!(c.expired(T0 + 500.0).is_empty());
+    let late = T0 + 1_000.0;
+    assert!(c.command("arm7/arm", &[0.1; 7], 10.0, late).is_err());
+    assert_eq!(c.expired(late), ["arm7/arm"], "the host may still list it");
+    assert!(!c.holds("arm7/arm", late));
 }
 
 #[wasm_bindgen_test]
-fn leases_on_two_parts_are_independent_and_preemption_and_forget_end_them() {
+fn a_lease_ends_when_preempted_released_or_forgotten() {
     let mut c = attached();
     let expires = (T0 as i64) * MS + 10_000 * MS;
-    grant(&mut c, "arm7/arm", 10, 7, expires, 2, &[]);
-    grant(
-        &mut c,
-        "arm7/gripper",
-        20,
-        8,
-        expires,
-        3,
-        &[lease(10, "web-1", 7, expires)],
+    let (arm, grip) = (
+        lease(10, "web-1", 7, expires),
+        lease(20, "web-1", 8, expires),
     );
-    assert_eq!(c.lease_state("arm7/arm", T0 + 2.0), "held");
-    assert_eq!(c.lease_paths().len(), 2);
-    let g = c.command("arm7/gripper", &[0.5], 20.0, T0 + 2.0).unwrap();
-    let g = codec::decode_chunk(Bytes::from(g).slice(1..)).unwrap();
-    assert_eq!((g.channel, g.lease_token), (ChannelId(20), LeaseToken(8)));
-    let mut supervisor = lease(10, "supervisor", 9, expires);
-    supervisor.priority = PriorityClass::Safety;
-    let next = snapshot(4, vec![supervisor, lease(20, "web-1", 8, expires)]);
-    let ev = c
-        .on_frame(
-            frame::tagged(frame::STATE, &codec::encode_state(&next)),
-            T0 + 3.0,
-        )
+    grant(&mut c, "arm7/arm", arm.clone(), &[], 2);
+    grant(&mut c, "arm7/gripper", grip.clone(), &[arm], 3);
+    let mut taken = lease(10, "supervisor", 9, expires);
+    taken.priority = PriorityClass::Safety;
+    let state = codec::encode_state(&snapshot(4, vec![taken, grip]));
+    let event = c
+        .on_frame(control_frame(frame::STATE, &state), T0 + 3.0)
         .unwrap();
-    let changes: Array = get(&ev, "changes").into();
-    let revoked = (0..changes.length())
-        .map(|i| changes.get(i))
-        .find(|ch| get(ch, "change").as_string().as_deref() == Some("revoked"))
-        .expect("a revocation");
-    assert_eq!(
-        get(&revoked, "path").as_string().as_deref(),
-        Some("arm7/arm")
-    );
-    assert!(
-        get(&revoked, "reason")
-            .as_string()
-            .unwrap()
-            .contains("preempted by supervisor")
-    );
-    assert_eq!(c.lease_state("arm7/arm", T0 + 3.0), "revoked");
-    assert_eq!(c.lease_state("arm7/gripper", T0 + 3.0), "held");
-    let status = c.status("arm7/arm").unwrap();
-    assert_eq!(
-        get(&status, "holder").as_string().as_deref(),
-        Some("supervisor")
-    );
-    assert_eq!(
-        get(&status, "priority").as_string().as_deref(),
-        Some("safety")
-    );
-    assert_eq!(c.forget("arm7/gripper"), 8.0);
-    assert!(c.command("arm7/gripper", &[0.0], 20.0, T0 + 4.0).is_err());
-    assert_eq!(c.lease_state("arm7/gripper", T0 + 4.0), "idle");
-}
-
-#[wasm_bindgen_test]
-fn refusals_and_verbs_answer_with_the_host_state() {
-    let mut c = attached();
-    let req = c.request_lease("arm7/arm", 500.0, T0 + 1.0).unwrap();
-    let rid = frame::read_id(&req).unwrap();
+    let revoked = list(&event, "revoked");
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(text(&revoked[0], "path"), "arm7/arm");
+    assert!(text(&revoked[0], "reason").contains("preempted by supervisor"));
+    assert_eq!(text(&list(&event, "parts")[0], "holder"), "supervisor");
+    assert!(c.holds("arm7/gripper", T0 + 3.0));
+    let release = c.release("arm7/gripper").unwrap().unwrap();
     assert!(matches!(
-        codec::decode_request(&req[5..]).unwrap().command,
-        Command::GrantLease {
-            ttl_ns: Some(500_000_000),
+        command(&release),
+        Command::ReleaseLease {
+            token: LeaseToken(8),
             ..
         }
     ));
+    assert!(c.command("arm7/gripper", &[0.0], 20.0, T0 + 4.0).is_err());
+    c.forget("arm7/arm");
+    assert!(c.lease_paths().is_empty());
+}
+
+#[wasm_bindgen_test]
+fn a_refusal_carries_its_code_and_each_verb_its_command() {
+    let mut c = attached();
+    let request = c.request_lease("arm7/arm", T0 + 1.0).unwrap();
     let reply = CtlReply {
         request_id: 0,
         result: Err(CtlError::new(CtlStatus::LeaseBusy, "held by safety")),
@@ -508,34 +370,42 @@ fn refusals_and_verbs_answer_with_the_host_state() {
         leases: Vec::new(),
         keys: Vec::new(),
     };
-    let ev = c
-        .on_frame(
-            frame::with_id(frame::REPLY, rid, &codec::encode_reply(&reply)),
-            T0 + 2.0,
-        )
-        .unwrap();
-    assert_eq!(get(&ev, "event").as_string().as_deref(), Some("refused"));
-    assert!(
-        get(&ev, "reason")
-            .as_string()
-            .unwrap()
-            .contains("held by safety")
-    );
-    assert_eq!(c.lease_state("arm7/arm", T0 + 2.0), "refused");
-    let arm = c.verb("arm", "").unwrap();
+    let id = frame::read_id(&request).unwrap();
+    let bytes = frame::with_id(frame::REPLY, id, &codec::encode_reply(&reply));
+    let event = c.on_frame(bytes, T0 + 2.0).unwrap();
+    assert_eq!(text(&event, "error"), "held by safety");
+    assert_eq!(text(&event, "code"), "LeaseBusy");
+    assert!(!c.holds("arm7/arm", T0 + 2.0));
+    assert!(c.lease_paths().is_empty());
+
+    assert_eq!(command(&c.verb("arm", "").unwrap()), Command::Arm);
+    assert_eq!(command(&c.verb("disarm", "").unwrap()), Command::Disarm);
     assert_eq!(
-        codec::decode_request(&arm[5..]).unwrap().command,
-        Command::Arm
+        command(&c.verb("rearm", "arm7").unwrap()),
+        Command::Rearm {
+            robot: ParticipantId::new("arm7").unwrap()
+        }
     );
+    let estop = command(&c.verb("estop", "smoke").unwrap());
+    assert!(matches!(estop, Command::Estop { reason, .. } if reason == "smoke"));
     assert!(c.verb("launch", "").is_err());
-    let decls = c.declarations();
-    let controls: Array = get(&decls, "controls").into();
-    assert_eq!(controls.length(), 2);
-    assert_eq!(get(&controls.get(0), "bound").as_bool(), Some(true));
-    let streams: Array = get(&decls, "streams").into();
-    assert_eq!(
-        streams.length(),
-        5,
-        "arm, its applied stream, gripper, its applied stream, cam"
-    );
+}
+
+#[wasm_bindgen_test]
+fn a_part_says_how_it_is_read_and_commanded() {
+    let event = {
+        let mut c = ControlSession::new();
+        let state = codec::encode_state(&snapshot(1, Vec::new()));
+        c.on_frame(control_frame(frame::STATE, &state), T0).unwrap()
+    };
+    let parts = list(&event, "parts");
+    let paths: Vec<String> = parts.iter().map(|p| text(p, "path")).collect();
+    assert_eq!(paths, ["arm7/arm", "arm7/gripper", "arm7/scene/cam"]);
+    let bulk: Vec<_> = parts.iter().map(|p| get(p, "bulk").as_bool()).collect();
+    assert_eq!(bulk, [Some(false), Some(false), Some(true)]);
+    let vel = &list(&parts[0], "fields")[1];
+    assert_eq!(text(vel, "name"), "vel");
+    assert_eq!(get(vel, "offset").as_f64(), Some(7.0));
+    assert_eq!(text(&get(&parts[0], "command"), "mode"), "position");
+    assert!(get(&parts[2], "command").is_undefined());
 }

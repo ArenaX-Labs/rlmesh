@@ -14,6 +14,7 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "declaration": true,
+    "paths": { "rlmesh": ["./src/browser.ts"] },
     "outDir": "dist",
     "rootDir": ".."
   },

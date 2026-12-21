@@ -1,86 +1,71 @@
-// A bounded async queue: the producer never blocks; when full, the oldest item is dropped and counted.
-
-export interface Subscription<T> extends AsyncIterableIterator<T>, AsyncDisposable {
-  /** Items dropped because the consumer fell more than `maxQueue` behind. */
-  readonly dropped: number;
-  readonly queued: number;
-  readonly closed: boolean;
-  close(): void;
-}
-
-export class BoundedQueue<T> implements Subscription<T> {
+/**
+ * Samples as an async iterator. A reader that falls behind loses the oldest, counted in `dropped`. The
+ * loop ends when you close it, or its robot leaves. It throws when the session fails or ends.
+ */
+export class Subscription<T> implements AsyncIterableIterator<T>, AsyncDisposable {
+  dropped = 0;
   private items: T[] = [];
-  private head = 0;
-  private waiter: ((r: IteratorResult<T>) => void) | null = null;
-  private _dropped = 0;
-  private _closed = false;
+  private waiting?: (r: IteratorResult<T>) => void;
+  private reject?: (e: Error) => void;
+  private done = false;
+  private error?: Error;
 
-  constructor(
-    readonly maxQueue: number,
-    private onClose: () => void = () => {},
-  ) {
-    if (!(maxQueue >= 1)) throw new RangeError('maxQueue must be >= 1');
-  }
+  /** @internal */
+  constructor(private readonly maxQueue: number, private readonly onClose: () => void, private readonly onDrop: (item: T) => void = () => {}) {}
 
-  get dropped() {
-    return this._dropped;
-  }
-  get queued() {
-    return this.items.length - this.head;
-  }
-  get closed() {
-    return this._closed;
-  }
-
-  push(v: T) {
-    if (this._closed) return;
-    if (this.waiter) {
-      const w = this.waiter;
-      this.waiter = null;
-      w({ value: v, done: false });
-      return;
+  /** @internal */
+  push(value: T) {
+    if (this.done) return;
+    if (this.waiting) {
+      const waiting = this.waiting;
+      this.waiting = undefined;
+      return waiting({ value, done: false });
     }
-    this.items.push(v);
-    if (this.queued > this.maxQueue) {
-      this.head++;
-      this._dropped++;
-    }
-    if (this.head > 1024 && this.head * 2 > this.items.length) {
-      this.items = this.items.slice(this.head);
-      this.head = 0;
+    if (this.items.push(value) > this.maxQueue) {
+      this.onDrop(this.items.shift()!);
+      this.dropped++;
     }
   }
 
   next(): Promise<IteratorResult<T>> {
-    if (this.queued > 0) {
-      const v = this.items[this.head++] as T;
-      return Promise.resolve({ value: v, done: false });
+    if (this.items.length) return Promise.resolve({ value: this.items.shift()!, done: false });
+    if (this.error) {
+      const error = this.error;
+      this.error = undefined;
+      return Promise.reject(error);
     }
-    if (this._closed) return Promise.resolve({ value: undefined, done: true });
-    return new Promise((r) => (this.waiter = r));
-  }
-
-  return(): Promise<IteratorResult<T>> {
-    this.close();
-    return Promise.resolve({ value: undefined, done: true });
+    if (this.done) return Promise.resolve({ value: undefined, done: true });
+    return new Promise((resolve, reject) => {
+      this.waiting = resolve;
+      this.reject = reject;
+    });
   }
 
   close() {
-    if (this._closed) return;
-    this._closed = true;
-    this.items = [];
-    this.head = 0;
+    if (this.done) return;
+    this.done = true;
+    this.items.splice(0).forEach(this.onDrop);
     this.onClose();
-    const w = this.waiter;
-    this.waiter = null;
-    w?.({ value: undefined, done: true });
+    this.waiting?.({ value: undefined, done: true });
   }
 
-  [Symbol.asyncIterator]() {
-    return this;
+  /** @internal The session failed: the reader's loop throws once it has read what it had. */
+  fail(error: Error) {
+    if (this.done) return;
+    this.done = true;
+    this.onClose();
+    if (this.waiting) this.reject!(error);
+    else this.error = error;
   }
 
+  async return(): Promise<IteratorResult<T>> {
+    this.close();
+    return { value: undefined, done: true };
+  }
   async [Symbol.asyncDispose]() {
     this.close();
+  }
+  [Symbol.asyncIterator]() {
+    return this;
   }
 }

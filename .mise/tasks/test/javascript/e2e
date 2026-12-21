@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run javascript's Node recovery tests (wasm traps, a gateway kill) against the example robot and a real gateway (local only, not CI)"
+#MISE description="Run the browser client under Node against a real gateway, the example robot and a Node robot (local only, not CI)"
 #MISE dir="{{ config_root }}"
 #MISE depends=["build:javascript"]
 

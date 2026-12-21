@@ -43,7 +43,7 @@ if (demo) {
   const web = '../examples/javascript/web';
   rmSync(`${web}/dist`, { recursive: true, force: true });
   mkdirSync(`${web}/dist`);
-  await esbuild.build({ ...common, minify: true, entryPoints: [`${web}/main.ts`], outfile: `${web}/dist/main.js`, platform: 'browser' });
+  await esbuild.build({ ...common, minify: true, entryPoints: [`${web}/main.ts`], outfile: `${web}/dist/main.js`, platform: 'browser', alias: { rlmesh: './dist/browser.js' } });
   await esbuild.build({ ...worker, minify: true, outfile: `${web}/dist/worker.js` });
   cpSync(`${web}/index.html`, `${web}/dist/index.html`);
   cpSync('pkg/rlmesh_bg.wasm', `${web}/dist/rlmesh_bg.wasm`);

@@ -1,133 +1,187 @@
-# The browser binding and its gateway
+# Robots in a page
 
-Status: unreleased. A release of RLMesh has no browser support. It is fenced
-behind the `gateway` cargo feature of `rlmesh-session` and `rlmesh-cli`:
+Status: unreleased. The browser client needs `rlmesh-gateway`, which is behind the
+`gateway` cargo feature. CI builds and tests the gateway, not this client. Build both
+from source to try them. The API may change.
 
-- CI builds and tests the Rust side in its fenced test pass. That covers
-  `rlmesh-gateway`, the browser token store and `rlmesh pair --browser`.
-- CI does not build or test the wasm module or the `rlmesh` npm package
-  (`javascript`), and the release workflow does not publish them.
-  They may lag the Python API.
+A page watches a robot, and takes it over from the model that drives it. This one
+shows the camera, a slider for each joint and an emergency stop:
 
-Build from source to try it. The API may change.
+```ts
+// Watch a robot and take its arm: the camera, one slider per joint, and an emergency stop.
+import { connect, type Lease } from "rlmesh";
 
-A browser page cannot open a v2 session's own transport: it has no raw TCP
-or UDP, so neither Zenoh nor gRPC can run there. The browser binding is
-three pieces instead:
+const ARM = "arm7/arm";
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-- **The sans-IO core in wasm.** `javascript/wasm` (`rlmesh-wasm`) wraps `rlmesh-protocol`
-  (the v2 wire and the state machines: the clock
-  offset estimator, the holder side of a lease, the receive rules) with
-  wasm-bindgen. One wasm Module is compiled once and instantiated in three
-  Workers.
-- **The browser's own WebSockets**, one per traffic class: `/control`,
-  `/state` and `/bulk`, each in its own Worker, so a camera can only slow its
-  own socket and the main thread never decodes a sample.
-- **`rlmesh-gateway`**, a session participant on the session's own
-  transport. It is not an authority of its own: the session host still
-  grants, renews and lapses every lease.
+const session = await connect(undefined, { priority: "operator" });
+let lease: Lease | undefined;
 
+const joints = session.parts.get(ARM)!.command!.fields[0]!.length;
+const sliders = Array.from({ length: joints }, () => {
+  const slider = Object.assign(document.createElement("input"), {
+    type: "range",
+    min: "-1.5",
+    max: "1.5",
+    step: "0.01",
+  });
+  slider.oninput = () =>
+    lease?.drive(
+      sliders.map((s) => s.valueAsNumber),
+      { hz: 100 },
+    );
+  $("joints").append(slider);
+  return slider;
+});
+
+$("take").onclick = async () => {
+  if (lease?.active) return lease.release();
+  $<HTMLButtonElement>("take").disabled = true;
+  try {
+    lease = await session.lease(ARM);
+  } catch (e) {
+    $("status").textContent = String(e);
+    return;
+  } finally {
+    $<HTMLButtonElement>("take").disabled = false;
+  }
+  lease.drive(
+    sliders.map((s) => s.valueAsNumber),
+    { hz: 100 },
+  );
+  show();
+  $("status").textContent += `, given up: ${(await lease.ended).reason}`;
+  show();
+};
+$("stop").onclick = () =>
+  session.estop("the page").catch((e) => ($("status").textContent = `NOT STOPPED: ${e.message}`));
+
+function show() {
+  $("take").textContent = lease?.active ? "Give it back" : "Take the arm";
+  $("status").textContent =
+    `${session.connected ? session.mode : "reconnecting"}, held by ${session.parts.get(ARM)?.holder ?? "nobody"}`;
+}
+session.onChange(show);
+show();
+
+void (async () => {
+  const canvas = $<HTMLCanvasElement>("camera");
+  for await (const { image } of session.subscribe("arm7/scene/cam")) {
+    if (!image) continue;
+    canvas.width = image.width;
+    canvas.height = image.height;
+    canvas.getContext("2d")!.drawImage(image, 0, 0);
+    image.close();
+  }
+})();
+
+// The sliders follow the arm until you hold it.
+for await (const { data } of session.subscribe(ARM, { maxQueue: 1 })) {
+  if (!lease?.active) sliders.forEach((s, i) => (s.valueAsNumber = data[i]!));
+}
 ```
- browser                                   rlmesh-gateway                          session (Zenoh, per class)
- ┌──────────────────────────────┐          ┌───────────────────────────────┐       ┌───────────────────────┐
- │ main thread: rlmesh API      │          │ /control: one participant per │──ctl──│ session host          │
- │  control Worker (wasm) ──────┼─/control─│  connection (hello → attach), │──hb───│  (authority, leases,  │
- │   heartbeats, leases, chunks │          │  heartbeats and chunks as sent│──c/───│   clock mappings)     │
- │  state Worker (wasm) ────────┼─/state───│ /state, /bulk: samples as     │──d/───│ robot (session edge)  │
- │  bulk Worker (wasm) ─────────┼─/bulk────│  published, tagged per sub    │       │  publishers, edges    │
- └──────────────────────────────┘          └───────────────────────────────┘       └───────────────────────┘
+
+`index.html`:
+
+```html
+<!doctype html>
+<meta charset="utf-8" />
+<title>arm7</title>
+<style>
+  body {
+    font: 16px system-ui;
+    max-width: 640px;
+    margin: 2rem auto;
+  }
+  canvas,
+  input {
+    width: 100%;
+  }
+</style>
+<canvas id="camera"></canvas>
+<p id="status">connecting</p>
+<div id="joints"></div>
+<button id="take">Take the arm</button>
+<button id="stop">Emergency stop</button>
+<script type="module" src="main.js"></script>
 ```
 
-## What the browser is to the session
+Build and open it with `mise run demo:web`, which runs an example robot and prints
+the page's link. The page's token is in the link, and `connect()` finds it. From
+another origin, or in Node, pass both: `connect(url, { token })`.
 
-Each control connection is a participant of its own, attached with its
-token's credential (see the security model): the gateway runs a separate
-handshake for it and seals and opens for it, so the wasm holds no keys. On
-the hello (`{"type": "hello", "priority": "model"}`) the gateway attaches a
-controller at that class (capped by `--max-priority`, `model` by default,
-and by the host at the token's device's cap; a page that takes over from a
-model asks for `operator`, which the gateway must allow with
-`--max-priority operator`), declares an identity binding over every
-commandable part, and answers with the participant id. `"observer"`
-attaches one that takes no leases. Each data connection reads through an
-observer of its own under the same credential, so the host hands it only
-the stream keys the token's device may read. From then on:
+## Read a part
 
-- **Leases are the host's.** `lease(path)` sends a real `GrantLease` (with
-  the binding's fingerprint); the gateway forwards it through the
-  participant and returns the host's `CtlReply`. Preemption, command groups
-  and fencing are the host's rules. The browser's
-  `rlmesh_protocol::lease::LeaseClient` only tracks a local deadline
-  that is a conservative lower bound of the host's expiry
-  (`expires − θ − ε`, and the request's send time plus the ttl): a late
-  renewal never extends a lease that already expired locally.
-- **Heartbeats are the browser's own.** The participant's own heartbeat loop
-  stays off; the control Worker sends a heartbeat every 50 ms (in the
-  browser's clock, with the previous four-timestamp exchange), the gateway
-  forwards it as sent, and the host's echo comes back as sent. So the host
-  renews a lease only while the browser itself is alive, and its clock
-  mapping is the browser's, which the edge uses to time the browser's
-  chunks. A browser whose heartbeats stop loses its lease after the
-  session's lease grace (250 ms by default). The part it held runs its safe
-  behaviour, and the rest of the session goes on.
-- **Commands are timed action chunks.** `lease.drive(values, {hz})` runs in
-  the control Worker: each chunk carries the target twice, one drive period
-  apart, from session now, and is void after both. The robot's edge fences
-  it (epoch, token, source, binding, its own clock rules), clamps it and
-  holds the last target up to the part's `hold_max` before it goes safe. The
-  gateway refuses a chunk naming another source and reports (but forwards) a
-  chunk the current snapshot would fence.
-- **Samples arrive as published.** The gateway subscribes on the stream's
-  class and prepends a subscription id and a flags byte; the wasm decodes the
-  bytes the publisher sent (`Bytes` slices, no re-encoding) and applies the
-  session's receive rules (epochs, seq gaps as losses, layout checks,
-  freshness against `max_age`). Capture and publish times convert to the
-  browser's clock through the host's mappings.
-- **A disconnect ends the participant.** When the control socket closes,
-  the gateway drops the participant; the host sees its heartbeats stop and
-  ends its leases, and the parts they held run their safe behaviour. The
-  client reports the lease as revoked (`cause: 'disconnected'`) and never
-  resumes it: the reconnect is a new participant, and `lease()` takes control
-  again.
-- **A participant the host detaches closes its socket** with `4409`: its
-  token's device was revoked (`rlmesh devices revoke` on the robot), or its
-  entry changed. The socket reconnects, under the new entry, or is refused
-  with `4401` once the host no longer knows the token's key.
+`session.parts` is a `Map` from path, such as `arm7/arm`, to a part: its `kind`,
+`hz`, `fields`, how it is commanded, and who holds it. `subscribe(path)` reads its samples:
 
-Every binary frame is one tag byte and a v2 message
-(`javascript/wasm/src/frame.rs` has the table); text frames are the
-gateway's JSON (hello, subscribe, errors, fence reports).
+```ts
+for await (const sample of session.subscribe("arm7/arm")) plot(sample.data);
+```
 
-## The browser capability profile
+| Sample                | Meaning                                                                                        |
+| --------------------- | ---------------------------------------------------------------------------------------------- |
+| `data`                | Every field's numbers, one after another, or an image's bytes. Yours to keep                   |
+| `image`               | A camera's image as an `ImageBitmap`, in browsers. Call `close()` on it when you have drawn it |
+| `text`                | A text part's string                                                                           |
+| `capturedAt`, `ageMs` | When the robot took it, and its age on arrival, on this machine's clock                        |
+| `mode`                | With `{ applied: true }`: what the robot does with its commands                                |
 
-The binding is a client of a session, not a full participant runtime:
+`{ applied: true }` reads the commands the robot plays in place of its sensors.
+A reader that falls behind loses the oldest samples, counted in `dropped`. It
+keeps 1 camera image, or 1024 other samples, and `maxQueue` changes that. For a gauge
+of a fast part, use `maxQueue: 1`.
 
-- **It can** observe (subscribe, `latest`, `peek`), hold leases and command
-  commandable parts, arm, disarm and e-stop the session, and estimate its
-  clock.
-- **It cannot** serve environments, declare robot parts, run an edge for
-  hardware, publish samples, or bind a controller spec (the gateway's binding is
-  an identity binding over the parts; one member of a command group is
-  leased at a time). A robot's edge must run next to the robot, where a
-  process stall can be bounded: never in a tab.
-- **It is async-first.** Every call that waits on the network returns a
-  `Promise`, an exception to the parity rule R-16 (sync first): a browser
-  main thread cannot block.
+Leaving the loop, `close()` or an aborted `signal` ends a subscription. So does the
+robot leaving. The loop throws when the session fails or ends.
 
-## When a robot or the session goes away
+## Take a part
 
-A robot that detaches takes its parts with it: the page gets a `robot`
-event (`{robot, present: false}`), its leases end (`cause: 'robot_left'`)
-and its subscriptions close; when it declares again, `robot` reports it
-back. When the session's host is gone for 2 s, the session has ended: the
-gateway closes every socket with `4410` (reason `host_lost: ...`), the page gets one `ended` event
-(its leases end with `cause: 'session_ended'`), and `rlmesh-gateway`, which
-serves one session, exits. The gateway takes the session as its host
-prints it, `--address {ip}:{port}[/{session}]`, or as `--connect`
-with `--session`/`--session-file`, and joins the host as a client, as
-every participant does (through the password gate of a loopback or
-launched host, with the key its address carries, and without one to
-rlmeshd).
+`lease(path)` takes command of one part, and `drive(values, { hz })` repeats a
+command until the next one. The robot stops the part when commands stop.
+
+- A connection takes parts at its `priority`: `model` by default. `operator` takes a
+  part from a model, and needs a gateway started with `--max-priority operator`.
+  `observer` takes nothing.
+- `lease.ended` settles when the lease ends, with a `cause`: `released`, `taken`,
+  `disconnected` or `closed`.
+- `release()` gives the part back.
+
+`arm()`, `disarm()`, `rearm(robot)` and `estop(reason)` do what they do for
+[a robot](node.md#arm-and-stop), for the whole session.
+
+## When something goes away
+
+`onChange(listener)` calls you when the mode, the parts, who holds them, or the
+connection changes.
+
+| Event                       | What happens                                                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| The connection drops        | `connected` is false, and the client connects again by itself. Subscriptions go on. Leases end, and the robot stops those parts |
+| A robot leaves              | Its parts go. Their subscriptions and leases end                                                                                |
+| The session ends            | `closed` settles with `ENDED`, and open loops throw it                                                                          |
+| A background Worker crashes | `closed` settles with `WORKER`, and open loops throw it. Load the page again                                                    |
+
+Refusals and failures are a [`SessionError`](node.md#errors) with a `code`. This client adds
+`DISCONNECTED`, `ENDED`, `CLOSED`, `TOKEN`, `LEASE_HELD`, `LEASE_ENDED` and `WORKER`.
+
+## How it connects
+
+A page has no raw TCP or UDP, so it reaches a session through `rlmesh-gateway`. It
+opens three WebSockets, each in a Worker of its own: `/control` for leases,
+commands and heartbeats, `/state` for most parts, and `/bulk` for cameras. A camera
+can then delay only itself.
+
+- **The gateway is not an authority.** Each page is a participant of its own. The
+  session's host grants its leases, and the robot checks its commands.
+- **The page sends its own heartbeats**, every 50 ms. When they stop, the host ends the
+  page's leases after 250 ms by default.
+- **A command is timed.** Each one carries its values twice, one period apart, on
+  the session's clock, and is void after both. One late message does not stop the
+  robot.
+- **The session's rules run in wasm.** `javascript/wasm` compiles
+  `rlmesh-protocol`: the wire, the clock, the lease rules and the rules for dropping
+  stale samples.
 
 ## Security model
 
@@ -178,8 +232,8 @@ revoke` detaches exactly that browser.
   (32; duplicates ignored). Its participant attaches at most at
   `--max-priority` (`model` by default) and its token's device's cap.
   Heartbeats and chunks must name the connection's own
-  participant, and only `GrantLease`, `ReleaseLease`, `Arm`, `Disarm` and
-  `Estop` are forwarded (declaring parts, bindings or acknowledgements is
+  participant, and only `GrantLease`, `ReleaseLease`, `Arm`, `Rearm`, `Disarm`
+  and `Estop` are forwarded (declaring parts, bindings or acknowledgements is
   refused).
 - **Refusals carry their reason.** A browser cannot read the status of a
   refused WebSocket upgrade, so the gateway completes a refused upgrade and
@@ -187,13 +241,10 @@ revoke` detaches exactly that browser.
   for the origin. A participant the host refuses closes its socket the same
   way: `4401` for a key it doesn't know (`UNAUTHENTICATED`: a revoked
   token), `4403` above the device's cap (`NOT_AUTHORIZED`). `connect()`
-  rejects with that reason instead of waiting out its timeout, and the
-  socket does not retry.
+  rejects at once with `TOKEN` or `FORBIDDEN`, and the socket does not retry.
 - **TLS:** `--tls-cert` and `--tls-key` serve https and wss with rustls (the
   aws-lc-rs provider) on the same port; handshakes run off the accept loop with a
-  10 s timeout. A page is cross-origin isolated (COOP/COEP/CORP are always
-  sent), which enables `SharedArrayBuffer` for `latest()`, only in a secure
-  context: loopback http qualifies, any other host needs TLS.
+  10 s timeout. Pages are served with COOP, COEP and CORP.
 
 ## Running it
 
@@ -209,8 +260,8 @@ The demo and the tests build what they need:
 
 ```sh
 mise run demo:web     # the example robot and the gateway; open the http://127.0.0.1:18080/#t=… it prints
-mise run test:javascript      # wasm tests under Node, the .wasm checks, strict tsc, JS unit tests
-mise run test:javascript:e2e  # Node recovery tests against the example robot and a real gateway
+mise run test:javascript      # wasm tests under Node, the .wasm checks, strict tsc, unit tests
+mise run test:javascript:e2e  # the client under Node, against real robots and a real gateway
 mise run check:sans-io
 ```
 

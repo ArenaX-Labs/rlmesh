@@ -1,53 +1,25 @@
-//! Node-API bindings for real-time sessions (protocol v2): an embedded session host, a robot, a bound
-//! controller on its robot's clock and an MCAP recorder. The `rlmesh` npm package wraps them (`src/native.ts`).
+//! Node-API bindings for real-time sessions: a session host, a robot and a recorder.
+//! The `rlmesh` npm package wraps them (`src/addon.ts`).
 //!
-//! Nothing here blocks the JS thread on the network: verbs that wait are `async` and run on the session
-//! runtime; `publish`, `due`, `observe` and `send` never wait. The run loop has a blocking thread of its own
-//! and hands each start to JS through a threadsafe function; JS answers with [`NativeController::reply`].
-//!
-//! An error's message starts with a line naming its kind as JSON
-//! (`rlmesh:{"kind":"SessionRefused","status":"LEASE_BUSY"}`); the wrapper turns it into one of its error classes.
+//! Nothing here blocks the JS thread on the network. An error's message starts with a line naming
+//! its code, which the wrapper sets on the error it throws.
 
 use std::time::Duration;
 
-use napi::bindgen_prelude::{BigInt, create_custom_tokio_runtime};
+use napi::bindgen_prelude::{Float64Array, Uint8Array, create_custom_tokio_runtime};
 use napi::{Result, tokio};
 use napi_derive::napi;
 use rlmesh_session::address::{Address, LEASE_GRACE};
-use rlmesh_session::sdk::{self, EmbeddedHost};
-use rlmesh_session::wire::PriorityClass;
+use rlmesh_session::sdk::EmbeddedHost;
 
 use crate::errors::{invalid, session_err};
 
-mod controller;
 mod errors;
-mod health;
 mod host;
-mod observation;
-mod rate;
-mod recorder;
 mod robot;
-mod stats;
-mod values;
 
-pub use controller::{
-    ActionInfo, BindOptions, HeldLease, NativeController, NativeStep, RunEventInfo, SentChunk,
-    StepEntry, bind_controller,
-};
-pub use health::{
-    EdgeClockRefusal, EdgeStats, HealthClockRefusal, HealthLink, HealthPublished, HealthRun,
-    HealthSeen, ModeCount, RejectionCount, SessionHealth,
-};
-pub use host::{NativeHost, open_host};
-pub use observation::{EntrySeqs, InputAge, InputPadding, NativeObservation, StreamSeqs};
-pub use rate::NativeRate;
-pub use recorder::{
-    LeaseChange, NativeRecorder, RecordStats, RecordingSummary, TopicSummary, read_recording,
-    start_recorder,
-};
-pub use robot::{DueTick, Handover, InputSeqs, NativeRobot, connect_robot};
-pub use stats::{EpisodeStats, InputStats, LockstepStats, RunStats, SkipCount};
-pub use values::{CommandInfo, EntryValue, FieldInfo, PartInfo, TensorData, float16_bytes};
+pub use host::*;
+pub use robot::*;
 
 #[napi_derive::module_init]
 fn init() {
@@ -59,39 +31,28 @@ fn init() {
     create_custom_tokio_runtime(runtime);
 }
 
-/// The session a session address (`[host/][session]`) names: joined, or hosted in this process when no host
-/// answers (`""`: the local host on the well-known port; a loopback `:port`: that port). Joining it puts capture
-/// times on `CLOCK_MONOTONIC`, `process.hrtime.bigint()`'s clock.
+/// The session `text` names: joined, or hosted in this process when no host answers.
 async fn place(text: &str) -> Result<EmbeddedHost> {
-    let address = Address::session(text).map_err(|e| invalid(e.to_string()))?;
+    let address = Address::session(text).map_err(invalid)?;
     EmbeddedHost::start(&address, LEASE_GRACE)
         .await
         .map_err(session_err)
 }
 
-/// The addon's version, its crate's: the package refuses an addon whose
-/// version is not its own (a stale local build).
-#[napi]
-pub fn version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
-}
-
-fn timeout(seconds: f64) -> Result<Duration> {
+fn seconds(seconds: f64) -> Result<Duration> {
     Duration::try_from_secs_f64(seconds)
-        .map_err(|_| invalid(format!("timeout {seconds} is not a duration")))
+        .map_err(|_| invalid(format!("{seconds} s is not a duration")))
 }
 
-fn priority(name: &str) -> Result<PriorityClass> {
-    sdk::priority(name).map_err(invalid)
+/// The addon's version, which the package checks against its own.
+#[napi]
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }
 
-fn ns(value: &BigInt, what: &str) -> Result<i64> {
-    match value.get_i64() {
-        (ns, true) => Ok(ns),
-        _ => Err(invalid(format!("{what}: out of range for nanoseconds"))),
-    }
-}
-
-fn seq(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
+/// `values` as packed `float16` bytes, for a runtime with no `Float16Array`.
+#[napi]
+pub fn float16_bytes(values: Float64Array) -> Uint8Array {
+    use rlmesh_session::{spec::apply::encode, wire::DType};
+    encode(DType::F16, &values).into()
 }

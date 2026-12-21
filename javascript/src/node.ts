@@ -1,98 +1,31 @@
-// `rlmesh` for Node >= 22 (the `default` export condition), and Electron's main process:
-//
-// - `Host`, `Robot`, `Controller`, `Rate`: sessions in-process over the native addon (native.ts), the
-//   twin of Python's `rlmesh.realtime`. Robots, controllers and device loops belong here.
-// - `connect`: the browser's session through a gateway, class Workers on worker_threads, Node's
-//   global WebSocket, the wasm read from disk. Frames carry no ImageBitmap.
+// `rlmesh` in Node and Electron: hosts, robots and recorders in this process over the native
+// addon, and the browser's `connect` through a gateway.
 
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { connectWith, type Platform, type Session } from './session.js';
-import type { WorkerLike } from './supervisor.js';
-import type { ConnectOptions, TrafficClass } from './types.js';
+import { Session, type Platform } from './session.js';
+import type { ConnectOptions } from './types.js';
 
-export * from './index.js';
-export {
-  BindingRefused,
-  BindingTable,
-  Controller,
-  Host,
-  Observation,
-  Rate,
-  Robot,
-  SessionException,
-  SessionLost,
-  SessionRecorder,
-  SessionRefused,
-  SessionTimeout,
-  StartSkipped,
-  drive,
-  readRecording,
-  type ActionArray,
-  type Actions,
-  type BindOptions,
-  type ControllerStats,
-  type DType,
-  type Due,
-  type EdgeClockRefusal,
-  type EdgeStats,
-  type Episode,
-  type HealthOptions,
-  type InputStats,
-  type InputValue,
-  type LinkHealth,
-  type LockstepStats,
-  type Meta,
-  type Predict,
-  type RecordStats,
-  type RecordingSummary,
-  type Resume,
-  type RobotClock,
-  type RunMode,
-  type RunOptions,
-  type RunStats,
-  type SessionHealth,
-  type Step,
-  type Tensor,
-  type TypedArray,
-} from './native.js';
+export { SessionError } from './error.js';
+export type { Numbers, TypedArray } from './arrays.js';
+export { Host, SessionRecorder, type RecordStats } from './host.js';
+export type { Part, Parts, PartSample } from './parts.js';
+export { Robot, type ControlOptions, type EdgeStats, type Handler, type RobotOptions } from './robot.js';
+export type { Subscription } from './queue.js';
+export type { Lease, LeaseEnd, Session } from './session.js';
+export type * from './types.js';
 
-class NodeWorker implements WorkerLike {
-  onmessage: ((e: { data: any }) => void) | null = null;
-  onerror: ((e: { message?: string }) => void) | null = null;
-  private w: Worker;
-  private terminated = false;
-  constructor(url: URL, name: string) {
-    this.w = new Worker(url, { name });
-    this.w.unref();
-    this.w.on('message', (data) => this.onmessage?.({ data }));
-    this.w.on('error', (e) => this.onerror?.({ message: String(e?.message ?? e) }));
-    this.w.on('exit', (code) => {
-      if (!this.terminated) this.onerror?.({ message: `worker exited with code ${code}` });
-    });
-  }
-  postMessage(m: unknown, transfer: Transferable[] = []) {
-    this.w.postMessage(m, transfer as any);
-  }
-  terminate() {
-    this.terminated = true;
-    void this.w.terminate();
-  }
-}
+const platform = (opts: ConnectOptions): Platform => ({
+  worker(name, onMessage, onError) {
+    const worker = new Worker(new URL(opts.workerUrl ?? new URL('./worker.js', import.meta.url)), { name: `rlmesh-${name}` });
+    worker.on('message', onMessage);
+    worker.on('error', (e) => onError(String(e)));
+    return { post: (m, t = []) => worker.postMessage(m, t as any), terminate: () => void worker.terminate() };
+  },
+  module: async () => WebAssembly.compile(await readFile(new URL(opts.wasmUrl ?? new URL('./rlmesh_bg.wasm', import.meta.url)))),
+});
 
-export function nodePlatform(opts: ConnectOptions = {}): Platform {
-  const workerUrl = new URL(opts.workerUrl ?? new URL('./worker.js', import.meta.url));
-  const wasmUrl = new URL(opts.wasmUrl ?? new URL('./rlmesh_bg.wasm', import.meta.url));
-  return {
-    createWorker: (cls: TrafficClass) => new NodeWorker(workerUrl, `rlmesh-${cls}`),
-    loadModule: async () => WebAssembly.compile(await readFile(fileURLToPath(wasmUrl))),
-    canShareMemory: true,
-  };
-}
-
-/** Join a session through a gateway's base `ws://`/`wss://` URL. */
+/** Join a session through the gateway at `url`. */
 export function connect(url: string, opts: ConnectOptions = {}): Promise<Session> {
-  if (!url) return Promise.reject(new Error('connect(url): a gateway URL is required outside the browser'));
-  return connectWith(nodePlatform(opts), url, opts);
+  return Session.open(platform(opts), url, opts);
 }

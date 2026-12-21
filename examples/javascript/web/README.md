@@ -1,9 +1,8 @@
-# A v2 session in the browser
+# Watch a robot in a page and take it over
 
-A live RLMesh real-time session (protocol v2) in a web page, through
-`rlmesh-gateway`, with the `rlmesh` npm package (`javascript`). See
-[the browser binding](../../../javascript/docs/browser.md) for how it works and the
-gateway's security model.
+A robot in a web page, through `rlmesh-gateway`, with the `rlmesh` npm package
+(`javascript`). See [robots in a page](../../../javascript/docs/browser.md) for how it
+works and the gateway's security model.
 
 ```sh
 mise run demo:web     # builds the wasm, the package and this page, then runs the robot and the gateway
@@ -19,31 +18,17 @@ mise run demo:web     # builds the wasm, the package and this page, then runs th
   `arm7/scene/cam` is a 640x480 camera at 20 Hz, JPEG q85 (`CAM=raw` sends raw
   RGB). The policy holds the arm at the model class and sways it; it takes
   the arm back whenever it is free.
-- **The gateway**, serving `examples/javascript/web/dist` with COOP/COEP, so the page is
-  cross-origin isolated and `latest()` reads a SharedArrayBuffer. `run.sh`
-  mints the page's token and hands it to the gateway in its environment.
+- **The gateway**, serving `examples/javascript/web/dist`. `run.sh` mints the
+  page's token and hands it to the gateway in its environment.
 
 The page:
 
-- draws the camera from the bulk Worker (`ImageBitmap`s) and plots the joints
-  from `session.subscribe('arm7/arm')`;
-- shows each stream's rate, publish → receipt latency, capture → receipt age,
-  late share and losses, measured in its class Worker;
-- **Take control** leases `arm7/arm` at the operator class, preempting the
-  policy, and drives the sliders' targets at 100 Hz from the control Worker
-  (keys Q/A … U/J nudge them). **Release** hands the arm back to the policy.
-- **Pause heartbeats** stops this participant's heartbeats: the host lapses
-  the lease after its grace (250 ms), and the arm runs its safe behaviour until
-  the policy takes it back. **Take control** leases it again.
-- **Stale-token cmd** sends one chunk under the previous token: the gateway
-  reports it fenced, and the robot's edge refuses it (its log counts
-  `StaleToken`).
+- draws the camera, and shows the joints on sliders;
+- **Take the arm** takes `arm7/arm` from the policy and drives it to the sliders,
+  100 times a second. **Give it back** hands it to the policy;
+- **Emergency stop** stops the robot. Only the robot can clear it, so start the demo
+  again to go on.
 
 Environment knobs: `ROBOT_BASE` (the host's TCP port, default 17600),
 `HTTP_PORT` (18080), `CAM=jpeg|raw`, `POLICY=on|off`, `DURATION`
 (seconds) and `SKIP_BUILD=1`.
-
-`window.__rlmesh` exposes the hooks the automated checks use: `measure(s)`,
-`take()`, `release()`, `arm()`, `setTarget([...])`, `pauseHeartbeats(p)`,
-`stale()`, `trap(cls)`, `dropSocket(cls)` and a `timeline` of mode and edge
-transitions.

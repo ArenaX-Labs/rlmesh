@@ -1,192 +1,201 @@
-# The Node binding
+# Robots in Node
 
-This binding is not built in CI and lags the Python API.
+Status: Experimental. The API may change. The `rlmesh` npm package is not
+published, so [build it from source](#build-and-test). CI does not build it.
 
-Status: Experimental (protocol v2). The `rlmesh` npm package
-(`javascript`) is not published to npm, so [build it from
-source](#building-and-testing). The API may change.
+In Node 22 and later, and in Electron's main process, `rlmesh` puts a robot on a
+session. The robot publishes its sensors and plays the commands that reach it. A
+model drives it from Python. A person drives it from [a page](browser.md).
 
-In Node 22+ and Electron's main process, `rlmesh` runs real-time sessions
-in-process: a session host, robots with their edges, and bound controllers, on
-the session's own transport (Zenoh, one session per traffic class). It runs
-over a Node-API addon (`javascript/native`, napi-rs) that binds
-`rlmesh-session` (its edge included) and `rlmesh::realtime` directly, as
-Python's binding does, so every rule (normalisation, binding, conversions,
-leases, the edge, the run loop) runs in the same Rust. It has the hosts,
-robots, controllers, recorders and run loop of Python's `rlmesh.realtime`, on
-both clocks; [Not yet in Node](#not-yet-in-node) lists what it lacks.
+```ts
+// A robot arm on the local session: publish its joints and play the commands that reach it.
+import { Robot } from "rlmesh";
 
-A page cannot do this: it has no raw TCP or UDP. Browsers join through
-`rlmesh-gateway` instead ([the browser binding](browser.md)); in Node the
-same package exports both, `connect` for a gateway and the classes below for
-the session itself.
+const stop = new AbortController();
+process.once("SIGINT", () => stop.abort());
 
-`examples/javascript/node/hold.mjs` runs it end to end (`node examples/javascript/node/hold.mjs`
-after `mise run build:javascript:native` and `node javascript/build.mjs
---node-only`): the conformance UR10e, faked, and a controller that holds the arm.
-Its core:
+// Stands in for the hardware: joints that go where they are told.
+let joints = new Float32Array(6);
+let opening = 1;
 
-```js
-import { Host, Controller, Rate, Robot } from "rlmesh";
+await using robot = await Robot.connect("arm7", {
+  arm: {
+    kind: "joints",
+    count: 6,
+    fields: ["pos", "vel"],
+    hz: 200,
+    command: "position",
+    safe: "hold",
+  },
+  gripper: { kind: "gripper", hz: 200, command: "position", safe: "hold" },
+});
+await robot.arm();
+console.log("arm7 is up");
 
-const host = await Host.open();
-const robot = await Robot.connect("ur10e", UR10E, { session: host });
-const controller = new Controller(HOLD, { session: host, name: "hold" });
-try {
-  await robot.arm();
-  // The robot's control loop: publish its sensors, play what its edge says is due.
-  (async () => {
-    const rate = new Rate(500);
-    for (;;) {
-      robot.publish("arm", { pos: q, vel: dq, effort });
-      const due = robot.due("arm"); // { mode, value: { dtype, shape, data }, ... } or null
-      if (due?.value) q = due.value.data;
-      await rate.sleep();
-    }
-  })();
-  await controller.bind("ur10e");
-  console.log(String(controller.binding)); // the binding table
-  await controller.run(
-    async (obs) => {
-      const arm = new Float32Array(60); // [chunk 10, 6 joints]
-      for (let k = 0; k < 10; k++) arm.set(obs.inputs.q.data, k * 6);
-      return { arm: { data: arm, shape: [10, 6] } };
+await robot.control(
+  {
+    arm: {
+      command: (target) => {
+        joints = target;
+      },
+      safe: () => console.log("the arm holds"),
     },
-    { duration: 5 },
-  );
-} finally {
-  await controller.close();
-  await robot.close();
-  await host.close();
-}
+    gripper: {
+      command: (target) => {
+        opening = target;
+      },
+      safe: () => console.log("the gripper holds"),
+    },
+  },
+  {
+    tick: () => {
+      robot.publish("arm", { pos: joints, vel: new Float32Array(6) });
+      robot.publish("gripper", opening);
+    },
+    signal: stop.signal,
+  },
+);
 ```
 
-On Node 24 and later, `await using host = await Host.open()` (and the same
-for `Robot`, `Controller` and `SessionRecorder`) closes each one at the end of the
-block instead of the `finally`.
+Run it with Node 24, which reads TypeScript and `await using`. On Node 22, compile
+it and call `await robot.close()` in a `finally`.
 
-`Robot`, `Controller` and `SessionRecorder` place their session by the hosting
-rule. A `Host` or its address is joined. No session, the default, joins the
-local host on `RLMESH_PORT` (7447 by default),
-and a loopback `:port` joins whatever listens there. When nothing listens, the
-participant hosts the session in this process until it closes.
-`robot.address` is the robot's participant address on that host, its key
-included.
+## Describe the parts
 
-## How it maps to Python
+A robot is an object from part path to part. Every part has a `kind`. All but
+`text`, `reward` and `success` have a rate in `hz`. TypeScript checks the
+description, and every later call against it.
 
-| Python (`rlmesh.realtime`)                                   | Node (`rlmesh`)                                                       |
-| ------------------------------------------------------------ | --------------------------------------------------------------------- |
-| `with Host() as host`                                        | `const host = await Host.open()` … `await host.close()`               |
-| `Robot(name, session=host)`, `add` each part, `connect()`    | `await Robot.connect(name, parts, { session: host })`                 |
-| `Robot(name)` (the local session)                            | `await Robot.connect(name, parts)`                                    |
-| `arm = robot.add("arm", part)`, `arm.publish(pos=q, vel=dq)` | `robot.publish('arm', { pos: q, vel: dq })`                           |
-| `arm.due()` (NumPy array), `arm.tick`                        | `robot.due('arm')` (`value`: `{ dtype, shape, data }`)                |
-| `arm.edge_stats()`                                           | `robot.edgeStats('arm')`                                              |
-| `robot.arm()`, `estop(reason)`, `clear_estop()`              | `await robot.arm()`, `estop(reason)`, `clearEstop()`                  |
-| `robot.now_ns()` (`time.monotonic_ns()`)                     | `robot.nowNs()` (`process.hrtime.bigint()`)                           |
-| `Controller(spec, session=host).bind(robot, **kw)`           | `await new Controller(spec, { session: host }).bind(robot, opts)`     |
-| `controller.bind("sim").run(predict, episodes=20)`           | `await (await controller.bind('sim')).run(predict, { episodes: 20 })` |
-| `controller.binding` (the table bound)                       | `controller.binding`                                                  |
-| `obs["q"]`, `obs.meta.time_ns`                               | `obs.inputs.q`, `obs.meta.timeNs`                                     |
-| `predict` returns `{"arm": array}`                           | `predict` returns (or resolves to) `{ arm: { data, shape } }`         |
-| `controller.run(predict, duration=5)`                        | `await controller.run(predict, { duration: 5 })`                      |
-| `controller.run(predict, mode=RunMode.SHADOW)`               | `await controller.run(predict, { mode: 'shadow' })`                   |
-| `controller.run(predict, resume=Resume.AUTO)`                | `await controller.run(predict, { resume: 'auto' })`                   |
-| `controller.clock` (`Clock.LOCKSTEP`)                        | `controller.clock` (`'lockstep'`)                                     |
-| `controller.run(predict, episodes=20, seed=7)`               | `await controller.run(predict, { episodes: 20, seed: 7 })`            |
-| `stats["episodes"][0]["return"]`                             | `stats.episodes[0].return`                                            |
-| `controller.resume()` → `["ur10e:arm"]`                      | `controller.resume()` → `['ur10e:arm']`                               |
-| `controller.health(wait=True)["links"]["ur10e"]`             | `(await controller.health({ wait: true })).links['ur10e']`            |
-| `on_step=f` (`step.shadow`, `step.actions`)                  | `onStep: f` (`step.shadow`, `step.actions`)                           |
-| `controller.acquire()` → `{"ur10e:arm": token}`              | `await controller.acquire()` → `{ 'ur10e:arm': token }` (`bigint`)    |
-| `Rate(500).sleep()`                                          | `await new Rate(500).sleep()`                                         |
-| `with SessionRecorder(path, session=host)`                   | `const rec = await SessionRecorder.start(path, { session: host })`    |
-| `read_recording(path)`                                       | `await readRecording(path)`                                           |
-| `SessionRefused`, `BindingRefused`, `StartSkipped`           | the same classes; `ValueError` is `RangeError`                        |
+| `kind`           | Also needs                                                                         | `publish` takes                                                 | `command` can be                 | `command` handler gets        |
+| ---------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------- | ----------------------------- |
+| `joints`, `hand` | `count` or `names`. `fields`, from `pos`, `vel`, `effort`: default `pos` and `vel` | an object by field, or an array when there is one field         | `position`, `velocity`, `torque` | `Float32Array`, one per joint |
+| `gripper`        |                                                                                    | a number, 0 closed to 1 open                                    | `position`                       | a number                      |
+| `pose`           | `frame`, `child`                                                                   | `{ pos, rot }`                                                  | `absolute`, `delta`              | `{ pos, rot }`                |
+| `velocity`       | `frame`                                                                            | `{ linear, angular }`                                           | `velocity`                       | `{ linear, angular }`         |
+| `wrench`         | `frame`                                                                            | `{ force, torque }`                                             | `wrench`                         | `{ force, torque }`           |
+| `imu`            | `frame`, `fields`                                                                  | an object by field                                              |                                  |                               |
+| `camera`         | `width`, `height`                                                                  | a `Uint8Array` of RGB, or `publishJpeg` with `encoding: 'jpeg'` |                                  |                               |
+| `switch`         |                                                                                    | a boolean                                                       | `set`                            | a boolean                     |
+| `value`          |                                                                                    | a number                                                        | `set`                            | a number                      |
+| `text`           |                                                                                    | a string                                                        |                                  |                               |
+| `yours/name`     | `fields: { name: [dtype, shape] }`                                                 | an object by field                                              | your own word                    | by field                      |
 
-### Not yet in Node
+A part with a `command` also needs `safe`, which names what it does when nobody
+commands it: `stop`, `hold`, or a behaviour of your own firmware. It can also have:
 
-These parts of `rlmesh.realtime` have no Node counterpart yet:
+| Option           | Meaning                                            |
+| ---------------- | -------------------------------------------------- |
+| `limits`         | Bounds by field. A command outside them is clamped |
+| `controlHz`      | The rate it takes commands at. Default: `hz`       |
+| `holdMaxMs`      | How long the last command holds before `safe`      |
+| `maxActionAgeMs` | The oldest command it takes                        |
+| `group`          | Parts of one group are commanded one at a time     |
 
-- **Serving a lockstep robot.** A Node `Robot` runs on the wall clock;
-  `Robot(..., clock=Clock.LOCKSTEP)` with `serve` is Python's. A Node
-  controller runs a lockstep robot served elsewhere (below).
-- **Builders and part handles.** Python's `inputs` and `actions` return the
-  plain dicts Node takes as written. Its `parts` classes (`parts.Joints(...)`,
-  with `Command` and `Safe`) build the robot map, which Node takes whole, in
-  the host's JSON form, at `Robot.connect`; and its `robot.add` returns a
-  `Part` (`publish`, `due`, `tick`, `safe`, `edge_stats`), where a Node robot
-  takes each call by path.
-- **The keyword spec and in-process environments.** Python's
-  `Controller(hz=..., inputs=..., actions=...)`, a leaf space (`spaces.Box`,
-  ...) as an entry, and `bind(env)` serving a Gym environment in this
-  process. Node takes the spec as one object and binds robots and envs served
-  elsewhere.
-- **Host options.** Python's `Host(insecure=True)` and `board_data=`;
-  `Host.open` takes `address` and `leaseGraceMs`.
-- **Holds and hand-backs.** `robot.held`, `controller.held` and
-  `controller.release(to="model")`.
-- **A timeout per bind.** Python's `controller.bind(..., timeout=)`; in Node,
-  `bind` waits for the `Controller`'s own `timeout`.
-- **A two-argument `predict`.** Python's `predict(obs, controller)`; in Node,
-  `predict` takes the observation only. Close over the controller instead.
+## Play commands
 
-## Lockstep robots
+`robot.control(handlers, options)` takes two functions for each commanded part.
 
-A controller follows its robot's clock, as in Python ([one controller on both
-clocks](https://rlmesh.dev/docs/robots/clocks/)): `bind` learns it from what the
-robot declared on joining (`controller.clock`, `'wall'` or `'lockstep'`), and
-`run` follows it. A lockstep robot (a Gym env served with Python's
-`rlmesh.EnvServer`, or a Python `Robot(..., clock=Clock.LOCKSTEP)`) runs by
-episodes, each from a reset seeded from `seed` as a model run seeds it, and
-an env that declared the `trial_index` reset option gets each episode's
-ordinal in it:
+| Handler           | When it is called                                                                                                                  |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `command(value)`  | In every tick that has a command. The value is within the part's limits and yours to keep                                          |
+| `safe(behaviour)` | Once each time commands stop, and before the loop ends if the part was still being commanded. `behaviour` is the name you declared |
 
-```js
-const controller = new Controller(BALANCE, { session: "127.0.0.1:5555", name: "balance" });
-await controller.bind("cartpole");
-const stats = await controller.run(lean, { episodes: 10, seed: 7 }); // stats.clock === 'lockstep'
-for (const episode of stats.episodes) console.log(episode.return, episode.steps);
+For `hold` on a motor that keeps its position, `safe` has nothing to do. A part
+nobody commanded is never told to be safe, so keep startup and shutdown code out
+of it.
+
+| Option   | Meaning                                                                             |
+| -------- | ----------------------------------------------------------------------------------- |
+| `tick`   | Called first in every tick, commanded or not. Read the hardware and publish it here |
+| `hz`     | Ticks per second. Default: the highest rate of a commanded part                     |
+| `signal` | An `AbortSignal` that ends the loop                                                 |
+
+`tick`, `command` and `safe` may return a promise. The loop waits for it.
+
+`control` ends in one of these ways, and every part that was moving is safe
+first:
+
+| Cause                               | `control`               |
+| ----------------------------------- | ----------------------- |
+| `signal` aborts, or `robot.close()` | resolves                |
+| `tick` or a handler throws          | rejects with that error |
+
+When a `safe` handler throws, it is called once more before the loop ends.
+
+**A blocked loop cannot stop a motor.** The loop shares the JavaScript thread
+with the rest of your program. A long calculation, a handler that never returns,
+or a killed process leaves a motor on its last command. Run heavy work in a
+`Worker`, and give a motor driven by velocity or torque a hardware watchdog.
+
+## Publish
+
+`robot.publish(path, sample)` copies the sample and never waits. Pass the capture
+time as `{ captureNs }`, from `process.hrtime.bigint()`, when it is not now.
+Raw frames of a camera with `encoding: 'jpeg'` are encoded on another thread. If
+frames arrive faster than it encodes, some are dropped. `robot.publishJpeg` sends a
+frame that is already a JPEG.
+
+A number an integer field cannot hold is a `RangeError`. It is never rounded or
+wrapped.
+
+## Arm and stop
+
+A session starts disarmed, and no command reaches any robot in it until somebody
+arms it. The program above arms itself because it moves nothing real. With a real
+robot, leave that to the person watching it.
+
+| Call                 | Effect                                                                                               |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
+| `arm()`, `disarm()`  | Let the session's robots be commanded, or not                                                        |
+| `estop(reason)`      | Stop this robot at once, with no network. Then `clearEstop()`, `disarm()` and `arm()`                |
+| `reportSafe(reason)` | Say that the robot stopped on its own, such as from a watchdog. It takes no commands until `rearm()` |
+| `rearm(robot)`       | Let a robot that stopped on its own be commanded again. Default: this one                            |
+| `keep(label)`        | Keep the host's recording of the last minutes                                                        |
+| `edgeStats(path)`    | How a part's commands arrived: accepted, refused by reason, clamped, lost, and the latest            |
+
+`robot.mode` and `robot.modeReason` are the session's.
+
+## Sessions
+
+With no `session`, a robot joins the local session on port 7447, which
+`RLMESH_PORT` changes. When nothing hosts it, this process does, until the robot
+closes. Pass a `Host`, or an address, to join another:
+
+```ts
+await using host = await Host.open(); // on a free port
+await using robot = await Robot.connect("arm7", parts, { session: host });
 ```
 
-`duration`, `mode: 'shadow'` and `resume` throw a `RangeError` on a lockstep
-robot, as `episodes` and `seed` do on the wall clock; `run` and `stats`
-resolve to `LockstepStats` or `ControllerStats`, told apart by `clock`. A Node
-`Robot` runs on the wall clock: serving a lockstep robot from Node is future
-work.
+`host.address` and `robot.address` hold the session's key. Whoever has it can
+join, so treat it as a password. `host.address` is what `rlmesh-gateway` takes in
+`--address-file`.
 
-## Threads
+Open objects stay open until you close them, whether or not your program still
+refers to them.
 
-Nothing blocks the JS thread on the network. Calls that wait (`Host.open`,
-`Robot.connect`, `bind`, `arm`, `acquire`, `close`) run on the addon's
-session runtime and return a `Promise`. `publish`, `due`, `observe` and
-`send` never wait. `Rate.sleep` waits on a native thread (a coarse sleep,
-then a short spin) and resolves on the JS thread. A JPEG part's frames
-are encoded on a thread of the robot's own (encoding a 1280x720 frame takes
-about 6 ms, which on the JS thread would cost a 1 kHz loop one tick in four),
-so `publish` returns `null` for them at once.
+`SessionRecorder` writes a whole session to an MCAP file, which any MCAP reader
+opens:
 
-`controller.run` runs the run loop on a native thread of its own. At each
-start it hands the observation to `predict` on the JS thread and waits for
-the answer; `predict` may be `async` (a model on another thread, a GPU
-call), and one inference is in flight at a time. If it throws or rejects, the
-controller stops sending, releases its leases, and `run` rejects with that error.
+```ts
+const recorder = await SessionRecorder.start("session.mcap", { session: host });
+const { messages } = await recorder.close();
+```
 
-A robot's control loop and a controller in the same process share the JS
-thread: a long synchronous `predict` delays the robot's ticks. Run the model
-off the thread (a `worker_threads` Worker, an async runtime), or the robot
-and the controller in separate processes, as on real hardware.
+## Errors
 
-## Arrays
+What a session refuses or loses is a `SessionError`. Its `code` says which.
 
-A tensor is `{ dtype, shape, data }`, its elements flat and row-major in a
-typed array of the dtype (`Float32Array` for `float32`, `BigInt64Array` for
-`int64`; `float16` is a `Float16Array` where the runtime has one, else the
-raw bits in a `Uint16Array`). `publish` takes typed arrays, number arrays or
-a number, casts them to the declared dtype as NumPy's `same_kind` does (a
-float never becomes an int), checks the element count, and copies them
-before it returns. Observation arrays and `due` values are the caller's.
+| Code                       | Meaning                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------- |
+| `LEASE_BUSY`, `GROUP_BUSY` | An equal or higher class commands the part, or another part of its group     |
+| `NOT_READY`                | The robot cannot be commanded yet, or stopped on its own and needs `rearm()` |
+| `ESTOP_LATCHED`            | The session is in an emergency stop                                          |
+| `TIMEOUT`                  | Nothing answered in time                                                     |
+| `ADDON`                    | There is no native addon for this machine, or it is another version's        |
+| `SESSION`                  | Anything else, such as a call on a closed robot                              |
+
+The type `SessionErrorCode` lists them all. A wrong argument is a `RangeError` or a
+`TypeError`.
 
 ## Managed platform
 
@@ -244,23 +253,16 @@ argument), keeping only the public paths and fields and the first sentence of
 each description. It fails, changing nothing, when wording about how the
 platform runs evaluations would reach the generated code.
 
-## Building and testing
-
-The addon is built per platform with cargo (no `@napi-rs/cli`). On first use
-the package loads the path in `RLMESH_NATIVE` if set, else
-`dist/rlmesh.{platform}-{arch}.node` (a local build), else the
-`@rlmesh/{platform}-{arch}` package npm installs as an optional dependency.
-It refuses an addon whose version is not the package's, such as a stale local
-build. `connect` works without it.
+## Build and test
 
 ```sh
-mise run build:javascript:native   # the addon, profile node (LTO, stripped)
-mise run test:javascript:native    # the twin of test_v2_session.py, in Node (the lockstep test runs a Python env through uv)
-mise run bench:javascript:native   # the same 1 kHz robot and 50 Hz controller, in Node and in Python
+mise run build:javascript:native   # the addon, into javascript/dist
+mise run build:javascript          # the package, with the wasm the browser client needs
+mise run test:javascript           # wasm, size, type and unit checks
+mise run test:javascript:native    # Node robots on real sessions, one driven from Python (needs `mise run setup:python`)
+mise run test:javascript:e2e       # the browser client under Node, against a real gateway
 ```
 
-`test:javascript:native` bundles `dist/node.js` alone (`build.mjs --node-only`), so it
-needs no wasm toolchain.
-
-The addon has no npm dependencies. On linux-x64 it is 15.0 MB stripped (6.8
-MB gzipped).
+The package loads the addon in `RLMESH_NATIVE` if that is set, else
+`dist/rlmesh.{platform}-{arch}.node`, else the package `@rlmesh/{platform}-{arch}`. It
+refuses an addon of another version.

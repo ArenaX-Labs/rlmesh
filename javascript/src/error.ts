@@ -1,0 +1,27 @@
+/**
+ * Why a session refused or ended something. The host's own refusals:
+ *
+ * | Code | Meaning |
+ * |---|---|
+ * | `LEASE_BUSY`, `GROUP_BUSY` | An equal or higher class commands the part, or another part of its group |
+ * | `NOT_READY` | The robot cannot be commanded yet, or stopped on its own and needs `rearm()` |
+ * | `ESTOP_LATCHED` | The session is in an emergency stop |
+ * | `FORBIDDEN`, `NOT_BOUND` | This connection may not do that |
+ *
+ * And this side's: `TIMEOUT`, `DISCONNECTED` (the connection dropped), `ENDED` (the session is over),
+ * `CLOSED` (you closed it), `TOKEN` (the gateway refused the token), `LEASE_HELD` and `LEASE_ENDED`
+ * (your own lease), `WORKER` (a background Worker crashed), `ADDON` (no native addon for this machine)
+ * and `SESSION` for the rest.
+ */
+export type SessionErrorCode =
+  | 'ESTOP_LATCHED' | 'FORBIDDEN' | 'GROUP_BUSY' | 'INCOMPATIBLE' | 'INVALID_REQUEST' | 'INVALID_TRANSITION'
+  | 'LEASE_BUSY' | 'NOT_ATTACHED' | 'NOT_BOUND' | 'NOT_READY' | 'STALE_EPOCH' | 'STALE_TOKEN'
+  | 'BUSY' | 'EXPIRED' | 'NOT_AUTHORIZED' | 'NOT_PRESENT' | 'UNAUTHENTICATED' | 'UNKNOWN_PATH' | 'UNSUPPORTED'
+  | 'ADDON' | 'CLOSED' | 'DISCONNECTED' | 'ENDED' | 'LEASE_ENDED' | 'LEASE_HELD' | 'SESSION' | 'TIMEOUT' | 'TOKEN' | 'WORKER';
+
+export class SessionError extends Error {
+  override name = 'SessionError';
+  constructor(readonly code: SessionErrorCode, message: string) {
+    super(message);
+  }
+}
