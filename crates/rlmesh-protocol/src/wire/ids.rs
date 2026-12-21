@@ -46,11 +46,6 @@ impl SessionId {
         Self(Uuid::now_v7())
     }
 
-    /// The underlying UUID.
-    pub fn as_uuid(&self) -> Uuid {
-        self.0
-    }
-
     /// The session a human name (`bench-3`, `default`) identifies: a UUIDv8 of the
     /// name's hash, the same in every process, so participants that name a session
     /// meet in it without exchanging its id.

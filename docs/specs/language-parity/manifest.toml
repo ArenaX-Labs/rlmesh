@@ -10179,14 +10179,11 @@ also = [
   "rlmesh::adapters::WrappedPredict",
   "rlmesh::adapters::WrappedPredict::Policy",
   "rlmesh::adapters::WrappedPredict::adapter",
-  "rlmesh::adapters::WrappedPredict::adapter_mut",
   "rlmesh::adapters::WrappedPredict::call",
 ]
 rule = ["R-3"]
 
 also_rules = { "rlmesh::adapters::WrappedPredict::adapter" = [
-  "R-3",
-], "rlmesh::adapters::WrappedPredict::adapter_mut" = [
   "R-3",
 ], "rlmesh::adapters::WrappedPredict::call" = [
   "R-12",
@@ -19798,7 +19795,6 @@ rust = [
   { path = "rlmesh::ext::register_entrypoint", rule = "R-25" },
   { path = "rlmesh::ext::unregister_entrypoint", rule = "R-25" },
   { path = "rlmesh::ext::reset_lanes", rule = "R-25" },
-  { path = "rlmesh::ext::reset_lanes_async", rule = "R-25" },
   { path = "rlmesh::ModelServeOptions::cancel", rule = "R-18" },
   { path = "rlmesh::ModelServeOptions::ext", rule = "R-25" },
   { path = "rlmesh::RunOptions::cancel", rule = "R-18" },

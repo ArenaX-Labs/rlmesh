@@ -763,10 +763,6 @@ impl<A: AdapterBase, F: FnMut(Value) -> Result<Value>> WrappedPredict<A, F> {
     pub fn adapter(&self) -> &A {
         &self.adapter
     }
-    /// Mutably borrow the wrapped adapter.
-    pub fn adapter_mut(&mut self) -> &mut A {
-        &mut self.adapter
-    }
 }
 impl<A: AdapterBase + Send + 'static, F: FnMut(Value) -> Result<Value> + Send + 'static>
     crate::Policy for WrappedPredict<A, F>

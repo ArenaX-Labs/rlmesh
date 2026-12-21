@@ -280,23 +280,9 @@ impl ServedModel {
         }
     }
 
-    /// The execution horizon the model at `address` runs at when a run names
-    /// none, read once from its describe envelope over a connection of its
-    /// own: the horizon its `load()` chose, else its spec's
-    /// `timing.execution`, or `None` when it declares neither.
-    pub async fn default_execution_horizon(
-        address: &str,
-        timeout: Duration,
-    ) -> Result<Option<u32>, Error> {
-        let probe = Self::new(address, timeout);
-        let horizon = probe.execution_horizon().await;
-        probe.remote.close().await;
-        horizon
-    }
-
     /// The execution horizon this model runs at when a run names none, read from its describe
-    /// envelope ([`default_execution_horizon`](Self::default_execution_horizon)), over the
-    /// connection its later requests share.
+    /// envelope over the connection its later requests share: the horizon its `load()` chose,
+    /// else its spec's `timing.execution`, or `None` when it declares neither.
     pub async fn execution_horizon(&self) -> Result<Option<u32>, Error> {
         envelope_execution_horizon(&self.describe().await?)
     }

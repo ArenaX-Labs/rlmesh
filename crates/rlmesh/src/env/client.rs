@@ -134,10 +134,6 @@ macro_rules! client_common {
             async fn close_in(&mut self) -> Result<()> {
                 self.core_mut()?.close().await
             }
-
-            pub(crate) fn core_ref(&self) -> Option<&EnvClientCore> {
-                self.core.as_deref()
-            }
         }
 
         impl Lendable for $Client {

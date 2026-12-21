@@ -207,11 +207,6 @@ impl ActionQueue {
         self.stats
     }
 
-    /// The end of the last queued slot: how far ahead the queue reaches.
-    pub fn horizon_ns(&self) -> Option<i64> {
-        self.items.iter().map(QueuedAction::end_ns).max()
-    }
-
     /// Purges every action not under `(epoch, token)`; returns how many.
     pub fn fence(&mut self, epoch: Epoch, token: LeaseToken) -> u64 {
         let before = self.items.len();

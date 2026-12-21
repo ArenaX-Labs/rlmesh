@@ -6,8 +6,8 @@ use std::time::Duration;
 use crate::spec::{BindError, Binding, ControllerSpec, RunOptions, Target};
 use crate::wire::version::SPEC_VERSION;
 use crate::wire::{
-    AuthoritySnapshot, ChannelId, Command, CtlReply, EdgeMode, EstopSignal, Fingerprint, Health,
-    Lease, LeaseToken, PartSpec, ParticipantId, ReasonCode,
+    AuthoritySnapshot, ChannelId, Command, CtlReply, EstopSignal, Fingerprint, Health, Lease,
+    LeaseToken, PartSpec, ParticipantId, ReasonCode,
 };
 #[cfg(feature = "gateway")]
 use crate::wire::{Heartbeat, HeartbeatEcho};
@@ -19,7 +19,6 @@ use crate::error::SessionError;
 use crate::participant::tasks::health_code;
 use crate::participant::{Participant, lock};
 use crate::report::RunSource;
-use crate::sample::{SampleSubscriber, SubscribeOptions};
 use crate::transport::{CONTROL_CONGESTION, CONTROL_PRIORITY};
 
 fn names_itself(
@@ -91,7 +90,7 @@ impl Participant {
     /// which every robot edge latches directly (`ESTOP_SIGNAL`), and tells
     /// the host (`Estop`) in the background. Returns once the signal is
     /// out; a missing host reply is only a warning. The confirmation is
-    /// each robot's `_applied` mode: [`Self::wait_for_estop`].
+    /// each robot's `_applied` mode.
     ///
     /// # Errors
     /// [`SessionError::Key`] once this process is no longer attached (its
@@ -130,38 +129,6 @@ impl Participant {
                 warn!(participant = %shared.id, %err, "the host did not answer the e-stop; the signal stands");
             }
         });
-        Ok(())
-    }
-
-    /// Waits until every robot's edge applies ESTOP (its first commandable
-    /// part's `_applied` mode): what [`Self::estop`] confirms by.
-    ///
-    /// # Errors
-    /// [`SessionError::Timeout`]; a subscription's error.
-    pub async fn wait_for_estop(&self, timeout: Duration) -> Result<(), SessionError> {
-        let view = self.authority().ok_or(SessionError::Closed)?;
-        let mut robots: Vec<&ParticipantId> = Vec::new();
-        let mut applied = Vec::new();
-        for part in view.parts.iter().filter(|p| p.command.is_some()) {
-            if !robots.contains(&&part.owner) {
-                robots.push(&part.owner);
-                let options = SubscribeOptions::default();
-                let path = part.path.as_str();
-                applied.push(self.subscribe_applied(&part.owner, path, options).await?);
-            }
-        }
-        let stopped = |s: &SampleSubscriber| {
-            s.latest()
-                .and_then(|f| f.received.sample.applied)
-                .is_some_and(|a| a.mode == EdgeMode::Estop)
-        };
-        let started = tokio::time::Instant::now();
-        while !applied.iter().all(stopped) {
-            if started.elapsed() >= timeout {
-                return Err(SessionError::Timeout(timeout, "every robot's ESTOP".into()));
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
         Ok(())
     }
 

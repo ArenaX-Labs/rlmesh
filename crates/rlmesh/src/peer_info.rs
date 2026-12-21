@@ -41,12 +41,3 @@ pub fn peer_info_override() -> Option<PeerInfoOverride> {
         .ok()
         .and_then(|guard| guard.clone())
 }
-
-/// Edit the process-wide [`PeerInfoOverride`] in place, starting from an empty
-/// one when none is installed, so a host can add one field (e.g. an
-/// [`extra`](PeerInfoOverride::extra) key) without clobbering the rest.
-pub fn update_peer_info_override(edit: impl FnOnce(&mut PeerInfoOverride)) {
-    if let Ok(mut guard) = PEER_INFO_OVERRIDE.write() {
-        edit(guard.get_or_insert_with(PeerInfoOverride::default));
-    }
-}

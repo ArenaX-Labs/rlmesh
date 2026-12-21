@@ -297,11 +297,6 @@ impl Participant {
         local_ns.saturating_add(self.offset_ns())
     }
 
-    /// A session time in this participant's clock.
-    pub fn to_local_ns(&self, session_ns: i64) -> i64 {
-        session_ns.saturating_sub(self.offset_ns())
-    }
-
     fn offset_ns(&self) -> i64 {
         self.shared
             .view

@@ -461,47 +461,6 @@ pub async fn host_at_with(
     insecure: bool,
     options: &HostingOptions,
 ) -> Result<Placed, SessionError> {
-    serve_at(
-        base,
-        name,
-        lease_grace,
-        insecure,
-        options,
-        #[cfg(feature = "record")]
-        None,
-    )
-    .await
-}
-
-/// [`host_at`], recording every session it hosts into `rolling`
-/// ([`SessionServer::start_recording`]).
-#[cfg(feature = "record")]
-pub async fn host_recording_at(
-    base: SocketAddr,
-    name: &str,
-    lease_grace: Duration,
-    insecure: bool,
-    rolling: crate::record::Rolling,
-) -> Result<Placed, SessionError> {
-    serve_at(
-        base,
-        name,
-        lease_grace,
-        insecure,
-        &HostingOptions::default(),
-        Some(rolling),
-    )
-    .await
-}
-
-async fn serve_at(
-    base: SocketAddr,
-    name: &str,
-    lease_grace: Duration,
-    insecure: bool,
-    options: &HostingOptions,
-    #[cfg(feature = "record")] rolling: Option<crate::record::Rolling>,
-) -> Result<Placed, SessionError> {
     let board_data = options.board_data()?;
     let launched = launched_identity()?;
     if !base.ip().is_loopback() && !insecure && launched.is_none() {
@@ -535,12 +494,6 @@ async fn serve_at(
     config.health_log = None;
     let key = AddressKey::of(&config.identity);
     address.key = Some(key.clone());
-    #[cfg(feature = "record")]
-    let host = match rolling {
-        Some(rolling) => SessionServer::start_recording(transport.clone(), config, rolling).await?,
-        None => SessionServer::start(transport.clone(), config).await?,
-    };
-    #[cfg(not(feature = "record"))]
     let host = SessionServer::start(transport.clone(), config).await?;
     local_hosts()
         .lock()

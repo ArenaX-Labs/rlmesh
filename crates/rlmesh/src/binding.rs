@@ -26,9 +26,7 @@ pub use crate::editions::{
 pub use crate::editions::{
     described_driver_defaults, resolve_workflow_edition, validate_workflow_edition,
 };
-pub use crate::peer_info::{
-    PeerInfoOverride, peer_info_override, set_peer_info_override, update_peer_info_override,
-};
+pub use crate::peer_info::{PeerInfoOverride, peer_info_override, set_peer_info_override};
 pub use rlmesh_session::wire::version::PROTOCOL_GENERATION;
 
 /// The readiness signal: the serving hook a binding prints its line from,
@@ -85,21 +83,6 @@ pub fn box_uniform(
     crate::spaces::Box::from_spec(spec)
 }
 
-/// Draw a wire value for binding plumbing. Shared C values instead use
-/// [`crate::spaces::Space::sample`], which restores Dict declaration order.
-pub fn space_sample_wire(space: &crate::spaces::Space) -> Result<rlmesh_spaces::SpaceValue> {
-    space.sample_wire()
-}
-
-/// Strict wire membership for binding plumbing. Shared C values instead use
-/// [`crate::spaces::Space::contains`] and its broader facade Value acceptance.
-pub fn space_contains_wire(
-    space: &crate::spaces::Space,
-    value: &rlmesh_spaces::SpaceValue,
-) -> bool {
-    rlmesh_spaces::contains(space.spec().wire(), value).is_ok()
-}
-
 /// The shared [`Value`] for a wire value of the space `spec` (SPC-10).
 pub fn value_from_space(
     spec: &rlmesh_spaces::SpaceSpec,
@@ -124,16 +107,6 @@ pub fn metadata_to_wire(map: &Metadata) -> Result<rlmesh_spaces::MetaMap> {
 /// A wire map decoded as [`Metadata`], in the wire's sorted order.
 pub fn metadata_from_wire(map: rlmesh_spaces::MetaMap) -> Metadata {
     crate::value::meta_codec::metadata_from_wire(map)
-}
-
-/// One [`Value`] encoded for the wire.
-pub fn meta_value_to_wire(value: &Value) -> Result<rlmesh_spaces::MetaValue> {
-    crate::value::meta_codec::value_to_wire(value)
-}
-
-/// One wire value decoded as a [`Value`].
-pub fn meta_value_from_wire(value: rlmesh_spaces::MetaValue) -> Value {
-    crate::value::meta_codec::value_from_wire(value)
 }
 
 /// A JSON document as a [`Value`].
@@ -165,9 +138,7 @@ pub mod report {
 /// connect retry, and a verdict per route. Drives Python's
 /// `Model.run_routes` and `RunResult.merge`.
 pub mod routes {
-    pub use crate::run::routes::{
-        Route, in_route, merge_results, run_routes, run_routes_async, run_routes_prepared,
-    };
+    pub use crate::run::routes::{Route, in_route, merge_results, run_routes, run_routes_prepared};
 }
 
 /// The per-episode artifact tree (`episodes/epNNNNNN/`, the managed
@@ -183,31 +154,6 @@ pub use crate::drive::{block_on_library, runtime as library_runtime};
 /// The runtime driver itself, for tests and custom runners.
 #[doc(hidden)]
 pub use crate::run::runtime;
-
-/// The env envelope a served env publishes, for the C ABI. `qualname`
-/// overrides `native:<id>`. `component` and `language` name the describing
-/// host, and `host_runtime` adds its runtime fields.
-pub fn env_describe_envelope(
-    contract: &crate::EnvContract,
-    qualname: Option<&str>,
-    catalog: Option<&serde_json::Value>,
-    component: &'static str,
-    language: &'static str,
-    host_runtime: serde_json::Map<String, serde_json::Value>,
-) -> Result<String> {
-    crate::env::envelope::env_envelope(
-        contract,
-        qualname,
-        catalog,
-        &crate::env::envelope::DescribingHost {
-            component,
-            language,
-            extra: host_runtime,
-        },
-        None,
-        contract.num_envs() > 1,
-    )
-}
 
 /// The shared contract for a wire contract (refuses one without spaces).
 pub fn env_contract_from_wire(wire: &rlmesh_spaces::EnvContract) -> Result<crate::EnvContract> {
@@ -233,12 +179,6 @@ pub fn foreground_sigterm_scope(
 /// call that will not return.
 pub fn end_by_interrupt() -> ! {
     crate::env::signals::end_by_interrupt()
-}
-
-/// PNG-encode a render frame by Python's lenient rule (ENV-5); `None` for a
-/// value that is no image.
-pub fn encode_render_frame(frame: &Value) -> Result<Option<Vec<u8>>> {
-    crate::env::batch::encode_frame(frame)
 }
 
 /// Shared canonical adapter JSON formatter for language bindings.

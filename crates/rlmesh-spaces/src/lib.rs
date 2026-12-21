@@ -31,7 +31,7 @@ pub mod types;
 pub use advisory::{Advisory, AdvisorySeverity};
 pub use dtype::{DType, dtype_size};
 pub use meta::{MetaMap, MetaValue};
-pub use render::{BinaryPayload, RenderFrame, RenderRequest, RenderResult};
+pub use render::{RenderFrame, RenderRequest, RenderResult};
 pub use request::{CloseRequest, CloseResult, ResetRequest, ResetResult, StepRequest, StepResult};
 pub use sample::{ChaCha12Rng, sample_seeded, sample_with};
 pub use scalar::{

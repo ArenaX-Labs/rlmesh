@@ -7,7 +7,7 @@ pub use rlmesh_spaces::errors::{EnvRuntimeError, SpaceError};
 
 pub use rlmesh_spaces::dtype::{DType, dtype_size};
 pub use rlmesh_spaces::meta::{MetaMap, MetaValue};
-pub use rlmesh_spaces::render::{BinaryPayload, RenderFrame, RenderRequest, RenderResult};
+pub use rlmesh_spaces::render::{RenderFrame, RenderRequest, RenderResult};
 pub use rlmesh_spaces::request::CloseRequest;
 pub use rlmesh_spaces::scalar::{
     Scalar, ScalarError, decode_scalars, encode_i64_scalars, encode_scalars,

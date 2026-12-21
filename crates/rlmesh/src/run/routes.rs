@@ -94,26 +94,6 @@ pub fn run_routes<'a>(
     Ok(run_sync(driven.into_iter().zip(routes).collect()))
 }
 
-/// The async twin of [`run_routes`]: every route runs inside this future.
-pub async fn run_routes_async<'a>(
-    model: impl Into<ModelTarget<'a>>,
-    routes: Vec<Route<'a>>,
-) -> Result<Vec<Result<RunResult>>> {
-    let driven = fan_out(super::driven(model.into())?, routes.len())?;
-    let barrier = Arc::new(StartBarrier::new(routes.len(), START_BARRIER_TIMEOUT));
-    Ok(
-        futures::future::join_all(driven.into_iter().zip(routes).map(|(model, route)| {
-            run_one(
-                model,
-                route,
-                Mode::Async,
-                Arrival(Some(Arc::clone(&barrier))),
-            )
-        }))
-        .await,
-    )
-}
-
 /// [`run_routes`] for a binding's handlers, one per route: each answers its
 /// own route, as each would a single run.
 pub fn run_routes_prepared(

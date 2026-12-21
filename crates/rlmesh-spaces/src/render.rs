@@ -1,9 +1,4 @@
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct BinaryPayload {
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RenderFrame {
     /// Rendered frame bytes.
     pub frame: Vec<u8>,

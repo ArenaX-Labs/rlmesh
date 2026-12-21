@@ -57,8 +57,6 @@ pub mod schema {
     pub const BINDING_RECORD: &str = "rlmesh.session.v2.BindingRecord";
     /// A participant's heartbeat (`p/{id}/hb`).
     pub const HEARTBEAT: &str = "rlmesh.session.v2.Heartbeat";
-    /// A participant's observer telemetry (`p/{id}/report`).
-    pub const PARTICIPANT_REPORT: &str = "rlmesh.session.v2.ParticipantReport";
     /// The host's link and edge health (`host/health`).
     pub const HOST_HEALTH: &str = "rlmesh.session.v2.HostHealth";
 }

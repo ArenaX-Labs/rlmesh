@@ -734,20 +734,7 @@ impl Link {
         self.host.checker()
     }
 
-    /// [`Self::open_view`] for a view a [`Self::checker`] verified.
-    ///
-    /// # Errors
-    /// [`LinkError`].
-    pub fn take_view(&mut self, keyexpr: &str, checked: &Checked) -> Result<DeviceView, LinkError> {
-        let verified = self.host.take(keyexpr, checked)?;
-        if verified.header.kind != SignedKind::DeviceView {
-            return Err(SignedError::UnknownKind(verified.header.kind.as_u8()).into());
-        }
-        decode_view_of(keyexpr, verified.body)
-    }
-
-    /// [`Self::take_view`] into `into`, its parts skipped, as [`Self::open_sealed_view_into`]
-    /// does.
+    /// [`Self::open_view_into`] for a view a [`Self::checker`] verified.
     ///
     /// # Errors
     /// [`LinkError`]; `into` is then unspecified.

@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use rlmesh_session::wire::{
-    ChannelId, EndpointTiming, Epoch, LeaseToken, LockstepPlan, LockstepPlay, LockstepReset,
-    LockstepStep, LockstepTicks, PartValues, PlayEnd, PlayStop, TickLanes,
+    EndpointTiming, Epoch, LeaseToken, LockstepPlan, LockstepPlay, LockstepReset, LockstepStep,
+    LockstepTicks, PartValues, PlayEnd, PlayStop, TickLanes,
 };
 use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{MetaMap, SpaceSpec, SpaceValue};
@@ -208,17 +208,6 @@ impl LockstepClient {
     pub fn set_authority(&self, epoch: Epoch, token: LeaseToken) {
         self.inner.token.store(token.0, Ordering::Release);
         self.inner.epoch.store(epoch.0, Ordering::Release);
-    }
-
-    /// The channel of every commandable part.
-    pub fn command_channels(&self) -> Vec<ChannelId> {
-        self.inner
-            .map
-            .action
-            .parts
-            .iter()
-            .map(|p| p.spec.channel)
-            .collect()
     }
 
     fn lanes(&self, named: &[u32]) -> usize {

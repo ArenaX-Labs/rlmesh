@@ -418,20 +418,6 @@ impl Default for RuntimeLimits {
     }
 }
 
-impl RuntimeLimits {
-    /// Clamped-non-negative i64 milliseconds; the proto field is uint64, so
-    /// callers `.max(0) as u64` without losing information.
-    pub fn env_step_timeout_ms(&self) -> i64 {
-        duration_ms_i64(self.env_step_timeout)
-    }
-
-    /// Clamped-non-negative i64 milliseconds; the proto field is uint64, so
-    /// callers `.max(0) as u64` without losing information.
-    pub fn env_reset_timeout_ms(&self) -> i64 {
-        duration_ms_i64(self.env_reset_timeout)
-    }
-}
-
 fn default_connect_timeout() -> Duration {
     Duration::from_secs(60)
 }
@@ -462,10 +448,6 @@ fn default_service_close_timeout() -> Duration {
 
 fn default_telemetry_window() -> Duration {
     Duration::from_secs(1)
-}
-
-fn duration_ms_i64(duration: Duration) -> i64 {
-    duration.as_millis().try_into().unwrap_or(i64::MAX)
 }
 
 mod duration_millis {

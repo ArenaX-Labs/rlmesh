@@ -249,22 +249,6 @@ pub fn reset_lanes(
     ))
 }
 
-/// The async twin of [`reset_lanes`].
-pub async fn reset_lanes_async(
-    env: &mut crate::RemoteVectorEnv,
-    env_indices: &[u64],
-    seed: Option<crate::VectorSeed>,
-    options: Option<&crate::InfoDict>,
-) -> Result<(Value, crate::InfoDict)> {
-    crate::drive::in_library(crate::env::client::reset_lanes_in(
-        env,
-        env_indices,
-        seed,
-        options,
-    ))
-    .await
-}
-
 /// Cancellation reported as `KeyboardInterrupt`. Every clone is the same token, so
 /// [`cancel`] on any copy fires it. One `cancel()` fails the call in flight on the
 /// token or, when none is, the next call made with it, at its start; the token then

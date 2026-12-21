@@ -92,6 +92,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - `predict_concurrency` leaves the model serve extras: Rust `ext::ModelServeOptions::predict_concurrency`, C `RLMeshExtModelServeOptions.predict_concurrency` and `has_predict_concurrency`, and C++ `ext::ModelServeOptions::with_predict_concurrency`. A session-served model runs one forward at a time, and `Model::serve` refused every set value.
 - Rust: the session layer's virtual clock: `rlmesh_protocol::virtual_clock` and `VirtualConfig`, `HostConfig.virtual_clock` and `AuthorityConfig.virtual_clock`, `Authority::take_ticks`, `rlmesh::lockstep::virtual_mode`, the participant's `ready`, `decided` and `virtual_ticks` with `TickStream`, and on the session wire the `Ready` and `Decided` verbs, the `host/tick` broadcast (`VirtualTick`, `TickState`, `Step`, Signed kind 21) and `Watermark` and `ChunkRef`. Lockstep sessions, which every evaluation runs on, are unchanged.
 - `prefetch_lead` on `Model.run`, `rlmesh.run` and `Model.run_routes` raises `TypeError` naming `clock=rlmesh.Clock.stepped(latency=...)`, and an `rlmesh eval run` request with `asyncPrefetchLead` is refused naming `inferenceDelay`; Rust's `RunOptions::prefetch_lead`, `RunLocalOptions::prefetch_lead` and `RuntimeDriver::with_prefetch` give way to the clock. Migration: `prefetch_lead=n` is `clock=rlmesh.Clock.stepped(latency=n + 1)`, and `inferenceDelay: n + 1` in a request.
+- Rust: `ext::reset_lanes_async` and `adapters::WrappedPredict::adapter_mut`, which nothing called. `ext::reset_lanes` stays.
 
 ### Fixed
 
