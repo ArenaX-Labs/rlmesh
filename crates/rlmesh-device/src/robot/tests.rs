@@ -26,7 +26,7 @@ pub(super) fn robot_with(map: &str) -> Box<Robot> {
         credential: Credential::new(keypair(1), *keypair(2).public()),
         robot_json: String::from(map),
         heartbeat_ms: 50,
-        homes: alloc::vec![(String::from("127.0.0.1"), 7447)],
+        host: (String::from("127.0.0.1"), 7447),
     })
     .unwrap()
 }

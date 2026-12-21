@@ -339,7 +339,7 @@ impl Robot {
                 self.phase = Phase::Running;
                 self.fault = None;
                 self.refused_ms = RETRY_MS;
-                self.reached_home();
+                self.backoff_ms = RETRY_MS;
                 self.next_heartbeat = now_us;
                 self.last_heard = now_us;
             }

@@ -287,7 +287,7 @@ impl World {
             credential,
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            homes: vec![(self.base.ip().to_string(), self.base.port())],
+            host: (self.base.ip().to_string(), self.base.port()),
         })
         .expect("a valid map")
     }
@@ -1158,7 +1158,7 @@ async fn a_board_takes_and_gives_values_of_any_size_without_the_wires_padding() 
             credential: AddressKey::of(&world.identity).credential(),
             robot_json: format!(r#"{{"eyes": {part}}}"#),
             heartbeat_ms: 50,
-            homes: vec![(world.base.ip().to_string(), world.base.port())],
+            host: (world.base.ip().to_string(), world.base.port()),
         })
         .expect("a valid map");
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -1354,7 +1354,7 @@ async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_d
             credential: AddressKey::of(&world.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            homes: vec![(world.base.ip().to_string(), world.base.port())],
+            host: (world.base.ip().to_string(), world.base.port()),
         })
         .expect("a valid map")
     };
@@ -1514,7 +1514,7 @@ async fn a_controller_reading_a_boards_part_gets_its_lease_and_the_plan_applies(
             credential: AddressKey::of(&world.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            homes: vec![(world.base.ip().to_string(), world.base.port())],
+            host: (world.base.ip().to_string(), world.base.port()),
         })
         .expect("a valid map");
         async move {
@@ -1920,7 +1920,7 @@ impl World {
             credential: AddressKey::of(&self.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            homes: vec![(self.base.ip().to_string(), self.base.port())],
+            host: (self.base.ip().to_string(), self.base.port()),
         })
         .expect("a valid map")
     }

@@ -32,11 +32,11 @@ typedef struct rlmesh_device_timing_t {
   uint32_t handshake_finish_us;
   /* Verifying a signed 1 KiB authority state. */
   uint32_t state_verify_us;
-  /* Opening a signed 256-byte chunk, the default. */
+  /* Opening a signed 256-byte chunk, from a host run with --no-seal. */
   uint32_t chunk_open_sign_us;
-  /* Opening an encrypted chunk, for a part declared `seal`. */
+  /* Opening an encrypted chunk, what `rlmesh host` sends a board by default. */
   uint32_t chunk_open_seal_us;
-  /* Sealing a signed 64-byte sample, the default. */
+  /* Sealing a signed 64-byte sample, for a host run with --no-seal. */
   uint32_t sample_seal_sign_us;
 } rlmesh_device_timing_t;
 
@@ -124,7 +124,7 @@ typedef struct rlmesh_device_robot_status_t {
   /* 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running,
    * 5 waiting to retry. */
   uint8_t phase;
-  /* Why it last started over: 0 never, 1 no reply (none its signed state), 2 the
+  /* Why it last started over: 0 not since it last joined, 1 no reply (none its signed state), 2 the
    * handshake failed (another host's key), 3 refused (refused_status, the proto's
    * CtlStatus number), 4 the host lost, 5 internal. */
   uint8_t fault;
@@ -185,6 +185,13 @@ int rlmesh_device_robot_new(const rlmesh_device_robot_config_t* config,
                             rlmesh_device_robot_t** out);
 /* Frees a robot; NULL is a no-op. */
 void rlmesh_device_robot_free(rlmesh_device_robot_t* robot);
+/* Why rlmesh_device_robot_new refuses config, as text into out (cut to len bytes,
+ * NUL included): empty when it does not. */
+void rlmesh_device_config_error(const rlmesh_device_robot_config_t* config, char* out, size_t len);
+/* Why the robot last started over, as text into out (cut to len bytes, NUL
+ * included): empty when it has not since it last joined. A refusal carries the host's own words,
+ * which name both builds when they speak different wire revisions. */
+void rlmesh_device_robot_fault(const rlmesh_device_robot_t* robot, char* out, size_t len);
 /* The host to connect to (owned by the robot), and in *port its port, which
  * every class dials. */
 const char* rlmesh_device_robot_host(const rlmesh_device_robot_t* robot, uint16_t* port);
@@ -263,8 +270,8 @@ int rlmesh_device_robot_clear_estop(rlmesh_device_robot_t* robot);
 int rlmesh_device_robot_leave(rlmesh_device_robot_t* robot);
 /* Makes robot take over from before, the robot it replaces on the same motors: a
  * part before drove runs its safe behaviour first, and a latched e-stop stays
- * latched. Call it before robot's first rlmesh_device_robot_next, then free
- * before. */
+ * latched. Call it after rlmesh_device_robot_leave(before) and before robot's
+ * first rlmesh_device_robot_next, then free before. */
 int rlmesh_device_robot_follow(rlmesh_device_robot_t* robot, const rlmesh_device_robot_t* before);
 /* One control tick of part's command group: 1 with *out written when there is
  * something to do (an action, a safe behaviour, a handover), 0 when there is

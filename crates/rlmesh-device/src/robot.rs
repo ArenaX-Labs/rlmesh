@@ -82,8 +82,8 @@ pub struct Config {
     pub robot_json: String,
     /// The heartbeat period.
     pub heartbeat_ms: u32,
-    /// The home's addresses (`host`, port), tried in order.
-    pub homes: Vec<(String, u16)>,
+    /// The host's address: its IP or name, and its port.
+    pub host: (String, u16),
 }
 
 /// Why a [`Config`] can't make a robot.
@@ -91,8 +91,15 @@ pub struct Config {
 pub enum ConfigError {
     Map(String),
     Heartbeat,
-    NoHome,
-    Name,
+}
+
+impl core::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Map(why) => write!(f, "the robot's map: {why}"),
+            Self::Heartbeat => f.write_str("the heartbeat period is 0"),
+        }
+    }
 }
 
 /// What the transport is asked to do, on traffic class `class` (0 control, 1 realtime, 2
@@ -156,6 +163,20 @@ pub enum Fault {
     Internal,
 }
 
+impl core::fmt::Display for Fault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NoReply => f.write_str("no reply from the host"),
+            Self::Handshake => {
+                f.write_str("the host there has another key: copy the address it prints again")
+            }
+            Self::Refused(_, why) => write!(f, "the host refused: {why}"),
+            Self::HostLost => f.write_str("lost the host"),
+            Self::Internal => f.write_str("internal error"),
+        }
+    }
+}
+
 fn copied(payload: &[u8]) -> Option<Vec<u8>> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(payload.len()).ok()?;
@@ -186,8 +207,6 @@ pub struct Robot {
     config: Config,
     keys: SessionKeys,
     routes: Routes,
-    target: (String, u16),
-    home_at: usize,
     backoff_ms: u32,
     refused_ms: u32,
     paths: Vec<String>,
@@ -292,7 +311,6 @@ impl Robot {
         let paths: Vec<String> = parts.into_iter().map(|p| p.path).collect();
         let keys = SessionKeys::new(&config.tenant, config.session);
         let routes = Routes::new(&keys, &config.name);
-        let target = config.homes.first().cloned().ok_or(ConfigError::NoHome)?;
         let name = config.name.clone();
         let robot = Box::<Self>::new_uninit();
         Ok(Box::write(
@@ -307,8 +325,6 @@ impl Robot {
                 config,
                 keys,
                 routes,
-                target,
-                home_at: 0,
                 backoff_ms: RETRY_MS,
                 refused_ms: RETRY_MS,
                 phase: Phase::Host,
@@ -391,9 +407,9 @@ impl Robot {
         self.fault.as_ref()
     }
 
-    /// Where it connects now: a host and its port (every class dials it).
+    /// Where it connects: a host and its port (every class dials it).
     pub fn host(&self) -> (&str, u16) {
-        (&self.target.0, self.target.1)
+        (&self.config.host.0, self.config.host.1)
     }
 
     /// This attach's generation (0 before the first).

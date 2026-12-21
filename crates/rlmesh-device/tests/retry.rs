@@ -18,7 +18,7 @@ impl Rng for Zeros {
     }
 }
 
-fn robot(homes: &[(&str, u16)]) -> Box<Robot> {
+fn robot() -> Box<Robot> {
     let mut key = [0x42_u8; 32];
     Robot::new(Config {
         tenant: TenantId::new("local").expect("tenant"),
@@ -27,7 +27,7 @@ fn robot(homes: &[(&str, u16)]) -> Box<Robot> {
         credential: Credential::new(StaticKeypair::from_private(&mut key), [7; 32]),
         robot_json: MAP.to_owned(),
         heartbeat_ms: 50,
-        homes: homes.iter().map(|(h, p)| ((*h).to_owned(), *p)).collect(),
+        host: ("127.0.0.1".to_owned(), 7447),
     })
     .expect("a valid map")
 }
@@ -51,14 +51,9 @@ fn declares(actions: &[Action]) -> (usize, usize) {
     (subs, tokens)
 }
 
-fn unanswered(robot: &mut Robot, now: u64) {
-    let id = query(&robot.poll(now)).expect("it asks for the host");
-    robot.query_done(id, now);
-}
-
 #[test]
 fn a_retry_declares_its_subscriptions_again() {
-    let mut robot = robot(&[("10.0.0.1", 7447)]);
+    let mut robot = robot();
     let first = robot.poll(0);
     assert_eq!(declares(&first), (5, 1));
     robot.query_done(query(&first).expect("a query"), 0);
@@ -74,7 +69,7 @@ fn a_retry_declares_its_subscriptions_again() {
 
 #[test]
 fn a_reply_that_isnt_the_hosts_state_does_not_end_the_attempt() {
-    let mut robot = robot(&[("10.0.0.1", 7447)]);
+    let mut robot = robot();
     let id = query(&robot.poll(0)).expect("a query");
     robot.reply(id, b"not a signed state", 0, &mut Zeros);
     assert_eq!(
@@ -86,23 +81,13 @@ fn a_reply_that_isnt_the_hosts_state_does_not_end_the_attempt() {
     assert_eq!(robot.fault(), Some(&Fault::NoReply));
 }
 
-#[test]
-fn an_unanswered_home_address_moves_on_to_the_next_stored_one() {
-    let mut robot = robot(&[("10.0.0.1", 7447), ("10.0.0.2", 7447)]);
-    unanswered(&mut robot, 0);
-    assert_eq!(robot.host(), ("10.0.0.2", 7447));
-    unanswered(&mut robot, 0);
-    assert_eq!(robot.host(), ("10.0.0.1", 7447));
-    assert_eq!(query(&robot.poll(0)), None, "a full round backs off");
-}
-
 fn deadline(now: u64) -> u64 {
     now + u64::from(QUERY_MS + QUERY_MARGIN_MS) * 1000
 }
 
 #[test]
 fn a_query_nobody_reports_on_is_over_at_its_deadline() {
-    let mut robot = robot(&[("10.0.0.1", 7447)]);
+    let mut robot = robot();
     let id = query(&robot.poll(0)).expect("a query");
 
     robot.poll(deadline(0) - 1);
@@ -139,7 +124,7 @@ fn reconnects_in_silence(robot: &mut Robot) -> Vec<u64> {
 
 #[test]
 fn silence_reopens_the_links_with_backoff_for_ever() {
-    let mut robot = robot(&[("10.0.0.1", 7447)]);
+    let mut robot = robot();
     let at = reconnects_in_silence(&mut robot);
     let first = *at.first().expect("it reopens its links");
     assert!(

@@ -5,7 +5,7 @@ use rlmesh_protocol::auth::LinkError;
 use rlmesh_protocol::auth::keyring::KeyError;
 use rlmesh_protocol::edge::{EdgeConfig, EdgeCore, EdgeTick, Rejection};
 use rlmesh_protocol::wire::{
-    ChunkTiming, Command, Epoch, PartSpec, ParticipantId, Reason, ReasonCode, Sample,
+    ChunkTiming, Command, Epoch, Mode, PartSpec, ParticipantId, Reason, ReasonCode, Sample,
 };
 
 use super::datagram::DownRoute;
@@ -64,10 +64,14 @@ impl Robot {
         });
     }
 
-    /// Clears the e-stop latch: the only way to, since no wire path clears it.
+    /// Clears the e-stop latch: the only way to, since no wire path clears it. The host is told
+    /// too when only it is still stopped: a latch cleared while the robot was away.
     pub fn clear_estop(&mut self) {
+        let stopped = self.view.as_ref().is_some_and(|v| v.mode == Mode::Estop);
         if self.estop.take().is_some() {
             self.queue.push_back(Command::Clear);
+        } else if stopped {
+            self.enqueue(Command::Clear);
         }
     }
 
@@ -205,9 +209,11 @@ impl Robot {
             self.applied = action.chunk.seq;
         }
         if let Some((_, cause)) = tick.report {
-            let channel = tick.channel.map(|c| c.to_string()).unwrap_or_default();
+            let fell = tick.channel.and_then(|c| self.part_of(c));
+            let part = fell.and_then(|i| self.parts.get(i));
+            let part = part.map(PartSpec::qualified).unwrap_or_default();
             self.enqueue(Command::EnterSafe {
-                reason: alloc::format!("{channel}: {cause}"),
+                reason: alloc::format!("{part}: {cause}"),
                 code: cause.code(),
             });
         }

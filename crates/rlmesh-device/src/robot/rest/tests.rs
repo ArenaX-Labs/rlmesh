@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use rlmesh_protocol::wire::version::{PROTOCOL_MINOR, SPEC_VERSION};
 use rlmesh_protocol::wire::{
     ActionChunk, AuthoritySnapshot, ChannelId, ClockMapping, Command, DeviceView, EdgeMode, Epoch,
-    Fingerprint, InputRange, Lease, ParticipantId, PriorityClass, Request, Role,
+    Fingerprint, InputRange, Lease, Mode, ParticipantId, PriorityClass, Request, Role,
 };
 use rlmesh_protocol::{Authority, AuthorityConfig};
 
@@ -438,4 +438,40 @@ fn a_stop_cleared_while_the_robot_was_away_still_needs_a_new_epoch() {
         };
         assert_eq!(bench.tick("left", next), expected);
     }
+}
+
+#[test]
+fn a_stop_only_the_host_still_holds_can_be_cleared() {
+    let mut bench = Bench::new(WHEELS, &["left"], None);
+    bench.robot.clear_estop();
+    assert!(
+        !bench.robot.queue.contains(&Command::Clear),
+        "nothing to clear"
+    );
+    bench.state.mode = Mode::Estop;
+    bench.state.revision += 1;
+    let view = DeviceView::of(&bench.state, &bench.robot.config.name);
+    assert!(bench.robot.observe(view, ns(T0)));
+    bench.robot.clear_estop();
+    bench.robot.clear_estop();
+    let clears = bench.robot.queue.iter().filter(|c| **c == Command::Clear);
+    assert_eq!(clears.count(), 1);
+}
+
+#[test]
+fn a_part_that_falls_back_is_named_to_the_host() {
+    let mut bench = Bench::new(WHEELS, &["left"], None);
+    bench.drive("left", T0);
+    bench.robot.queue.clear();
+    let view = bench.robot.view.as_mut().expect("a view");
+    view.leases[0].expires_ns = i64::MAX;
+    for i in 1..20 {
+        bench.tick("left", T0 + i * PERIOD_US);
+    }
+    let told = |c: &Command| match c {
+        Command::EnterSafe { reason, .. } => Some(reason.clone()),
+        _ => None,
+    };
+    let reasons: Vec<String> = bench.robot.queue.iter().filter_map(told).collect();
+    assert_eq!(reasons, ["eyes:left: no valid action within hold_max"]);
 }

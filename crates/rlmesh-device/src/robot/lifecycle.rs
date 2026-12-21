@@ -217,7 +217,7 @@ impl Robot {
         self.waiting = Some(asked);
     }
 
-    pub(super) fn fail(&mut self, fault: Fault, now_us: u64) {
+    pub(crate) fn fail(&mut self, fault: Fault, now_us: u64) {
         if matches!(fault, Fault::NoReply | Fault::HostLost)
             && now_us.saturating_sub(self.last_heard) >= u64::from(LINK_LOST_MS) * 1000
         {
@@ -237,33 +237,11 @@ impl Robot {
             pause = self.backoff_ms;
             self.backoff_ms = (self.backoff_ms * 2).min(MAX_BACKOFF_MS);
         }
-        if unreachable && self.config.homes.len() > 1 {
-            self.home_at = (self.home_at + 1) % self.config.homes.len();
-            pause = 0;
-            if self.home_at == 0 {
-                pause = self.backoff_ms;
-                self.backoff_ms = (self.backoff_ms * 2).min(MAX_BACKOFF_MS);
-            }
-            self.retarget_home();
-            self.phase = Phase::Retry;
-        } else if unreachable {
+        if unreachable {
             pause = self.backoff_ms;
             self.backoff_ms = (self.backoff_ms * 2).min(MAX_BACKOFF_MS);
         }
         self.retry_at = now_us + u64::from(pause) * 1000;
-    }
-
-    fn retarget_home(&mut self) {
-        let home = self.config.homes[self.home_at % self.config.homes.len()].clone();
-        if home != self.target {
-            self.target = home;
-            self.restart();
-            self.phase = Phase::Retry;
-        }
-    }
-
-    pub(super) fn reached_home(&mut self) {
-        self.backoff_ms = RETRY_MS;
     }
 
     fn reset_session(&mut self) {

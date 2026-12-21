@@ -268,3 +268,59 @@ fn a_robot_config_is_checked() {
     assert!(robot.is_null());
     unsafe { rlmesh_device_robot_free(core::ptr::null_mut()) };
 }
+
+fn said(say: impl FnOnce(*mut c_char, usize)) -> String {
+    let mut out = [1_u8; 200];
+    say(out.as_mut_ptr().cast(), out.len());
+    let text = CStr::from_bytes_until_nul(&out).expect("a NUL");
+    String::from(text.to_str().expect("UTF-8"))
+}
+
+#[test]
+fn a_refused_config_says_why() {
+    let addr = address("");
+    let why = |config: &RlmeshDeviceRobotConfig| {
+        said(|out, len| unsafe { rlmesh_device_config_error(config, out, len) })
+    };
+    assert_eq!(why(&config(&addr, Some(c"eyes"), MAP)), "");
+    let unkeyed = config(b"10.0.0.2:7447\0", Some(c"eyes"), MAP);
+    assert_eq!(
+        why(&unkeyed),
+        "the address: not host:port[/session]#key[/name]"
+    );
+    let mut newer = addr.clone();
+    newer.truncate(addr.len() - 1);
+    newer.extend(b".crl\0");
+    assert!(why(&config(&newer, Some(c"eyes"), MAP)).contains("use a newer build"));
+    assert!(why(&config(&addr, Some(c"a b"), MAP)).starts_with("the name: "));
+    let unsafe_map = c"{\"wheel\": {\"command\": \"velocity\"}}";
+    let wheel = why(&config(&addr, Some(c"eyes"), unsafe_map));
+    assert_eq!(
+        wheel,
+        "the robot's map: wheel: a commanded part needs a safe behaviour"
+    );
+    let cut = &mut [1_u8; 4];
+    unsafe { rlmesh_device_config_error(&unkeyed, cut.as_mut_ptr().cast(), cut.len()) };
+    assert_eq!(cut, b"the\0");
+}
+
+#[test]
+fn a_fault_says_what_the_host_said() {
+    let addr = address("");
+    let mut robot = core::ptr::null_mut();
+    let rc = unsafe { rlmesh_device_robot_new(&config(&addr, Some(c"eyes"), MAP), &mut robot) };
+    assert_eq!(rc, RLMESH_DEVICE_OK);
+    let fault = |robot: *const DeviceRobot| {
+        said(|out, len| unsafe { rlmesh_device_robot_fault(robot, out, len) })
+    };
+    assert_eq!(fault(robot), "");
+    let refusal = rlmesh_protocol::wire::version::participant_revision_mismatch("eyes", 3)
+        .expect("another revision");
+    let device = unsafe { &mut *robot };
+    device
+        .robot
+        .fail(Fault::Refused(CtlStatus::Incompatible, refusal), 1);
+    let said = fault(robot);
+    assert!(said.starts_with("the host refused: participant eyes speaks session wire revision 3"));
+    unsafe { rlmesh_device_robot_free(robot) };
+}

@@ -1,6 +1,6 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_char, c_int};
 
@@ -90,7 +90,7 @@ pub struct RlmeshDeviceRobotStatus {
     /// 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running, 5 waiting
     /// to retry.
     pub phase: u8,
-    /// Why it last started over: 0 never, 1 no reply (none its signed state), 2 the handshake
+    /// Why it last started over: 0 not since it last joined, 1 no reply (none its signed state), 2 the handshake
     /// failed (another host's key), 3 refused (`refused_status`, the proto's `CtlStatus`
     /// number), 4 the host lost, 5 internal.
     pub fault: u8,
@@ -201,39 +201,18 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
     config: *const RlmeshDeviceRobotConfig,
     out: *mut *mut DeviceRobot,
 ) -> c_int {
-    if config.is_null() || out.is_null() {
-        return RLMESH_DEVICE_ERR_ARG;
-    }
-    // SAFETY: checked non-null; valid per the contract.
-    let c = unsafe { &*config };
-    // SAFETY: per the contract.
-    let (address, name, json) = unsafe { (text(c.address), text(c.name), text(c.robot_json)) };
-    let (Some(address), Some(json), Some(random)) = (address, json, c.random) else {
+    // SAFETY: null or valid per the contract.
+    let Some(c) = (unsafe { config.as_ref() }) else {
         return RLMESH_DEVICE_ERR_ARG;
     };
-    let Some(target) = address::parse(address) else {
-        return RLMESH_DEVICE_ERR_CONFIG;
-    };
-    let Some(name) = name.map(String::from).or(target.name) else {
+    let Some(random) = c.random.filter(|_| !out.is_null()) else {
         return RLMESH_DEVICE_ERR_ARG;
     };
-    let session = target
-        .session
-        .parse::<SessionId>()
-        .unwrap_or_else(|_| SessionId::named(&target.session));
-    let (Ok(tenant), Ok(name)) = (TenantId::new(address::TENANT), ParticipantId::new(name)) else {
-        return RLMESH_DEVICE_ERR_CONFIG;
-    };
-    let Ok(robot) = Robot::new(Config {
-        tenant,
-        session,
-        name,
-        credential: target.key.credential(),
-        robot_json: json.into(),
-        heartbeat_ms: c.heartbeat_ms,
-        homes: alloc::vec![(target.host, target.port)],
-    }) else {
-        return RLMESH_DEVICE_ERR_CONFIG;
+    // SAFETY: the config's strings, per the contract.
+    let robot = match unsafe { checked(c) }.map(Robot::new) {
+        Ok(Ok(robot)) => robot,
+        Ok(Err(_)) => return RLMESH_DEVICE_ERR_CONFIG,
+        Err((code, _)) => return code,
     };
     let host = nul(robot.host().0);
     let safe = Vec::with_capacity(robot.longest_safe() + 1);
@@ -250,6 +229,93 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
     // SAFETY: checked non-null; valid for a write per the contract.
     unsafe { out.write(Box::into_raw(robot)) };
     RLMESH_DEVICE_OK
+}
+
+unsafe fn checked(c: &RlmeshDeviceRobotConfig) -> Result<Config, (c_int, String)> {
+    // SAFETY: per the contract.
+    let (address, name, json) = unsafe { (text(c.address), text(c.name), text(c.robot_json)) };
+    let (Some(address), Some(json)) = (address, json) else {
+        let why = "it takes an address and a map";
+        return Err((RLMESH_DEVICE_ERR_ARG, why.into()));
+    };
+    let invalid = |why: String| (RLMESH_DEVICE_ERR_CONFIG, why);
+    let target =
+        address::parse(address).map_err(|err| invalid(alloc::format!("the address: {err}")))?;
+    let Some(name) = name.map(String::from).or(target.name) else {
+        return Err((RLMESH_DEVICE_ERR_ARG, "the robot has no name".into()));
+    };
+    let named = |err| invalid(alloc::format!("the name: {err}"));
+    let name = ParticipantId::new(name).map_err(named)?;
+    let session = target.session.parse::<SessionId>();
+    Ok(Config {
+        tenant: TenantId::new(address::TENANT).map_err(named)?,
+        session: session.unwrap_or_else(|_| SessionId::named(&target.session)),
+        name,
+        credential: target.key.credential(),
+        robot_json: json.into(),
+        heartbeat_ms: c.heartbeat_ms,
+        host: (target.host, target.port),
+    })
+}
+
+unsafe fn say(why: &str, out: *mut c_char, len: usize) {
+    if out.is_null() || len == 0 {
+        return;
+    }
+    let mut end = why.len().min(len - 1);
+    while !why.is_char_boundary(end) {
+        end -= 1;
+    }
+    // SAFETY: `out` is valid for `len` bytes per the contract, and `end` is below `len`.
+    unsafe {
+        core::ptr::copy_nonoverlapping(why.as_ptr(), out.cast(), end);
+        out.add(end).write(0);
+    }
+}
+
+/// Why `rlmesh_device_robot_new` refuses `config`, as text into `out` (cut to `len` bytes, NUL
+/// included): empty when it does not.
+///
+/// # Safety
+/// As `rlmesh_device_robot_new` for `config`; `out` null or valid for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_config_error(
+    config: *const RlmeshDeviceRobotConfig,
+    out: *mut c_char,
+    len: usize,
+) {
+    // SAFETY: per the contract.
+    let unseeded = unsafe { config.as_ref() }.is_some_and(|c| c.random.is_none());
+    // SAFETY: per the contract.
+    let why = match unsafe { config.as_ref().map(|c| checked(c)) } {
+        None => "no config".into(),
+        Some(_) if unseeded => "no source of randomness".into(),
+        Some(Err((_, why))) => why,
+        Some(Ok(config)) => {
+            Robot::new(config).map_or_else(|err| err.to_string(), |_| String::new())
+        }
+    };
+    // SAFETY: per the contract.
+    unsafe { say(&why, out, len) };
+}
+
+/// Why the robot last started over, as text into `out` (cut to `len` bytes, NUL included):
+/// empty when it has not since it last joined. A refusal carries the host's own words, which name both builds when
+/// they speak different wire revisions.
+///
+/// # Safety
+/// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_robot_fault(
+    robot: *const DeviceRobot,
+    out: *mut c_char,
+    len: usize,
+) {
+    // SAFETY: per the contract.
+    let fault = unsafe { robot.as_ref() }.and_then(|r| r.robot.fault());
+    let why = fault.map(ToString::to_string).unwrap_or_default();
+    // SAFETY: per the contract.
+    unsafe { say(&why, out, len) };
 }
 
 /// Frees a robot from `rlmesh_device_robot_new`; null is a no-op.
@@ -331,9 +397,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_next(
     }
     if r.queue.is_empty() {
         r.robot.poll_into(now_us, &mut r.queue);
-        if r.host.split_last().map(|(_, h)| h) != Some(r.robot.host().0.as_bytes()) {
-            r.host = nul(r.robot.host().0);
-        }
     }
     let Some(action) = r.queue.pop_front() else {
         return 0;
@@ -895,7 +958,8 @@ pub unsafe extern "C" fn rlmesh_device_robot_leave(robot: *mut DeviceRobot) -> c
 
 /// Makes `robot` take over from `before`, the robot it replaces on the same motors: a part
 /// `before` drove runs its safe behaviour first, and a latched e-stop stays latched. Call it
-/// before `robot`'s first `rlmesh_device_robot_next`; `before` stays the caller's to free.
+/// after `rlmesh_device_robot_leave(before)` and before `robot`'s first
+/// `rlmesh_device_robot_next`; `before` stays the caller's to free.
 ///
 /// # Safety
 /// `robot` and `before` are null or from `rlmesh_device_robot_new`, and not the same robot.
