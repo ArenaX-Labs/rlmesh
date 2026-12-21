@@ -19,7 +19,7 @@ def main():
     content = (
         "// Generated from Cargo.toml; do not edit.\n"
         "namespace RLMesh.Interop;\n"
-        "internal static unsafe partial class Initializers\n{\n"
+        "internal static partial class Native\n{\n"
         f"    internal const string PackageVersion = {json.dumps(version)};\n"
         "}\n"
     )

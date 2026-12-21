@@ -1,192 +1,135 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using RLMesh.Internal;
+using System.Linq;
 using RLMesh.Interop;
 
 namespace RLMesh;
 
-/// <summary>Experimental. The kind of a value exchanged with an environment.</summary>
-public enum ValueKind { None = 1, Bool = 2, Int = 3, Float = 4, Text = 5, Bytes = 6, Tensor = 7, List = 8, Tuple = 9, Dict = 10 }
+/// <summary>What a <see cref="Value"/> holds.</summary>
+public enum ValueKind { None = 1, Bool, Int, Float, Text, Bytes, Tensor, List, Tuple, Dict }
 
-/// <summary>Experimental. An immutable native value. Reads and equality are kind-strict.</summary>
+/// <summary>
+/// Anything an environment and its client exchange. Numbers, text, <c>float[]</c>, tensors and dictionaries convert to one by
+/// themselves. A value never changes.
+/// </summary>
+/// <remarks>Read a value as the kind it is. Any other read throws <see cref="InvalidCastException"/>.</remarks>
 public sealed unsafe class Value : IEquatable<Value>
 {
-    internal readonly NativeHandle Handle;
-    internal Value(RLMeshValue* owned) { Handle = new((IntPtr)owned, HandleKind.Value); }
-    internal static Value Borrow(RLMeshValue* borrowed) => new(Native.rlmesh_value_clone(borrowed));
-    public static Value None => NativeGate.Call(() => { RLMeshValue* p = null; Status.Check(Native.rlmesh_value_none(&p)); return new Value(p); });
-    public static implicit operator Value(bool v) => NativeGate.Call(() => { RLMeshValue* p = null; Status.Check(Native.rlmesh_value_bool(v ? (byte)1 : (byte)0, &p)); return new Value(p); });
-    public static implicit operator Value(sbyte v) => Integer(v);
-    public static implicit operator Value(byte v) => Integer(v);
-    public static implicit operator Value(short v) => Integer(v);
-    public static implicit operator Value(ushort v) => Integer(v);
-    public static implicit operator Value(int v) => Integer(v);
-    public static implicit operator Value(uint v) => Integer(v);
-    public static implicit operator Value(long v) => Integer(v);
-    public static implicit operator Value(float v) => Floating(v);
-    public static implicit operator Value(double v) => Floating(v);
-    [Obsolete("char is not a Value; convert explicitly to string or a signed integer", true)]
-    public static implicit operator Value(char v) => throw new TypeError("char is not a Value");
-    [Obsolete("use Value.FromUInt64 for a checked integer conversion", true)]
-    public static implicit operator Value(ulong v) => throw new TypeError("ulong requires Value.FromUInt64");
-    private static Value Integer(long v) => NativeGate.Call(() => { RLMeshValue* p = null; Status.Check(Native.rlmesh_value_int(v, &p)); return new Value(p); });
-    private static Value Floating(double v) => NativeGate.Call(() => { RLMeshValue* p = null; Status.Check(Native.rlmesh_value_float(v, &p)); return new Value(p); });
-    public static Value FromUInt64(ulong v)
+    internal readonly RLMeshValue* Pointer;
+    private Value(RLMeshValue* owned) { Pointer = owned; }
+    ~Value() => Native.rlmesh_value_free(Pointer);
+    internal static Value Copy(RLMeshValue* borrowed) => new(Native.rlmesh_value_clone(borrowed));
+    internal static Value Own(RLMeshValue* owned) => new(owned);
+
+    /// <summary>A reference the library owns.</summary>
+    internal RLMeshValue* Share() { var shared = Native.rlmesh_value_clone(Pointer); GC.KeepAlive(this); return shared; }
+
+    /// <summary>No value, as Python's None.</summary>
+    public static Value None { get; } = MakeNone();
+    private static Value MakeNone() { RLMeshValue* p; Status.Check(Native.rlmesh_value_none(&p)); return new(p); }
+
+    public static implicit operator Value(bool value) { RLMeshValue* p; Status.Check(Native.rlmesh_value_bool((byte)(value ? 1 : 0), &p)); return new(p); }
+    public static implicit operator Value(long value) { RLMeshValue* p; Status.Check(Native.rlmesh_value_int(value, &p)); return new(p); }
+    public static implicit operator Value(double value) { RLMeshValue* p; Status.Check(Native.rlmesh_value_float(value, &p)); return new(p); }
+    public static implicit operator Value(string value)
     {
-        if (v > long.MaxValue) throw new ValueError("integer exceeds int64");
-        return Integer((long)v);
+        byte[] text = Utf8.Data(value);
+        RLMeshValue* p;
+        fixed (byte* data = text) Status.Check(Native.rlmesh_value_text(new() { data = (sbyte*)data, len = (UIntPtr)(text.Length - 1) }, &p));
+        return new(p);
     }
-    public static implicit operator Value(string v)
+    /// <summary>A one-dimensional float32 tensor, for a <see cref="BoxSpace"/>.</summary>
+    public static implicit operator Value(float[] value) => Tensor.From(value);
+    public static implicit operator Value(Tensor value) { RLMeshValue* p; Status.Check(Native.rlmesh_value_tensor(value.Pointer, &p)); GC.KeepAlive(value); return new(p); }
+    public static implicit operator Value(Dictionary<string, Value> value)
     {
-        byte[] text = Utf8.Encode(v);
-        return NativeGate.Call(() =>
+        using var pins = new Pins();
+        var keys = new RLMeshStr[value.Count];
+        var items = new IntPtr[value.Count];
+        int i = 0;
+        foreach (var pair in value)
         {
-            RLMeshValue* p = null;
-            fixed (byte* data = text)
-            {
-                // A non-null pointer distinguishes an empty string from a missing view.
-                byte empty = 0;
-                Status.Check(Native.rlmesh_value_text(new RLMeshStr { data = (sbyte*)(text.Length == 0 ? &empty : data), len = (UIntPtr)text.Length }, &p));
-            }
-            return new Value(p);
-        });
-    }
-    public static implicit operator Value(Tensor v)
-    {
-        if (v == null) throw new ArgumentNullException(nameof(v));
-        return NativeGate.Call(() => { using var call = v.Handle.Acquire(v); RLMeshValue* p = null; Status.Check(Native.rlmesh_value_tensor(call.Tensor, &p)); return new Value(p); });
-    }
-    public static implicit operator Value(Metadata v) => Dict(v);
-    public static Value Bytes(ReadOnlySpan<byte> data)
-    {
-        var bytes = data.ToArray();
-        return NativeGate.Call(() => { RLMeshValue* p = null; fixed (byte* buffer = bytes) Status.Check(Native.rlmesh_value_bytes(buffer, (UIntPtr)bytes.Length, &p)); return new Value(p); });
-    }
-    public static Value List(params Value[] items) => Sequence(items, false);
-    public static Value List(IEnumerable<Value> items) => Sequence(items, false);
-    public static Value Tuple(params Value[] items) => Sequence(items, true);
-    public static Value Tuple(IEnumerable<Value> items) => Sequence(items, true);
-    private static Value Sequence(IEnumerable<Value> items, bool tuple)
-    {
-        if (items == null) throw new ArgumentNullException(nameof(items));
-        var values = new List<Value>(items);
-        return NativeGate.Call(() =>
-        {
-            var calls = new List<HandleLease>(values.Count);
-            try
-            {
-                var pointers = new IntPtr[values.Count];
-                for (int i = 0; i < pointers.Length; i++)
-                {
-                    if (values[i] is null) throw new ArgumentNullException(nameof(items));
-                    var call = values[i].Handle.Acquire(values[i]); calls.Add(call); pointers[i] = call.Pointer;
-                }
-                RLMeshValue* p = null;
-                fixed (IntPtr* data = pointers)
-                    Status.Check(tuple ? Native.rlmesh_value_tuple((RLMeshValue**)data, (UIntPtr)pointers.Length, &p) : Native.rlmesh_value_list((RLMeshValue**)data, (UIntPtr)pointers.Length, &p));
-                return new Value(p);
-            }
-            finally { for (int i = calls.Count - 1; i >= 0; i--) calls[i].Dispose(); }
-        });
-    }
-    public static Value Dict(Metadata items)
-    {
-        if (items == null) throw new ArgumentNullException(nameof(items));
-        return NativeGate.Call(() =>
-        {
-            var pins = new List<GCHandle>();
-            var calls = new List<HandleLease>();
-            try
-            {
-                var keys = new RLMeshStr[items.Count];
-                var values = new IntPtr[items.Count];
-                int index = 0;
-                foreach (var pair in items)
-                {
-                    // Reserve a sentinel byte even for an empty length-bearing key.
-                    byte[] key = Utf8.Encode(pair.Key + "\0");
-                    var pin = GCHandle.Alloc(key, GCHandleType.Pinned); pins.Add(pin);
-                    keys[index] = new() { data = (sbyte*)pin.AddrOfPinnedObject(), len = (UIntPtr)(key.Length - 1) };
-                    var call = pair.Value.Handle.Acquire(pair.Value); calls.Add(call); values[index++] = call.Pointer;
-                }
-                RLMeshValue* p = null;
-                fixed (RLMeshStr* keyData = keys)
-                fixed (IntPtr* valueData = values)
-                    Status.Check(Native.rlmesh_value_dict(keyData, (RLMeshValue**)valueData, (UIntPtr)values.Length, &p));
-                return new Value(p);
-            }
-            finally
-            {
-                for (int i = calls.Count - 1; i >= 0; i--) calls[i].Dispose();
-                foreach (var pin in pins) pin.Free();
-            }
-        });
-    }
-    public ValueKind Kind => NativeGate.Call(() => { using var call = Handle.Acquire(this); return (ValueKind)Native.rlmesh_value_kind(call.Value); });
-    public bool IsNone => Kind == ValueKind.None;
-    public bool AsBool() => NativeGate.Call(() => { using var call = Handle.Acquire(this); bool v = false; Status.Check(Native.rlmesh_value_as_bool(call.Value, &v)); return v; });
-    public long AsInt() => NativeGate.Call(() => { using var call = Handle.Acquire(this); long v = 0; Status.Check(Native.rlmesh_value_as_int(call.Value, &v)); return v; });
-    public double AsFloat() => NativeGate.Call(() => { using var call = Handle.Acquire(this); double v = 0; Status.Check(Native.rlmesh_value_as_float(call.Value, &v)); return v; });
-    public string AsText() => NativeGate.Call(() => { using var call = Handle.Acquire(this); RLMeshStr v = default; Status.Check(Native.rlmesh_value_as_text(call.Value, &v)); return Utf8.Borrowed(v); });
-    public byte[] AsBytes() => NativeGate.Call(() => { using var call = Handle.Acquire(this); byte* data = null; UIntPtr length = default; Status.Check(Native.rlmesh_value_as_bytes(call.Value, &data, &length)); return Utf8.Copy(data, length); });
-    public Tensor AsTensor() => NativeGate.Call(() => { using var call = Handle.Acquire(this); RLMeshTensor* p = null; Status.Check(Native.rlmesh_value_as_tensor(call.Value, &p)); return new Tensor(p); });
-    public IReadOnlyList<Value> AsList() => ReadSequence(ValueKind.List);
-    public IReadOnlyList<Value> AsTuple() => ReadSequence(ValueKind.Tuple);
-    private IReadOnlyList<Value> ReadSequence(ValueKind kind) => NativeGate.Call(() =>
-    {
-        using var call = Handle.Acquire(this);
-        if ((ValueKind)Native.rlmesh_value_kind(call.Value) != kind) throw new TypeError("value has the wrong sequence kind");
-        UIntPtr length = default; Status.Check(Native.rlmesh_value_len(call.Value, &length));
-        var result = new Value[Utf8.Length(length)];
-        for (int i = 0; i < result.Length; i++) { RLMeshValue* p = null; Status.Check(Native.rlmesh_value_get(call.Value, (UIntPtr)i, &p)); result[i] = Borrow(p); }
-        return Array.AsReadOnly(result);
-    });
-    public Metadata AsDict() => NativeGate.Call(() =>
-    {
-        using var call = Handle.Acquire(this);
-        if (Native.rlmesh_value_kind(call.Value) != RLMeshValueKind.RLMESH_VALUE_DICT) throw new TypeError("value is not a dict");
-        UIntPtr length = default; Status.Check(Native.rlmesh_value_len(call.Value, &length));
-        var result = new Metadata();
-        for (int i = 0; i < Utf8.Length(length); i++)
-        {
-            RLMeshStr key = default; Status.Check(Native.rlmesh_value_dict_key_at(call.Value, (UIntPtr)i, &key));
-            string text = Utf8.Borrowed(key);
-            RLMeshValue* p = null; Status.Check(Native.rlmesh_value_dict_value_at(call.Value, (UIntPtr)i, &p));
-            result.Add(text, Borrow(p));
+            byte[] key = Utf8.Data(pair.Key);
+            keys[i] = new() { data = (sbyte*)pins.Add(key), len = (UIntPtr)(key.Length - 1) };
+            items[i++] = (IntPtr)pair.Value.Pointer;
         }
-        return result;
-    });
-    public int Count => NativeGate.Call(() => { using var call = Handle.Acquire(this); UIntPtr n = default; Status.Check(Native.rlmesh_value_len(call.Value, &n)); return Utf8.Length(n); });
-    public Value this[int index] => TryGet(index, out var item) ? item! : throw new ArgumentOutOfRangeException(nameof(index));
-    public bool TryGet(int index, out Value? item)
-    {
-        Value? result = NativeGate.Call(() =>
-        {
-            using var call = Handle.Acquire(this);
-            var kind = Native.rlmesh_value_kind(call.Value);
-            if (kind is not (RLMeshValueKind.RLMESH_VALUE_LIST or RLMeshValueKind.RLMESH_VALUE_TUPLE))
-                throw new TypeError("integer indexing requires a list or tuple");
-            UIntPtr length = default; Status.Check(Native.rlmesh_value_len(call.Value, &length));
-            if (index < 0 || (ulong)index >= length.ToUInt64()) return null;
-            RLMeshValue* p = null; Status.Check(Native.rlmesh_value_get(call.Value, (UIntPtr)index, &p));
-            return p == null ? null : Borrow(p);
-        });
-        item = result;
-        return result is not null;
+        RLMeshValue* p;
+        fixed (RLMeshStr* keyData = keys)
+        fixed (IntPtr* itemData = items)
+            Status.Check(Native.rlmesh_value_dict(keyData, (RLMeshValue**)itemData, (UIntPtr)items.Length, &p));
+        GC.KeepAlive(value);
+        return new(p);
     }
+
+    /// <summary>Raw bytes. For an image or other array, use a <see cref="RLMesh.Tensor"/>.</summary>
+    public static Value Bytes(byte[] data) { RLMeshValue* p; fixed (byte* bytes = data) Status.Check(Native.rlmesh_value_bytes(bytes, (UIntPtr)data.Length, &p)); return new(p); }
+    public static Value List(params Value[] items) => Sequence(items, tuple: false);
+    /// <summary>A value of a <see cref="TupleSpace"/>.</summary>
+    public static Value Tuple(params Value[] items) => Sequence(items, tuple: true);
+    private static Value Sequence(Value[] items, bool tuple)
+    {
+        RLMeshValue* p;
+        fixed (IntPtr* data = items.Select(item => (IntPtr)item.Pointer).ToArray())
+            Status.Check(tuple ? Native.rlmesh_value_tuple((RLMeshValue**)data, (UIntPtr)items.Length, &p) : Native.rlmesh_value_list((RLMeshValue**)data, (UIntPtr)items.Length, &p));
+        GC.KeepAlive(items);
+        return new(p);
+    }
+
+    public ValueKind Kind { get { var kind = (ValueKind)Native.rlmesh_value_kind(Pointer); GC.KeepAlive(this); return kind; } }
+
+    public bool AsBool() { bool value; Status.Check(Native.rlmesh_value_as_bool(Pointer, &value)); GC.KeepAlive(this); return value; }
+    /// <summary>The integer, such as an action of a <see cref="DiscreteSpace"/>.</summary>
+    public long AsInt() { long value; Status.Check(Native.rlmesh_value_as_int(Pointer, &value)); GC.KeepAlive(this); return value; }
+    public double AsFloat() { double value; Status.Check(Native.rlmesh_value_as_float(Pointer, &value)); GC.KeepAlive(this); return value; }
+    public string AsText() { RLMeshStr value; Status.Check(Native.rlmesh_value_as_text(Pointer, &value)); string text = Utf8.Decode(value); GC.KeepAlive(this); return text; }
+    public byte[] AsBytes()
+    {
+        byte* data; UIntPtr length;
+        Status.Check(Native.rlmesh_value_as_bytes(Pointer, &data, &length));
+        var bytes = new ReadOnlySpan<byte>(data, checked((int)length)).ToArray();
+        GC.KeepAlive(this);
+        return bytes;
+    }
+    public Tensor AsTensor() { RLMeshTensor* tensor; Status.Check(Native.rlmesh_value_as_tensor(Pointer, &tensor)); GC.KeepAlive(this); return new(tensor); }
+    /// <summary>The numbers of a tensor in row-major order, such as an action of a <see cref="BoxSpace"/> as <c>float</c>.</summary>
+    /// <typeparam name="T">The space's element type.</typeparam>
+    public T[] AsArray<T>() where T : unmanaged => AsTensor().ToArray<T>();
+    /// <summary>The items of a list or a tuple.</summary>
+    public IReadOnlyList<Value> AsList()
+    {
+        if (Kind is not (ValueKind.List or ValueKind.Tuple)) throw new InvalidCastException($"the value is a {Kind}, not a List or Tuple");
+        var items = new Value[Length()];
+        for (int i = 0; i < items.Length; i++) { RLMeshValue* item; Status.Check(Native.rlmesh_value_get(Pointer, (UIntPtr)i, &item)); items[i] = Copy(item); }
+        GC.KeepAlive(this);
+        return items;
+    }
+    public Dictionary<string, Value> AsDict()
+    {
+        if (Kind != ValueKind.Dict) throw new InvalidCastException($"the value is a {Kind}, not a Dict");
+        int count = Length();
+        var items = new Dictionary<string, Value>(count);
+        for (int i = 0; i < count; i++)
+        {
+            RLMeshStr key; RLMeshValue* item;
+            Status.Check(Native.rlmesh_value_dict_key_at(Pointer, (UIntPtr)i, &key));
+            Status.Check(Native.rlmesh_value_dict_value_at(Pointer, (UIntPtr)i, &item));
+            items.Add(Utf8.Decode(key), Copy(item));
+        }
+        GC.KeepAlive(this);
+        return items;
+    }
+    private int Length() { UIntPtr length; Status.Check(Native.rlmesh_value_len(Pointer, &length)); return checked((int)length); }
+
+    /// <summary>Whether both hold the same kind and content. The integer 1 does not equal the float 1.0.</summary>
     public bool Equals(Value? other)
     {
         if (other is null) return false;
-        return NativeGate.Call(() => { using var left = Handle.Acquire(this); using var right = other.Handle.Acquire(other); return Native.rlmesh_value_equals(left.Value, right.Value) != 0; });
+        bool equal = Native.rlmesh_value_equals(Pointer, other.Pointer) != 0;
+        GC.KeepAlive(this); GC.KeepAlive(other);
+        return equal;
     }
     public override bool Equals(object? obj) => obj is Value other && Equals(other);
-    public override int GetHashCode()
-    {
-        var kind = Kind;
-        int length = kind is ValueKind.List or ValueKind.Tuple or ValueKind.Dict ? Count : 0;
-        return ((int)kind * 397) ^ length;
-    }
+    public override int GetHashCode() => (int)Kind;
     public static bool operator ==(Value? left, Value? right) => left is null ? right is null : left.Equals(right);
     public static bool operator !=(Value? left, Value? right) => !(left == right);
 }

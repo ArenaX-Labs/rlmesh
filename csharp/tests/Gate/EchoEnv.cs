@@ -2,97 +2,80 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using RLMesh;
-using RLMesh.Spaces;
-using Tuple = RLMesh.Spaces.Tuple;
 
 sealed class Unsupported(string why) : Exception(why);
 
-sealed class EchoEnv : IEnv, IRender, IRenderMode
+sealed class EchoEnv(string row) : Env
 {
-    private readonly string row;
     private long t;
 
-    public EchoEnv(string row)
+    public override EnvSpace ObservationSpace { get; } = Gate.Space(row);
+    public override EnvSpace ActionSpace => ObservationSpace;
+    public override string? RenderMode => "rgb_array";
+    public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options)
     {
-        this.row = row;
-        ObservationSpace = Gate.Space(row);
-    }
-    public Space ObservationSpace { get; }
-    public Space ActionSpace => ObservationSpace;
-    public string? RenderMode => "rgb_array";
-    public ResetResult Reset(long? seed, Metadata? options)
-    {
-        if (row == "error_reset") throw new ValueError("boom in reset");
+        if (row == "error_reset") throw new ArgumentException("boom in reset");
         t = 0;
-        var info = new Metadata();
-        if (options != null) info["options"] = options;
-        return new(ObservationSpace.Sample(), info);
+        return new(ObservationSpace.Sample(), options.Count == 0 ? null : new() { ["options"] = new Dictionary<string, Value>(options) });
     }
-    public StepResult Step(Value? action)
+    public override StepResult Step(Value action)
     {
-        if (row == "error_step") throw new RuntimeError("boom in step");
+        if (row == "error_step") throw new InvalidOperationException("boom in step");
         bool done = ++t >= 3;
-        var info = row == "info" ? Gate.RichInfo(t) : new Metadata { ["t"] = t };
-        return new(action!, t, done, done && row == "both_done", info);
+        return new(action, t, done, done && row == "both_done", row == "info" ? Gate.RichInfo(t) : new() { ["t"] = t });
     }
-    public Value? Render()
+    public override Value? Render()
     {
         var frame = new byte[4 * 5 * 3];
         for (int i = 0; i < frame.Length; i += 3) frame[i] = (byte)t;
-        return new Tensor(frame, new long[] { 4, 5, 3 }, DType.Uint8);
+        return Tensor.From(frame, 4, 5, 3);
     }
 }
 
 static class Gate
 {
-    static Space BoxOf(Bound low, Bound high, long[] shape, DType dtype = DType.Float32) => new Box(low, high, shape, new() { Dtype = dtype });
-    static Space DictOf(params (string Key, Space Space)[] children) =>
-        new Dict(children.Select(c => new KeyValuePair<string, Space>(c.Key, c.Space)));
-
-    internal static Space Space(string row) => row switch
+    internal static EnvSpace Space(string row) => row switch
     {
-        "box_f32_bounded" => BoxOf(-1.0, 2.0, new long[] { 3 }),
-        "box_f64_inf" => BoxOf(double.NegativeInfinity, double.PositiveInfinity, new long[] { 2, 2 }, DType.Float64),
-        "box_f16" => BoxOf(-1.0, 1.0, new long[] { 4 }, DType.Float16),
-        "box_i8" => BoxOf(-5, 5, new long[] { 3 }, DType.Int8),
-        "box_u8_image" => BoxOf(0, 255, new long[] { 6, 5, 3 }, DType.Uint8),
-        "box_u16" => BoxOf(0, 60000, new long[] { 2 }, DType.Uint16),
-        "box_i64" => BoxOf(-(1L << 40), 1L << 40, new long[] { 2 }, DType.Int64),
-        "box_u64" => BoxOf(0, 1L << 40, new long[] { 2 }, DType.Uint64),
-        "box_i16" => BoxOf(-300, 300, new long[] { 3 }, DType.Int16),
-        "box_i32" => BoxOf(-(1 << 20), 1 << 20, new long[] { 3 }, DType.Int32),
-        "box_u32" => BoxOf(0, 1 << 30, new long[] { 2 }, DType.Uint32),
-        "box_bool" => BoxOf(0, 1, new long[] { 3 }, DType.Bool),
-        "box_mixed_bounds" => throw new Unsupported("a C# Box takes one bound for every element"),
-        "discrete" => new Discrete(4),
-        "discrete_start" => new Discrete(5, new() { Start = -2 }),
-        "multi_binary" => new MultiBinary(4),
-        "multi_binary_2d" => new MultiBinary(new long[] { 2, 3 }),
-        "multi_discrete" => new MultiDiscrete(new long[] { 3, 5, 2 }),
-        "multi_discrete_2d" => throw new Unsupported("a C# MultiDiscrete takes a 1-D nvec"),
-        "multi_discrete_start" => throw new Unsupported("a C# MultiDiscrete takes no start"),
-        "dict_flat" => DictOf(("pos", BoxOf(-1, 1, new long[] { 2 })), ("gripper", new Discrete(2))),
-        "dict_nested" => DictOf(
-            ("robot", DictOf(("q", BoxOf(-1, 1, new long[] { 3 })), ("mode", new Discrete(2)))),
-            ("scene", DictOf(("img", BoxOf(0, 255, new long[] { 4, 4, 3 }, DType.Uint8))))),
-        "dict_keys_that_escape_alike" => DictOf(("Pos", new Discrete(3)), ("pos", new Discrete(5))),
-        "dict_key_named_action" => DictOf(("action", BoxOf(-1, 1, new long[] { 1 }))),
-        "tuple" => new Tuple(new Space[] { new Discrete(2), BoxOf(-1, 1, new long[] { 2 }) }),
-        "tuple_nested" => new Tuple(new Space[]
+        "box_f32_bounded" => new BoxSpace(-1, 2, [3]),
+        "box_f64_inf" => new BoxSpace(double.NegativeInfinity, double.PositiveInfinity, [2, 2], DType.Float64),
+        "box_f16" => new BoxSpace(-1, 1, [4], DType.Float16),
+        "box_i8" => new BoxSpace(-5, 5, [3], DType.Int8),
+        "box_u8_image" => new BoxSpace(0, 255, [6, 5, 3], DType.UInt8),
+        "box_u16" => new BoxSpace(0, 60000, [2], DType.UInt16),
+        "box_i64" => new BoxSpace(-(1L << 40), 1L << 40, [2], DType.Int64),
+        "box_u64" => new BoxSpace(0, 1L << 40, [2], DType.UInt64),
+        "box_i16" => new BoxSpace(-300, 300, [3], DType.Int16),
+        "box_i32" => new BoxSpace(-(1 << 20), 1 << 20, [3], DType.Int32),
+        "box_u32" => new BoxSpace(0, 1 << 30, [2], DType.UInt32),
+        "box_bool" => new BoxSpace(0, 1, [3], DType.Bool),
+        "box_mixed_bounds" => throw new Unsupported("a C# BoxSpace takes one bound for every element"),
+        "discrete" => new DiscreteSpace(4),
+        "discrete_start" => new DiscreteSpace(5, start: -2),
+        "multi_binary" => new MultiBinarySpace(4),
+        "multi_binary_2d" => new MultiBinarySpace(2, 3),
+        "multi_discrete" => new MultiDiscreteSpace(3, 5, 2),
+        "multi_discrete_2d" => throw new Unsupported("a C# MultiDiscreteSpace has one dimension"),
+        "multi_discrete_start" => throw new Unsupported("a C# MultiDiscreteSpace starts at 0"),
+        "dict_flat" => new DictSpace(new() { ["pos"] = new BoxSpace(-1, 1, [2]), ["gripper"] = new DiscreteSpace(2) }),
+        "dict_nested" => new DictSpace(new()
         {
-            DictOf(("a", new Discrete(2))),
-            new Tuple(new Space[] { new MultiBinary(2), BoxOf(-1, 1, new long[] { 2 }) }),
+            ["robot"] = new DictSpace(new() { ["q"] = new BoxSpace(-1, 1, [3]), ["mode"] = new DiscreteSpace(2) }),
+            ["scene"] = new DictSpace(new() { ["img"] = new BoxSpace(0, 255, [4, 4, 3], DType.UInt8) }),
         }),
-        "text" => new Text(12, new() { MinLength = 1, Charset = "abc xyz" }),
-        "scalar_box" => BoxOf(-1, 1, new long[0]),
-        _ => BoxOf(-1, 1, new long[] { 3 }),
+        "dict_keys_that_escape_alike" => new DictSpace(new() { ["Pos"] = new DiscreteSpace(3), ["pos"] = new DiscreteSpace(5) }),
+        "dict_key_named_action" => new DictSpace(new() { ["action"] = new BoxSpace(-1, 1, [1]) }),
+        "tuple" => new TupleSpace(new DiscreteSpace(2), new BoxSpace(-1, 1, [2])),
+        "tuple_nested" => new TupleSpace(new DictSpace(new() { ["a"] = new DiscreteSpace(2) }), new TupleSpace(new MultiBinarySpace(2), new BoxSpace(-1, 1, [2]))),
+        "text" => new TextSpace(12, charset: "abc xyz"),
+        "scalar_box" => new BoxSpace(-1, 1, []),
+        _ => new BoxSpace(-1, 1, [3]),
     };
 
-    internal static Metadata RichInfo(long t) => new()
+    internal static Dictionary<string, Value> RichInfo(long t) => new()
     {
-        ["nested"] = new Metadata
+        ["nested"] = new Dictionary<string, Value>
         {
-            ["a"] = new Metadata { ["b"] = t, ["c"] = Value.List(1, 2.5, "x") },
+            ["a"] = new Dictionary<string, Value> { ["b"] = t, ["c"] = Value.List(1, 2.5, "x") },
             ["flag"] = t % 2 == 0,
         },
         ["nan"] = double.NaN,
@@ -104,7 +87,7 @@ static class Gate
         ["is_success"] = t >= 3,
     };
 
-    internal static int Run(string[] args, Action<IEnv, string> serve)
+    internal static int Run(string[] args, Action<Env, string> serve)
     {
         try
         {

@@ -1,142 +1,86 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
-using System.Threading;
-using RLMesh.Internal;
+using System.Linq;
+using System.Runtime.InteropServices;
 using RLMesh.Interop;
 
 namespace RLMesh;
 
-/// <summary>Experimental. An immutable, copied tensor with shared native storage.</summary>
-public sealed unsafe class Tensor : IDisposable
-{
-    internal readonly NativeHandle Handle;
-    internal Tensor(RLMeshTensor* owned) { Handle = new((IntPtr)owned, HandleKind.Tensor); }
-    public Tensor(ReadOnlySpan<byte> buffer, IReadOnlyList<long> shape, DType dtype)
-    {
-        if (shape == null) throw new ArgumentNullException(nameof(shape));
-        var dimensions = new UIntPtr[shape.Count];
-        for (int i = 0; i < dimensions.Length; i++)
-        {
-            if (shape[i] < 0) throw new ValueError("tensor dimensions must be nonnegative");
-            dimensions[i] = new UIntPtr((ulong)shape[i]);
-        }
-        byte[] bytes = buffer.ToArray();
-        Handle = NativeGate.Call(() =>
-        {
-            RLMeshTensor* output = null;
-            fixed (byte* data = bytes)
-            fixed (UIntPtr* dims = dimensions)
-                Status.Check(Native.rlmesh_tensor_new(data, (UIntPtr)bytes.Length, dims, (UIntPtr)dimensions.Length, (RLMeshDType)dtype, &output));
-            return new NativeHandle((IntPtr)output, HandleKind.Tensor);
-        });
-    }
-    public IReadOnlyList<long> Shape => NativeGate.Call(() =>
-    {
-        using var call = Handle.Acquire(this);
-        UIntPtr n = default; Status.Check(Native.rlmesh_tensor_shape(call.Tensor, null, UIntPtr.Zero, &n));
-        var dimensions = new UIntPtr[Utf8.Length(n)];
-        fixed (UIntPtr* data = dimensions) Status.Check(Native.rlmesh_tensor_shape(call.Tensor, data, n, &n));
-        var result = new long[dimensions.Length];
-        for (int i = 0; i < result.Length; i++)
-        {
-            ulong size = dimensions[i].ToUInt64();
-            if (size > long.MaxValue) throw new ValueError("tensor dimension exceeds int64");
-            result[i] = (long)size;
-        }
-        return Array.AsReadOnly(result);
-    });
-    public DType Dtype => NativeGate.Call(() => { using var call = Handle.Acquire(this); return (DType)Native.rlmesh_tensor_dtype(call.Tensor); });
-    public byte[] Tobytes() => NativeGate.Call(() =>
-    {
-        using var call = Handle.Acquire(this);
-        UIntPtr length = default; Status.Check(Native.rlmesh_tensor_nbytes(call.Tensor, &length));
-        _ = Utf8.Length(length);
-        RLMeshBytes bytes = default; Status.Check(Native.rlmesh_tensor_tobytes(call.Tensor, &bytes));
-        return Utf8.OwnedBytes(bytes);
-    });
-    public TensorLease<byte> Buffer() => NativeGate.Call(() =>
-    {
-        using var call = Handle.Acquire(this);
-        RLMeshTensor* clone = Native.rlmesh_tensor_clone(call.Tensor);
-        return new TensorLease<byte>(clone);
-    });
-    public void Dispose()
-    {
-        try { Handle.CloseOwner(0, true); Handle.Dispose(); }
-        catch (Exception e) { NativeHandle.CleanupFailures.Enqueue(e); }
-        finally { GC.KeepAlive(this); }
-    }
-}
+/// <summary>The type of a tensor's numbers.</summary>
+public enum DType { Bool = 1, UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float16, Float32, Float64 }
 
-/// <summary>Experimental. Owns a native reference until disposed. Spans must not be used after disposal.</summary>
-public sealed unsafe class TensorLease<T> : IDisposable where T : unmanaged
+/// <summary>An array of numbers with a shape, such as an image. A tensor never changes.</summary>
+public sealed unsafe class Tensor
 {
-    private readonly NativeHandle handle;
-    internal NativeHandle Record => handle;
-    private readonly LeaseMemory memory;
-    private readonly IntPtr pointer;
-    private readonly int length;
-    private int disposed;
-    internal TensorLease(RLMeshTensor* owned)
+    internal readonly RLMeshTensor* Pointer;
+    // Told to the collector, which cannot see native memory and would let frames pile up.
+    private readonly long pressure;
+
+    internal Tensor(RLMeshTensor* owned) { Pointer = owned; }
+
+    /// <summary>Copies raw little-endian bytes in row-major order. <see cref="From{T}"/> is simpler for an array of numbers.</summary>
+    /// <exception cref="ArgumentException">The bytes do not fill the shape.</exception>
+    public Tensor(ReadOnlySpan<byte> data, IReadOnlyList<int> shape, DType dtype)
     {
-        // No finalizer: a leaked lease intentionally leaks its native reference,
-        // so a span can never outlive storage merely through collection.
-        handle = new NativeHandle((IntPtr)owned, HandleKind.Tensor, finalizable: false);
-        try
+        var sizes = shape.Select(size => (UIntPtr)checked((uint)size)).ToArray();
+        RLMeshTensor* tensor;
+        fixed (byte* bytes = data)
+        fixed (UIntPtr* dimensions = sizes)
+            Status.Check(Native.rlmesh_tensor_new(bytes, (UIntPtr)data.Length, dimensions, (UIntPtr)sizes.Length, (RLMeshDType)dtype, &tensor));
+        Pointer = tensor;
+        pressure = data.Length;
+        if (pressure > 0) GC.AddMemoryPressure(pressure);
+    }
+    ~Tensor()
+    {
+        if (Pointer != null) Native.rlmesh_tensor_free(Pointer);
+        if (pressure > 0) GC.RemoveMemoryPressure(pressure);
+    }
+
+    /// <summary>Copies numbers in row-major order: <c>Tensor.From(pixels, 64, 64, 3)</c>.</summary>
+    /// <param name="data">The numbers. Their C# type sets <see cref="DType"/>.</param>
+    /// <param name="shape">The size of each dimension. Leave it out for one dimension.</param>
+    /// <exception cref="ArgumentException">The numbers do not fill the shape.</exception>
+    public static Tensor From<T>(T[] data, params int[] shape) where T : unmanaged =>
+        new(MemoryMarshal.AsBytes(data.AsSpan()), shape.Length == 0 ? new[] { data.Length } : shape, DTypeOf<T>());
+
+    public IReadOnlyList<int> Shape
+    {
+        get
         {
-            using var call = handle.Acquire(this);
-            void* data = null; UIntPtr bytes = default;
-            Status.Check(Native.rlmesh_tensor_buffer(call.Tensor, &data, &bytes));
-            pointer = (IntPtr)data;
-            length = Utf8.Length(bytes) / sizeof(T);
-            memory = new LeaseMemory(this);
+            UIntPtr length;
+            Status.Check(Native.rlmesh_tensor_shape(Pointer, null, UIntPtr.Zero, &length));
+            var sizes = new UIntPtr[(int)length];
+            fixed (UIntPtr* data = sizes) Status.Check(Native.rlmesh_tensor_shape(Pointer, data, length, &length));
+            GC.KeepAlive(this);
+            return sizes.Select(size => checked((int)size)).ToArray();
         }
-        catch { handle.CloseOwner(0, true); throw; }
     }
-    public ReadOnlySpan<T> Span
+    public DType DType { get { var dtype = (DType)Native.rlmesh_tensor_dtype(Pointer); GC.KeepAlive(this); return dtype; } }
+
+    /// <summary>Copies the numbers out in row-major order.</summary>
+    /// <typeparam name="T">The C# type of <see cref="DType"/>, such as <c>float</c> for Float32.</typeparam>
+    /// <exception cref="InvalidCastException">The tensor holds another type.</exception>
+    public T[] ToArray<T>() where T : unmanaged
     {
-        get { Ensure(); return new ReadOnlySpan<T>((void*)pointer, length); }
-    }
-    public ReadOnlyMemory<T> Memory
-    {
-        get { Ensure(); return memory.Memory; }
-    }
-    private void Ensure() { if (Volatile.Read(ref disposed) != 0) throw new ObjectDisposedException(nameof(TensorLease<T>)); }
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        handle.CloseOwner(0, true);
-        handle.Dispose();
+        if (DTypeOf<T>() != DType) throw new InvalidCastException($"the tensor holds {DType}, not {DTypeOf<T>()}");
+        var data = new T[Shape.Aggregate(1, (total, size) => checked(total * size))];
+        RLMeshBytes bytes;
+        Status.Check(Native.rlmesh_tensor_tobytes(Pointer, &bytes));
+        new ReadOnlySpan<byte>(bytes.data, checked((int)bytes.len)).CopyTo(MemoryMarshal.AsBytes(data.AsSpan()));
+        Native.rlmesh_bytes_free(bytes);
         GC.KeepAlive(this);
+        return data;
     }
-    private sealed class LeaseMemory : MemoryManager<T>
+
+    private static DType DTypeOf<T>() => default(T) switch
     {
-        private readonly TensorLease<T> lease;
-        private readonly object sync = new();
-        private readonly Stack<HandleLease> pins = new();
-        internal LeaseMemory(TensorLease<T> lease) { this.lease = lease; }
-        public override Span<T> GetSpan() { lease.Ensure(); return new Span<T>((void*)lease.pointer, lease.length); }
-        public override MemoryHandle Pin(int elementIndex = 0)
-        {
-            lease.Ensure();
-            if (elementIndex < 0 || elementIndex > lease.length) throw new ArgumentOutOfRangeException(nameof(elementIndex));
-            lock (sync)
-            {
-                // Acquire races safely with CloseOwner. Each pin keeps storage
-                // alive even after the lease itself is explicitly disposed.
-                var pin = lease.handle.Acquire(lease);
-                try { pins.Push(pin); }
-                catch { pin.Dispose(); throw; }
-                return new MemoryHandle((T*)lease.pointer + elementIndex, default, this);
-            }
-        }
-        public override void Unpin()
-        {
-            HandleLease pin;
-            lock (sync) pin = pins.Pop();
-            pin.Dispose();
-        }
-        protected override void Dispose(bool disposing) { }
-    }
+        bool => DType.Bool, byte => DType.UInt8, ushort => DType.UInt16, uint => DType.UInt32, ulong => DType.UInt64,
+        sbyte => DType.Int8, short => DType.Int16, int => DType.Int32, long => DType.Int64,
+#if NET
+        Half => DType.Float16,
+#endif
+        float => DType.Float32, double => DType.Float64,
+        _ => throw new ArgumentException($"a tensor cannot hold {typeof(T).Name}"),
+    };
 }

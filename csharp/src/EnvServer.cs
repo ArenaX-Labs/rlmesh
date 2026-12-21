@@ -1,201 +1,147 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
-using RLMesh.Internal;
 using RLMesh.Interop;
 
 namespace RLMesh;
 
-/// <summary>Experimental. How a server stops.</summary>
-public sealed class ServeOptions
+/// <summary>How a server protects its clients' requests and its answers.</summary>
+public enum Protection
+{
+    /// <summary>Nobody can alter or forge them.</summary>
+    Integrity = 1,
+    /// <summary>Nobody on the network can read them either.</summary>
+    Encrypted = 2,
+}
+
+/// <summary>Optional settings of an <see cref="EnvServer"/>.</summary>
+public sealed record EnvServerOptions
 {
     /// <summary>The longest the server waits for the environment to close. Null is 5 seconds.</summary>
-    public TimeSpan? CloseTimeout { get; set; }
+    public TimeSpan? CloseTimeout { get; init; }
+
+    /// <summary>Null follows RLMESH_PAIR_PROTECTION, else integrity on a loopback address and encryption on any other.</summary>
+    public Protection? Protection { get; init; }
+
+    /// <summary>The crypto suites a client may connect with. Null follows RLMESH_PAIR_SUITES, else "classical" only.</summary>
+    public IReadOnlyList<string>? Suites { get; init; }
+
+    /// <summary>
+    /// Serves even when every allowed suite has a post-quantum key exchange but the traffic has integrity only, which such an
+    /// exchange does not protect. False follows RLMESH_PAIR_ALLOW_PQ_INTEGRITY.
+    /// </summary>
+    public bool PostQuantumIntegrity { get; init; }
 }
 
-/// <summary>Experimental. Options for serving environments.</summary>
-public sealed class EnvServerOptions
+/// <summary>Serves an environment to one client at a time, on threads of its own.</summary>
+/// <remarks>The server owns the environment it is given and closes it exactly once, also when the constructor or a start fails.</remarks>
+public sealed class EnvServer : IDisposable
 {
-    /// <summary>The session participant address to serve at (":0/env", "host:port/session/name"); null is ":0/env", a session of its own on an OS-assigned local port.</summary>
-    public string? Address { get; set; }
-    public ServeOptions? Options { get; set; }
-    /// <summary>Tags to publish in the environment's metadata, so a model with a spec can adapt to it. They are checked against the environment's spaces.</summary>
-    public Adapters.EnvTags? Tags { get; set; }
-    public bool CloseEnvOnShutdown { get; set; } = true;
-    public Ext.EnvServerOptions? Ext { get; set; }
-}
+    private readonly ServerHandle handle;
 
-/// <summary>Experimental. Binds at construction and serves on native library threads.</summary>
-public sealed unsafe partial class EnvServer : IDisposable
-{
-    internal readonly NativeHandle Record;
-    private readonly OwnerToken owner;
-    public EnvServer(Env env, EnvServerOptions? options = null)
+    /// <summary>Binds the address. Nothing is served until <see cref="Serve"/> or <see cref="Start"/>.</summary>
+    /// <param name="env">The environment. The server owns it from here on.</param>
+    /// <param name="address">Where to listen, such as ":5555" or "0.0.0.0:5555". Null is a free port on this machine.</param>
+    /// <param name="options">Optional settings.</param>
+    /// <exception cref="System.IO.IOException">The address is in use.</exception>
+    public EnvServer(Env env, string? address = null, EnvServerOptions? options = null)
+        : this(new List<Env> { env ?? throw new ArgumentNullException(nameof(env)) }, address, options) { }
+
+    /// <summary>Serves several copies of an environment at one address, each stepped on its own thread.</summary>
+    /// <param name="make">Makes one copy. It must return a new environment each time, with the same spaces and metadata.</param>
+    /// <param name="numEnvs">How many copies to serve.</param>
+    /// <param name="address">Where to listen, such as ":5555" or "0.0.0.0:5555". Null is a free port on this machine.</param>
+    /// <param name="options">Optional settings.</param>
+    /// <exception cref="System.IO.IOException">The address is in use.</exception>
+    public EnvServer(Func<Env> make, int numEnvs, string? address = null, EnvServerOptions? options = null)
+        : this(Make(make, numEnvs), address, options) { }
+
+    private EnvServer(List<Env> envs, string? address, EnvServerOptions? options)
     {
-        if (env == null) throw new ArgumentNullException(nameof(env));
-        using var operation = Admission.Enter("EnvServer constructor");
-        (Record, owner) = Create(new List<Lane> { new(env, false) }, options);
+        handle = new ServerHandle(envs, address, options ?? new());
+        Address = handle.Address;
     }
-    public EnvServer(IEnv env, EnvServerOptions? options = null) : this(new[] { env }, options) { }
-    /// <summary>Serves several environments as the lanes of one address. Each lane is stepped on its own thread, so a slow one never holds the others.</summary>
-    public EnvServer(IReadOnlyList<IEnv> lanes, EnvServerOptions? options = null)
+
+    /// <summary>Stops a server nobody disposed.</summary>
+    ~EnvServer() => handle?.StopLater();
+
+    private static List<Env> Make(Func<Env> make, int numEnvs)
     {
-        if (lanes == null) throw new ArgumentNullException(nameof(lanes));
-        using var operation = Admission.Enter("EnvServer constructor");
-        (Record, owner) = Create(Wrap(lanes), options);
-    }
-    private sealed class Lane
-    {
-        internal readonly Env Env;
-        private readonly bool owned;
-        internal HandleLease Borrow;
-        internal Lane(Env env, bool owned) { Env = env; this.owned = owned; }
-        internal void Release()
-        {
-            Borrow.Dispose();
-            Borrow = default;
-            if (owned) Env.Dispose();
-        }
-    }
-    private static List<Lane> Wrap(IReadOnlyList<IEnv> envs)
-    {
-        var lanes = new List<Lane>(envs.Count);
+        if (make == null) throw new ArgumentNullException(nameof(make));
+        if (numEnvs < 1) throw new ArgumentOutOfRangeException(nameof(numEnvs), "a server needs at least one environment");
+        var envs = new List<Env>(numEnvs);
         try
         {
-            foreach (var env in envs)
+            while (envs.Count < numEnvs)
             {
-                var wrapper = Env.ForServer(env, out bool owned);
-                lanes.Add(new Lane(wrapper, owned));
+                var env = make() ?? throw new ArgumentException("it returned no environment", nameof(make));
+                if (envs.Any(other => ReferenceEquals(other, env))) throw new ArgumentException("it returned the same environment twice", nameof(make));
+                envs.Add(env);
             }
-            return lanes;
+            return envs;
         }
-        catch { foreach (var lane in lanes) lane.Release(); throw; }
+        catch { ServerHandle.CloseAll(envs); throw; }
     }
-    private static (NativeHandle, OwnerToken) Create(List<Lane> lanes, EnvServerOptions? options)
+
+    /// <summary>The address a client opens. It holds the key that lets a client in, so share it as you would a password.</summary>
+    public string Address { get; }
+
+    /// <summary>Serves until the server stops. Ctrl-C and a termination signal stop it.</summary>
+    /// <exception cref="RLMeshException">Serving failed.</exception>
+    public void Serve()
     {
-        NativeHandle? record = null;
-        try
+        bool asked = false;
+        ConsoleCancelEventHandler onCancel = (_, key) =>
         {
-            record = NativeGate.Call(() =>
-            {
-                byte[] address = Utf8.Encode(options?.Address ?? ":0/env", true);
-                byte[] host = Utf8.Encode(options?.Ext?.HostRuntimeJson ?? HostRuntime(), true);
-                var envs = new IntPtr[lanes.Count];
-                for (int i = 0; i < envs.Length; i++)
-                {
-                    lanes[i].Borrow = lanes[i].Env.Record.Acquire(lanes[i].Env);
-                    envs[i] = lanes[i].Borrow.Pointer;
-                }
-                var serve = Initializers.ServeOptions();
-                if (options?.Options?.CloseTimeout is { } closeTimeout)
-                {
-                    serve.has_close_timeout_seconds = 1;
-                    serve.close_timeout_seconds = closeTimeout.TotalSeconds;
-                }
-                using var tags = options?.Tags is { } declared ? declared.Handle.Acquire(declared) : default;
-                RLMeshEnvServer* output = null;
-                fixed (byte* addressData = address)
-                fixed (byte* hostData = host)
-                fixed (IntPtr* envData = envs)
-                {
-                    var ext = Initializers.ExtEnvServerOptions((sbyte*)hostData);
-                    var init = Initializers.EnvServerOptions();
-                    init.address = (sbyte*)addressData;
-                    init.options = &serve;
-                    if (options?.Tags != null) init.tags = tags.Tags;
-                    init.close_env_on_shutdown = (options?.CloseEnvOnShutdown ?? true) ? (byte)1 : (byte)0;
-                    init.ext = &ext;
-                    Status.Check(Native.rlmesh_env_server_new((RLMeshEnv**)envData, (UIntPtr)envs.Length, &init, &output));
-                }
-                var created = new NativeHandle((IntPtr)output, HandleKind.EnvServer, () =>
-                {
-                    foreach (var lane in lanes)
-                    {
-                        System.Threading.Interlocked.CompareExchange(ref lane.Env.Record.HostedBy, null, record);
-                        lane.Release();
-                    }
-                });
-                foreach (var lane in lanes) System.Threading.Volatile.Write(ref lane.Env.Record.HostedBy, created);
-                return created;
-            });
-            return (record, new OwnerToken(record, 0));
-        }
-        catch
-        {
-            // Once the record owns the lanes, release the server first; this also covers OwnerToken allocation failure.
-            if (record != null) record.CloseOwner(0, true);
-            else foreach (var lane in lanes) lane.Release();
-            throw;
-        }
+            // The first Ctrl-C stops the server, and a second ends the process.
+            key.Cancel = !asked;
+            asked = true;
+            handle.StopLater();
+        };
+        Console.CancelKeyPress += onCancel;
+#if NET
+        // Older runtimes turn SIGTERM into a process exit, which stops every server.
+        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal => { signal.Cancel = true; handle.StopLater(); });
+#endif
+        try { Start(); handle.Wait(null); }
+        finally { Console.CancelKeyPress -= onCancel; }
     }
-    internal static string HostRuntime()
+
+    /// <summary>Starts serving and returns at once, for a program that has other work.</summary>
+    public void Start() => handle.Start();
+
+    /// <summary>Waits until a started server stops.</summary>
+    /// <param name="timeout">How long to wait. Null waits until it stops, and zero only asks.</param>
+    /// <returns>Whether the server has stopped.</returns>
+    /// <exception cref="RLMeshException">Serving failed. Only one call reports it.</exception>
+    public bool Wait(TimeSpan? timeout = null) => handle.Wait(timeout);
+
+    /// <summary>
+    /// Finishes the call in progress, stops, and closes the environment. Inside an environment's own call it returns at once, and
+    /// the server stops after that call.
+    /// </summary>
+    /// <exception cref="RLMeshException">The environment failed to close.</exception>
+    public void Shutdown()
     {
-        // FrameworkDescription is available on both targets and distinguishes Mono without reflection.
-        string runtime = RuntimeInformation.FrameworkDescription.StartsWith("Mono", StringComparison.OrdinalIgnoreCase) ? "mono" : "dotnet";
-        return "{\"language\":\"csharp\",\"framework_versions\":{\"" + runtime + "\":\"" + System.Environment.Version + "\"}}";
+        if (Callbacks.Inside) handle.StopLater();
+        else handle.Shutdown();
     }
-    public string Address => NativeGate.Call(() =>
-    {
-        using var call = Record.Acquire(this);
-        RLMeshBytes bytes = default; Status.Check(Native.rlmesh_env_server_address(call.Server, &bytes));
-        return Utf8.OwnedText(bytes);
-    });
-    public override string ToString() => NativeGate.Call(() =>
-    {
-        using var call = Record.Acquire(this);
-        RLMeshBytes bytes = default; Status.Check(Native.rlmesh_env_server_repr(call.Server, &bytes));
-        return Utf8.OwnedText(bytes);
-    });
-    public void Start() => NativeGate.Call(() => { using var call = Record.Acquire(this); Status.Check(Native.rlmesh_env_server_start(call.Server)); });
-    public bool Wait(TimeSpan? timeout = null) => NativeGate.Call(() =>
-    {
-        if (timeout < TimeSpan.Zero) throw new ValueError("timeout must be nonnegative");
-        using var call = Record.Acquire(this);
-        double seconds = timeout?.TotalSeconds ?? 0;
-        bool stopped = false;
-        Status.Check(Native.rlmesh_env_server_wait(call.Server, timeout.HasValue ? &seconds : null, &stopped));
-        return stopped;
-    });
-    /// <summary>Drains the server and closes its environments. Inside one of its own callbacks it returns at once, and the drain follows the callback.</summary>
-    public void Shutdown() => NativeGate.Call(() =>
-    {
-        var call = Record.Acquire(this);
-        // An integration may run the callback on another thread, where the library cannot tell it is inside one.
-        if (CallbackContext.Depth > 0 && ReferenceEquals(CallbackContext.HostedBy, Record)) { CleanupWorkers.Enqueue(LateShutdown(call)); return; }
-        try { Status.Check(Native.rlmesh_env_server_shutdown(call.Server)); }
-        finally { call.Dispose(); }
-    });
-    private static CleanupRecord LateShutdown(HandleLease call) => new(() =>
-    {
-        try { Status.Check(Native.rlmesh_env_server_shutdown(call.Server)); }
-        catch (Exception e) { NativeHandle.CleanupFailures.Enqueue(e); }
-        finally { call.Dispose(); }
-    });
+
+    /// <summary>Does what <see cref="Shutdown"/> does and releases the server and its address. It never throws.</summary>
     public void Dispose()
     {
-        HandleLease call = default;
-        bool acquired = false, deferred = false;
-        try
-        {
-            // A blocking Wait holds a counted reference, so protect the shutdown signal with its own lease.
-            call = Record.Acquire(this); acquired = true;
-            if (CallbackContext.Depth > 0 || CallbackContext.LibraryThread)
-            {
-                var cleanup = LateShutdown(call);
-                owner.CloseExplicit();
-                CleanupWorkers.Enqueue(cleanup);
-                deferred = true;
-            }
-            else Status.Check(Native.rlmesh_env_server_shutdown(call.Server));
-        }
-        catch (ObjectDisposedException) { }
-        catch (Exception e) { NativeHandle.CleanupFailures.Enqueue(e); }
-        finally
-        {
-            if (acquired && !deferred) call.Dispose();
-            owner.CloseExplicit();
-            GC.KeepAlive(this);
-        }
+        GC.SuppressFinalize(this);
+        if (Callbacks.Inside) handle.StopLater();
+        else handle.Stop();
     }
-    internal bool WaitFreed(TimeSpan timeout) => Record.WaitFreed(timeout);
+
+    /// <summary>
+    /// Stops every server in the process, for a host that is about to unload this assembly.
+    /// </summary>
+    /// <returns>Whether every server stopped in time. When it is false, do not unload: call it again.</returns>
+    public static bool ShutdownAll(TimeSpan timeout) => ServerHandle.StopAll(timeout);
+
+    /// <summary>The server and its address, without the key.</summary>
+    public override string ToString() => handle.ToString();
 }

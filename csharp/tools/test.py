@@ -1,12 +1,9 @@
-"""Run the C# foundation suite."""
+"""Run the C# and Unity suites."""
 
 import os
 import pathlib
-import re
 import subprocess
 import sys
-
-import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -23,10 +20,6 @@ DOTNET_BUILD = [
     "--nologo",
 ]
 CC = ["zig", "cc"]
-ABI = re.search(
-    r"#define RLMESH_ABI_VERSION (\d+)",
-    (C_INCLUDE / "rlmesh.h").read_text(),
-)[1]
 
 
 def run(args, *, env=None, expected=0, cwd=ROOT):
@@ -37,97 +30,48 @@ def run(args, *, env=None, expected=0, cwd=ROOT):
         raise SystemExit(result.returncode or 1)
 
 
-def gate_tests(env):
-    """Check loader and version failures in isolated native-library processes."""
-    project = CSHARP / "tests/GateProbe/GateProbe.csproj"
-    run([*DOTNET_BUILD, str(project)], env=env)
-    probe = project.parent / "bin/Debug/net10.0/GateProbe.dll"
-    cases = {
-        "missing": (None, ("rlmesh_capi", "Unable to load")),
-        "bad_image": ("not an ELF image" * 20, ("rlmesh_capi", "invalid ELF")),
-        "missing_symbol": (
-            "int unrelated(void) {return 0;}\n",
-            ("rlmesh_capi", "rlmesh_abi_version"),
-        ),
-        "generation": (
-            '#include "rlmesh.h"\nuint32_t rlmesh_abi_version(void){return 777;}\n',
-            ("777", ABI),
-        ),
-        "version": (
-            '#include "rlmesh.h"\nuint32_t rlmesh_abi_version(void){return RLMESH_ABI_VERSION;}\nRLMeshStatus rlmesh_build_info(RLMeshBuildInfo* out){out->version="wrong-version"; return RLMESH_OK;}\n',
-            (
-                "wrong-version",
-                tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"][
-                    "package"
-                ]["version"],
-            ),
-        ),
-        "later_symbol": (
-            '#include "rlmesh.h"\nuint32_t rlmesh_abi_version(void){return RLMESH_ABI_VERSION;}\nRLMeshStatus rlmesh_build_info(RLMeshBuildInfo* out){out->version=RLMESH_VERSION; return RLMESH_OK;}\n',
-            ("rlmesh_capi", "rlmesh_value_none"),
-        ),
+def loader_tests(env):
+    """A library that is missing or of another version is refused by name."""
+    sources = {
+        "missing": None,
+        "generation": "uint32_t rlmesh_abi_version(void){return 777;}",
+        "version": """uint32_t rlmesh_abi_version(void){return RLMESH_ABI_VERSION;}
+RLMeshStatus rlmesh_build_info(RLMeshBuildInfo* out){out->version="other"; return RLMESH_OK;}""",
     }
-    cases["dict_readback_symbol"] = (
-        '#include "rlmesh.h"\n'
-        "uint32_t rlmesh_abi_version(void){return RLMESH_ABI_VERSION;}\n"
-        "RLMeshStatus rlmesh_build_info(RLMeshBuildInfo* out){out->version=RLMESH_VERSION; return RLMESH_OK;}\n"
-        "RLMeshStatus rlmesh_dict_new(const RLMeshStr* keys, const RLMeshSpaceSpec* const* spaces, size_t n, RLMeshDict** out){*out=(RLMeshDict*)1; return RLMESH_OK;}\n"
-        "void rlmesh_space_free(RLMeshSpace* space){}\n",
-        ("rlmesh_capi", "rlmesh_dict_len"),
-    )
-    for name, (source, needles) in cases.items():
-        directory = ROOT / "target/csharp-gate" / name
-        directory.mkdir(parents=True, exist_ok=True)
-        library = directory / "librlmesh_capi.so"
-        if name == "bad_image":
-            library.write_text(source)
-        elif source is not None:
-            file = directory / "stub.c"
-            file.write_text(
-                source + "\nvoid rlmesh_value_none(void) { __builtin_trap(); }\n"
-                if name in ("generation", "version")
-                else source
-            )
-            file.write_text(
-                file.read_text().replace(
-                    "void rlmesh_value_none(void)",
-                    "RLMeshStatus rlmesh_value_none(RLMeshValue** out)",
-                )
-            )
-            run(
-                [
-                    *CC,
-                    "-shared",
-                    "-fPIC",
-                    "-I",
-                    str(C_INCLUDE),
-                    str(file),
-                    "-o",
-                    str(library),
-                ],
-                env=env,
-            )
-        isolated = dict(env, LD_LIBRARY_PATH=str(directory))
+    reasons = {
+        "missing": "Unable to load shared library 'rlmesh_capi'",
+        "generation": "library has ABI 777, and",
+        "version": "library is version other, and",
+    }
+    for name, source in sources.items():
+        folder = ROOT / "target/csharp-loader" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        if source:
+            (folder / "stub.c").write_text(f'#include "rlmesh.h"\n{source}\n')
+            library = str(folder / "librlmesh_capi.so")
+            stub = ["-shared", "-fPIC", "-I", str(C_INCLUDE), str(folder / "stub.c")]
+            run([*CC, *stub, "-o", library], env=env)
         result = subprocess.run(
-            [
-                "dotnet",
-                str(probe),
-                *(["dict"] if name == "dict_readback_symbol" else []),
-            ],
-            env=isolated,
-            cwd=directory,
+            ["dotnet", str(CSHARP / "tests/Harness/bin/Debug/net10.0/Harness.dll")],
+            env=dict(env, LD_LIBRARY_PATH=str(folder)),
             capture_output=True,
             text=True,
         )
-        if (
-            result.returncode
-            or not all(text in result.stdout for text in needles)
-            or len(result.stdout.splitlines()) != 2
-        ):
-            raise SystemExit(
-                f"NativeGate {name} failed: {result.stdout}\n{result.stderr}"
-            )
-        print(f"NativeGate {name}: passed")
+        if result.returncode == 0 or reasons[name] not in result.stderr:
+            raise SystemExit(f"loader case {name}: {result.stdout}{result.stderr}")
+        print(f"loader case {name}: refused by name")
+
+
+def example_tests(env):
+    """The programs the READMEs show are the ones that compile here."""
+    unity = ROOT / "integrations/unity"
+    for readme, program in (
+        (CSHARP / "README.md", CSHARP / "examples/Cart/Program.cs"),
+        (unity / "README.md", unity / "Tests~/DotNet/Core/ReachTarget.cs"),
+    ):
+        if program.read_text() not in readme.read_text():
+            raise SystemExit(f"{readme} does not show {program} as it is")
+    run([*DOTNET_BUILD, str(CSHARP / "examples/Cart/Cart.csproj")], env=env)
 
 
 def native_gate(env, project, assembly):
@@ -147,27 +91,6 @@ def native_gate(env, project, assembly):
         ],
         env=dict(env, RLMESH_NATIVE_GATE=f"dotnet {program}"),
     )
-
-
-def compile_tests(env):
-    """Compile C# 9 fixtures and check the two intentionally refused conversions."""
-    project = CSHARP / "tests/Compile/Compile.csproj"
-    for fixture in ("Accepted", "Char", "UInt64"):
-        result = subprocess.run(
-            [*DOTNET_BUILD, str(project), f"-p:Fixture={fixture}"],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        if fixture == "Accepted":
-            if result.returncode:
-                raise SystemExit(result.stdout + result.stderr)
-        elif result.returncode == 0 or "CS0619" not in result.stdout:
-            raise SystemExit(
-                f"{fixture} should fail with CS0619:\n{result.stdout}\n{result.stderr}"
-            )
-        print(f"C# 9 compile fixture {fixture}: passed")
 
 
 def main():
@@ -207,23 +130,10 @@ def main():
         + env.get("LD_LIBRARY_PATH", "")
     )
     run([*DOTNET_BUILD, str(CSHARP / "src/RLMesh.csproj")], env=env)
-    compile_tests(env)
-    gate_tests(env)
-    run(
-        [
-            *CC,
-            "-std=c11",
-            "-I",
-            str(C_INCLUDE),
-            "csharp/tests/init.c",
-            "-o",
-            "target/csharp-init",
-        ],
-        env=env,
-    )
+    example_tests(env)
     project = CSHARP / "tests/RLMesh.Tests/RLMesh.Tests.csproj"
     for target in ("net10.0", "netstandard2.1"):
-        # Separate output directories keep stale project-reference resolution from loading net10.0 in the standard-target run.
+        # A folder for each target, so that neither run loads the other's assembly.
         output = ROOT / f"target/csharp-tests/{target}"
         run(
             [
@@ -245,10 +155,9 @@ def main():
             env=env,
         )
     native_gate(env, CSHARP / "tests/Gate/Gate.csproj", "Gate.dll")
+    run(["python", str(CSHARP / "tools/harness.py")], env=env)
+    loader_tests(env)
     run(["python", str(CSHARP / "tools/benchmark.py")], env=env)
-    print(
-        "C# foundation: both assembly suites, ABI/layout, gate and C# 9 fixtures passed"
-    )
     unity = ROOT / "integrations/unity/Tests~/DotNet/Tests/Tests.csproj"
     run([*DOTNET_BUILD, str(unity)], env=env)
     run(

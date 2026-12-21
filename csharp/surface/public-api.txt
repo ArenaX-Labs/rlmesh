@@ -1,384 +1,126 @@
-RLMesh Experimental public API
-R-28 v0.2 environment-serving foundation.
-Declared members; nullability and custom attributes are recorded in v0.2.json.
-
-class RLMesh.AdapterResolutionError : RLMesh.ValueError
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.Adapters.EnvTags
-  FromDict(RLMesh.Metadata) : RLMesh.Adapters.EnvTags
-  FromJson(System.String) : RLMesh.Adapters.EnvTags
-  FromMetadata(RLMesh.Metadata) : RLMesh.Adapters.EnvTags
-  ToDict() : RLMesh.Metadata
-  ToJson() : System.String
-  ToMetadata() : RLMesh.Metadata
-  ToString() : System.String
-
-class RLMesh.ConnectionError : RLMesh.OSError
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-enum RLMesh.DType
-  Bool : 1
-  Float16 : 10
-  Float32 : 11
-  Float64 : 12
-  Int16 : 7
-  Int32 : 8
-  Int64 : 9
-  Int8 : 6
-  Uint16 : 3
-  Uint32 : 4
-  Uint64 : 5
-  Uint8 : 2
-  value__ : None
-
-class RLMesh.Env
-  implements System.IDisposable
-  Dispose() : System.Void
-  For(RLMesh.IEnv) : RLMesh.Env
-
-class RLMesh.EnvServer
-  implements System.IDisposable
-  #ctor(RLMesh.Env,RLMesh.EnvServerOptions) : System.Void
-  #ctor(RLMesh.IEnv,RLMesh.EnvServerOptions) : System.Void
-  #ctor(System.Collections.Generic.IReadOnlyList`1{RLMesh.IEnv},RLMesh.EnvServerOptions) : System.Void
-  Dispose() : System.Void
-  Shutdown() : System.Void
-  ShutdownAsync(System.Threading.CancellationToken) : System.Threading.Tasks.Task
-  Start() : System.Void
-  ToString() : System.String
-  Wait(System.Nullable`1{System.TimeSpan}) : System.Boolean
-  Address : System.String { get; }
-
-class RLMesh.EnvServerOptions
-  #ctor() : System.Void
-  Address : System.String { get; set; }
-  CloseEnvOnShutdown : System.Boolean { get; set; }
-  Ext : RLMesh.Ext.EnvServerOptions { get; set; }
-  Options : RLMesh.ServeOptions { get; set; }
-  Tags : RLMesh.Adapters.EnvTags { get; set; }
-
-class RLMesh.EnvironmentException : RLMesh.RLMeshException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-  Code : RLMesh.ErrorCode { get; }
-  IsRecoverable : System.Boolean { get; }
-
-enum RLMesh.ErrorCode
-  Busy : 4
-  Cancelled : 12
-  Closed : 13
-  Crashed : 11
-  Internal : 10
-  InvalidAction : 2
-  NotReady : 3
-  Timeout : 1
-  Unspecified : 0
-  Unsupported : 5
-  value__ : None
-
-class RLMesh.Ext.CancelledError : System.OperationCanceledException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.Ext.EnvServerOptions
-  #ctor() : System.Void
-  HostRuntimeJson : System.String { get; set; }
-
-class RLMesh.Ext.Lifetime
-  Pending() : System.Collections.Generic.IReadOnlyList`1{System.String}
-  Shutdown(System.TimeSpan) : System.Boolean
-  WaitFreed(RLMesh.Env,System.TimeSpan) : System.Boolean
-  WaitFreed(RLMesh.EnvServer,System.TimeSpan) : System.Boolean
-  ShuttingDown : System.Threading.CancellationToken { get; }
-  State : RLMesh.Ext.LifetimeState { get; }
-
-enum RLMesh.Ext.LifetimeState
-  Completed : 2
-  Incomplete : 3
-  Open : 0
-  ShuttingDown : 1
-  value__ : None
-
-interface RLMesh.IClose
-  Close() : System.Void
-
-interface RLMesh.IEnv
-  Reset(System.Nullable`1{System.Int64},RLMesh.Metadata) : RLMesh.ResetResult
-  Step(RLMesh.Value) : RLMesh.StepResult
-  ActionSpace : RLMesh.Spaces.Space { get; }
-  ObservationSpace : RLMesh.Spaces.Space { get; }
-
-interface RLMesh.IId
-  Id : System.String { get; }
-
-interface RLMesh.IMetadata
-  Metadata : RLMesh.Metadata { get; }
-
-interface RLMesh.IRender
-  Render() : RLMesh.Value
-
-interface RLMesh.IRenderMode
-  RenderMode : System.String { get; }
-
-class RLMesh.Metadata
-  implements System.Collections.Generic.ICollection`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Value}}
-  implements System.Collections.Generic.IDictionary`2{System.String,RLMesh.Value}
-  implements System.Collections.Generic.IEnumerable`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Value}}
-  implements System.Collections.Generic.IReadOnlyCollection`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Value}}
-  implements System.Collections.Generic.IReadOnlyDictionary`2{System.String,RLMesh.Value}
-  implements System.Collections.IEnumerable
-  implements System.IEquatable`1{RLMesh.Metadata}
-  #ctor() : System.Void
-  #ctor(System.Collections.Generic.IEnumerable`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Value}}) : System.Void
-  Add(System.String,RLMesh.Value) : System.Void
-  ContainsKey(System.String) : System.Boolean
-  Equals(RLMesh.Metadata) : System.Boolean
-  Equals(System.Object) : System.Boolean
-  GetEnumerator() : System.Collections.Generic.IEnumerator`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Value}}
-  GetHashCode() : System.Int32
-  Remove(System.String) : System.Boolean
-  TryGetValue(System.String,RLMesh.Value@) : System.Boolean
-  op_Equality(RLMesh.Metadata,RLMesh.Metadata) : System.Boolean
-  op_Inequality(RLMesh.Metadata,RLMesh.Metadata) : System.Boolean
-  Count : System.Int32 { get; }
-  Item : RLMesh.Value { get; set; }
-  Keys : System.Collections.Generic.ICollection`1{System.String} { get; }
-  Values : System.Collections.Generic.ICollection`1{RLMesh.Value} { get; }
-
-enum RLMesh.ModelErrorCode
-  Busy : 4
-  Cancelled : 12
-  Closed : 13
-  Internal : 10
-  InvalidRequest : 2
-  NotConfigured : 3
-  Unspecified : 0
-  Unsupported : 5
-  value__ : None
-
-class RLMesh.ModelException : RLMesh.RLMeshException
-  #ctor(System.String,System.Boolean) : System.Void
-  #ctor(System.String,System.Exception,System.Boolean) : System.Void
-  Code : RLMesh.ModelErrorCode { get; }
-  IsRecoverable : System.Boolean { get; }
-
-class RLMesh.OSError : System.IO.IOException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.ProtocolException : RLMesh.RLMeshException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.RLMeshApi
-  EnvResetOptionsKey : rlmesh.env.v1.reset_options
-  EnvTickHzKey : rlmesh.env.v1.tick_hz
-  TrialIndex(RLMesh.Metadata) : System.Nullable`1{System.Int64}
-
-class RLMesh.RLMeshException : RLMesh.RuntimeError
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.RecoverableEnvironmentException : RLMesh.EnvironmentException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-struct RLMesh.ResetResult
-  #ctor(RLMesh.Value,RLMesh.Metadata) : System.Void
-  Deconstruct(RLMesh.Value@,RLMesh.Metadata@) : System.Void
-  Info : RLMesh.Metadata { get; }
-  Observation : RLMesh.Value { get; }
-
-class RLMesh.RuntimeError : System.InvalidOperationException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.ServeOptions
-  #ctor() : System.Void
-  CloseTimeout : System.Nullable`1{System.TimeSpan} { get; set; }
-
-struct RLMesh.Spaces.Bound
-  op_Implicit(System.Boolean)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.Byte)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.Double)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.Int16)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.Int32)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.Int64)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.SByte)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.Single)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.UInt16)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.UInt32)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-  op_Implicit(System.UInt64)~RLMesh.Spaces.Bound : RLMesh.Spaces.Bound
-
-class RLMesh.Spaces.Box : RLMesh.Spaces.Space
-  #ctor(RLMesh.Spaces.Bound,RLMesh.Spaces.Bound,System.Collections.Generic.IReadOnlyList`1{System.Int64},RLMesh.Spaces.BoxOptions) : System.Void
-
-class RLMesh.Spaces.BoxOptions
-  #ctor() : System.Void
-  Dtype : RLMesh.DType { get; set; }
-
-class RLMesh.Spaces.Dict : RLMesh.Spaces.Space
-  implements System.Collections.Generic.IEnumerable`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Spaces.Space}}
-  implements System.Collections.Generic.IReadOnlyCollection`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Spaces.Space}}
-  implements System.Collections.Generic.IReadOnlyDictionary`2{System.String,RLMesh.Spaces.Space}
-  implements System.Collections.IEnumerable
-  #ctor(System.Collections.Generic.IEnumerable`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Spaces.Space}}) : System.Void
-  ContainsKey(System.String) : System.Boolean
-  GetEnumerator() : System.Collections.Generic.IEnumerator`1{System.Collections.Generic.KeyValuePair`2{System.String,RLMesh.Spaces.Space}}
-  TryGetValue(System.String,RLMesh.Spaces.Space@) : System.Boolean
-  Count : System.Int32 { get; }
-  Item : RLMesh.Spaces.Space { get; }
-  Keys : System.Collections.Generic.IEnumerable`1{System.String} { get; }
-  Values : System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space} { get; }
-
-class RLMesh.Spaces.Discrete : RLMesh.Spaces.Space
-  #ctor(System.Int64,RLMesh.Spaces.DiscreteOptions) : System.Void
-  N : System.Int64 { get; }
-  Start : System.Int64 { get; }
-
-class RLMesh.Spaces.DiscreteOptions
-  #ctor() : System.Void
-  Dtype : RLMesh.DType { get; set; }
-  Start : System.Int64 { get; set; }
-
-class RLMesh.Spaces.MultiBinary : RLMesh.Spaces.Space
-  #ctor(System.Collections.Generic.IReadOnlyList`1{System.Int64}) : System.Void
-  #ctor(System.Int64) : System.Void
-
-class RLMesh.Spaces.MultiDiscrete : RLMesh.Spaces.Space
-  #ctor(System.Collections.Generic.IReadOnlyList`1{System.Int64},RLMesh.Spaces.MultiDiscreteOptions) : System.Void
-  Nvec : System.Collections.Generic.IReadOnlyList`1{System.Int64} { get; }
-
-class RLMesh.Spaces.MultiDiscreteOptions
-  #ctor() : System.Void
-  Dtype : RLMesh.DType { get; set; }
-
-class RLMesh.Spaces.Space
-  implements System.IEquatable`1{RLMesh.Spaces.Space}
-  Contains(RLMesh.Value) : System.Boolean
-  Equals(RLMesh.Spaces.Space) : System.Boolean
-  Equals(System.Object) : System.Boolean
-  GetHashCode() : System.Int32
-  Sample() : RLMesh.Value
-  Seed(System.Nullable`1{System.UInt64}) : System.UInt64
-  ToString() : System.String
-  Dtype : RLMesh.DType { get; }
-  Shape : System.Collections.Generic.IReadOnlyList`1{System.Int64} { get; }
-
-class RLMesh.Spaces.Text : RLMesh.Spaces.Space
-  #ctor(System.Int64,RLMesh.Spaces.TextOptions) : System.Void
-  Charset : System.String { get; }
-  MaxLength : System.Int64 { get; }
-  MinLength : System.Int64 { get; }
-
-class RLMesh.Spaces.TextOptions
-  #ctor() : System.Void
-  Charset : System.String { get; set; }
-  MinLength : System.Int64 { get; set; }
-
-class RLMesh.Spaces.Tuple : RLMesh.Spaces.Space
-  implements System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space}
-  implements System.Collections.Generic.IReadOnlyCollection`1{RLMesh.Spaces.Space}
-  implements System.Collections.Generic.IReadOnlyList`1{RLMesh.Spaces.Space}
-  implements System.Collections.IEnumerable
-  #ctor(System.Collections.Generic.IEnumerable`1{RLMesh.Spaces.Space}) : System.Void
-  GetEnumerator() : System.Collections.Generic.IEnumerator`1{RLMesh.Spaces.Space}
-  Count : System.Int32 { get; }
-  Item : RLMesh.Spaces.Space { get; }
-
-struct RLMesh.StepResult
-  #ctor(RLMesh.Value,System.Double,System.Boolean,System.Boolean,RLMesh.Metadata) : System.Void
-  Deconstruct(RLMesh.Value@,System.Double@,System.Boolean@,System.Boolean@,RLMesh.Metadata@) : System.Void
-  Info : RLMesh.Metadata { get; }
-  Observation : RLMesh.Value { get; }
-  Reward : System.Double { get; }
-  Terminated : System.Boolean { get; }
-  Truncated : System.Boolean { get; }
-
-class RLMesh.Tensor
-  implements System.IDisposable
-  #ctor(System.ReadOnlySpan`1{System.Byte},System.Collections.Generic.IReadOnlyList`1{System.Int64},RLMesh.DType) : System.Void
-  Buffer() : RLMesh.TensorLease`1{System.Byte}
-  Dispose() : System.Void
-  Tobytes() : System.Byte[]
-  Dtype : RLMesh.DType { get; }
-  Shape : System.Collections.Generic.IReadOnlyList`1{System.Int64} { get; }
-
-class RLMesh.TensorLease`1
-  implements System.IDisposable
-  Dispose() : System.Void
-  Memory : System.ReadOnlyMemory`1{`0} { get; }
-  Span : System.ReadOnlySpan`1{`0} { get; }
-
-class RLMesh.TimeoutError : RLMesh.OSError
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.TypeError : System.InvalidCastException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-class RLMesh.Value
-  implements System.IEquatable`1{RLMesh.Value}
-  AsBool() : System.Boolean
-  AsBytes() : System.Byte[]
-  AsDict() : RLMesh.Metadata
-  AsFloat() : System.Double
-  AsInt() : System.Int64
-  AsList() : System.Collections.Generic.IReadOnlyList`1{RLMesh.Value}
-  AsTensor() : RLMesh.Tensor
-  AsText() : System.String
-  AsTuple() : System.Collections.Generic.IReadOnlyList`1{RLMesh.Value}
-  Bytes(System.ReadOnlySpan`1{System.Byte}) : RLMesh.Value
-  Dict(RLMesh.Metadata) : RLMesh.Value
-  Equals(RLMesh.Value) : System.Boolean
-  Equals(System.Object) : System.Boolean
-  FromUInt64(System.UInt64) : RLMesh.Value
-  GetHashCode() : System.Int32
-  List(RLMesh.Value[]) : RLMesh.Value
-  List(System.Collections.Generic.IEnumerable`1{RLMesh.Value}) : RLMesh.Value
-  TryGet(System.Int32,RLMesh.Value@) : System.Boolean
-  Tuple(RLMesh.Value[]) : RLMesh.Value
-  Tuple(System.Collections.Generic.IEnumerable`1{RLMesh.Value}) : RLMesh.Value
-  op_Equality(RLMesh.Value,RLMesh.Value) : System.Boolean
-  op_Implicit(RLMesh.Metadata)~RLMesh.Value : RLMesh.Value
-  op_Implicit(RLMesh.Tensor)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Boolean)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Byte)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Char)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Double)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Int16)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Int32)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Int64)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.SByte)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.Single)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.String)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.UInt16)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.UInt32)~RLMesh.Value : RLMesh.Value
-  op_Implicit(System.UInt64)~RLMesh.Value : RLMesh.Value
-  op_Inequality(RLMesh.Value,RLMesh.Value) : System.Boolean
-  Count : System.Int32 { get; }
-  IsNone : System.Boolean { get; }
-  Item : RLMesh.Value { get; }
-  Kind : RLMesh.ValueKind { get; }
-  None : RLMesh.Value { get; }
-
-class RLMesh.ValueError : System.ArgumentException
-  #ctor(System.String) : System.Void
-  #ctor(System.String,System.Exception) : System.Void
-
-enum RLMesh.ValueKind
-  Bool : 2
-  Bytes : 6
-  Dict : 10
-  Float : 4
-  Int : 3
-  List : 8
-  None : 1
-  Tensor : 7
-  Text : 5
-  Tuple : 9
-  value__ : None
+sealed class BoxSpace : EnvSpace
+  new(Double low, Double high, IReadOnlyList<Int32> shape, DType dtype = Float32)
+enum DType
+  Bool = 1
+  Float16 = 10
+  Float32 = 11
+  Float64 = 12
+  Int16 = 7
+  Int32 = 8
+  Int64 = 9
+  Int8 = 6
+  UInt16 = 3
+  UInt32 = 4
+  UInt64 = 5
+  UInt8 = 2
+sealed class DictSpace : EnvSpace
+  new(Dictionary<String, EnvSpace> spaces)
+sealed class DiscreteSpace : EnvSpace
+  new(Int64 n, Int64 start = 0)
+abstract class Env
+  abstract EnvSpace ActionSpace { get; }
+  abstract EnvSpace ObservationSpace { get; }
+  abstract ResetResult Reset(Int64? seed, IReadOnlyDictionary<String, Value> options)
+  abstract StepResult Step(Value action)
+  new()
+  virtual Double? TickHz { get; }
+  virtual IReadOnlyDictionary<String, Value>? Metadata { get; }
+  virtual Int32? Chunk { get; }
+  virtual String? Id { get; }
+  virtual String? RenderMode { get; }
+  virtual Value? Render()
+  virtual Void Close()
+  virtual Void Plan(IReadOnlyList<Value> actions)
+sealed class EnvServer
+  Boolean Wait(TimeSpan? timeout = null)
+  String Address { get; }
+  Void Dispose()
+  Void Serve()
+  Void Shutdown()
+  Void Start()
+  new(Env env, String? address = null, EnvServerOptions? options = null)
+  new(Func<Env> make, Int32 numEnvs, String? address = null, EnvServerOptions? options = null)
+  override String ToString()
+  static Boolean ShutdownAll(TimeSpan timeout)
+sealed class EnvServerOptions
+  Boolean PostQuantumIntegrity { get; init; }
+  IReadOnlyList<String>? Suites { get; init; }
+  Protection? Protection { get; init; }
+  TimeSpan? CloseTimeout { get; init; }
+  new()
+abstract class EnvSpace
+  Boolean Contains(Value value)
+  Value Sample()
+  Void Seed(UInt64 seed)
+  override String ToString()
+sealed class MultiBinarySpace : EnvSpace
+  new(params Int32[] shape)
+sealed class MultiDiscreteSpace : EnvSpace
+  new(params Int64[] counts)
+enum Protection
+  Encrypted = 2
+  Integrity = 1
+class RLMeshException : Exception
+  String? Code { get; }
+  new(String message, Exception? innerException = null)
+class RecoverableEnvironmentException : RLMeshException
+  new(String message, Exception? innerException = null)
+struct ResetResult
+  Dictionary<String, Value>? Info { get; init; }
+  Value Observation { get; init; }
+  new(Value Observation, Dictionary<String, Value>? Info = null)
+struct StepResult
+  Boolean Terminated { get; init; }
+  Boolean Truncated { get; init; }
+  Dictionary<String, Value>? Info { get; init; }
+  Double Reward { get; init; }
+  Value Observation { get; init; }
+  new(Value Observation, Double Reward, Boolean Terminated = False, Boolean Truncated = False, Dictionary<String, Value>? Info = null)
+sealed class Tensor
+  DType DType { get; }
+  IReadOnlyList<Int32> Shape { get; }
+  T[] ToArray()
+  new(ReadOnlySpan<Byte> data, IReadOnlyList<Int32> shape, DType dtype)
+  static Tensor From(T[] data, params Int32[] shape)
+sealed class TextSpace : EnvSpace
+  new(Int32 maxLength, Int32 minLength = 1, String? charset = null)
+sealed class TupleSpace : EnvSpace
+  new(params EnvSpace[] spaces)
+sealed class Value
+  Boolean AsBool()
+  Boolean Equals(Value? other)
+  Byte[] AsBytes()
+  Dictionary<String, Value> AsDict()
+  Double AsFloat()
+  IReadOnlyList<Value> AsList()
+  Int64 AsInt()
+  String AsText()
+  T[] AsArray()
+  Tensor AsTensor()
+  ValueKind Kind { get; }
+  override Boolean Equals(Object? obj)
+  override Int32 GetHashCode()
+  static Boolean op_Equality(Value? left, Value? right)
+  static Boolean op_Inequality(Value? left, Value? right)
+  static Value Bytes(Byte[] data)
+  static Value List(params Value[] items)
+  static Value None { get; }
+  static Value Tuple(params Value[] items)
+  static Value op_Implicit(Boolean value)
+  static Value op_Implicit(Dictionary<String, Value> value)
+  static Value op_Implicit(Double value)
+  static Value op_Implicit(Int64 value)
+  static Value op_Implicit(Single[] value)
+  static Value op_Implicit(String value)
+  static Value op_Implicit(Tensor value)
+enum ValueKind
+  Bool = 2
+  Bytes = 6
+  Dict = 10
+  Float = 4
+  Int = 3
+  List = 8
+  None = 1
+  Tensor = 7
+  Text = 5
+  Tuple = 9

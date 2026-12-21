@@ -30,8 +30,10 @@ def main():
         commands.append(["test.py"])
     if mode == "generate":
         commands.append(["interop.py", *extra])
-    if mode in ("aot", "bench"):
-        commands.append([{"aot": "harness.py", "bench": "benchmark.py"}[mode], *extra])
+    if mode == "aot":
+        commands.append(["harness.py", "--aot"])
+    if mode == "bench":
+        commands.append(["benchmark.py", *extra])
     if not commands:
         raise SystemExit(f"unknown C# task: {mode}")
     for script, *args in commands:
