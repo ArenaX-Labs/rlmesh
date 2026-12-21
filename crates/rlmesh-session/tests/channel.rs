@@ -872,6 +872,53 @@ async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_
     );
 }
 
+/// A client whose link stops taking its bytes once a large request fills it, while the cancels
+/// of several timed-out calls fill its queue of control messages: no send holds the task that
+/// keeps its deadlines and silence, and the connection falls silent by the idle timeout.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_whose_control_messages_back_up_on_a_stopped_link_still_falls_silent() {
+    let (serving, _) = env_server(options()).await;
+    let gate = Gate::start(serving.address().unwrap().base).await;
+    let client = dial_through(&gate, &serving).await;
+    narrow_send(gate.address, 64 << 10);
+    gate.set(Way::Up, Flow::Stopped);
+    let mut large = client
+        .request(step(1, Bytes::from(vec![7_u8; 512 << 10])))
+        .await
+        .unwrap();
+    let within = |n| client.call_within(step(n, Bytes::new()), Duration::from_millis(50));
+    let timed_out = tokio::join!(
+        within(2),
+        within(3),
+        within(4),
+        within(5),
+        within(6),
+        within(7)
+    );
+    for answer in [
+        timed_out.0,
+        timed_out.1,
+        timed_out.2,
+        timed_out.3,
+        timed_out.4,
+        timed_out.5,
+    ] {
+        assert!(
+            matches!(answer, Err(Error::Channel(ChannelError::TimedOut { .. }))),
+            "{answer:?}"
+        );
+    }
+    let silent = until(IDLE * 4, || !client.is_open()).await;
+    gate.set(Way::Up, Flow::Open);
+    silent.expect("the client fell silent");
+    let ended = large.next().await;
+    assert!(
+        matches!(ended, Some(Err(Error::Silent { .. }))),
+        "{ended:?}"
+    );
+}
+
 /// What a paced way of a [`Gate`] hands on: 64 KiB every 100 ms, ten times what Zenoh's lease
 /// needs to see a whole batch each second, and far more than a link must carry to count as
 /// moving.

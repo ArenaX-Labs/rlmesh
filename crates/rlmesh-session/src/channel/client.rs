@@ -282,6 +282,8 @@ struct Inner {
     /// in request-id order.
     calls: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<Event>,
+    /// Keep-alives, cancels and closes, sent in order by [`send_controls`].
+    controls: mpsc::UnboundedSender<Vec<u8>>,
     /// Cancels every call query of the connection at once, when it ends.
     queries: Queries,
     wake: Arc<Notify>,
@@ -320,9 +322,10 @@ impl Inner {
         self.transport.control()
     }
 
-    /// Sends `payload` (`len` bytes) as a query whose replies go to the receiver. A large one
-    /// is pushed from a blocking thread: with blocking congestion control the push waits on the
-    /// link for most of the transfer.
+    /// Sends `payload` (`len` bytes) as a query whose replies go to the receiver. A large one,
+    /// and every control message, is pushed from a blocking thread: with blocking congestion
+    /// control the push waits on the link for most of a transfer, and a control message waits
+    /// as long when the link holds the control queue's few batches.
     async fn ask(
         &self,
         payload: ZBytes,
@@ -331,6 +334,7 @@ impl Inner {
         call: Option<Asked>,
         timeout: Duration,
     ) -> Result<(), Error> {
+        let blocking = call.is_none() || len >= BULK_INLINE;
         let session = self.session().clone();
         let key = self.query_key.clone();
         let queries = self.queries.clone();
@@ -363,7 +367,7 @@ impl Inner {
                     .wait(),
             }
         };
-        match off_thread(len >= BULK_INLINE, send).await {
+        match off_thread(blocking, send).await {
             Some(Ok(())) => Ok(()),
             Some(Err(err)) => Err(SessionError::from(err).into()),
             None => Err(Error::Closed),
@@ -405,8 +409,7 @@ impl Inner {
             request.sink.send(Err(error));
         }
         if let Some(cancel) = cancel {
-            let inner = self.clone();
-            tokio::spawn(async move { inner.control(cancel.message).await });
+            let _ = self.controls.send(cancel.message);
         }
     }
 
@@ -514,8 +517,9 @@ impl Inner {
         }
     }
 
-    /// Runs what the core says is due: the keep-alive, deadlines, and silence.
-    async fn tick(self: &Arc<Self>) {
+    /// Runs what the core says is due: the keep-alive, deadlines, and silence. What it sends
+    /// goes to [`send_controls`], so no send holds it.
+    fn tick(&self) {
         let now = self.clock.now_ns();
         let mut sends = Vec::new();
         let mut silent = false;
@@ -555,7 +559,7 @@ impl Inner {
             release(self.queries.clone());
         }
         for message in sends {
-            self.control(message).await;
+            let _ = self.controls.send(message);
         }
     }
 
@@ -655,7 +659,7 @@ impl Inner {
         })
     }
 
-    async fn cancel(self: &Arc<Self>, request_id: u64) -> Result<(), Error> {
+    fn cancel(&self, request_id: u64) -> Result<(), Error> {
         let (message, request) = {
             let now = self.clock.now_ns();
             let mut state = self.lock();
@@ -665,7 +669,7 @@ impl Inner {
         if let Some(request) = request {
             request.sink.send(Err(Error::Cancelled(request_id)));
         }
-        self.control(message).await;
+        let _ = self.controls.send(message);
         Ok(())
     }
 
@@ -889,7 +893,18 @@ async fn keep(inner: Weak<Inner>) {
         {
             inner.watch_link();
         }
-        inner.tick().await;
+        inner.tick();
+    }
+}
+
+/// Sends a connection's control messages one at a time, in order: a control queue the link
+/// holds full keeps them waiting here, never in the task that keeps its deadlines and silence.
+async fn send_controls(inner: Weak<Inner>, mut messages: mpsc::UnboundedReceiver<Vec<u8>>) {
+    while let Some(message) = messages.recv().await {
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        inner.control(message).await;
     }
 }
 
@@ -1161,6 +1176,7 @@ impl Connection {
         );
         let probe = server.and_then(|server| transport.link_probe(server));
         let (events, arrivals) = mpsc::unbounded_channel();
+        let (controls, messages) = mpsc::unbounded_channel();
         let query_key =
             KeyExpr::try_from(core.request_key().to_string()).map_err(SessionError::from)?;
         let inner = Arc::new(Inner {
@@ -1174,6 +1190,7 @@ impl Connection {
             }),
             calls: tokio::sync::Mutex::new(()),
             events,
+            controls,
             queries: Queries::default(),
             wake: Arc::new(Notify::new()),
             probe: Mutex::new(probe),
@@ -1186,6 +1203,7 @@ impl Connection {
             retries: options.retries,
         });
         tokio::spawn(receive(Arc::downgrade(&inner), arrivals));
+        tokio::spawn(send_controls(Arc::downgrade(&inner), messages));
         let keeper = tokio::spawn(keep(Arc::downgrade(&inner)));
         Ok(Self {
             inner,
@@ -1284,7 +1302,7 @@ impl Connection {
     /// # Errors
     /// [`Error::Channel`] when it is not in flight or the connection is not open.
     pub async fn cancel(&self, request_id: u64) -> Result<(), Error> {
-        self.inner.cancel(request_id).await
+        self.inner.cancel(request_id)
     }
 
     /// Closes the connection: the server frees it at once. Requests in flight end with
@@ -1379,10 +1397,8 @@ impl Drop for Replies {
             return;
         }
         let request_id = self.request_id;
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = inner.cancel(request_id).await;
-            });
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let _ = inner.cancel(request_id);
         } else {
             let request = {
                 let mut state = inner.lock();
