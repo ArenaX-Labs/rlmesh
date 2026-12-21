@@ -527,79 +527,159 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
 }
 
 /// A TCP proxy to a server that carries at most `rate` bytes a second each way on each
-/// connection, can hold what the server sends, and can cut every connection it carries.
+/// connection, each client's connection receiving into at most `inbound` bytes whatever the
+/// kernel's defaults: what a client sends waits on its own socket.
 struct Throttle {
     address: SocketAddr,
-    cut: Arc<Mutex<CancellationToken>>,
-    held: tokio::sync::watch::Sender<bool>,
 }
 
 impl Throttle {
-    async fn start(target: SocketAddr, rate: usize) -> Self {
-        Self::start_with(target, rate, None, None).await
-    }
-
-    /// As [`Throttle::start`], each client's connection receiving into at most `inbound`
-    /// bytes, whatever the kernel's defaults: what a client sends waits on its own socket.
     async fn narrow(target: SocketAddr, rate: usize, inbound: u32) -> Self {
-        Self::start_with(target, rate, None, Some(inbound)).await
-    }
-
-    /// As [`Throttle::start`], each connection to the server receiving into at most
-    /// `buffer` bytes, whatever the kernel's defaults: about what the server's link can
-    /// hand on while the throttle holds.
-    async fn buffered(target: SocketAddr, rate: usize, buffer: u32) -> Self {
-        Self::start_with(target, rate, Some(buffer), None).await
-    }
-
-    async fn start_with(
-        target: SocketAddr,
-        rate: usize,
-        buffer: Option<u32>,
-        inbound: Option<u32>,
-    ) -> Self {
         let socket = TcpSocket::new_v4().unwrap();
-        if let Some(inbound) = inbound {
-            socket.set_recv_buffer_size(inbound).unwrap();
-        }
+        socket.set_recv_buffer_size(inbound).unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = socket.listen(64).unwrap();
         let address = listener.local_addr().unwrap();
-        let cut = Arc::new(Mutex::new(CancellationToken::new()));
-        let cuts = cut.clone();
-        let (held, holding) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             while let Ok((inbound, _)) = listener.accept().await {
-                let outbound = match buffer {
-                    Some(buffer) => {
-                        let socket = TcpSocket::new_v4().unwrap();
-                        socket.set_recv_buffer_size(buffer).unwrap();
-                        socket.connect(target).await
-                    }
-                    None => TcpStream::connect(target).await,
+                let Ok(outbound) = TcpStream::connect(target).await else {
+                    continue;
                 };
-                let Ok(outbound) = outbound else {
+                let (from_client, to_client) = inbound.into_split();
+                let (from_server, to_server) = outbound.into_split();
+                tokio::spawn(pump(from_client, to_server, rate));
+                tokio::spawn(pump(from_server, to_client, rate));
+            }
+        });
+        Self { address }
+    }
+
+    fn invite(&self, serving: &Serving) -> String {
+        let base = serving.address().unwrap().base.to_string();
+        serving
+            .invite()
+            .unwrap()
+            .replace(&base, &self.address.to_string())
+    }
+}
+
+async fn pump(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    rate: usize,
+) {
+    const TICKS_PER_SECOND: usize = 100;
+    let mut ticks = tokio::time::interval(Duration::from_secs(1) / TICKS_PER_SECOND as u32);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut buf = vec![0_u8; (rate / TICKS_PER_SECOND).max(1)];
+    loop {
+        ticks.tick().await;
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        if to.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// One way through a [`Gate`]: what the client sends, or what the server sends back.
+#[derive(Clone, Copy)]
+enum Way {
+    Up = 0,
+    Down = 1,
+}
+
+/// What one way of a [`Gate`] does with the bytes written into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flow {
+    /// Takes nothing more: what the sender writes waits on its own socket.
+    Stopped,
+    /// Takes everything at once and hands on `chunk` bytes every `every`.
+    Paced { chunk: usize, every: Duration },
+    /// Takes and hands on everything at once.
+    Open,
+}
+
+/// The receive buffer of each socket a [`Gate`] reads, whatever the kernel's defaults: what a
+/// sender writes into a stopped way waits on its own socket.
+const GATE_BUFFER: u32 = 16 << 10;
+
+/// A TCP proxy to a server that moves each way's bytes only as the test sets: none, a chunk
+/// at a time, or all. What it took and has not handed on waits in its own queue.
+struct Gate {
+    address: SocketAddr,
+    flows: [tokio::sync::watch::Sender<Flow>; 2],
+    moved: [Arc<AtomicUsize>; 2],
+    cut: Arc<Mutex<CancellationToken>>,
+}
+
+/// The bytes one way of one connection took and has not handed on.
+#[derive(Default)]
+struct Held {
+    bytes: Mutex<std::collections::VecDeque<u8>>,
+    arrived: tokio::sync::Notify,
+    ended: AtomicBool,
+}
+
+impl Gate {
+    async fn start(target: SocketAddr) -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(GATE_BUFFER).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(64).unwrap();
+        let address = listener.local_addr().unwrap();
+        let flows = [Flow::Open, Flow::Open].map(|flow| tokio::sync::watch::channel(flow).0);
+        let moved: [Arc<AtomicUsize>; 2] = [Arc::default(), Arc::default()];
+        let cut = Arc::new(Mutex::new(CancellationToken::new()));
+        let (watches, counts, cuts) = (
+            flows.each_ref().map(tokio::sync::watch::Sender::subscribe),
+            moved.clone(),
+            cut.clone(),
+        );
+        tokio::spawn(async move {
+            while let Ok((inbound, _)) = listener.accept().await {
+                let socket = TcpSocket::new_v4().unwrap();
+                socket.set_recv_buffer_size(GATE_BUFFER).unwrap();
+                let Ok(outbound) = socket.connect(target).await else {
                     continue;
                 };
                 let token = cuts.lock().unwrap().clone();
                 let (from_client, to_client) = inbound.into_split();
                 let (from_server, to_server) = outbound.into_split();
-                tokio::spawn(pump(from_client, to_server, rate, token.clone(), None));
-                tokio::spawn(pump(
-                    from_server,
-                    to_client,
-                    rate,
-                    token,
-                    Some(holding.clone()),
-                ));
+                for (from, to, way) in [
+                    (from_client, to_server, Way::Up),
+                    (from_server, to_client, Way::Down),
+                ] {
+                    let held = Arc::new(Held::default());
+                    let (flow, count) = (&watches[way as usize], &counts[way as usize]);
+                    tokio::spawn(take(from, held.clone(), flow.clone(), token.clone()));
+                    tokio::spawn(hand_on(
+                        to,
+                        held,
+                        flow.clone(),
+                        count.clone(),
+                        token.clone(),
+                    ));
+                }
             }
         });
-        Self { address, cut, held }
+        Self {
+            address,
+            flows,
+            moved,
+            cut,
+        }
     }
 
-    /// Stops, or resumes, carrying what the server sends.
-    fn hold(&self, held: bool) {
-        self.held.send_replace(held);
+    fn set(&self, way: Way, flow: Flow) {
+        self.flows[way as usize].send_replace(flow);
+    }
+
+    /// The bytes it has handed on `way`.
+    fn moved(&self, way: Way) -> usize {
+        self.moved[way as usize].load(Ordering::SeqCst)
     }
 
     /// Closes every connection it carries now; later ones go through.
@@ -618,40 +698,292 @@ impl Throttle {
     }
 }
 
-async fn pump(
+/// Reads one way into `held` whenever its flow is not stopped.
+async fn take(
     mut from: tokio::net::tcp::OwnedReadHalf,
-    mut to: tokio::net::tcp::OwnedWriteHalf,
-    rate: usize,
+    held: Arc<Held>,
+    mut flow: tokio::sync::watch::Receiver<Flow>,
     cut: CancellationToken,
-    mut held: Option<tokio::sync::watch::Receiver<bool>>,
 ) {
-    const TICKS_PER_SECOND: usize = 100;
-    let mut ticks = tokio::time::interval(Duration::from_secs(1) / TICKS_PER_SECOND as u32);
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut buf = vec![0_u8; (rate / TICKS_PER_SECOND).max(1)];
+    let mut buf = vec![0_u8; 64 << 10];
     loop {
-        tokio::select! {
-            () = cut.cancelled() => return,
-            _ = ticks.tick() => {}
-        }
-        if let Some(held) = held.as_mut() {
-            tokio::select! {
-                () = cut.cancelled() => return,
-                _ = held.wait_for(|held| !*held) => {}
-            }
-        }
+        let stopped = *flow.borrow_and_update() == Flow::Stopped;
         let read = tokio::select! {
             () = cut.cancelled() => return,
-            read = from.read(&mut buf) => read,
+            changed = flow.changed() => match changed {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
+            read = from.read(&mut buf), if !stopped => read,
         };
-        let n = match read {
-            Ok(0) | Err(_) => return,
-            Ok(n) => n,
-        };
-        if to.write_all(&buf[..n]).await.is_err() {
+        let Ok(n @ 1..) = read else {
+            held.ended.store(true, Ordering::SeqCst);
+            held.arrived.notify_one();
             return;
-        }
+        };
+        held.bytes.lock().unwrap().extend(&buf[..n]);
+        held.arrived.notify_one();
     }
+}
+
+/// Hands on what `held` took as its flow allows, and closes the way once its sender did; what
+/// the far side no longer takes is dropped, so the sender's socket still drains.
+async fn hand_on(
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    held: Arc<Held>,
+    mut flow: tokio::sync::watch::Receiver<Flow>,
+    moved: Arc<AtomicUsize>,
+    cut: CancellationToken,
+) {
+    let mut ticks: Option<tokio::time::Interval> = None;
+    let mut open = true;
+    loop {
+        let current = *flow.borrow_and_update();
+        let chunk = match current {
+            Flow::Stopped => {
+                ticks = None;
+                0
+            }
+            Flow::Open => {
+                ticks = None;
+                usize::MAX
+            }
+            Flow::Paced { chunk, every } => {
+                let ticks = ticks.get_or_insert_with(|| {
+                    let mut ticks = tokio::time::interval(every);
+                    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    ticks
+                });
+                tokio::select! {
+                    () = cut.cancelled() => return,
+                    changed = flow.changed() => match changed {
+                        Ok(()) => continue,
+                        Err(_) => return,
+                    },
+                    _ = ticks.tick() => chunk,
+                }
+            }
+        };
+        let bytes: Vec<u8> = {
+            let mut queue = held.bytes.lock().unwrap();
+            let n = chunk.min(queue.len());
+            queue.drain(..n).collect()
+        };
+        if bytes.is_empty() {
+            if chunk > 0 && held.ended.load(Ordering::SeqCst) {
+                let _ = to.shutdown().await;
+                return;
+            }
+            if ticks.is_none() {
+                tokio::select! {
+                    () = cut.cancelled() => return,
+                    changed = flow.changed() => if changed.is_err() {
+                        return;
+                    },
+                    () = held.arrived.notified() => {}
+                }
+            }
+            continue;
+        }
+        if open {
+            tokio::select! {
+                () = cut.cancelled() => return,
+                written = to.write_all(&bytes) => open = written.is_ok(),
+            }
+        }
+        moved.fetch_add(bytes.len(), Ordering::SeqCst);
+    }
+}
+
+/// A client's own connection through `gate`, on a transport that keeps its link through up to
+/// 30 s of the gate stopping its way to the server, and lets one message take a minute to push.
+async fn dial_through(gate: &Gate, serving: &Serving) -> Connection {
+    let address = serving.address().unwrap().clone();
+    let transport = Transport::open(
+        &TransportConfig::shared(&[], &[&format!("tcp/{}", gate.address)]).with_tuning(
+            TransportTuning {
+                client: true,
+                link: address.link_auth(),
+                lease: Duration::from_secs(30),
+                block_wait: Some(Duration::from_secs(60)),
+                ..TransportTuning::default()
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    Connection::open(
+        transport,
+        true,
+        ChannelAddress {
+            tenant: address.tenant.clone(),
+            session: session_id("eval"),
+            server: "cartpole".parse().unwrap(),
+            kind: ServerKind::Env,
+        },
+        &address.credential().unwrap(),
+        "cartpole",
+        tokio::time::Instant::now() + Duration::from_secs(20),
+        dial(),
+    )
+    .await
+    .unwrap()
+}
+
+/// A cancel overtakes the rest of a large request queued behind a link that takes nothing: it
+/// reaches the server first, so the request never runs. One worker runs client and server, so
+/// a push waiting on the link holds no worker.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_link() {
+    let (serving, env) = env_server(options()).await;
+    let gate = Gate::start(serving.address().unwrap().base).await;
+    let client = dial_through(&gate, &serving).await;
+    narrow_send(gate.address, 64 << 10);
+    gate.set(Way::Up, Flow::Stopped);
+    let big = Bytes::from(vec![7_u8; 32 << 20]);
+    let (large, queued) = tokio::join!(
+        client.call_within(step(1, big), Duration::from_millis(200)),
+        async {
+            let queued = client
+                .call_within(step(2, Bytes::new()), Duration::from_millis(400))
+                .await;
+            gate.set(Way::Up, Flow::Open);
+            queued
+        }
+    );
+    assert!(
+        matches!(
+            queued,
+            Err(Error::Channel(ChannelError::TimedOut { request_id: 0, .. }))
+        ),
+        "the second call waits behind the first one's push: {queued:?}"
+    );
+    assert!(
+        matches!(large, Err(Error::Channel(ChannelError::TimedOut { .. }))),
+        "{large:?}"
+    );
+    let answer = client.call(step(3, Bytes::new())).await.unwrap();
+    assert_eq!(obs(&answer).step, 3);
+    assert_eq!(
+        env.ran.load(Ordering::SeqCst),
+        1,
+        "the cancel reached the server before the request it names"
+    );
+}
+
+/// What a paced way of a [`Gate`] hands on: 64 KiB every 100 ms, ten times what Zenoh's lease
+/// needs to see a whole batch each second, and far more than a link must carry to count as
+/// moving.
+fn paced() -> Flow {
+    Flow::Paced {
+        chunk: 64 << 10,
+        every: Duration::from_millis(100),
+    }
+}
+
+/// An env whose step answers a frame of `size` bytes.
+fn answers_with(size: usize) -> impl Handler {
+    handler_fn(move |_call: Call| async move { Ok(framed(Bytes::from(vec![7_u8; size]))) })
+}
+
+/// A 5 MiB answer down a link that hands it on a chunk at a time, for longer than the idle
+/// timeout, to a caller that gave up on it: the acknowledgements of the client's keep-alives
+/// wait behind it, so no reply reaches the client, which holds the connection while what it
+/// receives moves. Its keep-alives reach the server all along. One worker runs client and
+/// server, so the server's large send holds no worker.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
+    const ANSWER: usize = 5 << 20;
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        answers_with(ANSWER),
+        options(),
+    )
+    .await
+    .unwrap();
+    let gate = Gate::start(serving.address().unwrap().base).await;
+    let client = connect(&gate.invite(&serving), ServerKind::Env, dial())
+        .await
+        .unwrap();
+    gate.set(Way::Down, paced());
+    let before = serving.stats().requests;
+    let given_up = client
+        .call_within(step(1, Bytes::new()), Duration::from_millis(500))
+        .await;
+    assert!(
+        matches!(given_up, Err(Error::Channel(ChannelError::TimedOut { .. }))),
+        "{given_up:?}"
+    );
+    until(Duration::from_secs(60), || gate.moved(Way::Down) >= ANSWER)
+        .await
+        .expect("the answer crossed");
+    let arrived = serving.stats().requests - before;
+    assert!(client.is_open(), "the client held the connection");
+    gate.set(Way::Down, Flow::Open);
+    let answer = client.call(step(2, Bytes::new())).await.unwrap();
+    assert_eq!(frame(&answer).len(), ANSWER);
+    assert_eq!(serving.live(), vec![client.generation()]);
+    assert!(
+        arrived >= 4,
+        "the step, its cancel and keep-alives reached the server while the answer crossed: \
+         {arrived}"
+    );
+}
+
+/// A client whose own tasks stop once it has sent a 5 MiB request, which a link takes at once
+/// and hands on a chunk at a time for longer than the idle timeout: nothing from the client
+/// completes at the server, which holds the connection while what its client sends moves, and
+/// runs the request when it arrives.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_holds_a_connection_while_a_large_request_crosses() {
+    let (arrived, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let serving = listen(
+        "127.0.0.1:0/eval/cartpole",
+        ServerKind::Env,
+        gated_echo(arrived.clone(), release.clone()),
+        options(),
+    )
+    .await
+    .unwrap();
+    let gate = Gate::start(serving.address().unwrap().base).await;
+    gate.set(Way::Up, paced());
+    let invite = gate.invite(&serving);
+    let (sent, generation) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = std::sync::mpsc::channel::<()>();
+    let stopped = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = runtime
+            .block_on(connect(&invite, ServerKind::Env, dial()))
+            .unwrap();
+        let big = Bytes::from(vec![7_u8; 5 << 20]);
+        let replies = runtime.block_on(client.request(step(1, big))).unwrap();
+        // Holds the runtime's one worker: none of the client's tasks runs until resumed.
+        let held = runtime.spawn(async move {
+            let _ = resumed.recv();
+        });
+        sent.send(client.generation()).unwrap();
+        runtime.block_on(held).unwrap();
+        drop((replies, client));
+    });
+    let generation = generation.await.unwrap();
+    let ran = tokio::time::timeout(Duration::from_secs(60), arrived.notified()).await;
+    let held = (serving.live(), serving.stats().links_lost);
+    release.notify_one();
+    resume.send(()).unwrap();
+    stopped.join().unwrap();
+    ran.expect("the request ran");
+    assert_eq!(held, (vec![generation], 0));
 }
 
 /// An env whose step echoes, telling the test when the step arrives and answering once the
@@ -677,53 +1009,11 @@ fn gated_echo(
     })
 }
 
-/// 32 MiB each way through a link of 8 MiB/s: the round trip takes longer than the idle timeout,
-/// and keep-alives and their acknowledgements cross while the request uploads and while the
-/// answer downloads. One worker runs client and server, so a send that held its worker for a
-/// transfer would stop them.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn thirty_two_mebibytes_each_way_on_a_slow_link_and_keep_alives_cross_both_legs() {
-    let (arrived, release) = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let serving = listen(
-        "127.0.0.1:0/eval/cartpole",
-        ServerKind::Env,
-        gated_echo(arrived.clone(), release.clone()),
-        options(),
-    )
-    .await
-    .unwrap();
-    let proxy = Throttle::start(serving.address().unwrap().base, 8 << 20).await;
-    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
-        .await
-        .unwrap();
-    let big = Bytes::from((0..32_u32 << 20).map(|i| i as u8).collect::<Vec<u8>>());
-    let before = serving.stats().requests;
-    let mut uploading = 0;
-    let (answer, ()) = tokio::join!(client.call(step(1, big.clone())), async {
-        arrived.notified().await;
-        uploading = serving.stats().requests - before - 1;
-        release.notify_one();
-    });
-    let downloading = serving.stats().requests - before - 1 - uploading;
-    assert_eq!(obs(&answer.unwrap()).observations[0].payload, big);
-    assert!(
-        uploading >= 2,
-        "{uploading} keep-alives reached the server while 32 MiB uploaded"
-    );
-    assert!(
-        downloading >= 2,
-        "{downloading} keep-alives reached the server while 32 MiB downloaded"
-    );
-    assert_eq!(serving.live(), vec![client.generation()]);
-    assert!(client.is_open());
-}
-
-/// One 24 MiB request through a link of 2 MiB/s that takes almost nothing ahead of what it
-/// carries: pushing it takes Zenoh well over its default 5 s for one blocking message, which a
-/// pair's link allows.
+/// One 24 MiB request through a link of 2 MiB/s, with every buffer on its way set: pushing it
+/// takes Zenoh well over its default 5 s for one blocking message, which a pair's link allows.
+/// The one test here on a link whose rate the kernel shapes; it asserts only that the answer
+/// arrives and the connection lives.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_request_on_a_slow_link_keeps_the_link() {
     let serving = listen(
@@ -738,6 +1028,7 @@ async fn a_large_request_on_a_slow_link_keeps_the_link() {
     let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
         .await
         .unwrap();
+    narrow_send(proxy.address, 200 << 10);
     let big = Bytes::from(vec![7_u8; 24 << 20]);
     let answer = client.call(step(1, big)).await.unwrap();
     assert_eq!(frame(&answer).as_ref(), b"ok");
@@ -761,48 +1052,6 @@ fn socket_to(peer: SocketAddr) -> Option<std::os::fd::RawFd> {
         })
 }
 
-/// The bytes waiting on socket `fd`: sent and unacknowledged, or not sent yet.
-#[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
-fn waiting(fd: std::os::fd::RawFd) -> usize {
-    let mut waiting: libc::c_int = 0;
-    // SAFETY: TIOCOUTQ writes one int.
-    unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &raw mut waiting) };
-    usize::try_from(waiting).unwrap_or(0)
-}
-
-/// A request through a link of 80 KiB/s, with up to 400 KiB of it waiting on the client's own
-/// socket: a keep-alive sent a quarter of the idle timeout after the last reply waits behind
-/// more than the link carries in the rest of it, so no message reaches either side within the
-/// idle timeout. Both still hold the connection, each seeing its link move.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_request_waiting_on_its_socket_longer_than_the_idle_timeout_keeps_the_connection() {
-    const RATE: usize = 80 << 10;
-    let serving = listen(
-        "127.0.0.1:0/eval/cartpole",
-        ServerKind::Env,
-        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
-        options(),
-    )
-    .await
-    .unwrap();
-    let proxy = Throttle::narrow(serving.address().unwrap().base, RATE, 16 << 10).await;
-    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
-        .await
-        .unwrap();
-    let socket = narrow_send(proxy.address, 200 << 10);
-    let behind = usize::try_from(IDLE.as_millis()).unwrap() * RATE * 3 / 4 / 1000;
-    let (answer, queued) = tokio::join!(
-        client.call(step(1, Bytes::from(vec![7_u8; 1 << 20]))),
-        until(IDLE, || waiting(socket) > behind)
-    );
-    queued.expect("more than three quarters of the idle timeout's link waited on the socket");
-    assert_eq!(frame(&answer.unwrap()).as_ref(), b"ok");
-    assert_eq!(serving.live(), vec![client.generation()]);
-    assert!(client.is_open());
-}
-
 /// A client whose own send buffer is `bytes`, whatever the kernel's defaults, on its socket to
 /// `peer`.
 #[cfg(target_os = "linux")]
@@ -815,48 +1064,6 @@ fn narrow_send(peer: SocketAddr, bytes: usize) -> std::os::fd::RawFd {
         .set_send_buffer_size(bytes)
         .unwrap();
     socket
-}
-
-/// As above, the throttle taking 64 KiB more, but the caller gives up on the request long
-/// before it crosses: its bytes still hold back every keep-alive and the cancel for longer than
-/// the idle timeout, and the client, waiting on no answer, still holds the connection while its
-/// link moves. Once they cross the connection answers again.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_request_given_up_on_while_it_waits_on_its_socket_keeps_the_connection() {
-    const RATE: usize = 80 << 10;
-    let serving = listen(
-        "127.0.0.1:0/eval/cartpole",
-        ServerKind::Env,
-        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
-        options(),
-    )
-    .await
-    .unwrap();
-    let proxy = Throttle::narrow(serving.address().unwrap().base, RATE, 64 << 10).await;
-    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
-        .await
-        .unwrap();
-    let socket = narrow_send(proxy.address, 200 << 10);
-    let behind = usize::try_from(IDLE.as_millis()).unwrap() * RATE * 3 / 4 / 1000;
-    let (answer, queued) = tokio::join!(
-        client.call_within(
-            step(1, Bytes::from(vec![7_u8; 1 << 20])),
-            Duration::from_millis(500)
-        ),
-        until(IDLE, || waiting(socket) > behind)
-    );
-    assert!(
-        matches!(answer, Err(Error::Channel(ChannelError::TimedOut { .. }))),
-        "{answer:?}"
-    );
-    queued.expect("more than three quarters of the idle timeout's link waited on the socket");
-    let crossed = until(IDLE * 4, || waiting(socket) == 0).await;
-    assert!(client.is_open(), "the client held the connection");
-    crossed.expect("the request crosses");
-    assert_eq!(serving.live(), vec![client.generation()]);
-    let answer = client.call(step(2, Bytes::new())).await.unwrap();
-    assert_eq!(frame(&answer).as_ref(), b"ok");
 }
 
 /// A client whose own tasks stop while its Zenoh keeps the link up: its link carries only
@@ -1103,9 +1310,9 @@ async fn more_clients_dialling_at_once_than_pending_handshakes_all_join_by_diall
 async fn a_client_that_reconnects_under_its_zenoh_id_keeps_its_new_connection() {
     let (serving, _) = env_server(options()).await;
     let address = serving.address().unwrap().clone();
-    let proxy = Throttle::start(address.base, 1 << 30).await;
+    let gate = Gate::start(address.base).await;
     let transport = Transport::open(
-        &TransportConfig::shared(&[], &[&format!("tcp/{}", proxy.address)]).with_tuning(
+        &TransportConfig::shared(&[], &[&format!("tcp/{}", gate.address)]).with_tuning(
             TransportTuning {
                 client: true,
                 link: address.link_auth(),
@@ -1137,7 +1344,7 @@ async fn a_client_that_reconnects_under_its_zenoh_id_keeps_its_new_connection() 
     };
     let first = open().await.unwrap();
     first.call(step(1, Bytes::new())).await.unwrap();
-    proxy.cut();
+    gate.cut();
     until(Duration::from_secs(4), || serving.stats().links_lost == 1)
         .await
         .expect("the server saw the link close");
@@ -1449,11 +1656,11 @@ async fn a_flush_waits_until_the_clients_link_takes_the_last_answer() {
     )
     .await
     .unwrap();
-    let proxy = Throttle::buffered(serving.address().unwrap().base, 8 << 20, 64 << 10).await;
-    let client = connect(&proxy.invite(&serving), ServerKind::Env, dial())
+    let gate = Gate::start(serving.address().unwrap().base).await;
+    let client = connect(&gate.invite(&serving), ServerKind::Env, dial())
         .await
         .unwrap();
-    proxy.hold(true);
+    gate.set(Way::Down, Flow::Stopped);
     let call = tokio::spawn(async move { client.call(render(1)).await });
     answered.notified().await;
     let held = serving
@@ -1465,7 +1672,7 @@ async fn a_flush_waits_until_the_clients_link_takes_the_last_answer() {
         serving.stats()
     );
 
-    proxy.hold(false);
+    gate.set(Way::Down, Flow::Open);
     let flushed = serving
         .flush(tokio::time::Instant::now() + Duration::from_secs(20))
         .await;
