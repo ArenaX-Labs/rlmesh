@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 VOLATILE_INFO_KEYS = {"episode_ids"}
 # Runtime-reserved info keys that newer clients report on every step with a zero default and
@@ -79,11 +79,3 @@ def canonical_info(info: Mapping[str, object]) -> dict[str, object]:
         if str(key) not in VOLATILE_INFO_KEYS
         and not (str(key) in ZERO_DEFAULT_INFO_KEYS and value == 0)
     }
-
-
-def normalize_trace(trace: Mapping[str, object]) -> dict[str, object]:
-    return {str(key): fingerprint(value) for key, value in sorted(trace.items())}
-
-
-def sequence_preview(values: Sequence[object], limit: int = 5) -> list[object]:
-    return [fingerprint(value) for value in values[:limit]]

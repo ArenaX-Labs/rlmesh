@@ -435,9 +435,6 @@ impl CatalogEnv {
     fn env_contract(&self) -> &EnvContract {
         &self.contract
     }
-    fn supports_lanes(&self) -> bool {
-        self.lane_endpoint
-    }
 
     fn lanes_of(&self, env_indices: &[u32]) -> Vec<usize> {
         if env_indices.is_empty() {
