@@ -484,7 +484,13 @@ public sealed unsafe class FoundationTests
             (new OSError("os"), "os", "OSError"),
             (new ConnectionError("connect"), "connect", "ConnectionError"),
             (new TimeoutError("time"), "time", "TimeoutError"),
-            (new InvalidOperationException("managed"), "managed", "plain"),
+            (new ArgumentException("argument"), "argument", "ValueError"),
+            (new InvalidCastException("cast"), "cast", "TypeError"),
+            (new InvalidOperationException("managed"), "managed", "RuntimeError"),
+            (new IOException("io"), "io", "OSError"),
+            (new TimeoutException("late"), "late", "TimeoutError"),
+            (new FormatException("format"), "format", "plain"),
+            (new ModelException("model"), "model", "plain"),
             (new ValueError("bad\0\uD800text"), "bad\uFFFD\uFFFDtext", "ValueError"),
             (new ThrowingMessageException(), "ThrowingMessageException: message unavailable", "plain"),
         };
@@ -493,6 +499,38 @@ public sealed unsafe class FoundationTests
             using var faulty = new EnvServer(new Counter { Error = failure.error }); faulty.Start();
             Python(faulty.Address, failure.scenario, failure.text);
         }
+    }
+    [Fact]
+    public void EveryErrorClassArrivesAsItsOwnType()
+    {
+        (RLMeshErrorClass cls, Type type)[] classes =
+        {
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_RLMESH_EXCEPTION, typeof(RLMeshException)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_PROTOCOL_EXCEPTION, typeof(ProtocolException)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_ENVIRONMENT_EXCEPTION, typeof(EnvironmentException)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_RECOVERABLE_ENVIRONMENT_EXCEPTION, typeof(RecoverableEnvironmentException)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_MODEL_EXCEPTION, typeof(ModelException)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_VALUE_ERROR, typeof(ValueError)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_ADAPTER_RESOLUTION_ERROR, typeof(AdapterResolutionError)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_TYPE_ERROR, typeof(TypeError)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_RUNTIME_ERROR, typeof(RuntimeError)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_OS_ERROR, typeof(OSError)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_CONNECTION_ERROR, typeof(ConnectionError)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_TIMEOUT_ERROR, typeof(TimeoutError)),
+            (RLMeshErrorClass.RLMESH_ERROR_CLASS_KEYBOARD_INTERRUPT, typeof(RLMesh.Ext.CancelledError)),
+        };
+        Assert.Equal(Enum.GetValues<RLMeshErrorClass>().Length - 1, classes.Length);
+        foreach (var (cls, type) in classes)
+        {
+            fixed (byte* text = Utf8.Encode("why", true)) Native.rlmesh_callback_set_error_class(cls, (sbyte*)text);
+            var error = Assert.ThrowsAny<Exception>(() => Status.Check(Native.rlmesh_last_error_status()));
+            Assert.Equal(type, error.GetType());
+            if (error is EnvironmentException env) Assert.Equal(ErrorCode.Internal, env.Code);
+            if (error is ModelException model) { Assert.Equal(ModelErrorCode.Internal, model.Code); Assert.False(model.IsRecoverable); }
+        }
+        string prefix = "[" + Utf8.Borrowed(Native.rlmesh_error_code_str(RLMeshErrorCode.RLMESH_ERROR_CODE_INTERNAL)) + "] ";
+        Assert.Equal(prefix + "why", new EnvironmentException("why").Message);
+        Assert.Equal(prefix + "why", new ModelException("why", isRecoverable: true).Message);
     }
     private sealed class ImageStateEnv : IEnv
     {
@@ -697,6 +735,12 @@ public sealed unsafe class FoundationTests
         foreach (ValueKind value in Enum.GetValues<ValueKind>())
             Assert.Equal((uint)Enum.Parse<RLMeshValueKind>("RLMESH_VALUE_" + value.ToString().ToUpperInvariant()), (uint)value);
         Assert.Equal(12, Enum.GetValues<DType>().Length); Assert.Equal(10, Enum.GetValues<ValueKind>().Length);
+        foreach (ErrorCode value in Enum.GetValues<ErrorCode>())
+            Assert.Equal(value.ToString(), Utf8.Borrowed(Native.rlmesh_error_code_str((RLMeshErrorCode)value)).Replace("_", ""), ignoreCase: true);
+        foreach (ModelErrorCode value in Enum.GetValues<ModelErrorCode>())
+            Assert.Equal(value.ToString(), Utf8.Borrowed(Native.rlmesh_model_error_code_str((RLMeshModelErrorCode)value)).Replace("_", ""), ignoreCase: true);
+        Assert.Equal(Enum.GetValues<RLMeshErrorCode>().Length, Enum.GetValues<ErrorCode>().Length);
+        Assert.Equal(Enum.GetValues<RLMeshModelErrorCode>().Length, Enum.GetValues<ModelErrorCode>().Length);
     }
 
     private sealed class LocalBinding : IDisposable

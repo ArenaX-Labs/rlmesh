@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -174,7 +175,15 @@ internal static unsafe class Callbacks
             try { Native.rlmesh_ext_callback_set_tagged_error_payload((void*)GCHandle.ToIntPtr(payload), FreePayloadPointer, (void*)PayloadTag); }
             catch { ManagedRoots.Free(payload); throw; }
             string text;
-            try { text = exception is EnvironmentException environment ? environment.RawMessage : exception.Message; }
+            try
+            {
+                text = exception switch
+                {
+                    EnvironmentException environment => environment.RawMessage,
+                    ModelException model => model.RawMessage,
+                    _ => exception.Message,
+                };
+            }
             catch { text = exception.GetType().Name + ": message unavailable"; }
             // Replacement UTF-8 repairs unpaired surrogates. Repair NUL first.
             byte[] bytes = Encoding.UTF8.GetBytes(text.Replace('\0', '\uFFFD') + "\0");
@@ -199,12 +208,13 @@ internal static unsafe class Callbacks
         EnvironmentException => RLMeshErrorClass.RLMESH_ERROR_CLASS_ENVIRONMENT_EXCEPTION,
         ProtocolException => RLMeshErrorClass.RLMESH_ERROR_CLASS_PROTOCOL_EXCEPTION,
         RLMeshException => RLMeshErrorClass.RLMESH_ERROR_CLASS_RLMESH_EXCEPTION,
-        ValueError => RLMeshErrorClass.RLMESH_ERROR_CLASS_VALUE_ERROR,
-        TypeError => RLMeshErrorClass.RLMESH_ERROR_CLASS_TYPE_ERROR,
-        RuntimeError => RLMeshErrorClass.RLMESH_ERROR_CLASS_RUNTIME_ERROR,
-        TimeoutError => RLMeshErrorClass.RLMESH_ERROR_CLASS_TIMEOUT_ERROR,
+        TimeoutError or TimeoutException => RLMeshErrorClass.RLMESH_ERROR_CLASS_TIMEOUT_ERROR,
         ConnectionError => RLMeshErrorClass.RLMESH_ERROR_CLASS_CONNECTION_ERROR,
-        OSError => RLMeshErrorClass.RLMESH_ERROR_CLASS_OS_ERROR,
+        // The .NET bases of ValueError, TypeError, RuntimeError and OSError.
+        ArgumentException => RLMeshErrorClass.RLMESH_ERROR_CLASS_VALUE_ERROR,
+        InvalidCastException => RLMeshErrorClass.RLMESH_ERROR_CLASS_TYPE_ERROR,
+        InvalidOperationException => RLMeshErrorClass.RLMESH_ERROR_CLASS_RUNTIME_ERROR,
+        IOException => RLMeshErrorClass.RLMESH_ERROR_CLASS_OS_ERROR,
         _ => RLMeshErrorClass.RLMESH_ERROR_CLASS_INVALID,
     };
 }

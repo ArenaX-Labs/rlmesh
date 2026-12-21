@@ -90,6 +90,83 @@
     "value": null,
     "attributes": []
   },
+  "F:RLMesh.ErrorCode.Busy": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 4,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.Cancelled": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 12,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.Closed": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 13,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.Crashed": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 11,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.Internal": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 10,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.InvalidAction": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 2,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.NotReady": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 3,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.Timeout": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 1,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.Unspecified": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 0,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.Unsupported": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 5,
+    "attributes": []
+  },
+  "F:RLMesh.ErrorCode.value__": {
+    "kind": "enum_value",
+    "signature": "System.Int32",
+    "flags": "Public, SpecialName, RTSpecialName",
+    "value": null,
+    "attributes": []
+  },
   "F:RLMesh.Ext.LifetimeState.Completed": {
     "kind": "enum_value",
     "signature": "RLMesh.Ext.LifetimeState",
@@ -119,6 +196,69 @@
     "attributes": []
   },
   "F:RLMesh.Ext.LifetimeState.value__": {
+    "kind": "enum_value",
+    "signature": "System.Int32",
+    "flags": "Public, SpecialName, RTSpecialName",
+    "value": null,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.Busy": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 4,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.Cancelled": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 12,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.Closed": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 13,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.Internal": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 10,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.InvalidRequest": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 2,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.NotConfigured": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 3,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.Unspecified": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 0,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.Unsupported": {
+    "kind": "enum_value",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, Static, Literal, HasDefault",
+    "value": 5,
+    "attributes": []
+  },
+  "F:RLMesh.ModelErrorCode.value__": {
     "kind": "enum_value",
     "signature": "System.Int32",
     "flags": "Public, SpecialName, RTSpecialName",
@@ -200,6 +340,48 @@
     "signature": "System.Int32",
     "flags": "Public, SpecialName, RTSpecialName",
     "value": null,
+    "attributes": []
+  },
+  "M:RLMesh.AdapterResolutionError.#ctor(System.String)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "message",
+        "sequence": 1,
+        "type": "System.String",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.AdapterResolutionError.#ctor(System.String,System.Exception)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "message",
+        "sequence": 1,
+        "type": "System.String",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      },
+      {
+        "name": "innerException",
+        "sequence": 2,
+        "type": "System.Exception",
+        "flags": "None",
+        "default": null,
+        "attributes": ["System.Runtime.CompilerServices.NullableAttribute:0100020000"]
+      }
+    ],
+    "generics": [],
     "attributes": []
   },
   "M:RLMesh.ConnectionError.#ctor(System.String)": {
@@ -520,6 +702,14 @@
     ],
     "generics": [],
     "attributes": []
+  },
+  "M:RLMesh.EnvironmentException.get_Code()": {
+    "kind": "method",
+    "signature": "RLMesh.ErrorCode",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
   },
   "M:RLMesh.EnvironmentException.get_IsRecoverable()": {
     "kind": "method",
@@ -1046,6 +1236,80 @@
     ],
     "generics": [],
     "attributes": []
+  },
+  "M:RLMesh.ModelException.#ctor(System.String,System.Boolean)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "message",
+        "sequence": 1,
+        "type": "System.String",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      },
+      {
+        "name": "isRecoverable",
+        "sequence": 2,
+        "type": "System.Boolean",
+        "flags": "Optional, HasDefault",
+        "default": false,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.ModelException.#ctor(System.String,System.Exception,System.Boolean)": {
+    "kind": "method",
+    "signature": "System.Void",
+    "flags": "Public, HideBySig, SpecialName, RTSpecialName",
+    "params": [
+      {
+        "name": "message",
+        "sequence": 1,
+        "type": "System.String",
+        "flags": "None",
+        "default": null,
+        "attributes": []
+      },
+      {
+        "name": "innerException",
+        "sequence": 2,
+        "type": "System.Exception",
+        "flags": "None",
+        "default": null,
+        "attributes": ["System.Runtime.CompilerServices.NullableAttribute:0100020000"]
+      },
+      {
+        "name": "isRecoverable",
+        "sequence": 3,
+        "type": "System.Boolean",
+        "flags": "Optional, HasDefault",
+        "default": false,
+        "attributes": []
+      }
+    ],
+    "generics": [],
+    "attributes": []
+  },
+  "M:RLMesh.ModelException.get_Code()": {
+    "kind": "method",
+    "signature": "RLMesh.ModelErrorCode",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
+  },
+  "M:RLMesh.ModelException.get_IsRecoverable()": {
+    "kind": "method",
+    "signature": "System.Boolean",
+    "flags": "Public, HideBySig, SpecialName",
+    "params": [],
+    "generics": [],
+    "attributes": ["System.Runtime.CompilerServices.CompilerGeneratedAttribute:01000000"]
   },
   "M:RLMesh.OSError.#ctor(System.String)": {
     "kind": "method",
@@ -2805,6 +3069,14 @@
     "set": true,
     "attributes": []
   },
+  "P:RLMesh.EnvironmentException.Code": {
+    "kind": "property",
+    "signature": "RLMesh.ErrorCode",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
   "P:RLMesh.EnvironmentException.IsRecoverable": {
     "kind": "property",
     "signature": "System.Boolean",
@@ -2880,6 +3152,22 @@
   "P:RLMesh.Metadata.Values": {
     "kind": "property",
     "signature": "System.Collections.Generic.ICollection`1{RLMesh.Value}",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.ModelException.Code": {
+    "kind": "property",
+    "signature": "RLMesh.ModelErrorCode",
+    "params": [],
+    "get": true,
+    "set": false,
+    "attributes": []
+  },
+  "P:RLMesh.ModelException.IsRecoverable": {
+    "kind": "property",
+    "signature": "System.Boolean",
     "params": [],
     "get": true,
     "set": false,
@@ -3069,6 +3357,17 @@
     "set": false,
     "attributes": []
   },
+  "T:RLMesh.AdapterResolutionError": {
+    "kind": "class",
+    "signature": "Public, BeforeFieldInit",
+    "base": "RLMesh.ValueError",
+    "protocols": [],
+    "generics": [],
+    "attributes": [
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
   "T:RLMesh.ConnectionError": {
     "kind": "class",
     "signature": "Public, BeforeFieldInit",
@@ -3131,6 +3430,14 @@
       "System.Runtime.CompilerServices.NullableAttribute:0100000000",
       "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
     ]
+  },
+  "T:RLMesh.ErrorCode": {
+    "kind": "enum",
+    "signature": "Public, Sealed",
+    "base": "System.Enum",
+    "protocols": [],
+    "generics": [],
+    "attributes": []
   },
   "T:RLMesh.Ext.CancelledError": {
     "kind": "class",
@@ -3205,6 +3512,25 @@
     "generics": [],
     "attributes": [
       "System.Reflection.DefaultMemberAttribute:0100044974656D0000",
+      "System.Runtime.CompilerServices.NullableAttribute:0100000000",
+      "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
+    ]
+  },
+  "T:RLMesh.ModelErrorCode": {
+    "kind": "enum",
+    "signature": "Public, Sealed",
+    "base": "System.Enum",
+    "protocols": [],
+    "generics": [],
+    "attributes": []
+  },
+  "T:RLMesh.ModelException": {
+    "kind": "class",
+    "signature": "Public, BeforeFieldInit",
+    "base": "RLMesh.RLMeshException",
+    "protocols": [],
+    "generics": [],
+    "attributes": [
       "System.Runtime.CompilerServices.NullableAttribute:0100000000",
       "System.Runtime.CompilerServices.NullableContextAttribute:0100010000"
     ]

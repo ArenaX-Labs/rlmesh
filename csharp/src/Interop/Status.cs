@@ -15,6 +15,8 @@ internal static unsafe class Status
         string code = Utf8.Borrowed(Native.rlmesh_last_error_code_str());
         var cls = Native.rlmesh_last_error_class();
         bool recoverable = Native.rlmesh_last_error_is_recoverable() != 0;
+        int number = 0;
+        Native.rlmesh_last_error_code(&number);
         void* payload = null;
         IntPtr deleter = default;
         void* tag = null;
@@ -38,9 +40,11 @@ internal static unsafe class Status
         throw cls switch
         {
             RLMeshErrorClass.RLMESH_ERROR_CLASS_PROTOCOL_EXCEPTION => new ProtocolException(message),
-            RLMeshErrorClass.RLMESH_ERROR_CLASS_ENVIRONMENT_EXCEPTION when recoverable => new RecoverableEnvironmentException(message, raw),
-            RLMeshErrorClass.RLMESH_ERROR_CLASS_ENVIRONMENT_EXCEPTION => new EnvironmentException(message, raw),
-            RLMeshErrorClass.RLMESH_ERROR_CLASS_RECOVERABLE_ENVIRONMENT_EXCEPTION => new RecoverableEnvironmentException(message, raw),
+            RLMeshErrorClass.RLMESH_ERROR_CLASS_ENVIRONMENT_EXCEPTION when recoverable => new RecoverableEnvironmentException(message, raw, (ErrorCode)number),
+            RLMeshErrorClass.RLMESH_ERROR_CLASS_ENVIRONMENT_EXCEPTION => new EnvironmentException(message, raw, (ErrorCode)number),
+            RLMeshErrorClass.RLMESH_ERROR_CLASS_RECOVERABLE_ENVIRONMENT_EXCEPTION => new RecoverableEnvironmentException(message, raw, (ErrorCode)number),
+            RLMeshErrorClass.RLMESH_ERROR_CLASS_MODEL_EXCEPTION => new ModelException(message, raw, (ModelErrorCode)number, recoverable),
+            RLMeshErrorClass.RLMESH_ERROR_CLASS_ADAPTER_RESOLUTION_ERROR => new AdapterResolutionError(message),
             RLMeshErrorClass.RLMESH_ERROR_CLASS_VALUE_ERROR => new ValueError(message),
             RLMeshErrorClass.RLMESH_ERROR_CLASS_TYPE_ERROR => new TypeError(message),
             RLMeshErrorClass.RLMESH_ERROR_CLASS_RUNTIME_ERROR => new RuntimeError(message),

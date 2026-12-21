@@ -2,6 +2,10 @@ RLMesh Experimental public API
 R-28 v0.2 environment-serving foundation.
 Declared members; nullability and custom attributes are recorded in v0.2.json.
 
+class RLMesh.AdapterResolutionError : RLMesh.ValueError
+  #ctor(System.String) : System.Void
+  #ctor(System.String,System.Exception) : System.Void
+
 class RLMesh.ConnectionError : RLMesh.OSError
   #ctor(System.String) : System.Void
   #ctor(System.String,System.Exception) : System.Void
@@ -47,7 +51,21 @@ class RLMesh.EnvServerOptions
 class RLMesh.EnvironmentException : RLMesh.RLMeshException
   #ctor(System.String) : System.Void
   #ctor(System.String,System.Exception) : System.Void
+  Code : RLMesh.ErrorCode { get; }
   IsRecoverable : System.Boolean { get; }
+
+enum RLMesh.ErrorCode
+  Busy : 4
+  Cancelled : 12
+  Closed : 13
+  Crashed : 11
+  Internal : 10
+  InvalidAction : 2
+  NotReady : 3
+  Timeout : 1
+  Unspecified : 0
+  Unsupported : 5
+  value__ : None
 
 class RLMesh.Ext.CancelledError : System.OperationCanceledException
   #ctor(System.String) : System.Void
@@ -105,6 +123,23 @@ class RLMesh.Metadata
   Item : RLMesh.Value { get; set; }
   Keys : System.Collections.Generic.ICollection`1{System.String} { get; }
   Values : System.Collections.Generic.ICollection`1{RLMesh.Value} { get; }
+
+enum RLMesh.ModelErrorCode
+  Busy : 4
+  Cancelled : 12
+  Closed : 13
+  Internal : 10
+  InvalidRequest : 2
+  NotConfigured : 3
+  Unspecified : 0
+  Unsupported : 5
+  value__ : None
+
+class RLMesh.ModelException : RLMesh.RLMeshException
+  #ctor(System.String,System.Boolean) : System.Void
+  #ctor(System.String,System.Exception,System.Boolean) : System.Void
+  Code : RLMesh.ModelErrorCode { get; }
+  IsRecoverable : System.Boolean { get; }
 
 class RLMesh.OSError : System.IO.IOException
   #ctor(System.String) : System.Void
