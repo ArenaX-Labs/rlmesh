@@ -11,7 +11,7 @@ public class RLMeshException : Exception
     public string? Code { get; internal set; }
 }
 
-/// <summary>Throw it from an environment to fail one call and let the client reset and go on.</summary>
+/// <summary>Throw it from an environment to tell the client that a reset will put things right: Python reads it as <c>error.is_recoverable</c>.</summary>
 public class RecoverableEnvironmentException : RLMeshException
 {
     public RecoverableEnvironmentException(string message, Exception? innerException = null) : base(message, innerException) { }

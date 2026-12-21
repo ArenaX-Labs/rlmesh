@@ -49,10 +49,38 @@ import rlmesh
 result = rlmesh.Model(lambda observation: 2).run("localhost:7447", episodes=10)
 ```
 
-RLMesh calls every member on Unity's main thread, one call a frame. The scene serves while the
-component is enabled, also when the window has no focus.
+RLMesh calls every member on Unity's main thread, one call a frame. The scene serves from the frame
+after the component is enabled until you disable it, also when the window has no focus. Your `Awake`
+and `Start` run first, and the spaces and other properties are read after them.
 
 `EnvBehaviour` uses `OnEnable` and `OnDisable`. Call the base method when you override one.
+
+Each component serves one environment at its own address. For several, add several components and
+give each a port.
+
+## Step the physics
+
+A frame has no fixed length, so a scene with a `Rigidbody` should move its physics on in `StepEnv`:
+
+```csharp
+void Awake() { Physics.simulationMode = SimulationMode.Script; }
+
+public override double? TickHz => 1 / Time.fixedDeltaTime;
+
+public override StepResult StepEnv(Value action)
+{
+    body.AddForce(action.AsArray<float>()[0] * force, 0, 0);
+    Physics.Simulate(Time.fixedDeltaTime);
+    ...
+}
+```
+
+The mode holds for the whole project while it plays.
+
+## Send a camera image
+
+Give the space the image's size, and return `Tensor.From(pixels, height, width, 3)`. The top row
+comes first. `Texture2D.GetRawTextureData` gives you the bottom row first, so turn the rows around.
 
 ## Override what you need
 
@@ -66,8 +94,9 @@ in `Env`, because Unity calls `Reset` itself:
 | `Id`                                        | The `envId` field in the Inspector |
 | `RenderMode`, `TickHz`, `Chunk`, `Metadata` | The same names                     |
 
-`CloseEnv` runs each time the component stops serving, before Unity destroys it. An error goes to
-the client, and one that stops the server is logged to the Console.
+The signatures are those of `Env`, so `RenderEnv` returns a `Value`. `CloseEnv` runs each time the
+component stops serving, before Unity destroys it. An error goes to the client, and one that stops
+the server is logged to the Console.
 
 ## Requirements
 

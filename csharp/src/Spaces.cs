@@ -58,7 +58,7 @@ public sealed unsafe class DiscreteSpace : EnvSpace
     })) { }
 }
 
-/// <summary>Several whole numbers, each from 0 up to its own count. A value is an Int64 tensor.</summary>
+/// <summary>Several whole numbers, each from 0 up to its own count, such as a cell in a grid. A value is a <c>long[]</c>.</summary>
 public sealed unsafe class MultiDiscreteSpace : EnvSpace
 {
     /// <param name="counts">How many numbers each position has.</param>
@@ -68,7 +68,7 @@ public sealed unsafe class MultiDiscreteSpace : EnvSpace
     })) { }
 }
 
-/// <summary>A tensor of zeros and ones.</summary>
+/// <summary>Several switches. A value is a <c>bool[]</c>, or a Bool tensor for more dimensions.</summary>
 public sealed unsafe class MultiBinarySpace : EnvSpace
 {
     /// <param name="shape">The size of each dimension.</param>

@@ -42,18 +42,24 @@ public sealed class EnvServer : IDisposable
 
     /// <summary>Binds the address. Nothing is served until <see cref="Serve"/> or <see cref="Start"/>.</summary>
     /// <param name="env">The environment. The server owns it from here on.</param>
-    /// <param name="address">Where to listen, such as ":5555" or "0.0.0.0:5555". Null is a free port on this machine.</param>
+    /// <param name="address">
+    /// Where to listen. ":5555" is this machine only, and null is a free port on it. "0.0.0.0:5555" lets other machines in and needs
+    /// a host identity in the environment variable RLMESH_HOST_IDENTITY.
+    /// </param>
     /// <param name="options">Optional settings.</param>
-    /// <exception cref="System.IO.IOException">The address is in use.</exception>
+    /// <exception cref="System.IO.IOException">The address is in use, or needs a host identity.</exception>
     public EnvServer(Env env, string? address = null, EnvServerOptions? options = null)
         : this(new List<Env> { env ?? throw new ArgumentNullException(nameof(env)) }, address, options) { }
 
     /// <summary>Serves several copies of an environment at one address, each stepped on its own thread.</summary>
     /// <param name="make">Makes one copy. It must return a new environment each time, with the same spaces and metadata.</param>
     /// <param name="numEnvs">How many copies to serve.</param>
-    /// <param name="address">Where to listen, such as ":5555" or "0.0.0.0:5555". Null is a free port on this machine.</param>
+    /// <param name="address">
+    /// Where to listen. ":5555" is this machine only, and null is a free port on it. "0.0.0.0:5555" lets other machines in and needs
+    /// a host identity in the environment variable RLMESH_HOST_IDENTITY.
+    /// </param>
     /// <param name="options">Optional settings.</param>
-    /// <exception cref="System.IO.IOException">The address is in use.</exception>
+    /// <exception cref="System.IO.IOException">The address is in use, or needs a host identity.</exception>
     public EnvServer(Func<Env> make, int numEnvs, string? address = null, EnvServerOptions? options = null)
         : this(Make(make, numEnvs), address, options) { }
 
@@ -108,7 +114,10 @@ public sealed class EnvServer : IDisposable
         finally { Console.CancelKeyPress -= onCancel; }
     }
 
-    /// <summary>Starts serving and returns at once, for a program that has other work.</summary>
+    /// <summary>
+    /// Starts serving and returns at once, for a program with a main loop of its own. Handle Ctrl-C yourself then: without a call to
+    /// <see cref="Shutdown"/> it ends the process before the environment closes.
+    /// </summary>
     public void Start() => handle.Start();
 
     /// <summary>Waits until a started server stops.</summary>
@@ -128,7 +137,7 @@ public sealed class EnvServer : IDisposable
         else handle.Shutdown();
     }
 
-    /// <summary>Does what <see cref="Shutdown"/> does and releases the server and its address. It never throws.</summary>
+    /// <summary>Does what <see cref="Shutdown"/> does and releases the server and its address. It never throws, also when called again.</summary>
     public void Dispose()
     {
         GC.SuppressFinalize(this);

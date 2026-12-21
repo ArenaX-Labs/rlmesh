@@ -54,6 +54,12 @@ public sealed class ValueTests
         Value vector = new[] { 1f, 2f };
         Assert.Equal(new[] { 1f, 2f }, vector.AsArray<float>());
         Assert.Equal(new[] { 2 }, vector.AsTensor().Shape);
+        Value counts = new long[] { 3 }, flags = new[] { true };
+        Assert.Equal((DType.Int64, DType.Bool), (counts.AsTensor().DType, flags.AsTensor().DType));
+        Assert.Equal(new[] { 1L, 2L }, Value.List(1, 2).AsArray<long>());
+        Assert.Equal(new[] { 1f, 2.5f }, Value.List(1, 2.5).AsArray<float>());
+        Assert.Throws<InvalidCastException>(() => Value.List(1, 2.5).AsArray<int>());
+        Assert.Throws<OverflowException>(() => Value.List(300).AsArray<byte>());
         (Tensor tensor, DType dtype)[] types =
         {
             (Tensor.From(new[] { true }), DType.Bool), (Tensor.From(new byte[1]), DType.UInt8), (Tensor.From(new ushort[1]), DType.UInt16),

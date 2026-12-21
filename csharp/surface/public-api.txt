@@ -107,9 +107,11 @@ sealed class Value
   static Value None { get; }
   static Value Tuple(params Value[] items)
   static Value op_Implicit(Boolean value)
+  static Value op_Implicit(Boolean[] value)
   static Value op_Implicit(Dictionary<String, Value> value)
   static Value op_Implicit(Double value)
   static Value op_Implicit(Int64 value)
+  static Value op_Implicit(Int64[] value)
   static Value op_Implicit(Single[] value)
   static Value op_Implicit(String value)
   static Value op_Implicit(Tensor value)

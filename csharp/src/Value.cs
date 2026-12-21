@@ -9,8 +9,8 @@ namespace RLMesh;
 public enum ValueKind { None = 1, Bool, Int, Float, Text, Bytes, Tensor, List, Tuple, Dict }
 
 /// <summary>
-/// Anything an environment and its client exchange. Numbers, text, <c>float[]</c>, tensors and dictionaries convert to one by
-/// themselves. A value never changes.
+/// Anything an environment and its client exchange. Numbers, text, <c>float[]</c>, <c>long[]</c>, <c>bool[]</c>, tensors and
+/// dictionaries convert to one by themselves. A value never changes.
 /// </summary>
 /// <remarks>Read a value as the kind it is. Any other read throws <see cref="InvalidCastException"/>.</remarks>
 public sealed unsafe class Value : IEquatable<Value>
@@ -38,8 +38,12 @@ public sealed unsafe class Value : IEquatable<Value>
         fixed (byte* data = text) Status.Check(Native.rlmesh_value_text(new() { data = (sbyte*)data, len = (UIntPtr)(text.Length - 1) }, &p));
         return new(p);
     }
-    /// <summary>A one-dimensional float32 tensor, for a <see cref="BoxSpace"/>.</summary>
+    /// <summary>A one-dimensional tensor, for a <see cref="BoxSpace"/>.</summary>
     public static implicit operator Value(float[] value) => Tensor.From(value);
+    /// <summary>A one-dimensional tensor, for a <see cref="MultiDiscreteSpace"/>.</summary>
+    public static implicit operator Value(long[] value) => Tensor.From(value);
+    /// <summary>A one-dimensional tensor, for a <see cref="MultiBinarySpace"/>.</summary>
+    public static implicit operator Value(bool[] value) => Tensor.From(value);
     public static implicit operator Value(Tensor value) { RLMeshValue* p; Status.Check(Native.rlmesh_value_tensor(value.Pointer, &p)); GC.KeepAlive(value); return new(p); }
     public static implicit operator Value(Dictionary<string, Value> value)
     {
@@ -91,9 +95,16 @@ public sealed unsafe class Value : IEquatable<Value>
         return bytes;
     }
     public Tensor AsTensor() { RLMeshTensor* tensor; Status.Check(Native.rlmesh_value_as_tensor(Pointer, &tensor)); GC.KeepAlive(this); return new(tensor); }
-    /// <summary>The numbers of a tensor in row-major order, such as an action of a <see cref="BoxSpace"/> as <c>float</c>.</summary>
-    /// <typeparam name="T">The space's element type.</typeparam>
-    public T[] AsArray<T>() where T : unmanaged => AsTensor().ToArray<T>();
+    /// <summary>
+    /// The numbers of a tensor in row-major order, such as an action of a <see cref="BoxSpace"/> as <c>float</c>. Also the numbers of
+    /// a list, such as a reset option Python wrote as <c>[1, 2]</c>.
+    /// </summary>
+    /// <typeparam name="T">The tensor's element type. A list converts to any type that holds its numbers.</typeparam>
+    public T[] AsArray<T>() where T : unmanaged
+    {
+        if (Kind is not (ValueKind.List or ValueKind.Tuple)) return AsTensor().ToArray<T>();
+        return AsList().Select(item => (T)Convert.ChangeType(item.Kind == ValueKind.Float && default(T) is float or double ? item.AsFloat() : item.AsInt(), typeof(T))).ToArray();
+    }
     /// <summary>The items of a list or a tuple.</summary>
     public IReadOnlyList<Value> AsList()
     {

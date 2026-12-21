@@ -14,7 +14,8 @@ sealed class Cart : Env
 
     public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options)
     {
-        (position, velocity, steps) = (0, 0, 0);
+        var random = seed is { } s ? new Random((int)s) : new Random();
+        (position, velocity, steps) = (random.NextSingle() - 0.5f, 0, 0);
         return new(Observe());
     }
 
