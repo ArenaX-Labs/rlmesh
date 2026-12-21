@@ -117,6 +117,9 @@ pub struct RunConfig {
     pub mode: RunMode,
     /// What a part a higher class took does once it is free.
     pub resume: Resume,
+    /// When the run ends, the parts its leases took from a lower class go back to that
+    /// class's controller, as by [`Controller::release_to`]; else they are released plainly.
+    pub hand_back: bool,
 }
 
 impl RunConfig {
@@ -138,6 +141,13 @@ impl RunConfig {
     #[must_use]
     pub fn resume(mut self, resume: Resume) -> Self {
         self.resume = resume;
+        self
+    }
+
+    /// Hands the parts it took from a lower class back when it ends.
+    #[must_use]
+    pub fn hand_back(mut self, hand_back: bool) -> Self {
+        self.hand_back = hand_back;
         self
     }
 }
@@ -171,13 +181,15 @@ mod tests {
         let config = RunConfig::default()
             .duration(Duration::from_secs(3))
             .mode(RunMode::Shadow)
-            .resume(Resume::Auto);
+            .resume(Resume::Auto)
+            .hand_back(true);
         assert_eq!(
             config,
             RunConfig {
                 duration: Some(Duration::from_secs(3)),
                 mode: RunMode::Shadow,
                 resume: Resume::Auto,
+                hand_back: true,
             }
         );
     }

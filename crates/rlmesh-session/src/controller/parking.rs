@@ -57,6 +57,20 @@ pub(super) struct Taken {
 }
 
 impl Leases {
+    /// The classes the held leases took their parts from, each once.
+    fn taken_from(&self, now_ns: i64) -> Vec<PriorityClass> {
+        let taken = self.taken();
+        let mut classes = Vec::new();
+        for lease in self.group().held(now_ns) {
+            if let Some(t) = taken.get(&lease.channel).filter(|t| t.token == lease.token)
+                && !classes.contains(&t.priority)
+            {
+                classes.push(t.priority);
+            }
+        }
+        classes
+    }
+
     pub(super) fn is_parked(&self, part: &str) -> bool {
         self.parked().iter().any(|p| p.part == part)
     }
@@ -281,6 +295,21 @@ fn class_name(class: PriorityClass) -> &'static str {
 }
 
 impl Controller {
+    /// Hands the held leases back to the one class they took their parts from: whether it
+    /// did, so a run that ends does not release them plainly after.
+    pub(super) fn hand_back_taken(&self) -> bool {
+        let [class] = self.leases.taken_from(self.participant.clock().now_ns())[..] else {
+            return false;
+        };
+        match self.runtime.block_on(self.release_to(class)) {
+            Ok(_) => true,
+            Err(err) => {
+                tracing::warn!(%err, "handing the parts back after the run failed; releasing them");
+                false
+            }
+        }
+    }
+
     /// The parts a higher class took from this controller, kept from it
     /// until [`Self::resume`].
     pub fn parked(&self) -> Vec<Parked> {

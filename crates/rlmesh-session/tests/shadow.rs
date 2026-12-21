@@ -617,3 +617,51 @@ async fn a_commanding_model_set_to_resume_on_its_own_takes_the_robot_back() {
 async fn a_shadow_model_set_to_resume_on_its_own_takes_the_robot_back() {
     operator_hand_back(RunMode::Shadow, Resume::Auto).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_run_that_hands_back_gives_the_parked_model_its_parts_when_it_ends() {
+    let world = World::start().await;
+    let robot = world.robot("ur10e").await;
+    robot.participant().arm().await.expect("arm");
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot.clone(), stop.clone(), log.clone());
+    let model = world.controller("model", PriorityClass::Model).await;
+    let counter = Counter::default();
+    let run = run_in_thread(&model, &counter, RunMode::Command);
+    wait_until("the model driving", || model.holds()).await;
+
+    let operator = world.controller("operator", PriorityClass::Operator).await;
+    let operator_run = {
+        let (operator, mut steer) = (operator.clone(), Counter::default());
+        std::thread::spawn(move || {
+            operator.run(
+                &mut steer,
+                RunConfig::default()
+                    .hand_back(true)
+                    .duration(Duration::from_secs(60)),
+            )
+        })
+    };
+    wait_until("the operator driving and the model parked", || {
+        operator.holds() && !model.holds() && !model.parked().is_empty()
+    })
+    .await;
+    operator.stop();
+    operator_run
+        .join()
+        .expect("operator run")
+        .expect("a clean stop");
+    wait_until("the model holding its parts again", || model.holds()).await;
+    assert!(model.parked().is_empty(), "{:?}", model.parked());
+    let handed: Vec<RunEvent> = model
+        .drain_events()
+        .into_iter()
+        .filter(|e| matches!(e, RunEvent::HandedBack { .. }))
+        .collect();
+    assert_eq!(handed.len(), 1, "{handed:?}");
+
+    model.stop();
+    run.join().expect("run").expect("a clean stop");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}

@@ -543,9 +543,11 @@ impl Controller {
         let result = state.drive(self, predictor, &now, |wake| sleep_until(now, wake));
         self.leases.want.store(false, Ordering::Relaxed);
         self.leases.auto_resume.store(false, Ordering::Relaxed);
-        if let Err(err) = self
-            .runtime
-            .block_on(self.leases.release(&self.participant))
+        let handed = config.hand_back && self.hand_back_taken();
+        if !handed
+            && let Err(err) = self
+                .runtime
+                .block_on(self.leases.release(&self.participant))
         {
             warn!(%err, "releasing the leases after the run failed");
         }
