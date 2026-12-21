@@ -154,6 +154,8 @@ pub(crate) struct SetSettings {
     pub(crate) trial_index_base: bool,
     pub(crate) suites: bool,
     pub(crate) post_quantum_integrity: bool,
+    pub(crate) close_env: bool,
+    pub(crate) view: bool,
     pub(crate) duration: bool,
     pub(crate) mode: bool,
     pub(crate) priority: bool,
@@ -171,6 +173,8 @@ pub(crate) fn check_clock_settings(clock: &Clock, set: &SetSettings) -> Result<(
         ("trial_index_base", set.trial_index_base),
         ("suites", set.suites),
         ("post_quantum_integrity", set.post_quantum_integrity),
+        ("close_env", set.close_env),
+        ("view", set.view),
     ];
     let wall = [
         ("duration", set.duration),

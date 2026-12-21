@@ -369,9 +369,11 @@ impl Wall {
         self
     }
 
-    /// The oldest input a start takes: a start whose inputs the model reads are older is
-    /// skipped and counted as `stale_input`. A start before an input's first sample is
-    /// skipped and counted as `waiting_for`, with or without it. Unset, any age.
+    /// The oldest input a start takes, at least the time between starts: a start with an older
+    /// one among the inputs the model reads is skipped and counted as `stale_input`. A part
+    /// that declares a shorter bound of its own keeps it. Unset, each part's own bound, else
+    /// three of its sample periods. A text never goes stale. A start before an input's first
+    /// sample is skipped and counted as `waiting_for`, with or without a bound.
     #[must_use]
     pub fn max_age(mut self, max_age: Duration) -> Self {
         self.max_age = Some(max_age);

@@ -9,6 +9,7 @@ use rlmesh_session::controller::{Predictor, Step};
 use rlmesh_session::spec::apply::{Tensor, Value as PartValue};
 use rlmesh_session::wire::DType;
 use rlmesh_spaces::{SpaceSpec, SpaceValue};
+use tokio_util::sync::CancellationToken;
 
 use crate::lockstep::robot_env::RobotContract;
 use crate::model::handler::ModelHandler;
@@ -56,17 +57,16 @@ pub(crate) struct WallPredictor<'a, 'h> {
     pub(crate) route: Route,
     pub(crate) hooks: Option<&'a mut (dyn RunHooks + 'h)>,
     pub(crate) context: Arc<LibraryContext>,
-    pub(crate) runtime: &'static tokio::runtime::Runtime,
     /// Called when a hook stops the run.
     pub(crate) stop: &'a (dyn Fn() + Sync),
-    /// Whether the run was cancelled.
-    pub(crate) cancelled: &'a (dyn Fn() -> bool + Sync),
+    pub(crate) cancelled: &'a CancellationToken,
     /// Why a hook stopped the run.
     pub(crate) stop_reason: Option<String>,
     pub(crate) starts: i64,
     episode: EpisodeInfo,
     started: Option<Started>,
-    warned_episode_end: bool,
+    /// A hook stopped the run on an action it saw, so that start's chunk was never sent.
+    pub(crate) withheld: bool,
 }
 
 impl<'a, 'h> WallPredictor<'a, 'h> {
@@ -76,7 +76,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         hooks: Option<&'a mut (dyn RunHooks + 'h)>,
         context: Arc<LibraryContext>,
         stop: &'a (dyn Fn() + Sync),
-        cancelled: &'a (dyn Fn() -> bool + Sync),
+        cancelled: &'a CancellationToken,
     ) -> Self {
         let episode = EpisodeInfo {
             episode_id: crate::mint_id(),
@@ -88,15 +88,19 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             route,
             hooks,
             context,
-            runtime: crate::drive::runtime(),
             stop,
             cancelled,
             stop_reason: None,
             starts: 0,
             episode,
             started: None,
-            warned_episode_end: false,
+            withheld: false,
         }
+    }
+
+    /// The one episode the model sees the run as.
+    pub(crate) fn episode_id(&self) -> String {
+        self.episode.episode_id.clone()
     }
 
     fn observation_space(&self) -> Result<&SpaceSpec> {
@@ -160,8 +164,11 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
                 }
                 None => value,
             };
-            if let Flow::Stop(reason) = hooks.take_flow() {
-                self.halt(reason);
+            let flow = hooks.take_flow();
+            if flow != Flow::Continue {
+                self.withheld = true;
+                self.flow(flow);
+                return Err(Error::Cancelled);
             }
             if first {
                 shown = Some(value);
@@ -183,26 +190,15 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
         Ok((bytes, shown))
     }
 
-    fn halt(&mut self, reason: Option<String>) {
+    /// Ends the run when a hook asked to end it, or its episode: the run is the only one.
+    fn flow(&mut self, flow: Flow) {
+        if flow == Flow::Continue {
+            return;
+        }
         if self.stop_reason.is_none() {
-            self.stop_reason = Some(reason.unwrap_or_else(|| "stopped by a run hook".into()));
+            self.stop_reason = flow.hook_reason();
         }
         (self.stop)();
-    }
-
-    fn flow(&mut self, flow: Flow) {
-        match flow {
-            Flow::Continue => {}
-            Flow::Stop(reason) => self.halt(reason),
-            Flow::EndEpisode(_) => {
-                if !std::mem::replace(&mut self.warned_episode_end, true) {
-                    tracing::warn!(
-                        "a hook asked to end the episode, and a wall-clock run has no episodes: \
-                         the run goes on; return StopRun to end it"
-                    );
-                }
-            }
-        }
     }
 
     fn start(&mut self, observation: Observation) -> Result<Vec<(String, PartValue)>> {
@@ -226,9 +222,7 @@ impl<'a, 'h> WallPredictor<'a, 'h> {
             starts: Vec::new(),
         };
         let began = Instant::now();
-        let predicted = self
-            .runtime
-            .block_on(self.handler.predict_chunked(request))?;
+        let predicted = super::wait(self.cancelled, self.handler.predict_chunked(request))?;
         let predict_ms = began.elapsed().as_secs_f64() * 1000.0;
         let chunk = self.route.chunk as usize;
         let lane = |mut frames: Vec<SpaceValue>| frames.drain(..).next();
@@ -304,7 +298,8 @@ impl Predictor for WallPredictor<'_, '_> {
     }
 
     fn idle(&mut self) -> Result<()> {
-        if (self.cancelled)() {
+        crate::drive::caller_poll();
+        if self.cancelled.is_cancelled() {
             (self.stop)();
         }
         Ok(())

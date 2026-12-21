@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rlmesh_session::SessionError;
+use rlmesh_session::address::Placed;
 use rlmesh_session::controller::{
     Controller, ControllerConfig, Resume as SessionResume, RunConfig, RunError,
     RunMode as SessionMode,
@@ -42,7 +43,7 @@ use crate::lockstep::view::dotted;
 use crate::model::handler::{ModelHandler, ModelRouteSetup, ResolveOptions, RouteNeeds};
 use crate::run::cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
 use crate::run::hooks::LibraryContext;
-use crate::run::{Flow, RunContext, RunHooks, RunResult};
+use crate::run::{RunHooks, RunResult};
 use crate::{Error, Result};
 
 pub use settings::{Priority, Resume, RunMode, WallRun};
@@ -53,14 +54,17 @@ use predictor::{Route, Source, WallPredictor};
 /// How long a wall-clock run waits for its robot's session, its parts and its binding.
 const WAIT: Duration = Duration::from_secs(10);
 
+/// How often a wait checks for a signal or a cancel.
+const SIGNAL_POLL: Duration = Duration::from_millis(10);
+
 /// What a wall-clock run is given.
-pub(crate) struct WallCall<'h> {
+pub(crate) struct WallCall<'c, 'h> {
     pub(crate) wall: Wall,
     pub(crate) duration: Option<Duration>,
     pub(crate) mode: RunMode,
     pub(crate) priority: Priority,
     pub(crate) resume: Resume,
-    pub(crate) hooks: Option<&'h mut (dyn RunHooks + 'h)>,
+    pub(crate) hooks: Option<&'c mut (dyn RunHooks + 'h)>,
     pub(crate) cancelled: CancellationToken,
     pub(crate) handler: Box<dyn ModelHandler>,
     pub(crate) declared: CadenceDecl,
@@ -94,7 +98,7 @@ fn lockstep_refusal(error: GymError, address: &str) -> Error {
 
 /// The robot at an address, its session joined and its parts declared.
 struct Reached {
-    placed: rlmesh_session::address::Placed,
+    placed: Placed,
     participant: rlmesh_session::Participant,
     robot: ParticipantId,
     parts: Vec<PartSpec>,
@@ -278,7 +282,7 @@ fn uncovered(contract: &RobotContract, parts: &[PartSpec]) -> Vec<String> {
         .unwrap_or_default();
     parts
         .iter()
-        .filter(|p| !tagged.contains(&dotted(p.path.as_str())) && p.command.is_none())
+        .filter(|p| !tagged.contains(&dotted(p.path.as_str())))
         .map(|p| format!("{} ({})", p.path, p.kind))
         .collect()
 }
@@ -321,197 +325,240 @@ fn wall_run(stats: &rlmesh_session::RunStats, duration: Duration, period: Durati
 
 fn release(setup: Option<&Arc<dyn ModelRouteSetup>>, env_id: &str) {
     if let Some(setup) = setup
-        && let Err(err) = crate::drive::runtime().block_on(setup.release_adapter(env_id))
+        && let Err(err) = crate::drive::block_on_library(setup.release_adapter(env_id))
     {
         tracing::debug!("{err}");
     }
 }
 
-/// Runs `call`'s model against the robot at `address` (see the module docs). Blocks the
-/// calling thread, which must not be in an async runtime.
-pub(crate) fn run(call: WallCall<'_>, address: &str) -> Result<RunResult> {
-    let WallCall {
-        wall,
-        duration,
-        mode,
-        priority,
-        resume,
-        mut hooks,
-        cancelled,
-        mut handler,
-        declared,
-        has_chunk,
-        context,
-    } = call;
-    let runtime = crate::drive::runtime();
+/// Drives `future` on the calling thread, polling the caller's signals: `Err(Cancelled)` once
+/// the run is cancelled, with the future dropped.
+pub(crate) fn wait<T>(
+    cancelled: &CancellationToken,
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    crate::drive::block_on_library(async {
+        let watch = async {
+            loop {
+                crate::drive::caller_poll();
+                if cancelled.is_cancelled() {
+                    return;
+                }
+                tokio::time::sleep(SIGNAL_POLL).await;
+            }
+        };
+        tokio::select! {
+            out = future => out,
+            () = watch => Err(Error::Cancelled),
+        }
+    })
+}
+
+async fn close(controller: Controller, mut placed: Placed) {
+    if let Err(err) = rlmesh_session::sdk::close_controller(Arc::new(controller)).await {
+        tracing::debug!("{err}");
+    }
+    let _ = placed.close().await;
+}
+
+/// Runs `call`'s model against the robot at `address` (see the module docs): what the run
+/// counted, and how it ended. Blocks the calling thread.
+pub(crate) fn run(call: WallCall<'_, '_>, address: &str) -> (RunResult, Result<()>) {
     let name = format!("model-{}", crate::lockstep::session::uuid_suffix());
+    let reached = match wait(&call.cancelled, reach(address, &name, call.priority)) {
+        Ok(reached) => reached,
+        Err(err) => return (RunResult::default(), Err(err)),
+    };
+    match bind(call, reached, &name) {
+        Ok(bound) => drive(bound, name),
+        Err(err) => (RunResult::default(), Err(err)),
+    }
+}
+
+/// A model bound to its robot, no lease taken yet.
+struct Bound<'c, 'h> {
+    call: WallCall<'c, 'h>,
+    prepared: Prepared,
+    controller: Controller,
+    placed: Placed,
+    advisories: Vec<Advisory>,
+}
+
+fn bind<'c, 'h>(mut call: WallCall<'c, 'h>, reached: Reached, name: &str) -> Result<Bound<'c, 'h>> {
     let Reached {
         mut placed,
         participant,
         robot,
         parts,
-    } = runtime.block_on(reach(address, &name, priority))?;
-    let prepared = prepare(
-        &robot,
-        &parts,
-        &wall,
-        handler.as_mut(),
-        declared,
-        has_chunk,
-        &name,
-    );
-    let Prepared {
-        contract,
-        cadence,
-        needs,
-        controlled,
-        env_id,
-        setup,
-    } = match prepared {
+    } = reached;
+    let prepared = match prepare(&robot, &parts, &mut call, name) {
         Ok(prepared) => prepared,
         Err(err) => {
-            runtime.block_on(async {
+            crate::drive::block_on_library(async {
                 let _ = participant.detach().await;
                 let _ = placed.close().await;
             });
             return Err(err);
         }
     };
-    let bound = runtime.block_on(Controller::bind(
-        Arc::new(participant),
-        &controlled.spec,
-        &controlled.options,
-        ControllerConfig {
-            bind_timeout: WAIT,
-            ..ControllerConfig::default()
-        },
-    ));
+    let participant = Arc::new(participant);
+    let config = ControllerConfig {
+        bind_timeout: WAIT,
+        ..ControllerConfig::default()
+    };
+    let bound = wait(&call.cancelled, async {
+        Controller::bind(
+            participant.clone(),
+            &prepared.controlled.spec,
+            &prepared.controlled.options,
+            config,
+        )
+        .await
+        .map_err(|err| {
+            Error::invalid_argument(format!(
+                "robot {robot}: its parts cannot carry this model's inputs and actions: {err}"
+            ))
+        })
+    });
     let controller = match bound {
         Ok(controller) => controller,
         Err(err) => {
-            release(setup.as_ref(), &env_id);
-            let _ = runtime.block_on(placed.close());
-            return Err(Error::invalid_argument(format!(
-                "robot {robot}: its parts cannot carry this model's inputs and actions: {err}"
-            )));
+            release(prepared.setup.as_ref(), &prepared.env_id);
+            crate::drive::block_on_library(async {
+                if let Ok(participant) = Arc::try_unwrap(participant) {
+                    let _ = participant.detach().await;
+                }
+                let _ = placed.close().await;
+            });
+            return Err(err);
         }
     };
-    let mut advisories = needs.advisories.clone();
-    for line in binding_lines(&robot, &contract, &parts, needs.reads.as_deref()) {
+    let mut advisories = prepared.needs.advisories.clone();
+    let reads = prepared.needs.reads.as_deref();
+    for line in binding_lines(&robot, &prepared.contract, &parts, reads) {
         tracing::info!(robot = %robot, "{line}");
         advisories.push(Advisory::info(line));
     }
-    if let Ok(facade) = crate::EnvContract::from_wire(&contract.contract) {
-        context.connect(facade);
+    if let Ok(facade) = crate::EnvContract::from_wire(&prepared.contract.contract) {
+        call.context.connect(facade);
     }
-    context.set_advisories(advisories.clone());
-    let clock = ClockSummary {
-        kind: ClockKind::Wall,
-        tick_hz: Some(cadence.tick_hz),
-        tick_hz_given: cadence.tick_hz_given,
-        replan_every: cadence.replan_every,
-        model_chunk: needs.native_chunk.or(declared.native_chunk),
-        env_chunk: 1,
-        latency: 0,
-        note: wall
-            .max_age_given()
-            .map(|age| format!("a start whose inputs are older than {age:?} is skipped")),
-        transport: None,
-    };
-    let close = |controller: Controller, placed: &mut rlmesh_session::address::Placed| {
-        runtime.block_on(async {
-            if let Err(err) = rlmesh_session::sdk::close_controller(Arc::new(controller)).await {
-                tracing::debug!("{err}");
-            }
-            let _ = placed.close().await;
-        });
-    };
-    let mut stop_reason = None;
-    let mut started = true;
-    if let Some(hooks) = hooks.as_deref_mut() {
-        let run_context: Arc<dyn RunContext> = context.clone();
-        if let Err(err) = hooks.on_run_start(run_context) {
-            release(setup.as_ref(), &env_id);
-            close(controller, &mut placed);
-            return Err(err);
-        }
-        if let flow @ Flow::Stop(_) = hooks.take_flow() {
-            stop_reason = flow.hook_reason();
-            started = false;
-        }
-    }
+    call.context.set_advisories(advisories.clone());
+    Ok(Bound {
+        call,
+        prepared,
+        controller,
+        placed,
+        advisories,
+    })
+}
+
+fn drive(bound: Bound<'_, '_>, name: String) -> (RunResult, Result<()>) {
+    let Bound {
+        call,
+        prepared,
+        controller,
+        placed,
+        advisories,
+    } = bound;
+    let WallCall {
+        wall,
+        duration,
+        mode,
+        resume,
+        hooks,
+        cancelled,
+        mut handler,
+        context,
+        ..
+    } = call;
+    let Prepared {
+        contract,
+        cadence,
+        native_chunk,
+        controlled,
+        env_id,
+        setup,
+        ..
+    } = prepared;
     let route = Route {
         contract: Arc::new(contract),
         entries: controlled.entries,
         actions: controlled.actions,
         chunk: cadence.chunk,
         env_id: env_id.clone(),
-        session_id: name.clone(),
+        session_id: name,
     };
+    let mut config = RunConfig::default()
+        .mode(match mode {
+            RunMode::Command => SessionMode::Command,
+            RunMode::Shadow => SessionMode::Shadow,
+        })
+        .resume(match resume {
+            Resume::Manual => SessionResume::Manual,
+            Resume::Auto => SessionResume::Auto,
+        })
+        .hand_back(true);
+    config.duration = duration;
+    let stop = || controller.stop();
+    let hooks = hooks.filter(|hooks| hooks.observes());
+    let mut predictor =
+        WallPredictor::new(handler.as_mut(), route, hooks, context, &stop, &cancelled);
     let began = Instant::now();
-    let outcome = if started {
-        let stop = || controller.stop();
-        let is_cancelled = || {
-            crate::drive::caller_poll();
-            cancelled.is_cancelled()
-        };
-        let mut predictor = WallPredictor::new(
-            handler.as_mut(),
-            route,
-            hooks.as_deref_mut(),
-            context.clone(),
-            &stop,
-            &is_cancelled,
-        );
-        let mut config = RunConfig::default()
-            .mode(match mode {
-                RunMode::Command => SessionMode::Command,
-                RunMode::Shadow => SessionMode::Shadow,
-            })
-            .resume(match resume {
-                Resume::Manual => SessionResume::Manual,
-                Resume::Auto => SessionResume::Auto,
-            })
-            .hand_back(true);
-        config.duration = duration;
-        let outcome = controller.run(&mut predictor, config);
-        stop_reason = predictor.stop_reason.take().or(stop_reason);
-        outcome
-    } else {
-        Ok(())
-    };
+    let ran = controller.run(&mut predictor, config);
     let elapsed = began.elapsed();
+    let stop_reason = predictor.stop_reason.take();
+    let withheld = predictor.withheld;
+    let episode = predictor.episode_id();
+    let outcome = match ran {
+        Err(_) if withheld => Ok(()),
+        Err(error) => Err(run_error(error)),
+        Ok(()) if cancelled.is_cancelled() => Err(Error::Cancelled),
+        Ok(()) => Ok(()),
+    };
     let stats = controller.stats();
+    crate::drive::block_on_library(async {
+        if let Some(setup) = &setup
+            && let Err(err) = setup
+                .reset_adapter(&env_id, std::slice::from_ref(&episode))
+                .await
+        {
+            tracing::debug!("{err}");
+        }
+        if let Err(err) = handler.reset_adapter(&env_id, vec![episode]).await {
+            tracing::debug!("{err}");
+        }
+    });
     release(setup.as_ref(), &env_id);
-    close(controller, &mut placed);
+    crate::drive::block_on_library(close(controller, placed));
     let result = RunResult {
         episodes: Vec::new(),
         telemetry: Vec::new(),
         advisories,
         stop_reason,
-        clock: Some(clock),
+        clock: Some(ClockSummary {
+            kind: ClockKind::Wall,
+            tick_hz: Some(cadence.tick_hz),
+            tick_hz_given: cadence.tick_hz_given,
+            replan_every: cadence.replan_every,
+            model_chunk: native_chunk,
+            env_chunk: 1,
+            latency: 0,
+            note: wall
+                .max_age_given()
+                .map(|age| format!("a start whose inputs are older than {age:?} is skipped")),
+            transport: None,
+        }),
         wall: Some(wall_run(&stats, elapsed, cadence.replan_period())),
     };
-    let outcome = outcome.map_err(run_error).and_then(|()| {
-        if cancelled.is_cancelled() {
-            Err(Error::Cancelled)
-        } else {
-            Ok(())
-        }
-    });
-    if let Some(hooks) = hooks {
-        let ended = hooks.on_run_end(&result);
-        outcome?;
-        ended?;
-        return Ok(result);
-    }
-    outcome.map(|()| result)
+    (result, outcome)
 }
 
 /// What a wall-clock run settles before it binds.
 struct Prepared {
     contract: RobotContract,
     cadence: spec::Cadence,
+    /// The most actions one predict returns, when the model says.
+    native_chunk: Option<u32>,
     needs: RouteNeeds,
     controlled: Controlled,
     env_id: String,
@@ -530,13 +577,17 @@ struct Controlled {
 fn prepare(
     robot: &ParticipantId,
     parts: &[PartSpec],
-    wall: &Wall,
-    handler: &mut dyn ModelHandler,
-    declared: CadenceDecl,
-    has_chunk: Option<bool>,
+    call: &mut WallCall<'_, '_>,
     name: &str,
 ) -> Result<Prepared> {
-    let runtime = crate::drive::runtime();
+    let WallCall {
+        wall,
+        handler,
+        declared,
+        has_chunk,
+        cancelled,
+        ..
+    } = call;
     let contract = RobotContract::from_parts(robot.as_str(), parts)
         .map_err(crate::env::client::lockstep_error)?;
     let entries: Vec<(String, &PartSpec)> =
@@ -552,95 +603,64 @@ fn prepare(
         None => Replan::Model,
         Some(span) => Replan::Ticks(spec::ticks(span, tick_hz)?),
     };
-    let mut replan_every = runtime
-        .block_on(replan_cadence(
+    let replan_every = wait(
+        cancelled,
+        replan_cadence(
             replan,
-            declared,
-            Some(&mut *handler),
+            *declared,
+            Some(handler.as_mut()),
             EnvChunk::Known(1),
-        ))?
-        .unwrap_or(1);
+        ),
+    )?
+    .unwrap_or(1);
     let env_id = crate::mint_id();
     let setup = handler.route_setup();
-    let needs = match &setup {
-        Some(setup) => runtime
-            .block_on(setup.resolve_adapter(
-                &env_id,
-                &contract.contract,
-                ResolveOptions {
-                    execution_horizon: replan_every,
-                    delivers_history: false,
-                },
-            ))
-            .map_err(|err| {
-                let missing = uncovered(&contract, parts);
-                if missing.is_empty() {
-                    err
-                } else {
-                    Error::adapter_resolution(format!(
-                        "{err}; robot {robot}'s parts {} give no role: a spec reads them \
-                         through adapters.Custom",
-                        missing.join(", ")
-                    ))
-                }
-            })?,
-        None => RouteNeeds::default(),
-    };
-    let chunks = needs.chunks.or(has_chunk);
-    if replan_every > 1 && chunks == Some(false) {
-        if let Err(err) = crate::clock::unchunked_warning(replan_every) {
-            release(setup.as_ref(), &env_id);
-            return Err(err);
-        }
-        replan_every = 1;
-    }
-    let native = needs.native_chunk.or(declared.native_chunk);
-    let chunk = match chunks {
-        Some(false) => 1,
-        _ => native.unwrap_or(replan_every).max(replan_every),
-    };
-    let cadence = spec::Cadence {
-        tick_hz,
-        tick_hz_given,
-        replan_every,
-        chunk,
-    };
-    if let Some(age) = wall.max_age_given()
-        && age < cadence.replan_period()
-    {
-        release(setup.as_ref(), &env_id);
-        return Err(Error::invalid_argument(format!(
-            "max_age={age:?} is shorter than the {:?} between starts (every {} ticks at {} \
-             Hz): a start reads each input as of the start before at worst, so give max_age at \
-             least that",
-            cadence.replan_period(),
-            cadence.replan_every,
-            cadence.tick_hz
-        )));
-    }
-    let read: Vec<(&str, &PartSpec)> = entries
-        .iter()
-        .filter(|(entry, _)| match &needs.reads {
-            Some(reads) => reads.iter().any(|path| path.first() == Some(entry)),
-            None => true,
-        })
-        .map(|(entry, p)| (entry.as_str(), *p))
-        .collect();
-    let controlled = spec::controlled(
-        name,
+    let settled = settle(
         robot,
-        &read,
-        &commanded,
-        &cadence,
-        wall.max_age_given(),
-    );
-    let spec::Controlled {
-        spec,
-        options,
-        inputs,
-        actions,
-    } = match controlled {
-        Ok(controlled) => controlled,
+        parts,
+        &contract,
+        setup.as_ref(),
+        &env_id,
+        replan_every,
+        *declared,
+        *has_chunk,
+        cancelled,
+    )
+    .and_then(|(needs, replan_every, chunk)| {
+        let cadence = spec::Cadence {
+            tick_hz,
+            tick_hz_given,
+            replan_every,
+            chunk,
+        };
+        let period = cadence.replan_period();
+        if let Some(age) = wall.max_age_given().filter(|age| *age < period) {
+            return Err(Error::invalid_argument(format!(
+                "max_age={age:?} is shorter than the {period:?} between starts (every \
+                 {replan_every} ticks at {tick_hz} Hz): the robot sends each input once per \
+                 start, so give max_age at least that"
+            )));
+        }
+        let read: Vec<(&str, &PartSpec)> = entries
+            .iter()
+            .filter(|(entry, _)| match &needs.reads {
+                Some(reads) => reads.iter().any(|path| path.first() == Some(entry)),
+                None => true,
+            })
+            .map(|(entry, p)| (entry.as_str(), *p))
+            .collect();
+        let controlled = spec::controlled(
+            name,
+            robot,
+            &read,
+            &commanded,
+            &cadence,
+            wall.max_age_given(),
+        )?;
+        Ok((needs, cadence, controlled))
+    });
+    let (needs, cadence, controlled) = match settled {
+        Ok(settled) => settled,
         Err(err) => {
             release(setup.as_ref(), &env_id);
             return Err(err);
@@ -649,7 +669,7 @@ fn prepare(
     let sources = entries
         .iter()
         .map(|(entry, part)| {
-            let source = match inputs.iter().find(|(_, read)| read == entry) {
+            let source = match controlled.inputs.iter().find(|(_, read)| read == entry) {
                 Some((input, _)) => Source::Input(input.clone(), part.fields.clone()),
                 None => Source::Zeros(crate::lockstep::part_space::zeros(&part.fields)),
             };
@@ -657,16 +677,95 @@ fn prepare(
         })
         .collect();
     Ok(Prepared {
+        native_chunk: needs.native_chunk.or(declared.native_chunk),
         contract,
         cadence,
         needs,
         controlled: Controlled {
-            spec,
-            options,
+            spec: controlled.spec,
+            options: controlled.options,
             entries: sources,
-            actions,
+            actions: controlled.actions,
         },
         env_id,
         setup,
     })
+}
+
+/// Resolves the model's adapter against `contract`: what the route needs, the ticks between
+/// starts and the actions in a chunk. The model is asked for its whole native chunk, so the
+/// robot still has actions to play while the next chunk is predicted.
+#[allow(clippy::too_many_arguments)]
+fn settle(
+    robot: &ParticipantId,
+    parts: &[PartSpec],
+    contract: &RobotContract,
+    setup: Option<&Arc<dyn ModelRouteSetup>>,
+    env_id: &str,
+    mut replan_every: u32,
+    declared: CadenceDecl,
+    has_chunk: Option<bool>,
+    cancelled: &CancellationToken,
+) -> Result<(RouteNeeds, u32, u32)> {
+    let resolve = |chunk: u32| -> Result<RouteNeeds> {
+        let Some(setup) = setup else {
+            return Ok(RouteNeeds::default());
+        };
+        let options = ResolveOptions {
+            execution_horizon: chunk,
+            delivers_history: true,
+        };
+        let resolved = setup.resolve_adapter(env_id, &contract.contract, options);
+        let needs = wait(cancelled, resolved).map_err(|err| hinted(err, robot, contract, parts))?;
+        match &needs.history {
+            Some(history) => Err(Error::invalid_argument(format!(
+                "the model's inputs {} keep a window of past steps (a stacked image or a \
+                 previous action), and a run on Clock.wall() delivers only each input's latest \
+                 sample: use a spec without them",
+                history.keys.join(", ")
+            ))),
+            None => Ok(needs),
+        }
+    };
+    let chunk_of = |native: Option<u32>| native.unwrap_or(replan_every).max(replan_every);
+    let mut chunk = match has_chunk {
+        Some(false) => 1,
+        _ => chunk_of(declared.native_chunk),
+    };
+    let mut needs = resolve(chunk)?;
+    if needs.chunks.or(has_chunk) == Some(false) {
+        if replan_every > 1 {
+            crate::clock::unchunked_warning(replan_every)?;
+        }
+        (replan_every, chunk) = (1, 1);
+    } else {
+        let whole = chunk_of(needs.native_chunk.or(declared.native_chunk));
+        if whole != chunk {
+            chunk = whole;
+            needs = resolve(chunk)?;
+        }
+    }
+    Ok((needs, replan_every, chunk))
+}
+
+/// A refused resolve, with the robot's parts no role covers when it is a role that is missing.
+fn hinted(
+    err: Error,
+    robot: &ParticipantId,
+    contract: &RobotContract,
+    parts: &[PartSpec],
+) -> Error {
+    let message = err.to_string();
+    let missing = uncovered(contract, parts);
+    if err.class() != crate::ErrorClass::AdapterResolutionError
+        || !message.contains("but the env offers")
+        || missing.is_empty()
+    {
+        return err;
+    }
+    Error::adapter_resolution(format!(
+        "{message}; robot {robot}'s parts {} give no role: a spec reads them through \
+         adapters.Custom",
+        missing.join(", ")
+    ))
 }

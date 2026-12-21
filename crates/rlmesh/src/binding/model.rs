@@ -306,4 +306,8 @@ pub fn binding_renderer(
 pub trait Presentation: Send {
     fn on_frame(&mut self, frame: &RunFrame<'_>) -> Result<()>;
     fn directive(&mut self) -> Result<crate::Flow>;
+    /// Whether a live viewer watches the run, which a wall-clock run refuses.
+    fn views(&self) -> bool {
+        false
+    }
 }

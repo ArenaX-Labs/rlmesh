@@ -5,6 +5,8 @@
 //! Every wait is on a condition: a hook's step count, a session snapshot, or a robot's edge
 //! counters. Nothing asserts on how long anything took.
 
+mod common;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -13,8 +15,8 @@ use std::time::{Duration, Instant};
 use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
 use rlmesh::{
-    Clock, DType, Flow, Model, ModelOptions, Priority, RunHooks, RunMode, RunOptions, RunResult,
-    StepEvent, Tensor,
+    Clock, DType, EnvServer, EnvServerOptions, Flow, Model, ModelOptions, Priority, RunHooks,
+    RunMode, RunOptions, RunResult, StepEvent, Tensor,
 };
 use rlmesh_session::SessionAddress;
 use rlmesh_session::address::Address;
@@ -57,6 +59,23 @@ struct Steady {
     calls: Arc<AtomicU64>,
 }
 
+/// [`Steady`], which always predicts eight actions and says so.
+#[derive(Clone, Default)]
+struct Eight(Steady);
+
+impl Policy for Eight {
+    const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
+    const NATIVE_CHUNK: Option<u32> = Some(8);
+
+    fn predict(&mut self, observation: Value) -> rlmesh::Result<Value> {
+        self.0.predict(observation)
+    }
+
+    fn predict_chunk(&mut self, observation: Value, _: u32) -> rlmesh::Result<Value> {
+        self.0.predict_chunk(observation, 8)
+    }
+}
+
 impl Policy for Steady {
     const CORNERS: Corners = Corners::PREDICT.union(Corners::PREDICT_CHUNK);
 
@@ -82,11 +101,15 @@ trait Pipe: Sized {
 
 impl<T> Pipe for T {}
 
-fn model(steady: &Steady) -> Model {
+fn model(policy: &(impl Policy + Clone + Send + 'static)) -> Model {
+    spec_model(policy, VLA_SPEC)
+}
+
+fn spec_model(policy: &(impl Policy + Clone + Send + 'static), spec: &str) -> Model {
     Model::new(
-        steady.clone(),
+        policy.clone(),
         ModelOptions {
-            spec: Some(ModelSpec::from_json(VLA_SPEC).unwrap().into()),
+            spec: Some(ModelSpec::from_json(spec).unwrap().into()),
             ..Default::default()
         },
     )
@@ -137,13 +160,14 @@ fn publish(robot: &Robot, path: &str, now: i64) {
 /// A running robot loop: [`World::publishing`].
 struct Publishing {
     stop: mpsc::Sender<()>,
-    paths: Arc<Mutex<Vec<&'static str>>>,
+    old: Arc<Mutex<Vec<&'static str>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Publishing {
-    fn only(&self, paths: &[&'static str]) {
-        *self.paths.lock().unwrap() = paths.to_vec();
+    /// From now on the samples of `paths` say they were taken a minute ago.
+    fn age(&self, paths: &[&'static str]) {
+        *self.old.lock().unwrap() = paths.to_vec();
     }
 }
 
@@ -216,13 +240,19 @@ impl World {
     /// assertion depends on.
     fn publishing(&self, paths: &[&'static str]) -> Publishing {
         let (stop, stopped) = mpsc::channel::<()>();
-        let paths = Arc::new(Mutex::new(paths.to_vec()));
-        let (robot, shared) = (self.robot.clone(), paths.clone());
+        let old: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let (robot, aged, paths) = (self.robot.clone(), old.clone(), paths.to_vec());
         let thread = std::thread::spawn(move || {
             loop {
                 let now = robot.participant().clock().now_ns();
-                for path in shared.lock().unwrap().iter() {
-                    publish(&robot, path, now);
+                let aged = aged.lock().unwrap().clone();
+                for path in &paths {
+                    let taken = if aged.contains(path) {
+                        now - MINUTE_NS
+                    } else {
+                        now
+                    };
+                    publish(&robot, path, taken);
                 }
                 match stopped.recv_timeout(Duration::from_millis(20)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -232,7 +262,7 @@ impl World {
         });
         Publishing {
             stop,
-            paths,
+            old,
             thread: Some(thread),
         }
     }
@@ -250,6 +280,8 @@ impl World {
         }
     }
 }
+
+const MINUTE_NS: i64 = 60_000_000_000;
 
 const ALL: [&str; 5] = ["scene/cam", "wrist/cam", "tcp", "gripper", "task"];
 
@@ -343,60 +375,211 @@ fn a_shadow_run_predicts_and_commands_nothing() {
     assert_eq!(world.accepted("gripper"), 0);
 }
 
+/// Runs until a run counted a start skipped for `reason`.
+fn until_skipped(model: &Model, address: &str, clock: Clock, reason: &str) {
+    let began = Instant::now();
+    loop {
+        let result = run(
+            model,
+            address,
+            RunOptions {
+                clock: Some(clock),
+                duration: Some(Duration::from_millis(200)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let wall = result.wall.unwrap();
+        assert_eq!(wall.starts, 0, "{wall:?}");
+        if wall.skipped[reason] > 0 {
+            return;
+        }
+        assert!(
+            began.elapsed() < WAIT,
+            "no start was skipped for {reason}: {wall:?}"
+        );
+    }
+}
+
 #[test]
-fn starts_wait_for_an_input_that_never_came_and_skip_inputs_older_than_max_age() {
+fn a_start_waits_for_an_input_that_never_came() {
     let world = World::start(VLA_ROBOT);
     world.arm();
-    let robot = world.publishing(&["scene/cam", "wrist/cam", "tcp", "task"]);
+    let _robot = world.publishing(&["scene/cam", "wrist/cam", "tcp", "task"]);
+    let steady = Steady::default();
+    let clock = Clock::wall().tick_hz(20.0).replan_every(2).into();
+    until_skipped(&model(&steady), &world.address(), clock, "waiting_for");
+    assert_eq!(steady.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_start_skips_an_input_older_than_max_age_and_never_a_text() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let robot = world.publishing(&ALL);
+    robot.age(&["gripper"]);
     let steady = Steady::default();
     let model = model(&steady);
-    let address = world.address();
+    let clock: Clock = Clock::wall()
+        .tick_hz(20.0)
+        .replan_every(2)
+        .max_age(Duration::from_secs(30))
+        .into();
+    until_skipped(&model, &world.address(), clock, "stale_input");
+    assert_eq!(steady.calls.load(Ordering::SeqCst), 0);
+
+    robot.age(&["task"]);
+    let (seen, _steps) = mpsc::channel();
+    let mut hooks = StopAfter {
+        limit: 1,
+        seen,
+        gate: None,
+    };
     let result = run(
         &model,
-        &address,
+        &world.address(),
         RunOptions {
-            clock: Clock::wall().tick_hz(20.0).replan_every(2).into(),
-            duration: Some(Duration::from_millis(500)),
+            clock: Some(clock),
+            hooks: Some(&mut hooks),
             ..Default::default()
         },
     )
     .unwrap();
-    let wall = result.wall.unwrap();
-    assert_eq!(wall.starts, 0, "{wall:?}");
-    assert!(wall.skipped["waiting_for"] > 0, "{wall:?}");
+    assert_eq!(result.wall.unwrap().starts, 1);
+}
 
-    robot.only(&ALL);
-    let (seen, steps) = mpsc::channel();
-    let result = std::thread::scope(|scope| {
-        let running = scope.spawn(|| {
-            let mut hooks = StopAfter {
-                limit: i64::MAX,
-                seen,
-                gate: None,
-            };
-            run(
-                &model,
-                &address,
-                RunOptions {
-                    clock: Clock::wall()
-                        .tick_hz(20.0)
-                        .replan_every(2)
-                        .max_age(Duration::from_millis(100))
-                        .into(),
-                    duration: Some(Duration::from_millis(1500)),
-                    hooks: Some(&mut hooks),
-                    ..Default::default()
-                },
-            )
-        });
-        steps.recv_timeout(WAIT).expect("a first step");
-        robot.only(&["scene/cam", "wrist/cam", "tcp", "task"]);
-        running.join().unwrap()
-    })
+#[test]
+fn a_model_with_a_longer_native_chunk_sends_all_of_it() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let (seen, _steps) = mpsc::channel();
+    let mut hooks = StopAfter {
+        limit: 2,
+        seen,
+        gate: None,
+    };
+    let result = run(
+        &model(&Eight::default()),
+        &world.address(),
+        RunOptions {
+            clock: Clock::wall().tick_hz(20.0).replan_every(4).into(),
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        },
+    )
     .unwrap();
+    let clock = result.clock.unwrap();
+    assert_eq!((clock.replan_every, clock.model_chunk), (4, Some(8)));
+    assert!(result.wall.unwrap().chunks_sent >= 2);
+    world.until_accepted("tcp");
+}
+
+/// A guard that refuses the first action it sees by ending the run, and counts the run's ends.
+#[derive(Default)]
+struct Guard {
+    asked: bool,
+    steps: u32,
+    ends: Vec<RunResult>,
+}
+
+impl RunHooks for Guard {
+    fn transform_action(
+        &mut self,
+        _: i64,
+        _: i64,
+        action: &Value,
+    ) -> rlmesh::Result<Option<Value>> {
+        assert!(matches!(action, Value::Tensor(_)), "{action:?}");
+        self.asked = true;
+        Ok(None)
+    }
+
+    fn take_flow(&mut self) -> Flow {
+        match std::mem::take(&mut self.asked) {
+            true => Flow::Stop(Some("unsafe".into())),
+            false => Flow::Continue,
+        }
+    }
+
+    fn on_step(&mut self, _: &StepEvent) -> rlmesh::Result<Flow> {
+        self.steps += 1;
+        Ok(Flow::Continue)
+    }
+
+    fn on_run_end(&mut self, result: &RunResult) -> rlmesh::Result<()> {
+        self.ends.push(result.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn an_action_a_guard_stops_the_run_on_is_never_sent() {
+    let world = World::start(VLA_ROBOT);
+    world.arm();
+    let _robot = world.publishing(&ALL);
+    let mut guard = Guard::default();
+    let result = run(
+        &model(&Steady::default()),
+        &world.address(),
+        RunOptions {
+            clock: Clock::wall().tick_hz(20.0).replan_every(4).into(),
+            hooks: Some(&mut guard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.stop_reason.as_deref(), Some("unsafe"));
     let wall = result.wall.unwrap();
-    assert!(wall.starts >= 1, "{wall:?}");
-    assert!(wall.skipped["stale_input"] > 0, "{wall:?}");
+    assert_eq!((wall.starts, wall.chunks_sent), (1, 0), "{wall:?}");
+    assert_eq!((guard.steps, guard.ends.len()), (0, 1));
+    assert_eq!(world.accepted("tcp"), 0);
+    assert_eq!(world.accepted("gripper"), 0);
+}
+
+#[test]
+fn a_spec_the_robot_cannot_serve_is_refused_before_it_binds() {
+    let robot = r#"{
+        "skin": {"kind": "tactile", "shape": [4], "hz": 50},
+        "gripper": {"kind": "gripper", "hz": 100, "command": "position", "safe": "hold"}
+    }"#;
+    let world = World::start(robot);
+    let refused = |input: &str| {
+        let spec = format!(
+            r#"{{"input": {input}, "output": {{"components": [
+                {{"dim": 1, "role": "action/gripper"}}]}}}}"#
+        );
+        let mut guard = Guard::default();
+        let error = run(
+            &spec_model(&Steady::default(), &spec),
+            &world.address(),
+            RunOptions {
+                clock: Clock::wall().replan_every(2).into(),
+                hooks: Some(&mut guard),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            guard.ends.len(),
+            1,
+            "the run's end is reported once: {error}"
+        );
+        error
+    };
+    let missing = refused(
+        r#"{"s": {"type": "state", "components": [{"dim": 3, "role": "proprio/eef_pos"}]}}"#,
+    );
+    for named in ["proprio/eef_pos", "skin (tactile)", "adapters.Custom"] {
+        assert!(missing.contains(named), "{named}: {missing}");
+    }
+    let window = refused(
+        r#"{"s": {"type": "state", "components": [
+            {"dim": 1, "role": "proprio/gripper"},
+            {"dim": 1, "role": "action/gripper", "source": "action"}]}}"#,
+    );
+    assert!(window.contains("window of past steps"), "{window}");
 }
 
 #[test]
@@ -491,7 +674,7 @@ fn an_operator_run_preempts_a_model_run_and_hands_the_robot_back_when_it_ends() 
         driver_steps.recv_timeout(WAIT).expect("the model driving");
         let (seen, _operator_steps) = mpsc::channel();
         let mut stop = StopAfter {
-            limit: 3,
+            limit: 8,
             seen,
             gate: None,
         };
@@ -529,4 +712,36 @@ fn each_clock_refuses_the_other_s_target_in_one_sentence() {
         "{refused}"
     );
     assert!(!refused.contains("realtime"), "{refused}");
+
+    let server = EnvServer::new(
+        common::toy::Toy::new(),
+        EnvServerOptions {
+            address: Some("127.0.0.1:0/toy".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    server.start().unwrap();
+    let address = server.address().to_string();
+    let (base, _) = address
+        .split_once('#')
+        .expect("the served address carries its key");
+    let keyless = format!("{base}/toy");
+    for env in [address.as_str(), keyless.as_str()] {
+        let refused = run(
+            &model,
+            env,
+            RunOptions {
+                clock: Clock::wall().into(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            refused.contains("serves an env") && refused.contains("Clock.stepped()"),
+            "{refused}"
+        );
+    }
+    server.shutdown().unwrap();
 }

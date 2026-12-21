@@ -130,6 +130,8 @@ pub(crate) async fn run_route(
             trial_index_base: trial_index_base != 0,
             suites: suites.is_some(),
             post_quantum_integrity,
+            close_env,
+            view: view.is_some() || presentation.as_ref().is_some_and(|p| p.views()),
             duration: duration.is_some(),
             mode: run_mode.is_some(),
             priority: priority.is_some(),
@@ -149,7 +151,6 @@ pub(crate) async fn run_route(
                 cancel,
                 trust_entrypoints,
                 instruction,
-                view,
             };
             return run_wall(model, env, wall, mode, presentation, &route);
         }
@@ -314,31 +315,45 @@ struct WallPlan<'h> {
     cancel: Option<crate::ext::CancelToken>,
     trust_entrypoints: Option<bool>,
     instruction: Option<String>,
-    view: Option<crate::View>,
 }
 
-/// The address a wall-clock run dials: an address given as one, never an env to serve.
-fn wall_address(env: EnvKind<'_>) -> Result<String> {
-    let object = || {
-        Error::invalid_argument(
-            "Clock.wall() drives a robot at its address (Robot.address, or session/robot), and              this is an env object: run an env on Clock.stepped()",
-        )
-    };
-    let address = match env {
-        EnvKind::Address(address) => address,
-        EnvKind::Adapted(adapter) => adapter.address().ok_or_else(object)?,
-        EnvKind::Server(server) => return Err(super::wall::env_refusal(server.address())),
-        EnvKind::Remote(handle) => return Err(super::wall::env_refusal(handle.remote_address())),
-        EnvKind::Env(_) | EnvKind::Vector(_) | EnvKind::Factory(_) => return Err(object()),
-    };
-    if crate::address::bare_port(&address).is_some() || !crate::address::is_v2(&address) {
+/// Refuses an address that names no robot session: a v1 endpoint, or a bare port.
+fn check_robot_address(address: &str) -> Result<()> {
+    if crate::address::bare_port(address).is_some() || !crate::address::is_v2(address) {
         return Err(Error::invalid_argument(format!(
             "{} is not a robot's address: Clock.wall() drives a robot at its session address \
              (Robot.address, or session/robot)",
-            crate::address::redact(&address)
+            crate::address::redact(address)
         )));
     }
-    Ok(address)
+    Ok(())
+}
+
+/// The robot a wall-clock run dials: an address given as one, never an env to serve. A
+/// language target is opened, which applies its run's own settings, and held to its release.
+fn wall_target(env: EnvKind<'_>) -> Result<(String, Option<crate::binding::model::OwnedTarget>)> {
+    let object = || {
+        Error::invalid_argument(
+            "Clock.wall() drives a robot at its address (Robot.address, or session/robot), and \
+             this is an env object: run an env on Clock.stepped()",
+        )
+    };
+    match env {
+        EnvKind::Address(address) => {
+            check_robot_address(&address)?;
+            Ok((address, None))
+        }
+        EnvKind::Adapted(adapter) => {
+            check_robot_address(&adapter.address().ok_or_else(object)?)?;
+            let mut target = crate::binding::model::OwnedTarget::new(adapter, false);
+            let (port, _jobs) = caller_channel();
+            let opened = target.open(crate::binding::model::caller_port(port))?;
+            Ok((opened.address, Some(target)))
+        }
+        EnvKind::Server(server) => Err(super::wall::env_refusal(server.address())),
+        EnvKind::Remote(handle) => Err(super::wall::env_refusal(handle.remote_address())),
+        EnvKind::Env(_) | EnvKind::Vector(_) | EnvKind::Factory(_) => Err(object()),
+    }
 }
 
 fn run_wall(
@@ -351,36 +366,38 @@ fn run_wall(
 ) -> Result<RunResult> {
     if mode == Mode::Async {
         return Err(Error::invalid_argument(
-            "Clock.wall() runs through Model.run, which blocks while it drives the robot;              run_async takes Clock.stepped()",
+            "Clock.wall() blocks while it drives the robot, so an async run refuses it: call \
+             Model::run from a thread of its own",
         ));
     }
     if route.start.is_some() {
         return Err(Error::invalid_argument(
-            "Model.run_routes takes Clock.stepped(): run each robot with Model.run",
+            "Model.run_routes takes Clock.stepped(): run one robot with Model.run",
         ));
     }
-    if let Some(view) = plan.view {
-        view.validate()?;
-        return Err(Error::invalid_argument(
-            "view= is not supported on Clock.wall()",
-        ));
-    }
-    let address = wall_address(env.0)?;
+    let (declared, has_chunk, edition) = match &model {
+        Driven::Prepared(model) => (
+            model.cadence,
+            model.has_chunk,
+            model.workflow_edition.clone(),
+        ),
+        Driven::Local(model) => {
+            let decl = &model.shared().decl;
+            (
+                decl.cadence(),
+                Some(decl.has_chunk()),
+                decl.workflow_edition.clone(),
+            )
+        }
+        Driven::Random => (Default::default(), Some(false), None),
+        Driven::Served(_) => (Default::default(), None, None),
+    };
+    crate::editions::resolve_workflow_edition(edition.as_deref())?;
     let shared = match &model {
         Driven::Local(model) => Some(Arc::clone(model.shared())),
         _ => None,
     };
-    let declared = match &model {
-        Driven::Prepared(model) => model.cadence,
-        Driven::Local(model) => model.shared().decl.cadence(),
-        Driven::Served(_) | Driven::Random => super::cadence::CadenceDecl::default(),
-    };
-    let has_chunk = match &model {
-        Driven::Prepared(model) => model.has_chunk,
-        Driven::Local(model) => Some(model.shared().decl.has_chunk()),
-        Driven::Random => Some(false),
-        Driven::Served(_) => None,
-    };
+    let (address, mut target) = wall_target(env.0)?;
     let context = LibraryContext::new();
     context.set_presentation(presentation);
     let handler: Box<dyn crate::model::ModelHandler> = match model {
@@ -416,26 +433,46 @@ fn run_wall(
         .transpose()?;
     let driver = CancellationToken::new();
     let watch = CancelWatch::start(plan.cancel.into_iter().collect(), driver.clone())?;
-    let outcome = super::wall::run(
-        super::wall::WallCall {
-            wall: plan.wall,
-            duration: plan.duration,
-            mode: plan.mode,
-            priority: plan.priority,
-            resume: plan.resume,
-            hooks: plan.hooks,
-            cancelled: driver,
-            handler,
-            declared,
-            has_chunk,
-            context: context.clone(),
-        },
-        &address,
-    );
+    let mut hooks = plan.hooks;
+    let opened = match hooks.as_deref_mut() {
+        Some(hooks) => {
+            let run_context: Arc<dyn super::RunContext> = context.clone();
+            hooks.on_run_start(run_context).map(|()| hooks.take_flow())
+        }
+        None => Ok(Flow::Continue),
+    };
+    let (result, outcome) = match opened {
+        Ok(Flow::Stop(reason)) => (
+            RunResult {
+                stop_reason: Flow::Stop(reason).hook_reason(),
+                ..RunResult::default()
+            },
+            Ok(()),
+        ),
+        Ok(_) => super::wall::run(
+            super::wall::WallCall {
+                wall: plan.wall,
+                duration: plan.duration,
+                mode: plan.mode,
+                priority: plan.priority,
+                resume: plan.resume,
+                hooks: hooks.as_deref_mut(),
+                cancelled: driver,
+                handler,
+                declared,
+                has_chunk,
+                context: context.clone(),
+            },
+            &address,
+        ),
+        Err(err) => (RunResult::default(), Err(err)),
+    };
+    let ended = hooks.map_or(Ok(()), |hooks| hooks.on_run_end(&result));
     let _ = watch.finish(Ok(()));
     context.set_presentation(None);
     context.close();
-    outcome
+    let released = target.as_mut().map_or(Ok(()), |target| target.release());
+    outcome.and(ended).and(released).map(|()| result)
 }
 
 pub(crate) const SERVED_CONNECT: std::time::Duration = std::time::Duration::from_secs(30);
