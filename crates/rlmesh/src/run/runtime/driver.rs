@@ -6,9 +6,9 @@
 //! A lockstep vector group replays chunks per lane: each step assembles one action from every
 //! lane's queue. Every lane follows its own [`LaneChunks`] schedule, which says when its next
 //! chunk is predicted and from which observation under the run's [`ChunkSchedule`].
-//! Groups waiting for a prediction are planned by the [`PredictScheduler`] into one grouped
-//! predict (the handler serves one call at a time); env steps and resets stay concurrent across
-//! groups. Every state change fans out to the session's [`RuntimeHooks`].
+//! Every group waiting for a prediction goes into one grouped predict (the handler serves one call
+//! at a time; groups that become ready meanwhile form the next); env steps and resets stay
+//! concurrent across groups. Every state change fans out to the session's [`RuntimeHooks`].
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -206,25 +206,6 @@ struct Prediction {
     group_size: Option<u64>,
 }
 
-/// Decides which groups waiting for a prediction go out next, as one grouped predict.
-///
-/// Consulted whenever at least one group is waiting and the model can take more; `busy` is how many
-/// groups are still stepping or resetting. An empty plan waits for the next event; the driver forces
-/// a full plan when nothing else is in flight, so a scheduler cannot stall the route.
-pub trait PredictScheduler: Send + Sync {
-    fn plan(&mut self, waiting: &[usize], busy: usize) -> Vec<usize>;
-}
-
-/// The default policy: predict for every waiting group right away. Groups
-/// that become ready while the model is busy form the next batch.
-pub struct EagerScheduler;
-
-impl PredictScheduler for EagerScheduler {
-    fn plan(&mut self, waiting: &[usize], _busy: usize) -> Vec<usize> {
-        waiting.to_vec()
-    }
-}
-
 const DEFAULT_CANCELLATION_REASON: &str = "cancelled by caller";
 
 /// Drives one ready model/env session through its `reset -> predict -> step`
@@ -239,7 +220,6 @@ pub struct RuntimeDriver<E, M> {
     schedule: ChunkSchedule,
     scheduled: bool,
     deliver_history: bool,
-    scheduler: Box<dyn PredictScheduler>,
     hooks: Arc<dyn RuntimeHooks>,
     cancellation_reason: String,
     action_space: Arc<rlmesh_spaces::SpaceSpec>,
@@ -358,10 +338,6 @@ impl<E> Group<E> {
     fn width(&self) -> usize {
         self.lanes.len()
     }
-
-    fn busy(&self) -> bool {
-        matches!(self.phase, EnvPhase::Stepping | EnvPhase::Resetting)
-    }
 }
 
 enum EnvOutcome<E> {
@@ -429,7 +405,6 @@ where
             schedule: ChunkSchedule::synchronous(),
             scheduled: false,
             deliver_history: false,
-            scheduler: Box::new(EagerScheduler),
             hooks,
             cancellation_reason: DEFAULT_CANCELLATION_REASON.to_string(),
             action_space: Arc::default(),
@@ -503,12 +478,6 @@ where
         self.deliver_history = clock.reads_history;
         self.clock = Some(clock.summary);
         self.with_schedule(clock.schedule)
-    }
-
-    /// Replace the predict scheduling policy (default: [`EagerScheduler`]).
-    pub fn with_scheduler(mut self, scheduler: Box<dyn PredictScheduler>) -> Self {
-        self.scheduler = scheduler;
-        self
     }
 
     /// Deliver observation history (see `deliver_history`): the model's

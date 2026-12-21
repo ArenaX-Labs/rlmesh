@@ -1,4 +1,4 @@
-//! The model side of the loop: planning which waiting groups predict next,
+//! The model side of the loop: the one predict that carries every waiting group,
 //! the predict in flight, and applying the frames it returns.
 
 use std::sync::{Arc, Mutex};
@@ -28,7 +28,6 @@ where
         groups: &mut [Group<E>],
         state: &mut RouteState,
         predicts: &mut FuturesUnordered<PredictFuture<'m>>,
-        force: bool,
     ) where
         M: 'm,
     {
@@ -44,35 +43,26 @@ where
         if waiting.is_empty() {
             return;
         }
-        let busy = groups.iter().filter(|group| group.busy()).count();
-        let mut chosen = self.scheduler.plan(&waiting, busy);
-        chosen.retain(|gid| waiting.contains(gid));
-        if chosen.is_empty() {
-            if !force {
-                return;
-            }
-            chosen = waiting;
-        }
-        predicts.push(self.predict_for(groups, state, chosen));
+        predicts.push(self.predict_for(groups, state, waiting));
     }
 
     fn predict_for<'m>(
         &mut self,
         groups: &mut [Group<E>],
         state: &mut RouteState,
-        chosen: Vec<usize>,
+        waiting: Vec<usize>,
     ) -> PredictFuture<'m>
     where
         M: 'm,
     {
-        let mut requests = Vec::with_capacity(chosen.len());
-        let mut metas = Vec::with_capacity(chosen.len());
+        let mut requests = Vec::with_capacity(waiting.len());
+        let mut metas = Vec::with_capacity(waiting.len());
         let mut step = 0;
-        for gid in chosen {
+        for gid in waiting {
             let PredictState::Wanted(msg) =
                 std::mem::replace(&mut groups[gid].predict, PredictState::InFlight)
             else {
-                unreachable!("only waiting groups are planned")
+                unreachable!("only waiting groups predict")
             };
             step = step.max(state.snapshot_at(&groups[gid].positions).step);
             if groups[gid].per_lane.is_empty() {
