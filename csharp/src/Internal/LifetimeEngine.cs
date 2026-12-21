@@ -113,7 +113,6 @@ internal static class LifetimeEngine
             if (!notificationsStarted)
             {
                 Start(threads, "RLMesh notification", () => NotificationSource.Cancel());
-                Start(threads, "RLMesh cancellation", CancellationBridge.CancelAll);
                 notificationsStarted = true;
             }
             var collections = Stopwatch.StartNew();
@@ -154,7 +153,7 @@ internal static class LifetimeEngine
                     else Teardowns.TryRemove(thread, out _);
                 if (Admission.Count == 0 && NativeHandle.StrongTable.IsEmpty && ManagedRoots.Live.IsEmpty &&
                     Volatile.Read(ref CallbackContext.ActiveFrames) == 0 && CleanupWorkers.Records.IsEmpty &&
-                    CancellationBridge.Count == 0 && ManagedRoots.ReturnsJoined() && joined)
+                    ManagedRoots.ReturnsJoined() && joined)
                 {
                     LibraryWorkers.StopAndJoin();
                     CleanupWorkers.StopAndJoin();

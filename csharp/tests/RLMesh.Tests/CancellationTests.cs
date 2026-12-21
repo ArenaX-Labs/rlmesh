@@ -1,10 +1,7 @@
 using System;
-using System.Collections.Concurrent;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using RLMesh.Ext;
-using RLMesh.Internal;
 using Xunit;
 
 namespace RLMesh.Tests;
@@ -70,127 +67,6 @@ public sealed class CancellationTests
         Assert.True(server.WaitFreed(Deadline));
     }
     [Fact]
-    public async Task NativeRunHonoursThePerOperationTokenWhileStepIsBlocked()
-    {
-        var env = new BlockingStep(); using var server = new EnvServer(env); server.Start();
-        using var client = new NativeClient(server.Address); using var source = new CancellationTokenSource();
-        var trace = new ConcurrentQueue<string>(); CancellationBridge.Trace = trace.Enqueue;
-        try
-        {
-            Task run = Task.Run(() => client.Run(source.Token));
-            Assert.True(env.Entered.Wait(Deadline)); source.Cancel();
-            var error = await Assert.ThrowsAsync<CancelledError>(() => run.WaitAsync(Deadline));
-            Assert.Equal(source.Token, error.CancellationToken);
-            Assert.Equal(new[] { "cancel", "call returned", "registration disposed", "token freed" }, trace.ToArray());
-        }
-        finally { CancellationBridge.Trace = null; env.Release.Set(); }
-    }
-    [Fact]
-    public async Task ExplicitRemoteStepHonoursThePerOperationTokenWhileStepIsBlocked()
-    {
-        var env = new BlockingStep(); using var server = new EnvServer(env); server.Start();
-        using var client = new NativeClient(server.Address); using var source = new CancellationTokenSource();
-        Assert.False(client.RawResetFails());
-        var trace = new ConcurrentQueue<string>(); CancellationBridge.Trace = trace.Enqueue;
-        try
-        {
-            Task step = Task.Run(() => client.Step(source.Token));
-            Assert.True(env.Entered.Wait(Deadline)); source.Cancel();
-            var error = await Assert.ThrowsAsync<CancelledError>(() => step.WaitAsync(Deadline));
-            Assert.Equal(source.Token, error.CancellationToken);
-            Assert.Equal(new[] { "cancel", "call returned", "registration disposed", "token freed" }, trace.ToArray());
-        }
-        finally { CancellationBridge.Trace = null; env.Release.Set(); }
-    }
-    [Fact]
-    public async Task CancellationBetweenRegistrationAndNativeAdmissionIsNotLost()
-    {
-        var env = new FoundationTests.Counter(); using var server = new EnvServer(env); server.Start();
-        using var client = new NativeClient(server.Address); using var source = new CancellationTokenSource();
-        using var registered = new ManualResetEventSlim(); using var proceed = new ManualResetEventSlim();
-        CancellationBridge.BeforeCall = () => { registered.Set(); proceed.Wait(); };
-        try
-        {
-            Task run = Task.Run(() => client.Run(source.Token));
-            Assert.True(registered.Wait(Deadline)); source.Cancel(); proceed.Set();
-            await Assert.ThrowsAsync<CancelledError>(() => run.WaitAsync(Deadline));
-            Assert.Equal(0, env.Resets); Assert.Equal(0, env.Steps);
-        }
-        finally { CancellationBridge.BeforeCall = null; proceed.Set(); }
-        int starts = 0;
-        Assert.Throws<CancelledError>(() => InvokeBridge(source.Token, () => starts++));
-        Assert.Equal(0, starts);
-    }
-    [Fact]
-    public async Task RegistrationDisposalJoinsAnInFlightCancelBeforeFree()
-    {
-        using var source = new CancellationTokenSource(); using var cancelEntered = new ManualResetEventSlim();
-        using var releaseCancel = new ManualResetEventSlim(); using var bodyEntered = new ManualResetEventSlim();
-        using var complete = new ManualResetEventSlim();
-        var trace = new ConcurrentQueue<string>(); CancellationBridge.Trace = trace.Enqueue;
-        CancellationBridge.BeforeCancel = () => { cancelEntered.Set(); releaseCancel.Wait(); };
-        try
-        {
-            Task run = Task.Run(() => InvokeBridge(source.Token, () => { bodyEntered.Set(); complete.Wait(); }));
-            Assert.True(bodyEntered.Wait(Deadline));
-            Task cancel = Task.Run(source.Cancel); Assert.True(cancelEntered.Wait(Deadline));
-            complete.Set();
-            Assert.True(SpinWait.SpinUntil(() => trace.Contains("call returned"), Deadline));
-            Assert.DoesNotContain("registration disposed", trace); Assert.DoesNotContain("token freed", trace);
-            releaseCancel.Set(); await Task.WhenAll(run, cancel).WaitAsync(Deadline);
-            Assert.Equal(new[] { "call returned", "cancel", "registration disposed", "token freed" }, trace.ToArray());
-            source.Cancel();
-        }
-        finally { releaseCancel.Set(); complete.Set(); CancellationBridge.BeforeCancel = null; CancellationBridge.Trace = null; }
-    }
-    [Fact]
-    public async Task CompletionRacesAndWorkerReuseDoNotCarryCancellationForward()
-    {
-        using var server = new EnvServer(new FoundationTests.Counter()); server.Start();
-        using var client = new NativeClient(server.Address);
-        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        LibraryWorkers.Enqueue(() =>
-        {
-            try
-            {
-                for (int i = 0; i < 30; i++)
-                {
-                    using var source = new CancellationTokenSource();
-                    var cancel = new Thread(source.Cancel); cancel.Start();
-                    try { client.Run(source.Token); } catch (CancelledError) { }
-                    cancel.Join();
-                    client.Run();
-                }
-                done.SetResult(true);
-            }
-            catch (Exception e) { done.SetException(e); }
-        });
-        await done.Task.WaitAsync(Deadline);
-    }
-    [Fact]
-    public void CancellationCallbackContainsFailures()
-    {
-        using var source = new CancellationTokenSource();
-        var failure = new Exception("cancel callback failure");
-        CancellationBridge.BeforeCancel = () => throw failure;
-        try { InvokeBridge(source.Token, source.Cancel); }
-        finally { CancellationBridge.BeforeCancel = null; }
-        Assert.Contains(failure, NativeHandle.CleanupFailures);
-    }
-    [Fact]
-    public void CompletionUnregistersBeforeALateCancellation()
-    {
-        using var source = new CancellationTokenSource();
-        var trace = new ConcurrentQueue<string>(); CancellationBridge.Trace = trace.Enqueue;
-        try
-        {
-            InvokeBridge(source.Token, () => { });
-            source.Cancel();
-            Assert.Equal(new[] { "call returned", "registration disposed", "token freed" }, trace.ToArray());
-        }
-        finally { CancellationBridge.Trace = null; }
-    }
-    [Fact]
     public async Task ShutdownCompletionRacingCancellationAlwaysDrainsOnce()
     {
         for (int i = 0; i < 20; i++)
@@ -206,6 +82,4 @@ public sealed class CancellationTests
             Assert.Equal(1, env.Closes);
         }
     }
-    private static unsafe void InvokeBridge(CancellationToken token, Action action) =>
-        CancellationBridge.Run(token, _ => { action(); return 0; });
 }

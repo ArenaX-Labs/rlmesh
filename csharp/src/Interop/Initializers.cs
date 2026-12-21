@@ -12,9 +12,6 @@ internal static unsafe partial class Initializers
     // The caller pins the UTF-8 bytes for the duration of server construction.
     internal static RLMeshExtEnvServerOptions ExtEnvServerOptions(sbyte* hostRuntimeJson) => new() { struct_size = (UIntPtr)sizeof(RLMeshExtEnvServerOptions), host_runtime_json = hostRuntimeJson };
     internal static RLMeshEnvServerOptions EnvServerOptions() => new() { struct_size = (UIntPtr)sizeof(RLMeshEnvServerOptions), close_env_on_shutdown = 1 };
-    internal static RLMeshEnvFactoryServeOptions EnvFactoryServeOptions() => new() { struct_size = (UIntPtr)sizeof(RLMeshEnvFactoryServeOptions), num_envs = 1 };
-    internal static RLMeshExtEnvFactoryServeOptions ExtEnvFactoryServeOptions(sbyte* hostRuntimeJson) => new() { struct_size = (UIntPtr)sizeof(RLMeshExtEnvFactoryServeOptions), host_runtime_json = hostRuntimeJson };
-    internal static RLMeshExtModelServeOptions ExtModelServeOptions() => new() { struct_size = (UIntPtr)sizeof(RLMeshExtModelServeOptions) };
     internal static RLMeshEnvAttributes EnvAttributes() => new() { struct_size = (UIntPtr)sizeof(RLMeshEnvAttributes) };
     internal static RLMeshEnvVtable EnvVtable() => new() { struct_size = (UIntPtr)sizeof(RLMeshEnvVtable) };
 }

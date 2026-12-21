@@ -24,10 +24,6 @@ int main(void) {
   RLMeshServeOptions serve = RLMESH_SERVE_OPTIONS_INIT;
   RLMeshEnvServerOptions server = RLMESH_ENV_SERVER_OPTIONS_INIT;
   RLMeshExtEnvServerOptions ext = RLMESH_EXT_ENV_SERVER_OPTIONS_INIT;
-  RLMeshEnvFactoryServeOptions factory = RLMESH_ENV_FACTORY_SERVE_OPTIONS_INIT;
-  RLMeshExtEnvFactoryServeOptions factory_ext =
-      RLMESH_EXT_ENV_FACTORY_SERVE_OPTIONS_INIT;
-  RLMeshExtModelServeOptions model_ext = RLMESH_EXT_MODEL_SERVE_OPTIONS_INIT;
   RLMeshEnvAttributes attributes = RLMESH_ENV_ATTRIBUTES_INIT;
   RLMeshEnvVtable vtable = RLMESH_ENV_VTABLE_INIT;
   printf("{\"version\":\"%s\",\"build\":{", RLMESH_VERSION);
@@ -65,20 +61,6 @@ int main(void) {
   PTR(ext, host_runtime_json);
   ZERO(ext, _reserved);
   LAST(ext, publish_describe);
-  printf(",\"factory\":{");
-  NUM(factory, struct_size);
-  NUM(factory, num_envs);
-  PTR(factory, make_kwargs);
-  PTR(factory, cancel);
-  NUM(factory, _reserved);
-  LASTPTR(factory, ext);
-  printf(",\"factory_ext\":{");
-  NUM(factory_ext, struct_size);
-  LASTPTR(factory_ext, host_runtime_json);
-  printf(",\"model_ext\":{");
-  NUM(model_ext, struct_size);
-  ZERO(model_ext, _reserved);
-  LAST(model_ext, no_signal_handlers);
   printf(",\"attributes\":{");
   NUM(attributes, struct_size);
   PTR(attributes, observation_space);

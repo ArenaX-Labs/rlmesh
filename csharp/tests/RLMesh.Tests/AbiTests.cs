@@ -18,13 +18,11 @@ public sealed unsafe class AbiTests
     public void EveryGeneratedLayoutCompilesAsCOnAllFour64BitTargets()
     {
         var source = new StringBuilder("#include \"rlmesh.h\"\n");
-        var layouts = new HashSet<Type>();
         int count = 0;
         foreach (Type type in typeof(Native).Assembly.GetTypes().Where(t => t.Namespace == "RLMesh.Interop" && t.IsValueType && !t.IsEnum && !t.IsNested))
         {
             var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public);
             if (fields.Length == 0) continue; // C opaque forward declarations have no layout.
-            layouts.Add(type);
             string name = type.Name == "DLManagedTensorVersioned" ? "struct DLManagedTensorVersioned" : type.Name;
             source.AppendLine($"_Static_assert(sizeof({name}) == {Marshal.SizeOf(type)}, \"{name} size\");");
             foreach (var field in fields)
@@ -37,9 +35,6 @@ public sealed unsafe class AbiTests
         }
         source.AppendLine($"_Static_assert(RLMESH_ABI_VERSION == {Initializers.AbiVersion}, \"ABI generation\");");
         Assert.True(count > 40, $"only {count} struct layouts checked");
-        Assert.Contains(typeof(RLMeshEnvFactoryServeOptions), layouts);
-        Assert.Contains(typeof(RLMeshExtEnvFactoryServeOptions), layouts);
-        Assert.Contains(typeof(RLMeshExtModelServeOptions), layouts);
         string file = Path.Combine(FoundationTests.Root, "target/csharp-layout.c");
         File.WriteAllText(file, source.ToString());
         foreach (string triple in new[] { "x86_64-linux-gnu", "x86_64-windows-msvc", "x86_64-macos", "aarch64-macos" })
@@ -60,9 +55,6 @@ public sealed unsafe class AbiTests
             ["discrete"] = Initializers.DiscreteOptions(), ["serve"] = Initializers.ServeOptions(),
             ["server"] = Initializers.EnvServerOptions(), ["ext"] = Initializers.ExtEnvServerOptions((sbyte*)1),
             ["attributes"] = Initializers.EnvAttributes(), ["vtable"] = Initializers.EnvVtable(),
-            ["factory"] = Initializers.EnvFactoryServeOptions(),
-            ["factory_ext"] = Initializers.ExtEnvFactoryServeOptions((sbyte*)1),
-            ["model_ext"] = Initializers.ExtModelServeOptions(),
         };
         foreach (var pair in cases)
         {

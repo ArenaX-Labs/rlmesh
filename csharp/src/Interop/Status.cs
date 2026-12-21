@@ -7,7 +7,7 @@ namespace RLMesh.Interop;
 
 internal static unsafe class Status
 {
-    internal static void Check(RLMeshStatus status, CancellationToken cancellationToken = default)
+    internal static void Check(RLMeshStatus status)
     {
         if (status == RLMeshStatus.RLMESH_OK) return;
         // Copy TLS text first, on this thread. These getters do not clear TLS.
@@ -36,7 +36,7 @@ internal static unsafe class Status
         }
         string prefix = "[" + code + "] ";
         string raw = message.StartsWith(prefix, StringComparison.Ordinal) ? message.Substring(prefix.Length) : message;
-        if (status == RLMeshStatus.RLMESH_ERR_CANCELLED) throw new Ext.CancelledError(cancellationToken);
+        if (status == RLMeshStatus.RLMESH_ERR_CANCELLED) throw new Ext.CancelledError(CancellationToken.None);
         throw cls switch
         {
             RLMeshErrorClass.RLMESH_ERROR_CLASS_PROTOCOL_EXCEPTION => new ProtocolException(message),

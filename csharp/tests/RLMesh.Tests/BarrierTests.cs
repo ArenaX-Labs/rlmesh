@@ -20,7 +20,6 @@ public sealed class BarrierTests
     [InlineData("constructor")]
     [InlineData("adoption")]
     [InlineData("refusal")]
-    [InlineData("bridge")]
     [InlineData("diagnostic")]
     [InlineData("abandoned-close")]
     [InlineData("collector")]
@@ -81,7 +80,6 @@ public static class BarrierFixtures
             case "constructor": Constructor(); break;
             case "adoption": Adoption(); break;
             case "refusal": Refusal(); break;
-            case "bridge": Bridge(); break;
             case "diagnostic": Diagnostic(); break;
             case "abandoned-close": AbandonedClose(); break;
             case "collector": Collector(); break;
@@ -216,18 +214,6 @@ public static class BarrierFixtures
         });
         Assert.True(Task.Run(() => Lifetime.Shutdown(Deadline)).GetAwaiter().GetResult());
         Assert.True(notified);
-    }
-    private static void Bridge()
-    {
-        var env = new CancellationTests.BlockingStep(); var server = new EnvServer(env); server.Start();
-        using var client = new NativeClient(server.Address);
-        Exception? error = null;
-        var thread = new Thread(() => { try { client.Run(); } catch (Exception e) { error = e; } }); thread.Start();
-        Assert.True(env.Entered.Wait(Deadline));
-        Assert.False(Lifetime.Shutdown(TimeSpan.FromMilliseconds(100)));
-        Assert.True(thread.Join(Deadline)); Assert.IsType<CancelledError>(error);
-        Assert.False(((CancelledError)error!).CancellationToken.IsCancellationRequested);
-        env.Release.Set();
     }
     private static void AbandonedClose()
     {
