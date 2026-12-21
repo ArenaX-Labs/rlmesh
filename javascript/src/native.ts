@@ -416,7 +416,8 @@ export class Host implements AsyncDisposable {
   }
 }
 
-function address(session: Host | string): string {
+/** The address of `session`; none is the local session. */
+function address(session: Host | string = ''): string {
   return typeof session === 'string' ? session : session.address;
 }
 
@@ -1056,7 +1057,7 @@ export interface BindOptions {
 /**
  * A controller: its spec and, once bound, the loop that runs it. `priority` is the lease class it
  * attaches with: `model` (default), `operator` (preempts models: teleop), `safety` or `scripted`.
- * `session` is placed as `Robot.connect` places it: `''` (the local session) or a loopback port with
+ * `session` is placed as `Robot.connect` places it: none (the local session) or a loopback port with
  * nothing listening hosts the session in this process until the controller closes.
  */
 export class Controller implements AsyncDisposable {
@@ -1079,12 +1080,12 @@ export class Controller implements AsyncDisposable {
   constructor(
     spec: Record<string, unknown>,
     opts: {
-      session: Host | string;
+      session?: Host | string;
       name?: string;
       priority?: Priority;
       timeout?: number;
       publishes?: Record<string, unknown>;
-    },
+    } = {},
   ) {
     this.specJson = JSON.stringify(spec);
     this.publishesJson = opts.publishes ? JSON.stringify(opts.publishes) : undefined;
@@ -1370,7 +1371,7 @@ export class SessionRecorder implements AsyncDisposable {
 
   private constructor(private native: NativeRecorder) {}
 
-  static async start(path: string, opts: { session: Host | string; name?: string; timeout?: number }): Promise<SessionRecorder> {
+  static async start(path: string, opts: { session?: Host | string; name?: string; timeout?: number } = {}): Promise<SessionRecorder> {
     return new SessionRecorder(await wait(() => native().startRecorder(address(opts.session), path, opts.name ?? 'recorder', opts.timeout ?? 10)));
   }
 
@@ -1410,12 +1411,12 @@ export async function drive(
   robot: string | null,
   predict: Predict,
   opts: BindOptions & RunOptions & {
-    session: Host | string;
+    session?: Host | string;
     name?: string;
     priority?: Priority;
     timeout?: number;
     publishes?: Record<string, unknown>;
-  },
+  } = {},
 ): Promise<RunStats> {
   await using c = new Controller(spec, opts);
   // Awaited here: returning the run's promise would close the controller as the block exits, mid-run.

@@ -66,11 +66,10 @@ for `Robot`, `Controller` and `SessionRecorder`) closes each one at the end of t
 block instead of the `finally`.
 
 `Robot`, `Controller` and `SessionRecorder` place their session by the hosting
-rule, as in Python. A `Host` or its address is joined. An empty session (`''`,
-a robot's default) joins the local host on `RLMESH_PORT` (7447 by default),
+rule. A `Host` or its address is joined. No session, the default, joins the
+local host on `RLMESH_PORT` (7447 by default),
 and a loopback `:port` joins whatever listens there. When nothing listens, the
-participant hosts the session in this process until it closes. So a script
-ported from Python with no session, or with `session=""`, runs the same.
+participant hosts the session in this process until it closes.
 `robot.address` is the robot's participant address on that host, its key
 included.
 

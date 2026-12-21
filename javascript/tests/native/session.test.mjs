@@ -692,13 +692,25 @@ test('a robot with no session hosts the local one when nothing listens, and othe
   try {
     assert.ok(robot.address.startsWith(`127.0.0.1:${LOCAL_PORT}`) && robot.address.endsWith('/ur10e'), robot.address);
     assert.equal(await listening(LOCAL_PORT), true);
-    await using controller = new rlmesh.Controller(HOLD, { session: '', name: 'hold' });
+    await using controller = new rlmesh.Controller(HOLD);
     await controller.bind('ur10e');
     assert.equal(controller.binding.fingerprint.length, 16);
   } finally {
     await robot.close();
   }
   assert.equal(await listening(LOCAL_PORT), false, 'the robot stopped the session it hosted');
+});
+
+test('a recorder with no session records the local one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rlmesh-local-'));
+  try {
+    const recorder = await rlmesh.SessionRecorder.start(join(dir, 'local.mcap'));
+    assert.equal(await listening(LOCAL_PORT), true);
+    await recorder.close();
+    assert.equal(await listening(LOCAL_PORT), false, 'the recorder stopped the session it hosted');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a recorder on a loopback port with nothing listening hosts the session a robot and a controller join', async () => {
