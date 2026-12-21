@@ -126,9 +126,8 @@ These parts of `rlmesh.realtime` have no Node counterpart yet:
   elsewhere.
 - **Host options.** Python's `Host(insecure=True)` and `board_data=`;
   `Host.open` takes `address` and `leaseGraceMs`.
-- **Holds and hand-backs.** `robot.rearm(name)`, `robot.held`,
-  `controller.held` and `controller.release(to="model")`. A held robot is
-  re-armed from Python.
+- **Holds and hand-backs.** `robot.held`, `controller.held` and
+  `controller.release(to="model")`.
 - **A timeout per bind.** Python's `controller.bind(..., timeout=)`; in Node,
   `bind` waits for the `Controller`'s own `timeout`.
 - **A two-argument `predict`.** Python's `predict(obs, controller)`; in Node,

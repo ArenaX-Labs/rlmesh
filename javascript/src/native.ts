@@ -131,7 +131,7 @@ export interface NativeRobot {
   publishJpeg(path: string, jpeg: Uint8Array, captureNs?: bigint | null): void;
   due(path: string): NativeDue | null;
   handoverDone(path: string): void;
-  arm(): Promise<void>; disarm(): Promise<void>; keep(label: string): Promise<void>;
+  arm(): Promise<void>; rearm(robot: string): Promise<void>; disarm(): Promise<void>; keep(label: string): Promise<void>;
   estop(reason: string): void; clearEstop(): void;
   reportSafe(reason: string): void;
   nowNs(): bigint;
@@ -737,6 +737,15 @@ export class Robot implements AsyncDisposable {
     return wait(() => this.native.arm());
   }
 
+  /**
+   * Let `robot` (this one by default), stopped on its own, take leases again. A robot that faulted,
+   * restarted or declared commandable parts while the session was armed is held until it is re-armed
+   * by name; `arm()` does not release it. The session must already be armed.
+   */
+  rearm(robot: string = this.name): Promise<void> {
+    return wait(() => this.native.rearm(robot));
+  }
+
   disarm(): Promise<void> {
     return wait(() => this.native.disarm());
   }
@@ -760,7 +769,7 @@ export class Robot implements AsyncDisposable {
     call(() => this.native.clearEstop());
   }
 
-  /** Tell the host the robot fell back on its own (a device watchdog fired). */
+  /** Tell the host the robot fell back on its own (a device watchdog fired): it takes no commands until `rearm()`. */
   reportSafe(reason: string): void {
     call(() => this.native.reportSafe(reason));
   }

@@ -6,7 +6,7 @@ use napi::{Result, tokio};
 use napi_derive::napi;
 use rlmesh_session::edge::{Due, Rejection, Robot};
 use rlmesh_session::sdk::{self, EmbeddedHost};
-use rlmesh_session::wire::{Encoding, ReasonCode};
+use rlmesh_session::wire::{Encoding, ParticipantId, ReasonCode};
 
 use crate::errors::{exception, invalid, session_err};
 use crate::health::{
@@ -285,6 +285,16 @@ impl NativeRobot {
         Ok(())
     }
 
+    /// Lets `robot`, stopped on its own, take leases again, in a session
+    /// already armed.
+    #[napi]
+    pub async fn rearm(&self, robot: String) -> Result<()> {
+        let id = ParticipantId::new(robot).map_err(|e| invalid(e.to_string()))?;
+        let handle = self.robot()?;
+        handle.participant().rearm(&id).await.map_err(session_err)?;
+        Ok(())
+    }
+
     #[napi]
     pub async fn disarm(&self) -> Result<()> {
         let robot = self.robot()?;
@@ -329,7 +339,8 @@ impl NativeRobot {
     }
 
     /// Tells the host the robot fell back on its own account (a device
-    /// watchdog fired): the session goes SAFE. Never blocks.
+    /// watchdog fired): the host ends its leases and holds it until `rearm`.
+    /// Never blocks.
     #[napi]
     pub fn report_safe(&self, reason: String) -> Result<()> {
         let robot = self.robot()?;

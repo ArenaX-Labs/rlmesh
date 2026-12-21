@@ -579,6 +579,36 @@ test('publish checks fields, dtypes and sizes', async () => {
   assert.ok(hrtime >= robotNs && hrtime - robotNs < 1_000_000n, "the robot's clock is process.hrtime's");
 });
 
+test('a robot stops itself, says why, and arms again', async () => {
+  await using ur = await FakeUR10e.start(host);
+  const { robot } = ur;
+  assert.equal(robot.mode, 'armed');
+  robot.estop('button');
+  await waitUntil('the edge in estop', () => ur.log.some((d) => d.mode === 'estop'));
+  await waitUntil('the host told', () => robot.mode === 'estop' && robot.modeReason === 'estop_local');
+  robot.clearEstop();
+  await waitUntil('the clear', () => robot.modeReason === 'estop_cleared');
+  assert.equal(robot.mode, 'estop', 'leaving it needs disarm and arm');
+  await robot.disarm();
+  assert.equal(robot.mode, 'disarmed');
+  await robot.arm();
+  assert.equal(robot.mode, 'armed');
+});
+
+test('a robot that stopped on its own takes commands again once re-armed by name', async () => {
+  await using ur = await FakeUR10e.start(host);
+  await using controller = await new rlmesh.Controller(HOLD, { session: host, name: 'hold' }).bind('ur10e');
+  await controller.acquire();
+  ur.robot.reportSafe('the watchdog fired');
+  await waitUntil('its lease ended', () => !controller.holds);
+  const held = (e) => e instanceof rlmesh.SessionRefused && e.status === 'NOT_READY' && /robot\.rearm\("ur10e"\)/.test(e.message);
+  await assert.rejects(controller.acquire(), held);
+  await ur.robot.arm();
+  await assert.rejects(controller.acquire(), held);
+  await ur.robot.rearm();
+  await controller.acquire();
+});
+
 test("the session's key is in the host's address, never in what inspecting shows", async () => {
   const key = host.address.split('#')[1];
   assert.ok(key && key.length > 52);
