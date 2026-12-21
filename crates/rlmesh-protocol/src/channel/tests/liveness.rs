@@ -559,3 +559,54 @@ fn link_motion_holds_a_connection_only_so_long_past_the_last_authenticated_messa
         cancelled: Vec::new(),
     }));
 }
+
+#[test]
+fn link_motion_holds_a_client_whose_only_call_expired() {
+    let mut rig = Rig::new(ServerKind::Env);
+    let mut client = rig.join(2, "driver");
+    let heard = rig.now;
+    let out = client.request(step(1), heard).expect("request");
+    client
+        .set_deadline(out.request_id, heard + QUARTER / 2)
+        .expect("deadline");
+    let poll = client.poll(heard + QUARTER / 2).expect("poll");
+    assert_eq!(poll.expired.len(), 1, "{poll:?}");
+    assert!(!client.in_flight().contains(&out.request_id));
+    let mut last = heard;
+    for n in 1..=8 {
+        rig.now = heard + n * QUARTER;
+        assert!(!client.poll(rig.now).expect("poll").silent, "quarter {n}");
+        last = rig.now - QUARTER / 2;
+        client.peer_active(last, u64::MAX);
+    }
+    assert!(!client.poll(last + IDLE - 1).expect("poll").silent);
+    assert!(client.poll(last + IDLE).expect("poll").silent);
+}
+
+#[test]
+fn a_server_credits_each_connection_only_with_its_own_links_motion() {
+    let mut rig = Rig::new(ServerKind::Model);
+    let a = rig.join(2, "driver").generation();
+    let b = rig.join(3, "other").generation();
+    let start = rig.now;
+    let moved = start + IDLE / 2;
+    let seen = [(b + 7, moved + 1), (a, moved), (a, start + 1)];
+    assert_eq!(
+        rig.server.peer_active(&seen, u64::MAX),
+        Some(start + IDLE),
+        "the first to fall idle is the one whose link did not move"
+    );
+    assert!(rig.server.tick(start + IDLE).contains(&ServerEvent::Ended {
+        generation: b,
+        reason: EndReason::Idle,
+        cancelled: Vec::new(),
+    }));
+    assert_eq!(rig.server.live(), vec![a]);
+    assert_eq!(rig.server.peer_active(&[], u64::MAX), Some(moved + IDLE));
+    assert!(rig.server.tick(moved + IDLE - 1).is_empty());
+    assert!(rig.server.tick(moved + IDLE).contains(&ServerEvent::Ended {
+        generation: a,
+        reason: EndReason::Idle,
+        cancelled: Vec::new(),
+    }));
+}
