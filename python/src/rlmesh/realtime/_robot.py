@@ -133,7 +133,15 @@ class Robot(Generic[ArrayT]):
 
     When the host drops the robot (a network gap past its presence grace)
     it joins again on its own; meanwhile its edge holds, then goes safe.
+    The first :meth:`Part.due` after it joined again asks for the safe
+    behaviour of a part that was driven, even when a new command waits.
     The host has it wait for :meth:`rearm` unless ``rlmesh host --rearm-robots``.
+
+    **A blocked loop cannot stop a motor.** A motor keeps its last command
+    until the loop gives it another, and only :meth:`Part.due` tells the
+    loop to. A loop held up by a blocking read, or one that has ended,
+    leaves a velocity or torque motor running. Give such a motor a hardware
+    watchdog or a driver timeout.
 
     Commands come out as read-only ``rlmesh.Tensor`` values. To get them as
     NumPy, Torch or JAX arrays, import ``realtime`` from ``rlmesh.numpy``,
@@ -431,7 +439,13 @@ class Robot(Generic[ArrayT]):
         )
 
     def close(self) -> None:
-        """Detach from the session. Before :meth:`connect` it does nothing."""
+        """Detach from the session. Before :meth:`connect` it does nothing.
+
+        A part that was driven asks for its safe behaviour on its next
+        :meth:`Part.due`, for a loop still running in another thread; the
+        call after that raises. A loop that has ended runs its safe
+        behaviour itself.
+        """
         if self._native is not None:
             self._native.close()
 
@@ -488,8 +502,10 @@ class Part(Generic[ArrayT]):
     def safe(self) -> bool:
         """Whether the last :meth:`due` asked for the part's safe behaviour.
 
-        The session is disarmed or e-stopped, or nothing has driven the
-        part for too long. Always false on a lockstep robot.
+        The session is disarmed or e-stopped, nothing has driven the part
+        for too long, the host was lost, or the robot was closed. A part
+        that was driven always asks for it before :meth:`due` answers with
+        nothing. Always false on a lockstep robot.
         """
         return self.tick is not None and self.tick.safe is not None
 

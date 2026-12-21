@@ -156,12 +156,15 @@ void loop() {
   estopButton();
   report();
   uint64_t now = rlmesh::esp32::nowUs();
-  if (!robot.running() || now < nextTick) return;
+  if (now < nextTick) return;
   nextTick = now + kPeriodUs;
+  // Tick whether or not the robot runs: this is also how the board says to stop.
   if (auto command = servos.due()) {
     target = *command;
     writeServo(kPanPin, target[0]);
     writeServo(kTiltPin, target[1]);
+  } else if (servos.safe()) {
+    // Safe::Hold: the servos keep their target. Stop a velocity or torque motor here.
   }
   servos.publish(target);
 }

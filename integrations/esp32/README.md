@@ -36,6 +36,22 @@ device, `local`, so a board that has it can do everything on that host: keep
 the sketch's source as private as the host's state directory. See the
 [threat model](../../docs/threat-model.md).
 
+## A blocked loop cannot stop a motor
+
+A motor keeps the last command it was given. The library tells your sketch
+when to stop it, and it can only do so when your sketch asks. While `loop()`
+waits on Wi-Fi, a sensor or a print, nothing asks and the last command stands.
+
+- A position servo holds its last target.
+- A velocity or torque motor keeps turning. Give it a hardware watchdog, or a
+  motor driver that stops when commands stop arriving.
+
+Call `due()` for every commanded part on every control tick, whether or not
+`robot.running()`, and act on `safe()`. When the board loses its host, a part
+that was driven asks for its safe behaviour until the board joins again, and
+once more on the first tick after that. A latched e-stop asks for it in every
+state, also on a board that has never joined a host.
+
 ## Flash layout
 
 Each example includes `partitions.csv` for 4 MB flash: two **1,966,080-byte**
@@ -66,10 +82,13 @@ auto servos = robot.add("servos", rlmesh::Joints<2>{
                                       .limits = {{-0.6, 0.6}, {-0.4, 0.4}},
                                   });
 // After Wi-Fi starts, begin the robot as in examples/Robot.
-// Call robot.poll() every loop; at the part's control rate:
+// Call robot.poll() every loop. Call this at the part's control rate, connected or not:
 void controlTick(std::array<float, 2>& target) {
-  if (auto command = servos.due()) target = *command;
-  // servos.safe(): run the declared safe behaviour; "hold" keeps the target.
+  if (auto command = servos.due()) {
+    target = *command;
+  } else if (servos.safe()) {
+    // Run the declared safe behaviour. Safe::Hold keeps the target.
+  }
   servos.publish(target);
 }
 ```
