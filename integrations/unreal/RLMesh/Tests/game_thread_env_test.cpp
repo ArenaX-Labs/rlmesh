@@ -174,6 +174,46 @@ try
 		EXPECT(failed);
 	}
 
+	{
+		std::vector<size_t> plans;
+		FRLMeshEnvParts chunked = counter();
+		chunked.Metadata = rlmesh::Metadata{{std::string(rlmesh::ENV_CHUNK_KEY), 2}};
+		chunked.Plan = [&](rlmesh::Span<const rlmesh::Value> actions)
+		{
+			every_call_on_game_thread &= std::this_thread::get_id() == game_thread;
+			plans.push_back(actions.size());
+		};
+		FRLMeshGameThreadServer planned(std::move(chunked), ":0/env",
+										rlmesh::ServeOptions{}.with_suites({"classical"}));
+		struct Two
+		{
+			rlmesh::Value predict(const rlmesh::Value&) { return vector3(1); }
+			rlmesh::Value predict_chunk(const rlmesh::Value&) { return rlmesh::Value::list({vector3(1), vector3(1)}); }
+		};
+		const auto run = pumped(planned,
+								[&]
+								{
+									rlmesh::Model model(Two{}, rlmesh::ModelOptions{}.with_spec(rlmesh::NO_ADAPTER));
+									return model.run(planned.Address());
+								});
+		EXPECT(run.total_steps() == 3);
+		EXPECT(run.clock && run.clock->env_chunk == 2);
+		EXPECT((plans == std::vector<size_t>{2, 2}));
+		EXPECT(every_call_on_game_thread);
+		planned.Shutdown();
+
+		bool refused = false;
+		try
+		{
+			FRLMeshGameThreadServer unknown(counter(), ":0/env", rlmesh::ServeOptions{}.with_suites({"no-such-suite"}));
+		}
+		catch (const rlmesh::ValueError&)
+		{
+			refused = true;
+		}
+		EXPECT(refused);
+	}
+
 	auto thread = std::make_shared<FRLMeshGameThread>();
 	bool ran_on_game_thread = false;
 	auto queued = std::async(std::launch::async,

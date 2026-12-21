@@ -51,14 +51,25 @@ protected:
 	virtual rlmesh::StepResult StepEnv(const std::optional<rlmesh::Value>& Action)
 		PURE_VIRTUAL(URLMeshEnvComponent::StepEnv, return rlmesh::StepResult(););
 
+	/**
+	 * The next chunk of actions, before the first of them reaches StepEnv. Runs on the game thread, once
+	 * per chunk, for an env whose EnvMetadata sets rlmesh::ENV_CHUNK_KEY above 1.
+	 */
+	virtual void PlanEnv(rlmesh::Span<const rlmesh::Value> Actions) {}
 	/** The current frame. Runs on the game thread, and only when RenderMode returns a mode. */
 	virtual std::optional<rlmesh::Value> RenderEnv() { return std::nullopt; }
 	/** A Gymnasium render mode such as "rgb_array", for an env that overrides RenderEnv. */
 	virtual std::optional<std::string> RenderMode() const { return std::nullopt; }
-	/** Sent to clients with the spaces, for example the reset options the env reads. */
+	/**
+	 * Sent to clients with the spaces, for example the reset options the env reads, its step rate
+	 * (rlmesh::ENV_TICK_HZ_KEY) and its chunk (rlmesh::ENV_CHUNK_KEY).
+	 */
 	virtual std::optional<rlmesh::Metadata> EnvMetadata() const { return std::nullopt; }
 	/** What each observation key and action component means, so a model's spec can resolve an adapter. */
 	virtual std::optional<rlmesh::adapters::EnvTags> Tags() const { return std::nullopt; }
+
+	/** How the server protects its traffic. Unset, RLMESH_PAIR_PROTECTION and RLMESH_PAIR_SUITES decide. */
+	virtual std::optional<rlmesh::ServeOptions> ServeOptions() const { return std::nullopt; }
 
 	/** Reseeded from each seeded reset before ResetEnv runs; an unseeded reset continues it. */
 	FRandomStream Random;

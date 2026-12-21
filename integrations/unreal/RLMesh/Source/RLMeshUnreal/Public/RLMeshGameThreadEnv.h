@@ -99,12 +99,13 @@ private:
 	bool bClosed = false;
 };
 
-// The parts of one env. Render, RenderMode, Metadata and Tags are optional.
+// The parts of one env. Plan, Render, RenderMode, Metadata and Tags are optional.
 struct FRLMeshEnvParts
 {
 	using FReset =
 		std::function<rlmesh::ResetResult(std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)>;
 	using FStep = std::function<rlmesh::StepResult(std::optional<rlmesh::Value> Action)>;
+	using FPlan = std::function<void(rlmesh::Span<const rlmesh::Value> Actions)>;
 	using FRender = std::function<std::optional<rlmesh::Value>()>;
 
 	FRLMeshEnvParts(rlmesh::spaces::Space InObservationSpace, rlmesh::spaces::Space InActionSpace, std::string InId,
@@ -119,17 +120,21 @@ struct FRLMeshEnvParts
 	std::string Id;
 	FReset Reset;
 	FStep Step;
+	// Takes the next chunk of actions before the first is stepped, for an env whose Metadata sets
+	// rlmesh::ENV_CHUNK_KEY above 1.
+	FPlan Plan;
 	// The current frame, or nothing. Called only when RenderMode is set.
 	FRender Render;
 	// A Gymnasium render mode, such as "rgb_array". Unset, the env renders nothing.
 	std::optional<std::string> RenderMode;
-	// Sent to clients with the env's spaces, for example the reset options the env reads.
+	// Sent to clients with the env's spaces, for example the reset options the env reads, its step
+	// rate (rlmesh::ENV_TICK_HZ_KEY) and its chunk (rlmesh::ENV_CHUNK_KEY).
 	std::optional<rlmesh::Metadata> Metadata;
 	// What each observation key and action component means, so a model's spec can resolve an adapter.
 	std::optional<rlmesh::adapters::EnvTags> Tags;
 };
 
-// An env for rlmesh::EnvServer whose reset, step and render run through a game thread.
+// An env for rlmesh::EnvServer whose reset, step, plan and render run through a game thread.
 class FRLMeshGameThreadEnv
 {
 public:
@@ -162,6 +167,17 @@ public:
 			});
 	}
 
+	void plan(rlmesh::Span<const rlmesh::Value> Actions)
+	{
+		if (!Parts.Plan)
+			return;
+		GameThread->Call(
+			[&]
+			{
+				Parts.Plan(Actions);
+			});
+	}
+
 	std::optional<rlmesh::Value> render()
 	{
 		if (!Parts.Render || !Parts.RenderMode)
@@ -179,14 +195,16 @@ private:
 };
 
 // Serves one env from the thread that pumps it: the server's threads take the requests, and
-// each reset, step and render runs inside Pump().
+// each reset, step, plan and render runs inside Pump().
 class FRLMeshGameThreadServer
 {
 public:
-	// Starts serving at InAddress, and publishes InParts.Tags for adapters. Throws what rlmesh::EnvServer throws.
-	FRLMeshGameThreadServer(FRLMeshEnvParts InParts, const std::string& InAddress)
+	// Starts serving at InAddress, and publishes InParts.Tags for adapters. InServe sets how the
+	// server protects its traffic. Throws what rlmesh::EnvServer throws.
+	FRLMeshGameThreadServer(FRLMeshEnvParts InParts, const std::string& InAddress,
+							std::optional<rlmesh::ServeOptions> InServe = std::nullopt)
 		: GameThread(std::make_shared<FRLMeshGameThread>()),
-		  Server(MakeServer(GameThread, std::move(InParts), InAddress))
+		  Server(MakeServer(GameThread, std::move(InParts), InAddress, std::move(InServe)))
 	{
 		Server.start();
 	}
@@ -208,9 +226,12 @@ public:
 
 private:
 	static rlmesh::EnvServer MakeServer(std::shared_ptr<FRLMeshGameThread> InGameThread, FRLMeshEnvParts InParts,
-										const std::string& InAddress)
+										const std::string& InAddress, std::optional<rlmesh::ServeOptions> InServe)
 	{
-		auto Options = rlmesh::EnvServerOptions{}.with_address(InAddress).with_tags(std::move(InParts.Tags));
+		auto Options = rlmesh::EnvServerOptions{}
+						   .with_address(InAddress)
+						   .with_tags(std::move(InParts.Tags))
+						   .with_options(std::move(InServe));
 		return rlmesh::EnvServer(FRLMeshGameThreadEnv(std::move(InGameThread), std::move(InParts)), std::move(Options));
 	}
 

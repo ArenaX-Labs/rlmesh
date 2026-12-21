@@ -44,6 +44,10 @@ void URLMeshEnvComponent::BeginPlay()
 			{
 				return StepEnv(Action);
 			});
+		EnvParts.Plan = [this](rlmesh::Span<const rlmesh::Value> Actions)
+		{
+			PlanEnv(Actions);
+		};
 		EnvParts.Render = [this]
 		{
 			return RenderEnv();
@@ -51,7 +55,8 @@ void URLMeshEnvComponent::BeginPlay()
 		EnvParts.RenderMode = RenderMode();
 		EnvParts.Metadata = EnvMetadata();
 		EnvParts.Tags = Tags();
-		Server = std::make_unique<FRLMeshGameThreadServer>(std::move(EnvParts), std::string(TCHAR_TO_UTF8(*Address)));
+		Server = std::make_unique<FRLMeshGameThreadServer>(std::move(EnvParts), std::string(TCHAR_TO_UTF8(*Address)),
+														   ServeOptions());
 		ServedAddress = UTF8_TO_TCHAR(Server->Address().c_str());
 		UE_LOG(LogRLMesh, Log, TEXT("Serving %s: %s"), *EnvId, UTF8_TO_TCHAR(Server->ToString().c_str()));
 	}
